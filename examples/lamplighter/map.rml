@@ -1,90 +1,82 @@
-<!--
-  The Last Lamplighter: the root file. The compiler starts here.
+// The Last Lamplighter: the root file. The compiler starts here.
+//
+// Forty days ago the Murk, a living fog, rolled up out of the sea and drowned the lamps along
+// the Old Lantern Road. Oswin the lamplighter walked up the road to relight the Great Beacon at
+// Gull's Tooth and never came back. The players are his apprentices.
+//
+// Every wayshrine the players relight pushes the Murk out of that stretch of road: the area
+// changes in place, the shades stop coming, and the party respawns there.
 
-  Forty days ago the Murk, a living fog, rolled up out of the sea and drowned the lamps along
-  the Old Lantern Road. Oswin the lamplighter walked up the road to relight the Great Beacon at
-  Gull's Tooth and never came back. The players are his apprentices.
+// Imports bring in everything the other file declares. Order doesn't matter, and files may
+// import each other.
+import "lib/lamplight.rml";
+import "areas/emberwick.rml";
+import "areas/mirefen.rml";
+import "areas/underdelve.rml";
+import "areas/gulls_tooth.rml";
 
-  Every wayshrine the players relight pushes the Murk out of that stretch of road:
-  the stage changes in place, the shades stop coming, and the party respawns there.
--->
-<map name=lamplighter title="The Last Lamplighter" max_players=4 difficulty=normal>
+// Top-level state is global: one value for the whole map, shared by every player.
+state lamps_lit: int = 1;        // Emberwick's shrine never went out
+state ending_chosen: bool = false;
 
-  <!-- An import brings every component, item type, style and palette a file defines into scope.
-       Order does not matter, and imports may import each other. -->
-  <import from="lib/lamplight.rml"/>
-  <import from="stages/emberwick.rml"/>
-  <import from="stages/mirefen.rml"/>
-  <import from="stages/underdelve.rml"/>
-  <import from="stages/gulls_tooth.rml"/>
+// Quests are top-level declarations: one quest log, shared by the party.
+// A step whose `done` condition becomes true completes by itself; other steps are advanced
+// from script (biscuit.advance()).
+quest the_road_dark {
+    title: "The Road Gone Dark",
+    main: true,
+    steps: {
+        lantern: step("Ask Mira the chandler about Oswin.", done: party.has(oswins_lantern)),
+        fen:     step("Relight the wayshrine in the Mirefen.", done: lamps_lit >= 2),
+        delve:   step("Find a way through the Underdelve.", done: lamps_lit >= 3),
+        beacon:  step("Climb Gull's Tooth and find Oswin.", done: ending_chosen),
+    },
+}
 
-  <quest name=the_road_dark title="The Road Gone Dark" main>
-    <!-- `done_when` is one of the few places that take an inline condition.
-         Allowed there: state names, quest steps, has(item), comparisons, not/and/or. -->
-    <step name=lantern  done_when=has(oswins_lantern)>Ask Mira the chandler about Oswin.</step>
-    <step name=fen      done_when={lamps_lit >= 2}>Relight the wayshrine in the Mirefen.</step>
-    <step name=delve    done_when={lamps_lit >= 3}>Find a way through the Underdelve.</step>
-    <step name=beacon   done_when=ending_chosen>Climb Gull's Tooth and find Oswin.</step>
-  </quest>
+// The map is the one component whose outermost element is <map>.
+component last_lamplighter() {
+    // A map's children are areas, placed one after another along a winding route. The roads
+    // between them are implied; `approach` on an area styles the road leading into it.
+    // `edge` is the terrain that walls in the route. It keeps the map linear without invisible walls.
+    <map title="The Last Lamplighter" difficulty="normal"
+         edge="mountains" palette={hollowmere} time="dusk">
 
-  <!-- Properties set on an element flow down into everything inside it,
-       including the insides of components (dynamic scope), unless something closer overrides them.
-       `edge` is the terrain that walls in the road; it keeps the map linear without invisible walls. -->
-  <journey edge=mountains palette=hollowmere time=dusk weather=clear>
+        <emberwick/>
 
-    <emberwick/>
+        // A stretch of plain road is just a small area.
+        <area length={rand(50, 70)} approach="cobble_road" gloom={1.0}>
+            <milestone text="Mirefen, 2 leagues" side="right"/>
+            <dead_orchard side="left"/>
+            <wrecked_cart side="on"/>
+        </area>
 
-    <road length=50~70 surface=cobble_road>
-      <milestone text="Mirefen, 2 leagues"/>
-      <!-- A gloomy roadside: the Murk starts right outside the village. -->
-      <with gloom=1>
-        <dead_orchard side=left/>
-        <wrecked_cart side=on/>
-      </with>
-    </road>
-
-    <mirefen/>
-
-    <road length=30~40 surface=boardwalk climb=rising/>
-
-    <underdelve/>
-
-    <road length=60~80 surface=cliff_path climb=steep edge=sea_cliffs/>
-
-    <gulls_tooth/>
-
-  </journey>
-
-  <script>
-    // Map-wide shared state: every player sees the same value (multiplayer is a party, not rivals).
-    state lamps_lit = 1          // Emberwick's shrine never went out
-    state ending_chosen = false
+        <mirefen/>
+        <underdelve approach="boardwalk"/>
+        <gulls_tooth approach="cliff_path"/>
+    </map>
 
     on start {
-      quest.start(the_road_dark)
+        the_road_dark.start();
     }
 
-    // Every wayshrine emits `lit`; events bubble up the element tree, stage by stage, to here.
+    // Each area declares `emits lit`, so its wayshrine's event reaches the map.
     on lit {
-      lamps_lit += 1
-      title(players, "The Murk recedes", subtitle: "{lamps_lit} of 4 lamps burn again")
+        lamps_lit += 1;
+        party.title("The Murk recedes", subtitle: "{lamps_lit} of 4 lamps burn again");
     }
 
-    on ending(choice) {
-      ending_chosen = true
-      wait 3s
-      roll_credits(choice)
+    on ending(choice: Ending) {
+        ending_chosen = true;
+        wait 3s;
+        party.fade_out(2s);
+        if choice == "beacon" {
+            party.title("The Beacon Burns", subtitle: "Hollowmere will never be dark again.");
+        } else {
+            party.title("The Bell Rings", subtitle: "The drowned town sleeps. The fog goes with it.");
+        }
+        wait 6s;
+        party.fade_in(2s);
     }
+}
 
-    fn roll_credits(choice) {
-      fade_out(players, 2s)
-      if choice == beacon {
-        title(players, "The Beacon Burns", subtitle: "Hollowmere will never be dark again.")
-      } else {
-        title(players, "The Bell Rings", subtitle: "The drowned town sleeps. The fog goes with it.")
-      }
-      wait 6s
-      fade_in(players, 2s)
-    }
-  </script>
-</map>
+enum Ending { beacon, bell }

@@ -1,0 +1,201 @@
+// Area 4: Gull's Tooth. A sea stack with a ruined lighthouse, reached by a causeway at low tide.
+// Down on the beach, a drowned bell lies half-buried; its clapper is inside the lighthouse.
+// At the top waits the Murk Warden: what's left of Oswin, who tried to burn the fog out of himself.
+//
+// When the Warden falls, Oswin's echo gives the party a choice:
+//   - light the Great Beacon: the Murk is burned away by force (the beacon ending), or
+//   - ring the drowned bell: the drowned town is laid to rest, and the fog leaves with it (the bell ending).
+// The bell option only appears for parties carrying the Fen-Glass Lens: only people who have
+// seen the shades for what they are know to ask for it.
+
+component gulls_tooth() {
+    <area biome="stony_shore" relief="sea_stack" water="sea" length={rand(90, 110)}
+          gloom={if laid_to_rest { 0.0 } else { 1.0 }}
+          weather={if laid_to_rest { "clear" } else { "rain" }}>
+
+        <causeway length={rand(30, 40)} surface="cobblestone" broken={0.25}>
+            <murk_shade count={3} respawn={40s}/>
+        </causeway>
+
+        <beach side="left" size={24x12}>
+            <drowned_bell ref="bell"/>
+            <shipwreck size="small" style={ruined}>
+                <chest loot="shipwreck_supply"/>
+            </shipwreck>
+        </beach>
+
+        <lighthouse ref="lighthouse"/>
+    </area>
+
+    emits ending(Ending);
+
+    state laid_to_rest: bool = false;
+
+    on lighthouse.warden_fallen {
+        wait 4s;
+        oswins_echo();
+    }
+
+    on bell.rung {
+        laid_to_rest = true;
+        emit ending("bell");
+    }
+
+    // A speaker doesn't have to be an entity: a quoted name speaks with no body.
+    fn oswins_echo() {
+        "Oswin's Echo": "Apprentices. You climbed all this way to find a fool.";
+        "Oswin's Echo": "I thought if I fed the beacon enough of myself, it would burn the fog away. It did. It burned me with it.";
+        "Oswin's Echo": "The beacon can still do it. Light it, and the Murk burns. All of it. Everyone in it.";
+        if party.has(fen_glass) {
+            "Oswin's Echo": "You've looked through the fen-glass. So you know who's in it.";
+        }
+        choose {
+            "Light the beacon." => {
+                lighthouse.light_beacon();
+                emit ending("beacon");
+            },
+            // An option with a condition is only shown when the condition holds.
+            "There's another way. The bell." if party.has(fen_glass) => {
+                party.say("Oswin's echo points down, at the shore. At the bell.");
+                the_road_dark.hint("Ring the drowned bell on the beach.");
+            },
+        }
+    }
+}
+
+// The lighthouse: a round tower. Floors are generated in a loop; the stairs spiral up through all of them.
+component lighthouse(floors: int = rand(4, 5)) {
+    <tower shape="round" radius={5} stairs="spiral" palette={lighthouse_white} style={ruined}>
+        <floor>
+            <room>
+                <journal_page n={4} at="floor" text="The beacon won't take oil any more. It wants
+                    something else. I can feel the fog pressing on the glass. I think it's crying."/>
+            </room>
+        </floor>
+
+        {% for i in 2..=floors %}
+            <floor>
+                // `pick` chooses one of its children, seeded per floor, so every floor differs.
+                <pick>
+                    <storeroom/>
+                    <bedroom/>
+                    <study/>
+                </pick>
+                <murk_shade count={i / 2}/>
+                {% if i == floors %}
+                    // Only the top floor below the lamp room has the clapper.
+                    <pedestal at="center">
+                        <pickup><bell_clapper/></pickup>
+                    </pedestal>
+                {% endif %}
+            </floor>
+        {% endfor %}
+
+        // The lamp room is the boss arena.
+        <floor ref="lamp_room" open_sides gallery>
+            <great_beacon ref="beacon" at="center"/>
+            <murk_warden ref="warden" at="edge"/>
+        </floor>
+    </tower>
+
+    emits warden_fallen;
+
+    pub fn light_beacon() {
+        beacon.light();
+    }
+
+    state woken: bool = false;
+
+    // `enter` fires whenever a player steps in; the state makes it a one-shot.
+    on lamp_room.enter {
+        if woken { return; }
+        woken = true;
+        lamp_room.lock_doors();   // nobody leaves until the fight is over
+        warden.wake();
+    }
+
+    on warden.fallen {
+        lamp_room.unlock_doors();
+        emit warden_fallen;
+    }
+}
+
+component great_beacon() {
+    <beacon_lamp size={3x3} lit={burning}/>
+
+    state burning: bool = false;
+
+    pub fn light() {
+        burning = true;
+        sound(here, "block.beacon.activate", volume: 4.0);
+        particles(here, "end_rod", count: 200, spread: 6.0);
+    }
+}
+
+component drowned_bell() {
+    <bell ref="bell" half_buried/>
+
+    emits rung;
+
+    state has_clapper: bool = false;
+
+    on bell.use {
+        if !has_clapper {
+            if !player.holds(bell_clapper) {
+                player.actionbar("The bell is silent. Something's missing inside.");
+                return;
+            }
+            player.take(bell_clapper, 1);
+            has_clapper = true;
+        }
+        for k in 0..3 {
+            sound(bell, "block.bell.use", volume: 6.0, pitch: 0.5);
+            wait 2s;
+        }
+        emit rung;
+    }
+}
+
+// The final boss. Three phases driven by health, plus a timed summoning loop.
+component murk_warden() {
+    <wither_skeleton ref="boss" name="The Murk Warden" health={240} scale={1.4} dormant
+                     bossbar="white" knockback_resistance={0.6}
+                     effects={[effect("fire_resistance", hidden: true)]}>
+        <stone_sword slot="mainhand"/>
+        <soul_lantern slot="head"/>
+    </wither_skeleton>
+
+    emits fallen;
+
+    state phase: int = 1;
+
+    pub fn wake() {
+        boss.wake();
+        boss: "Little flames. Come closer. I'm so cold.";
+        fork summoning();   // `fork` starts a function without waiting for it to finish
+    }
+
+    on boss.hurt {
+        if phase == 1 && boss.health < 160 {
+            phase = 2;
+            boss: "I gave it everything! EVERYTHING!";
+            boss.effect("speed", level: 1);
+        } else if phase == 2 && boss.health < 80 {
+            phase = 3;
+            party.near(boss, 24).effect("darkness", duration: 6s);
+            boss.teleport_to(boss.room.random_edge());
+        }
+    }
+
+    // A loop with waits compiles to a scheduled state machine. It ends when the boss dies.
+    fn summoning() {
+        while boss.alive {
+            wait if phase == 3 { 8s } else { 15s };
+            spawn_near(boss, <murk_shade count={phase}/>);
+        }
+    }
+
+    on boss.death {
+        emit fallen;
+    }
+}

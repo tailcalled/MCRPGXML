@@ -1,210 +1,221 @@
-<!--
-  Shared library for The Last Lamplighter: properties, palettes, styles, item types, and the
-  components every stage uses (wayshrines, lamp columns, Murk shades, journal pages).
-  A library file has no <map>; it only defines things. Importing it brings all of them into scope.
--->
+// Shared library for The Last Lamplighter.
+//
+// Files are script. Markup appears only inside components (and as element values),
+// and only describes things that are physically in the world.
+// Everything here is visible to any file that imports this one.
 
-<!-- ===================== Properties =====================
-  A property is a named setting that can appear as an attribute on ANY element.
-  `inherit` properties flow down the tree (like CSS `color`); others apply only where they are written.
-  Standard-library components already read the built-in ones (wear, moss, light, palette...).
-  These add a new one that our own components, and the standard library's "decay" hooks, read.
--->
-<property name=gloom type=number range=0..1 default=0 inherit
-          doc="How deep in the Murk this is. 0 = normal, 1 = drowned in fog.
-               Standard decor reads it through `decay`: cobwebs, dead grass, soul fire, extinguished torches."/>
+// ===================== Properties =====================
+// An inherited property can be set as an attribute on any element and flows down the tree into
+// everything inside it, including the insides of components (dynamic scope), until something
+// closer sets it again. The standard library declares the common ones (wear, moss, light,
+// palette, biome...). This adds one that our components and the standard decor read.
+inherit property gloom: float = 0.0;   // 0 = normal, 1 = drowned in fog
 
-<!-- ===================== Palettes =====================
-  A palette is a bundle of block roles. Components ask for roles (`palette.wall`), never block ids,
-  so one palette swap reskins everything inside it. `extends` copies a palette and overrides some roles.
--->
-<palette name=hollowmere
-         wall=spruce_planks frame=stripped_dark_oak_log roof=deepslate_tile_stairs
-         stone=cobblestone floor=spruce_planks trim=dark_oak_planks post=dark_oak_fence
-         glass=glass_pane path=gravel/>
+// ===================== Palettes =====================
+// A palette is a record of block roles. Components ask for roles (palette.wall), never block ids.
+palette hollowmere {
+    wall: "spruce_planks",
+    frame: "stripped_dark_oak_log",
+    roof: "deepslate_tile_stairs",
+    stone: "cobblestone",
+    floor: "spruce_planks",
+    trim: "dark_oak_planks",
+    post: "dark_oak_fence",
+    glass: "glass_pane",
+    path: "gravel",
+}
 
-<palette name=fen_stilts extends=hollowmere
-         wall=mangrove_planks frame=mangrove_log roof=mud_brick_stairs stone=mud_bricks post=mangrove_fence/>
+palette fen_stilts extends hollowmere {
+    wall: "mangrove_planks",
+    frame: "mangrove_log",
+    roof: "mud_brick_stairs",
+    stone: "mud_bricks",
+    post: "mangrove_fence",
+}
 
-<palette name=dwarf_stone extends=hollowmere
-         wall=stone_bricks frame=polished_deepslate roof=deepslate_brick_stairs
-         stone=deepslate_bricks floor=polished_andesite trim=chiseled_stone_bricks post=iron_bars/>
+palette dwarf_stone extends hollowmere {
+    wall: "stone_bricks",
+    frame: "polished_deepslate",
+    roof: "deepslate_brick_stairs",
+    stone: "deepslate_bricks",
+    floor: "polished_andesite",
+    trim: "chiseled_stone_bricks",
+    post: "iron_bars",
+}
 
-<palette name=lighthouse_white extends=hollowmere
-         wall=smooth_quartz frame=white_terracotta stone=stone_bricks trim=red_terracotta roof=red_nether_brick_stairs/>
+palette lighthouse_white extends hollowmere {
+    wall: "smooth_quartz",
+    frame: "white_terracotta",
+    stone: "stone_bricks",
+    trim: "red_terracotta",
+    roof: "red_nether_brick_stairs",
+}
 
-<!-- ===================== Styles =====================
-  A style is a named bundle of property values, applied with `style=name` (or `style=[a b]`).
-  It is the closest thing to a CSS class, without selectors: it applies only where you write it.
-  Attributes written directly on the element win over the style.
--->
-<style name=lived_in wear=0.15 clutter=0.6 light=warm flowers=0.4/>
-<style name=abandoned wear=0.55 clutter=0.3 light=none moss=0.3 cobwebs=0.2/>
-<style name=ruined wear=0.85 clutter=0.15 light=none moss=0.5 broken=0.35 cobwebs=0.4/>
+// ===================== Styles =====================
+// A style is a named bundle of property values, applied with style={ruined} or
+// style={[ruined, coastal]}. It applies only where it is written (no selectors).
+// Attributes written on the element itself win over the style.
+style lived_in  { wear: 0.15, clutter: 0.6, light: "warm", flowers: 0.4 }
+style abandoned { wear: 0.55, clutter: 0.3, light: "none", moss: 0.3, cobwebs: 0.2 }
+style ruined    { wear: 0.85, clutter: 0.15, light: "none", moss: 0.5, broken: 0.35, cobwebs: 0.4 }
 
-<!-- ===================== Item types =====================
-  Item types are values, not elements: they are used as `type=` on <item>, in has(...), give(...), etc.
--->
-<item_type name=oswins_lantern base=lantern title="Oswin's Lantern" rarity=rare glint unique>
-  <lore>Its flame doesn't gutter in the Murk.</lore>
-  <lore>Use it on a cold wayshrine.</lore>
-</item_type>
+// ===================== Items =====================
+// An item declaration makes a new item element: <oswins_lantern/> works anywhere an item is
+// expected, the same way <bread/> does for vanilla items.
+item oswins_lantern {
+    base: "lantern",
+    title: "Oswin's Lantern",
+    lore: ["Its flame doesn't gutter in the Murk.", "Use it on a cold wayshrine."],
+    rarity: "rare",
+    glint: true,
+}
 
-<item_type name=lamp_oil base=honey_bottle title="Lamp Oil" stack=8>
-  <lore>Thick and amber. Smells of tallow.</lore>
-</item_type>
+item lamp_oil {
+    base: "honey_bottle",
+    title: "Lamp Oil",
+    lore: ["Thick and amber. Smells of tallow."],
+    stack: 8,
+}
 
-<item_type name=glowcap base=glow_berries title="Glowcap" stack=16>
-  <lore>Fen mushrooms that shine faintly in the dark.</lore>
-</item_type>
+item glowcap {
+    base: "glow_berries",
+    title: "Glowcap",
+    lore: ["Fen mushrooms that shine faintly in the dark."],
+}
 
-<item_type name=fen_glass base=amethyst_shard title="Fen-Glass Lens" rarity=uncommon unique>
-  <lore>Through it, the Murk looks like people.</lore>
-</item_type>
+item fen_glass {
+    base: "amethyst_shard",
+    title: "Fen-Glass Lens",
+    lore: ["Through it, the Murk looks like people."],
+    rarity: "uncommon",
+}
 
-<item_type name=sluice_key base=tripwire_hook title="Sluice Key" unique>
-  <lore>Stamped: UNDERDELVE WATERWORKS, No. 3</lore>
-</item_type>
+item sluice_key {
+    base: "tripwire_hook",
+    title: "Sluice Key",
+    lore: ["Stamped: UNDERDELVE WATERWORKS, No. 3"],
+}
 
-<item_type name=bell_clapper base=iron_ingot title="Bronze Clapper" rarity=rare unique>
-  <lore>Green with sea-rust. It hums when the tide turns.</lore>
-</item_type>
+item bell_clapper {
+    base: "iron_ingot",
+    title: "Bronze Clapper",
+    lore: ["Green with sea-rust. It hums when the tide turns."],
+    rarity: "rare",
+}
 
-<!-- ===================== Components ===================== -->
+// ===================== Components =====================
+// A component is a function from typed params to markup. Its kind (item, prop, room, site...)
+// is the kind of its outermost element, so a written_book root makes this an item component.
+// The markup comes first; declarations (state, handlers, functions) follow it.
 
-<!--
-  Oswin's journal pages are scattered along the road. A component of kind `item` builds an item
-  (a written book here). Its children become the page text through the default <slot/>.
--->
-<component name=journal_page kind=item>
-  <param name=n type=int doc="Page number, shown in the title."/>
-  <template>
-    <book title="Oswin's Journal, p. {n}" author="Oswin Hale">
-      <page><slot/></page>
-    </book>
-  </template>
-</component>
+component journal_page(n: int, text: text) {
+    <written_book title="Oswin's Journal, p. {n}" author="Oswin Hale" pages={[text]}/>
+}
 
-<!--
-  A lamp on a post. Its look is generated by a `build` script rather than assembled from <box>es:
-  `build` runs at compile time and places blocks in the component's own small box.
-  (0, 0, 0) is the bottom centre of that box; world coordinates never appear.
-
-  `lit` may be bound to runtime state (see <wayshrine>). Then the compiler builds the lamp
-  once per value and emits the change as a block swap when the state flips: a reactive property.
--->
-<component name=lamp_column kind=prop>
-  <param name=height type=int default=3~5/>
-  <param name=lit type=bool default=false/>
-  <script>
-    fn build(box) {
-      box.set(0, 0, 0, palette.stone)
-      for y in 1..height {
-        box.set(0, y, 0, palette.post)
-      }
-      box.set(0, height, 0, palette.trim)
-      if lit {
-        box.set(0, height + 1, 0, "lantern")
-        box.light(0, height + 1, 0, 15)
-      } else {
-        box.set(0, height + 1, 0, "soul_lantern")   // cold blue: the Murk's light
-      }
-      // Wear comes from the inherited `wear` property: a ruined column loses its cap.
-      if random() < wear * 0.5 {
-        box.clear(0, height + 1, 0)
-      }
+// A lamp on a post. There is no markup: `build` runs at compile time and places blocks in the
+// component's own small box. (0, 0, 0) is its bottom centre; world coordinates never appear.
+// A component without markup must say what it is (`-> Prop`), since there is no root to infer from.
+//
+// `lit` may be bound to runtime state (see wayshrine). Then the compiler builds the lamp once
+// per value and swaps the blocks when the state changes: a reactive property.
+component lamp_column(height: int = rand(3, 5), lit: bool = false) -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, palette.stone);
+        for y in 1..height {
+            box.set(0, y, 0, palette.post);
+        }
+        box.set(0, height, 0, palette.trim);
+        if lit {
+            box.set(0, height + 1, 0, "lantern");
+        } else {
+            box.set(0, height + 1, 0, "soul_lantern");   // cold blue: the Murk's light
+        }
+        // `wear` is inherited from wherever the lamp is placed: a ruined lamp may lose its cap.
+        if chance(wear * 0.5) {
+            box.clear(0, height + 1, 0);
+        }
     }
-  </script>
-</component>
+}
 
-<!--
-  A wayshrine: a small paved plinth with a lamp column and a bench.
-  Using Oswin's lantern on the column lights it. Lighting it sets the party's respawn point here
-  and emits `lit`, which bubbles up to the stage (which lifts its gloom) and on to the map
-  (which counts lamps).
--->
-<component name=wayshrine kind=site>
-  <param name=lit type=bool default=false doc="Already burning when the map starts."/>
-  <template>
-    <plaza size=7x7 surface={palette.stone} shape=round>
-      <!-- `burning` is this shrine's own runtime state (each shrine instance has its own). -->
-      <lamp_column at=center height=5 lit={burning} on:use=try_light/>
-      <bench at=edge facing=center/>
-      <flower_pots count=2~4 at=edge/>
+// A wayshrine: a paved plinth with a lamp column and a bench. Using Oswin's lantern on the column
+// lights it, sets the party's respawn point, and emits `lit`.
+component wayshrine(lit: bool = false) {
+    <plaza size={7x7} surface={palette.stone} shape="round">
+        <lamp_column ref="lamp" at="center" height={5} lit={burning}/>
+        <bench at="edge" facing="center"/>
+        <flower_pot at="edge" count={rand(2, 4)}/>
     </plaza>
-  </template>
 
-  <script>
-    state burning = lit      // per-instance state, starting from the param
+    // Events only leave a component if it declares them. `use` events from the lamp column
+    // stay inside; `lit` goes out to whoever placed this shrine.
+    emits lit;
 
-    fn try_light() {
-      if burning {
-        actionbar(player, "The flame burns steady.")
-        return
-      }
-      if not player.holds(oswins_lantern) {
-        actionbar(player, "The wick is cold. It needs a flame the Murk can't drown.")
-        return
-      }
-      burning = true
-      sound(here, "block.fire.ambient")
-      particles(here, "flame", count: 40, spread: 1.5)
-      wait 1s
-      checkpoint(here)       // every player respawns here from now on
-      emit lit
+    state burning: bool = lit;   // runtime state, one per shrine instance, shared by all players
+
+    // `on ref.event` handles an event from one element of this component's markup.
+    // `player` is whoever caused the event.
+    on lamp.use {
+        if burning {
+            player.actionbar("The flame burns steady.");
+            return;
+        }
+        if !player.holds(oswins_lantern) {
+            player.actionbar("The wick is cold. It needs a flame the Murk can't drown.");
+            return;
+        }
+        burning = true;
+        sound(here, "block.fire.ambient");
+        particles(here, "flame", count: 40, spread: 1.5);
+        wait 1s;
+        party.checkpoint(here);   // every player respawns here from now on
+        emit lit;
     }
-  </script>
-</component>
+}
 
-<!--
-  A Murk shade: a fog creature. Any component of kind `actor` can be placed like a mob.
-  Shades only exist while the surrounding gloom is high, because `when` is reactive:
-  when the stage is cleansed they dissolve and stop respawning.
--->
-<component name=murk_shade kind=actor>
-  <param name=count type=int default=1/>
-  <param name=respawn type=duration default=none/>
-  <!-- `a|b|c` is a seeded random choice, made once per placed instance at compile time. -->
-  <param name=true_name type=text
-         default="Agnes Tull"|"Corwin the Ferryman"|"Little Wren"|"Hob Marsh"|"Widow Pell"|"Tamsin Reed"/>
-  <template>
-    <spawner when={gloom > 0.5} count={count} respawn={respawn} leash=16>
-      <mob base=zombie title="Murk Shade" health=16 speed=1.1 silent
-           invisible_armor glow=dark_gray burns_in_daylight=false>
-        <equip head=gray_stained_glass/>
-        <effect type=invisibility hidden/>
-        <loot><item type=glowcap chance=0.3/></loot>
-      </mob>
+// A Murk shade. There is no special "mob" or "NPC" kind: entities are entities.
+// This one is a zombie in disguise. Items inside an entity go to the slot they name.
+component murk_shade(
+    count: int = 1,
+    respawn: duration? = none,
+    true_name: text = pick(["Agnes Tull", "Corwin the Ferryman", "Little Wren", "Hob Marsh", "Widow Pell"]),
+) {
+    // `when` is reactive: when the surrounding gloom lifts, the spawner shuts off and its shades dissolve.
+    <spawner when={gloom > 0.5} count={count} respawn={respawn} leash={16}>
+        <zombie ref="shade" name="Murk Shade" health={16} speed={1.1} silent
+                burns_in_daylight={false} effects={[effect("invisibility", hidden: true)]}>
+            <gray_stained_glass slot="head"/>
+            <drop chance={0.3}><glowcap/></drop>
+        </zombie>
     </spawner>
-  </template>
-  <script>
-    on spawn {
-      particles(self, "large_smoke", count: 10)
-    }
-    on death {
-      particles(self, "soul", count: 12)
-      sound(self, "entity.allay.death", pitch: 0.5)
-    }
-    // Through the Fen-Glass Lens, a shade shows who it used to be. `every` handlers run while
-    // the actor exists; the compiler folds all of them into one shared slow tick.
-    every 1s {
-      if any_player(near: self, within: 10, holding: fen_glass) {
-        show_name(self, true_name)
-      } else {
-        show_name(self, "Murk Shade")
-      }
-    }
-  </script>
-</component>
 
-<!-- A roadside dead orchard: built purely from standard-library parts. -->
-<component name=dead_orchard kind=site>
-  <param name=trees type=int default=6~9/>
-  <template>
-    <grove size=20x14 trees={trees} species=oak|birch shape=gnarled leaves={1 - gloom}>
-      <scatter count=3~5 of=hay_bale/>
-      <fence_line along=edge broken={0.3 + gloom * 0.4}/>
-      <murk_shade count=2 respawn=30s/>
+    // Handlers on an entity inside a spawner run once per spawned entity, and `shade` means that entity.
+    on shade.spawn {
+        particles(shade, "large_smoke", count: 10);
+    }
+
+    on shade.death {
+        particles(shade, "soul", count: 12);
+        sound(shade, "entity.allay.death", pitch: 0.5);
+    }
+
+    // Through the Fen-Glass Lens, a shade shows who it used to be. All `tick` handlers in the
+    // map are folded into one shared slow tick.
+    on shade.tick(1s) {
+        if party.any(near: shade, within: 10, holding: fen_glass) {
+            shade.show_name(true_name);
+        } else {
+            shade.show_name("Murk Shade");
+        }
+    }
+}
+
+// A roadside dead orchard, built only from standard-library parts.
+component dead_orchard(trees: int = rand(6, 9)) {
+    <grove size={20x14} trees={trees} species={pick(["oak", "birch"])} shape="gnarled" leaves={1.0 - gloom}>
+        {% for i in 0..rand(3, 5) %}
+            <hay_block scatter/>
+        {% endfor %}
+        <fence_line along="edge" broken={0.3 + gloom * 0.4}/>
+        <murk_shade count={2} respawn={30s}/>
     </grove>
-  </template>
-</component>
+}
