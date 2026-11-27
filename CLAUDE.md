@@ -69,7 +69,7 @@ Test speed: suite time should grow with real content, never from hangs or waste.
 - `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions
 - `docs/STYLE.md`: Rust, naming, emission, and test conventions
 - `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
-- `docs/research/`: research notes (`minecraft-tech.md` came from MCFantasyLife, verified for 26.3)
+- `docs/research/`: research notes (`minecraft-tech.md` came from MCFantasyLife; `rpg-runtime.md` covers cutscenes, dialogue, fog, block swaps, NPC talk)
 - `examples/lamplighter/`: the draft adventure the language is designed against
 
 ## Agent roster (`.claude/agents/`)

@@ -253,7 +253,7 @@ The goal is simple cutscenes written as ordinary script: `cutscene { ... }` lock
 runs its body, and restores them afterwards. Inside it: `camera.fly(from: #a, to: #b, over: 6s)`,
 `camera.look_at(x)`, `npc.walk_to(#place)`, `npc.look_at(x)`, dialogue lines, `parallel { }`.
 Places are always elements (`#village_square`), never coordinates. Feasibility in vanilla 26.3
-is being researched (`docs/research/rpg-runtime.md`); the API will shrink to what works.
+was researched in `docs/research/rpg-runtime.md`: camera moves, walking (teleport-driven), gestures and fades look doable; steering mob AI and letterboxing are not. The API will shrink to what the in-game tests confirm.
 
 ## 13. Compiler and tooling (planned)
 
@@ -288,11 +288,20 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
 - Events bubble within a component, leave only through `emits`, and slotted children bubble to their author.
 
 Not yet decided, in rough priority order:
-1. **Reactive swaps**: how big they may be and how to do them cheaply (structure templates vs `clone`). Research pending.
-2. **Dialogue UI**: clickable chat vs 26.x dialog screens; who may answer a `choose` in multiplayer
-   (draft: the player who started it). Research pending.
-3. **Cinematics**: how much is feasible (§12). Research pending.
-4. **Fog**: the Murk is the premise, and vanilla may have no per-area fog without registry content. Research pending.
+Research results: `docs/research/rpg-runtime.md` (2026-11-28; several points still unverified in-game,
+with a test list at the end). In short:
+1. **Reactive swaps: doable.** One structure template per chunk per state, holding only the changed
+   blocks, placed with `/place template` when the chunk loads. No registry content, no forceload.
+   Needs a timing test.
+2. **Dialogue UI: easy.** Inline `/dialog show` (no registry, no warning) with buttons that run
+   `/trigger`. Still to decide: who may answer a `choose` (draft: the player who started it; others' screens close).
+3. **Cinematics: mostly doable.** A spectator camera on a smoothly moved display entity, NPCs
+   moved by teleport (mannequins or no-AI mobs), `/swing`, `/rotate`, `/damage`, and fades via
+   effects, titles or a camera-overlay helmet. Not feasible: steering real mob AI, letterboxing.
+   Staged fights would have to be teleport-puppetry.
+4. **Fog: partly.** Fog colour, sky, particles and music can change per area by switching vanilla
+   biomes at runtime (`/fillbiome`, e.g. `pale_garden` for the Murk). Fog *distance* can't change
+   without registry content; darkness/blindness plus particles stand in for thick fog.
 5. **Failure and death**: draft: respawn at the last checkpoint; an encounter resets when everyone
    in it is dead or gone; bosses heal on reset.
 6. **The primitive set.** The example uses many standard components (`<grove>`, `<hall>`,
