@@ -1,0 +1,90 @@
+<!--
+  The Last Lamplighter: the root file. The compiler starts here.
+
+  Forty days ago the Murk, a living fog, rolled up out of the sea and drowned the lamps along
+  the Old Lantern Road. Oswin the lamplighter walked up the road to relight the Great Beacon at
+  Gull's Tooth and never came back. The players are his apprentices.
+
+  Every wayshrine the players relight pushes the Murk out of that stretch of road:
+  the stage changes in place, the shades stop coming, and the party respawns there.
+-->
+<map name=lamplighter title="The Last Lamplighter" max_players=4 difficulty=normal>
+
+  <!-- An import brings every component, item type, style and palette a file defines into scope.
+       Order does not matter, and imports may import each other. -->
+  <import from="lib/lamplight.rml"/>
+  <import from="stages/emberwick.rml"/>
+  <import from="stages/mirefen.rml"/>
+  <import from="stages/underdelve.rml"/>
+  <import from="stages/gulls_tooth.rml"/>
+
+  <quest name=the_road_dark title="The Road Gone Dark" main>
+    <!-- `done_when` is one of the few places that take an inline condition.
+         Allowed there: state names, quest steps, has(item), comparisons, not/and/or. -->
+    <step name=lantern  done_when=has(oswins_lantern)>Ask Mira the chandler about Oswin.</step>
+    <step name=fen      done_when={lamps_lit >= 2}>Relight the wayshrine in the Mirefen.</step>
+    <step name=delve    done_when={lamps_lit >= 3}>Find a way through the Underdelve.</step>
+    <step name=beacon   done_when=ending_chosen>Climb Gull's Tooth and find Oswin.</step>
+  </quest>
+
+  <!-- Properties set on an element flow down into everything inside it,
+       including the insides of components (dynamic scope), unless something closer overrides them.
+       `edge` is the terrain that walls in the road; it keeps the map linear without invisible walls. -->
+  <journey edge=mountains palette=hollowmere time=dusk weather=clear>
+
+    <emberwick/>
+
+    <road length=50~70 surface=cobble_road>
+      <milestone text="Mirefen, 2 leagues"/>
+      <!-- A gloomy roadside: the Murk starts right outside the village. -->
+      <with gloom=1>
+        <dead_orchard side=left/>
+        <wrecked_cart side=on/>
+      </with>
+    </road>
+
+    <mirefen/>
+
+    <road length=30~40 surface=boardwalk climb=rising/>
+
+    <underdelve/>
+
+    <road length=60~80 surface=cliff_path climb=steep edge=sea_cliffs/>
+
+    <gulls_tooth/>
+
+  </journey>
+
+  <script>
+    // Map-wide shared state: every player sees the same value (multiplayer is a party, not rivals).
+    state lamps_lit = 1          // Emberwick's shrine never went out
+    state ending_chosen = false
+
+    on start {
+      quest.start(the_road_dark)
+    }
+
+    // Every wayshrine emits `lit`; events bubble up the element tree, stage by stage, to here.
+    on lit {
+      lamps_lit += 1
+      title(players, "The Murk recedes", subtitle: "{lamps_lit} of 4 lamps burn again")
+    }
+
+    on ending(choice) {
+      ending_chosen = true
+      wait 3s
+      roll_credits(choice)
+    }
+
+    fn roll_credits(choice) {
+      fade_out(players, 2s)
+      if choice == beacon {
+        title(players, "The Beacon Burns", subtitle: "Hollowmere will never be dark again.")
+      } else {
+        title(players, "The Bell Rings", subtitle: "The drowned town sleeps. The fog goes with it.")
+      }
+      wait 6s
+      fade_in(players, 2s)
+    }
+  </script>
+</map>

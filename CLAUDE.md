@@ -1,0 +1,115 @@
+# MCRPGXML
+
+A **compiler from an XML-like markup language to Minecraft adventure maps**. LLMs (and people)
+write the source files; the compiler deterministically turns them, plus a seed, into a world
+folder with an embedded datapack. Think "HTML + CSS + Vue for RPG maps": components, inherited
+style properties, a templating layer, and an event-driven script language that compiles to
+mcfunction (or runs at compile time to generate blocks).
+
+Target: **Minecraft Java 26.3**, vanilla only (no mods, no server plugins), adventure mode,
+multiplayer with shared quest state (solo must also work).
+
+Status: **design phase.** The language is being worked out against a draft adventure in
+`examples/lamplighter/`; the notes are in `docs/LANGUAGE.md`. No compiler code yet.
+
+The user is mostly vibe-coding and is not up to date on Minecraft modding details.
+Claude maintains the repo (code, docs, agent roles, rules). Explain reasoning plainly in docs.
+
+## Language priorities (user)
+
+1. **Compositional.** Everything is a component built from smaller components, down to a small
+   set of primitives. Multiple files compile together into one map.
+2. **No coordinates and no reference graphs in source.** Position comes from where an element sits
+   in the tree (flow layout), not from numbers. Names are resolved lexically, outward through
+   enclosing elements; keep cross-references rare.
+3. **Easy for an LLM to write correctly.** One obvious way to do each thing, and compiler errors
+   that say what was expected and what is allowed there.
+4. **The generator fills in the procedural detail**; the source says what and roughly how, not every block.
+5. The syntax only *looks* like XML. Keep it simpler and stricter than XML/HTML; don't add features
+   just because XML or CSS has them.
+
+## Hard rules
+
+1. **No installs of any kind without explicit user permission.** This includes `cargo add`,
+   editing `[dependencies]` in Cargo.toml, `cargo install`, npm/pip, downloading jars,
+   rustup components. Every request must include a supply-chain risk report: maintainer(s),
+   popularity, transitive deps, build scripts / proc-macros (code run at build time), and
+   alternatives. Approval is per item; several items may be requested in one bundle.
+   Record decisions in `docs/DEPENDENCIES.md`.
+2. **Subagents never install.** They stop and report back to the main session.
+3. **Subagents do the work; the main session coordinates** (plans, delegates, reviews, talks to the user).
+   Language design that depends on the ongoing conversation with the user stays in the main session.
+4. **Version-specific details live only in the version layer** (`src/version.rs` or a `version/`
+   module): pack format, DataVersion, directory names, command/component syntax quirks.
+5. **Seed reproducibility:** same sources + same seed => byte-identical output. Randomness only
+   through our own seeded PRNG, keyed by the element's path in the tree (so editing one element
+   does not reroll unrelated ones). No `rand`, no HashMap iteration in output paths, no wall-clock time.
+6. **Never copy code verbatim from `~/GitHub/MCFantasyLife`.** It is a sibling project for a fixed
+   map; much of it is specialised or poorly designed. Use it as a reference for file formats
+   (NBT, region files, level.dat, datapack layout) and verified Minecraft facts, then write
+   clean, general code here.
+7. **Tests never hardcode world coordinates**: take them from the layout result under test.
+
+## Tests and time (user rule)
+
+Tests must not depend on wall-clock time: the machine may be suspended mid-run. Measure progress in
+game ticks / `time query` / scoreboard counters, wait on log lines or conditions, and use wall-clock
+timeouts only as generous hang guards. A timeout after a long gap means "retry", not "the game is broken".
+
+Test speed: suite time should grow with real content, never from hangs or waste.
+- Every search/retry loop in generation or layout has a hard iteration cap (no unbounded loops).
+- Unit tests use small inputs; only a few tests compile full example maps.
+- Any single unit test taking more than a few seconds, or a run far slower than the previous one,
+  is a bug to investigate, not something to wait out.
+- When the suite gets long, split it into a fast tier (run while iterating) and a full tier
+  (run before committing/merging) rather than dropping coverage.
+
+## Doc map
+
+- `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions
+- `docs/STYLE.md`: Rust, naming, emission, and test conventions
+- `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
+- `docs/research/`: research notes (`minecraft-tech.md` came from MCFantasyLife, verified for 26.3)
+- `examples/lamplighter/`: the draft adventure the language is designed against
+
+## Agent roster (`.claude/agents/`)
+
+Trimmed while there is no code; add roles (datapack engineer, world artist, QA) when the work exists.
+
+| Agent | Use when |
+|---|---|
+| `compiler-engineer` | Rust: parser, component expansion, layout, world writing, script compiler |
+| `reviewer` | Read-only review of a diff, module, or design before it is accepted |
+| `researcher` | Web research into Minecraft technical facts; writes to `docs/research/` |
+
+## Finishing a task (user rule)
+
+Fix problems you find within your task's scope before reporting; you already have the context.
+Only file a backlog follow-up when it is genuinely blocked on other work or clearly outside your
+scope - say why in the item. "Open questions" in a report are for real design decisions the user
+must make, not for unfinished work.
+
+## Git
+
+The main session may commit freely to `master` (user-approved). Subagents may commit too (user-approved):
+- Commit only when tests pass (and clippy/fmt are clean, once there is code); small, focused commits.
+- Subagents work in their own worktree and commit to its branch; the main session merges into `master`.
+- Never rewrite history (no rebase/amend/force-push) and never merge; merges are the main session's job.
+- End commit messages with the Co-Authored-By line used in this repo's history.
+
+### Worktrees (user-approved policy)
+- The main session starts implementation subagents with worktree isolation by default
+  (`.claude/worktrees/`, git-ignored), so agents don't step on each other.
+- Prefer a **fresh agent per task**. Disk is limited: after merging an agent's branch, the main
+  session removes its worktree (`git worktree remove` + `git branch -d`).
+- RAM is tight and running out breaks the user's other programs: at most ~3 agents in parallel,
+  and at most one Minecraft server at a time.
+
+## Mojang files
+
+Never download anything from Mojang (server.jar, assets, etc.); the user does that by hand
+to avoid tripping anti-bot policies. Accepting the EULA is the user's decision, not Claude's.
+This repo has no `server/` yet; ask the user before setting one up (MCFantasyLife has a 26.3
+server jar in its git-ignored `server/`).
+26.3 needs Java 25; system `java` is 21. Use the launcher's bundled runtime (no install):
+`~/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon/bin/java`

@@ -1,0 +1,128 @@
+<!--
+  Stage 2: the Mirefen. A drowned marsh crossed on a rotting boardwalk.
+  Will-o'-wisps try to lead players off the path, and drowned lurk in the pools.
+  Hesper the fen-witch trades a Fen-Glass Lens for glowcaps (players need it in the Underdelve).
+  The first cold wayshrine stands at the far end. Lighting it lifts the stage's gloom.
+-->
+
+<component name=mirefen kind=stage>
+  <template>
+    <!-- `gloom` is bound to this stage's runtime state. The compiler builds the stage's decor both ways
+         and swaps it when `cleansed` flips. Terrain shape never depends on a reactive property; only
+         decor, light, and spawners do (that keeps the swap small). -->
+    <stage biome=swamp relief=flat water=0.45 trees=willow palette=fen_stilts
+           length=140~180 path_surface=boardwalk gloom={if cleansed then 0 else 1}>
+
+      <!-- Wisps: a sequence of floating lights that drift off-road. Following them leads to a dead end
+           with a chest, a small reward for curious players. -->
+      <wisp_trail side=left length=25~35 leads_to=sunken_cache/>
+
+      <pool side=right size=14x10 depth=3>
+        <drowned_lurkers count=2~3/>
+      </pool>
+
+      <stilt_hut name=hesper_hut side=right height=4>
+        <hesper/>
+      </stilt_hut>
+
+      <!-- Glowcaps grow in a few clusters along both sides of the boardwalk. -->
+      <repeat n=4~5>
+        <glowcap_patch side=left|right/>
+      </repeat>
+
+      <ruined_chapel side=left style=ruined>
+        <murk_shade count=3 respawn=45s/>
+        <journal_page n=2 at=altar>
+          The fen was dry land once. There's a chapel here with drowned pews.
+          I heard a bell ringing under the water. No bell's rung in Hollowmere since the flood.
+        </journal_page>
+      </ruined_chapel>
+
+      <wayshrine name=fen_shrine on:lit=cleanse/>
+    </stage>
+  </template>
+
+  <script>
+    state cleansed = false
+
+    // `on:lit` on the shrine routes its event to this function. The event keeps bubbling
+    // up to the map afterwards (the map counts lamps), unless a handler calls `stop()`.
+    fn cleanse() {
+      cleansed = true
+      say_all("The fog thins. Frogs start singing somewhere in the reeds.")
+    }
+  </script>
+</component>
+
+<!-- A small dead-end site at the end of the wisp trail. -->
+<component name=sunken_cache kind=site>
+  <template>
+    <islet size=5x5>
+      <chest loot=marsh_trinkets>
+        <item type=lamp_oil count=2/>
+      </chest>
+      <dead_bush count=2/>
+    </islet>
+  </template>
+</component>
+
+<component name=glowcap_patch kind=site>
+  <template>
+    <patch size=3~5 ground=moss_block>
+      <!-- `pickup` items are collectible props; they don't respawn unless told to. -->
+      <pickup type=glowcap count=1~2 look=glow_lichen/>
+    </patch>
+  </template>
+</component>
+
+<component name=drowned_lurkers kind=actor>
+  <param name=count type=int default=2/>
+  <template>
+    <spawner count={count} trigger=near radius=6 when={gloom > 0.5}>
+      <mob base=drowned title="Fen Drowned" health=20>
+        <equip mainhand=trident chance=0.2/>
+      </mob>
+    </spawner>
+  </template>
+</component>
+
+<component name=hesper kind=actor>
+  <template>
+    <npc title="Hesper" look=witch at=hearth on:talk=talk>
+      <quest name=lens title="Through a Glass, Murkily">
+        <step name=caps done_when={count(glowcap) >= 5}>Bring Hesper five glowcaps.</step>
+        <step name=hand_in>Give them to Hesper.</step>
+        <reward><item type=fen_glass/></reward>
+      </quest>
+
+      <dialogue name=greet>
+        <say>Lamplighters. Your master came through here. Polite man. Smelled of wax.</say>
+        <say>You'll want to see the Murk for what it is before you go under the mountain.</say>
+        <say>Bring me five glowcaps and I'll grind you a lens.</say>
+      </dialogue>
+
+      <dialogue name=waiting>
+        <say>Five glowcaps. They grow by the boardwalk. Count to five.</say>
+      </dialogue>
+
+      <dialogue name=done>
+        <say>Here. Look through that in the deep places. Try not to scream.</say>
+      </dialogue>
+    </npc>
+  </template>
+
+  <script>
+    fn talk() {
+      if not quest.started(lens) {
+        play(greet)
+        quest.start(lens)
+      } else if quest.at(lens, caps) {
+        play(waiting)
+      } else if quest.at(lens, hand_in) {
+        take(glowcap, 5)
+        play(done)
+        quest.complete(lens)          // gives the reward to the party
+      }
+    }
+  </script>
+</component>

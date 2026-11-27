@@ -1,0 +1,214 @@
+<!--
+  Stage 1: Emberwick, the last lit village. It's the tutorial, the hub, and where the main quest is handed over.
+  The players arrive at dusk on the hill road, meet Mira the chandler, get Oswin's lantern, and
+  leave through the east gate. There's a side quest for Pip's lost cat.
+-->
+
+<component name=emberwick kind=stage>
+  <template>
+    <!-- A stage is a stretch of road. Its children are laid out IN ORDER along that road, like
+         paragraphs down a page. `side` says which side of the road a site sits on (left/right/on/across). -->
+    <stage biome=meadow relief=gentle_hill trees=sparse length=110~140 gloom=0>
+
+      <arrival>
+        <!-- Where the players appear. `facing=road` turns them towards the way forward. -->
+        <spawn_point facing=road/>
+        <signpost text="Emberwick" side=right/>
+      </arrival>
+
+      <village name=emberwick_village layout=hilltop walls=palisade style=lived_in>
+        <!-- A village packs its children around its first child (the square), biggest first.
+             Houses face the nearest street; streets are generated between them. -->
+        <square surface=cobblestone>
+          <wayshrine lit/>
+          <well/>
+          <notice_board>
+            <notice>MISSING: Lamplighter O. Hale. Last seen on the east road.</notice>
+            <notice>Curfew at dusk. The Murk takes the careless.</notice>
+            <notice>LOST: grey cat, answers to Biscuit. Ask Pip.</notice>
+          </notice_board>
+        </square>
+
+        <chandlery/>
+        <smithy name=smithy><bram/></smithy>
+
+        <cottage name=pips_house>
+          <pip/>
+        </cottage>
+
+        <!-- Filler: the generator furnishes these from their purpose and the inherited style. -->
+        <repeat n=4~6>
+          <cottage residents=1~2/>
+        </repeat>
+        <tavern name=the_last_wick residents=3>
+          <bard songs=[old_lantern_road]/>
+        </tavern>
+
+        <gate name=east_gate at=road_exit locked open_when=the_road_dark.lantern/>
+      </village>
+
+      <!-- Just past the gate, the gloom begins. Pip's cat is hiding here. -->
+      <with gloom=0.7>
+        <thicket side=left size=12x10>
+          <lost_cat/>
+        </thicket>
+      </with>
+    </stage>
+  </template>
+</component>
+
+<!-- ===== Mira's chandlery: a two-room shop. Rooms split the floor plan by `size` weight. ===== -->
+<component name=chandlery kind=building>
+  <template>
+    <house floors=2 size=9x11 roof=gable shop_sign="Hale & Daughter, Candles">
+      <floor>
+        <room name=shopfront size=2 door=street>
+          <counter at=wall facing=door>
+            <mira/>
+          </counter>
+          <shelf at=wall count=2~3 contents=candles/>
+          <candle_cluster count=5~8 colors=white|yellow|orange/>
+        </room>
+        <room name=workshop size=1 purpose=workshop>
+          <cauldron/>
+          <chest at=corner name=oswins_chest locked>
+            <item type=oswins_lantern/>
+            <journal_page n=1>
+              The fog came in off the sea tonight and the Gull's Tooth light was dark.
+              Forty years I've tended that beacon. I'm going up.
+              Mira, if I'm not back in three days, don't come after me.
+            </journal_page>
+          </chest>
+        </room>
+      </floor>
+      <floor purpose=bedrooms/>
+    </house>
+  </template>
+</component>
+
+<!-- ===== NPCs. An NPC is an actor with a look, a spot, and dialogue. ===== -->
+<component name=mira kind=actor>
+  <template>
+    <npc title="Mira" look=villager:plains:librarian at=behind_counter on:talk=talk>
+      <!-- A dialogue is text with choices; it doesn't do anything by itself.
+           Options name a function in this component's script via `then`. -->
+      <dialogue name=intro>
+        <say>You're the apprentices? Father said you'd come sniffing round eventually.</say>
+        <say>He went up the Lantern Road forty days ago. The Murk followed him up the hill like a dog.</say>
+        <choice>
+          <option then=give_lantern>We're going after him.</option>
+          <option then=explain_murk>What is the Murk, exactly?</option>
+          <option>Not yet.</option>
+        </choice>
+      </dialogue>
+
+      <dialogue name=murk>
+        <say>Fog that thinks. It came up out of the bay the night the beacon went out.</say>
+        <say>Lamplight hurts it. That's all anyone knows for certain.</say>
+        <choice>
+          <option then=give_lantern>Then we'll carry a lamp.</option>
+          <option>I need to think.</option>
+        </choice>
+      </dialogue>
+
+      <dialogue name=again>
+        <say when=has(oswins_lantern)>Keep that flame close. It's the only one he trusted.</say>
+        <say when={not has(oswins_lantern)}>Changed your mind?</say>
+      </dialogue>
+    </npc>
+  </template>
+
+  <script>
+    state met = false
+
+    fn talk() {
+      if not met {
+        met = true
+        play(intro)
+      } else if has(oswins_lantern) {
+        play(again)
+      } else {
+        play(intro)
+      }
+    }
+
+    fn explain_murk() {
+      play(murk)
+    }
+
+    fn give_lantern() {
+      say("Then take his lantern. It's in the back. Don't drop it in a bog.")
+      unlock(oswins_chest)              // name resolves outward: chandlery -> workshop -> chest
+      quest.hint(the_road_dark, "Oswin's lantern is in the chest in Mira's workshop.")
+    }
+  </script>
+</component>
+
+<component name=bram kind=actor>
+  <template>
+    <npc title="Bram" look=villager:plains:weaponsmith at=anvil on:talk=talk>
+      <dialogue name=hello>
+        <say>Swords won't cut fog. But they'll cut what walks in it.</say>
+      </dialogue>
+      <shop>
+        <trade give=[emerald*2] get=[iron_sword]/>
+        <trade give=[emerald*1] get=[shield]/>
+        <trade give=[glowcap*4] get=[lamp_oil*2]/>
+      </shop>
+    </npc>
+  </template>
+  <script>
+    fn talk() {
+      play(hello)
+      open_shop()
+    }
+  </script>
+</component>
+
+<!-- ===== Side quest: Pip's lost cat. It shows a quest owned by an NPC rather than by the map. ===== -->
+<component name=pip kind=actor>
+  <template>
+    <npc title="Pip" look=villager:plains:none baby at=bed on:talk=talk>
+      <quest name=biscuit title="Where's Biscuit?">
+        <step name=find>Find Pip's cat somewhere past the east gate.</step>
+        <step name=return>Bring the news back to Pip.</step>
+        <reward><item type=emerald count=3/><item type=cookie count=6/></reward>
+      </quest>
+      <dialogue name=ask>
+        <say>Biscuit ran out the gate when the fog came. Grown-ups won't go look.</say>
+        <say>You're going that way anyway, right? Right?</say>
+      </dialogue>
+      <dialogue name=thanks>
+        <say>BISCUIT! You smell like swamp. I love you.</say>
+      </dialogue>
+    </npc>
+  </template>
+  <script>
+    fn talk() {
+      if not quest.started(biscuit) {
+        play(ask)
+        quest.start(biscuit)
+      } else if quest.at(biscuit, return) {
+        play(thanks)
+        quest.complete(biscuit)
+      }
+    }
+  </script>
+</component>
+
+<component name=lost_cat kind=actor>
+  <template>
+    <npc title="Biscuit" look=cat:british_shorthair at=hidden on:talk=found when={quest.at(biscuit, find)}>
+      <ambient sound="entity.cat.stray_ambient" every=8~15s/>
+    </npc>
+  </template>
+  <script>
+    fn found() {
+      sound(self, "entity.cat.purreow")
+      particles(self, "heart", count: 5)
+      wait 1s
+      move(self, to: pips_house)      // the cat goes home; Pip's house is found by name
+      quest.advance(biscuit)
+    }
+  </script>
+</component>

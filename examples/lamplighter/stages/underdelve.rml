@@ -1,0 +1,167 @@
+<!--
+  Stage 3: the Underdelve, an old dwarven waterworks under the mountain. The road goes through it.
+  The Great Hall is flooded. Three sluice valves in three side chambers drain it.
+  The third valve's chamber is locked, and the Foreman, a Murk-possessed overseer, carries its key.
+  Seen through the Fen-Glass Lens, the shades here are the drowned townsfolk of old Hollowmere:
+  the first hint of the twist.
+-->
+
+<component name=underdelve kind=stage>
+  <template>
+    <!-- `underground` turns the road into a tunnel: the stage is carved into the mountain
+         that `edge=mountains` already put here. Children still follow the road in order. -->
+    <stage underground palette=dwarf_stone light=none length=120~150
+           gloom={if cleansed then 0.2 else 1}>
+
+      <tunnel_mouth style=abandoned>
+        <carved_face/>
+        <journal_page n=3 at=floor>
+          The dwarves dammed the sea out of the valley once. Then the dam broke, and the old town drowned.
+          They built the beacon on Gull's Tooth to watch over the graves. I never knew that.
+        </journal_page>
+      </tunnel_mouth>
+
+      <tunnel length=20~30 supports=timber>
+        <minecart_track broken=0.4/>
+        <murk_shade count=2/>
+      </tunnel>
+
+      <!-- The hub of the dungeon. The road continues out its far side, which stays underwater until drained. -->
+      <hall name=great_hall size=31x23 height=14 pillars=2x4 flooded={not drained}>
+        <!-- Branches: side rooms hang off the hall instead of following the road.
+             Each <branch> gets its own short corridor. -->
+        <branch side=left>
+          <valve_chamber valve=1/>
+        </branch>
+        <branch side=right>
+          <valve_chamber valve=2>
+            <murk_shade count=3/>
+          </valve_chamber>
+        </branch>
+        <branch side=left depth=2>
+          <foreman_office/>
+        </branch>
+        <branch side=right depth=2>
+          <valve_chamber valve=3 locked_by=sluice_key/>
+        </branch>
+      </hall>
+
+      <tunnel length=15~20 climb=rising>
+        <wayshrine name=delve_shrine on:lit=cleanse/>
+      </tunnel>
+    </stage>
+  </template>
+
+  <script>
+    state valves_open = 0
+    state drained = false
+    state cleansed = false
+
+    // Valve chambers emit `valve_opened`; one handler on the stage counts them.
+    on valve_opened {
+      valves_open += 1
+      if valves_open < 3 {
+        say_all("Somewhere, water groans through a pipe. ({valves_open} of 3)")
+        return
+      }
+      shake(great_hall, 3s)
+      sound(great_hall, "block.water.ambient", volume: 2)
+      wait 3s
+      drained = true                 // reactive: the hall's water is swapped out for the drained version
+      say_all("The Great Hall drains with a long, sucking roar.")
+    }
+
+    fn cleanse() {
+      cleansed = true
+    }
+  </script>
+</component>
+
+<!-- A side chamber with one valve wheel. Reusable: `valve` is only used for the sign text. -->
+<component name=valve_chamber kind=room>
+  <param name=valve type=int/>
+  <param name=locked_by type=item_type default=none/>
+  <template>
+    <chamber size=9x9 height=6 door=locked_door key={locked_by}>
+      <pipe_run along=wall count=2~3/>
+      <valve_wheel at=center on:use=turn/>
+      <plaque at=wall text="SLUICE {valve}"/>
+      <slot/>
+    </chamber>
+  </template>
+  <script>
+    state turned = false
+    fn turn() {
+      if turned { return }
+      turned = true
+      sound(self, "block.iron_trapdoor.open", pitch: 0.6)
+      emit valve_opened
+    }
+  </script>
+</component>
+
+<component name=foreman_office kind=room>
+  <template>
+    <chamber size=11x9 height=5 style=abandoned on:enter=ambush>
+      <desk at=wall/>
+      <bookshelf at=wall count=2/>
+      <foreman name=foreman at=center/>
+    </chamber>
+  </template>
+  <script>
+    state sprung = false
+    fn ambush() {
+      if sprung { return }
+      sprung = true
+      lock_doors(self)
+      wake(foreman)
+    }
+    on foreman_down {
+      unlock_doors(self)
+    }
+  </script>
+</component>
+
+<!-- The mini-boss. It shows an actor with a scripted fight and a key drop. -->
+<component name=foreman kind=actor>
+  <template>
+    <mob base=vindicator title="The Foreman" health=60 dormant bossbar=red>
+      <equip mainhand=iron_axe head=iron_helmet/>
+      <loot><item type=sluice_key/></loot>
+    </mob>
+  </template>
+  <script>
+    state enraged = false
+
+    on hurt {
+      if not enraged and self.health < 30 {
+        enraged = true
+        say_near("THE QUOTA. THE QUOTA MUST BE MET.")
+        effect(self, "speed", level: 1, for: 20s)
+        summon_near(self, murk_shade, count: 2)
+      }
+    }
+    on death {
+      emit foreman_down
+    }
+  </script>
+</component>
+
+<!-- The dwarven face carved over the tunnel mouth: an example of a purely generated prop. -->
+<component name=carved_face kind=prop>
+  <param name=width type=int default=9/>
+  <script>
+    fn build(box) {
+      // A crude face in the rock: two eye sockets and a mouth that is the tunnel itself.
+      let eye = palette.trim
+      box.set(-2, 6, 0, eye)
+      box.set(2, 6, 0, eye)
+      for x in -width / 2 .. width / 2 {
+        box.set(x, 8, 0, palette.frame)          // the brow
+      }
+      if random() < 0.5 {
+        box.set(0, 5, 0, palette.trim)           // sometimes a nose
+      }
+    }
+  </script>
+</component>

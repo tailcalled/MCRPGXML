@@ -1,0 +1,207 @@
+<!--
+  Stage 4: Gull's Tooth. A sea stack with a ruined lighthouse, reached by a causeway at low tide.
+  Down on the beach, a drowned bell lies half-buried; its clapper is inside the lighthouse.
+  At the top, the Murk Warden: what's left of Oswin, who tried to burn the fog out of himself.
+
+  When the Warden falls, Oswin's echo gives the party a choice:
+    - light the Great Beacon: the Murk is burned away by force (the beacon ending), or
+    - ring the drowned bell: the drowned town is laid to rest and the fog leaves with it (the bell ending).
+  Both endings finish the main quest. The bell ending needs the Fen-Glass Lens, because only
+  people who have seen the shades for what they are know to ask for it.
+-->
+
+<component name=gulls_tooth kind=stage>
+  <template>
+    <stage biome=stony_shore relief=sea_stack water=sea length=90~110
+           gloom={if laid_to_rest then 0 else 1} weather={if laid_to_rest then clear else rain}>
+
+      <causeway length=30~40 surface=cobblestone broken=0.25>
+        <murk_shade count=3 respawn=40s/>
+      </causeway>
+
+      <beach side=left size=24x12>
+        <drowned_bell name=drowned_bell/>
+        <shipwreck size=small style=ruined>
+          <chest loot=shipwreck_supply/>
+        </shipwreck>
+      </beach>
+
+      <lighthouse name=lighthouse/>
+    </stage>
+  </template>
+
+  <script>
+    state warden_down = false
+    state laid_to_rest = false
+
+    on warden_fallen {
+      warden_down = true
+      wait 4s
+      play(oswins_echo)
+    }
+
+    fn choose_beacon() {
+      light(great_beacon)                   // a component's own function, called by name
+      emit ending(beacon)
+    }
+
+    fn choose_bell() {
+      say_all("Oswin's echo points down, at the shore. At the bell.")
+      quest.hint(the_road_dark, "Ring the drowned bell on the beach.")
+    }
+
+    on bell_rung {
+      laid_to_rest = true
+      emit ending(bell)
+    }
+  </script>
+
+  <!-- A dialogue can live directly in a component, outside any NPC: then the speaker is given. -->
+  <dialogue name=oswins_echo speaker="Oswin's Echo">
+    <say>Apprentices. You climbed all this way to find a fool.</say>
+    <say>I thought if I fed the beacon enough of myself, it would burn the fog away. It did. It burned me with it.</say>
+    <say>The beacon can still do it. Light it, and the Murk burns. All of it. Everyone in it.</say>
+    <say when=has(fen_glass)>You've looked through the fen-glass. So you know who's in it.</say>
+    <choice>
+      <option then=choose_beacon>Light the beacon.</option>
+      <option then=choose_bell when=has(fen_glass)>There's another way. The bell.</option>
+    </choice>
+  </dialogue>
+</component>
+
+<!-- The lighthouse: a round tower. Floors are generated in a loop; the stairs spiral up through all of them. -->
+<component name=lighthouse kind=building>
+  <param name=floors type=int default=4~5/>
+  <template>
+    <tower shape=round radius=5 floors={floors + 1} stairs=spiral palette=lighthouse_white style=ruined>
+      <floor>
+        <room purpose=entry>
+          <journal_page n=4 at=floor>
+            The beacon won't take oil any more. It wants something else.
+            I can feel the fog pressing on the glass. I think it's crying.
+          </journal_page>
+        </room>
+      </floor>
+
+      <for var=i in={2..floors}>
+        <floor>
+          <!-- `pick` chooses one child per instance, seeded. Every floor gets a different room. -->
+          <pick>
+            <room purpose=storeroom><barrel count=2~4 loot=lighthouse_stores/></room>
+            <room purpose=bedroom><bed/><chest loot=keeper_belongings/></room>
+            <room purpose=study><bookshelf at=wall count=3/><desk at=wall/></room>
+          </pick>
+          <murk_shade count={i / 2}/>
+          <if test={i == floors}>
+            <!-- Only the top floor below the lamp room has the clapper. -->
+            <pedestal at=center>
+              <pickup type=bell_clapper/>
+            </pedestal>
+          </if>
+        </floor>
+      </for>
+
+      <!-- The lamp room is the boss arena. `on:enter` fires whenever a player steps in;
+           the handler's own state makes it a one-shot. -->
+      <floor purpose=lamp_room open_sides gallery on:enter=wake_warden>
+        <great_beacon name=great_beacon at=center/>
+        <murk_warden name=warden at=edge/>
+      </floor>
+    </tower>
+  </template>
+  <script>
+    state woken = false
+    fn wake_warden() {
+      if woken { return }
+      woken = true
+      lock_doors(self)          // nobody leaves the lamp room until the fight is over
+      wake(warden)
+    }
+    on warden_fallen {
+      unlock_doors(self)        // the event keeps bubbling up to the stage
+    }
+  </script>
+</component>
+
+<component name=great_beacon kind=prop>
+  <template>
+    <beacon_lamp size=3x3 lit={burning}/>
+  </template>
+  <script>
+    state burning = false
+    // A plain function is callable by name from elsewhere: `light(great_beacon)`.
+    fn light() {
+      burning = true
+      sound(here, "block.beacon.activate", volume: 4)
+      particles(here, "end_rod", count: 200, spread: 6)
+    }
+  </script>
+</component>
+
+<component name=drowned_bell kind=prop>
+  <template>
+    <half_buried block=bell depth=1 on:use=ring/>
+  </template>
+  <script>
+    state has_clapper = false
+    fn ring() {
+      if not has_clapper {
+        if not player.holds(bell_clapper) {
+          actionbar(player, "The bell is silent. Something's missing inside.")
+          return
+        }
+        take(bell_clapper, 1)
+        has_clapper = true
+      }
+      for k in 1..3 {
+        sound(here, "block.bell.use", volume: 6, pitch: 0.5)
+        wait 2s
+      }
+      emit bell_rung
+    }
+  </script>
+</component>
+
+<!-- The final boss. Three phases driven by health, plus a timed summon loop. -->
+<component name=murk_warden kind=actor>
+  <template>
+    <mob base=wither_skeleton title="The Murk Warden" health=240 scale=1.4 dormant
+         bossbar=white knockback_resistance=0.6>
+      <equip mainhand=stone_sword head=soul_lantern/>
+      <effect type=fire_resistance hidden/>
+    </mob>
+  </template>
+
+  <script>
+    state phase = 1
+
+    on wake {
+      say_near("Little flames. Come closer. I'm so cold.")
+      summoning()
+    }
+
+    on hurt {
+      if phase == 1 and self.health < 160 {
+        phase = 2
+        say_near("I gave it everything! EVERYTHING!")
+        effect(self, "speed", level: 1, for: forever)
+      } else if phase == 2 and self.health < 80 {
+        phase = 3
+        darkness(players, near: self, for: 6s)
+        teleport(self, to: random_edge_of(lighthouse))
+      }
+    }
+
+    // A runtime loop with waits: compiled to a scheduled state machine. It stops when the actor dies.
+    fn summoning() {
+      while self.alive {
+        wait (if phase == 3 then 8s else 15s)
+        summon_near(self, murk_shade, count: phase)
+      }
+    }
+
+    on death {
+      emit warden_fallen
+    }
+  </script>
+</component>
