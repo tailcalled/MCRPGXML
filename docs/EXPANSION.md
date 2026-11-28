@@ -131,6 +131,9 @@ as `{% if gloom > 0.50 %} ... {% else %} ... {% endif %}` with what they read.
 
 ## Open questions from expansion
 
+**Answered by the user on 2026-11-29**; the decisions are under each question, marked "Decided".
+Not all are implemented yet; see the decision log in LANGUAGE.md.
+
 Each lists the options and what is implemented now (the narrowest reading).
 
 1. **What an attribute expression sees.** `<area style={ruined} broken={wear * 0.5}>`: does
@@ -138,34 +141,59 @@ Each lists the options and what is implemented now (the narrowest reading).
    (a) inherited only; (b) after the element's styles, before its own attributes; (c) after
    everything (circular for `wear={wear + 0.1}`). **Implemented: (a)**, which also makes
    `wear={wear + 0.1}` mean "a bit more than outside".
+   **Decided: (d), a new option.** Inside a component's markup, a property name means the
+   *component's own* value, as it is where the component was placed: neither inner elements nor
+   their styles affect it. In `component c() { <outer p="1"><inner style={sets_p_to_2} x={p}/></outer> }`
+   placed as `<c p="0"/>`, `x` is 0. Properties are read lexically per component, like params.
+
 2. **Param defaults and use-site properties.** `component lamp(cap: bool = wear < 0.5)` placed
    as `<lamp wear={0.9}/>`: the default sees 0.9 (the instance's properties, including those set
    on the use), because defaults are evaluated inside the instance. The alternative is the
    properties around the use only.
+   **Decided: as implemented** (defaults see the instance's properties, including use-site ones).
+
 3. **Paths and inserted siblings.** A path segment is `name#n` by occurrence, so inserting a
    `<cottage>` before others rerolls the later cottages (not anything else). Options: (a) keep;
    (b) use `ref`/`id` as the segment when present (stable under reordering, and more readable);
    (c) key `{% for %}` iterations as their own level (`for#1[3]/cottage`). **Implemented: (a).**
+   **Decided: (b) and (c).** `ref`/`id` name the path segment when present, and `{% for %}`
+   iterations are their own level.
+
 4. **`<pick>` weights and candidates.** `<pick>` chooses uniformly among its *expanded*
    children (so a `{% for %}` inside a pick yields several candidates). Should it honour
    `weight=` (a placement property for `split` layout today)? Should the `<pick>` node stay in
    the tree (it does, with one child) or vanish like `contents`?
+   **Decided:** weights are written `pick:weight={3}` on the candidates. A `:` in an attribute
+   name means "read by the enclosing element", like `on:`. `<pick>` vanishes from the tree, and
+   `explain` notes on the chosen child that it was picked from a `<pick>` (and where).
+
 5. **Undefined attributes: property or param?** On a known element an undefined attribute
    (`relief`, `edge`, `trees` on `<area>`; `light`, `cobwebs` in styles) is treated as an
    inherited property by name; on an undefined component (`<tower shape="round">`) it stays an
    attribute. When the standard library defines these, each becomes one or the other.
+   **Decided: fine as is**: the checker already warns (placeholder) or errors (near-miss typo).
+
 6. **Joining text children.** `children: text` with several quoted strings (`<notice>"a" "b"
    </notice>`) is joined with no separator, then whitespace-collapsed. Join with a space instead?
    Whitespace collapsing applies to every non-raw string literal (attributes included), but not
    to interpolated values; raw strings are kept as written. LANGUAGE.md §2 says "in `text`
    values" only.
+   **Decided:** join with no separator, and **no whitespace collapsing at all**. A string is
+   exactly what's between the quotes, and can't contain a raw line break (error: use adjacent
+   strings or `\n`). Long text is written as adjacent strings.
+
 7. **User functions in markup.** `lit={shrine.is_lit()}` is treated as runtime (no statement
    interpreter at compile time yet), even when the function is pure. With the interpreter, a
    function using neither runtime-only features nor state could run at compile time (§10).
+   **Decided:** run at compile time when feasible (the function uses no state and no runtime-only features).
+
 8. **Random draws with runtime bounds.** `height={1~max}` with `max` a state, or `chance(p)` with
    runtime `p`, is kept as a residual (it would compile to `/random`). In an attribute that
    makes a reactive value that changes randomly; it should probably be an error. Not reported
    yet.
+   **Decided:** no effect tracking for randomness. A random draw with runtime bounds is just a
+   runtime value. (Runtime dependence *is* tracked, so layout never depends on runtime values.)
+
 9. **Overflow and rounding.** Ints and reals wrap like scoreboards instead of erroring at
    compile time; `real * real` is exact in 64 bits before flooring, but a runtime scoreboard
    implementation multiplying two hundredths values in 32 bits overflows above about 463 × 463:
@@ -173,18 +201,34 @@ Each lists the options and what is implemented now (the narrowest reading).
    scoreboard `/=` floors and `%=` is a floor modulo for negative values is from memory of the
    server code, **unverified**; it belongs in a research note. An empty random range (`5~3`) is an
    error, then drawn as `3~5`.
+   **Decided:** runtime and compile time must match exactly. `real * real` at runtime splits an
+   operand into whole and hundredths parts so the result is exact within 32 bits. Verify
+   scoreboard division and modulo rounding against the jar.
+
 10. **Slots inside templates.** `<comp>{% if x %}<oak_sign slot="sign"/>{% endif %}</comp>`: the
     checker accepts it, but only direct children are routed to slot params, so expansion reports
     an error. Options: route slotted elements from inside `{% for %}`/`{% if %}` (a list param
     collects one per iteration); or make the checker reject it.
+    **Decided: the checker rejects it.** Wrap the template in `<group slot="sign">...</group>`.
+
 11. **Reactive reads that aren't few-valued state.** Quest steps' `done={party.has(x)}` and
     `party.count(glowcap) >= 5` are runtime values (`Read::Call`), watched rather than built
     per value. In a reactive `{% if %}` or attribute they exceed §9's "state with a few values";
     nothing checks that yet (the reactive stage should).
+    **Decided:** what counts is the number of distinct values of the *result* (an `if` condition
+    is a bool: two variants), not of the inputs. Inputs that aren't state (`party.count(...)`) have
+    to be watched (polled), and that cost must be kept low.
+
 12. **A reactive component root.** `murk_shade`'s root is `{% if gloom > 0.5 %}`: the instance
     becomes a component node whose only child is a `Switch` (with no `else`), i.e. an `Entity`
     that is sometimes nothing. Fine for spawners; for something layout must reserve space for,
     the layout stage has to measure the largest case.
+    **Decided: fine.** `<spawner>` is our own zone run by datapack logic, not the vanilla spawner
+    block, and takes no blocks. For reactive things that do take space, layout reserves the
+    largest variant.
+
 13. **The test world.** LANGUAGE.md §13 says a test root that isn't a `<map>` is placed on a
     small flat default area. Expansion makes a `Test` root node with the markup root as its
     child and leaves the default area to layout.
+    **Decided: as implemented.**
+

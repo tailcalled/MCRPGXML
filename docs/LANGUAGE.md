@@ -472,3 +472,17 @@ Still open:
    runtime (`/fillbiome`, e.g. `pale_garden`). Fog distance can't, without registry content.
 4. **Scale**: about 600 to 800 blocks of route for 60 to 90 minutes of play.
 5. **The in-game test list** at the end of `docs/research/rpg-runtime.md` (camera smoothness first).
+
+2026-11-29, expansion questions (user; details in `docs/EXPANSION.md`, not all applied yet):
+- Inside a component's markup, a property name means the component's own value where it was
+  placed (lexical per component), not the value at the inner element.
+- Random picks are keyed by `ref`/`id` when present, and `{% for %}` iterations are their own path level.
+- `<pick>` candidates take `pick:weight={n}`; `<pick>` vanishes from the expanded tree. A `:` in
+  an attribute name means "read by the enclosing element" (like `on:`).
+- Strings are verbatim: no whitespace collapsing, no raw line breaks (use adjacent strings, which
+  join with no separator, or `\n`).
+- Pure user functions called from markup run at compile time.
+- Runtime arithmetic matches compile time exactly (including `real * real`).
+- `slot=` inside `{% if %}`/`{% for %}` is rejected; wrap them in `<group slot="...">`.
+- Reactive cost is the number of distinct *result* values; non-state inputs must be watched cheaply.
+
