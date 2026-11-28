@@ -54,6 +54,16 @@ element values inside expressions (`spawn_near(boss, <murk_shade count={2}/>)`).
   imports the library itself. Paths are relative to the importing file.
   `import "x.rml" as lamp;` makes the names reachable only as `lamp.wayshrine` (§7).
 - Identifiers are `snake_case`, and declared types are `PascalCase`.
+- **Keywords are fixed (reserved), not contextual**, but script and markup have separate sets:
+  - **Script keywords** can never be used as identifiers in script (variables, params, functions,
+    state, refs used from script): `import as component fn pub state let if else for in while
+    return wait until fork parallel cutscene emit on bubble test style extends enum inherit
+    property choose true false none`. (`native` too, if the prelude uses it.)
+  - **Markup names** (tags and attributes) are not affected by script keywords: `<area style={...}>`,
+    `<test_dummy for="x">` are fine. Markup's own reserved words are the template keywords inside
+    `{% %}` (`for in if elif else endif endfor`) and the attribute names the compiler gives a fixed
+    meaning to (`ref id slot style layout` and the `on:` prefix), which no component may declare as params.
+  - A ref or param that script must name can't be a script keyword; the error says so and suggests a rename.
 - Strings are `"..."`. They may span lines; in `text` values, runs of whitespace collapse to one
   space. `{expr}` inside a string interpolates; `\{`, `\"`, `\\` escape. `r"..."` is a raw string.
 
@@ -66,7 +76,7 @@ the type out when it is obvious from the value (as in Rust).
 |---|---|
 | `int`, `bool`, `text` | `3`, `true`, `"hi"`. Ints are 32-bit (Minecraft scoreboards). |
 | `real` | `0.5`, `1.25`. **Fixed-point with two decimals**, stored as `int * 100`, with the same results at compile time and at runtime. Range about ±21 million. Division and multiplication round down, as Minecraft's scoreboard division does. |
-| `duration` | `2s`, `10t` (ticks), `(8~15) * 1s` |
+| `duration` | `10t` (ticks), `2s`, `5m`, `1h`, and combinations from largest to smallest unit: `1m30s`, `1h15m`, `2s10t`. Only the last part may have decimals (`1m2.5s`). Stored as ticks. `(8~15) * 1s` |
 | `Size` | `7x7`, `31x23` (width x depth) |
 | Minecraft ids: `Block`, `ItemType`, `EntityType`, `Sound`, `Particle` | String literals checked against the 26.3 registries: `"soul_lantern"`, `"lantern[hanging=true]"`. An item component's name is also an `ItemType` (`player.holds(oswins_lantern)`). |
 | enums | `enum Ending { beacon, bell }`; written `Ending.bell`, or as a string literal `"bell"` where the type is known |
@@ -389,6 +399,8 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
   everything in expressions use dots (`lamp.hollowmere`, `<lamp.wayshrine/>`).
 - The compiler writes a recommended `server.properties` (e.g. `gamemode=adventure`) for multiplayer hosts.
 - Villager trades and job sites wait until NPCs are implemented properly.
+- Keywords are fixed, not contextual, with separate sets for script and markup.
+- Durations also take `m` and `h`, and combinations like `1m30s`.
 
 2026-11-28, follow-ups (user):
 - `layout="contents"` flattens an element's children into the parent's layout; `<group>`'s default.
