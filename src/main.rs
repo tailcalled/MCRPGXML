@@ -122,6 +122,10 @@ enum Command {
         out: PathBuf,
         #[arg(long, default_value_t = 0)]
         seed: u64,
+        /// The ground to build on: `terrain` (the real terrain engine, as `rmlc build` uses),
+        /// `flat` (the stand-in), or `hills` (rolling test ground, to check how buildings meet slopes).
+        #[arg(long, default_value = "terrain")]
+        ground: String,
     },
 }
 
@@ -278,6 +282,7 @@ fn main() -> ExitCode {
             demo,
             out,
             seed,
+            ground,
         } => {
             let views = match (demo, file) {
                 (true, _) => rml::render::demo_views(seed),
@@ -288,8 +293,38 @@ fn main() -> ExitCode {
                         eprintln!("render: {} error(s); fix them first", checked.errors());
                         return ExitCode::FAILURE;
                     }
-                    match rml::compile::compile(&checked, seed) {
-                        Ok(c) => c.views(),
+                    let hills = rml::layout::hills::Hills::default();
+                    let flat = rml::layout::ground::FlatGround;
+                    let compiled = match ground.as_str() {
+                        "terrain" => rml::compile::compile(&checked, seed),
+                        "hills" => rml::compile::compile_with(&checked, seed, &hills),
+                        "flat" => rml::compile::compile_with(&checked, seed, &flat),
+                        other => {
+                            eprintln!(
+                                "render: `--ground {other}`: the grounds are `terrain` (the default), `flat` and `hills`"
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    match compiled {
+                        Ok(c) => {
+                            let sites: Vec<_> = c
+                                .report
+                                .sites
+                                .iter()
+                                .map(|s| {
+                                    (
+                                        s.name.clone(),
+                                        rml::world::BlockBox::new(s.min, s.max),
+                                        s.floor_y,
+                                    )
+                                })
+                                .collect();
+                            c.views().and_then(|mut v| {
+                                v.extend(rml::render::site_views(&c.world, &sites, 24)?);
+                                Ok(v)
+                            })
+                        }
                         Err(diags) => {
                             for d in &diags {
                                 eprint!("{}", d.render(&checked.program.sources));

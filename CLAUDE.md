@@ -110,6 +110,7 @@ one per line), or a single `<path>`; `--depth N|all` widens the default view.
 - `docs/SCRIPT.md`: the runtime script compiler: naming, events, continuations, what is supported
 - `docs/LAYOUT.md`: `build` scripts, layout v0, realize, and their open questions
 - `docs/EXPANSION.md`: how component expansion works (properties, randomness, provenance), open questions
+- `docs/TERRAIN.md`, `docs/STRUCTURES.md`: the terrain engine and the structure library (with `std/`)
 - `docs/proposals/`: design proposals under discussion (terrain)
 - `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions
 - `docs/RENDER.md`: rendering a `World` to PNG (top-down map, oblique view, overlays) to look at output

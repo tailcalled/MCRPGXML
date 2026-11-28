@@ -16,6 +16,7 @@
 pub mod block_states;
 pub mod chunk;
 pub mod commands;
+pub mod families;
 pub mod level;
 pub mod looks;
 pub mod registries;

@@ -8,6 +8,7 @@
 // changes in place, the shades stop coming, and the party respawns there.
 
 // Imports are per file and resolved statically, relative to this file.
+import "std/places.rml";
 import "lib/lamplight.rml";
 import "lib/quests.rml";
 import "areas/emberwick.rml";

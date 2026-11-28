@@ -134,6 +134,7 @@ pub fn namespace(name: &str) -> String {
 
 struct Realizer<'c> {
     world: World,
+    ground: &'c dyn Ground,
     initial: &'c Initial,
     builds: &'c Builds,
     rng: Rng,
@@ -175,6 +176,7 @@ pub fn realize_with(
     let biome = prop_id(map, "biome").unwrap_or_else(|| "plains".into());
     let mut r = Realizer {
         world: World::new(&biome),
+        ground,
         initial,
         builds,
         rng: Rng::new(seed).fork("realize"),
@@ -202,8 +204,10 @@ pub fn realize_with(
         }
     }
     for p in &nodes {
-        if let Thing::Reserved { name } = &p.thing {
-            r.outline(p, name, ground);
+        match &p.thing {
+            Thing::Reserved { name } => r.outline(p, name, ground),
+            Thing::Paving(pv) => r.paving(p, pv),
+            _ => {}
         }
     }
     for p in &nodes {
@@ -347,7 +351,8 @@ impl Realizer<'_> {
             Thing::Built => self.built(p),
             Thing::Entity => self.entity(p),
             Thing::Marker { name, lines } => self.marker(p, name, lines),
-            Thing::Reserved { .. } | Thing::Container | Thing::Area => {}
+            Thing::Shell(plan) => self.shell(p, plan),
+            Thing::Reserved { .. } | Thing::Container | Thing::Area | Thing::Paving(_) => {}
         }
     }
 
@@ -364,6 +369,9 @@ impl Realizer<'_> {
                 },
             ),
             Some(_) => self.world.place(pos, state, BlockEntity::container([])),
+            None if crate::version::chunk::plain_block_entity(state.id()).is_some() => {
+                self.world.place(pos, state, BlockEntity::Plain)
+            }
             None => {
                 let id = self.world.block(state);
                 self.world.set_block(pos, id)
@@ -466,6 +474,17 @@ impl Realizer<'_> {
         for (name, &pos) in &bx.marks {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
         }
+        for (&pos, lines) in &bx.signs {
+            let side = SignSide::lines(lines);
+            let be = BlockEntity::Sign {
+                front: side.clone(),
+                back: side,
+                waxed: true,
+            };
+            if let Err(e) = self.world.set_block_entity(at(pos), be) {
+                self.world_error(p.inst, &e);
+            }
+        }
         if let Some((pos, state)) = top {
             self.drawn.push(Drawn {
                 path: p.path.clone(),
@@ -476,6 +495,92 @@ impl Realizer<'_> {
                 line: None,
             });
         }
+    }
+
+    /// Blocks drawn in a structure's own frame (`w0` x `d0` unturned, y relative to `stand`),
+    /// turned and placed like `build` output. Returns where each local position went.
+    fn draw_local(
+        &mut self,
+        p: &Placed<'_>,
+        (w0, d0): (i32, i32),
+        stand: i32,
+        blocks: &crate::structure::Blocks,
+    ) {
+        let turn = p.turn;
+        for (&(x, y, z), b) in &blocks.map {
+            let (cx, cz) = turn.cell(x, z, w0, d0);
+            let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
+            match BlockState::parse(b) {
+                Ok(state) => {
+                    let state = rotate(&state, turn);
+                    self.set(p.inst, pos, &state);
+                }
+                Err(e) => self.diags.push(Diagnostic::error(p.inst.span, e)),
+            }
+        }
+    }
+
+    /// The ground's stand level at a local column of a turned structure, relative to `stand`.
+    fn local_ground(
+        &self,
+        p: &Placed<'_>,
+        (w0, d0): (i32, i32),
+        stand: i32,
+    ) -> impl Fn(i32, i32) -> i32 + '_ {
+        let (turn, min, ground) = (p.turn, p.min, self.ground);
+        move |x, z| {
+            let (cx, cz) = turn.cell(x, z, w0, d0);
+            ground.stand_y(min.x + cx, min.z + cz) - stand
+        }
+    }
+
+    /// A building's shell (`structure::shell`), over the real ground.
+    fn shell(&mut self, p: &Placed<'_>, plan: &crate::structure::plan::Plan) {
+        let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
+        let stand = p.min.y + 1;
+        let key = self.rng.fork_path(p.path.segments());
+        let drawn = {
+            let g = self.local_ground(p, plan.size, stand);
+            crate::structure::shell::draw(plan, &style, &g, &key)
+        };
+        self.draw_local(p, plan.size, stand, &drawn.blocks);
+        let (w0, d0) = plan.size;
+        for ((x, y, z), lines) in &drawn.signs {
+            let (cx, cz) = p.turn.cell(*x, *z, w0, d0);
+            let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
+            let side = SignSide::lines(lines);
+            let be = BlockEntity::Sign {
+                front: side.clone(),
+                back: side,
+                waxed: true,
+            };
+            if let Err(e) = self.world.set_block_entity(pos, be) {
+                self.world_error(p.inst, &e);
+            }
+        }
+        let top = drawn.blocks.bounds().map_or(p.min, |(_, hi)| {
+            BlockPos::new(p.min.x, stand + hi.1, p.min.z)
+        });
+        self.drawn.push(Drawn {
+            path: p.path.clone(),
+            kind: DrawnKind::Built,
+            pos: top,
+            id: "minecraft:building".into(),
+            state: format!("building {}x{}", plan.body.w(), plan.body.d()),
+            line: None,
+        });
+    }
+
+    /// A cluster's streets and enclosure, on the ground.
+    fn paving(&mut self, p: &Placed<'_>, pv: &crate::structure::paving::Paving) {
+        let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
+        let stand = p.min.y + 1;
+        let key = self.rng.fork_path(p.path.segments());
+        let blocks = {
+            let g = self.local_ground(p, pv.size, stand);
+            crate::structure::paving::draw(pv, &style, &g, &key)
+        };
+        self.draw_local(p, pv.size, stand, &blocks);
     }
 
     fn entity(&mut self, p: &Placed<'_>) {

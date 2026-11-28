@@ -1,0 +1,202 @@
+// std/places.rml: villages and the things in and between them (docs/STRUCTURES.md).
+//
+// Everything is written facing forward (its front at -z) and laid out by its parent; paved
+// places (`square`, `plaza`) anchor what's written inside them (`at="center"`, `"edge"`...).
+
+// The gate wood (fence gates).
+inherit property palette.gate: Block = "spruce_fence_gate";
+
+// ===================== Villages =====================
+
+// A village: its first child (the square) in the middle, the other buildings packed around
+// it, biggest first, each facing the square, with streets from every door and one out of
+// the front, where a gate (`at="road_exit"`) stands. `walls`: `open`, `palisade`, `fence`
+// or `wall` around it all.
+component village(walls: Enclosure = "open",
+                  children: [Area | Site | Building | Prop | Entity | Quest] = []) {
+    <area layout="cluster" walls={walls}>{children}</area>
+}
+
+// A paved square; what's inside stands on it (anchored: `at="center"`, `"edge"`...).
+component square(size: Size = 15x13, surface: Block = palette.path,
+                 children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        for x in 0..size.w {
+            for z in 0..size.d {
+                let edge = x == 0 || z == 0 || x == size.w - 1 || z == size.d - 1;
+                let corner = (x == 0 || x == size.w - 1) && (z == 0 || z == size.d - 1);
+                if !corner {
+                    // Worn at the edges: the paving gives way to the path here and there.
+                    if edge && chance(0.35) {
+                        box.set(x, -1, z, palette.path);
+                    } else if chance(0.12) {
+                        box.set(x, -1, z, palette.stone);
+                    } else {
+                        box.set(x, -1, z, surface);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A small paved place, round or square; what's inside stands on it (anchored).
+component plaza(size: Size = 7x7, surface: Block = palette.stone, shape: text = "round",
+                children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        let r2 = size.w * size.d + 2;
+        for x in 0..size.w {
+            for z in 0..size.d {
+                let dx = 2 * x - size.w + 1;
+                let dz = 2 * z - size.d + 1;
+                if shape != "round" || dx * dx + dz * dz <= r2 {
+                    box.set(x, -1, z, if chance(0.1) { palette.path } else { surface });
+                }
+            }
+        }
+    }
+}
+
+// A well: a ring of stone round the water, two posts and a little roof.
+component well() -> Prop {
+    fn build(box: Box) {
+        for x in 0..3 {
+            for z in 0..3 {
+                if x == 1 && z == 1 {
+                    box.set(1, -1, 1, "water");
+                    box.set(1, -2, 1, "water");
+                    box.set(1, -3, 1, palette.stone);
+                } else {
+                    box.set(x, -1, z, palette.stone);
+                    box.set(x, 0, z, palette.stone);
+                }
+            }
+        }
+        box.set(1, 0, 0, palette.stone, form: "slab");
+        for y in 1..3 {
+            box.set(0, y, 1, palette.post);
+            box.set(2, y, 1, palette.post);
+        }
+        box.set(1, 2, 1, "iron_chain");
+        box.set(1, 1, 1, "lantern[hanging=true]");
+        box.roof("gable", -1, 0, 3, 2, 3);
+    }
+}
+
+// A bench to sit on, facing forward.
+component bench(length: int = 2) -> Prop {
+    fn build(box: Box) {
+        for i in 0..length {
+            box.set(i, 0, 0, palette.floor, form: "stairs", facing: "south");
+        }
+    }
+}
+
+// A post with a sign on top.
+component signpost(children: text) -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, palette.post);
+        box.set(0, 1, 0, palette.post);
+        box.sign(0, 2, 0, children);
+    }
+}
+
+// A waist-high stone by the road with a sign on its face.
+component milestone(children: text) -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 1, palette.stone);
+        box.set(0, 1, 1, palette.stone, form: "slab");
+        box.sign(0, 0, 0, children, wall: true);
+    }
+}
+
+// A notice board on two posts, under a little roof; its notices are pinned to its face.
+component notice_board(children: [Prop] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        for y in 0..3 {
+            box.set(0, y, 1, palette.frame, facing: "y");
+            box.set(4, y, 1, palette.frame, facing: "y");
+        }
+        for x in 1..4 {
+            box.set(x, 1, 1, palette.floor);
+            box.set(x, 2, 1, palette.floor);
+        }
+        for x in 0..5 {
+            box.set(x, 3, 1, palette.floor, form: "slab");
+            box.set(x, 0, 0, "air");
+        }
+    }
+}
+
+// A notice pinned to a board (a sign on the face of what's behind it).
+component notice(children: text) -> Prop {
+    fn build(box: Box) {
+        box.sign(0, 1, 0, children, wall: true);
+    }
+}
+
+// A gateway: two posts and a beam across, closed by gates while `locked`.
+component gate(locked: bool = false, width: int = 3) -> Prop {
+    fn build(box: Box) {
+        for y in 0..4 {
+            box.set(0, y, 0, palette.frame, facing: "y");
+            box.set(width + 1, y, 0, palette.frame, facing: "y");
+        }
+        for x in 0..width + 2 {
+            box.set(x, 4, 0, palette.frame, facing: "x");
+        }
+        box.set(-1, 3, 0, palette.floor, form: "stairs", facing: "east");
+        box.set(width + 2, 3, 0, palette.floor, form: "stairs", facing: "west");
+        if locked {
+            for x in 1..width + 1 {
+                box.set(x, 0, 0, palette.gate, facing: "north");
+            }
+        }
+    }
+}
+
+// A fence along the front, with a gap now and then.
+component fence_line(length: int = 6) -> Prop {
+    fn build(box: Box) {
+        for x in 0..length {
+            if !chance(wear * 0.5) {
+                box.set(x, 0, 0, palette.post);
+            }
+        }
+        box.set(0, 0, 0, palette.post);
+        box.set(length - 1, 0, 0, palette.post);
+    }
+}
+
+// A brass plaque on a wall (a sign on the face of what's behind it).
+component plaque(children: text) -> Prop {
+    fn build(box: Box) {
+        box.sign(0, 1, 0, children, wall: true);
+    }
+}
+
+// A valve wheel on a pipe.
+component valve_wheel() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, "copper_block");
+        box.set(0, 1, 0, "lightning_rod[facing=up]");
+        box.set(0, 0, -1, "lever[face=wall,facing=north]");
+    }
+}
+
+// A run of copper pipe along a wall, `count` blocks.
+component pipe_run(count: int = 3) -> Prop {
+    fn build(box: Box) {
+        for x in 0..count * 2 {
+            box.set(x, 2, 0, "lightning_rod[facing=east]");
+        }
+        box.set(0, 0, 0, "copper_block");
+        box.set(0, 1, 0, "lightning_rod[facing=up]");
+    }
+}

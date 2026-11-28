@@ -1,5 +1,7 @@
 //! `rmlc build` on the examples: `examples/tiny` builds byte-identically twice and its report
-//! matches the world; the lamplighter map builds without errors, mostly as placeholder markers.
+//! matches the world; the lamplighter map builds without errors, its village and buildings
+//! from the standard library; the village example builds byte-identically, every building
+//! drawn, without warnings.
 //! Positions come from the build report, never from constants.
 
 use std::path::{Path, PathBuf};
@@ -93,13 +95,49 @@ fn tiny_report_matches_the_world() {
 }
 
 #[test]
-fn lamplighter_builds_mostly_as_markers() {
+fn village_example_builds_every_building_reproducibly() {
+    let a = build("examples/village/map.rml", 3);
+    assert!(
+        a.diagnostics.is_empty(),
+        "{:?}",
+        a.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let buildings = a
+        .report
+        .drawn
+        .iter()
+        .filter(|d| d.id == "minecraft:building")
+        .count();
+    assert_eq!(
+        buildings, 9,
+        "tavern, smithy, house, 4 cottages, tower, chapel"
+    );
+    assert!(
+        a.report.drawn.iter().all(|d| d.kind != DrawnKind::Marker),
+        "no placeholders left"
+    );
+    let b = build("examples/village/map.rml", 3);
+    assert_eq!(a.files("w").unwrap(), b.files("w").unwrap());
+}
+
+#[test]
+fn lamplighter_builds_with_its_buildings() {
     let c = build("examples/lamplighter/map.rml", 0);
     let r = &c.report;
     let count = |k| r.drawn.iter().filter(|d| d.kind == k).count();
     let markers = count(DrawnKind::Marker);
-    assert!(markers > 50, "{markers} markers");
-    assert!(markers > count(DrawnKind::Block) + count(DrawnKind::Built));
+    // The standard library builds the village, the chapel, the hut and the lighthouse;
+    // what it doesn't define yet (terrain features, dungeon halls) is still a marker.
+    let buildings = r
+        .drawn
+        .iter()
+        .filter(|d| d.id == "minecraft:building")
+        .count();
+    assert!(buildings >= 10, "{buildings} buildings");
+    assert!(
+        markers > 0 && markers < count(DrawnKind::Block) + count(DrawnKind::Built),
+        "{markers} markers"
+    );
     assert!(count(DrawnKind::Entity) > 0, "the villagers");
     assert_eq!(r.areas.len(), 5);
     for w in r.areas.windows(2) {

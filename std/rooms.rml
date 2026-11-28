@@ -1,0 +1,314 @@
+// std/rooms.rml: furniture, and the kinds of room buildings are made of (docs/STRUCTURES.md).
+//
+// Furniture is written facing forward like everything else: its front (where you sit, open
+// it, stand at it) is the -z side, and its back the +z side, which `at="wall"` puts against
+// a wall. Blocks come from the palette roles in the forms `box.set` makes
+// (`box.set(x, y, z, palette.floor, form: "stairs", facing: "west")`), so a style reskins
+// every piece. A few things are what they are whatever the style: beds, barrels, anvils.
+
+// The cloth on tables and the like.
+inherit property palette.cloth: Block = "white_carpet";
+
+// ===================== Furniture =====================
+
+// A bed, its head against the wall. It marks `bed`, on it (a sleeper, or a child sitting up).
+component bed(color: text = "red" | "blue" | "brown" | "light_gray" | "green" | "cyan",
+              nightstand: bool = chance(0.6)) -> Prop {
+    fn build(box: Box) {
+        if color == "blue" {
+            box.set(0, 0, 0, "blue_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "blue_bed[facing=south,part=head]");
+        } else if color == "brown" {
+            box.set(0, 0, 0, "brown_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "brown_bed[facing=south,part=head]");
+        } else if color == "light_gray" {
+            box.set(0, 0, 0, "light_gray_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "light_gray_bed[facing=south,part=head]");
+        } else if color == "green" {
+            box.set(0, 0, 0, "green_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "green_bed[facing=south,part=head]");
+        } else if color == "cyan" {
+            box.set(0, 0, 0, "cyan_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "cyan_bed[facing=south,part=head]");
+        } else {
+            box.set(0, 0, 0, "red_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "red_bed[facing=south,part=head]");
+        }
+        box.mark("bed", 0, 1, 0);
+        if nightstand {
+            box.set(1, 0, 1, "barrel", facing: "up");
+            box.set(1, 1, 1, "candle[candles=1,lit=true]");
+        }
+    }
+}
+
+// A table (a post with a cloth on it) with up to two chairs, one each side.
+component table(chairs: int = 0~2) -> Prop {
+    fn build(box: Box) {
+        box.set(1, 0, 0, palette.post);
+        box.set(1, 1, 0, palette.cloth);
+        if chairs >= 1 {
+            box.set(0, 0, 0, palette.floor, form: "stairs", facing: "west");
+        }
+        if chairs >= 2 {
+            box.set(2, 0, 0, palette.floor, form: "stairs", facing: "east");
+        }
+    }
+}
+
+// A chair, its back to the wall.
+component chair() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, palette.floor, form: "stairs", facing: "south");
+    }
+}
+
+// Shelves along a wall: books, or a ledge with candles or jars.
+component shelf(count: int = 2, contents: text = "books") -> Prop {
+    fn build(box: Box) {
+        for i in 0..count {
+            if contents == "books" {
+                box.set(i, 0, 0, "bookshelf");
+                box.set(i, 1, 0, "bookshelf");
+            } else {
+                box.set(i, 0, 0, palette.floor, form: "top_slab");
+                if contents == "candles" {
+                    box.set(i, 1, 0, "candle[candles=3,lit=true]");
+                } else {
+                    box.set(i, 1, 0, if chance(0.5) { "flower_pot" } else { "decorated_pot" });
+                }
+            }
+        }
+    }
+}
+
+// A shop counter. Whoever it holds stands behind it (`at="behind"`).
+component counter(length: int = 3, children: [Entity] = []) {
+    <group>{children}</group>
+
+    fn build(box: Box) {
+        for i in 0..length {
+            box.set(i, 0, 0, palette.floor, form: "top_slab");
+        }
+        box.set(0, 1, 0, "candle[candles=2,lit=true]");
+    }
+}
+
+// A writing desk against the wall, with its chair in front.
+component desk() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 1, palette.floor, form: "top_slab");
+        box.set(1, 0, 1, palette.floor, form: "top_slab");
+        box.set(0, 1, 1, "candle[candles=1,lit=true]");
+        box.set(1, 1, 1, "flower_pot");
+        box.set(0, 0, 0, palette.floor, form: "stairs", facing: "north");
+    }
+}
+
+// A fireplace of the palette's stone with a fire in it. It marks `hearth`, in front of it.
+component hearth() -> Prop {
+    fn build(box: Box) {
+        for x in 0..3 {
+            for y in 0..3 {
+                box.set(x, y, 1, palette.stone);
+            }
+        }
+        box.set(0, 0, 0, palette.stone);
+        box.set(2, 0, 0, palette.stone);
+        box.set(1, 0, 0, "campfire[lit=true,signal_fire=false,facing=north]");
+        box.set(0, 1, 0, palette.stone, form: "stairs", facing: "east");
+        box.set(2, 1, 0, palette.stone, form: "stairs", facing: "west");
+        box.set(1, 2, 0, palette.stone, form: "top_slab");
+        box.set(1, 0, -1, "air");
+        box.mark("hearth", 1, 0, -1);
+    }
+}
+
+// A smith's forge: a lit blast furnace and a crucible of lava, against the wall.
+component forge() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, "blast_furnace[facing=north,lit=true]");
+        box.set(1, 0, 0, "lava_cauldron");
+        for x in 0..2 {
+            for y in 0..3 {
+                box.set(x, y, 1, palette.stone);
+            }
+            box.set(x, 1, 0, palette.stone, form: "slab");
+        }
+    }
+}
+
+// An anvil with room to work at it. It marks `anvil`, where the smith stands.
+component anvil_stand() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 1, "anvil[facing=east]");
+        box.set(0, 0, 0, "air");
+        box.mark("anvil", 0, 0, 0);
+    }
+}
+
+// A few lit candles on a ledge, in the given colours (`white`, `yellow`, `orange`, `red`;
+// others plain), more of them on each for a larger `count`.
+component candle_cluster(count: int = 5, colors: [text] = ["white"]) -> Prop {
+    fn build(box: Box) {
+        let i = 0;
+        for c in colors {
+            box.set(i, 0, 0, palette.floor, form: "top_slab");
+            if count > 6 {
+                box.set(i, 1, 0, if c == "yellow" { "yellow_candle[candles=4,lit=true]" }
+                    else if c == "orange" { "orange_candle[candles=4,lit=true]" }
+                    else if c == "red" { "red_candle[candles=4,lit=true]" }
+                    else if c == "white" { "white_candle[candles=4,lit=true]" }
+                    else { "candle[candles=4,lit=true]" });
+            } else {
+                box.set(i, 1, 0, if c == "yellow" { "yellow_candle[candles=2,lit=true]" }
+                    else if c == "orange" { "orange_candle[candles=2,lit=true]" }
+                    else if c == "red" { "red_candle[candles=2,lit=true]" }
+                    else if c == "white" { "white_candle[candles=2,lit=true]" }
+                    else { "candle[candles=2,lit=true]" });
+            }
+            i += 1;
+        }
+    }
+}
+
+// Pews in rows facing the front (an aisle down the middle), for a chapel.
+component pews(rows: int = 3, width: int = 2) -> Prop {
+    fn build(box: Box) {
+        for r in 0..rows {
+            for i in 0..width {
+                box.set(i, 0, 2 * r, palette.floor, form: "stairs", facing: "north");
+                box.set(width + 1 + i, 0, 2 * r, palette.floor, form: "stairs", facing: "north");
+            }
+        }
+    }
+}
+
+// An altar of the palette's stone. It marks `altar`, on top.
+component altar() -> Prop {
+    fn build(box: Box) {
+        for x in 0..3 {
+            box.set(x, 0, 0, palette.stone, form: "top_stairs", facing: "south");
+        }
+        box.set(0, 1, 0, "candle[candles=3,lit=true]");
+        box.set(2, 1, 0, "candle[candles=2,lit=true]");
+        box.mark("altar", 1, 1, 0);
+    }
+}
+
+// A stone pedestal; what's inside stands on top.
+component pedestal(children: [Prop | Entity] = []) {
+    <group layout="stack">{children}</group>
+
+    fn build(box: Box) {
+        box.set(0, 0, 0, palette.stone);
+        box.set(0, 1, 0, palette.trim);
+    }
+}
+
+
+// ===================== Rooms =====================
+// Each takes the room's `weight` (its share of the floor) and forwards the rest (`door`) to
+// the `<room>`; what's written inside goes in with the furniture.
+
+// Where people sleep.
+component bedroom(weight: int = 1, beds: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        {% for i in 0..beds %}
+            <bed at="wall"/>
+        {% endfor %}
+        <chest at="corner"/>
+        {% if chance(0.5) %}<chair at="wall"/>{% endif %}
+        {% if chance(clutter) %}<barrel at="corner"/>{% endif %}
+        {children}
+    </room>
+}
+
+// Barrels, chests and crates.
+component storeroom(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        {% for i in 0..2~4 %}
+            <barrel at="wall"/>
+        {% endfor %}
+        <chest at="corner"/>
+        {% if chance(0.5) %}<hay_block at="corner"/>{% endif %}
+        {% if chance(clutter) %}<composter at="wall"/>{% endif %}
+        {children}
+    </room>
+}
+
+// Books, a desk and a lamp.
+component study(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        <desk at="wall"/>
+        <shelf at="wall" count={2~3}/>
+        {% if chance(0.5) %}<lectern at="corner"/>{% endif %}
+        {children}
+    </room>
+}
+
+// Where the household lives: a fire, a table, a chest.
+component living_room(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        <hearth at="wall"/>
+        <table at="center"/>
+        <chest at="corner"/>
+        {% if chance(clutter) %}<barrel at="wall"/>{% endif %}
+        {children}
+    </room>
+}
+
+// A kitchen: a fire, a smoker, barrels.
+component kitchen(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        <smoker at="wall"/>
+        <barrel at="wall"/>
+        <cauldron at="corner"/>
+        {% if chance(0.5) %}<crafting_table at="wall"/>{% endif %}
+        {children}
+    </room>
+}
+
+// A workroom: a bench, a cauldron, barrels.
+component workroom(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        <crafting_table at="wall"/>
+        <cauldron at="wall"/>
+        <barrel at="corner"/>
+        {children}
+    </room>
+}
+
+// A smithy's workshop: the forge, the anvil (marking `anvil`), a grindstone.
+component forge_room(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        <forge at="wall"/>
+        <anvil_stand at="center"/>
+        <grindstone at="wall"/>
+        <barrel at="corner"/>
+        {children}
+    </room>
+}
+
+// A tavern's common room: tables, a counter with someone behind it.
+component common_room(weight: int = 1, keeper: bool = true, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        <counter at="wall">
+            {% if keeper %}<villager name="Innkeeper" profession="butcher" ai={false} at="behind"/>{% endif %}
+        </counter>
+        {% for i in 0..2~3 %}
+            <table chairs={2}/>
+        {% endfor %}
+        <barrel at="corner"/>
+        {children}
+    </room>
+}
+
+// A chapel's nave: pews facing the altar (which marks `altar`).
+component nave(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        <altar at="wall"/>
+        <pews at="center" rows={3}/>
+        {children}
+    </room>
+}

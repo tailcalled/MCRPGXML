@@ -1,6 +1,8 @@
 // Shared library for The Last Lamplighter.
 // A file sees only what it declares and what it imports itself (imports are per file).
 
+import "std/places.rml";   // the wayshrine's plaza and bench
+
 // ===================== Properties =====================
 // An inherited property can be set as an attribute on any element and flows down the tree into
 // everything inside it, including the insides of components (dynamic scope), until something

@@ -1,0 +1,390 @@
+//! Brushes, block-state fix-ups, styles and the shell, with hand-worked reference values.
+
+use super::brush::{self, RoofShape};
+use super::plan::{Door, FloorPlan, Foundation, Plan, Rect, Shape};
+use super::*;
+use crate::version::registries::RegistryKind;
+
+fn key() -> Rng {
+    Rng::new(1).fork("test")
+}
+
+/// Every block in `b` is a real 26.3 block with valid state syntax.
+fn all_real(b: &Blocks) {
+    for (p, s) in &b.map {
+        let st = BlockState::parse(s).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+        assert!(
+            RegistryKind::Block.contains(st.id()),
+            "{p:?}: `{s}` isn't a block"
+        );
+        if let Some(props) = crate::version::block_states::properties(st.id()) {
+            for (k, v) in st.properties() {
+                let ok = props
+                    .iter()
+                    .any(|(n, vals)| n == k && vals.contains(&v.as_str()));
+                assert!(ok, "{p:?}: `{s}` has no `{k}={v}`");
+            }
+        }
+    }
+}
+
+#[test]
+fn stair_corners_take_the_games_shapes() {
+    // An L of stairs: (0, 0) faces south, the one south of it faces east. Seen from (0, 0),
+    // the stairs "behind" it (in its facing) face its counter-clockwise turn: outer_left
+    // (StairBlock.getStairsShape).
+    let mut b = Blocks::default();
+    b.set((0, 0, 0), "oak_stairs[facing=south,half=bottom]");
+    b.set((0, 0, 1), "oak_stairs[facing=east,half=bottom]");
+    b.set(
+        (5, 0, 0),
+        "oak_stairs[facing=north,half=bottom,shape=inner_left]",
+    );
+    b.finish();
+    assert_eq!(
+        b.get((0, 0, 0)),
+        Some("minecraft:oak_stairs[facing=south,half=bottom,shape=outer_left]")
+    );
+    // Its neighbour has no stairs before or behind it (east, west): straight.
+    assert_eq!(
+        b.get((0, 0, 1)),
+        Some("minecraft:oak_stairs[facing=east,half=bottom,shape=straight]")
+    );
+    // A shape written explicitly stays.
+    assert_eq!(
+        b.get((5, 0, 0)),
+        Some("oak_stairs[facing=north,half=bottom,shape=inner_left]")
+    );
+}
+
+#[test]
+fn panes_and_fences_join_their_neighbours() {
+    let mut b = Blocks::default();
+    b.set((0, 0, 0), "stone_bricks");
+    b.set((1, 0, 0), "glass_pane");
+    b.set((2, 0, 0), "stone_bricks");
+    b.set((0, 0, 5), "oak_fence");
+    b.set((1, 0, 5), "oak_fence");
+    b.set((2, 0, 5), "oak_fence_gate[facing=north]");
+    b.set((0, 0, 9), "cobblestone_wall");
+    b.set((0, 0, 10), "cobblestone_wall");
+    b.finish();
+    assert_eq!(
+        b.get((1, 0, 0)),
+        Some("glass_pane[east=true,north=false,south=false,west=true]")
+    );
+    assert_eq!(
+        b.get((0, 0, 5)),
+        Some("oak_fence[east=true,north=false,south=false,west=false]")
+    );
+    assert_eq!(
+        b.get((1, 0, 5)),
+        Some("oak_fence[east=true,north=false,south=false,west=true]")
+    );
+    assert_eq!(
+        b.get((0, 0, 9)),
+        Some("cobblestone_wall[east=none,north=none,south=low,up=true,west=none]")
+    );
+    all_real(&b);
+}
+
+#[test]
+fn roofs_rise_to_a_ridge_over_the_middle() {
+    let s = Style::default();
+    // A gable 7 wide (x) and 5 deep: the ridge along x, 2 courses up, at z = 2.
+    let mut b = Blocks::default();
+    let h = brush::roof(
+        &mut b,
+        RoofShape::Gable,
+        (0, 0),
+        (6, 4),
+        10,
+        None,
+        &s,
+        &key(),
+    );
+    assert_eq!(h.len(), 35);
+    for x in 0..7 {
+        assert_eq!(
+            (0..5).map(|z| h[&(x, z)]).collect::<Vec<_>>(),
+            [10, 11, 12, 11, 10]
+        );
+    }
+    assert_eq!(
+        b.get((3, 10, 0)),
+        Some("oak_stairs[facing=south,half=bottom]")
+    );
+    assert_eq!(b.get((3, 12, 2)), Some("oak_planks"));
+    // A hip on a square is a pyramid; on a 7 x 5, a short ridge.
+    let mut b = Blocks::default();
+    let h = brush::roof(&mut b, RoofShape::Hip, (0, 0), (6, 4), 0, None, &s, &key());
+    assert_eq!(h[&(0, 0)], 0);
+    assert_eq!(h[&(3, 2)], 2);
+    assert_eq!(h[&(1, 2)], 1);
+    b.finish();
+    assert!(
+        b.get((0, 0, 0)).is_some_and(|s| s.contains("outer_")),
+        "{:?}",
+        b.get((0, 0, 0))
+    );
+    // A cone covers a disk: corners of its square are left out.
+    let mut b = Blocks::default();
+    let h = brush::roof(&mut b, RoofShape::Cone, (0, 0), (8, 8), 0, None, &s, &key());
+    assert!(!h.contains_key(&(0, 0)));
+    assert!(h.contains_key(&(4, 0)) && h[&(4, 4)] > h[&(4, 0)]);
+    all_real(&b);
+}
+
+#[test]
+fn styles_derive_forms_from_the_palette() {
+    let s = Style::from_lookup(
+        |n| match n {
+            "palette.roof" => Some("deepslate_tile_stairs".into()),
+            "palette.wall" => Some("spruce_planks".into()),
+            "palette.stone" => Some("stone_bricks".into()),
+            _ => None,
+        },
+        0.0,
+        0.0,
+    );
+    assert_eq!(s.roof_slab, "deepslate_tile_slab");
+    assert_eq!(s.roof_full, "deepslate_tiles");
+    assert_eq!(s.stone_stairs, "stone_brick_stairs");
+    assert_eq!(s.door, "spruce_door");
+    assert_eq!(s.floor, "oak_planks");
+    // A roof given as a full block gets its stairs.
+    let s = Style::from_lookup(
+        |n| (n == "palette.roof").then(|| "mud_bricks".into()),
+        0.0,
+        0.0,
+    );
+    assert_eq!(s.roof, "mud_brick_stairs");
+}
+
+#[test]
+fn weathering_follows_wear_and_moss() {
+    let fresh = Style::default();
+    let mut r = key();
+    for _ in 0..50 {
+        assert_eq!(
+            fresh.weather("cobblestone", 1.0, true, &mut r).as_deref(),
+            Some("cobblestone")
+        );
+    }
+    let old = Style {
+        wear: 0.9,
+        moss: 0.9,
+        ..Style::default()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut r = key();
+    for _ in 0..200 {
+        seen.insert(old.weather("stone_bricks", 1.0, true, &mut r));
+    }
+    assert!(seen.contains(&Some("mossy_stone_bricks".into())));
+    assert!(seen.contains(&Some("cracked_stone_bricks".into())));
+    assert!(seen.contains(&None), "badly worn spots break away");
+    // Deterministic for a key.
+    let a: Vec<_> = (0..20)
+        .map(|i| {
+            old.weather(
+                "stone_bricks",
+                1.0,
+                true,
+                &mut spot_rng(&key(), (i, 0, 0), "w"),
+            )
+        })
+        .collect();
+    let b: Vec<_> = (0..20)
+        .map(|i| {
+            old.weather(
+                "stone_bricks",
+                1.0,
+                true,
+                &mut spot_rng(&key(), (i, 0, 0), "w"),
+            )
+        })
+        .collect();
+    assert_eq!(a, b);
+}
+
+/// A two-room cottage plan, 9 x 7, door at the front.
+fn cottage() -> Plan {
+    let body = Rect::new(1, 3, 9, 9);
+    Plan {
+        size: (11, 12),
+        body,
+        shape: Shape::Rect,
+        story: 4,
+        floors: vec![FloorPlan {
+            rooms: vec![Rect::new(2, 4, 4, 8), Rect::new(6, 4, 8, 8)],
+            walls: (4..=8).map(|z| (5, z)).collect(),
+            doors: vec![
+                Door {
+                    x: 3,
+                    z: 3,
+                    dir: Dir::North,
+                    exterior: true,
+                },
+                Door {
+                    x: 5,
+                    z: 6,
+                    dir: Dir::East,
+                    exterior: false,
+                },
+            ],
+            open_sides: false,
+            gallery: false,
+        }],
+        stairs: Vec::new(),
+        roof: RoofShape::Gable,
+        overhang: 1,
+        foundation: Foundation::Auto,
+        lift: 0,
+        chimney: true,
+        lean_to: Some(Dir::East),
+        sign: Some("The Bell".into()),
+        key: 7,
+    }
+}
+
+#[test]
+fn the_shell_stands_on_the_ground_with_its_doors_and_roof() {
+    let plan = Plan {
+        lean_to: None,
+        size: (11, 12),
+        ..cottage()
+    };
+    let s = Style::default();
+    // Ground two blocks below the floor in front, level with it at the back.
+    let ground = |_x: i32, z: i32| if z < 6 { -2 } else { 0 };
+    let d = shell::draw(&plan, &s, &ground, &key());
+    all_real(&d.blocks);
+    let b = &d.blocks;
+    // The doors: two halves each.
+    assert!(
+        b.get((3, 0, 3))
+            .is_some_and(|s| s.starts_with("oak_door") && s.contains("half=lower"))
+    );
+    assert!(b.get((3, 1, 3)).is_some_and(|s| s.contains("half=upper")));
+    assert!(b.get((5, 0, 6)).is_some_and(|s| s.starts_with("oak_door")));
+    // The foundation reaches the ground at the front (surface at -3) under the walls.
+    for x in 1..=9 {
+        for y in -3..=-1 {
+            assert!(b.solid((x, y, 3)), "a gap under the front wall at {x} {y}");
+        }
+    }
+    // Steps down from the door to the ground: stairs at -1 and -2 in front, then the ground.
+    assert!(
+        b.get((3, -1, 2))
+            .is_some_and(|s| s.contains("_stairs") && s.contains("facing=south"))
+    );
+    assert!(b.get((3, -2, 1)).is_some_and(|s| s.contains("_stairs")));
+    // The interior is cleared, and a roof over everything, eaves outside the walls.
+    assert_eq!(b.get((3, 1, 5)), Some("air"));
+    for x in 0..=10 {
+        for z in 2..=10 {
+            assert!(
+                (0..20).any(|y| b.get((x, y, z)).is_some_and(|s| s.contains("stairs")
+                    || s.contains("planks")
+                    || s.contains("cobble"))),
+                "no roof over {x} {z}"
+            );
+        }
+    }
+    // The sign by the door, with its text.
+    assert_eq!(d.signs.len(), 1);
+    assert_eq!(d.signs[0].1, ["The Bell"]);
+    // Deterministic.
+    assert_eq!(d, shell::draw(&plan, &s, &ground, &key()));
+}
+
+#[test]
+fn lean_to_and_stilts() {
+    let s = Style::default();
+    let plan = Plan {
+        size: (14, 12),
+        ..cottage()
+    };
+    let d = shell::draw(&plan, &s, &|_, _| 0, &key());
+    all_real(&d.blocks);
+    // The lean-to's roof steps down away from the house, east of the east wall (x 9).
+    let roofs: Vec<i32> = (10..=12)
+        .map(|x| {
+            (0..6)
+                .rev()
+                .find(|&y| {
+                    d.blocks
+                        .get((x, y, 6))
+                        .is_some_and(|s| s.contains("stairs"))
+                })
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(roofs, [3, 2, 1]);
+    // On stilts: posts down to the ground, open between them.
+    let plan = Plan {
+        foundation: Foundation::Stilts,
+        lean_to: None,
+        size: (11, 12),
+        ..cottage()
+    };
+    let d = shell::draw(&plan, &s, &|_, _| -4, &key());
+    assert!(
+        d.blocks.get((1, -4, 3)).is_some_and(|s| s.contains("_log")),
+        "a corner post"
+    );
+    assert!(!d.blocks.solid((5, -3, 6)), "open under the middle");
+    // A ladder down from the landing in front of the door.
+    assert!((-4..=-1).any(|y| {
+        d.blocks
+            .get((3, y, 1))
+            .is_some_and(|s| s.starts_with("ladder"))
+    }));
+}
+
+#[test]
+fn box_set_forms_and_facings() {
+    use crate::expand::interp::shaped;
+    assert_eq!(
+        shaped("spruce_planks", Some("west"), Some("stairs")).unwrap(),
+        "spruce_stairs[facing=west]"
+    );
+    assert_eq!(
+        shaped("cobblestone", None, Some("top_slab")).unwrap(),
+        "cobblestone_slab[type=top]"
+    );
+    assert_eq!(
+        shaped("oak_log", Some("x"), None).unwrap(),
+        "oak_log[axis=x]"
+    );
+    assert_eq!(
+        shaped("cobblestone", None, Some("door")).unwrap(),
+        "oak_door"
+    );
+    // A block without that orientation stays as it is.
+    assert_eq!(shaped("stone", Some("y"), None).unwrap(), "stone");
+    assert!(shaped("stone", Some("sideways"), None).is_err());
+    assert!(shaped("stone", None, Some("chair")).is_err());
+}
+
+#[test]
+fn pseudo_angles_go_round_clockwise() {
+    let u = ANGLE_UNIT;
+    let pts = [
+        (5, 0),
+        (5, 5),
+        (0, 5),
+        (-5, 5),
+        (-5, 0),
+        (-5, -5),
+        (0, -5),
+        (5, -5),
+    ];
+    let a: Vec<i64> = pts.iter().map(|&(x, z)| pseudo_angle(x, z)).collect();
+    assert_eq!(
+        a,
+        [0, u / 2, u, 3 * u / 2, 2 * u, 5 * u / 2, 3 * u, 7 * u / 2]
+    );
+    assert!(a.windows(2).all(|w| w[0] < w[1]));
+}

@@ -360,11 +360,14 @@ fn spot_facing_layouts_are_deterministic() {
     assert_eq!(run(11), run(11));
 }
 
-/// The examples have no container whose spot-facing child needs a second pass: their
-/// layouts are the same with it switched off (they lay out as they did before it existed).
+/// The tiny example has no container whose spot-facing child needs a second pass: its
+/// layout is the same with it switched off (it lays out as it did before it existed). (The
+/// lamplighter map does use it now: Mira's counter faces the door of its room, a quarter
+/// turn, since rooms have the `anchor` layout.)
 #[test]
 fn the_examples_lay_out_the_same_without_a_second_pass() {
-    for rel in ["examples/tiny/map.rml", "examples/lamplighter/map.rml"] {
+    {
+        let rel = "examples/tiny/map.rml";
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
         let checked = crate::check::check_path(&path);
         assert_eq!(checked.errors(), 0, "{rel}");

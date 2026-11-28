@@ -56,13 +56,16 @@ fn lamplighter_map_imports_reach_every_area() {
     assert_eq!(
         names,
         vec![
+            "buildings.rml",
             "emberwick.rml",
             "gulls_tooth.rml",
             "lamplight.rml",
             "landforms.rml",
             "map.rml",
             "mirefen.rml",
+            "places.rml",
             "quests.rml",
+            "rooms.rml",
             "underdelve.rml"
         ]
     );

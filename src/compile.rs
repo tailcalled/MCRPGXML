@@ -45,6 +45,67 @@ pub struct BuildReport {
     pub steps: Vec<(String, String)>,
     pub state_objective: String,
     pub var_objective: String,
+    /// Buildings and villages (clusters), for close-up renders: a name, the box (the
+    /// building's footprint from its foundation's top to its roof), and its floor's y.
+    pub sites: Vec<Site>,
+}
+
+/// A building or village, for `rmlc render`'s close-ups.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Site {
+    pub name: String,
+    pub min: BlockPos,
+    pub max: BlockPos,
+    /// The ground floor's stand level (a building), for a cut-away plan.
+    pub floor_y: Option<i32>,
+}
+
+/// The buildings and clusters of a layout, in tree order.
+fn sites(layout: &Layout<'_>) -> Vec<Site> {
+    let mut out = Vec::new();
+    for p in layout.root.walk() {
+        match &p.thing {
+            Thing::Shell(_) => out.push(Site {
+                name: site_name(layout, &p.path),
+                min: p.min,
+                max: p.max(),
+                floor_y: Some(p.min.y + 1),
+            }),
+            Thing::Paving(_) => {
+                // The whole cluster: its parent node holds everything.
+                let parent = (p.path.0.len() > 1)
+                    .then(|| crate::expand::Path(p.path.0[..p.path.0.len() - 1].to_vec()));
+                if let Some(c) = parent.as_ref().and_then(|pp| layout.root.find(pp)) {
+                    out.push(Site {
+                        name: site_name(layout, &c.path),
+                        min: c.min,
+                        max: c.max(),
+                        floor_y: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A short name for a site: the nearest component around it (`cottage`), and the last
+/// segments of its path.
+fn site_name(layout: &Layout<'_>, path: &crate::expand::Path) -> String {
+    let segs: Vec<&str> = path.segments().collect();
+    // The innermost component instance on the path names it best.
+    let mut name = None;
+    for k in (1..=segs.len()).rev() {
+        let pre = crate::expand::Path(segs[..k].iter().map(|s| s.to_string()).collect());
+        if let Some(n) = layout.root.find(&pre)
+            && let crate::expand::Kind::Component { name: c, .. } = &n.inst.kind
+        {
+            name = Some(c.clone());
+            break;
+        }
+    }
+    name.unwrap_or_else(|| segs.last().copied().unwrap_or("site").to_string())
 }
 
 impl BuildReport {
@@ -99,6 +160,7 @@ impl BuildReport {
                 .collect(),
             state_objective: script.state_objective.clone(),
             var_objective: script.var_objective.clone(),
+            sites: sites(layout),
         }
     }
 

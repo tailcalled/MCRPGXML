@@ -19,10 +19,13 @@ writes, for the hand-built demo world with its layout drawn as overlays:
 | `spawn_se.png`, `spawn_nw.png` | close-ups of the spawn area from two opposite corners |
 
 It prints the files written and any blocks missing from the colour table (see below).
-`rmlc render <map.rml> --out ...` builds the map in memory and writes `top.png` and
-`oblique.png` with the layout as overlays, `terrain.png` (the bare terrain from above), and
-`area<N>_<name>_se.png` / `_nw.png` (each area of the route with 30 blocks around it, from two
-opposite corners) (`compile::Compiled::views`).
+`rmlc render <map.rml> --out <dir> [--seed N] [--ground terrain|flat|hills]` builds the map in
+memory and writes `top.png` and `oblique.png` with the layout as overlays, `terrain.png` (the
+bare terrain from above), `area<N>_<name>_se.png` / `_nw.png` (each area of the route with 30
+blocks around it, from two opposite corners) (`compile::Compiled::views`), plus close-ups of every
+building and village (`render::site_views`, up to 24): `site_NN_<name>_se.png`, `_nw.png` and
+`_plan.png` (from above, cut away just above the ground floor). The default ground is the terrain
+engine; `--ground hills` builds on rolling test ground, `--ground flat` on the flat stand-in.
 
 ## Reading the pictures
 

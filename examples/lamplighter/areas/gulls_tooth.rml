@@ -9,6 +9,8 @@
 // seen the shades for what they are know to ask for it.
 
 import "std/landforms.rml";
+import "std/buildings.rml";
+import "std/rooms.rml";
 import "../lib/lamplight.rml";
 import "../lib/quests.rml";   // the echo gives a hint for #the_road_dark
 

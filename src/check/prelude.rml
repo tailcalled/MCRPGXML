@@ -44,6 +44,12 @@ enum Difficulty { peaceful, easy, normal, hard }
 enum Rarity { common, uncommon, rare, epic }
 enum SpawnTrigger { always, near }
 enum Edge { forest, cliffs }   // what keeps players near the route: dense forest or natural cliffs
+// Buildings (docs/STRUCTURES.md).
+enum Roof { gable, hip, shed, flat, cone, open }
+enum Outline { rect, round }
+enum Stairs { auto, flight, spiral, ladder }
+enum Foundation { auto, plinth, stilts }
+enum Enclosure { open, palisade, fence, wall }
 
 // ===================== Placement properties =====================
 // Allowed on every element, read by the parent's layout or by the compiler. `ref`, `id`,
@@ -81,11 +87,23 @@ inherit property palette.path: Block = "dirt_path";
 // ===================== Native elements =====================
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Area | Quest] = []) -> Map;
-native component area(children: [Area | Site | Building | Prop | Entity | Quest] = []) -> Area;
+native component area(walls: Enclosure = Enclosure.open,
+                      children: [Area | Site | Building | Prop | Entity | Quest] = []) -> Area;
+// A building: its floors stacked, each split into its rooms; the shell (foundation, walls,
+// windows, doors, stairs, roof) is generated from the palette roles and `wear`/`moss`.
+// `size` is the outside of the walls (one that fits the rooms if left out); `story` the
+// floor-to-floor height; `lift` raises it off the ground (with `foundation="stilts"`).
+native component building(size: Size? = none, radius: int? = none, roof: Roof = Roof.gable, shape: Outline = Outline.rect,
+                          story: int = 4, stairs: Stairs = Stairs.auto,
+                          foundation: Foundation = Foundation.auto, lift: int = 0,
+                          chimney: bool = false, lean_to: bool = false,
+                          sign: text? = none, overhang: int = 1,
+                          children: [Floor] = []) -> Building;
 // <group> is transparent: its children are checked against what the parent
 // expects, and it takes the parent's kind. (Handled by the checker; this gives the params.)
-native component group(children: [Area | Site | Building | Prop | Entity] = []) -> Element;
-native component floor(children: [Room] = []) -> Floor;
+native component group(children: [Element] = []) -> Element;
+native component floor(open_sides: bool = false, gallery: bool = false,
+                       children: [Room] = []) -> Floor;
 native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
 native component spawner(count: int = 1, respawn: duration? = none, leash: int? = none,
                          trigger: SpawnTrigger = SpawnTrigger.always, radius: int? = none,
@@ -174,10 +192,23 @@ native fn Player.take(item: ItemType, count: int = 1) -> bool;  // all or nothin
 native fn Camera.fly(from: Element, to: Element, over: duration);
 native fn Camera.look_at(at: Element);
 
-native fn Box.set(x: int, y: int, z: int, block: Block);
+// `form` makes another form of the block's material ("stairs", "slab", "top_slab",
+// "top_stairs", "wall", "fence", "fence_gate", "door", "trapdoor", "log", "pressure_plate",
+// "button", "sign", "wall_sign"), `facing` turns it ("north"... "up", "down", or "x"/"y"/"z"
+// for logs): `box.set(0, 0, 0, palette.floor, form: "stairs", facing: "west")`.
+native fn Box.set(x: int, y: int, z: int, block: Block, facing: text? = none, form: text? = none);
 native fn Box.clear(x: int, y: int, z: int);
 native fn Box.mark(name: text, x: int, y: int, z: int);
 native let Box.size: Size;
+// Building helpers (docs/STRUCTURES.md): they weather by the build's `wear` and `moss`.
+native fn Box.fill(x0: int, y0: int, z0: int, x1: int, y1: int, z1: int, block: Block);
+native fn Box.wall(x0: int, z0: int, x1: int, z1: int, y: int, height: int, block: Block);
+native fn Box.roof(shape: Roof, x0: int, z0: int, x1: int, z1: int, y: int);
+native fn Box.door(x: int, y: int, z: int, facing: text = "north");
+native fn Box.window(x: int, y: int, z: int);
+native fn Box.sign(x: int, y: int, z: int, text: text, wall: bool = false);
+native let Size.w: int;
+native let Size.d: int;
 
 native fn Entity.walk_to(to: Element);
 native fn Entity.teleport_to(to: Element);

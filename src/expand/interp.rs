@@ -80,6 +80,8 @@ pub struct BoxBlock {
 pub struct BuildBox {
     pub blocks: BTreeMap<BoxPos, BoxBlock>,
     pub marks: BTreeMap<String, BoxPos>,
+    /// The text of the signs `box.sign` placed (in lines).
+    pub signs: BTreeMap<BoxPos, Vec<String>>,
 }
 
 impl BuildBox {
@@ -231,6 +233,22 @@ impl<'a> Expander<'a> {
             gave_up: false,
         };
         self.block(&mut run, body);
+        // Stair corners and fence/pane joins the game computes on placement but not on load
+        // (only for properties the build left out).
+        let mut b = crate::structure::Blocks {
+            map: run
+                .out
+                .blocks
+                .iter()
+                .map(|(p, bb)| (*p, bb.block.clone()))
+                .collect(),
+        };
+        b.finish();
+        for (p, block) in b.map {
+            if let Some(bb) = run.out.blocks.get_mut(&p) {
+                bb.block = block;
+            }
+        }
         run.out
     }
 
@@ -794,6 +812,25 @@ impl<'a> Expander<'a> {
                         let Some(block) = self.block_value(run, a) else {
                             return Flow::Abort;
                         };
+                        let mut opt = |i: usize| -> Option<Option<String>> {
+                            match arg(i) {
+                                None => Some(None),
+                                Some(a) => match self.run_eval(run, a)? {
+                                    Value::None => Some(None),
+                                    v => Some(Some(v.to_text())),
+                                },
+                            }
+                        };
+                        let (Some(facing), Some(form)) = (opt(4), opt(5)) else {
+                            return Flow::Abort;
+                        };
+                        let block = match shaped(&block, facing.as_deref(), form.as_deref()) {
+                            Ok(b) => b,
+                            Err(m) => {
+                                self.error(e.span, m);
+                                return Flow::Abort;
+                            }
+                        };
                         if run.out.blocks.len() >= MAX_BLOCKS && !run.out.blocks.contains_key(&pos)
                         {
                             self.error(
@@ -848,11 +885,191 @@ impl<'a> Expander<'a> {
                 }
                 Flow::Next
             }
+            "Box.fill" | "Box.wall" | "Box.roof" | "Box.door" | "Box.window" | "Box.sign"
+                if matches!(run.mode, Mode::Build { .. }) =>
+            {
+                self.box_helper(run, e, &func, &arg)
+            }
             _ => match self.run_eval(run, e) {
                 Some(_) => Flow::Next,
                 None => Flow::Abort,
             },
         }
+    }
+
+    /// The building helpers: `box.fill`, `box.wall`, `box.roof`, `box.door`, `box.window`
+    /// (docs/STRUCTURES.md). They read the build's palette roles and weather by its `wear`
+    /// and `moss`, keyed by the instance's path and each block's position.
+    fn box_helper(
+        &mut self,
+        run: &mut Run<'a, '_>,
+        e: &'a Expr,
+        func: &str,
+        arg: &dyn Fn(usize) -> Option<&'a Expr>,
+    ) -> Flow {
+        use crate::structure::{self, Dir, brush};
+        let int = |me: &mut Self, run: &mut Run<'a, '_>, i: usize| -> Option<i32> {
+            let a = arg(i)?;
+            let n = me.eval_int(run, a, "a box coordinate")?;
+            if !(-BOX_LIMIT..=BOX_LIMIT).contains(&n) {
+                me.diags.push(
+                    Diagnostic::error(a.span, format!("box coordinate {n} is outside the build box"))
+                        .note(format!("coordinates in `build` go from -{BOX_LIMIT} to {BOX_LIMIT}; (0, 0, 0) is the bottom centre of the component")),
+                );
+                return None;
+            }
+            Some(n)
+        };
+        let props = run.props.clone();
+        let get = |name: &str| {
+            props
+                .values()
+                .find(|p| p.name == name)
+                .map(|p| p.value.clone())
+        };
+        let real = |name: &str| match get(name) {
+            Some(Value::Real(f)) => f64::from(f.0) / 100.0,
+            Some(Value::Int(n)) => f64::from(n),
+            _ => 0.0,
+        };
+        let style = structure::Style::from_lookup(
+            |n| match get(n)? {
+                Value::Id { id, .. } | Value::Text(id) => Some(id),
+                _ => None,
+            },
+            real("wear"),
+            real("moss"),
+        );
+        let key = self
+            .bags
+            .root()
+            .fork("box")
+            .fork_path(run.frame.path.segments())
+            .fork(&format!("{}:{}", e.span.file.0, e.span.start));
+        let mut b = structure::Blocks::default();
+        let mut ints = Vec::new();
+        let n_ints = match func {
+            "Box.fill" => 6,
+            "Box.wall" => 6,
+            "Box.roof" => 5,
+            _ => 3,
+        };
+        let first = usize::from(func == "Box.roof");
+        for i in first..first + n_ints {
+            match int(self, run, i) {
+                Some(n) => ints.push(n),
+                None => return Flow::Abort,
+            }
+        }
+        match func {
+            "Box.fill" => {
+                let Some(block) = arg(6).and_then(|a| self.block_value(run, a)) else {
+                    return Flow::Abort;
+                };
+                brush::fill(
+                    &mut b,
+                    (ints[0], ints[1], ints[2]),
+                    (ints[3], ints[4], ints[5]),
+                    &block,
+                    &style,
+                    &key,
+                    true,
+                );
+            }
+            "Box.wall" => {
+                let Some(block) = arg(6).and_then(|a| self.block_value(run, a)) else {
+                    return Flow::Abort;
+                };
+                brush::wall(
+                    &mut b,
+                    (ints[0], ints[1]),
+                    (ints[2], ints[3]),
+                    ints[4],
+                    ints[5],
+                    &block,
+                    &style,
+                    &key,
+                );
+            }
+            "Box.roof" => {
+                let Some(a) = arg(0) else { return Flow::Abort };
+                let shape = match self.run_eval(run, a) {
+                    Some(v) => v.to_text(),
+                    None => return Flow::Abort,
+                };
+                let Some(shape) = brush::RoofShape::parse(&shape) else {
+                    self.error(a.span, format!("`{shape}` isn't a roof shape"));
+                    return Flow::Abort;
+                };
+                brush::roof(
+                    &mut b,
+                    shape,
+                    (ints[0], ints[1]),
+                    (ints[2], ints[3]),
+                    ints[4],
+                    None,
+                    &style,
+                    &key,
+                );
+            }
+            "Box.door" => {
+                let facing = match arg(3) {
+                    Some(a) => match self.run_eval(run, a) {
+                        Some(v) => v.to_text(),
+                        None => return Flow::Abort,
+                    },
+                    None => "north".into(),
+                };
+                let Some(d) = Dir::parse(&facing) else {
+                    self.error(
+                        arg(3).map_or(e.span, |a| a.span),
+                        format!("a door faces `north`, `east`, `south` or `west`, not `{facing}`"),
+                    );
+                    return Flow::Abort;
+                };
+                brush::door(&mut b, (ints[0], ints[1], ints[2]), d, &style.door, "left");
+            }
+            "Box.sign" => {
+                let text = match arg(3).map(|a| self.run_eval(run, a)) {
+                    Some(Some(v)) => v.to_text(),
+                    _ => return Flow::Abort,
+                };
+                let wall = match arg(4).map(|a| self.run_eval(run, a)) {
+                    Some(Some(Value::Bool(b))) => b,
+                    Some(None) => return Flow::Abort,
+                    _ => false,
+                };
+                let wood = crate::version::families::wood_of(&style.door).unwrap_or("oak");
+                let p = (ints[0], ints[1], ints[2]);
+                // Written facing forward: readable from the front (-z).
+                if wall {
+                    b.set(p, format!("{wood}_wall_sign[facing=north]"));
+                } else {
+                    b.set(p, format!("{wood}_sign[rotation=8]"));
+                }
+                run.out.signs.insert(p, structure::shell::sign_lines(&text));
+            }
+            _ => {
+                b.set((ints[0], ints[1], ints[2]), style.glass.clone());
+            }
+        }
+        for (p, block) in b.map {
+            if run.out.blocks.len() >= MAX_BLOCKS && !run.out.blocks.contains_key(&p) {
+                self.error(
+                    e.span,
+                    format!("`build` placed more than {MAX_BLOCKS} blocks"),
+                );
+                return Flow::Abort;
+            }
+            run.out.blocks.insert(
+                p,
+                BoxBlock {
+                    block,
+                    span: e.span,
+                },
+            );
+        }
+        Flow::Next
     }
 
     /// A block argument: an id (`palette.stone`, `"lantern"`), checked against the registry.
@@ -883,6 +1100,80 @@ impl<'a> Expander<'a> {
         }
         Some(text)
     }
+}
+
+/// `block` in another `form` of its material and turned to `facing` (`box.set`'s optional
+/// arguments). A material without that form falls back to the oak one (palettes vary; the
+/// build still works).
+pub fn shaped(block: &str, facing: Option<&str>, form: Option<&str>) -> Result<String, String> {
+    use crate::version::block_states::properties;
+    use crate::version::families as fam;
+    let mut out = block.to_string();
+    let mut extra: Vec<(&str, &str)> = Vec::new();
+    if let Some(form) = form {
+        let base = fam::base(block);
+        let made = match form {
+            "stairs" => fam::stairs_of(base),
+            "top_stairs" => {
+                extra.push(("half", "top"));
+                fam::stairs_of(base)
+            }
+            "slab" => fam::slab_of(base),
+            "top_slab" => {
+                extra.push(("type", "top"));
+                fam::slab_of(base)
+            }
+            "wall" => fam::wall_of(base),
+            "log" => fam::wood_form(base, "log").map(|l| crate::structure::with_axis(&l, "y")),
+            "fence" | "fence_gate" | "door" | "trapdoor" | "pressure_plate" | "button" | "sign"
+            | "wall_sign" => {
+                fam::wood_form(base, form).or_else(|| fam::wood_form("oak_planks", form))
+            }
+            other => {
+                return Err(format!(
+                    "`{other}` isn't a block form; use one of stairs, top_stairs, slab, top_slab, wall, log, fence, fence_gate, door, trapdoor, pressure_plate, button, sign, wall_sign"
+                ));
+            }
+        };
+        out = made
+            .or_else(|| match form {
+                "stairs" | "top_stairs" => Some("oak_stairs".into()),
+                "slab" | "top_slab" => Some("oak_slab".into()),
+                "wall" => Some("cobblestone_wall".into()),
+                _ => None,
+            })
+            .unwrap_or_else(|| base.to_string());
+    }
+    if let Some(f) = facing {
+        let (key, val) = match f {
+            "x" | "y" | "z" => ("axis", f),
+            "north" | "east" | "south" | "west" | "up" | "down" => ("facing", f),
+            other => {
+                return Err(format!(
+                    "`facing: \"{other}\"`: a block faces `north`, `east`, `south`, `west`, `up` or `down`, or lies along `x`, `y` or `z`"
+                ));
+            }
+        };
+        extra.push((key, val));
+    }
+    if extra.is_empty() {
+        return Ok(out);
+    }
+    let mut state = crate::world::BlockState::parse(&out).map_err(|e| format!("`{out}`: {e}"))?;
+    let props = properties(state.id());
+    for (k, v) in extra {
+        let ok = props.is_some_and(|p| p.iter().any(|(n, vals)| *n == k && vals.contains(&v)));
+        if !ok {
+            // A palette block without that orientation (`facing: "y"` on stone): as it is.
+            continue;
+        }
+        state = state.with(k, v);
+    }
+    Ok(state
+        .to_string()
+        .strip_prefix("minecraft:")
+        .map(str::to_string)
+        .unwrap_or_else(|| state.to_string()))
 }
 
 /// A value with its runtime reads replaced by their initial values (unchanged if it reads

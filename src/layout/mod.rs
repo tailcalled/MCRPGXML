@@ -27,8 +27,12 @@
 //! ground is behind [`ground::Ground`]. Only the initial state is placed ([`Initial`], the
 //! reactive seam).
 
+mod anchor;
+pub mod building;
+mod cluster;
 pub mod ground;
 mod landform;
+pub mod hills;
 mod marks;
 pub mod pack;
 mod route;
@@ -38,6 +42,8 @@ pub use route::ROAD_HALF;
 
 #[cfg(test)]
 mod spot_tests;
+#[cfg(test)]
+mod structure_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -84,13 +90,20 @@ pub enum Thing {
     Container,
     /// An `<area>` or the `<map>`: it has a road.
     Area,
+    /// A building's shell (foundation, walls, floors, stairs, roof), drawn at realize from
+    /// its plan by `structure::shell`. The building's first leaf; its floors and rooms
+    /// stand inside it.
+    Shell(std::rc::Rc<crate::structure::plan::Plan>),
+    /// A cluster's streets and enclosure, drawn on the ground (`structure::paving`). Not a
+    /// leaf: things stand on it.
+    Paving(std::rc::Rc<crate::structure::paving::Paving>),
 }
 
 impl Thing {
     pub fn is_leaf(&self) -> bool {
         matches!(
             self,
-            Thing::Block | Thing::Built | Thing::Entity | Thing::Marker { .. }
+            Thing::Block | Thing::Built | Thing::Entity | Thing::Marker { .. } | Thing::Shell(_)
         )
     }
 }
@@ -372,7 +385,8 @@ pub(crate) struct Measurer<'c> {
 }
 
 /// Elements that take no space (LANGUAGE.md §8: "Non-spatial elements take no space").
-const NON_SPATIAL: [&str; 7] = ["quest", "step", "reward", "drop", "trade", "lore", "page"];
+pub(super) const NON_SPATIAL: [&str; 7] =
+    ["quest", "step", "reward", "drop", "trade", "lore", "page"];
 
 impl<'c> Measurer<'c> {
     pub(super) fn new(initial: &'c Initial, builds: &'c Builds, rng: Rng) -> Measurer<'c> {
@@ -449,6 +463,13 @@ impl<'c> Measurer<'c> {
                 Some(form) => landform::items(self, inst, form),
                 None => Vec::new(),
             },
+            Kind::Native(n)
+                if n == "area" && self.attrs.text(inst, "layout").as_deref() == Some("cluster") =>
+            {
+                let kids = self.children_items(inst);
+                vec![self.two_pass(inst, kids, |m, kids| cluster::cluster(m, inst, kids))]
+            }
+            Kind::Native(n) if n == "building" => vec![building::measure(self, inst)],
             Kind::Native(n) if n == "area" || n == "map" => {
                 let kids = self.children_items(inst);
                 vec![self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))]
@@ -480,15 +501,57 @@ impl<'c> Measurer<'c> {
                     None => (Size3 { w: 1, h: 1, d: 1 }, 0),
                 };
                 let built = Item::leaf(inst, inst.path.clone(), Thing::Built, size, y0);
-                // A build with markup: its children stand at its marks (`at="hearth"`) or
-                // beside it.
+                // A build with markup `<group layout="anchor">`: its children are anchored
+                // in the build's footprint (a plaza, a square).
+                if let [g] = inst.children.as_slice()
+                    && g.kind == Kind::Native("group".into())
+                    && self.attrs.text(g, "layout").as_deref() == Some("anchor")
+                {
+                    let kids = self.children_items(g);
+                    return vec![self.anchored_build(inst, built, kids)];
+                }
+                // With `<group layout="stack">`: its children on top of the build (a
+                // pedestal, a table).
+                if let [g] = inst.children.as_slice()
+                    && g.kind == Kind::Native("group".into())
+                    && self.attrs.text(g, "layout").as_deref() == Some("stack")
+                {
+                    let mut kids = vec![Kid {
+                        dx: 0,
+                        dy: 0,
+                        dz: 0,
+                        item: built.clone(),
+                    }];
+                    let mut y = built.y0 + built.size.h;
+                    for k in self.children_items(g) {
+                        let t = self.facing(&k, Turn::NONE);
+                        let mut k = k.turned(t);
+                        k.at_owner = Some(inst.path.clone());
+                        let (w, d) = (k.size.w, k.size.d);
+                        let dy = y - k.y0;
+                        y += k.size.h;
+                        kids.push(Kid {
+                            dx: (built.size.w - w) / 2,
+                            dy,
+                            dz: (built.size.d - d) / 2,
+                            item: k,
+                        });
+                    }
+                    return vec![Item::container(inst, Thing::Container, kids)];
+                }
+                // A build with markup: its children stand at its marks (`at="hearth"`),
+                // behind it (`at="behind"`), or beside it.
                 let kids = self.children_items(inst);
                 if kids.is_empty() {
                     return vec![built];
                 }
-                let kids = self.two_pass(inst, kids, |m, kids| {
+                let (behind, kids): (Vec<_>, Vec<_>) = kids
+                    .into_iter()
+                    .partition(|k| self.placement(k, "at").as_deref() == Some("behind"));
+                let mut kids = self.two_pass(inst, kids, |m, kids| {
                     m.packed(inst, Some(built.clone()), kids)
                 });
+                self.place_behind(&mut kids, behind);
                 vec![Item::container(inst, Thing::Container, kids)]
             }
             Kind::Component { .. } => {
@@ -752,6 +815,75 @@ impl<'c> Measurer<'c> {
         kids
     }
 
+    /// A component with `fn build` whose markup is `<group layout="anchor">`: its children
+    /// anchored in the build's footprint (cells the build fills above ground are taken).
+    fn anchored_build<'t>(
+        &mut self,
+        inst: &'t Instance,
+        built: Item<'t>,
+        items: Vec<Item<'t>>,
+    ) -> Item<'t> {
+        let (w, d) = (built.size.w, built.size.d);
+        let mut space = anchor::Space::new(w, d);
+        if let (Some(bx), Some((lo, _))) = (
+            self.builds.boxes.get(&inst.path),
+            self.builds.extent(&inst.path),
+        ) {
+            for (&(x, y, z), b) in &bx.blocks {
+                if y >= 0 && crate::version::families::base(&b.block) != "air" {
+                    space.blocked.push((x - lo.0, z - lo.2));
+                }
+            }
+        }
+        let path = inst.path.clone();
+        let mut kids = self.two_pass(inst, items, |m, items| {
+            anchor::arrange(m, inst, &space, items, inst.tag.as_str()).0
+        });
+        for k in &mut kids {
+            k.item.at_owner = Some(path.clone());
+        }
+        kids.insert(
+            0,
+            Kid {
+                dx: 0,
+                dy: 0,
+                dz: 0,
+                item: built,
+            },
+        );
+        let mut item = Item::container(inst, Thing::Container, kids);
+        item.size.w = item.size.w.max(w);
+        item.size.d = item.size.d.max(d);
+        item
+    }
+
+    /// Things `at="behind"` a component's own build: just behind its back (+z), facing the
+    /// same way, centred; things packed beyond move back to make room.
+    fn place_behind<'t>(&mut self, kids: &mut Vec<Kid<'t>>, behind: Vec<Item<'t>>) {
+        let Some(first) = kids.first() else {
+            return;
+        };
+        let (bx, bw, bd) = (first.dx, first.item.size.w, first.dz + first.item.size.d);
+        let mut z = bd;
+        for item in behind {
+            let t = self.facing(&item, Turn::NONE);
+            let item = item.turned(t);
+            let (w, d) = (item.size.w, item.size.d);
+            for k in kids.iter_mut().skip(1) {
+                if k.dz >= z {
+                    k.dz += d;
+                }
+            }
+            kids.push(Kid {
+                dx: bx + (bw - w) / 2,
+                dy: 0,
+                dz: z,
+                item,
+            });
+            z += d;
+        }
+    }
+
     fn marker<'t>(&self, inst: &'t Instance, name: &str, lines: Vec<String>) -> Item<'t> {
         Item::leaf(
             inst,
@@ -801,6 +933,28 @@ impl<'c> Measurer<'c> {
                 }
             },
             "pack" => pack::pack(kids),
+            "anchor" => {
+                // A space just big enough: a square-ish floor that grows until all fit.
+                let area: i32 = kids.iter().map(|k| (k.size.w + 1) * (k.size.d + 1)).sum();
+                let mut side = ((f64::from(area) * 1.5).sqrt().ceil() as i32).max(
+                    kids.iter()
+                        .map(|k| k.size.w.max(k.size.d))
+                        .max()
+                        .unwrap_or(1),
+                );
+                let mut out = Vec::new();
+                for round in 0..=pack::MAX_GROW {
+                    let space = anchor::Space::new(side, side);
+                    let (placed, misfits) = anchor::anchor(self, inst, &space, kids.clone());
+                    if misfits.is_empty() || round == pack::MAX_GROW {
+                        anchor::report_misfits(self, inst, &space, &misfits, "group");
+                        out = placed;
+                        break;
+                    }
+                    side += (side / 4).max(2);
+                }
+                out
+            }
             other => {
                 let e = self
                     .fallbacks
@@ -824,7 +978,7 @@ impl<'c> Measurer<'c> {
                     span,
                     format!("layout `{name}` isn't implemented yet: its children are packed in rows ({n} container(s))"),
                 )
-                .note("layout v0 implements `route`, `contents`, `scatter`, `grid` and `stack` (docs/LAYOUT.md)"),
+                .note("layout implements `route`, `cluster` (areas), `anchor`, `contents`, `scatter`, `grid` and `stack`; buildings `stack` their floors and `split` them into rooms (docs/LAYOUT.md)"),
             );
         }
         for (name, (used, span)) in std::mem::take(&mut self.placeholder_spots) {
@@ -940,6 +1094,7 @@ fn layout_passes<'t>(
         spawn_yaw: -90.0,
         diagnostics: m.diags,
     };
+    building::settle(&mut out.root, ground);
     check_overlaps(&mut out);
     Ok(out)
 }

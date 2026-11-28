@@ -1,0 +1,324 @@
+//! Block families: how Minecraft names the variants of one material (`oak_planks` ->
+//! `oak_stairs`, `oak_slab`, `oak_door`; `stone_bricks` -> `mossy_stone_bricks`,
+//! `cracked_stone_bricks`). The structure builders (`crate::structure`) ask for a palette
+//! role's stairs, slab or worn variant through these, never by spelling block ids.
+//!
+//! Every function answers only with an id that is in the 26.3 block registry
+//! (`data/26.3/blocks.txt`), or `None`; callers fall back to the block they had. The naming
+//! rules are Minecraft's (checked against the registry by the tests below), so they live in
+//! the version layer.
+
+use super::registries::RegistryKind;
+
+/// The wood types (a `<wood>_planks` block exists for each).
+pub const WOODS: [&str; 12] = [
+    "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak",
+    "bamboo", "crimson", "warped",
+];
+
+fn block(id: String) -> Option<String> {
+    RegistryKind::Block.contains(&id).then_some(id)
+}
+
+/// The bare id: without `minecraft:` and any `[state]`.
+pub fn base(id: &str) -> &str {
+    RegistryKind::Block.base_id(id)
+}
+
+/// The material a block is a form of, with the form's suffix removed: `oak_stairs` -> `oak`,
+/// `stone_brick_slab` -> `stone_brick`, `stone_bricks` -> `stone_brick`, `oak_planks` -> `oak`.
+fn stem(id: &str) -> &str {
+    let id = base(id);
+    for suffix in [
+        "_stairs",
+        "_slab",
+        "_wall",
+        "_planks",
+        "_fence_gate",
+        "_fence",
+        "_bricks",
+        "_tiles",
+    ] {
+        if let Some(s) = id.strip_suffix(suffix) {
+            return match suffix {
+                "_bricks" | "_tiles" => &id[..id.len() - 1],
+                _ => s,
+            };
+        }
+    }
+    id
+}
+
+/// The stairs of a block's material: `oak_planks` -> `oak_stairs`, `cobblestone` ->
+/// `cobblestone_stairs`, `stone_bricks` -> `stone_brick_stairs`, `mud_bricks` ->
+/// `mud_brick_stairs`; stairs themselves are returned as they are.
+pub fn stairs_of(id: &str) -> Option<String> {
+    let b = base(id);
+    if b.ends_with("_stairs") {
+        return block(b.to_string());
+    }
+    let s = stem(b);
+    block(format!("{s}_stairs"))
+        .or_else(|| block(format!("{}_stairs", b.trim_end_matches("_block"))))
+        .or_else(|| wood_of(b).and_then(|w| block(format!("{w}_stairs"))))
+}
+
+/// The slab of a block's material (`oak_stairs` -> `oak_slab`, `deepslate_tiles` ->
+/// `deepslate_tile_slab`).
+pub fn slab_of(id: &str) -> Option<String> {
+    let b = base(id);
+    if b.ends_with("_slab") {
+        return block(b.to_string());
+    }
+    let s = stem(b);
+    block(format!("{s}_slab"))
+        .or_else(|| block(format!("{}_slab", b.trim_end_matches("_block"))))
+        .or_else(|| wood_of(b).and_then(|w| block(format!("{w}_slab"))))
+}
+
+/// The full block of a stairs' or slab's material: `oak_stairs` -> `oak_planks`,
+/// `stone_brick_stairs` -> `stone_bricks`, `cobblestone_slab` -> `cobblestone`,
+/// `deepslate_tile_stairs` -> `deepslate_tiles`, `quartz_stairs` -> `quartz_block`.
+pub fn full_of(id: &str) -> Option<String> {
+    let b = base(id);
+    let Some(s) = b
+        .strip_suffix("_stairs")
+        .or_else(|| b.strip_suffix("_slab"))
+        .or_else(|| b.strip_suffix("_wall"))
+    else {
+        return block(b.to_string());
+    };
+    block(format!("{s}_planks"))
+        .or_else(|| block(format!("{s}s")))
+        .or_else(|| block(s.to_string()))
+        .or_else(|| block(format!("{s}_block")))
+}
+
+/// The wall (`cobblestone_wall`) of a block's material.
+pub fn wall_of(id: &str) -> Option<String> {
+    let s = stem(base(id));
+    block(format!("{s}_wall"))
+}
+
+/// The wood type a wooden block is made of: `spruce_planks`, `stripped_spruce_log`,
+/// `spruce_fence` -> `spruce`.
+pub fn wood_of(id: &str) -> Option<&'static str> {
+    let b = base(id);
+    let b = b.strip_prefix("stripped_").unwrap_or(b);
+    // Longest first, so `dark_oak_planks` isn't read as `oak`.
+    let mut woods = WOODS;
+    woods.sort_by_key(|w| std::cmp::Reverse(w.len()));
+    woods.into_iter().find(|w| {
+        b.strip_prefix(w)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+    })
+}
+
+/// A wooden form (`door`, `trapdoor`, `fence`, `fence_gate`, `pressure_plate`, `button`,
+/// `sign`, `wall_sign`, `hanging_sign`, `slab`, `stairs`, `planks`, `log`) of a block's wood.
+pub fn wood_form(id: &str, form: &str) -> Option<String> {
+    let w = wood_of(id)?;
+    match form {
+        "log" => block(format!("{w}_log"))
+            .or_else(|| block(format!("{w}_stem")))
+            .or_else(|| block(format!("{w}_block"))),
+        _ => block(format!("{w}_{form}")),
+    }
+}
+
+/// The mossy variant (`cobblestone` -> `mossy_cobblestone`, `stone_brick_stairs` ->
+/// `mossy_stone_brick_stairs`).
+pub fn mossy_of(id: &str) -> Option<String> {
+    let b = base(id);
+    if b.starts_with("mossy_") {
+        return None;
+    }
+    block(format!("mossy_{b}"))
+}
+
+/// The cracked variant (`stone_bricks` -> `cracked_stone_bricks`, `deepslate_tiles` ->
+/// `cracked_deepslate_tiles`).
+pub fn cracked_of(id: &str) -> Option<String> {
+    let b = base(id);
+    if b.starts_with("cracked_") {
+        return None;
+    }
+    block(format!("cracked_{b}"))
+}
+
+/// Whether a block is a stairs block (it has `facing`, `half` and `shape`).
+pub fn is_stairs(id: &str) -> bool {
+    base(id).ends_with("_stairs")
+}
+
+/// Whether a block is a log-like pillar (it has `axis`): logs, stems, wood, pillars, basalt.
+pub fn has_axis(id: &str) -> bool {
+    super::block_states::properties(base(id)).is_some_and(|p| p.iter().any(|(k, _)| *k == "axis"))
+}
+
+/// Whether a block is a pane or bars-like connector (`glass_pane`, `iron_bars`), a fence or
+/// a wall: thin blocks that join their neighbours by the four side properties.
+pub fn is_connector(id: &str) -> bool {
+    let b = base(id);
+    b.ends_with("_pane")
+        || b == "iron_bars"
+        || b.ends_with("_fence")
+        || b.ends_with("_wall")
+        || b.ends_with("_bars")
+}
+
+/// Whether a block is (roughly) a full solid cube that fences, walls and panes join:
+/// not air, a partial block, a plant or a fixture. A heuristic by name; good enough for
+/// joining the thin blocks the builders place.
+pub fn is_full_cube(id: &str) -> bool {
+    const PARTIAL: [&str; 40] = [
+        "air",
+        "_stairs",
+        "_slab",
+        "_fence",
+        "_wall",
+        "_pane",
+        "_bars",
+        "door",
+        "_sign",
+        "torch",
+        "lantern",
+        "carpet",
+        "button",
+        "pressure_plate",
+        "ladder",
+        "vine",
+        "rail",
+        "candle",
+        "_bed",
+        "chain",
+        "banner",
+        "lever",
+        "_head",
+        "skull",
+        "flower_pot",
+        "campfire",
+        "anvil",
+        "bell",
+        "lectern",
+        "cauldron",
+        "brewing_stand",
+        "enchanting_table",
+        "chest",
+        "_sapling",
+        "flower",
+        "short_grass",
+        "fern",
+        "lichen",
+        "rod",
+        "water",
+    ];
+    let b = base(id);
+    !b.is_empty() && !PARTIAL.iter().any(|p| b.contains(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forms_of_common_materials() {
+        assert_eq!(stairs_of("oak_planks").as_deref(), Some("oak_stairs"));
+        assert_eq!(stairs_of("spruce_planks").as_deref(), Some("spruce_stairs"));
+        assert_eq!(
+            stairs_of("cobblestone").as_deref(),
+            Some("cobblestone_stairs")
+        );
+        assert_eq!(
+            stairs_of("stone_bricks").as_deref(),
+            Some("stone_brick_stairs")
+        );
+        assert_eq!(stairs_of("mud_bricks").as_deref(), Some("mud_brick_stairs"));
+        assert_eq!(slab_of("oak_stairs").as_deref(), Some("oak_slab"));
+        assert_eq!(
+            slab_of("deepslate_tile_stairs").as_deref(),
+            Some("deepslate_tile_slab")
+        );
+        assert_eq!(full_of("oak_stairs").as_deref(), Some("oak_planks"));
+        assert_eq!(
+            full_of("dark_oak_stairs").as_deref(),
+            Some("dark_oak_planks")
+        );
+        assert_eq!(
+            full_of("stone_brick_stairs").as_deref(),
+            Some("stone_bricks")
+        );
+        assert_eq!(
+            full_of("cobblestone_stairs").as_deref(),
+            Some("cobblestone")
+        );
+        assert_eq!(
+            full_of("deepslate_tile_stairs").as_deref(),
+            Some("deepslate_tiles")
+        );
+        assert_eq!(full_of("mud_brick_stairs").as_deref(), Some("mud_bricks"));
+        assert_eq!(
+            full_of("red_nether_brick_stairs").as_deref(),
+            Some("red_nether_bricks")
+        );
+        assert_eq!(full_of("quartz_stairs").as_deref(), Some("quartz_block"));
+        assert_eq!(wall_of("cobblestone").as_deref(), Some("cobblestone_wall"));
+        assert_eq!(wall_of("stone_bricks").as_deref(), Some("stone_brick_wall"));
+    }
+
+    #[test]
+    fn wood_forms() {
+        assert_eq!(wood_of("dark_oak_planks"), Some("dark_oak"));
+        assert_eq!(wood_of("stripped_oak_log"), Some("oak"));
+        assert_eq!(wood_of("mangrove_fence"), Some("mangrove"));
+        assert_eq!(wood_of("cobblestone"), None);
+        assert_eq!(
+            wood_form("spruce_planks", "door").as_deref(),
+            Some("spruce_door")
+        );
+        assert_eq!(
+            wood_form("crimson_planks", "log").as_deref(),
+            Some("crimson_stem")
+        );
+        // Every wood has the forms the builders use.
+        for w in WOODS {
+            for form in [
+                "door", "trapdoor", "fence", "slab", "stairs", "planks", "log",
+            ] {
+                assert!(
+                    wood_form(&format!("{w}_planks"), form).is_some(),
+                    "{w} {form}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn worn_variants() {
+        assert_eq!(
+            mossy_of("cobblestone").as_deref(),
+            Some("mossy_cobblestone")
+        );
+        assert_eq!(
+            mossy_of("stone_brick_stairs").as_deref(),
+            Some("mossy_stone_brick_stairs")
+        );
+        assert_eq!(mossy_of("oak_planks"), None);
+        assert_eq!(
+            cracked_of("stone_bricks").as_deref(),
+            Some("cracked_stone_bricks")
+        );
+        assert_eq!(
+            cracked_of("deepslate_tiles").as_deref(),
+            Some("cracked_deepslate_tiles")
+        );
+        assert_eq!(cracked_of("cobblestone"), None);
+        assert!(is_stairs("minecraft:oak_stairs[facing=north]"));
+        assert!(has_axis("oak_log"));
+        assert!(!has_axis("oak_planks"));
+        assert!(is_full_cube("stone_bricks"));
+        assert!(is_full_cube("grass_block"));
+        assert!(!is_full_cube("oak_fence"));
+        assert!(!is_full_cube("short_grass"));
+    }
+}

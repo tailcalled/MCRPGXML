@@ -4,6 +4,7 @@
 // The first cold wayshrine stands at the far end; lighting it lifts the area's gloom.
 
 import "std/landforms.rml";
+import "std/buildings.rml";
 import "../lib/lamplight.rml";
 
 component mirefen() {
@@ -35,11 +36,14 @@ component mirefen() {
 
         <ruined_chapel side="left" style={ruined}>
             <murk_shade count={3} respawn={45s}/>
-            <journal_page n={2} at="altar">
-                "The fen was dry land once. There's a chapel here with drowned pews. "
-                "I heard a bell ringing under the water. "
-                "No bell's rung in Hollowmere since the flood."
-            </journal_page>
+            // An item on the ground needs a <pickup>; the altar marks `altar`.
+            <pickup at="altar">
+                <journal_page n={2}>
+                    "The fen was dry land once. There's a chapel here with drowned pews. "
+                    "I heard a bell ringing under the water. "
+                    "No bell's rung in Hollowmere since the flood."
+                </journal_page>
+            </pickup>
         </ruined_chapel>
 
         <wayshrine on:lit={cleanse}/>
