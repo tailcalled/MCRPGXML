@@ -229,8 +229,10 @@ Layout measures every variant and reserves the largest (user decision):
 So the tiny garden's cobweb sits in a 1 × 1 reserved spot, and an `{% if %}` whose `else` is a
 3 × 3 grid reserves 3 × 3 even while it shows one lantern. Other reactive attributes don't
 change sizes in v0 (vanilla blocks are always 1 × 1; a reactive `size` or `layout` isn't
-handled). The reactive stage will draw the other variants into the reserved space; layout keeps
-only the initial case's positions for now.
+handled). Layout keeps only the initial case's positions; `layout::switch_cases` places any
+case in the reserved space the same way (packed, turned with the switch), which the runtime uses
+to summon a case's entities (`crate::switches`, docs/SCRIPT.md "Reactive entities"). Blocks of
+other cases aren't drawn yet.
 
 **The ground** is behind `layout::ground::Ground` (`stand_y`, `surface_y`, `natural_y`,
 `water_y`, `site`, `paint`). Layout is 2D: everything is placed at one stand level, then the

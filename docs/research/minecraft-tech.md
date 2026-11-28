@@ -1151,3 +1151,53 @@ with the launcher's Java 25 `javap`. **[SERVER]**: `scripts/smoke-test.sh` on
 **UNVERIFIED without a real client**: `clear` and `give` on an actual player (counting, taking,
 which slots go first), `weapon.*` finding an off-hand item on a player, and how `give` behaves
 with a full inventory (the wiki says the rest drops as an item entity at the player).
+
+
+## 19. Villager trades and summoned entities (2026-11-28) [JAR; SERVER: see below]
+
+For trades (docs/SCRIPT.md, "Trades") and reactive entities ("Reactive entities"). **[JAR]**:
+read-only `javap -c -p` of the 26.3 server classes (`server/versions/26.3/server-26.3.jar`).
+
+- **Offers are still entity NBT in 26.3**, despite the data-driven `villager_trade` /
+  `trade_set` registries of 26.1 (those only generate trades): `AbstractVillager` saves and
+  loads `Offers` with `MerchantOffers.CODEC`, a map with one list field `Recipes` of
+  `MerchantOffer.CODEC`: `buy` (an `ItemCost`, required), `buyB` (optional `ItemCost`), `sell`
+  (an `ItemStack`, required), `uses` (int, 0), `maxUses` (int, default 4), `rewardExp` (bool,
+  true), `specialPrice` (int, 0), `demand` (int, 0), `priceMultiplier` (float, 0), `xp` (int, 1).
+  Defaults in parentheses (`lenientOptionalFieldOf`).
+- **`ItemCost`** is `{id, count (positive int, default 1), components}` where `components` is a
+  `DataComponentExactPredicate`: the paid stack must have each listed component with exactly that
+  value; unlisted components don't matter. So `components:{"minecraft:custom_data":{rml:{item:
+  "x"}}}` accepts any stack carrying our identity tag, renamed or not.
+- **Offers are generated only when missing**: `AbstractVillager.getOffers` calls `updateTrades`
+  (vanilla trades for the profession) only if `offers` is null, i.e. no `Offers` were loaded.
+  `Villager.setVillagerData` sets `offers` to null when the profession changes. `ResetProfession`
+  (brain behaviour) resets a villager's profession only if its `Xp` is 0 and its level is at most
+  1, so `Xp:1` keeps a job and its offers. `VillagerData` is `{type, profession, level}` (type and
+  profession required). Types: desert jungle plains savanna snow swamp taiga. Professions: none
+  armorer butcher cartographer cleric farmer fisherman fletcher leatherworker librarian mason
+  nitwit shepherd toolsmith weaponsmith [JAR `VillagerType`, `VillagerProfession`].
+- **NoAI villagers**: `Mob.isEffectiveAi` is false with `NoAI`, so `LivingEntity.aiStep` never
+  calls `serverAiStep`: no brain, so no restocking, levelling up or job changes. Trading still
+  works: `Villager.mobInteract` (not AI) checks only spawn egg, alive, not trading, not sleeping,
+  then baby (unhappy, `SUCCESS`) or `getOffers().isEmpty()` (shake head, `CONSUME`), else
+  `startTrading` and `SUCCESS`.
+- **The interact advancement fires on a trade**: `ServerGamePacketListenerImpl` (the interact
+  handler) runs `player.interactOn(...)` and, if the result is an `InteractionResult.Success`,
+  `CriteriaTriggers.PLAYER_INTERACTED_WITH_ENTITY.trigger(player, item, target)`. `SUCCESS` and
+  `CONSUME` are both `Success`, so clicking a trader both opens the trade screen and fires
+  `player_interacted_with_entity` for the villager itself. **UNVERIFIED in a client.**
+- **`summon`** [JAR `SummonCommand`]: the only position check is `Level.isInSpawnableBounds`;
+  there is no "position loaded" check. It loads the given tag (with `id` added), then `snapTo`s
+  the command's position keeping the loaded rotation, and fails on a duplicate UUID. Our summons
+  leave out `UUID` and `Pos`. What happens to an entity summoned into an unloaded chunk was not
+  checked, so the runtime only changes reactive entities when their chunks are loaded (`execute
+  if loaded`).
+
+[SERVER], 2026-11-28, `scripts/smoke-test.sh --map tests/maps/reactive_probe.rml` and the
+lamplighter map (commands in docs/SCRIPT.md, "Testing"), clean log: our `Offers`, `VillagerData`
+and `Xp` load as written (`data get entity` shows them; fields equal to their defaults, like
+`uses:0` or `priceMultiplier:0f`, are left out when the game saves, so checks must not ask for
+them); `execute in minecraft:overworld run summon <id> <x y z> <data>` with `Tags`, `CustomName`,
+`NoAI`; `execute in minecraft:overworld if loaded <x y z>`; `kill @e[tag=...]` (a named mob's
+death is logged as "<name> was killed", hence the move below the world first).

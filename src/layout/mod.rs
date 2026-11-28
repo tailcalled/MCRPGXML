@@ -1031,6 +1031,50 @@ fn place<'t>(item: Item<'t>, x: i32, stand_y: i32, z: i32) -> Placed<'t> {
     }
 }
 
+/// Every case of a reactive `{% if %}` placed where layout reserved room for it: `placed` is
+/// the `Switch` node in a laid-out tree, and the result has one entry per case of
+/// `placed.inst`, in order, with its children placed in the world as [`Measurer::switch`]
+/// lays out the initial one (packed in rows inside the reserved footprint, turned with it).
+/// For the initial case this gives the same positions as the layout itself (tested), so the
+/// reactive runtime (`crate::switches`) can summon any case's entities where they belong.
+/// `seed` is the layout's seed (draws are keyed by tree path, so measuring again draws alike).
+pub fn switch_cases<'t>(
+    placed: &Placed<'t>,
+    builds: &Builds,
+    initial: &Initial,
+    seed: u64,
+) -> Vec<(&'t Instance, Vec<Placed<'t>>)> {
+    let sw = placed.inst;
+    let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
+    let mut cases = Vec::new();
+    let (mut w, mut d, mut lo, mut hi) = (0, 0, i32::MAX, i32::MIN);
+    for case in &sw.children {
+        let items = m.children_items(case);
+        if !items.is_empty() {
+            let kids = pack::pack(items);
+            let (s, y0) = pack::bounds_of(&kids);
+            (w, d, lo, hi) = (w.max(s.w), d.max(s.d), lo.min(y0), hi.max(y0 + s.h));
+            cases.push((case, kids));
+        } else {
+            cases.push((case, Vec::new()));
+        }
+    }
+    if lo == i32::MAX {
+        return cases.into_iter().map(|(c, _)| (c, Vec::new())).collect();
+    }
+    cases
+        .into_iter()
+        .map(|(case, kids)| {
+            let mut item = Item::container(sw, Thing::Container, kids);
+            item.size = Size3 { w, h: hi - lo, d };
+            item.y0 = lo;
+            let item = item.turned(placed.turn);
+            let p = place(item, placed.min.x, placed.min.y - lo, placed.min.z);
+            (case, p.children)
+        })
+        .collect()
+}
+
 /// The `<map>` node under the root (through the map component's instance node).
 pub fn find_map(root: &Instance) -> Option<&Instance> {
     let mut n = root;

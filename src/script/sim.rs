@@ -27,6 +27,8 @@ pub struct Sim {
     pub inventories: Vec<Vec<(String, i32)>>,
     /// Entities: their tags, and whether they still exist (`kill` removes them).
     pub entities: Vec<(BTreeSet<String>, bool)>,
+    /// Each entity's type and the data it was summoned with (markers: no data).
+    pub kinds: Vec<(String, String)>,
     pub log: Vec<String>,
     /// (due tick, function).
     pub scheduled: Vec<(u64, String)>,
@@ -87,6 +89,38 @@ impl Sim {
     /// Entities that exist now.
     pub fn live_entities(&self) -> usize {
         self.entities.iter().filter(|(_, alive)| *alive).count()
+    }
+
+    /// Adds an entity that is in the world from the start (as realize drew it).
+    pub fn add_entity(&mut self, ty: &str, tags: &[String], data: &str) {
+        self.entities.push((tags.iter().cloned().collect(), true));
+        self.kinds.push((ty.to_string(), data.to_string()));
+    }
+
+    /// The data of every living entity of type `ty` (namespaced).
+    pub fn living(&self, ty: &str) -> Vec<&str> {
+        (0..self.entities.len())
+            .filter(|&e| self.entities[e].1 && self.kinds[e].0 == ty)
+            .map(|e| self.kinds[e].1.as_str())
+            .collect()
+    }
+
+    fn summon(&mut self, ty: &str, data: &str) -> usize {
+        // The tags in the data: `Tags:["a","b"]`.
+        let mut tags = BTreeSet::new();
+        if let Some(i) = data.find("Tags:[") {
+            let rest = &data[i + "Tags:[".len()..];
+            let list = &rest[..rest.find(']').unwrap_or(rest.len())];
+            for t in list.split(',') {
+                let t = t.trim().trim_matches('"');
+                if !t.is_empty() {
+                    tags.insert(t.to_string());
+                }
+            }
+        }
+        self.entities.push((tags, true));
+        self.kinds.push((ty.to_string(), data.to_string()));
+        self.entities.len() - 1
     }
 
     /// Puts `n` of an item into a player's inventory (the first stack given is held).
@@ -218,8 +252,8 @@ impl Sim {
             "@a" => online.map(Who::Player).collect(),
             "@e" => {
                 assert!(
-                    args.contains("type=minecraft:marker"),
-                    "@e without a type: {sel}"
+                    args.contains("type=") || args.contains("tag="),
+                    "@e without a type or tag: {sel}"
                 );
                 (0..self.entities.len())
                     .filter(|&e| self.entities[e].1)
@@ -252,10 +286,10 @@ impl Sim {
             } else if let Some(t) = a.strip_prefix("tag=") {
                 tags.is_some_and(|ts| ts.contains(t))
             } else if let Some(t) = a.strip_prefix("type=") {
-                match t {
-                    "minecraft:player" => matches!(w, Who::Player(_)),
-                    "minecraft:marker" => matches!(w, Who::Entity(_)),
-                    other => panic!("selector type {other}"),
+                match w {
+                    Who::Player(_) => t == "minecraft:player",
+                    Who::Entity(e) => self.kinds[e].0 == t,
+                    Who::Server => false,
                 }
             } else {
                 true // positions, distance, limit
@@ -354,6 +388,20 @@ impl Sim {
             }
             ["time", "query", "gametime"] => Flow::Next(Some(self.tick as i32)),
             ["forceload", "add", _, _] => Flow::Next(Some(1)),
+            ["kill", sel] if sel.starts_with("@e[") => {
+                let n = self.selector(sel, who).len();
+                for x in self.selector(sel, who) {
+                    if let Who::Entity(e) = x {
+                        self.entities[e].1 = false;
+                    }
+                }
+                Flow::Next((n > 0).then_some(n as i32))
+            }
+            ["summon", ty, _, _, _, ..] => {
+                let data = line.splitn(6, ' ').nth(5).unwrap_or("");
+                self.summon(ty, data);
+                Flow::Next(Some(1))
+            }
             ["kill", "@s"] => match who {
                 Who::Entity(e) => {
                     self.entities[e].1 = false;
@@ -455,6 +503,11 @@ impl Sim {
                             }
                         }
                         "entity" => args.push(toks.next().unwrap()),
+                        "loaded" => {
+                            for _ in 0..3 {
+                                args.push(toks.next().unwrap());
+                            }
+                        }
                         "items" => {
                             assert_eq!(toks.next(), Some("entity"));
                             args.push(toks.next().unwrap());
@@ -487,10 +540,7 @@ impl Sim {
                     assert_eq!(toks.next(), Some("minecraft:marker"));
                     whos = whos
                         .iter()
-                        .map(|_| {
-                            self.entities.push((BTreeSet::new(), true));
-                            Who::Entity(self.entities.len() - 1)
-                        })
+                        .map(|_| Who::Entity(self.summon("minecraft:marker", "")))
                         .collect();
                 }
                 "run" => {
@@ -543,6 +593,8 @@ impl Sim {
                 }
             }
             "entity" => !self.selector(args[0], who).is_empty(),
+            // Every chunk is loaded in tests.
+            "loaded" => true,
             "items" => {
                 let key = item_key(args[1]);
                 self.players_of(args[0], who)

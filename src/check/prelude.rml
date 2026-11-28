@@ -179,6 +179,9 @@ native fn Party.checkpoint(at: Element);
 native fn Party.has(item: ItemType) -> bool;
 native fn Party.count(item: ItemType) -> int;
 native fn Party.take(item: ItemType, count: int = 1) -> bool;   // all or nothing: whether it took them
+// An item type (`lamp_oil`) or an item element built at compile time (`<journal_page n={3}/>`);
+// `count` copies of it. To everyone online.
+native fn Party.give(item: ItemType | Item, count: int = 1);
 native fn Party.any(near: Element, within: int, holding: ItemType? = none) -> bool;
 native fn Party.near(at: Element, within: int) -> Party;
 native fn Party.effect(id: EffectType, level: int = 0, duration: duration? = none);
@@ -188,6 +191,7 @@ native fn Player.has(item: ItemType) -> bool;
 native fn Player.holds(item: ItemType) -> bool;   // in either hand
 native fn Player.count(item: ItemType) -> int;
 native fn Player.take(item: ItemType, count: int = 1) -> bool;  // all or nothing
+native fn Player.give(item: ItemType | Item, count: int = 1);
 
 native fn Camera.fly(from: Element, to: Element, over: duration);
 native fn Camera.look_at(at: Element);

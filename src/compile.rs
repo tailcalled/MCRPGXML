@@ -2,8 +2,9 @@
 //!
 //! expand → initial state ([`crate::reactive`]) → `build` scripts ([`crate::build`]) → layout
 //! ([`crate::layout`], in 2D) → terrain ([`crate::terrain`]: the landscape, and each site moved
-//! to its ground) → runtime scripts ([`crate::script`]) → realize ([`crate::realize`]) → world
-//! folder ([`crate::world::render`]).
+//! to its ground) → every case of each reactive `{% if %}` ([`crate::switches`]) → runtime
+//! scripts ([`crate::script`]) → realize ([`crate::realize`]) → world folder
+//! ([`crate::world::render`]).
 //! Each stage is pure; [`write`] is the only step touching the disk. A stage with errors stops
 //! the pipeline, and all its errors are reported together.
 //!
@@ -39,7 +40,7 @@ pub struct BuildReport {
     pub marks: Vec<(String, BlockPos)>,
     /// Event bindings the datapack runs (`use`/`talk`), with their functions.
     pub handlers: Vec<crate::script::HandlerInfo>,
-    /// Click boxes: element path, tag, block position.
+    /// Click boxes in the initial world: element path, tag, block position.
     pub interactions: Vec<(String, String, BlockPos)>,
     /// Quest steps: path and the `holder objective` of their done flag.
     pub steps: Vec<(String, String)>,
@@ -144,6 +145,7 @@ impl BuildReport {
             interactions: script
                 .interactions
                 .iter()
+                .filter(|i| i.initial)
                 .map(|i| {
                     let p = BlockPos::new(
                         i.pos[0].floor() as i32,
@@ -441,7 +443,9 @@ fn compile_on(
     };
     debug_assert!(layout.root.thing == Thing::Area);
     let ns = realize::namespace(&name);
-    let script = crate::script::compile(checked, &root, &layout, &ns);
+    let switches = crate::switches::Switches::new(&layout, &builds, &initial, seed);
+    diags.extend(switches.diagnostics.iter().cloned());
+    let script = crate::script::compile(checked, &root, &layout, &switches, &ns);
     diags.extend(script.diagnostics.iter().cloned());
     let r = realize::realize_with(
         &layout,
@@ -452,6 +456,7 @@ fn compile_on(
         &title,
         seed,
         &script.interactions,
+        &script.entity_tags,
     );
     diags.extend(r.diagnostics.iter().cloned());
     if errors(&diags) {

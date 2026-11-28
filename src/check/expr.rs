@@ -632,6 +632,11 @@ impl<'a> Checker<'a> {
                     suggest::list(&en.variants, 20)
                 ));
             }
+            (Ty::Elem(el), Ty::Id(RegistryKind::Item))
+                if Some(el.kind) == self.env.kind_id("Item") =>
+            {
+                d = d.note("items are matched by identity, so `has`, `count`, `holds` and `take` take an item type: its bare name (`glowcap`), not an element (`<glowcap/>`), whose params would be ignored")
+            }
             (_, Ty::Id(RegistryKind::Item)) => {
                 d = d.note("an `ItemType` is the bare name of a vanilla item or an item component (`emerald`, `oswins_lantern`)")
             }

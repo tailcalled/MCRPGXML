@@ -232,6 +232,11 @@ pub struct Instance {
     /// What expansion did here, in words (e.g. that a `{% pick %}` chose this node's branch).
     pub note: Option<String>,
     pub children: Vec<Instance>,
+    /// Items this component instance's scripts give (`player.give(<journal_page n={3}/>)`,
+    /// `party.give(lamp_oil)` for an item component), built at compile time in the instance's
+    /// scope: the node id of the call's item argument, and the item. Not part of the world
+    /// (layout and realize never see them); `crate::script` makes the stacks.
+    pub script_items: Vec<(crate::syntax::ast::NodeId, Instance)>,
 }
 
 impl Instance {

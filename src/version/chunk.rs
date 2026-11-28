@@ -12,7 +12,7 @@
 
 use crate::nbt::{Compound, Tag};
 use crate::world::grid::{BIOME_CELLS, Chunk, SECTION_VOLUME, Section, World};
-use crate::world::things::{BlockEntity, Entity, ItemStack, SignSide};
+use crate::world::things::{BlockEntity, Entity, ItemStack, Offer, SignSide};
 use crate::world::{BlockPos, ChunkPos, WorldError};
 
 use super::{DATA_VERSION, OVERWORLD_MIN_Y};
@@ -335,6 +335,21 @@ pub fn entity_nbt(e: &Entity) -> Compound {
             Tag::List(vec![Tag::Float(e.yaw), Tag::Float(e.pitch)]),
         )
         .with("UUID", uuid_tag(e.uuid));
+    for (k, v) in entity_data(e).iter() {
+        c.insert(k, v.clone());
+    }
+    c
+}
+
+/// The data of an entity without its id, position, motion and UUID: what `summon` takes
+/// after the position (the command sets the position and a fresh UUID; the rotation comes
+/// from the data [JAR `SummonCommand.createEntity` loads the tag, then `snapTo` keeps the
+/// loaded rotation]).
+pub fn entity_data(e: &Entity) -> Compound {
+    let mut c = Compound::new().with(
+        "Rotation",
+        Tag::List(vec![Tag::Float(e.yaw), Tag::Float(e.pitch)]),
+    );
     if let Some(name) = &e.custom_name {
         c.insert("CustomName", text(name));
     }
@@ -369,6 +384,99 @@ pub fn entity_nbt(e: &Entity) -> Compound {
             eq.insert(slot, item_nbt(item));
         }
         c.insert("equipment", eq);
+    }
+    if let Some(v) = &e.villager {
+        c.insert(
+            "VillagerData",
+            Compound::new()
+                .with("type", format!("minecraft:{}", v.kind).as_str())
+                .with("profession", format!("minecraft:{}", v.profession).as_str())
+                .with("level", 1i32),
+        );
+    }
+    if !e.offers.is_empty() {
+        c.insert("Offers", offers_nbt(&e.offers));
+        // A villager with experience never loses its job (`ResetProfession` only resets a
+        // novice with 0 xp), and a change of job would throw the offers away
+        // (`Villager.setVillagerData` sets `offers` to null) [JAR].
+        if e.villager.is_some() {
+            c.insert(VILLAGER_XP, 1i32);
+        }
+    }
+    c
+}
+
+/// A villager's experience points (save key) [JAR `Villager`].
+const VILLAGER_XP: &str = "Xp";
+
+/// Every villager type (`VillagerData.type`) in 26.3 [JAR `VillagerType`].
+pub const VILLAGER_TYPES: [&str; 7] = [
+    "desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga",
+];
+
+/// Every villager profession in 26.3 [JAR `VillagerProfession`].
+pub const VILLAGER_PROFESSIONS: [&str; 15] = [
+    "none",
+    "armorer",
+    "butcher",
+    "cartographer",
+    "cleric",
+    "farmer",
+    "fisherman",
+    "fletcher",
+    "leatherworker",
+    "librarian",
+    "mason",
+    "nitwit",
+    "shepherd",
+    "toolsmith",
+    "weaponsmith",
+];
+
+/// A trader's offers: `Offers: {Recipes: [{buy, buyB?, sell, uses, maxUses, rewardExp, xp,
+/// priceMultiplier, specialPrice, demand}]}` [JAR `AbstractVillager` save key `Offers`,
+/// `MerchantOffers.CODEC` (`Recipes`), `MerchantOffer.CODEC`]. Each offer can be used
+/// `i32::MAX` times, so it never runs out and needs no restock (a villager without AI never
+/// restocks: its brain doesn't run [JAR `Mob.isEffectiveAi`]). No trade experience: `xp` 0
+/// (the villager never levels up, so it never gains vanilla trades) and `rewardExp` false (no
+/// orbs). `priceMultiplier` 0 keeps prices fixed (demand and reputation scale with it in
+/// `MerchantOffer.getModifiedCostCount` and `Villager.updateSpecialPrices`).
+fn offers_nbt(offers: &[Offer]) -> Compound {
+    let recipes: Vec<Tag> = offers
+        .iter()
+        .map(|o| {
+            let mut r = Compound::new().with("buy", cost_nbt(&o.cost));
+            if let Some(b) = &o.cost2 {
+                r.insert("buyB", cost_nbt(b));
+            }
+            r.insert("sell", item_nbt(&o.result));
+            r.insert("uses", 0i32);
+            r.insert("maxUses", i32::MAX);
+            r.insert("rewardExp", false);
+            r.insert("xp", 0i32);
+            r.insert("priceMultiplier", Tag::Float(0.0));
+            r.insert("specialPrice", 0i32);
+            r.insert("demand", 0i32);
+            r.into()
+        })
+        .collect();
+    Compound::new().with("Recipes", Tag::List(recipes))
+}
+
+/// What a trade costs: `{id, count, components?}`, an `ItemCost`: the paid stack must be that
+/// item with these exact components, other components don't matter [JAR `ItemCost.CODEC`,
+/// `DataComponentExactPredicate`]. Only an item component's identity is required, so a
+/// renamed stack still pays. A vanilla cost requires nothing more: any emerald pays, even an
+/// item component's stack made of one (an exact predicate can't say "without `custom_data`").
+pub fn cost_nbt(item: &ItemStack) -> Compound {
+    let mut c = Compound::new()
+        .with("id", item.id.as_str())
+        .with("count", i32::from(item.count));
+    if let Some(comp) = &item.component {
+        c.insert(
+            "components",
+            Compound::new().with("minecraft:custom_data", item_identity(comp)),
+        );
     }
     c
 }

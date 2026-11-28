@@ -428,8 +428,11 @@ The party shares one world state; inventories, positions and health are per play
   or nothing and says whether it took (`if party.take(glowcap, 5) { ... }`): if the party has
   fewer than `n`, nothing is taken. (Runtime details: docs/SCRIPT.md, "Items".)
 - Rewards and drops say per item who gets them: `share="each"` (everyone gets a copy, the
-  default) or `share="one"` (only the player who finished the quest or picked it up; one random
-  player when the quest finished by itself, e.g. a step that watches inventories).
+  default) or `share="one"` (only the player who finished the quest or picked it up). A
+  `share="one"` reward on a quest that can finish by itself (a step that watches inventories) is
+  an error: nobody "did it".
+- `player.give(x)`, `party.give(x, n)`: `x` is an item type (`lamp_oil`) or an item element built
+  when the map is compiled (`<journal_page n={3}/>`).
 
 **Dialog screens in multiplayer**: a dialog screen is per player, so it doesn't block anyone else.
 With `pause: false` the game keeps running, which matters because singleplayer would otherwise
@@ -670,15 +673,19 @@ see §8):
   out again with the rotated footprints, keeping the decided turns. Only containers with
   spot-facing children take the second pass. This replaces "non-square things only turn half round".
 
-2026-11-29, items and binary randomness (user; **not yet applied**):
+2026-11-29, items and binary randomness (user; **applied**: docs/SCRIPT.md, "Items"):
 - A `share="one"` reward on a quest that can complete without a player (by itself, e.g. a polled
   `done` step) is a compile error: there is no "one who did it". Use `share="each"`, or complete the
-  quest from a handler (talking to the NPC).
+  quest from a handler (talking to the NPC). (Applied: the build reports it at the reward when a
+  step of the quest reads inventories; see docs/SCRIPT.md for the rule.)
 - `give` accepts an item type or an item element, with an optional count: `give(lamp_oil, 2)`,
   `give(<journal_page n={3}/>)`. Item elements are built at compile time; params that depend on
   runtime state are an error for now. `take` accepts **only an item type** (it matches by identity,
   so a markup form would wrongly suggest params matter), with an optional count:
-  `take(glowcap)` (1), `take(glowcap, 5)`. The same goes for `has`/`count`/`holds`.
+  `take(glowcap)` (1), `take(glowcap, 5)`. The same goes for `has`/`count`/`holds`. (Applied:
+  `party.give`/`player.give`; `give(<x count={2}/>, 3)` gives three of the element, 6 items; an
+  element argument to `has`/`count`/`holds`/`take` is a checker error saying they match by
+  identity.)
 - **Binary randomness is truly random, not bagged** (applied; `docs/EXPANSION.md`,
   "Randomness"): `chance(p)`, `a | b`, a two-branch `{% pick %}` and two-value ranges are
   independent seeded draws (a bag of two strictly alternates). Bags apply to three or more

@@ -32,7 +32,7 @@ struct Step {
 }
 
 /// The score holders an expression reads.
-fn reads(ir: &Ir, out: &mut BTreeSet<Holder>) {
+pub(super) fn reads(ir: &Ir, out: &mut BTreeSet<Holder>) {
     match ir {
         Ir::Score(h, _) => {
             out.insert(h.clone());
@@ -59,7 +59,7 @@ fn reads(ir: &Ir, out: &mut BTreeSet<Holder>) {
 
 /// Whether an expression reads inventories (which no assignment announces, so a step reading
 /// them is polled).
-fn reads_items(ir: &Ir) -> bool {
+pub(super) fn reads_items(ir: &Ir) -> bool {
     match ir {
         Ir::Inv(_) => true,
         Ir::Const(..) | Ir::Score(..) | Ir::Random(..) => false,
@@ -285,6 +285,7 @@ impl<'a> Compiler<'a> {
                 TextPart::plain(&title),
             ]),
         ));
+        self.watchers_of(&mut f, &started);
         f.cmd(cmd::call(&check.to_string()));
         f.cmd(cmd::return_value(1));
         self.emit_fn(names.id(&format!("{qp}.start")), f);
@@ -309,6 +310,18 @@ impl<'a> Compiler<'a> {
                     item.attr("share").map(|a| &a.value),
                     Some(Value::Enum { variant, .. }) if variant == "one"
                 );
+                if one && self.polled.iter().any(|(p, _)| p == &q.path) {
+                    let at = item.attr("share").and_then(|a| a.span).unwrap_or(item.span);
+                    self.diags.push(
+                        crate::syntax::diag::Diagnostic::error(
+                            at,
+                            "`share=\"one\"` needs a player who completed the quest, but this quest can complete by itself",
+                        )
+                        .note("a step that reads inventories (`party.has(...)`, `party.count(...)`) is checked once a second by the server, with no player")
+                        .note("use `share=\"each\"`, or complete the quest from a handler (`#quest.complete()` when a player talks to someone)"),
+                    );
+                    continue;
+                }
                 let count = u32::from(stack.count);
                 f.comment(&format!(
                     "reward: {count} x {} ({})",
@@ -338,7 +351,7 @@ impl<'a> Compiler<'a> {
     /// [`POLL_TICKS`] ticks, each such quest's check runs if the quest is active. Started on
     /// load (`replace`, so a `/reload` doesn't start a second timer).
     pub fn poll_quests(&mut self) {
-        if self.polled.is_empty() {
+        if self.polled.is_empty() && self.polled_switches.is_empty() {
             return;
         }
         let id = self.names.id("quests.poll");
@@ -355,6 +368,12 @@ impl<'a> Compiler<'a> {
                 cmd::not_matches(&done.name, &done.obj, "1"),
                 cmd::call(&check.to_string())
             ));
+        }
+        if !self.polled_switches.is_empty() {
+            f.comment("Reactive `{% if %}`s reading inventories.");
+        }
+        for u in &self.polled_switches {
+            f.cmd(cmd::call(&u.to_string()));
         }
         f.cmd(cmd::schedule_replace(&id.to_string(), POLL_TICKS));
         f.cmd(cmd::return_value(1));

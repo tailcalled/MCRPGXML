@@ -12,8 +12,8 @@
 //! (`facing`, `axis`, `rotation`... via [`crate::version::block_states::rotate`]), `build`
 //! boxes and their marks, entity yaw, and marker signs.
 //!
-//! Only the initial state is drawn (the reactive stage will draw the variants; see
-//! [`crate::reactive`]). The datapack gets the load, tick and player-placing functions here;
+//! Only the initial state is drawn (entities of other reactive cases are summoned at runtime:
+//! [`crate::switches`], [`make_entity`]). The datapack gets the load, tick and player-placing functions here;
 //! the runtime scripts (`crate::script`) are added to it afterwards, and the click boxes they
 //! need (interaction entities over elements with `use`/`talk` handlers) are placed here.
 
@@ -33,8 +33,8 @@ use crate::syntax::diag::Diagnostic;
 use crate::version::block_states::rotate;
 use crate::version::chunk::block_entity_slots;
 use crate::world::{
-    BlockBox, BlockEntity, BlockPos, BlockState, Entity, ItemStack, LevelSettings, SignSide, World,
-    WorldError,
+    BlockBox, BlockEntity, BlockPos, BlockState, Entity, ItemStack, LevelSettings, Offer, SignSide,
+    VillagerLook, World, WorldError,
 };
 
 /// The colours markers cycle through (wool and carpet ids are `<colour>_wool`, `<colour>_carpet`).
@@ -144,6 +144,8 @@ struct Realizer<'c> {
     diags: Vec<Diagnostic>,
     /// The map element (for errors about generated things).
     root_span: crate::syntax::source::Span,
+    /// Extra tags on the entities of elements, by path (from the scripts).
+    entity_tags: &'c BTreeMap<Path, Vec<String>>,
 }
 
 /// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
@@ -157,10 +159,21 @@ pub fn realize(
     title: &str,
     seed: u64,
 ) -> Realized {
-    realize_with(layout, builds, initial, ground, name, title, seed, &[])
+    realize_with(
+        layout,
+        builds,
+        initial,
+        ground,
+        name,
+        title,
+        seed,
+        &[],
+        &BTreeMap::new(),
+    )
 }
 
-/// [`realize`], also placing the scripts' click boxes (interaction entities).
+/// [`realize`], also placing the scripts' click boxes (interaction entities) and adding the
+/// tags they find elements' entities by (`entity_tags`, by element path).
 #[allow(clippy::too_many_arguments)]
 pub fn realize_with(
     layout: &Layout<'_>,
@@ -171,6 +184,7 @@ pub fn realize_with(
     title: &str,
     seed: u64,
     interactions: &[Interaction],
+    entity_tags: &BTreeMap<Path, Vec<String>>,
 ) -> Realized {
     let map = layout.root.inst;
     let biome = prop_id(map, "biome").unwrap_or_else(|| "plains".into());
@@ -185,6 +199,7 @@ pub fn realize_with(
         marks: BTreeMap::new(),
         diags: Vec::new(),
         root_span: map.span,
+        entity_tags,
     };
     let (lo, hi) = layout.ground;
     let roads: Vec<Vec<BlockPos>> = layout
@@ -584,40 +599,21 @@ impl Realizer<'_> {
     }
 
     fn entity(&mut self, p: &Placed<'_>) {
-        let Kind::Vanilla { id, .. } = &p.inst.kind else {
+        let mut r = self.rng.fork_path(p.path.segments());
+        let Some(mut e) = make_entity(
+            self.initial,
+            p.inst,
+            p.min,
+            p.turn,
+            r.uuid(),
+            &self.ns,
+            &mut self.diags,
+        ) else {
             return;
         };
-        let attr = |n: &str| p.inst.attr(n).map(|a| self.initial.value(&a.value));
-        let pos = [
-            f64::from(p.min.x) + 0.5,
-            f64::from(p.min.y),
-            f64::from(p.min.z) + 0.5,
-        ];
-        let mut r = self.rng.fork_path(p.path.segments());
-        let mut e = Entity::new(id, pos, r.uuid()).tagged(&self.ns);
-        e.yaw = p.turn.yaw();
-        if let Some(Value::Text(name)) = attr("name") {
-            e = e.named(&name);
-        }
-        if let Some(Value::Bool(false)) = attr("ai") {
-            e.no_ai = true;
-            e.invulnerable = true;
-        }
-        if let Some(Value::Bool(true)) = attr("silent") {
-            e.silent = true;
-        }
-        e.persistent = true;
-        // Worn and held items: children with `slot="mainhand"` and the like.
-        for c in self.initial.children(p.inst) {
-            let Some(slot) = c.slot.as_deref() else {
-                continue;
-            };
-            if !EQUIPMENT_SLOTS.contains(&slot) {
-                continue;
-            }
-            if let Some(stack) = self.item_stack(c) {
-                e.equipment.push((slot.to_string(), stack));
-            }
+        // Tags the scripts find it by: the reactive `{% if %}`s it is in, a click tag.
+        if let Some(tags) = self.entity_tags.get(&p.path) {
+            e.tags.extend(tags.iter().cloned());
         }
         let id = e.id.clone();
         if let Err(err) = self.world.add_entity(e) {
@@ -633,14 +629,14 @@ impl Realizer<'_> {
         });
     }
 
-    /// A click box over an element with `use`/`talk` handlers (see `crate::script`).
+    /// A click box over an element with `use`/`talk` handlers (see `crate::script`), if the
+    /// element is in the initial world.
     fn interaction(&mut self, i: &Interaction) {
+        if !i.initial {
+            return;
+        }
         let mut r = self.rng.fork_path(i.path.segments()).fork("interaction");
-        let mut e = Entity::new("interaction", i.pos, r.uuid())
-            .tagged(&self.ns)
-            .tagged(&i.tag);
-        e.hitbox = Some(i.hitbox);
-        e.persistent = true;
+        let e = i.entity(&self.ns, r.uuid());
         if let Err(err) = self.world.add_entity(e) {
             self.diags.push(Diagnostic::error(
                 self.root_span,
@@ -678,6 +674,134 @@ impl Realizer<'_> {
             line: lines.first().cloned(),
         });
     }
+}
+
+/// The entity an entity element is, standing in the block `min` turned by `turn`: its name,
+/// `ai`, `silent`, worn and held items (children with `slot="mainhand"`...) and a trader's
+/// offers (`<trade>` children). Tagged with the namespace. Used for the initial world and for
+/// entities the runtime summons (`crate::script`, reactive `{% if %}`s), so both are alike.
+/// `None` if `inst` isn't a vanilla entity.
+pub fn make_entity(
+    initial: &Initial,
+    inst: &Instance,
+    min: BlockPos,
+    turn: crate::world::Turn,
+    uuid: u128,
+    ns: &str,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<Entity> {
+    let Kind::Vanilla { id, .. } = &inst.kind else {
+        return None;
+    };
+    let attr = |n: &str| inst.attr(n).map(|a| initial.value(&a.value));
+    let pos = [
+        f64::from(min.x) + 0.5,
+        f64::from(min.y),
+        f64::from(min.z) + 0.5,
+    ];
+    let mut e = Entity::new(id, pos, uuid).tagged(ns);
+    e.yaw = turn.yaw();
+    if let Some(Value::Text(name)) = attr("name") {
+        e = e.named(&name);
+    }
+    if let Some(Value::Bool(false)) = attr("ai") {
+        e.no_ai = true;
+        e.invulnerable = true;
+    }
+    if let Some(Value::Bool(true)) = attr("silent") {
+        e.silent = true;
+    }
+    e.persistent = true;
+    for c in initial.children(inst) {
+        if c.kind == Kind::Native("trade".into()) {
+            if let Some(o) = offer(initial, c, diags) {
+                e.offers.push(o);
+            }
+            continue;
+        }
+        // Worn and held items: children with `slot="mainhand"` and the like.
+        let Some(slot) = c.slot.as_deref() else {
+            continue;
+        };
+        if !EQUIPMENT_SLOTS.contains(&slot) {
+            continue;
+        }
+        if let Some(stack) = crate::items::stack(initial, c) {
+            e.equipment.push((slot.to_string(), stack));
+        }
+    }
+    if !e.offers.is_empty() && e.id == "minecraft:villager" {
+        e.villager = Some(villager_look(inst, &attr, diags));
+    }
+    Some(e)
+}
+
+/// One `<trade>`: its `slot="cost"`, `slot="cost2"` and `slot="result"` items.
+fn offer(initial: &Initial, trade: &Instance, diags: &mut Vec<Diagnostic>) -> Option<Offer> {
+    let mut cost = Vec::new();
+    let mut cost2 = None;
+    let mut result = None;
+    for c in initial.children(trade) {
+        let Some(stack) = crate::items::stack(initial, c) else {
+            continue;
+        };
+        match c.slot.as_deref() {
+            Some("cost") => cost.push(stack),
+            Some("cost2") => cost2 = Some(stack),
+            Some("result") => result = Some(stack),
+            _ => {}
+        }
+    }
+    let written_as_attr = ["cost", "cost2", "result"]
+        .iter()
+        .any(|n| matches!(trade.attr(n).map(|a| &a.value), Some(Value::Markup(_))));
+    match (cost.into_iter().next(), result) {
+        (Some(cost), Some(result)) => Some(Offer {
+            cost,
+            cost2,
+            result,
+        }),
+        _ => {
+            let mut d = Diagnostic::warning(
+                trade.span,
+                "this `<trade>` needs a `slot=\"cost\"` and a `slot=\"result\"` item; it is left out",
+            );
+            if written_as_attr {
+                d = d.note("an item given as an attribute (`result={<bread/>}`) isn't supported yet: write it as a child with `slot=\"result\"`");
+            }
+            diags.push(d);
+            None
+        }
+    }
+}
+
+/// A trading villager's type and profession: its `profession` (a 26.3 profession id), its
+/// type from its `biome` property where that names a villager type, else `plains`.
+fn villager_look(
+    inst: &Instance,
+    attr: &dyn Fn(&str) -> Option<Value>,
+    diags: &mut Vec<Diagnostic>,
+) -> VillagerLook {
+    use crate::version::chunk::{VILLAGER_PROFESSIONS, VILLAGER_TYPES};
+    let profession = match attr("profession") {
+        Some(Value::Text(p)) if VILLAGER_PROFESSIONS.contains(&p.as_str()) => p,
+        Some(Value::Text(p)) => {
+            diags.push(
+                Diagnostic::warning(
+                    inst.span,
+                    format!("`{p}` isn't a villager profession; this villager has none"),
+                )
+                .note(format!("professions: {}", VILLAGER_PROFESSIONS.join(", "))),
+            );
+            "none".into()
+        }
+        _ => "none".into(),
+    };
+    let kind = match prop_id(inst, "biome") {
+        Some(b) if VILLAGER_TYPES.contains(&b.as_str()) => b,
+        _ => "plains".into(),
+    };
+    VillagerLook { kind, profession }
 }
 
 /// A marker's sign: the component name in angle brackets (wrapped), then its text, at most

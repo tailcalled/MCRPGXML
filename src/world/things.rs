@@ -150,6 +150,27 @@ pub struct Entity {
     pub hitbox: Option<Hitbox>,
     /// Worn and held items, by slot: `head`, `chest`, `legs`, `feet`, `mainhand`, `offhand`.
     pub equipment: Vec<(String, ItemStack)>,
+    /// A trader's offers (`<trade>` children), in order. They never run out (docs/SCRIPT.md,
+    /// "Trades").
+    pub offers: Vec<Offer>,
+    /// A villager's look and job (written with its offers, so the job and the offers stay).
+    pub villager: Option<VillagerLook>,
+}
+
+/// One trade a villager offers: what it costs (one or two stacks) and what it gives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offer {
+    pub cost: ItemStack,
+    pub cost2: Option<ItemStack>,
+    pub result: ItemStack,
+}
+
+/// A villager's type (its biome look) and profession, as bare registry ids (`plains`,
+/// `weaponsmith`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VillagerLook {
+    pub kind: String,
+    pub profession: String,
 }
 
 /// The size of an `interaction` entity's box, centred on its position horizontally and
@@ -177,6 +198,8 @@ impl Entity {
             tags: Vec::new(),
             hitbox: None,
             equipment: Vec::new(),
+            offers: Vec::new(),
+            villager: None,
         }
     }
 

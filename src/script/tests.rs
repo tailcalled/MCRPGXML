@@ -1062,7 +1062,7 @@ fn item_steps_are_polled_and_rewards_go_by_share() {
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
             <step key=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
-            <reward><gem share=\"one\"/><emerald count={{3}}/></reward>
+            <reward><gem/><emerald count={{3}}/></reward>
         </quest>
         <area length={{20}}><lever on:use={{go}}/></area>
     </map>
@@ -1080,8 +1080,8 @@ fn item_steps_are_polled_and_rewards_go_by_share() {
     assert_eq!(done(&s), Some(0), "checked once a second");
     s.run_ticks(1);
     assert_eq!(done(&s), Some(1));
-    // Everyone gets the emeralds; the gem goes to one player (the poll runs as the server,
-    // so a random one: the first in the test interpreter).
+    // Everyone gets the rewards (`share="one"` is an error on a quest that completes by
+    // itself: `reactive_tests`).
     assert_eq!(
         (
             s.count(0, "minecraft:emerald"),
@@ -1089,7 +1089,7 @@ fn item_steps_are_polled_and_rewards_go_by_share() {
         ),
         (3, 3)
     );
-    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (1, 2));
+    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (1, 3));
     // The quest is done: the timer runs on but completes nothing again.
     s.run_ticks(40);
     assert_eq!(s.count(0, "minecraft:emerald"), 3);

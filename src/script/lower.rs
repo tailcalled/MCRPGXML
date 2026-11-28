@@ -681,6 +681,65 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// The stack a `give` gives: a vanilla item type (one), or an item component or item
+    /// element built at compile time (expansion made it: [`crate::expand::Instance::script_items`]).
+    /// `Ok(None)` after an error (a param of the element that is only known at runtime).
+    pub fn give_stack(
+        &mut self,
+        inst: Path,
+        item: &Expr,
+    ) -> Result<Option<crate::world::ItemStack>, Unsup> {
+        let built = self
+            .tree
+            .node(&inst)
+            .and_then(|n| n.script_items.iter().find(|(id, _)| *id == item.id))
+            .map(|(_, i)| i);
+        if let Some(built) = built {
+            let mut bad = false;
+            for n in built.walk() {
+                for a in &n.attrs {
+                    let why = match &a.value {
+                        v if v.is_runtime() => "depends on runtime state",
+                        Value::Unknown(_) => {
+                            "isn't known at compile time (a `let` or a function's param)"
+                        }
+                        _ => continue,
+                    };
+                    bad = true;
+                    self.diags.push(
+                        crate::syntax::diag::Diagnostic::error(
+                            a.span.unwrap_or(n.span),
+                            format!(
+                                "an item given by a script is built at compile time, but its `{}` {why}",
+                                a.name
+                            ),
+                        )
+                        .note("give it a value known when the map is compiled: a literal, or a param of this component"),
+                    );
+                }
+            }
+            if bad {
+                return Ok(None);
+            }
+            return crate::items::stack(&self.initial, built)
+                .map(Some)
+                .ok_or_else(|| Unsup::new(item.span, "giving this"));
+        }
+        let lx = Lx {
+            inst: &inst,
+            file: item.span.file,
+            scope: &[],
+            unit: None,
+        };
+        match self.lower(&lx, item)? {
+            RVal::Const(Value::Id {
+                kind: RegistryKind::Item,
+                id,
+            }) => Ok(Some(crate::world::ItemStack::new(&id, 1))),
+            _ => Err(Unsup::new(item.span, "giving an item chosen at runtime")),
+        }
+    }
+
     /// An item (`oswins_lantern`, `emerald`) as what checks match.
     pub fn item_match(&self, v: &Value, span: Span) -> Result<ItemMatch, Unsup> {
         match v {

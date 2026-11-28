@@ -154,7 +154,11 @@ Each `Instance` has:
   and the properties in effect: the build stage runs `fn build(box)` there. Layout reads
   placements and `layout` from `attrs`. The reactive stage enumerates the state each `Switch`
   and runtime value reads. Runtime scripts (handlers, `on`, `emit`) aren't touched: handler
-  bindings and state initial values are recorded for the script compiler.
+  bindings and state initial values are recorded for the script compiler. One exception: the
+  item of each `party.give(...)`/`player.give(...)` call in an instance's functions (an item
+  element, or an item component named by its type) is expanded in the instance's scope and kept
+  in `Instance::script_items` (not a child: nothing places it), so the script compiler can make
+  its stack (docs/SCRIPT.md, "Items").
 
 The checker gained two table entries for this (`FileTables::names`): a style entry's `NodeId`
 maps to the property it sets, and a style declaration's to the style it `extends`.

@@ -4,7 +4,8 @@
 //!   larger than its box, so the click lands on it), tagged per element. A hidden advancement
 //!   (`player_interacted_with_entity` with that tag) runs `<element>.click` as the clicking
 //!   player; it revokes the advancement (so it fires again) and starts every handler bound
-//!   to the element (research rpg-runtime.md §5).
+//!   to the element (research rpg-runtime.md §5). A villager with trades gets no box: the
+//!   advancement matches the villager itself, so its trade screen still opens.
 //! - **`start`**: once per world, on the first tick with a player online (`#started`).
 //! - **Custom events** are resolved here at compile time (expansion knows the whole tree): an
 //!   `emit` leaves its component, arrives where the component was placed and bubbles through
@@ -34,6 +35,15 @@ const LATER: [&str; 6] = ["enter", "leave", "tick", "spawn", "hurt", "death"];
 /// How much bigger than the element its click box is (so the box, not the block, is hit
 /// first: research minecraft-tech.md §15.5).
 const HITBOX_MARGIN: f32 = 0.05;
+
+/// Whether an element is a villager with offers (`<trade>` children): it is clicked on
+/// directly, without a click box, so its trade screen opens.
+pub fn is_trader(n: &crate::expand::Instance) -> bool {
+    matches!(&n.kind, Kind::Vanilla { id, .. } if crate::world::block::namespaced(id) == "minecraft:villager")
+        && n.children
+            .iter()
+            .any(|c| c.kind == Kind::Native("trade".into()))
+}
 
 /// One handler an event reaches.
 #[derive(Clone, PartialEq, Debug)]
@@ -225,12 +235,31 @@ impl<'a> Compiler<'a> {
                 for b in &clicks {
                     self.warn(
                         b.span,
-                        format!("`on:{}` on an element the initial world doesn't place isn't supported yet", b.event),
-                        Some("elements inside a reactive `{% if %}` get no click box yet; this handler never runs".into()),
+                        format!(
+                            "`on:{}` on an element that takes no place in the world isn't supported yet",
+                            b.event
+                        ),
+                        Some("it gets no click box; this handler never runs".into()),
                     );
                 }
                 continue;
             };
+            let within = self.switches.within(&n.path);
+            let live = within.iter().all(|&(s, _)| self.switch_live(s));
+            let initial = self.switches.shown_initially(&n.path);
+            if !initial && !live {
+                for b in &clicks {
+                    self.warn(
+                        b.span,
+                        format!(
+                            "`on:{}` here never runs: this element is in a reactive `{{% if %}}` that doesn't change at runtime yet",
+                            b.event
+                        ),
+                        Some("only entities appear and disappear with a reactive `{% if %}` so far; blocks keep their initial look".into()),
+                    );
+                }
+                continue;
+            }
             let elem = names::fn_path(&n.path);
             let tag = self.names.click_tag(&elem);
             let click = self.names.id(&format!("{elem}.click"));
@@ -279,8 +308,20 @@ impl<'a> Compiler<'a> {
             self.top_level.push(click.clone());
             self.advancements
                 .insert(adv, cmd::advancement_on_interact(&tag, &click.to_string()));
+            if is_trader(n) {
+                // A box over a trader would keep the trade screen from opening: the click is
+                // detected on the villager itself (opening the trade screen is a successful
+                // interaction, which fires the advancement [JAR `Villager.mobInteract`,
+                // `ServerGamePacketListenerImpl` triggers on `InteractionResult.Success`]).
+                self.self_clicks.insert(n.path.clone(), tag.clone());
+                self.entity_tags
+                    .entry(n.path.clone())
+                    .or_default()
+                    .push(tag);
+                continue;
+            }
             let (w, d, h) = (size.w as f32, size.d as f32, size.h as f32);
-            self.interactions.push(Interaction {
+            let i = Interaction {
                 path: n.path.clone(),
                 tag,
                 pos: [
@@ -292,7 +333,17 @@ impl<'a> Compiler<'a> {
                     width: w.max(d) + HITBOX_MARGIN,
                     height: h + HITBOX_MARGIN,
                 },
-            });
+                tags: if live {
+                    self.switch_tags(&within)
+                } else {
+                    Vec::new()
+                },
+                initial,
+            };
+            if live && !within.is_empty() {
+                self.reactive_clicks.push((within, i.clone()));
+            }
+            self.interactions.push(i);
         }
     }
 
