@@ -699,7 +699,7 @@ see §8):
 - Priority after the current batch: terrain and structures (the core hard part).
 
 2026-11-29, first full play-test of terrain + structures (user; **not yet applied** unless noted):
-- Terrain: edge barriers must look like part of the mountains, not walls; keep players in with
+- Terrain (**applied**, terrain v2, docs/TERRAIN.md; heights stay absolute for now): edge barriers must look like part of the mountains, not walls; keep players in with
   invisible barrier blocks where needed rather than sheer faces. `edge` also takes `"sea"`, and can
   differ per area (a marsh wants `forest`, not cliffs). Sites must not demand absolute flatness,
   and the map should leave more room so slopes up to mountains stay gentle (Emberwick cut away

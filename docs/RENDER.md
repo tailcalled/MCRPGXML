@@ -26,6 +26,9 @@ blocks around it, from two opposite corners) (`compile::Compiled::views`), plus 
 building and village (`render::site_views`, up to 24): `site_NN_<name>_se.png`, `_nw.png` and
 `_plan.png` (from above, cut away just above the ground floor). The default ground is the terrain
 engine; `--ground hills` builds on rolling test ground, `--ground flat` on the flat stand-in.
+`--look X,Z,R` (repeatable) adds close-ups of the square of radius R around column (X, Z):
+`look<N>_se/sw/nw/ne.png` from the four corners and `look<N>_top.png` from above (for checking a
+spot of terrain, e.g. a bridge or a cliff foot; `render::look_views`).
 
 ## Reading the pictures
 
