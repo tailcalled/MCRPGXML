@@ -236,9 +236,28 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
 }
 
 fn no_way_out(o: &Out) {
-    let (out, reached) = walk::escape(&o.terrain, &o.world, (o.spawn.x, o.spawn.z));
-    if let Some((x, z)) = out {
+    let (out, reached) = walk::escape(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), true);
+    if let Some(way) = out {
+        let &(x, _, z) = way.last().unwrap();
         let s = o.terrain.shaped();
+        // The last steps, with what the terrain planned there: (x, feet, z), ground, how far
+        // into the band, forest top, barrier top.
+        let tail: Vec<String> = way
+            .iter()
+            .rev()
+            .take(30)
+            .rev()
+            .map(|&(x, y, z)| {
+                let i = s.surface.idx(x, z).unwrap();
+                format!(
+                    "({x},{y},{z}) g{} e{:.1} w{} b{}",
+                    s.surface.v[i],
+                    s.strip.v[i] - s.band_start.v[i],
+                    s.wall.v[i],
+                    s.barrier.v[i]
+                )
+            })
+            .collect();
         let mut map = String::new();
         for zz in z - 6..=z + 6 {
             for xx in x - 8..=x + 8 {
@@ -266,7 +285,7 @@ fn no_way_out(o: &Out) {
             }
             map.push('\n');
         }
-        panic!("a way out at ({x}, {z}) after {reached} columns:\n{map}");
+        panic!("a way out at ({x}, {z}) after {reached} columns:\n{map}\nthe way: {tail:?}");
     }
     // The road itself is all walkable from the spawn.
     let s = o.terrain.shaped();
@@ -542,5 +561,50 @@ component tmap() {
             s.water.get(x, off).is_some_and(|w| w != shape::NO_WATER),
             "no sea beyond the sea edge at ({x}, {off})"
         );
+    }
+}
+
+#[test]
+fn a_forest_treeline_alone_keeps_a_player_in() {
+    // Every edge forest: the treeline (trunks three apart, leaves down to one block above the
+    // ground) must hold a 1.8-block player without any invisible barrier.
+    let src = r#"
+component tmap() {
+    <map title="T" edge="forest">
+        <area length={60} biome="forest"><chest side="left"/></area>
+        <area length={60} biome="plains" roughness={0.6}><chest side="right"/></area>
+    </map>
+}
+"#;
+    for seed in 0..3 {
+        let o = run(src, seed).unwrap();
+        let (out, reached) = walk::escape(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), false);
+        assert!(
+            out.is_none(),
+            "seed {seed}: through the treeline: {:?}",
+            out.map(|w| w.into_iter().rev().take(12).collect::<Vec<_>>())
+        );
+        assert!(reached > o.terrain.shaped().route.len() * 5);
+        // The treeline is trees: trunks, and leaves whose lowest block is one above the ground.
+        let s = o.terrain.shaped();
+        let (mut trunks, mut low) = (0, 0);
+        for i in 0..s.wall.v.len() {
+            if s.wall.v[i] == shape::NO_WATER {
+                continue;
+            }
+            let (x, z) = s.surface.xz(i);
+            let g = s.surface.v[i];
+            let at = |y| id_at(&o.world, BlockPos::new(x, y, z));
+            if at(g + 1).ends_with("_log") {
+                trunks += 1;
+            } else if at(g + 1) == "minecraft:air" && at(g + 2).ends_with("_leaves") {
+                low += 1;
+            }
+        }
+        assert!(
+            trunks > 20 && trunks * 12 > low,
+            "{trunks} trunks, {low} low leaves"
+        );
+        assert!(low > 200, "{low} columns of leaves one above the ground");
     }
 }

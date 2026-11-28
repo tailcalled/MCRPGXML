@@ -480,22 +480,7 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         }
         let forest_edge = edge_of(s, i) == Edge::Forest;
         if s.wall.v[i] != NO_WATER {
-            forest_wall(world, &b, x, top, s.wall.v[i], z, s.seed)?;
-            continue;
-        }
-        // In front of a forest wall, a fringe of low bushes (two blocks at most, so they never
-        // make a stair up the wall, which is at least four).
-        if forest_edge
-            && ds >= d0 - 2.5
-            && ds < d0
-            && slope(g, i) <= 1
-            && noise::unit(k_plant ^ 8, x, z) < 0.45
-        {
-            let h = 1 + (noise::hash(k_plant ^ 9, x, z) % 2) as i32;
-            world.fill(
-                BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, top + h, z)),
-                b.leaves[(noise::hash(k_plant ^ 10, x, z) % 2) as usize * 3],
-            )?;
+            forest_wall(world, &b, s, x, top, s.wall.v[i], z)?;
             continue;
         }
         // Trees: one candidate per 4x4 cell, jittered.
@@ -578,6 +563,11 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         let swamp = matches!(biome_at(s, i), "swamp" | "mangrove_swamp");
         tree(world, &b, x, g.v[i], z, kind, h, swamp)?;
     }
+    // The barrier fallback: wherever a player could still get past the edge (over tree
+    // crowns, up a gentle slope), invisible barriers.
+    if let Some(&(x, z, _)) = s.route.first() {
+        super::walk::seal(s, world, (x, z))?;
+    }
     Ok(())
 }
 
@@ -610,7 +600,9 @@ fn tree_spot_ok(s: &Shaped, i: usize, x: i32, z: i32) -> bool {
                     return false;
                 }
                 let ds = s.strip.v[j];
-                if ds >= s.band_start.v[j] - 1.0 && ds <= s.band_start.v[j] + BAND_WIDTH + 1.0 {
+                // Off the band, and well clear of it in front: crowns near it would be a way
+                // up onto the treeline's canopy.
+                if ds >= s.band_start.v[j] - 4.0 && ds <= s.band_start.v[j] + BAND_WIDTH + 1.0 {
                     return false;
                 }
             }
@@ -673,55 +665,69 @@ fn tree(
     Ok(())
 }
 
-/// The forest barrier at one column: leaves from the ground up to 4 to 7 blocks, with a trunk
-/// rising through them now and then, and a crown layer on top.
+/// The forest edge at one column: part of a treeline packed so tight that no player gets
+/// through. Trunks stand about three blocks apart (one per 3x3 cell, jittered), and the leaves
+/// come down to one block above the ground everywhere between them, so the only gap is a
+/// block high: a player (1.8 blocks) can't pass under, and the leaves rise far above anything
+/// they could climb from. Each trunk carries a round crown above the canopy, so it reads as a
+/// row of trees, not a hedge.
 fn forest_wall(
     world: &mut World,
     b: &Blocks,
+    s: &Shaped,
     x: i32,
     ground: i32,
     top: i32,
     z: i32,
-    seed: u64,
 ) -> Result<(), WorldError> {
-    let k = noise::sub(seed, "forest_wall");
-    let height = top - ground;
-    let kind = if noise::unit(k ^ 7, x, z) < 0.35 {
-        3
-    } else {
-        0
+    let k = noise::sub(s.seed, "forest_wall");
+    // The trunk of a 3x3 cell (jittered in it), its kind (mostly oak, some dark oak) and how
+    // high its crown swells above the canopy.
+    let tree_of = |cx: i32, cz: i32| -> (i32, i32, usize, f32) {
+        let h = noise::hash(k, cx, cz);
+        let (jx, jz) = ((h % 3) as i32, ((h >> 4) % 3) as i32);
+        let kind = if (h >> 8) % 100 < 35 { 3 } else { 0 };
+        let swell = 2.0 + ((h >> 12) % 3) as f32;
+        (cx * 3 + jx, cz * 3 + jz, kind, swell)
     };
-    // Every so often a tree: its trunk rises through the thicket into a crown above it.
-    let trunk = noise::unit(k ^ 9, x, z) < 0.12;
-    let height = height
-        + if trunk {
-            2 + (noise::hash(k ^ 11, x, z) % 3) as i32
-        } else {
-            0
-        };
-    let fill = if trunk { b.logs[kind] } else { b.leaves[kind] };
-    world.fill(
-        BlockBox::new(
-            BlockPos::new(x, ground + 1, z),
-            BlockPos::new(x, ground + height, z),
-        ),
-        fill,
-    )?;
-    if trunk {
-        let crown = ground + height;
-        for (dy, r) in [(-1i32, 2i32), (0, 2), (1, 1), (2, 1)] {
-            for dz in -r..=r {
-                for dx in -r..=r {
-                    if dx.abs() == r && dz.abs() == r {
-                        continue;
-                    }
-                    let p = BlockPos::new(x + dx, crown + dy, z + dz);
-                    if world.get_block(p) == BlockId::AIR {
-                        world.set_block(p, b.leaves[kind])?;
-                    }
-                }
+    let (cx, cz) = (x.div_euclid(3), z.div_euclid(3));
+    // The canopy here: a little under the planned top between trees, swelling into a round
+    // crown over each trunk, so the top is a row of domes and the front is ragged.
+    let (mut bump, mut nearest, mut kind) = (0.0f32, i32::MAX, 0usize);
+    let mut trunk = false;
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let (tx, tz, tk, swell) = tree_of(cx + dx, cz + dz);
+            let d2 = (tx - x) * (tx - x) + (tz - z) * (tz - z);
+            bump = bump.max(swell * (1.0 - d2 as f32 / 10.0));
+            if d2 < nearest {
+                nearest = d2;
+                kind = tk;
             }
+            trunk |= d2 == 0;
         }
+    }
+    // Low boughs at the front (the leaves three blocks up), the canopy rising behind them, so
+    // from the meadow the treeline is rounded crowns over a shadowy gap, not a sheer face.
+    let i = s.surface.idx(x, z).unwrap_or(0);
+    let front = smoothstep(0.0, 3.5, s.strip.v[i] - s.band_start.v[i]);
+    let full = (top - 2 - ground).max(3) as f32;
+    let crown = ground + (3.0 + front * (full - 3.0) + bump).round() as i32;
+    let leaf = b.leaves[kind];
+    if trunk {
+        world.fill(
+            BlockBox::new(
+                BlockPos::new(x, ground + 1, z),
+                BlockPos::new(x, crown - 1, z),
+            ),
+            b.logs[kind],
+        )?;
+        world.set_block(BlockPos::new(x, crown, z), leaf)?;
+    } else {
+        world.fill(
+            BlockBox::new(BlockPos::new(x, ground + 2, z), BlockPos::new(x, crown, z)),
+            leaf,
+        )?;
     }
     Ok(())
 }

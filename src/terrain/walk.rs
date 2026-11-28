@@ -1,20 +1,37 @@
-//! A rough walker for checking barriers: where could a player get to from the spawn, moving
-//! between columns, jumping one block up, falling any distance, and swimming?
+//! A walker over the real blocks: where could a player get to from the spawn, moving between
+//! columns, jumping one block up, falling any distance, and swimming?
 //!
-//! It errs on the generous side (reaching more than a real player could), so a "no escape"
-//! result is trustworthy: water counts as standing on its surface, plants, signs, carpets and
-//! lily pads are walked through, and only solid blocks stacked right on the ground (a forest
-//! wall, a tree trunk, a rock) raise a column.
+//! It reads the blocks in three dimensions and knows the player's size: a player is 1.8 blocks
+//! tall, so it needs two free blocks to stand in, and a third above to jump a block up (its
+//! head rises into it). Leaves, logs, fences and barriers stop it, so a one-block gap under a
+//! tree's lowest leaves can't be passed. Otherwise it errs on the generous side (reaching more
+//! than a real player could), so a "no escape" result is trustworthy: water counts as standing
+//! on its surface (and swimming up through it), plants, signs, carpets and lily pads are walked
+//! through, and a fence counts as a full block, not the block and a half it really is.
+//!
+//! Two uses: [`escape`] checks a finished world (tests), and [`seal`] is the barrier fallback:
+//! after painting, it floods from the spawn and puts invisible barriers on every column past
+//! the edge's ring that a player could still reach (over tree crowns, up a gentle slope), so
+//! what the land and the trees don't stop, the barriers do.
 
 use std::collections::VecDeque;
 
-use crate::world::{BlockPos, World};
+use crate::world::{BlockId, BlockPos, World, WorldError};
 
 use super::Terrain;
-use super::shape::{BAND_WIDTH, NO_WATER};
+use super::features::Edge;
+use super::shape::{BAND_WIDTH, NO_WATER, Shaped, edge_of};
 
-/// Whether a block stops a player (counts toward a column's height).
-fn solid(id: &str) -> bool {
+/// How far above a column's ground (or water) the walker looks for places to stand.
+const REACH_UP: i32 = 40;
+/// How far past the band's start a player may get before a barrier stops them, per edge
+/// (`[cliffs, forest, sea]`; see `shape::RING`).
+const SEAL_RING: [f32; 3] = [4.0, 1.0, 5.0];
+/// Barriers rise this far above the highest place a player stands next to them.
+const SEAL_HEADROOM: i32 = 3;
+
+/// Whether a block stops a player.
+pub fn solid(id: &str) -> bool {
     let id = id.trim_start_matches("minecraft:");
     !(id == "air"
         || id == "water"
@@ -35,72 +52,269 @@ fn solid(id: &str) -> bool {
         ))
 }
 
-/// The y a player's feet are at on a column: on the ground and anything solid stacked on it,
-/// or on the water's surface.
-fn feet(t: &Terrain, world: &World, x: i32, z: i32) -> Option<i32> {
+/// What a block is to the walker, cached per block id: (stops a player, is water, is a
+/// barrier).
+struct Kinds {
+    cache: Vec<Option<(bool, bool, bool)>>,
+}
+
+impl Kinds {
+    fn new() -> Kinds {
+        Kinds { cache: Vec::new() }
+    }
+
+    fn of(&mut self, world: &World, b: BlockId) -> (bool, bool, bool) {
+        let k = b.0 as usize;
+        if k >= self.cache.len() {
+            self.cache.resize(k + 1, None);
+        }
+        *self.cache[k].get_or_insert_with(|| {
+            let id = world.block_state(b).id();
+            (
+                solid(id),
+                id == "minecraft:water",
+                id == "minecraft:barrier",
+            )
+        })
+    }
+}
+
+/// One column as the walker sees it: from `y0` (its ground) up, which blocks stop a player,
+/// and where water is (a player swims anywhere in it and may stand on its surface).
+struct Column {
+    y0: i32,
+    solid: Vec<bool>,
+    water: Vec<bool>,
+}
+
+impl Column {
+    fn read(s: &Shaped, world: &World, kinds: &mut Kinds, i: usize, barriers: bool) -> Column {
+        let (x, z) = s.surface.xz(i);
+        let y0 = s.surface.v[i];
+        let top = y0.max(s.water.v[i]).max(s.deck.v[i]) + REACH_UP;
+        let n = (top - y0 + 1) as usize;
+        let mut solid_v = Vec::with_capacity(n);
+        let mut water_v = Vec::with_capacity(n);
+        for y in y0..=top {
+            let (sol, wat, bar) = kinds.of(world, world.get_block(BlockPos::new(x, y, z)));
+            solid_v.push(y == y0 || (sol && (barriers || !bar)));
+            water_v.push(wat);
+        }
+        Column {
+            y0,
+            solid: solid_v,
+            water: water_v,
+        }
+    }
+
+    fn free(&self, y: i32) -> bool {
+        let k = y - self.y0;
+        k < 0 || !self.solid.get(k as usize).copied().unwrap_or(false)
+    }
+
+    fn wet(&self, y: i32) -> bool {
+        let k = y - self.y0;
+        k >= 0 && self.water.get(k as usize).copied().unwrap_or(false)
+    }
+
+    /// Feet positions a player can occupy: two free blocks with ground or water under the
+    /// feet.
+    fn stands(&self) -> Vec<i32> {
+        let n = self.solid.len() as i32;
+        (1..n - 1)
+            .map(|k| self.y0 + k)
+            .filter(|&y| {
+                let k = (y - self.y0) as usize;
+                (self.solid[k - 1] || self.water[k - 1]) && self.free(y) && self.free(y + 1)
+            })
+            .collect()
+    }
+}
+
+/// The result of a flood over the places a player can stand.
+struct Flood {
+    stands: Vec<Vec<i32>>,
+    /// Where each place was reached from (`usize::MAX` for the start or not reached).
+    from: Vec<Vec<(usize, usize)>>,
+    /// Places where the flood stopped (the `stop` rule held), in the order reached.
+    stops: Vec<(usize, usize)>,
+    /// The highest place reached on each column, or `i32::MIN`.
+    high: Vec<i32>,
+    /// Columns reached.
+    count: usize,
+}
+
+/// Floods from the lowest place to stand at `start` over every place a player could reach,
+/// not going on from a column where `stop` holds (it is recorded in `stops`; with
+/// `first_only` the flood ends there).
+fn flood(
+    s: &Shaped,
+    world: &World,
+    start: (i32, i32),
+    barriers: bool,
+    stop: impl Fn(usize) -> bool,
+    first_only: bool,
+) -> Flood {
+    let g = &s.surface;
+    let n = g.v.len();
+    let mut kinds = Kinds::new();
+    let cols: Vec<Column> = (0..n)
+        .map(|i| Column::read(s, world, &mut kinds, i, barriers))
+        .collect();
+    let stands: Vec<Vec<i32>> = cols.iter().map(Column::stands).collect();
+    let mut seen: Vec<Vec<bool>> = stands.iter().map(|v| vec![false; v.len()]).collect();
+    let mut from: Vec<Vec<(usize, usize)>> = stands
+        .iter()
+        .map(|v| vec![(usize::MAX, 0); v.len()])
+        .collect();
+    let mut high = vec![i32::MIN; n];
+    let mut stops = Vec::new();
+    let mut count = 0;
+    let mut queue = VecDeque::new();
+    if let Some(i0) = g.idx(start.0, start.1)
+        && !stands[i0].is_empty()
+    {
+        seen[i0][0] = true;
+        queue.push_back((i0, 0usize));
+    }
+    while let Some((i, k)) = queue.pop_front() {
+        let y = stands[i][k];
+        if high[i] == i32::MIN {
+            count += 1;
+        }
+        high[i] = high[i].max(y);
+        if stop(i) {
+            stops.push((i, k));
+            if first_only {
+                break;
+            }
+            continue;
+        }
+        let a = &cols[i];
+        // Up and down the same column: falling through free blocks, swimming up through water.
+        for (k2, &y2) in stands[i].iter().enumerate() {
+            let ok = if y2 < y {
+                (y2..y).all(|yy| a.free(yy))
+            } else {
+                (y..y2).all(|yy| a.wet(yy))
+            };
+            if !seen[i][k2] && ok {
+                seen[i][k2] = true;
+                from[i][k2] = (i, k);
+                queue.push_back((i, k2));
+            }
+        }
+        for j in g.neighbours(i) {
+            let b = &cols[j];
+            for (kj, &y2) in stands[j].iter().enumerate() {
+                if seen[j][kj] || y2 > y + 1 {
+                    continue;
+                }
+                let ok = if y2 == y + 1 {
+                    // A jump: head room above the start, then step over.
+                    a.free(y + 2) && b.free(y2) && b.free(y2 + 1)
+                } else {
+                    // Walking level or dropping: the body passes through the neighbour at the
+                    // start's height, then falls.
+                    (y2..=y + 1).all(|yy| b.free(yy))
+                };
+                if ok {
+                    seen[j][kj] = true;
+                    from[j][kj] = (i, k);
+                    queue.push_back((j, kj));
+                }
+            }
+        }
+    }
+    Flood {
+        stands,
+        from,
+        stops,
+        high,
+        count,
+    }
+}
+
+/// The y a player's feet are at on a column's lowest place to stand (for printing maps).
+pub fn feet_at(t: &Terrain, world: &World, x: i32, z: i32) -> Option<i32> {
     let s = t.shaped();
     let i = s.surface.idx(x, z)?;
     if s.water.v[i] != NO_WATER && s.deck.v[i] == NO_WATER {
         return Some(s.water.v[i] + 1);
     }
-    let mut y = if s.deck.v[i] != NO_WATER {
-        s.deck.v[i] + 1
-    } else {
-        s.surface.v[i] + 1
-    };
-    for _ in 0..32 {
-        let b = world.block_state(world.get_block(BlockPos::new(x, y, z)));
-        if !solid(b.id()) {
-            break;
-        }
-        y += 1;
-    }
-    Some(y)
+    Column::read(s, world, &mut Kinds::new(), i, true)
+        .stands()
+        .first()
+        .copied()
 }
 
-/// [`feet`], for tests that print a map.
-pub fn feet_at(t: &Terrain, world: &World, x: i32, z: i32) -> Option<i32> {
-    feet(t, world, x, z)
+/// Whether a column is land past the band (where nobody may get to). Swimming out into open
+/// water beyond the band is allowed: its coasts there are too high to climb out onto.
+fn beyond(s: &Shaped, i: usize) -> bool {
+    s.strip.v[i] > s.band_start.v[i] + BAND_WIDTH && s.water.v[i] == NO_WATER
 }
 
-/// The first land column beyond the barrier band a player could reach from `start`, if any,
-/// and how many columns they could reach. (Swimming out into open water beyond the band is
-/// allowed: its coasts there are too high to climb out onto.)
-pub fn escape(t: &Terrain, world: &World, start: (i32, i32)) -> (Option<(i32, i32)>, usize) {
+/// The way to the first land column beyond the barrier band a player could reach from
+/// `start` (feet positions `(x, y, z)`, from the start), if any, and how many columns they
+/// could reach. With `barriers` false, barrier blocks are walked through (to check what the
+/// land and the trees hold by themselves).
+pub fn escape(
+    t: &Terrain,
+    world: &World,
+    start: (i32, i32),
+    barriers: bool,
+) -> (Option<Vec<(i32, i32, i32)>>, usize) {
     let s = t.shaped();
-    let g = &s.surface;
-    let n = g.v.len();
-    let Some(i0) = g.idx(start.0, start.1) else {
-        return (None, 0);
-    };
-    let height: Vec<Option<i32>> = (0..n)
-        .map(|i| {
-            let (x, z) = g.xz(i);
-            feet(t, world, x, z)
-        })
-        .collect();
-    let mut seen = vec![false; n];
-    let mut queue = VecDeque::from([i0]);
-    seen[i0] = true;
-    let mut count = 0;
-    while let Some(i) = queue.pop_front() {
-        count += 1;
-        // Swimming out into the sea is fine (it leads nowhere); landing beyond the band isn't.
-        if s.strip.v[i] > s.band_start.v[i] + BAND_WIDTH && s.water.v[i] == NO_WATER {
-            return (Some(g.xz(i)), count);
-        }
-        let Some(h) = height[i] else { continue };
-        for j in g.neighbours(i) {
-            if seen[j] {
-                continue;
+    let f = flood(s, world, start, barriers, |i| beyond(s, i), true);
+    let way = f.stops.first().map(|&end| {
+        let mut way = Vec::new();
+        let mut at = end;
+        for _ in 0..s.surface.v.len() {
+            let (x, z) = s.surface.xz(at.0);
+            way.push((x, f.stands[at.0][at.1], z));
+            at = f.from[at.0][at.1];
+            if at.0 == usize::MAX {
+                break;
             }
-            if let Some(hj) = height[j]
-                && hj <= h + 1
-            {
-                seen[j] = true;
-                queue.push_back(j);
+        }
+        way.reverse();
+        way
+    });
+    (way, f.count)
+}
+
+/// The barrier fallback, on the painted world: every dry column past the ring for its edge
+/// that a player could still reach from `start` gets invisible barriers from the ground to
+/// above anything a player stands on next to it. Returns how many columns it sealed.
+pub fn seal(s: &Shaped, world: &mut World, start: (i32, i32)) -> Result<usize, WorldError> {
+    let ring = |i: usize| -> bool {
+        let e: Edge = edge_of(&s.edges.v[i]);
+        s.strip.v[i] >= s.band_start.v[i] + SEAL_RING[e.index()] && s.water.v[i] == NO_WATER
+    };
+    let f = flood(s, world, start, true, ring, false);
+    let g = &s.surface;
+    let barrier = world.block_str("barrier")?;
+    let mut kinds = Kinds::new();
+    let mut cols: Vec<usize> = f.stops.iter().map(|&(i, _)| i).collect();
+    cols.sort_unstable();
+    cols.dedup();
+    for &i in &cols {
+        let (x, z) = g.xz(i);
+        let mut top = f.high[i];
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(j) = g.idx(x + dx, z + dz) {
+                    top = top.max(f.high[j]);
+                }
+            }
+        }
+        for y in g.v[i] + 1..=top + SEAL_HEADROOM {
+            let p = BlockPos::new(x, y, z);
+            let (sol, wat, _) = kinds.of(world, world.get_block(p));
+            if !sol && !wat {
+                world.set_block(p, barrier)?;
             }
         }
     }
-    (None, count)
+    Ok(cols.len())
 }
