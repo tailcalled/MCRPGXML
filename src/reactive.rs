@@ -100,17 +100,22 @@ impl Initial {
         out
     }
 
+    /// The case of a `Switch` that holds initially: the first whose condition holds, or the
+    /// `else` (none when no case holds and there is no `else`).
+    pub fn case<'t>(&self, switch: &'t Instance) -> Option<&'t Instance> {
+        switch.children.iter().find(|case| match &case.kind {
+            Kind::Case { cond: None } => true,
+            Kind::Case { cond: Some(v) } => self.holds(v),
+            _ => false,
+        })
+    }
+
     fn push_child<'t>(&self, c: &'t Instance, out: &mut Vec<&'t Instance>) {
         if c.kind != Kind::Switch {
             out.push(c);
             return;
         }
-        let case = c.children.iter().find(|case| match &case.kind {
-            Kind::Case { cond: None } => true,
-            Kind::Case { cond: Some(v) } => self.holds(v),
-            _ => false,
-        });
-        if let Some(case) = case {
+        if let Some(case) = self.case(c) {
             for g in &case.children {
                 self.push_child(g, out);
             }

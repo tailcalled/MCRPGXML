@@ -323,8 +323,8 @@ fn reactive_ifs_lay_out_their_initial_case() {
 #[test]
 fn grid_and_stack_groups() {
     let src = "component m() { <map title=\"t\"><area>\
-               <group layout=\"grid\" side=\"left\"><stone/><stone/><stone/><stone/><stone/></group>\
-               <group layout=\"stack\" side=\"right\"><stone/><dirt/><sand/></group>\
+               <group layout=\"grid\" side=\"right\"><stone/><stone/><stone/><stone/><stone/></group>\
+               <group layout=\"stack\" side=\"left\"><stone/><dirt/><sand/></group>\
                </area></map> }";
     let l = lay(src, 0);
     assert_no_overlaps(&l);
@@ -335,7 +335,7 @@ fn grid_and_stack_groups() {
     );
     assert_eq!((b.min.x, b.min.z, b.min.y), (a.min.x, a.min.z, a.min.y + 1));
     assert_eq!(c.min.y, a.min.y + 2);
-    // A 3-column grid: the fourth stone starts the second row.
+    // A 3-column grid (on the right, so not turned): the fourth stone starts the second row.
     let (g1, g4) = (l.spot("group/stone"), l.spot("group/stone#4"));
     assert_eq!(g1.min.x, g4.min.x);
     assert!(g4.min.z > g1.min.z);

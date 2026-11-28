@@ -1,22 +1,39 @@
-//! The build stage: runs `fn build(box)` for every component that has one, in the initial
-//! world (LANGUAGE.md §8, "Generated props measure themselves").
+//! The build stage: runs `fn build(box)` for every component that has one (LANGUAGE.md §8,
+//! "Generated props measure themselves").
 //!
-//! Each build runs in its own local box ((0, 0, 0) is the bottom centre). Layout measures the
-//! footprint from the blocks placed ([`crate::expand::interp::BuildBox::bounds`]) and keeps the
-//! marks for layout and script. The interpreter itself is [`crate::expand::interp`].
+//! Each build runs in its own local box ((0, 0, 0) is the bottom centre), facing forward (its
+//! front is the -z side; layout turns it to face the road). Layout measures the footprint
+//! from the blocks placed ([`crate::expand::interp::BuildBox::bounds`]) and keeps the marks for
+//! layout and script. The interpreter itself is [`crate::expand::interp`].
+//!
+//! **Reactive builds** (docs/LAYOUT.md, "Reactive footprints"): a build whose params or
+//! properties read runtime state may build differently in another state. For every boolean
+//! read (initially `true` or `false`; at most [`MAX_VARIANT_READS`] of them), the build runs
+//! once per combination, and [`Builds::extent`] is the union of all their bounding boxes, so
+//! layout reserves room for every variant. The box kept is the initial one (realize draws only
+//! the initial state). Builds inside every case of a reactive `{% if %}` run too, so layout can
+//! measure each case.
 
 use std::collections::BTreeMap;
 
 use crate::check::Checked;
-use crate::expand::interp::{BuildBox, Builder};
+use crate::expand::interp::{BoxPos, BuildBox, Builder};
+use crate::expand::value::{Read, Value};
 use crate::expand::{Instance, Kind, Path};
 use crate::reactive::Initial;
 use crate::syntax::diag::Diagnostic;
 
+/// Boolean runtime reads per build that layout tries both ways (2^n runs).
+pub const MAX_VARIANT_READS: usize = 4;
+
 /// Every build's output, by the instance's path.
 #[derive(Debug, Default)]
 pub struct Builds {
+    /// The initial state's box.
     pub boxes: BTreeMap<Path, BuildBox>,
+    /// For reactive builds: the union of every variant's bounds (min, max), when it is larger
+    /// than the initial box's.
+    pub reserved: BTreeMap<Path, (BoxPos, BoxPos)>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -24,31 +41,105 @@ impl Builds {
     pub fn errors(&self) -> usize {
         self.diagnostics.iter().filter(|d| d.is_error()).count()
     }
+
+    /// The space a build takes in its own box (min, max, inclusive): its blocks' bounding
+    /// box, grown to cover every reactive variant.
+    pub fn extent(&self, path: &Path) -> Option<(BoxPos, BoxPos)> {
+        self.reserved
+            .get(path)
+            .copied()
+            .or_else(|| self.boxes.get(path)?.bounds())
+    }
 }
 
-/// Runs the build of every `build` component in the initial world under `root`.
+/// Runs the build of every `build` component under `root` (in every case of a reactive
+/// `{% if %}`), in the initial state, and measures reactive builds in every variant.
 pub fn run(checked: &Checked, seed: u64, root: &Instance, initial: &Initial) -> Builds {
     let mut builder = Builder::new(checked, seed);
     let mut out = Builds::default();
-    let lookup = |r: &crate::expand::value::Read| initial.lookup(r);
+    let lookup = |r: &Read| initial.lookup(r);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if let Kind::Component { build: true, .. } = n.kind {
             let (bx, diags) = builder.run(n, &lookup);
-            out.boxes.insert(n.path.clone(), bx);
             out.diagnostics.extend(diags);
+            if let Some(ext) = variant_extent(&mut builder, n, initial, &bx, &mut out.diagnostics) {
+                out.reserved.insert(n.path.clone(), ext);
+            }
+            out.boxes.insert(n.path.clone(), bx);
         }
         // Reverse, so builds run (and report) in tree order.
-        let kids = initial.children(n);
-        stack.extend(kids.into_iter().rev());
+        stack.extend(n.children.iter().rev());
     }
     out
+}
+
+/// The boolean runtime reads in a build's params and properties.
+fn bool_reads(inst: &Instance, initial: &Initial) -> Vec<Read> {
+    let mut reads: Vec<Read> = inst
+        .attrs
+        .iter()
+        .map(|a| &a.value)
+        .chain(inst.props.values().map(|p| &p.value))
+        .filter(|v| v.is_runtime())
+        .flat_map(|v| v.residual().reads())
+        .filter(|r| matches!(initial.lookup(r), Some(Value::Bool(_))))
+        .collect();
+    reads.sort();
+    reads.dedup();
+    reads
+}
+
+/// Runs the other variants of a reactive build: the union of all bounds, if it is larger
+/// than the initial box's. Only the initial run reports errors (the variants only measure).
+fn variant_extent(
+    builder: &mut Builder<'_>,
+    inst: &Instance,
+    initial: &Initial,
+    first: &BuildBox,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<(BoxPos, BoxPos)> {
+    let mut reads = bool_reads(inst, initial);
+    if reads.is_empty() {
+        return None;
+    }
+    if reads.len() > MAX_VARIANT_READS {
+        diags.push(
+            Diagnostic::warning(
+                inst.span,
+                format!(
+                    "this build reads {} runtime true/false values; layout measures it in every combination of the first {MAX_VARIANT_READS} only",
+                    reads.len()
+                ),
+            )
+            .note("a variant larger than the ones measured may overlap its neighbours"),
+        );
+        reads.truncate(MAX_VARIANT_READS);
+    }
+    let mut ext = first.bounds();
+    for combo in 0u32..(1 << reads.len()) {
+        let set = |r: &Read| {
+            reads
+                .iter()
+                .position(|x| x == r)
+                .map(|i| Value::Bool(combo & (1 << i) != 0))
+                .or_else(|| initial.lookup(r))
+        };
+        let (bx, _) = builder.run(inst, &set);
+        ext = match (ext, bx.bounds()) {
+            (Some((a0, a1)), Some((b0, b1))) => Some((
+                (a0.0.min(b0.0), a0.1.min(b0.1), a0.2.min(b0.2)),
+                (a1.0.max(b1.0), a1.1.max(b1.1), a1.2.max(b1.2)),
+            )),
+            (a, b) => a.or(b),
+        };
+    }
+    ext.filter(|e| Some(*e) != first.bounds())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expand::interp::BoxPos;
 
     /// Checks and expands a one-file program whose map is `tiny` and runs its builds.
     pub(crate) fn builds_of(src: &str, seed: u64) -> (Builds, Instance) {

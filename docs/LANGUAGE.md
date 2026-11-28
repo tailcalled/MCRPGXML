@@ -307,6 +307,26 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   box, and uses the blocks it placed as the footprint. `box.mark("lamp", x, y, z)` names spots
   that layout and script can use (where `here` points, where clicks land). A generated thing that
   should fill whatever space it is given declares `stretch` and reads `box.size`.
+- **Everything is written facing forward, and layout turns it** (user, 2026-11-29). *Forward*
+  means the front is the **-z side** (north, before turning): a `build` puts its door at small z,
+  a stair that should face the visitor says `facing=north`, a chest with no state already faces
+  forward. Layout turns each thing in quarter turns so its front faces the road (things beside it,
+  from either side; `side="center"`/`"across"` face whoever arrives along the road), or, inside
+  other containers, the way its parent faces. Block states (`facing`, `axis`, `rotation` of signs
+  and banners, fence and wall sides, rail shapes...), marks, entity heads and footprints all turn
+  with it. `facing="..."` overrides the choice: `road` (the default), `away`, or a compass
+  direction (`north`, `east`, `south`, `west`) in the parent's frame (for an area's children
+  that is the world: areas never turn, their road runs east).
+- **`at` names a spot** (user, 2026-11-29): `at="hearth"` stands the element on the
+  `box.mark("hearth", ...)` of a `build` in its parent (the parent's own build, for a component
+  with both markup and `fn build`, or a build among its children), after turning, facing the way
+  that build faces. The layout anchors `center`, `edge`, `corner` (and `wall`, `behind`, `door`,
+  `floor` for `anchor` layouts) are not marks. An unknown mark is an error listing the marks the
+  parent offers.
+- **Reactive things reserve their largest variant** (user, 2026-11-29): a reactive `{% if %}`
+  takes the largest footprint of its cases, and a `build` whose params or properties read
+  runtime state takes the union of its footprints in every state, so swapping variants later
+  never overlaps a neighbour.
 - **No spatial constraints between distant elements** (user, 2026-11-27).
 
 ## 9. State, events, reactivity
@@ -538,7 +558,8 @@ Still open:
 - `slot=` inside `{% if %}`/`{% for %}` is rejected; wrap them in `<group slot="...">`.
 - Reactive cost is the number of distinct *result* values; non-state inputs must be watched cheaply.
 
-2026-11-29, layout questions (user; details in `docs/LAYOUT.md`, not yet applied):
+2026-11-29, layout questions (user; details in `docs/LAYOUT.md`; the first three are applied,
+see §8):
 - `at="hearth"` names a `box.mark` of the parent (named spots). The user is unsure whether the
   `at` system pays off; keep it only if it works out cleanly.
 - Layout rotates `build` boxes and components automatically to face the road (they're written

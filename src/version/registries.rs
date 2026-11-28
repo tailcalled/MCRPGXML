@@ -4,7 +4,8 @@
 //! The lists in `data/26.3/*.txt` (one id per line, sorted bytewise) come from Mojang's data
 //! generator in the local server jar (`scripts/gen-registries.sh`, [JAR]); they are compiled in,
 //! so the checker needs no files at run time. Block states (`lantern[hanging=true]`) are not
-//! listed: only the block id before `[` is checked.
+//! checked here: only the block id before `[` (the state properties are in
+//! [`super::block_states`], for turning blocks).
 
 use std::sync::OnceLock;
 
