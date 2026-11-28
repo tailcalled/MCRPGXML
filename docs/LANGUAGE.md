@@ -556,3 +556,8 @@ Still open:
   side at...`), nor inherited properties: those already apply where the component is placed.
 - `style=` is accepted on **every** element, and is never a param (it's dynamic scoping, not data).
 
+2026-11-29, forwarding follow-up (user; **not yet applied**, fold into the next checker/expansion task):
+- `{..rest}` may be spread any number of times, including inside `{% for %}`. Its type is the
+  params that **every** spread target accepts (minus the component's own); each target gets a copy
+  of each value. A forwarded param with no default is required at the use if any target requires it.
+
