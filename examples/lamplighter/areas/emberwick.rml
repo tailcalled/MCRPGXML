@@ -2,42 +2,35 @@
 // The players arrive at dusk on the hill road, meet Mira the chandler, get Oswin's lantern, and leave
 // through the east gate. There's a side quest for Pip's lost cat.
 
-quest biscuit {
-    title: "Where's Biscuit?",
-    steps: {
-        find:        step("Find Pip's cat somewhere past the east gate."),
-        return_home: step("Bring the news back to Pip."),
-    },
-    reward: [<emerald count={3}/>, <cookie count={6}/>],
-    reward_to: "each",          // every player gets their own copy ("one" = whoever finishes it)
-}
+import "../lib/lamplight.rml";
 
 component emberwick() {
-    // An area is one stretch of the route. Its children are laid out IN ORDER along it, like
-    // paragraphs down a page; `side` says which side of the road a site sits on.
-    <area biome="meadow" relief="gentle_hill" trees="sparse" length={rand(110, 140)} gloom={0.0}>
+    // An area's `layout` decides how its children are arranged. The default, "route", places them
+    // in order along the road, like paragraphs down a page; `side` says which side each one is on.
+    <area biome="meadow" relief="gentle_hill" trees="sparse" length={110~140} gloom={0.0}>
 
         <arrival>
             <spawn_point facing="road"/>
-            <signpost text="Emberwick" side="right"/>
+            <signpost side="right">"Emberwick"</signpost>
         </arrival>
 
-        // A village packs its children around its first child (the square), biggest first.
-        // Streets are generated between them, and buildings face the nearest street.
-        <village layout="hilltop" walls="palisade" style={lived_in}>
+        // <village> is a standard component around <area layout="cluster">: it packs its children
+        // around the first one (the square), biggest first, generates streets between them, and
+        // turns buildings to face the nearest street.
+        <village walls="palisade" style={lived_in}>
             <square id="village_square" surface="cobblestone">
                 <wayshrine lit/>
                 <well/>
-                <notice_board notices={[
-                    "MISSING: Lamplighter O. Hale. Last seen on the east road.",
-                    "Curfew at dusk. The Murk takes the careless.",
-                    "LOST: grey cat, answers to Biscuit. Ask Pip.",
-                ]}/>
+                <notice_board>
+                    <notice>"MISSING: Lamplighter O. Hale. Last seen on the east road."</notice>
+                    <notice>"Curfew at dusk. The Murk takes the careless."</notice>
+                    <notice>"LOST: grey cat, answers to Biscuit. Ask Pip."</notice>
+                </notice_board>
             </square>
 
             <chandlery/>
 
-            <smithy id="smithy">
+            <smithy>
                 <bram id="bram"/>
             </smithy>
 
@@ -46,34 +39,30 @@ component emberwick() {
             </cottage>
 
             // Filler: the standard cottage furnishes itself from the inherited style.
-            {% for i in 0..rand(4, 6) %}
-                <cottage residents={rand(1, 2)}/>
+            {% for i in 0..4~6 %}
+                <cottage residents={1~2}/>
             {% endfor %}
 
             <tavern name="The Last Wick" residents={3}/>
 
-            <gate id="east_gate" at="road_exit" locked/>
+            // Reactive: the gate unlocks itself once the first quest step is done.
+            <gate at="road_exit" locked={!#the_road_dark.lantern.done}/>
         </village>
 
-        // Just past the gate, the gloom begins. <template> adds nothing to the world;
-        // it only sets properties for what's inside it.
-        <template gloom={0.7}>
+        // Just past the gate, the gloom begins. <group> adds nothing to the world; it sets
+        // properties (and optionally a layout) for what's inside it.
+        <group gloom={0.7}>
             <thicket side="left" size={12x10}>
                 <lost_cat/>
             </thicket>
-        </template>
+        </group>
     </area>
-
-    // A quest step finishing is an event like any other.
-    on the_road_dark.lantern.done {
-        #east_gate.open();
-    }
 
     // `start` is broadcast to every component that handles it.
     // Cutscenes are aspirational: see docs/LANGUAGE.md, "Cinematics".
     on start {
         cutscene {
-            camera.fly(from: #east_gate, to: #village_square, over: 6s);
+            camera.fly(from: #pips_house, to: #village_square, over: 6s);
             parallel {
                 #bram.walk_to(#village_square);
                 #mira: "That's them. Oswin's apprentices.";
@@ -84,7 +73,7 @@ component emberwick() {
     }
 }
 
-// ===== Mira's chandlery: a two-floor shop. Rooms split each floor by `weight`. =====
+// ===== Mira's chandlery: a two-floor shop. Each floor splits into its rooms by `weight`. =====
 component chandlery() {
     <house roof="gable" sign="Hale & Daughter, Candles">
         <floor>
@@ -92,15 +81,15 @@ component chandlery() {
                 <counter at="wall" facing="door">
                     <mira id="mira"/>
                 </counter>
-                <shelf at="wall" count={rand(2, 3)} contents="candles"/>
-                <candle_cluster count={rand(5, 8)} colors={["white", "yellow", "orange"]}/>
+                <shelf at="wall" count={2~3} contents="candles"/>
+                <candle_cluster count={5~8} colors={["white", "yellow", "orange"]}/>
             </room>
             <workshop>
                 <chest id="oswins_chest" at="corner" locked>
-                    <oswins_lantern/>
-                    <journal_page n={1} text="The fog came in off the sea tonight and the Gull's Tooth
-                        light was dark. Forty years I've tended that beacon. I'm going up. Mira, if I'm
-                        not back in three days, don't come after me."/>
+                    <oswins_lantern share="one"/>
+                    <journal_page n={1}>"The fog came in off the sea tonight and the Gull's Tooth light
+                        was dark. Forty years I've tended that beacon. I'm going up. Mira, if I'm not back
+                        in three days, don't come after me."</journal_page>
                 </chest>
             </workshop>
         </floor>
@@ -117,18 +106,19 @@ component workshop(weight: int = 1, children: [Prop | Entity] = []) {
     <room weight={weight}>
         <cauldron at="wall"/>
         <crafting_table at="wall"/>
-        <barrel at="corner" count={rand(1, 3)}/>
+        <barrel at="corner" count={1~3}/>
         {children}
     </room>
 }
 
 // ===== People. An NPC is just an entity with a name, no AI, and handlers. =====
 component mira() {
-    <villager ref="mira" name="Mira" profession="librarian" biome="plains" ai={false} at="behind"/>
+    <villager ref="mira" name="Mira" profession="librarian" biome="plains" ai={false} at="behind"
+              on:talk={talk}/>
 
     state met: bool = false;
 
-    on mira.talk {
+    fn talk() {
         if party.has(oswins_lantern) {
             mira: "Keep that flame close. It's the only one he trusted.";
         } else if met {
@@ -142,14 +132,14 @@ component mira() {
         }
     }
 
-    // A dialogue is just a function. `speaker: "line";` shows a line and waits for it to be read;
-    // `choose` shows clickable options to the player who started the conversation.
+    // A dialogue is just a function. `speaker: "line";` shows a line and waits until it's read;
+    // `choose` offers clickable options to the player who started the conversation.
     fn offer() {
         choose {
             "We're going after him." => {
                 mira: "Then take his lantern. It's in the back. Don't drop it in a bog.";
                 #oswins_chest.unlock();
-                the_road_dark.hint("Oswin's lantern is in the chest in Mira's workshop.");
+                #the_road_dark.hint("Oswin's lantern is in the chest in Mira's workshop.");
             },
             "What is the Murk, exactly?" => {
                 mira: "Fog that thinks. It came up out of the bay the night the beacon went out.";
@@ -163,7 +153,8 @@ component mira() {
 
 component bram() {
     // A real trading villager. Items inside a <trade> go to the slot they name.
-    <villager ref="bram" name="Bram" profession="weaponsmith" biome="plains" ai={false} at="anvil">
+    <villager ref="bram" name="Bram" profession="weaponsmith" biome="plains" ai={false} at="anvil"
+              on:talk={talk}>
         <trade>
             <emerald count={2} slot="cost"/>
             <iron_sword slot="result"/>
@@ -178,40 +169,52 @@ component bram() {
         </trade>
     </villager>
 
-    on bram.talk {
+    fn talk() {
         bram: "Swords won't cut fog. But they'll cut what walks in it.";
     }
 }
 
 component pip() {
-    <villager ref="pip" name="Pip" baby ai={false} at="bed"/>
+    <villager ref="pip" name="Pip" baby ai={false} at="bed" on:talk={talk}>
+        // A quest can sit with the NPC who gives it. Its id makes it reachable from anywhere.
+        <quest id="biscuit" title="Where's Biscuit?">
+            <step key="find">"Find Pip's cat somewhere past the east gate."</step>
+            <step key="return_home">"Bring the news back to Pip."</step>
+            // `share` is per reward item: "each" gives every player a copy, "one" only the finisher.
+            <reward>
+                <emerald count={3} share="each"/>
+                <cookie count={6} share="one"/>
+            </reward>
+        </quest>
+    </villager>
 
-    on pip.talk {
-        if !biscuit.started {
+    fn talk() {
+        if !#biscuit.started {
             pip: "Biscuit ran out the gate when the fog came. Grown-ups won't go look.";
             pip: "You're going that way anyway, right? Right?";
-            biscuit.start();
-        } else if biscuit.return_home.active {
+            #biscuit.start();
+        } else if #biscuit.return_home.active {
             pip: "BISCUIT! You smell like swamp. I love you.";
-            biscuit.complete();
+            #biscuit.complete();
         }
     }
 }
 
 component lost_cat() {
     // `when` is reactive: the cat only exists once Pip has asked about it.
-    <cat ref="cat" name="Biscuit" variant="british_shorthair" sitting when={biscuit.started}/>
+    <cat ref="cat" name="Biscuit" variant="british_shorthair" sitting when={#biscuit.started}
+         tick={10s} on:talk={found} on:tick={meow}/>
 
-    on cat.talk {
-        if !biscuit.find.active { return; }
+    fn found() {
+        if !#biscuit.find.active { return; }
         sound(cat, "entity.cat.purreow");
         particles(cat, "heart", count: 5);
         wait 1s;
         cat.teleport_to(#pips_house);   // it bolts for home
-        biscuit.advance();
+        #biscuit.advance();
     }
 
-    on cat.tick(rand(8, 15) * 1s) {
-        sound(cat, "entity.cat.stray_ambient");
+    fn meow() {
+        if chance(0.5) { sound(cat, "entity.cat.stray_ambient"); }
     }
 }

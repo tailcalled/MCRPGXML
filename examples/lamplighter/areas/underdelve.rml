@@ -4,20 +4,22 @@
 // Seen through the Fen-Glass Lens, the shades here are the drowned townsfolk of old Hollowmere:
 // the first hint of the twist.
 
+import "../lib/lamplight.rml";
+
 component underdelve() {
     // `underground` turns the route into a tunnel carved into the mountain that the map's
     // `edge` already put here. Children still follow the route in order.
-    <area underground palette={dwarf_stone} light="none" length={rand(120, 150)}
+    <area underground palette={dwarf_stone} light="none" length={120~150}
           gloom={if cleansed { 0.2 } else { 1.0 }}>
 
         <tunnel_mouth style={abandoned}>
             <carved_face/>
-            <journal_page n={3} at="floor" text="The dwarves dammed the sea out of the valley once.
+            <journal_page n={3} at="floor">"The dwarves dammed the sea out of the valley once.
                 Then the dam broke, and the old town drowned. They built the beacon on Gull's Tooth
-                to watch over the graves. I never knew that."/>
+                to watch over the graves. I never knew that."</journal_page>
         </tunnel_mouth>
 
-        <tunnel length={rand(20, 30)} supports="timber">
+        <tunnel length={20~30} supports="timber">
             <minecart_track broken={0.4}/>
             <murk_shade count={2}/>
         </tunnel>
@@ -41,18 +43,19 @@ component underdelve() {
             </branch>
         </hall>
 
-        <tunnel length={rand(15, 20)} climb="rising">
-            <wayshrine ref="shrine"/>
+        <tunnel length={15~20} climb="rising">
+            <wayshrine on:lit={cleanse}/>
         </tunnel>
     </area>
 
-    emits lit;
+    bubble lit;
 
     state valves_open: int = 0;
     state drained: bool = false;
     state cleansed: bool = false;
 
-    // Inside a component, events bubble freely. `on turned` catches `turned` from all three valve chambers.
+    // `on turned` catches `turned` arriving from anywhere in this component's markup:
+    // here, all three valve chambers.
     on turned {
         valves_open += 1;
         if valves_open < 3 {
@@ -66,27 +69,26 @@ component underdelve() {
         party.say("The Great Hall drains with a long, sucking roar.");
     }
 
-    on shrine.lit {
+    fn cleanse() {
         cleansed = true;
     }
 }
 
 // A side chamber with one valve wheel. Reusable: `valve` is only used for the plaque.
-// `children` lets the user add extra things (like shades) to the chamber.
+// `children` lets the user add extra things (like shades) to the chamber. Events from those
+// children go to whoever wrote them (the Underdelve), not to this chamber.
 component valve_chamber(valve: int, key: ItemType? = none, children: [Prop | Entity] = []) {
     <chamber size={9x9} height={6}>
-        <door ref="door" locked={key != none} key={key}/>
-        <pipe_run along="wall" count={rand(2, 3)}/>
-        <valve_wheel ref="wheel" at="center"/>
-        <plaque at="wall" text="SLUICE {valve}"/>
+        <door locked={key != none} key={key}/>
+        <pipe_run along="wall" count={2~3}/>
+        <valve_wheel at="center" on:use={turn}/>
+        <plaque at="wall">"SLUICE {valve}"</plaque>
         {children}
     </chamber>
 
-    emits turned;
-
     state done: bool = false;
 
-    on wheel.use {
+    fn turn(wheel: Prop) {
         if done { return; }
         done = true;
         sound(wheel, "block.iron_trapdoor.open", pitch: 0.6);
@@ -95,44 +97,39 @@ component valve_chamber(valve: int, key: ItemType? = none, children: [Prop | Ent
 }
 
 component foreman_office() {
-    <chamber ref="office" size={11x9} height={5} style={abandoned}>
+    <chamber ref="office" size={11x9} height={5} style={abandoned} on:enter={ambush}>
         <desk at="wall"/>
         <bookshelf at="wall" count={2}/>
-        <foreman ref="foreman" at="center"/>
+        <foreman ref="foreman" at="center" on:defeated={office.unlock_doors}/>
     </chamber>
 
     state sprung: bool = false;
 
-    on office.enter {
+    fn ambush() {
         if sprung { return; }
         sprung = true;
         office.lock_doors();
         foreman.wake();
     }
-
-    on foreman.defeated {
-        office.unlock_doors();
-    }
 }
 
 // The mini-boss: an entity with a scripted fight and a key drop.
 component foreman() {
-    <vindicator ref="boss" name="The Foreman" health={60} dormant bossbar="red">
+    <vindicator ref="boss" name="The Foreman" health={60} dormant bossbar="red"
+                on:hurt={hurt} on:death={died}>
         <iron_axe slot="mainhand"/>
         <iron_helmet slot="head"/>
-        <drop><sluice_key/></drop>
+        <drop><sluice_key share="one"/></drop>
     </vindicator>
 
-    // `wake` is part of this component's public interface: other components can call foreman.wake().
+    state enraged: bool = false;
+
+    // `pub` functions are this component's interface: other components call foreman.wake().
     pub fn wake() {
         boss.wake();
     }
 
-    emits defeated;
-
-    state enraged: bool = false;
-
-    on boss.hurt {
+    fn hurt() {
         if !enraged && boss.health < 30 {
             enraged = true;
             boss: "THE QUOTA. THE QUOTA MUST BE MET.";
@@ -141,12 +138,13 @@ component foreman() {
         }
     }
 
-    on boss.death {
+    fn died() {
         emit defeated;
     }
 }
 
 // The dwarven face carved over the tunnel mouth: a purely generated prop.
+// Layout reads its size from the blocks it places.
 component carved_face(width: int = 9) -> Prop {
     fn build(box: Box) {
         // A crude face in the rock: two eye sockets, a brow, and a mouth that is the tunnel itself.

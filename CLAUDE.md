@@ -11,6 +11,8 @@ multiplayer with shared quest state (solo must also work).
 
 Status: **design phase.** The language is being worked out against a draft adventure in
 `examples/lamplighter/`; the notes are in `docs/LANGUAGE.md`. No compiler code yet.
+The semantics are provisional and should follow what is natural to implement (user): keep the
+first compiler lenient and easy to change, and propose language changes when something is awkward.
 
 The user is mostly vibe-coding and is not up to date on Minecraft modding details.
 Claude maintains the repo (code, docs, agent roles, rules). Explain reasoning plainly in docs.
@@ -109,7 +111,8 @@ The main session may commit freely to `master` (user-approved). Subagents may co
 
 Never download anything from Mojang (server.jar, assets, etc.); the user does that by hand
 to avoid tripping anti-bot policies. Accepting the EULA is the user's decision, not Claude's.
-This repo has no `server/` yet; ask the user before setting one up (MCFantasyLife has a 26.3
-server jar in its git-ignored `server/`).
+The 26.3 server jar lives at `server/server.jar` (git-ignored; copied from MCFantasyLife on
+2026-11-28, sha1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`). The user has accepted the EULA
+(`server/eula.txt`). At most one Minecraft server runs at a time (RAM).
 26.3 needs Java 25; system `java` is 21. Use the launcher's bundled runtime (no install):
 `~/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon/bin/java`

@@ -8,37 +8,37 @@
 // The bell option only appears for parties carrying the Fen-Glass Lens: only people who have
 // seen the shades for what they are know to ask for it.
 
+import "../lib/lamplight.rml";
+
 component gulls_tooth() {
-    <area biome="stony_shore" relief="sea_stack" water="sea" length={rand(90, 110)}
+    <area biome="stony_shore" relief="sea_stack" water="sea" length={90~110}
           gloom={if laid_to_rest { 0.0 } else { 1.0 }}
           weather={if laid_to_rest { "clear" } else { "rain" }}>
 
-        <causeway length={rand(30, 40)} surface="cobblestone" broken={0.25}>
+        <causeway length={30~40} surface="cobblestone" broken={0.25}>
             <murk_shade count={3} respawn={40s}/>
         </causeway>
 
         <beach side="left" size={24x12}>
-            <drowned_bell ref="bell"/>
+            <drowned_bell on:rung={laid_to_rest_now}/>
             <shipwreck size="small" style={ruined}>
                 <chest loot="shipwreck_supply"/>
             </shipwreck>
         </beach>
 
-        <lighthouse ref="lighthouse"/>
+        <lighthouse ref="lighthouse" on:warden_fallen={after_fight}/>
     </area>
-
-    emits ending(Ending);
 
     state laid_to_rest: bool = false;
 
-    on lighthouse.warden_fallen {
+    fn after_fight() {
         wait 4s;
         oswins_echo();
     }
 
-    on bell.rung {
+    fn laid_to_rest_now() {
         laid_to_rest = true;
-        emit ending("bell");
+        emit ending(Ending.bell);
     }
 
     // A speaker doesn't have to be an entity: a quoted name speaks with no body.
@@ -52,24 +52,24 @@ component gulls_tooth() {
         choose {
             "Light the beacon." => {
                 lighthouse.light_beacon();
-                emit ending("beacon");
+                emit ending(Ending.beacon);
             },
             // An option with a condition is only shown when the condition holds.
             "There's another way. The bell." if party.has(fen_glass) => {
                 party.say("Oswin's echo points down, at the shore. At the bell.");
-                the_road_dark.hint("Ring the drowned bell on the beach.");
+                #the_road_dark.hint("Ring the drowned bell on the beach.");
             },
         }
     }
 }
 
 // The lighthouse: a round tower. Floors are generated in a loop; the stairs spiral up through all of them.
-component lighthouse(floors: int = rand(4, 5)) {
+component lighthouse(floors: int = 4~5) {
     <tower shape="round" radius={5} stairs="spiral" palette={lighthouse_white} style={ruined}>
         <floor>
             <room>
-                <journal_page n={4} at="floor" text="The beacon won't take oil any more. It wants
-                    something else. I can feel the fog pressing on the glass. I think it's crying."/>
+                <journal_page n={4} at="floor">"The beacon won't take oil any more. It wants
+                    something else. I can feel the fog pressing on the glass. I think it's crying."</journal_page>
             </room>
         </floor>
 
@@ -85,36 +85,34 @@ component lighthouse(floors: int = rand(4, 5)) {
                 {% if i == floors %}
                     // Only the top floor below the lamp room has the clapper.
                     <pedestal at="center">
-                        <pickup><bell_clapper/></pickup>
+                        <pickup><bell_clapper share="one"/></pickup>
                     </pedestal>
                 {% endif %}
             </floor>
         {% endfor %}
 
-        // The lamp room is the boss arena.
-        <floor ref="lamp_room" open_sides gallery>
+        // The lamp room is the boss arena. `enter` fires whenever a player steps in;
+        // the `woken` state makes it a one-shot.
+        <floor ref="lamp_room" open_sides gallery on:enter={wake_warden}>
             <great_beacon ref="beacon" at="center"/>
-            <murk_warden ref="warden" at="edge"/>
+            <murk_warden ref="warden" at="edge" on:fallen={warden_down}/>
         </floor>
     </tower>
 
-    emits warden_fallen;
+    state woken: bool = false;
 
     pub fn light_beacon() {
         beacon.light();
     }
 
-    state woken: bool = false;
-
-    // `enter` fires whenever a player steps in; the state makes it a one-shot.
-    on lamp_room.enter {
+    fn wake_warden() {
         if woken { return; }
         woken = true;
         lamp_room.lock_doors();   // nobody leaves until the fight is over
         warden.wake();
     }
 
-    on warden.fallen {
+    fn warden_down() {
         lamp_room.unlock_doors();
         emit warden_fallen;
     }
@@ -133,13 +131,11 @@ component great_beacon() {
 }
 
 component drowned_bell() {
-    <bell ref="bell" half_buried/>
-
-    emits rung;
+    <bell ref="bell" half_buried on:use={ring}/>
 
     state has_clapper: bool = false;
 
-    on bell.use {
+    fn ring() {
         if !has_clapper {
             if !player.holds(bell_clapper) {
                 player.actionbar("The bell is silent. Something's missing inside.");
@@ -160,12 +156,11 @@ component drowned_bell() {
 component murk_warden() {
     <wither_skeleton ref="boss" name="The Murk Warden" health={240} scale={1.4} dormant
                      bossbar="white" knockback_resistance={0.6}
-                     effects={[effect("fire_resistance", hidden: true)]}>
+                     effects={[effect("fire_resistance", hidden: true)]}
+                     on:hurt={hurt} on:death={died}>
         <stone_sword slot="mainhand"/>
         <soul_lantern slot="head"/>
     </wither_skeleton>
-
-    emits fallen;
 
     state phase: int = 1;
 
@@ -175,7 +170,7 @@ component murk_warden() {
         fork summoning();   // `fork` starts a function without waiting for it to finish
     }
 
-    on boss.hurt {
+    fn hurt() {
         if phase == 1 && boss.health < 160 {
             phase = 2;
             boss: "I gave it everything! EVERYTHING!";
@@ -195,7 +190,7 @@ component murk_warden() {
         }
     }
 
-    on boss.death {
+    fn died() {
         emit fallen;
     }
 }

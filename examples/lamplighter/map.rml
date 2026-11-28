@@ -7,45 +7,37 @@
 // Every wayshrine the players relight pushes the Murk out of that stretch of road: the area
 // changes in place, the shades stop coming, and the party respawns there.
 
-// Imports bring in everything the other file declares. Order doesn't matter, and files may
-// import each other.
+// Imports are per file and resolved statically, relative to this file.
 import "lib/lamplight.rml";
 import "areas/emberwick.rml";
 import "areas/mirefen.rml";
 import "areas/underdelve.rml";
 import "areas/gulls_tooth.rml";
 
-// Top-level state is global: one value for the whole map, shared by every player.
-state lamps_lit: int = 1;        // Emberwick's shrine never went out
-state ending_chosen: bool = false;
-
-// Quests are top-level declarations: one quest log, shared by the party.
-// A step whose `done` condition becomes true completes by itself; other steps are advanced
-// from script (biscuit.advance()).
-quest the_road_dark {
-    title: "The Road Gone Dark",
-    main: true,
-    steps: {
-        lantern: step("Ask Mira the chandler about Oswin.", done: party.has(oswins_lantern)),
-        fen:     step("Relight the wayshrine in the Mirefen.", done: lamps_lit >= 2),
-        delve:   step("Find a way through the Underdelve.", done: lamps_lit >= 3),
-        beacon:  step("Climb Gull's Tooth and find Oswin.", done: ending_chosen),
-    },
-}
-
 // The map is the one component whose outermost element is <map>.
 component last_lamplighter() {
-    // A map's children are areas, placed one after another along a winding route. The roads
-    // between them are implied; `approach` on an area styles the road leading into it.
-    // `edge` is the terrain that walls in the route. It keeps the map linear without invisible walls.
+    // A map is an area whose layout is a route: its child areas are placed one after another along
+    // a winding path, and the roads between them are implied (`approach` styles the road leading
+    // into an area). `edge` is the terrain that walls in the route; it keeps the map linear
+    // without invisible walls.
     <map title="The Last Lamplighter" difficulty="normal"
          edge="mountains" palette={hollowmere} time="dusk">
+
+        // Quests are world content and live in the markup. They take no space; layout skips them.
+        // A step completes by itself when its `done` condition becomes true (it is watched like any
+        // reactive attribute); other steps are advanced from script.
+        <quest id="the_road_dark" title="The Road Gone Dark" main active>
+            <step key="lantern" done={party.has(oswins_lantern)}>"Ask Mira the chandler about Oswin."</step>
+            <step key="fen" done={lamps_lit >= 2}>"Relight the wayshrine in the Mirefen."</step>
+            <step key="delve" done={lamps_lit >= 3}>"Find a way through the Underdelve."</step>
+            <step key="beacon" done={ending_chosen}>"Climb Gull's Tooth and find Oswin."</step>
+        </quest>
 
         <emberwick/>
 
         // A stretch of plain road is just a small area.
-        <area length={rand(50, 70)} approach="cobble_road" gloom={1.0}>
-            <milestone text="Mirefen, 2 leagues" side="right"/>
+        <area length={50~70} approach="cobble_road" gloom={1.0}>
+            <milestone side="right">"Mirefen, 2 leagues"</milestone>
             <dead_orchard side="left"/>
             <wrecked_cart side="on"/>
         </area>
@@ -55,11 +47,12 @@ component last_lamplighter() {
         <gulls_tooth approach="cliff_path"/>
     </map>
 
-    on start {
-        the_road_dark.start();
-    }
+    // Map state is global in practice, since there is exactly one map.
+    state lamps_lit: int = 1;        // Emberwick's shrine never went out
+    state ending_chosen: bool = false;
 
-    // Each area declares `emits lit`, so its wayshrine's event reaches the map.
+    // `on lit` catches `lit` arriving from inside this component's markup. The areas pass their
+    // wayshrine's `lit` on with `bubble lit;`.
     on lit {
         lamps_lit += 1;
         party.title("The Murk recedes", subtitle: "{lamps_lit} of 4 lamps burn again");
@@ -69,7 +62,7 @@ component last_lamplighter() {
         ending_chosen = true;
         wait 3s;
         party.fade_out(2s);
-        if choice == "beacon" {
+        if choice == Ending.beacon {
             party.title("The Beacon Burns", subtitle: "Hollowmere will never be dark again.");
         } else {
             party.title("The Bell Rings", subtitle: "The drowned town sleeps. The fog goes with it.");
@@ -78,5 +71,3 @@ component last_lamplighter() {
         party.fade_in(2s);
     }
 }
-
-enum Ending { beacon, bell }

@@ -3,56 +3,49 @@
 // Hesper the fen-witch trades a Fen-Glass Lens for glowcaps, which the players need later.
 // The first cold wayshrine stands at the far end; lighting it lifts the area's gloom.
 
-quest lens {
-    title: "Through a Glass, Murkily",
-    steps: {
-        caps:    step("Bring Hesper five glowcaps.", done: party.count(glowcap) >= 5),
-        hand_in: step("Give them to Hesper."),
-    },
-    reward: [<fen_glass/>],
-    reward_to: "each",
-}
+import "../lib/lamplight.rml";
 
 component mirefen() {
     // `gloom` depends on runtime state, so this area is reactive: the compiler builds its decor
     // both ways and swaps it when `cleansed` flips. Terrain shape never depends on runtime state;
-    // only decor, light, water and spawners can.
+    // only decor, light, water, entities and spawners can.
     <area biome="swamp" relief="flat" water={0.45} trees="willow" palette={fen_stilts}
-          length={rand(140, 180)} path="boardwalk" gloom={if cleansed { 0.0 } else { 1.0 }}>
+          length={140~180} path="boardwalk" gloom={if cleansed { 0.0 } else { 1.0 }}>
 
         // Wisps drift off the road; following them leads to a small dead end with a reward.
-        <wisp_trail side="left" length={rand(25, 35)}>
+        <wisp_trail side="left" length={25~35}>
             <sunken_cache/>
         </wisp_trail>
 
         <pool side="right" size={14x10} depth={3}>
-            <drowned_lurkers count={rand(2, 3)}/>
+            <drowned_lurkers count={2~3}/>
         </pool>
 
         <stilt_hut side="right" height={4}>
             <hesper/>
         </stilt_hut>
 
-        {% for i in 0..rand(4, 5) %}
-            <glowcap_patch side={pick(["left", "right"])}/>
+        {% for i in 0..4~5 %}
+            <glowcap_patch side={"left" | "right"}/>
         {% endfor %}
 
         <ruined_chapel side="left" style={ruined}>
             <murk_shade count={3} respawn={45s}/>
-            <journal_page n={2} at="altar" text="The fen was dry land once. There's a chapel here
-                with drowned pews. I heard a bell ringing under the water. No bell's rung in
-                Hollowmere since the flood."/>
+            <journal_page n={2} at="altar">"The fen was dry land once. There's a chapel here with
+                drowned pews. I heard a bell ringing under the water. No bell's rung in Hollowmere
+                since the flood."</journal_page>
         </ruined_chapel>
 
-        <wayshrine ref="shrine"/>
+        <wayshrine on:lit={cleanse}/>
     </area>
 
-    // `lit` passes out of this component to the map, which counts lamps.
-    emits lit;
+    // The wayshrine's `lit` would stop at this component's boundary; `bubble` passes it on
+    // to the map, which counts lamps.
+    bubble lit;
 
     state cleansed: bool = false;
 
-    on shrine.lit {
+    fn cleanse() {
         cleansed = true;
         party.say("The fog thins. Frogs start singing somewhere in the reeds.");
     }
@@ -70,10 +63,10 @@ component sunken_cache() {
 // No `side` param needed: placement attributes like `side` and `at` can be written on any
 // element, including a component, and are read by the parent's layout.
 component glowcap_patch() {
-    <patch size={rand(3, 5)} ground="moss_block">
+    <patch size={3~5} ground="moss_block">
         // A pickup is an item lying in the world, shown as a small block or item display.
         <pickup look="glow_lichen">
-            <glowcap count={rand(1, 2)}/>
+            <glowcap count={1~2}/>
         </pickup>
     </patch>
 }
@@ -88,20 +81,28 @@ component drowned_lurkers(count: int = 2) {
 }
 
 component hesper() {
-    <witch ref="hesper" name="Hesper" ai={false} at="hearth"/>
+    <witch ref="hesper" name="Hesper" ai={false} at="hearth" on:talk={talk}>
+        <quest id="lens" title="Through a Glass, Murkily">
+            <step key="caps" done={party.count(glowcap) >= 5}>"Bring Hesper five glowcaps."</step>
+            <step key="hand_in">"Give them to Hesper."</step>
+            <reward>
+                <fen_glass share="each"/>
+            </reward>
+        </quest>
+    </witch>
 
-    on hesper.talk {
-        if !lens.started {
+    fn talk() {
+        if !#lens.started {
             hesper: "Lamplighters. Your master came through here. Polite man. Smelled of wax.";
             hesper: "You'll want to see the Murk for what it is before you go under the mountain.";
             hesper: "Bring me five glowcaps and I'll grind you a lens.";
-            lens.start();
-        } else if lens.caps.active {
+            #lens.start();
+        } else if #lens.caps.active {
             hesper: "Five glowcaps. They grow by the boardwalk. Count to five.";
-        } else if lens.hand_in.active {
+        } else if #lens.hand_in.active {
             party.take(glowcap, 5);   // taken from across the party's inventories
             hesper: "Here. Look through that in the deep places. Try not to scream.";
-            lens.complete();
+            #lens.complete();
         }
     }
 }
