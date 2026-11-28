@@ -231,6 +231,24 @@ pub fn check_path(root: &std::path::Path) -> Checked {
     check(crate::syntax::load(root))
 }
 
+/// Checks one in-memory file (named `main.rml`, with no imports). For tests and tools.
+pub fn check_str(text: &str) -> Checked {
+    let mut read = |p: &std::path::Path| {
+        if p == std::path::Path::new("main.rml") {
+            Ok(text.to_string())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not found",
+            ))
+        }
+    };
+    check(crate::syntax::load_with(
+        std::path::Path::new("main.rml"),
+        &mut read,
+    ))
+}
+
 struct Output {
     env: Env,
     tables: Vec<FileTables>,

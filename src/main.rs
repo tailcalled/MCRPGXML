@@ -41,6 +41,18 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         seed: u64,
     },
+    /// Compile the map into a world folder (with its datapack): expand, run `build` scripts,
+    /// lay out, realize. Prints where things went as KEY=value lines on stdout (used by
+    /// scripts/smoke-test.sh) and a summary on stderr.
+    Build {
+        /// The root file, e.g. examples/tiny/map.rml
+        file: PathBuf,
+        /// Output world folder (replaced if it holds an earlier world).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+    },
     /// Write a small hand-built demo world (tests the world/datapack back end). Prints where
     /// things were placed as KEY=value lines (used by scripts/smoke-test.sh).
     DemoWorld {
@@ -119,6 +131,40 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             } else {
                 ExitCode::SUCCESS
+            }
+        }
+        Command::Build { file, out, seed } => {
+            let checked = rml::check::check_path(&file);
+            if checked.errors() > 0 {
+                eprint!("{}", checked.program.render_diagnostics());
+                eprintln!(
+                    "build: {} error(s); fix them first (`rmlc check`)",
+                    checked.errors()
+                );
+                return ExitCode::FAILURE;
+            }
+            match rml::compile::compile(&checked, seed) {
+                Ok(c) => {
+                    for d in &c.diagnostics {
+                        eprint!("{}", d.render(&checked.program.sources));
+                    }
+                    if let Err(e) = rml::compile::write(&c, &out) {
+                        eprintln!("build: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    eprint!("{}", c.report.summary());
+                    eprintln!("wrote {}", out.display());
+                    print!("{}", c.report.env());
+                    ExitCode::SUCCESS
+                }
+                Err(diags) => {
+                    for d in &diags {
+                        eprint!("{}", d.render(&checked.program.sources));
+                    }
+                    let n = diags.iter().filter(|d| d.is_error()).count();
+                    eprintln!("build: {n} error(s)");
+                    ExitCode::FAILURE
+                }
             }
         }
         Command::DemoWorld { out, seed } => match rml::demo::write(&out, seed) {

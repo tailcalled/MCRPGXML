@@ -1,0 +1,252 @@
+//! `rmlc build`: the whole pipeline from a checked program to a world folder.
+//!
+//! expand → initial state ([`crate::reactive`]) → `build` scripts ([`crate::build`]) → layout
+//! ([`crate::layout`]) → realize ([`crate::realize`]) → world folder ([`crate::world::render`]).
+//! Each stage is pure; [`write`] is the only step touching the disk. A stage with errors stops
+//! the pipeline, and all its errors are reported together.
+//!
+//! [`BuildReport`] says where things went, so tests and `scripts/smoke-test.sh` never hardcode
+//! coordinates.
+
+use std::fmt::Write as _;
+
+use crate::check::Checked;
+use crate::files::FileTree;
+use crate::layout::ground::{FlatGround, Ground};
+use crate::layout::{Layout, Thing};
+use crate::realize::{self, DrawnKind, Realized};
+use crate::syntax::diag::Diagnostic;
+use crate::world::{BlockPos, World};
+
+/// Where things ended up.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BuildReport {
+    pub title: String,
+    pub namespace: String,
+    pub spawn: BlockPos,
+    /// The ground block under the spawn (the road).
+    pub floor: BlockPos,
+    pub floor_block: String,
+    /// The painted ground (x/z extent; y is the stand level).
+    pub ground_min: BlockPos,
+    pub ground_max: BlockPos,
+    /// The map's areas along the route: path, min corner, max corner.
+    pub areas: Vec<(String, BlockPos, BlockPos)>,
+    pub drawn: Vec<realize::Drawn>,
+    /// `box.mark`s: "path:name" and position.
+    pub marks: Vec<(String, BlockPos)>,
+}
+
+impl BuildReport {
+    fn new(layout: &Layout<'_>, r: &Realized, title: &str) -> BuildReport {
+        let floor = layout.spawn.offset(0, -1, 0);
+        let floor_block = r
+            .world
+            .block_state(r.world.get_block(floor))
+            .id()
+            .to_string();
+        BuildReport {
+            title: title.to_string(),
+            namespace: r.namespace.clone(),
+            spawn: layout.spawn,
+            floor,
+            floor_block,
+            ground_min: layout.ground.0,
+            ground_max: layout.ground.1,
+            areas: layout
+                .route_areas()
+                .into_iter()
+                .map(|a| (a.path.to_string(), a.min, a.max()))
+                .collect(),
+            drawn: r.drawn.clone(),
+            marks: r
+                .marks
+                .iter()
+                .map(|((p, n), pos)| (format!("{p}:{n}"), *pos))
+                .collect(),
+        }
+    }
+
+    /// `KEY=value` lines for shell scripts to `source` (positions as `"x y z"`): the spawn,
+    /// the ground, the datapack, and the first thing drawn of each kind.
+    pub fn env(&self) -> String {
+        let mut s = String::new();
+        let pos = |s: &mut String, k: &str, p: BlockPos| {
+            let _ = writeln!(s, "{k}=\"{p}\"");
+        };
+        let text = |s: &mut String, k: &str, v: &str| {
+            let _ = writeln!(s, "{k}='{}'", v.replace('\'', ""));
+        };
+        pos(&mut s, "SPAWN", self.spawn);
+        pos(&mut s, "FLOOR", self.floor);
+        text(&mut s, "FLOOR_BLOCK", &self.floor_block);
+        pos(&mut s, "GROUND_MIN", self.ground_min);
+        pos(&mut s, "GROUND_MAX", self.ground_max);
+        text(&mut s, "NAMESPACE", &self.namespace);
+        text(
+            &mut s,
+            "PACK_ID",
+            &crate::version::world_pack_id(&self.namespace),
+        );
+        text(
+            &mut s,
+            "LOADED_OBJECTIVE",
+            &realize::loaded_objective(&self.namespace),
+        );
+        text(&mut s, "LOADED_HOLDER", realize::LOADED_HOLDER);
+        for (key, kind) in [
+            ("BLOCK", DrawnKind::Block),
+            ("CHEST", DrawnKind::Chest),
+            ("BUILT", DrawnKind::Built),
+            ("ENTITY", DrawnKind::Entity),
+            ("MARKER", DrawnKind::Marker),
+        ] {
+            if let Some(d) = self.drawn.iter().find(|d| d.kind == kind) {
+                pos(&mut s, key, d.pos);
+                text(&mut s, &format!("{key}_ID"), &d.id);
+                text(&mut s, &format!("{key}_PATH"), &d.path.to_string());
+                if let Some(line) = &d.line {
+                    text(&mut s, &format!("{key}_LINE"), line);
+                }
+            }
+        }
+        let _ = writeln!(s, "AREAS={}", self.areas.len());
+        s
+    }
+
+    /// A short human summary: the route's areas and how many things of each kind.
+    pub fn summary(&self) -> String {
+        let mut s = String::new();
+        let _ = writeln!(
+            s,
+            "{}: spawn at {}, ground {} .. {}",
+            self.title, self.spawn, self.ground_min, self.ground_max
+        );
+        for (path, lo, hi) in &self.areas {
+            let _ = writeln!(
+                s,
+                "  area {path}: {} x {} blocks at {lo} .. {hi}",
+                hi.x - lo.x + 1,
+                hi.z - lo.z + 1
+            );
+        }
+        let count = |k| self.drawn.iter().filter(|d| d.kind == k).count();
+        let _ = writeln!(
+            s,
+            "  {} block(s), {} container(s), {} built prop(s), {} entit(ies), {} marker(s)",
+            count(DrawnKind::Block),
+            count(DrawnKind::Chest),
+            count(DrawnKind::Built),
+            count(DrawnKind::Entity),
+            count(DrawnKind::Marker)
+        );
+        s
+    }
+}
+
+/// A compiled map, in memory.
+#[derive(Debug)]
+pub struct Compiled {
+    pub world: World,
+    pub level: crate::world::LevelSettings,
+    pub pack: crate::datapack::Datapack,
+    pub report: BuildReport,
+    /// Warnings from every stage.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Compiled {
+    /// The world folder's files, for a folder called `folder_name`.
+    pub fn files(&self, folder_name: &str) -> Result<FileTree, crate::world::WorldError> {
+        crate::world::render(
+            &self.world,
+            &self.level,
+            std::slice::from_ref(&self.pack),
+            folder_name,
+        )
+    }
+}
+
+fn errors(d: &[Diagnostic]) -> bool {
+    d.iter().any(Diagnostic::is_error)
+}
+
+/// Compiles the map of a checked program (which must have no errors). `Err` holds every
+/// diagnostic of the stage that failed (and the warnings before it).
+pub fn compile(checked: &Checked, seed: u64) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_with(checked, seed, &FlatGround)
+}
+
+pub fn compile_with(
+    checked: &Checked,
+    seed: u64,
+    ground: &dyn Ground,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let exp = crate::expand::expand_map(checked, seed);
+    let mut diags = exp.diagnostics;
+    let Some(root) = exp.root else {
+        diags.push(Diagnostic::file_error(
+            checked
+                .program
+                .sources
+                .get(crate::syntax::FileId(0))
+                .path
+                .clone(),
+            "this file has no map: a component whose outermost element is `<map>`",
+        ));
+        return Err(diags);
+    };
+    if errors(&diags) {
+        return Err(diags);
+    }
+    let initial = crate::reactive::Initial::new(&root);
+    let builds = crate::build::run(checked, seed, &root, &initial);
+    diags.extend(builds.diagnostics.iter().cloned());
+    if errors(&diags) {
+        return Err(diags);
+    }
+    let layout = match crate::layout::layout(&root, &builds, &initial, ground, seed) {
+        Ok(l) => l,
+        Err(d) => {
+            diags.push(d);
+            return Err(diags);
+        }
+    };
+    diags.extend(layout.diagnostics.iter().cloned());
+    if errors(&diags) {
+        return Err(diags);
+    }
+    let name = match &root.kind {
+        crate::expand::Kind::Component { name, .. } => name.clone(),
+        _ => "map".into(),
+    };
+    let title = match layout.root.inst.attr("title").map(|a| &a.value) {
+        Some(crate::expand::Value::Text(t)) => t.clone(),
+        _ => name.clone(),
+    };
+    debug_assert!(layout.root.thing == Thing::Area);
+    let r = realize::realize(&layout, &builds, &initial, ground, &name, &title, seed);
+    diags.extend(r.diagnostics.iter().cloned());
+    if errors(&diags) {
+        return Err(diags);
+    }
+    let report = BuildReport::new(&layout, &r, &title);
+    Ok(Compiled {
+        world: r.world,
+        level: r.level,
+        pack: r.pack,
+        report,
+        diagnostics: diags,
+    })
+}
+
+/// Writes the world folder to `out` (replacing an earlier world there).
+pub fn write(compiled: &Compiled, out: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let folder_name = out
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("--out {} must end in a folder name", out.display()))?;
+    let files = compiled.files(folder_name)?;
+    files.replace_dir(out, crate::version::LEVEL_DAT_FILE)?;
+    Ok(())
+}

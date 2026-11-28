@@ -13,11 +13,15 @@ the code around it (see CLAUDE.md, "Status").
                                                                  [done: rmlc check]
            ─► expand (components, params, inherited props, styles, {% %}, <pick>, seeded ~ and |;
               runtime-dependent values and {% if %}s kept as residuals)   [done: rmlc explain]
-           ─► build + measure (run `build` scripts in local boxes)
-           ─► layout (route / cluster / stack / split / anchor / grid / scatter / overlay / contents)
-           ─► realize (blocks, entities, reactive variants and their diffs)
+           ─► initial state (the seam for the reactive stage: one variant for now)
+           ─► build + measure (run `build` scripts in local boxes)            [v0: rmlc build]
+           ─► layout (route / contents / scatter / grid / stack; cluster / split / anchor /
+              overlay still packed in rows)                                     [v0: rmlc build]
+           ─► realize (blocks, entities, placeholder markers; reactive variants and diffs later)
+                                                                                [v0: rmlc build]
            ─► script compile (handlers → mcfunction state machines)
-           ─► write: world folder (level.dat, region .mca, server.properties.example) + datapack  [done: rmlc demo-world]
+           ─► write: world folder (level.dat, region .mca, server.properties.example) + datapack
+                                                                                [done: rmlc build, rmlc demo-world]
 ```
 
 Every stage is a pure function of the sources plus the seed; only the last step touches the
@@ -38,8 +42,13 @@ reroll the rest.
 | `rng` | Seeded SplitMix64 PRNG; `fork(label)` derives child streams from the *key* (not the draw count), so each element's randomness is keyed by its tree path. |
 | `check` | Name resolution and type checking (`rmlc check`), one pass because types drive resolution. `prelude.rml` declares the built-ins (element kinds, native elements, vanilla signatures, script API); `env` collects declarations and per-file scopes; `markup` computes component kinds, resolves tags by expected type, `ref`/`#id`/`slot`, attributes and children; `expr` checks expressions and statements bidirectionally (string literals adapt to enums and registry ids); `events` checks `on`/`bubble`/handler signatures and `#id` placement. Output: `Checked`, with per-file tables keyed by `NodeId` (types, tag targets, attribute targets, slots, name refs, calls, handlers, conversions) for expansion. Undefined standard components and properties are placeholder warnings. Details and open language questions: `docs/CHECKER.md`. |
 | `expand` | Component expansion (`rmlc explain`): the checked program plus a seed becomes an instance tree (`Instance`: path, kind, attributes with provenance, effective properties, handlers, state initial values, children). `value` holds compile-time values (two-decimal fixed `real`, scoreboard rounding) and `Residual`s for values that read runtime state; `eval` is the expression evaluator (names, calls and conversions come from the checker's tables); `markup` instantiates components, binds params/slots/children, applies styles and inherited properties, expands `{% for %}`/`{% if %}`/`<pick>`, and turns runtime `{% if %}`s into `Switch` nodes; `explain` renders the tree. Randomness is keyed by tree path + expression label + operator offset. Details and open questions: `docs/EXPANSION.md`. |
+| `reactive` | The seam for the reactive stage: `Initial` gives every runtime read its initial value and resolves each `Switch` to its initial case, so build, layout and realize see one variant. |
+| `build` | The build stage: runs `fn build(box)` of every `build` component (via `expand::interp`, the compile-time statement interpreter on the expansion evaluator) in its local box; `BuildBox` holds the blocks and marks. |
+| `layout` | Layout v0 (`docs/LAYOUT.md`): measure (bottom-up footprints, children at offsets) and place (world positions). `route` (the map's road and each area's lanes, anchors and scatter), `pack` (rows, grid, scatter, stack, the occupancy grid), `ground` (the `Ground` trait; `FlatGround` stand-in). |
+| `realize` | The placed initial world becomes `World` blocks, block entities (chests with their items, signs) and entities; placeholders become coloured markers with a sign; the datapack (a load function). |
+| `compile` | `rmlc build`: the pipeline from a checked program to a world folder, and the `BuildReport` (where things went, as `KEY=value` lines for the smoke test). |
 | `version` | **All** Minecraft-version-specific constants and schemas (26.3): DataVersion, pack format, folder names, game rule names (`mod.rs`); chunk/entity NBT (`chunk.rs`); `level.dat`, `world_gen_settings.dat` (void overworld), `game_rules.dat` (`level.rs`); the recommended `server.properties` for hosts, written as `server.properties.example` in the world folder (`server.rs`); the vanilla registry ids (blocks, items, entity types, sounds, particles, effects, biomes) compiled in from `data/26.3/*.txt` (`registries.rs`, regenerated from the server jar by `scripts/gen-registries.sh`). |
-| `demo` | Hand-built demo world (`rmlc demo-world`) exercising the back end; used by the smoke test until the layout stage exists. |
+| `demo` | Hand-built demo world (`rmlc demo-world`) exercising the back end; the smoke test's default world. |
 
 ## Testing
 
@@ -49,10 +58,14 @@ reroll the rest.
   `examples/tiny` expands to a golden `rmlc explain` output (`tests/golden/tiny_explain.txt`,
   `UPDATE_GOLDEN=1` rewrites it), and the lamplighter map and its test worlds expand without
   errors (`expand_examples.rs`).
+- `tests/build_examples.rs`: `examples/tiny` builds byte-identically twice and its build report
+  matches the world; the lamplighter map builds without errors, mostly as placeholder markers.
 - `scripts/gen-registries.sh`: regenerates `data/26.3/*.txt` with the data generator of the local
   server jar (no download; same one-JVM-at-a-time lock and free-RAM check as the smoke test).
 - `scripts/smoke-test.sh`: generate the demo world (twice, checking the bytes match), load it on
   the 26.3 server from `server/` in a scratch directory, check blocks, block entities, biomes,
   entities, game rules and the datapack from the console, and fail on warnings or errors in the
-  log. No wall-clock dependence beyond generous hang guards (CLAUDE.md); one server at a time
+  log. `--map FILE` builds that map with `rmlc build` instead and checks what its report lists
+  (datapack loaded, road at spawn, heightmaps, a block, container, build prop, entity, marker).
+  No wall-clock dependence beyond generous hang guards (CLAUDE.md); one server at a time
   (lock file in the shared git dir), and only with >= 3 GB RAM free.
