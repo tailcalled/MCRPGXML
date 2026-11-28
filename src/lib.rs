@@ -6,6 +6,7 @@
 //! with `nbt`, `compress`, `rng` and `version` underneath; `files` is the in-memory output tree
 //! and `demo` a hand-built test world.
 
+pub mod check;
 pub mod compress;
 pub mod datapack;
 pub mod demo;

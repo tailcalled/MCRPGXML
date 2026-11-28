@@ -1,0 +1,976 @@
+//! Declarations and scopes: the prelude's natives, every file's components, enums, styles,
+//! properties and tests, and which of them each file can see.
+//!
+//! A file sees its own declarations first, then those of the files it imports without `as`
+//! (only their *own* declarations: imports are not re-exported), then the prelude. Two imports
+//! declaring the same name is fine until the name is used; then it is an error asking for an
+//! `as` import. `import "x.rml" as lamp;` makes x's declarations reachable only as `lamp.name`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use super::suggest;
+use super::types::*;
+use super::{Checker, PRELUDE_PATH};
+use crate::syntax::ast::{self, Item, Member, NativeKind, Registry, TypeKind};
+use crate::syntax::diag::Diagnostic;
+use crate::syntax::lexer::is_script_keyword;
+use crate::syntax::loader::normalize;
+use crate::syntax::source::{FileId, Span};
+use crate::version::registries::RegistryKind;
+
+/// Attribute names with a fixed meaning; no component may declare a param with these names.
+pub const FIXED_ATTRS: [&str; 5] = ["ref", "id", "slot", "style", "layout"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    User,
+    Native,
+    Vanilla(Registry),
+    Test,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct ParamSig {
+    pub name: String,
+    pub ty: Ty,
+    pub has_default: bool,
+    pub span: Option<Span>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct FnSig {
+    pub params: Vec<ParamSig>,
+    pub ret: Ty,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct UserFn {
+    pub public: bool,
+    pub sig: FnSig,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct StateInfo {
+    pub ty: Ty,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct RefInfo {
+    pub el: ElementRef,
+    pub span: Span,
+}
+
+/// An `emit` statement: the event and its argument types.
+#[derive(Clone, PartialEq, Debug)]
+pub struct EmitInfo {
+    pub event: String,
+    pub args: Vec<Ty>,
+    pub span: Span,
+}
+
+/// An `on event(params) { }` member.
+#[derive(Clone, PartialEq, Debug)]
+pub struct OnInfo {
+    pub event: String,
+    pub params: Vec<ParamSig>,
+    pub span: Span,
+}
+
+/// A component, native element, vanilla signature or test.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Comp {
+    pub name: String,
+    pub file: FileId,
+    /// The name's span (the test name for tests).
+    pub span: Span,
+    pub origin: Origin,
+    /// Index into the file's items (user components and tests).
+    pub item: Option<usize>,
+    pub params: Vec<ParamSig>,
+    /// The element kind (`Ty::Elem`), or `Unknown` when the root is a placeholder.
+    pub kind: Ty,
+    pub declared_kind: Option<Ty>,
+    pub states: BTreeMap<String, StateInfo>,
+    pub fns: BTreeMap<String, UserFn>,
+    pub refs: BTreeMap<String, RefInfo>,
+    pub emits: Vec<EmitInfo>,
+    pub ons: Vec<OnInfo>,
+    pub bubbles: Vec<(String, Span)>,
+    /// `id="..."` set directly in this component's markup.
+    pub ids: Vec<(String, Span)>,
+}
+
+impl Comp {
+    pub fn param(&self, name: &str) -> Option<&ParamSig> {
+        self.params.iter().find(|p| p.name == name)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct EnumInfo {
+    pub name: String,
+    pub file: FileId,
+    pub variants: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct StyleInfo {
+    pub name: String,
+    pub file: FileId,
+    pub item: usize,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct PropInfo {
+    /// Dotted: `palette.lamp`.
+    pub name: String,
+    pub file: FileId,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct NativeFn {
+    /// `sound`, or `Party.say`.
+    pub name: String,
+    pub sig: FnSig,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct NativeLet {
+    pub name: String,
+    pub ty: Ty,
+}
+
+/// Something a name can be declared as at the top level of a file.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum DeclRef {
+    Comp(CompId),
+    Style(StyleId),
+    Enum(EnumId),
+    Prop(PropId),
+}
+
+/// What one file can see.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct FileScope {
+    /// Declared in this file (user components, styles, enums, properties).
+    pub own: BTreeMap<String, Vec<DeclRef>>,
+    /// Files imported without `as`, in import order.
+    pub imports: Vec<FileId>,
+    /// `as` imports.
+    pub aliases: BTreeMap<String, (FileId, Span)>,
+}
+
+/// All declarations of the program.
+#[derive(Clone, Debug, Default)]
+pub struct Env {
+    pub kinds: Vec<String>,
+    pub opaque: Vec<String>,
+    pub comps: Vec<Comp>,
+    pub enums: Vec<EnumInfo>,
+    pub styles: Vec<StyleInfo>,
+    pub props: Vec<PropInfo>,
+    pub native_fns: Vec<NativeFn>,
+    pub native_lets: Vec<NativeLet>,
+    pub placements: BTreeMap<String, Ty>,
+    /// The vanilla signatures, in `Registry::ALL` order.
+    pub vanilla: Vec<CompId>,
+    pub scopes: Vec<FileScope>,
+    pub tests: Vec<CompId>,
+}
+
+impl Env {
+    pub fn comp(&self, c: CompId) -> &Comp {
+        &self.comps[c.0 as usize]
+    }
+
+    pub fn kind_id(&self, name: &str) -> Option<KindId> {
+        self.kinds
+            .iter()
+            .position(|k| k == name)
+            .map(|i| KindId(i as u16))
+    }
+
+    pub fn kind_named(&self, name: &str) -> Ty {
+        self.kind_id(name).map(Ty::kind).unwrap_or(Ty::Error)
+    }
+
+    pub fn native_fn(&self, name: &str) -> Option<NativeFnId> {
+        self.native_fns
+            .iter()
+            .position(|f| f.name == name)
+            .map(|i| NativeFnId(i as u32))
+    }
+
+    pub fn native_let(&self, name: &str) -> Option<&NativeLet> {
+        self.native_lets.iter().find(|l| l.name == name)
+    }
+
+    /// The prelude's native element with this name (`room`, `quest`...).
+    pub fn native_comp(&self, name: &str) -> Option<CompId> {
+        self.comps
+            .iter()
+            .position(|c| c.origin == Origin::Native && c.name == name)
+            .map(|i| CompId(i as u32))
+    }
+
+    pub fn vanilla_sig(&self, r: Registry) -> CompId {
+        let i = Registry::ALL.iter().position(|x| *x == r).unwrap_or(0);
+        self.vanilla[i]
+    }
+
+    /// A type as the language writes it: `Room`, `[Prop | Entity]`, `Ending?`.
+    pub fn show(&self, t: &Ty) -> String {
+        match t {
+            Ty::Int => "int".into(),
+            Ty::Real => "real".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Text => "text".into(),
+            Ty::Duration => "duration".into(),
+            Ty::Size => "Size".into(),
+            Ty::Unit => "nothing".into(),
+            Ty::Id(r) => id_type_name(*r).into(),
+            Ty::Event => "Event".into(),
+            Ty::Enum(e) => self.enums[e.0 as usize].name.clone(),
+            Ty::Style => "Style".into(),
+            Ty::List(t) => format!("[{}]", self.show(t)),
+            Ty::Opt(t) => match &**t {
+                Ty::Union(_) => format!("({})?", self.show(t)),
+                t => format!("{}?", self.show(t)),
+            },
+            Ty::Union(ts) => {
+                let v: Vec<String> = ts.iter().map(|t| self.show(t)).collect();
+                v.join(" | ")
+            }
+            Ty::Elem(e) => match e.comp {
+                Some(c) if self.comp(c).origin == Origin::User => {
+                    format!(
+                        "{} (<{}>)",
+                        self.kinds[e.kind.0 as usize],
+                        self.comp(c).name
+                    )
+                }
+                _ => self.kinds[e.kind.0 as usize].clone(),
+            },
+            Ty::Opaque(i) => self.opaque[*i as usize].clone(),
+            Ty::Range => "a range".into(),
+            Ty::Fn(_) => "a function".into(),
+            Ty::NoneLit => "none".into(),
+            Ty::Unknown => "a placeholder".into(),
+            Ty::Error => "an invalid value".into(),
+        }
+    }
+
+    /// The type names a member lookup on `t` searches, most specific first.
+    pub fn receivers(&self, t: &Ty) -> Vec<String> {
+        match t {
+            Ty::Elem(e) => {
+                let mut v = vec![self.kinds[e.kind.0 as usize].clone()];
+                if e.kind != KindId::ELEMENT {
+                    v.push(self.kinds[0].clone());
+                }
+                v
+            }
+            Ty::Opaque(i) => vec![self.opaque[*i as usize].clone()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The source name of a registry id type.
+pub fn id_type_name(r: RegistryKind) -> &'static str {
+    match r {
+        RegistryKind::Block => "Block",
+        RegistryKind::Item => "ItemType",
+        RegistryKind::Entity => "EntityType",
+        RegistryKind::Sound => "Sound",
+        RegistryKind::Particle => "Particle",
+        RegistryKind::Effect => "EffectType",
+        RegistryKind::Biome => "Biome",
+    }
+}
+
+/// The built-in type names (besides kinds and opaque types from the prelude).
+fn builtin_type(name: &str) -> Option<Ty> {
+    Some(match name {
+        "int" => Ty::Int,
+        "real" => Ty::Real,
+        "bool" => Ty::Bool,
+        "text" => Ty::Text,
+        "duration" => Ty::Duration,
+        "Size" => Ty::Size,
+        "Event" => Ty::Event,
+        "Style" => Ty::Style,
+        _ => {
+            return RegistryKind::ALL
+                .into_iter()
+                .find(|r| id_type_name(*r) == name)
+                .map(Ty::Id);
+        }
+    })
+}
+
+const BUILTIN_TYPE_NAMES: [&str; 15] = [
+    "int",
+    "real",
+    "bool",
+    "text",
+    "duration",
+    "Size",
+    "Event",
+    "Style",
+    "Block",
+    "ItemType",
+    "EntityType",
+    "Sound",
+    "Particle",
+    "EffectType",
+    "Biome",
+];
+
+impl<'a> Checker<'a> {
+    /// Pass 1: every declaration, every scope.
+    pub(super) fn collect(&mut self) {
+        let nfiles = self.prog.files.len();
+        self.env.scopes = vec![FileScope::default(); nfiles];
+        // Kinds and opaque types first: every other signature mentions them.
+        for item in &self.file(self.prelude).items {
+            if let Item::Native(n) = item {
+                match n.what {
+                    NativeKind::ElementKind => self.env.kinds.push(n.name.text()),
+                    NativeKind::Type => self.env.opaque.push(n.name.text()),
+                    _ => {}
+                }
+            }
+        }
+        if self.env.kinds.first().map(String::as_str) != Some("Element") {
+            self.env.kinds.insert(0, "Element".into());
+        }
+        // Enums next (types refer to them), then scopes, then everything else.
+        for f in 0..nfiles {
+            let file = FileId(f as u32);
+            for item in &self.file(file).items {
+                if let Item::Enum(e) = item {
+                    let id = EnumId(self.env.enums.len() as u32);
+                    let mut variants: Vec<String> = Vec::new();
+                    for v in &e.variants {
+                        if variants.contains(&v.name) {
+                            self.error(Diagnostic::error(
+                                v.span,
+                                format!(
+                                    "variant `{}` appears twice in enum `{}`",
+                                    v.name, e.name.name
+                                ),
+                            ));
+                        } else {
+                            variants.push(v.name.clone());
+                        }
+                    }
+                    self.env.enums.push(EnumInfo {
+                        name: e.name.name.clone(),
+                        file,
+                        variants,
+                        span: e.name.span,
+                    });
+                    self.declare(file, &e.name.name, e.name.span, DeclRef::Enum(id));
+                }
+            }
+        }
+        for f in 0..nfiles {
+            self.collect_imports(FileId(f as u32));
+        }
+        // Properties and styles (names only), then components and tests.
+        for f in 0..nfiles {
+            let file = FileId(f as u32);
+            for (i, item) in self.file(file).items.iter().enumerate() {
+                match item {
+                    Item::Property(p) => {
+                        let ty = self.resolve_type(&p.ty, file);
+                        let id = PropId(self.env.props.len() as u32);
+                        self.env.props.push(PropInfo {
+                            name: p.name.text(),
+                            file,
+                            ty,
+                            span: p.name.span,
+                        });
+                        self.declare(file, &p.name.text(), p.name.span, DeclRef::Prop(id));
+                    }
+                    Item::Style(s) => {
+                        let id = StyleId(self.env.styles.len() as u32);
+                        self.env.styles.push(StyleInfo {
+                            name: s.name.name.clone(),
+                            file,
+                            item: i,
+                            span: s.name.span,
+                        });
+                        self.declare(file, &s.name.name, s.name.span, DeclRef::Style(id));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for f in 0..nfiles {
+            let file = FileId(f as u32);
+            for (i, item) in self.file(file).items.iter().enumerate() {
+                match item {
+                    Item::Component(c) => {
+                        let id = self.collect_component(file, i, c);
+                        self.declare(file, &c.name.name, c.name.span, DeclRef::Comp(id));
+                    }
+                    Item::Test(t) => {
+                        let id = CompId(self.env.comps.len() as u32);
+                        self.env.comps.push(Comp {
+                            name: t.name.as_plain().unwrap_or_default(),
+                            file,
+                            span: t.name.span,
+                            origin: Origin::Test,
+                            item: Some(i),
+                            params: Vec::new(),
+                            kind: Ty::Unknown,
+                            declared_kind: None,
+                            states: BTreeMap::new(),
+                            fns: BTreeMap::new(),
+                            refs: BTreeMap::new(),
+                            emits: Vec::new(),
+                            ons: Vec::new(),
+                            bubbles: Vec::new(),
+                            ids: Vec::new(),
+                        });
+                        self.env.tests.push(id);
+                    }
+                    Item::Native(n) => self.collect_native(file, n),
+                    _ => {}
+                }
+            }
+        }
+        // Vanilla signatures, in Registry::ALL order.
+        for r in Registry::ALL {
+            let found = self
+                .env
+                .comps
+                .iter()
+                .position(|c| c.origin == Origin::Vanilla(r))
+                .map(|i| CompId(i as u32));
+            match found {
+                Some(c) => self.env.vanilla.push(c),
+                None => {
+                    // The prelude is ours; this would be a compiler bug. Keep going with a
+                    // stand-in so lookups never index out of bounds.
+                    let span = Span::new(self.prelude, 0, 0);
+                    self.error(Diagnostic::error(
+                        span,
+                        format!(
+                            "internal: the prelude has no `native vanilla {}`",
+                            r.prefix()
+                        ),
+                    ));
+                    self.env.vanilla.push(CompId(0));
+                }
+            }
+        }
+    }
+
+    fn declare(&mut self, file: FileId, name: &str, span: Span, d: DeclRef) {
+        let scope = &mut self.env.scopes[file.0 as usize];
+        let entry = scope.own.entry(name.to_string()).or_default();
+        if let Some(prev) = entry.first().copied() {
+            let prev_span = self.decl_span(prev);
+            self.error(
+                Diagnostic::error(span, format!("`{name}` is declared twice in this file"))
+                    .label(prev_span, "first declared here"),
+            );
+            return;
+        }
+        entry.push(d);
+    }
+
+    pub(super) fn decl_span(&self, d: DeclRef) -> Span {
+        match d {
+            DeclRef::Comp(c) => self.env.comp(c).span,
+            DeclRef::Style(s) => self.env.styles[s.0 as usize].span,
+            DeclRef::Enum(e) => self.env.enums[e.0 as usize].span,
+            DeclRef::Prop(p) => self.env.props[p.0 as usize].span,
+        }
+    }
+
+    pub(super) fn decl_file(&self, d: DeclRef) -> FileId {
+        match d {
+            DeclRef::Comp(c) => self.env.comp(c).file,
+            DeclRef::Style(s) => self.env.styles[s.0 as usize].file,
+            DeclRef::Enum(e) => self.env.enums[e.0 as usize].file,
+            DeclRef::Prop(p) => self.env.props[p.0 as usize].file,
+        }
+    }
+
+    fn collect_imports(&mut self, file: FileId) {
+        let path = self.prog.sources.get(file).path.clone();
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        for item in &self.file(file).items {
+            let Item::Import(imp) = item else { continue };
+            if imp.path.is_empty() {
+                continue;
+            }
+            let target = normalize(&dir.join(&imp.path));
+            let Some(target) = self.prog.sources.find(&target) else {
+                continue; // the loader reported it
+            };
+            let scope = &mut self.env.scopes[file.0 as usize];
+            match &imp.alias {
+                Some(a) => {
+                    if let Some((_, prev)) = scope.aliases.get(&a.name) {
+                        let prev = *prev;
+                        self.error(
+                            Diagnostic::error(
+                                a.span,
+                                format!("import alias `{}` is used twice", a.name),
+                            )
+                            .label(prev, "first used here"),
+                        );
+                    } else {
+                        scope.aliases.insert(a.name.clone(), (target, a.span));
+                    }
+                }
+                None => {
+                    if !scope.imports.contains(&target) && target != file {
+                        scope.imports.push(target);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Looks a top-level name up from `file`: own declarations, then plain imports, then the
+    /// prelude. `Err` lists the candidates when two imports declare it.
+    pub(super) fn lookup_decl(
+        &self,
+        file: FileId,
+        name: &str,
+        want: impl Fn(&DeclRef) -> bool,
+    ) -> Result<Option<DeclRef>, Vec<DeclRef>> {
+        let scope = &self.env.scopes[file.0 as usize];
+        if let Some(d) = scope.own.get(name).and_then(|v| v.iter().find(|d| want(d))) {
+            return Ok(Some(*d));
+        }
+        let mut found: Vec<DeclRef> = Vec::new();
+        for imp in &scope.imports {
+            let s = &self.env.scopes[imp.0 as usize];
+            if let Some(d) = s.own.get(name).and_then(|v| v.iter().find(|d| want(d)))
+                && !found.contains(d)
+            {
+                found.push(*d);
+            }
+        }
+        match found.len() {
+            0 => {}
+            1 => return Ok(Some(found[0])),
+            _ => return Err(found),
+        }
+        let p = &self.env.scopes[self.prelude.0 as usize];
+        Ok(p.own
+            .get(name)
+            .and_then(|v| v.iter().find(|d| want(d)))
+            .copied())
+    }
+
+    /// Looks a name up in one file's own declarations (for `alias.name`).
+    pub(super) fn lookup_own(
+        &self,
+        file: FileId,
+        name: &str,
+        want: impl Fn(&DeclRef) -> bool,
+    ) -> Option<DeclRef> {
+        self.env.scopes[file.0 as usize]
+            .own
+            .get(name)
+            .and_then(|v| v.iter().find(|d| want(d)))
+            .copied()
+    }
+
+    /// Every top-level name `file` can see (for suggestions), sorted.
+    pub(super) fn visible_names(
+        &self,
+        file: FileId,
+        want: impl Fn(&DeclRef) -> bool,
+    ) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut files = vec![file];
+        files.extend(self.env.scopes[file.0 as usize].imports.iter().copied());
+        files.push(self.prelude);
+        for f in files {
+            for (name, ds) in &self.env.scopes[f.0 as usize].own {
+                if ds.iter().any(&want) && !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Reports a name two imports declare.
+    pub(super) fn report_ambiguous(&mut self, span: Span, name: &str, cands: &[DeclRef]) {
+        let mut d = Diagnostic::error(
+            span,
+            format!("`{name}` is ambiguous: more than one imported file declares it"),
+        );
+        for c in cands {
+            let s = self.decl_span(*c);
+            let path = self
+                .prog
+                .sources
+                .get(self.decl_file(*c))
+                .path
+                .display()
+                .to_string();
+            d = d.label(s, format!("declared in {path}"));
+        }
+        d = d.note(
+            "import one of the files with `as` (`import \"x.rml\" as x;`) and write `x.name`",
+        );
+        self.error(d);
+    }
+
+    /// Whether some property `ns.*` is visible from `file` (`palette`).
+    pub(super) fn is_property_namespace(&self, file: FileId, ns: &str) -> bool {
+        let prefix = format!("{ns}.");
+        let mut files = vec![file, self.prelude];
+        files.extend(self.env.scopes[file.0 as usize].imports.iter().copied());
+        files.iter().any(|f| {
+            self.env.scopes[f.0 as usize].own.iter().any(|(n, ds)| {
+                n.starts_with(&prefix) && ds.iter().any(|d| matches!(d, DeclRef::Prop(_)))
+            })
+        })
+    }
+
+    /// Resolves a written type. Records it in the file's `types` table.
+    pub(super) fn resolve_type(&mut self, t: &ast::Type, file: FileId) -> Ty {
+        let ty = match &t.kind {
+            TypeKind::List(inner) => Ty::List(Box::new(self.resolve_type(inner, file))),
+            TypeKind::Optional(inner) => Ty::opt(self.resolve_type(inner, file)),
+            TypeKind::Union(alts) => {
+                let mut v: Vec<Ty> = Vec::new();
+                for a in alts {
+                    let t = self.resolve_type(a, file);
+                    match t {
+                        Ty::Union(ts) => v.extend(ts),
+                        t => v.push(t),
+                    }
+                }
+                Ty::Union(v)
+            }
+            TypeKind::Named(name) => self.resolve_type_name(name, file),
+        };
+        self.tab(file).types.insert(t.id, ty.clone());
+        ty
+    }
+
+    fn resolve_type_name(&mut self, name: &ast::DottedName, file: FileId) -> Ty {
+        let parts = &name.parts;
+        if parts.len() == 1 {
+            let n = parts[0].name.as_str();
+            if let Some(t) = builtin_type(n) {
+                return t;
+            }
+            if let Some(k) = self.env.kind_id(n) {
+                return Ty::kind(k);
+            }
+            if let Some(i) = self.env.opaque.iter().position(|o| o == n) {
+                return Ty::Opaque(i as u16);
+            }
+            match self.lookup_decl(file, n, |d| matches!(d, DeclRef::Enum(_))) {
+                Ok(Some(DeclRef::Enum(e))) => return Ty::Enum(e),
+                Err(c) => {
+                    self.report_ambiguous(name.span, n, &c);
+                    return Ty::Error;
+                }
+                _ => {}
+            }
+        } else if parts.len() == 2 {
+            let alias = self.env.scopes[file.0 as usize]
+                .aliases
+                .get(&parts[0].name)
+                .copied();
+            if let Some((target, _)) = alias {
+                if let Some(DeclRef::Enum(e)) =
+                    self.lookup_own(target, &parts[1].name, |d| matches!(d, DeclRef::Enum(_)))
+                {
+                    return Ty::Enum(e);
+                }
+                self.error(Diagnostic::error(
+                    name.span,
+                    format!("`{}` declares no enum `{}`", parts[0].name, parts[1].name),
+                ));
+                return Ty::Error;
+            }
+        }
+        let text = name.text();
+        let mut cands: Vec<String> = BUILTIN_TYPE_NAMES.iter().map(|s| s.to_string()).collect();
+        cands.extend(self.env.kinds.iter().cloned());
+        cands.extend(self.env.opaque.iter().cloned());
+        cands.extend(self.visible_names(file, |d| matches!(d, DeclRef::Enum(_))));
+        let mut d = Diagnostic::error(name.span, format!("unknown type `{text}`"));
+        if let Some(s) = suggest::did_you_mean(&text, cands.iter().map(String::as_str)) {
+            d = d.note(s);
+        }
+        d = d.note(format!(
+            "types are `int`, `real`, `bool`, `text`, `duration`, `Size`, the id types (`Block`, `ItemType`, `EntityType`, `Sound`, `Particle`, `EffectType`, `Biome`), element kinds ({}), enums, `[T]`, `T?` and `A | B`",
+            suggest::list(&self.env.kinds, 20)
+        ));
+        self.error(d);
+        Ty::Error
+    }
+
+    fn params(&mut self, params: &[ast::Param], file: FileId, component: bool) -> Vec<ParamSig> {
+        let mut out: Vec<ParamSig> = Vec::new();
+        for p in params {
+            let ty = self.resolve_type(&p.ty, file);
+            if out.iter().any(|q| q.name == p.name.name) {
+                self.error(Diagnostic::error(
+                    p.name.span,
+                    format!("param `{}` is declared twice", p.name.name),
+                ));
+                continue;
+            }
+            if component && FIXED_ATTRS.contains(&p.name.name.as_str()) {
+                self.error(
+                    Diagnostic::error(
+                        p.name.span,
+                        format!("a component can't declare a param named `{}`", p.name.name),
+                    )
+                    .note(format!(
+                        "`{}` is a fixed attribute: {} and `on:` have the same meaning on every element; rename the param",
+                        p.name.name,
+                        FIXED_ATTRS.map(|a| format!("`{a}`")).join(", ")
+                    )),
+                );
+            }
+            out.push(ParamSig {
+                name: p.name.name.clone(),
+                ty,
+                has_default: p.default.is_some(),
+                span: Some(p.name.span),
+            });
+        }
+        out
+    }
+
+    fn collect_component(&mut self, file: FileId, item: usize, c: &ast::Component) -> CompId {
+        let params = self.params(&c.params, file, true);
+        if let Some(ch) = params.iter().find(|p| p.name == "children") {
+            let ok = matches!(ch.ty, Ty::Text | Ty::List(_) | Ty::Error)
+                || matches!(&ch.ty, Ty::Opt(t) if matches!(**t, Ty::Text));
+            if !ok && let Some(span) = ch.span {
+                let shown = self.env.show(&ch.ty);
+                self.error(
+                    Diagnostic::error(span, format!("`children` must be a list or `text`, found `{shown}`"))
+                        .note("write `children: [Room]` for elements, `children: text` for quoted text; use a named param with `slot=` for a single element"),
+                );
+            }
+        }
+        let declared_kind = c.kind.as_ref().map(|k| self.resolve_type(k, file));
+        if let Some(k) = &declared_kind
+            && !matches!(k, Ty::Elem(_) | Ty::Error)
+        {
+            let shown = self.env.show(k);
+            let span = c.kind.as_ref().map(|k| k.span).unwrap_or(c.name.span);
+            self.error(
+                Diagnostic::error(span, format!("`-> {shown}` is not an element kind")).note(
+                    format!(
+                        "a component's kind is one of {}",
+                        suggest::list(&self.env.kinds, 20)
+                    ),
+                ),
+            );
+        }
+        let mut states = BTreeMap::new();
+        let mut fns = BTreeMap::new();
+        let mut ons = Vec::new();
+        let mut bubbles = Vec::new();
+        let mut member_names: BTreeMap<String, Span> = BTreeMap::new();
+        for p in &c.params {
+            member_names.insert(p.name.name.clone(), p.name.span);
+        }
+        for m in &c.members {
+            match m {
+                Member::State(s) => {
+                    if self.dup_member(&mut member_names, &s.name) {
+                        continue;
+                    }
+                    let ty = self.resolve_type(&s.ty, file);
+                    states.insert(
+                        s.name.name.clone(),
+                        StateInfo {
+                            ty,
+                            span: s.name.span,
+                        },
+                    );
+                }
+                Member::Fn(f) => {
+                    if self.dup_member(&mut member_names, &f.name) {
+                        continue;
+                    }
+                    let params = self.params(&f.params, file, false);
+                    let ret = match &f.ret {
+                        Some(t) => self.resolve_type(t, file),
+                        None => Ty::Unit,
+                    };
+                    fns.insert(
+                        f.name.name.clone(),
+                        UserFn {
+                            public: f.public,
+                            sig: FnSig { params, ret },
+                            span: f.name.span,
+                        },
+                    );
+                }
+                Member::On(o) => {
+                    let params = self.params(&o.params, file, false);
+                    ons.push(OnInfo {
+                        event: o.event.name.clone(),
+                        params,
+                        span: o.event.span,
+                    });
+                }
+                Member::Bubble(b) => bubbles.push((b.event.name.clone(), b.event.span)),
+            }
+        }
+        if c.markup.is_none() && declared_kind.is_none() {
+            self.error(
+                Diagnostic::error(c.name.span, format!("component `{}` has no markup and no kind", c.name.name))
+                    .note("a component made only by `fn build` states its kind: `component name() -> Prop { ... }`"),
+            );
+        }
+        let id = CompId(self.env.comps.len() as u32);
+        self.env.comps.push(Comp {
+            name: c.name.name.clone(),
+            file,
+            span: c.name.span,
+            origin: Origin::User,
+            item: Some(item),
+            params,
+            kind: Ty::Unknown,
+            declared_kind,
+            states,
+            fns,
+            refs: BTreeMap::new(),
+            emits: Vec::new(),
+            ons,
+            bubbles,
+            ids: Vec::new(),
+        });
+        id
+    }
+
+    /// Reports a member name used twice in one component (params, state and functions share
+    /// one namespace). Returns whether it was a duplicate.
+    fn dup_member(&mut self, seen: &mut BTreeMap<String, Span>, name: &ast::Ident) -> bool {
+        if let Some(prev) = seen.get(&name.name) {
+            let prev = *prev;
+            self.error(
+                Diagnostic::error(
+                    name.span,
+                    format!("`{}` is already declared in this component", name.name),
+                )
+                .label(prev, "first declared here")
+                .note("params, state and functions of a component share one namespace"),
+            );
+            return true;
+        }
+        seen.insert(name.name.clone(), name.span);
+        false
+    }
+
+    fn collect_native(&mut self, file: FileId, n: &ast::NativeDecl) {
+        if file != self.prelude {
+            let path = self.prog.sources.get(file).path.display().to_string();
+            self.error(
+                Diagnostic::error(n.span, "`native` declarations are only for the built-in prelude")
+                    .note(format!("{path} is a user file; declare a `component` instead ({PRELUDE_PATH} declares the built-ins)")),
+            );
+            return;
+        }
+        let name = n.name.text();
+        match n.what {
+            NativeKind::Component | NativeKind::Vanilla => {
+                let params = self.params(&n.params, file, false);
+                let kind =
+                    n.ty.as_ref()
+                        .map(|t| self.resolve_type(t, file))
+                        .unwrap_or(Ty::Unknown);
+                let origin = if n.what == NativeKind::Vanilla {
+                    match Registry::from_prefix(&name) {
+                        Some(r) => Origin::Vanilla(r),
+                        None => {
+                            self.error(Diagnostic::error(
+                                n.name.span,
+                                "`native vanilla` names a registry: `block`, `item` or `entity`",
+                            ));
+                            return;
+                        }
+                    }
+                } else {
+                    Origin::Native
+                };
+                self.env.comps.push(Comp {
+                    name,
+                    file,
+                    span: n.name.span,
+                    origin,
+                    item: None,
+                    params,
+                    kind: kind.clone(),
+                    declared_kind: Some(kind),
+                    states: BTreeMap::new(),
+                    fns: BTreeMap::new(),
+                    refs: BTreeMap::new(),
+                    emits: Vec::new(),
+                    ons: Vec::new(),
+                    bubbles: Vec::new(),
+                    ids: Vec::new(),
+                });
+            }
+            NativeKind::Fn => {
+                let params = self.params(&n.params, file, false);
+                let ret =
+                    n.ty.as_ref()
+                        .map(|t| self.resolve_type(t, file))
+                        .unwrap_or(Ty::Unit);
+                self.env.native_fns.push(NativeFn {
+                    name,
+                    sig: FnSig { params, ret },
+                });
+            }
+            NativeKind::Let | NativeKind::Placement => {
+                let ty =
+                    n.ty.as_ref()
+                        .map(|t| self.resolve_type(t, file))
+                        .unwrap_or(Ty::Error);
+                if n.what == NativeKind::Let {
+                    self.env.native_lets.push(NativeLet { name, ty });
+                } else {
+                    self.env.placements.insert(name, ty);
+                }
+            }
+            NativeKind::ElementKind | NativeKind::Type => {}
+        }
+    }
+
+    /// Reports a ref or name that script must use but that is a script keyword.
+    pub(super) fn check_script_name(&mut self, name: &str, span: Span, what: &str) {
+        if is_script_keyword(name) {
+            self.error(
+                Diagnostic::error(
+                    span,
+                    format!("{what} `{name}` is a script keyword, so script can't name it"),
+                )
+                .note(format!("rename it, e.g. `{name}_`")),
+            );
+        }
+    }
+}

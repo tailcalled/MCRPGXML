@@ -1,0 +1,202 @@
+// The checker's prelude: signatures of everything built in. Every file sees these, after its
+// own declarations and its imports. `native` declarations are only allowed here.
+//
+// Typed as precisely as is natural today. Anything the examples use that isn't here is a
+// placeholder (a warning, accepting anything) until the standard library defines it.
+
+// ===================== Element kinds =====================
+// Every kind fits `Element`. A component's kind is its root element's kind.
+native kind Element;
+native kind Map;
+native kind Area;
+native kind Site;
+native kind Building;
+native kind Floor;
+native kind Room;
+native kind Prop;
+native kind Entity;
+native kind Item;
+native kind Quest;
+native kind Step;
+native kind Reward;
+native kind Drop;
+native kind Trade;
+native kind Lore;
+native kind Page;
+
+// ===================== Opaque built-in types =====================
+native type Party;      // everyone (party.*), or a group of players (party.near(...))
+native type Player;     // the player who caused the current event
+native type Camera;     // cutscene camera
+native type Box;        // a component's own build box (fn build(box: Box))
+native type Effect;     // a mob effect instance: effect("speed", level: 1)
+native type Sim;        // the test simulator (tests only)
+native type SimPlayer;  // a simulated player (tests only)
+
+// ===================== Enums =====================
+enum Side { left, right, center, across }   // `on` is a keyword, so "on the route" is `center`
+enum Layout { route, cluster, stack, split, anchor, contents, grid, scatter, overlay }
+enum Share { each, one }
+enum Difficulty { peaceful, easy, normal, hard }
+enum Rarity { common, uncommon, rare, epic }
+enum SpawnTrigger { always, near }
+
+// ===================== Placement properties =====================
+// Allowed on every element, read by the parent's layout or by the compiler. `ref`, `id`,
+// `slot`, `style`, `layout` and `on:*` are fixed attributes handled by the checker itself.
+native placement side: Side;
+native placement at: text;
+native placement along: text;
+native placement facing: text;
+native placement weight: int;
+native placement length: int;
+native placement approach: text;
+native placement share: Share;
+
+// ===================== Standard inherited properties =====================
+// Named in LANGUAGE.md §6 with an obvious type; declared here so their values are checked.
+// (The others it mentions, `light` and `time`, have no designed value set yet.)
+inherit property wear: real = 0.0;
+inherit property moss: real = 0.0;
+inherit property clutter: real = 0.0;
+inherit property biome: Biome = "plains";
+inherit property palette.wall: Block = "oak_planks";
+inherit property palette.roof: Block = "oak_stairs";
+inherit property palette.post: Block = "oak_fence";
+inherit property palette.frame: Block = "oak_log";
+inherit property palette.stone: Block = "cobblestone";
+inherit property palette.floor: Block = "oak_planks";
+inherit property palette.trim: Block = "stripped_oak_log";
+inherit property palette.glass: Block = "glass_pane";
+inherit property palette.path: Block = "dirt_path";
+
+// ===================== Native elements =====================
+native component map(title: text, difficulty: Difficulty = Difficulty.normal,
+                     children: [Area | Quest] = []) -> Map;
+native component area(children: [Area | Site | Building | Prop | Entity | Quest] = []) -> Area;
+// <group> and <pick> are transparent: their children are checked against what the parent
+// expects, and they take the parent's kind. (Handled by the checker; these give the params.)
+native component group(children: [Element] = []) -> Element;
+native component pick(children: [Element] = []) -> Element;
+native component floor(children: [Room] = []) -> Floor;
+native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
+native component spawner(count: int = 1, respawn: duration? = none, leash: int? = none,
+                         trigger: SpawnTrigger = SpawnTrigger.always, radius: int? = none,
+                         children: [Entity]) -> Entity;
+native component quest(title: text, main: bool = false, active: bool = false,
+                       children: [Step | Reward] = []) -> Quest;
+native component step(key: text, done: bool = false, children: text) -> Step;
+native component reward(children: [Item]) -> Reward;
+native component drop(chance: real = 1.0, children: [Item]) -> Drop;
+native component trade(cost: Item, cost2: Item? = none, result: Item) -> Trade;
+native component pickup(look: Block? = none, children: [Item]) -> Prop;
+native component lore(children: text) -> Lore;
+native component page(children: text) -> Page;
+
+// The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
+native vanilla block(count: int = 1, locked: bool = false, loot: text? = none,
+                     children: [Item] = []) -> Prop;
+native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.common,
+                    glint: bool = false, stack: int? = none, chance: real = 1.0,
+                    title: text? = none, author: text? = none,
+                    children: [Lore | Page] = []) -> Item;
+native vanilla entity(count: int = 1, name: text? = none, health: int? = none,
+                      speed: real? = none, scale: real? = none, silent: bool = false,
+                      ai: bool = true, baby: bool = false, dormant: bool = false,
+                      burns_in_daylight: bool = true, knockback_resistance: real? = none,
+                      effects: [Effect] = [], tick: duration? = none,
+                      profession: text? = none, variant: text? = none, sitting: bool = false,
+                      bossbar: text? = none,
+                      head: Item? = none, chest: Item? = none, legs: Item? = none,
+                      feet: Item? = none, mainhand: Item? = none, offhand: Item? = none,
+                      children: [Drop | Trade | Quest] = []) -> Entity;
+
+// ===================== Script built-ins =====================
+native let party: Party;
+native let player: Player;
+native let here: Element;
+native let camera: Camera;
+native let sim: Sim;
+
+native fn chance(p: real) -> bool;
+native fn sound(at: Element, id: Sound, volume: real = 1.0, pitch: real = 1.0);
+native fn particles(at: Element, id: Particle, count: int = 1, spread: real = 0.0);
+native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
+                 hidden: bool = false) -> Effect;
+native fn spawn_near(at: Element, what: Entity);
+native fn command(line: text);
+native fn assert(cond: bool);
+
+native fn Party.say(line: text);
+native fn Party.title(title: text, subtitle: text = "");
+native fn Party.fade_out(over: duration);
+native fn Party.fade_in(over: duration);
+native fn Party.checkpoint(at: Element);
+native fn Party.has(item: ItemType) -> bool;
+native fn Party.count(item: ItemType) -> int;
+native fn Party.take(item: ItemType, count: int = 1);
+native fn Party.any(near: Element, within: int, holding: ItemType? = none) -> bool;
+native fn Party.near(at: Element, within: int) -> Party;
+native fn Party.effect(id: EffectType, level: int = 0, duration: duration? = none);
+
+native fn Player.actionbar(line: text);
+native fn Player.has(item: ItemType) -> bool;
+native fn Player.holds(item: ItemType) -> bool;
+native fn Player.count(item: ItemType) -> int;
+native fn Player.take(item: ItemType, count: int = 1);
+
+native fn Camera.fly(from: Element, to: Element, over: duration);
+native fn Camera.look_at(at: Element);
+
+native fn Box.set(x: int, y: int, z: int, block: Block);
+native fn Box.clear(x: int, y: int, z: int);
+native fn Box.mark(name: text, x: int, y: int, z: int);
+native let Box.size: Size;
+
+native fn Entity.walk_to(to: Element);
+native fn Entity.teleport_to(to: Element);
+native fn Entity.look_at(at: Element);
+native fn Entity.swing();
+native fn Entity.wake();
+native fn Entity.show_name(name: text);
+native fn Entity.effect(id: EffectType, level: int = 0, duration: duration? = none);
+native let Entity.health: int;
+native let Entity.alive: bool;
+native let Entity.room: Room;
+
+native fn Prop.lock();
+native fn Prop.unlock();
+
+native fn Room.lock_doors();
+native fn Room.unlock_doors();
+native fn Room.random_edge() -> Element;
+native fn Floor.lock_doors();
+native fn Floor.unlock_doors();
+
+native let Quest.started: bool;
+native let Quest.active: bool;
+native let Quest.done: bool;
+native fn Quest.start();
+native fn Quest.advance();
+native fn Quest.complete();
+native fn Quest.hint(line: text);
+native let Step.active: bool;
+native let Step.done: bool;
+
+native fn List.len() -> int;
+
+native fn Sim.join() -> SimPlayer;
+native fn Sim.run(time: duration);
+native fn Sim.skip_cutscene();
+native fn Sim.emitted(source: Element, event: Event) -> bool;
+native fn Sim.exists(what: Element) -> bool;
+native fn Sim.entities(name: text? = none) -> [Entity];
+
+native fn SimPlayer.talk(to: Element);
+native fn SimPlayer.use(what: Element);
+native fn SimPlayer.give(item: Item);
+native fn SimPlayer.answer(option: text);
+native fn SimPlayer.take_all(from: Element);
+native fn SimPlayer.has(item: ItemType) -> bool;
+native fn SimPlayer.count(item: ItemType) -> int;
+native fn SimPlayer.saw_actionbar(line: text) -> bool;

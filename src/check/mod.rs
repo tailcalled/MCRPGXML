@@ -1,0 +1,366 @@
+//! Name resolution and type checking: the pass after parsing.
+//!
+//! Types drive resolution here (LANGUAGE.md §3): what `<chest/>` means depends on the slot it
+//! fills, a string literal becomes an enum value or a registry id when one is expected, and
+//! `on:use={f}` binds by `f`'s signature. The result ([`Checked`]) records every decision in
+//! side tables keyed by `NodeId`, so expansion never re-derives any of it.
+//!
+//! Passes, in order (each over every file):
+//! 1. [`env`]: the prelude (`prelude.rml`) and every declaration; per-file scopes (own
+//!    declarations, then plain imports, then the prelude; `import ... as x` only as `x.name`).
+//! 2. [`markup`] kinds: each component's kind from its root element (or `-> Kind`).
+//! 3. [`markup`] resolution: every tag, by the type its slot expects; `ref`s, `#id`s, slots.
+//! 4. [`markup`] attributes and children, then [`expr`] scripts: params, state, functions,
+//!    handlers, tests, styles and property defaults.
+//! 5. [`events`]: handler signatures, `on`/`bubble` against what can arrive, `#id` placement.
+//!
+//! Leniency is only for unfinished features: an unknown tag, attribute or member of the
+//! built-in API that isn't a near-miss of something defined is a *placeholder*: one warning per
+//! name, typed so it accepts anything. Everything else is an error, and independent errors are
+//! all reported in one run. Open language questions found while writing this are in
+//! `docs/CHECKER.md`.
+
+mod env;
+mod events;
+mod expr;
+mod markup;
+mod suggest;
+pub mod types;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::syntax::ast::{self, NodeId, Registry};
+use crate::syntax::diag::{Diagnostic, Severity};
+use crate::syntax::loader::Program;
+use crate::syntax::source::{FileId, Span};
+use crate::version::registries::RegistryKind;
+
+pub use env::Env;
+use types::*;
+
+/// Path the prelude is listed under in diagnostics.
+pub const PRELUDE_PATH: &str = "<prelude>";
+
+/// The checked program: the parsed files (the prelude is the last one), the declarations, and
+/// per-file tables of every resolution and type.
+#[derive(Debug)]
+pub struct Checked {
+    /// Sources, files and all diagnostics (parse and check).
+    pub program: Program,
+    pub prelude: FileId,
+    pub env: Env,
+    /// Indexed by `FileId`.
+    pub tables: Vec<FileTables>,
+    /// Every `#id` and the element that declares it.
+    pub ids: BTreeMap<String, ElementRef>,
+}
+
+impl Checked {
+    pub fn errors(&self) -> usize {
+        self.program
+            .diagnostics
+            .iter()
+            .filter(|d| d.is_error())
+            .count()
+    }
+
+    pub fn warnings(&self) -> usize {
+        self.program
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Warning)
+            .count()
+    }
+
+    pub fn table(&self, file: FileId) -> &FileTables {
+        &self.tables[file.0 as usize]
+    }
+}
+
+/// What the checker decided, for one file, keyed by the AST's `NodeId`s.
+#[derive(Debug, Default)]
+pub struct FileTables {
+    /// The type of every checked expression.
+    pub expr_types: BTreeMap<NodeId, Ty>,
+    /// Every element: what its tag is and its type.
+    pub elements: BTreeMap<NodeId, ElementInfo>,
+    /// What each attribute sets.
+    pub attrs: BTreeMap<NodeId, AttrTarget>,
+    /// For each child element: the param it fills (`children`, or the one named by `slot=`).
+    pub child_slots: BTreeMap<NodeId, String>,
+    /// What each name, member access, `#id` or dotted path in an expression refers to.
+    pub names: BTreeMap<NodeId, NameRef>,
+    /// The implicit conversions applied (string literals to enums/ids, int to real).
+    pub conversions: BTreeMap<NodeId, Conversion>,
+    /// Calls: the function and, for each argument in order, the index of its param.
+    pub calls: BTreeMap<NodeId, CallInfo>,
+    /// `on:x={f}` bindings (keyed by the attribute's id).
+    pub handlers: BTreeMap<NodeId, Handler>,
+    /// Resolved type annotations (`ast::Type` ids).
+    pub types: BTreeMap<NodeId, Ty>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct ElementInfo {
+    pub target: TagTarget,
+    pub ty: Ty,
+    /// The component or test whose markup this element is in.
+    pub owner: CompId,
+}
+
+/// What a tag resolved to.
+#[derive(Clone, PartialEq, Debug)]
+pub enum TagTarget {
+    /// A user component.
+    Component(CompId),
+    /// A native element (`<room>`, `<quest>`...); `<group>` and `<pick>` are transparent.
+    Native(CompId),
+    /// A vanilla id; `sig` is the shared signature of its registry.
+    Vanilla {
+        registry: Registry,
+        id: String,
+        sig: CompId,
+    },
+    /// Not defined yet: accepts anything.
+    Placeholder(String),
+    /// Could not be resolved (already reported).
+    Error,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum AttrTarget {
+    Param(String),
+    Placement(String),
+    Property(PropId),
+    Ref(String),
+    Id(String),
+    Slot(String),
+    Style,
+    Layout,
+    /// `on:event`; the bound function is in `handlers`.
+    Handler(String),
+    /// An undefined property or param (warned once).
+    Placeholder(String),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum NameRef {
+    Local,
+    Param(CompId, String),
+    State(CompId, String),
+    Ref(CompId, String),
+    Fn(FnRef),
+    /// An item component used as an `ItemType`.
+    ItemComponent(CompId),
+    Style(StyleId),
+    Enum(EnumId),
+    Variant(EnumId, usize),
+    Property(PropId),
+    /// A built-in value or field (`party`, `boss.health`).
+    Native(String),
+    Id(String),
+    Alias(FileId),
+    /// A quest step: `#biscuit.find`.
+    Step(ElementRef, String),
+    /// A member of a placeholder.
+    Placeholder,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Conversion {
+    Enum(EnumId, usize),
+    Registry(RegistryKind, String),
+    Event(String),
+    IntToReal,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct CallInfo {
+    pub target: FnRef,
+    /// For each argument in source order, the index of the param it fills.
+    pub args: Vec<usize>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Handler {
+    pub event: String,
+    pub func: FnRef,
+}
+
+/// Loads nothing: checks an already-loaded program (with the prelude added).
+pub fn check(mut program: Program) -> Checked {
+    let (prelude_ast, prelude_diags) = {
+        let id = FileId(program.sources.len() as u32);
+        let text = include_str!("prelude.rml");
+        let (ast, diags) = crate::syntax::parse_source(id, text);
+        program
+            .sources
+            .add(PathBuf::from(PRELUDE_PATH), text.to_string());
+        (ast, diags)
+    };
+    let prelude = prelude_ast.file;
+    program.diagnostics.extend(prelude_diags);
+    program.files.push(prelude_ast);
+
+    let out = {
+        let mut c = Checker::new(&program, prelude);
+        c.run();
+        c.finish()
+    };
+    program.diagnostics.extend(out.diags);
+    Checked {
+        program,
+        prelude,
+        env: out.env,
+        tables: out.tables,
+        ids: out.ids,
+    }
+}
+
+/// Loads `root` (and its imports) from disk and checks it.
+pub fn check_path(root: &std::path::Path) -> Checked {
+    check(crate::syntax::load(root))
+}
+
+struct Output {
+    env: Env,
+    tables: Vec<FileTables>,
+    ids: BTreeMap<String, ElementRef>,
+    diags: Vec<Diagnostic>,
+}
+
+/// One placeholder warning per name, at its first use; later uses are counted.
+struct Placeholder {
+    index: usize,
+    uses: usize,
+}
+
+/// The checker's working state. The passes live in the submodules as `impl` blocks.
+pub(crate) struct Checker<'a> {
+    prog: &'a Program,
+    prelude: FileId,
+    env: Env,
+    tables: Vec<FileTables>,
+    diags: Vec<Diagnostic>,
+    placeholders: BTreeMap<String, Placeholder>,
+    /// Every `#id`: where it is declared (first declaration wins; later ones are errors).
+    ids: BTreeMap<String, (ElementRef, Span)>,
+    /// Every element in markup, by reference (filled while resolving markup).
+    elements: BTreeMap<ElementRef, &'a ast::Element>,
+    /// `on:x={f}` bindings, checked once every `emit` is known.
+    pending_handlers: Vec<events::PendingHandler>,
+    /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
+    pending_events: Vec<(String, Span)>,
+}
+
+impl<'a> Checker<'a> {
+    fn new(prog: &'a Program, prelude: FileId) -> Checker<'a> {
+        Checker {
+            prog,
+            prelude,
+            env: Env::default(),
+            tables: (0..prog.files.len())
+                .map(|_| FileTables::default())
+                .collect(),
+            diags: Vec::new(),
+            placeholders: BTreeMap::new(),
+            ids: BTreeMap::new(),
+            elements: BTreeMap::new(),
+            pending_handlers: Vec::new(),
+            pending_events: Vec::new(),
+        }
+    }
+
+    fn run(&mut self) {
+        self.collect();
+        self.compute_kinds();
+        self.resolve_all_markup();
+        self.check_all_markup();
+        self.check_all_scripts();
+        self.check_events();
+        self.check_placements();
+        self.finish_placeholders();
+    }
+
+    fn finish(self) -> Output {
+        Output {
+            env: self.env,
+            tables: self.tables,
+            ids: self.ids.into_iter().map(|(k, (r, _))| (k, r)).collect(),
+            diags: self.diags,
+        }
+    }
+
+    fn file(&self, id: FileId) -> &'a ast::File {
+        &self.prog.files[id.0 as usize]
+    }
+
+    fn tab(&mut self, file: FileId) -> &mut FileTables {
+        &mut self.tables[file.0 as usize]
+    }
+
+    fn error(&mut self, d: Diagnostic) {
+        self.diags.push(d);
+    }
+
+    /// Warns once per placeholder `key` (e.g. "component `grove`"); later uses only count.
+    fn placeholder(&mut self, key: String, span: Span, what: String) {
+        if let Some(p) = self.placeholders.get_mut(&key) {
+            p.uses += 1;
+            return;
+        }
+        let d = Diagnostic {
+            severity: Severity::Warning,
+            span: Some(span),
+            path: None,
+            message: format!(
+                "{what} is not defined yet: treated as a placeholder accepting anything"
+            ),
+            notes: Vec::new(),
+            labels: Vec::new(),
+        };
+        self.placeholders.insert(
+            key,
+            Placeholder {
+                index: self.diags.len(),
+                uses: 1,
+            },
+        );
+        self.diags.push(d);
+    }
+
+    fn finish_placeholders(&mut self) {
+        for p in self.placeholders.values() {
+            if p.uses > 1 {
+                let n = p.uses - 1;
+                self.diags[p.index].notes.push(format!(
+                    "used {n} more time{}",
+                    if n == 1 { "" } else { "s" }
+                ));
+            }
+        }
+    }
+}
+
+/// The keys of all placeholder warnings in a checked program, sorted: `component grove`,
+/// `property relief`... (used by tests to pin the expected set).
+pub fn placeholder_names(checked: &Checked) -> Vec<String> {
+    let mut v: Vec<String> = checked
+        .program
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .filter_map(|d| {
+            let m = d
+                .message
+                .strip_suffix(" is not defined yet: treated as a placeholder accepting anything")?;
+            Some(m.replace('`', ""))
+        })
+        .collect();
+    v.sort();
+    v
+}

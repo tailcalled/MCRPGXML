@@ -1,0 +1,1155 @@
+//! Markup: component kinds, type-directed tag resolution, `ref`/`#id`/`slot`, attributes and
+//! children.
+//!
+//! A tag resolves by what its slot expects (LANGUAGE.md §4): a user component (visible from the
+//! file), a native element (`<room>`), or a vanilla id whose registry fits the slot (`<chest/>`
+//! is the item in an item slot and the block in a room). `item:`/`block:`/`entity:` force a
+//! registry. Where several registries fit and nothing decides (a component's root), the error
+//! suggests the prefixed forms. Under a placeholder (expected type unknown), blocks win over
+//! entities over items, silently: nothing better is known yet.
+//!
+//! Children go to the `children` param, or to the param named by `slot=`, and must fit its
+//! type. `<group>` and `<pick>` are transparent: their children are checked against what their
+//! parent expects, and they take that type themselves.
+
+use std::collections::BTreeSet;
+
+use super::env::{DeclRef, FIXED_ATTRS, Origin};
+use super::expr::Scope;
+use super::suggest;
+use super::types::*;
+use super::{AttrTarget, Checker, ElementInfo, TagTarget};
+use crate::syntax::ast::{self, AttrValue, Item, Node, Registry};
+use crate::syntax::diag::Diagnostic;
+use crate::syntax::source::{FileId, Span};
+use crate::version::registries::RegistryKind;
+
+/// The registry a vanilla tag can come from, and the kind its elements have.
+fn registry_kind(r: Registry) -> (RegistryKind, &'static str) {
+    match r {
+        Registry::Block => (RegistryKind::Block, "Prop"),
+        Registry::Item => (RegistryKind::Item, "Item"),
+        Registry::Entity => (RegistryKind::Entity, "Entity"),
+    }
+}
+
+/// Preference when nothing decides between registries (under a placeholder).
+const REGISTRY_PREFERENCE: [Registry; 3] = [Registry::Block, Registry::Entity, Registry::Item];
+
+/// The root element of a component or test markup (through a root `{% if %}`'s first branch).
+pub(super) fn root_element(node: &ast::Node) -> Option<&ast::Element> {
+    match node {
+        Node::Element(e) => Some(e),
+        Node::If(i) => i
+            .branches
+            .first()
+            .and_then(|(_, body)| body.iter().find_map(root_element)),
+        _ => None,
+    }
+}
+
+/// The plain text of a string attribute (`ref="x"`), if it is one.
+fn plain_attr(a: &ast::Attr) -> Option<String> {
+    match &a.value {
+        AttrValue::Str(s) => s.as_plain(),
+        _ => None,
+    }
+}
+
+impl<'a> Checker<'a> {
+    /// The markup of a user component or test.
+    pub(super) fn comp_markup(&self, c: CompId) -> Option<&'a ast::Node> {
+        let comp = self.env.comp(c);
+        let item = comp.item?;
+        match &self.file(comp.file).items[item] {
+            Item::Component(x) => x.markup.as_ref(),
+            Item::Test(t) => t.markup.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn user_comps(&self) -> Vec<CompId> {
+        (0..self.env.comps.len())
+            .map(|i| CompId(i as u32))
+            .filter(|c| matches!(self.env.comp(*c).origin, Origin::User | Origin::Test))
+            .collect()
+    }
+
+    // ===================== pass 2: kinds =====================
+
+    pub(super) fn compute_kinds(&mut self) {
+        let comps = self.user_comps();
+        for c in comps {
+            let mut visiting = BTreeSet::new();
+            let k = self.kind_of(c, &mut visiting);
+            self.env.comps[c.0 as usize].kind = k;
+        }
+    }
+
+    fn kind_of(&mut self, c: CompId, visiting: &mut BTreeSet<CompId>) -> Ty {
+        let comp = self.env.comp(c);
+        if comp.origin != Origin::User {
+            return comp.kind.clone();
+        }
+        if !matches!(comp.kind, Ty::Unknown) {
+            return comp.kind.clone();
+        }
+        if let Some(k) = &comp.declared_kind {
+            return k.clone();
+        }
+        let file = comp.file;
+        let Some(root) = self.comp_markup(c).and_then(root_element) else {
+            return Ty::Unknown;
+        };
+        if !visiting.insert(c) {
+            return Ty::Unknown; // a cycle; reported where it is placed
+        }
+        let k = match self.resolve_tag(file, &root.name, None, false) {
+            TagTarget::Component(d) => self.kind_of(d, visiting),
+            TagTarget::Native(n) => {
+                if self.is_transparent(n) {
+                    Ty::Unknown
+                } else {
+                    self.env.comp(n).kind.clone()
+                }
+            }
+            TagTarget::Vanilla { registry, .. } => self.env.kind_named(registry_kind(registry).1),
+            TagTarget::Placeholder(_) | TagTarget::Error => Ty::Unknown,
+        };
+        visiting.remove(&c);
+        k
+    }
+
+    pub(super) fn is_transparent(&self, c: CompId) -> bool {
+        let comp = self.env.comp(c);
+        comp.origin == Origin::Native && (comp.name == "group" || comp.name == "pick")
+    }
+
+    // ===================== tag resolution =====================
+
+    /// Resolves a tag name given what its slot expects (`None`: nothing expected, e.g. a root).
+    /// Reports problems only if `report`.
+    pub(super) fn resolve_tag(
+        &mut self,
+        file: FileId,
+        tag: &ast::TagName,
+        expected: Option<&Ty>,
+        report: bool,
+    ) -> TagTarget {
+        let parts = &tag.path.parts;
+        // `item:x`, `block:x`, `entity:x`
+        if let Some(prefix) = &tag.registry {
+            let id = parts[0].name.clone();
+            let (rk, _) = registry_kind(prefix.registry);
+            if !rk.contains(&id) {
+                if report {
+                    let mut d = Diagnostic::error(
+                        tag.span,
+                        format!("unknown {} id `{id}` in `<{}>`", rk.noun(), tag.text()),
+                    );
+                    if let Some(s) = suggest::did_you_mean(&id, rk.ids().iter().copied()) {
+                        d = d.note(s);
+                    }
+                    self.error(d);
+                }
+                return TagTarget::Error;
+            }
+            return TagTarget::Vanilla {
+                registry: prefix.registry,
+                sig: self.env.vanilla_sig(prefix.registry),
+                id,
+            };
+        }
+        // `lamp.wayshrine`
+        if parts.len() > 1 {
+            let alias = self.env.scopes[file.0 as usize]
+                .aliases
+                .get(&parts[0].name)
+                .copied();
+            let Some((target, _)) = alias else {
+                if report {
+                    let aliases: Vec<String> = self.env.scopes[file.0 as usize]
+                        .aliases
+                        .keys()
+                        .cloned()
+                        .collect();
+                    self.error(
+                        Diagnostic::error(
+                            tag.span,
+                            format!("`{}` in `<{}>` is not an import alias", parts[0].name, tag.text()),
+                        )
+                        .note(format!(
+                            "a dotted tag is `<alias.component>`, after `import \"file.rml\" as alias;`; this file's aliases: {}",
+                            suggest::list(&aliases, 10)
+                        )),
+                    );
+                }
+                return TagTarget::Error;
+            };
+            if parts.len() == 2
+                && let Some(DeclRef::Comp(c)) =
+                    self.lookup_own(target, &parts[1].name, |d| matches!(d, DeclRef::Comp(_)))
+            {
+                return TagTarget::Component(c);
+            }
+            if report {
+                let names = self.own_comp_names(target);
+                let mut d = Diagnostic::error(
+                    tag.span,
+                    format!(
+                        "`{}` declares no component `{}`",
+                        self.prog.sources.get(target).path.display(),
+                        parts[1..]
+                            .iter()
+                            .map(|p| p.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(".")
+                    ),
+                );
+                if let Some(s) =
+                    suggest::did_you_mean(&parts[1].name, names.iter().map(String::as_str))
+                {
+                    d = d.note(s);
+                }
+                self.error(d);
+            }
+            return TagTarget::Error;
+        }
+        let name = parts[0].name.as_str();
+        match self.lookup_decl(file, name, |d| matches!(d, DeclRef::Comp(_))) {
+            Ok(Some(DeclRef::Comp(c))) => return TagTarget::Component(c),
+            Err(cands) => {
+                if report {
+                    self.report_ambiguous(tag.span, name, &cands);
+                }
+                return TagTarget::Error;
+            }
+            _ => {}
+        }
+        if let Some(n) = self.env.native_comp(name) {
+            return TagTarget::Native(n);
+        }
+        let present: Vec<Registry> = Registry::ALL
+            .into_iter()
+            .filter(|r| registry_kind(*r).0.contains(name))
+            .collect();
+        if !present.is_empty() {
+            let fitting: Vec<Registry> = match expected {
+                None => present.clone(),
+                Some(e) if e.is_lenient() => present.clone(),
+                Some(e) => present
+                    .iter()
+                    .copied()
+                    .filter(|r| fits(&self.env.kind_named(registry_kind(*r).1), e))
+                    .collect(),
+            };
+            let chosen = match (expected, fitting.len()) {
+                (_, 1) => fitting[0],
+                // Nothing fits: take the first; the slot check reports the mismatch.
+                (_, 0) => present[0],
+                (Some(e), _) if e.is_lenient() => REGISTRY_PREFERENCE
+                    .into_iter()
+                    .find(|r| fitting.contains(r))
+                    .unwrap_or(fitting[0]),
+                (_, _) => {
+                    if report {
+                        let forms: Vec<String> = fitting
+                            .iter()
+                            .map(|r| {
+                                format!(
+                                    "`<{}:{name}>` ({})",
+                                    r.prefix(),
+                                    registry_kind(*r).0.noun()
+                                )
+                            })
+                            .collect();
+                        let why = match expected {
+                            None => "nothing here says which one is meant".to_string(),
+                            Some(e) => format!(
+                                "this slot accepts `{}`, which fits more than one",
+                                self.env.show(e)
+                            ),
+                        };
+                        self.error(
+                            Diagnostic::error(
+                                tag.span,
+                                format!(
+                                    "`<{name}>` is ambiguous: there is a vanilla {}",
+                                    fitting
+                                        .iter()
+                                        .map(|r| registry_kind(*r).0.noun())
+                                        .collect::<Vec<_>>()
+                                        .join(" and a vanilla ")
+                                ),
+                            )
+                            .note(why)
+                            .note(format!("write {}", forms.join(" or "))),
+                        );
+                    }
+                    return TagTarget::Error;
+                }
+            };
+            return TagTarget::Vanilla {
+                registry: chosen,
+                sig: self.env.vanilla_sig(chosen),
+                id: name.to_string(),
+            };
+        }
+        // Unknown: a typo of something defined is an error; anything else is a placeholder.
+        let mut cands = self.visible_names(file, |d| matches!(d, DeclRef::Comp(_)));
+        cands.extend(
+            self.env
+                .comps
+                .iter()
+                .filter(|c| c.origin == Origin::Native)
+                .map(|c| c.name.clone()),
+        );
+        if let Some(near) = suggest::nearest(name, cands.iter().map(String::as_str)) {
+            if report {
+                self.error(
+                    Diagnostic::error(tag.span, format!("unknown component `<{name}>`"))
+                        .note(format!("did you mean `<{near}>`?")),
+                );
+            }
+            return TagTarget::Error;
+        }
+        if report {
+            self.placeholder(
+                format!("component `{name}`"),
+                tag.span,
+                format!("component `<{name}>`"),
+            );
+        }
+        TagTarget::Placeholder(name.to_string())
+    }
+
+    fn own_comp_names(&self, file: FileId) -> Vec<String> {
+        self.env.scopes[file.0 as usize]
+            .own
+            .iter()
+            .filter(|(_, ds)| ds.iter().any(|d| matches!(d, DeclRef::Comp(_))))
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    /// The type an element with this target has. Transparent elements take `expected`.
+    fn target_type(&self, t: &TagTarget, expected: Option<&Ty>, el: ElementRef) -> Ty {
+        let elem = |k: &Ty, comp: Option<CompId>| match k {
+            Ty::Elem(e) => Ty::Elem(ElemTy {
+                kind: e.kind,
+                comp,
+                el: Some(el),
+            }),
+            other => other.clone(),
+        };
+        match t {
+            TagTarget::Component(c) => elem(&self.env.comp(*c).kind, Some(*c)),
+            TagTarget::Native(n) if self.is_transparent(*n) => match expected {
+                Some(e) => e.slot_elem(),
+                None => Ty::Unknown,
+            },
+            TagTarget::Native(n) => elem(&self.env.comp(*n).kind, Some(*n)),
+            TagTarget::Vanilla { registry, sig, .. } => {
+                elem(&self.env.kind_named(registry_kind(*registry).1), Some(*sig))
+            }
+            TagTarget::Placeholder(_) => Ty::Unknown,
+            TagTarget::Error => Ty::Error,
+        }
+    }
+
+    /// The signature (component) behind a target, if it has one.
+    fn target_sig(t: &TagTarget) -> Option<CompId> {
+        match t {
+            TagTarget::Component(c) | TagTarget::Native(c) => Some(*c),
+            TagTarget::Vanilla { sig, .. } => Some(*sig),
+            _ => None,
+        }
+    }
+
+    /// `<x>` as a person would describe it: `<chest>` (a block), `<lamp_column>` (Prop).
+    pub(super) fn describe_element(&self, el: &ast::Element, t: &TagTarget, ty: &Ty) -> String {
+        match t {
+            TagTarget::Vanilla { registry, .. } => format!(
+                "`<{}>` (a vanilla {}, kind {})",
+                el.name.text(),
+                registry_kind(*registry).0.noun(),
+                self.env.show(ty)
+            ),
+            _ => format!("`<{}>` ({})", el.name.text(), self.env.show(ty)),
+        }
+    }
+
+    // ===================== pass 3: resolve every element =====================
+
+    pub(super) fn resolve_all_markup(&mut self) {
+        for c in self.user_comps() {
+            let Some(root) = self.comp_markup(c) else {
+                continue;
+            };
+            let expected = self.env.comp(c).declared_kind.clone();
+            let file = self.env.comp(c).file;
+            if let Some(Ty::Elem(_)) = &expected {
+                self.resolve_node(c, file, root, expected.as_ref(), None);
+            } else {
+                self.resolve_node(c, file, root, None, None);
+            }
+            if let Node::If(i) = root {
+                for (_, body) in &i.branches {
+                    self.check_single_root(body);
+                }
+                if let Some(b) = &i.else_body {
+                    self.check_single_root(b);
+                }
+            }
+        }
+    }
+
+    fn check_single_root(&mut self, body: &[Node]) {
+        let n = body
+            .iter()
+            .filter(|n| matches!(n, Node::Element(_)))
+            .count();
+        let other = body.iter().find(|n| !matches!(n, Node::Element(_)));
+        if n > 1 || other.is_some() {
+            let span = other.map(Node::span).unwrap_or_else(|| body[1].span());
+            self.error(
+                Diagnostic::error(
+                    span,
+                    "a root `{% if %}` holds exactly one element in each branch",
+                )
+                .note(
+                    "the component's kind is the kind of that element; wrap several in one element",
+                ),
+            );
+        }
+    }
+
+    /// Resolves a markup node's elements. `expected` is what the slot accepts (`None`: nothing
+    /// expected; `Some(Unknown)`: under a placeholder). `slot_parent` is the element whose
+    /// children these are.
+    fn resolve_node(
+        &mut self,
+        owner: CompId,
+        file: FileId,
+        node: &'a Node,
+        expected: Option<&Ty>,
+        parent: Option<&ParentSlots>,
+    ) {
+        match node {
+            Node::Element(el) => {
+                let exp = match parent {
+                    Some(p) => p.expect_for(self, el),
+                    None => expected.cloned(),
+                };
+                self.resolve_element(owner, file, el, exp.as_ref(), false);
+            }
+            Node::For(f) => {
+                for n in &f.body {
+                    self.resolve_node(owner, file, n, expected, parent);
+                }
+            }
+            Node::If(i) => {
+                for (_, body) in &i.branches {
+                    for n in body {
+                        self.resolve_node(owner, file, n, expected, parent);
+                    }
+                }
+                for n in i.else_body.iter().flatten() {
+                    self.resolve_node(owner, file, n, expected, parent);
+                }
+            }
+            Node::Text(_) | Node::Expr(_) => {}
+        }
+    }
+
+    /// Resolves one element (and its subtree) and checks it fits `expected`. `value`: an
+    /// element written as an expression value, where `ref` and `id` aren't allowed.
+    pub(super) fn resolve_element(
+        &mut self,
+        owner: CompId,
+        file: FileId,
+        el: &'a ast::Element,
+        expected: Option<&Ty>,
+        value: bool,
+    ) -> Ty {
+        let r = ElementRef { file, node: el.id };
+        self.elements.insert(r, el);
+        let target = self.resolve_tag(file, &el.name, expected, true);
+        let ty = self.target_type(&target, expected, r);
+        self.tab(file).elements.insert(
+            el.id,
+            ElementInfo {
+                target: target.clone(),
+                ty: ty.clone(),
+                owner,
+            },
+        );
+        if let Some(e) = expected
+            && !fits(&ty, e)
+        {
+            let found = self.describe_element(el, &target, &ty);
+            self.error(
+                Diagnostic::error(
+                    el.name.span,
+                    format!("{found} can't go here: expected `{}`", self.env.show(e)),
+                )
+                .note(format!("allowed here: {}", self.allowed_text(e))),
+            );
+        }
+        for a in &el.attrs {
+            if a.name.prefix.is_some() || a.name.path.len() != 1 {
+                continue;
+            }
+            let name = a.name.path[0].name.as_str();
+            if name != "ref" && name != "id" {
+                continue;
+            }
+            let Some(text) = plain_attr(a) else {
+                self.error(
+                    Diagnostic::error(
+                        a.span,
+                        format!("`{name}` takes a plain name in quotes: `{name}=\"lamp\"`"),
+                    )
+                    .note("names are fixed at compile time, so no `{...}`"),
+                );
+                continue;
+            };
+            if value {
+                self.error(
+                    Diagnostic::error(a.span, format!("an element written as a value can't have `{name}`"))
+                        .note("refs and ids name elements in markup; an element value (`spawn_near(boss, <x/>)`) is made at run time"),
+                );
+                continue;
+            }
+            if name == "id" {
+                self.tab(file)
+                    .attrs
+                    .insert(a.id, AttrTarget::Id(text.clone()));
+                if let Some((_, prev)) = self.ids.get(&text) {
+                    let prev = *prev;
+                    self.error(
+                        Diagnostic::error(a.span, format!("duplicate id `#{text}`"))
+                            .label(prev, "first declared here")
+                            .note("`#id` names are global: each must be unique in the whole map"),
+                    );
+                } else {
+                    self.ids.insert(text.clone(), (r, a.span));
+                    self.env.comps[owner.0 as usize].ids.push((text, a.span));
+                }
+            } else {
+                self.check_script_name(&text, a.span, "ref");
+                self.tab(file)
+                    .attrs
+                    .insert(a.id, AttrTarget::Ref(text.clone()));
+                let comp = &mut self.env.comps[owner.0 as usize];
+                if let Some(prev) = comp.refs.get(&text) {
+                    let prev = prev.span;
+                    self.error(
+                        Diagnostic::error(
+                            a.span,
+                            format!("ref `{text}` is used twice in this component"),
+                        )
+                        .label(prev, "first used here"),
+                    );
+                } else if comp.params.iter().any(|p| p.name == text)
+                    || comp.states.contains_key(&text)
+                    || comp.fns.contains_key(&text)
+                {
+                    self.error(Diagnostic::error(
+                        a.span,
+                        format!("ref `{text}` has the same name as a param, state or function of this component"),
+                    ));
+                } else {
+                    comp.refs.insert(
+                        text,
+                        super::env::RefInfo {
+                            el: r,
+                            span: a.span,
+                        },
+                    );
+                }
+            }
+        }
+        // Children.
+        let parent = ParentSlots {
+            target: target.clone(),
+            transparent_expected: expected.cloned(),
+            tag: el.name.text(),
+        };
+        for child in &el.children {
+            self.resolve_node(owner, file, child, None, Some(&parent));
+        }
+        ty
+    }
+
+    /// The kinds allowed for an expected type, for "allowed here" notes.
+    pub(super) fn allowed_text(&self, e: &Ty) -> String {
+        let mut kinds: Vec<String> = Vec::new();
+        let mut other: Vec<String> = Vec::new();
+        for a in e.alternatives() {
+            let (list, s) = match a {
+                Ty::Elem(_) => (&mut kinds, format!("`{}`", self.env.show(a))),
+                Ty::Text => (&mut other, "quoted text".to_string()),
+                t => (&mut other, format!("`{}`", self.env.show(t))),
+            };
+            if !list.contains(&s) {
+                list.push(s);
+            }
+        }
+        let mut parts = Vec::new();
+        if !kinds.is_empty() {
+            parts.push(format!("elements of kind {}", kinds.join(", ")));
+        }
+        parts.extend(other);
+        parts.join("; ")
+    }
+
+    // ===================== pass 4a: attributes and children =====================
+
+    pub(super) fn check_all_markup(&mut self) {
+        for c in self.user_comps() {
+            let Some(root) = self.comp_markup(c) else {
+                continue;
+            };
+            let file = self.env.comp(c).file;
+            let mut sc = Scope::new(Some(c), file, self.env.comp(c).origin == Origin::Test);
+            self.check_node(&mut sc, root, None);
+        }
+    }
+
+    /// Checks attributes, expression and text children, and loops/ifs in a markup node.
+    /// `parent`: the element these are children of (`None` for a root).
+    pub(super) fn check_node(
+        &mut self,
+        sc: &mut Scope,
+        node: &'a Node,
+        parent: Option<&ast::Element>,
+    ) {
+        match node {
+            Node::Element(el) => self.check_element(sc, el),
+            Node::Text(s) => {
+                self.check_interpolations(sc, s);
+                if let Some(p) = parent {
+                    self.check_text_child(sc.file, p, s.span, "quoted text", &Ty::Text);
+                }
+            }
+            Node::Expr(e) => {
+                let t = self.check_expr(sc, e, None);
+                if let Some(p) = parent {
+                    self.check_text_child(sc.file, p, e.span, "this value", &t);
+                }
+            }
+            Node::For(f) => {
+                let it = self.check_expr(sc, &f.iter, None);
+                let var_ty = match it {
+                    Ty::Range => Ty::Int,
+                    Ty::List(t) => *t,
+                    t if t.is_lenient() => Ty::Unknown,
+                    t => {
+                        let shown = self.env.show(&t);
+                        self.error(
+                            Diagnostic::error(
+                                f.iter.span,
+                                format!("`{{% for %}}` needs a range or a list, found `{shown}`"),
+                            )
+                            .note("e.g. `{% for i in 0..3 %}` or `{% for i in 2..=floors %}`"),
+                        );
+                        Ty::Error
+                    }
+                };
+                sc.push();
+                sc.define(&f.var.name, var_ty, false);
+                for n in &f.body {
+                    self.check_node(sc, n, parent);
+                }
+                sc.pop();
+            }
+            Node::If(i) => {
+                for (cond, body) in &i.branches {
+                    self.check_expr(sc, cond, Some(&Ty::Bool));
+                    for n in body {
+                        self.check_node(sc, n, parent);
+                    }
+                }
+                for n in i.else_body.iter().flatten() {
+                    self.check_node(sc, n, parent);
+                }
+            }
+        }
+    }
+
+    /// A text or `{value}` child of `p`: it must fit `p`'s `children` param.
+    fn check_text_child(&mut self, file: FileId, p: &ast::Element, span: Span, what: &str, t: &Ty) {
+        let Some(info) = self.tables[file.0 as usize].elements.get(&p.id).cloned() else {
+            return;
+        };
+        let Some(sig) = Self::target_sig(&info.target) else {
+            return; // placeholder: anything goes
+        };
+        if self.is_transparent(sig) {
+            return; // checked against the group's parent? Text in a group is unusual; allow.
+        }
+        let comp = self.env.comp(sig);
+        let Some(ch) = comp.param("children").cloned() else {
+            self.error(
+                Diagnostic::error(
+                    span,
+                    format!("`<{}>` takes no children, found {what}", p.name.text()),
+                )
+                .note(self.params_note(sig)),
+            );
+            return;
+        };
+        let ok = fits(t, &ch.ty) || fits(t, &ch.ty.slot_elem());
+        if !ok {
+            self.error(
+                Diagnostic::error(
+                    span,
+                    format!(
+                        "{what} (`{}`) can't be a child of `<{}>`: its children are `{}`",
+                        self.env.show(t),
+                        p.name.text(),
+                        self.env.show(&ch.ty)
+                    ),
+                )
+                .note(format!(
+                    "allowed here: {}",
+                    self.allowed_text(&ch.ty.slot_elem())
+                )),
+            );
+        }
+    }
+
+    pub(super) fn params_note(&self, sig: CompId) -> String {
+        let comp = self.env.comp(sig);
+        let ps: Vec<String> = comp
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, self.env.show(&p.ty)))
+            .collect();
+        let name = match comp.origin {
+            Origin::Vanilla(r) => format!("a vanilla {}", registry_kind(r).0.noun()),
+            _ => format!("`<{}>`", comp.name),
+        };
+        if ps.is_empty() {
+            format!("{name} declares no params")
+        } else {
+            format!("{name} takes: {}", ps.join(", "))
+        }
+    }
+
+    /// Checks one element's attributes and children (its tag is already resolved).
+    pub(super) fn check_element(&mut self, sc: &mut Scope, el: &'a ast::Element) {
+        let file = sc.file;
+        let Some(info) = self.tables[file.0 as usize].elements.get(&el.id).cloned() else {
+            return;
+        };
+        let sig = Self::target_sig(&info.target);
+        let placeholder = matches!(info.target, TagTarget::Placeholder(_) | TagTarget::Error);
+        let mut given: BTreeSet<String> = BTreeSet::new();
+        for a in &el.attrs {
+            self.check_attr(sc, el, a, &info, sig, placeholder, &mut given);
+        }
+        // Slot children fill params too.
+        for child in &el.children {
+            if let Node::Element(c) = child
+                && let Some(slot) = self.tables[file.0 as usize].child_slots.get(&c.id).cloned()
+                && slot != "children"
+                && !given.insert(slot.clone())
+            {
+                let sig_ty = sig.and_then(|s| self.env.comp(s).param(&slot).map(|p| p.ty.clone()));
+                if !matches!(sig_ty, Some(Ty::List(_))) {
+                    self.error(Diagnostic::error(
+                        c.span,
+                        format!("`{slot}` of `<{}>` is given more than once", el.name.text()),
+                    ));
+                }
+            }
+        }
+        if let Some(sig) = sig
+            && !self.is_transparent(sig)
+        {
+            let comp = self.env.comp(sig).clone();
+            let has_children = el
+                .children
+                .iter()
+                .any(|c| !matches!(c, Node::Element(e) if self.tables[file.0 as usize].child_slots.get(&e.id).is_some_and(|s| s != "children")));
+            let missing: Vec<String> = comp
+                .params
+                .iter()
+                .filter(|p| !p.has_default && !given.contains(&p.name))
+                .filter(|p| p.name != "children" || !has_children)
+                .map(|p| p.name.clone())
+                .collect();
+            for m in missing {
+                let ty = comp
+                    .param(&m)
+                    .map(|p| self.env.show(&p.ty))
+                    .unwrap_or_default();
+                let how = if m == "children" {
+                    "write them between the tags".to_string()
+                } else if el.children.is_empty()
+                    || matches!(comp.param(&m).map(|p| &p.ty), Some(Ty::Elem(_)))
+                {
+                    format!("set `{m}={{...}}`, or pass a child with `slot=\"{m}\"`")
+                } else {
+                    format!("set `{m}={{...}}`")
+                };
+                self.error(
+                    Diagnostic::error(
+                        el.name.span,
+                        format!(
+                            "`<{}>` is missing `{m}` (`{ty}`), which has no default",
+                            el.name.text()
+                        ),
+                    )
+                    .note(how)
+                    .note(self.params_note(sig)),
+                );
+            }
+            // Element children where there is no `children` param.
+            if comp.param("children").is_none() {
+                for child in &el.children {
+                    if let Node::Element(c) = child
+                        && self.tables[file.0 as usize]
+                            .child_slots
+                            .get(&c.id)
+                            .map(String::as_str)
+                            == Some("children")
+                    {
+                        self.error(
+                            Diagnostic::error(
+                                c.name.span,
+                                format!("`<{}>` takes no children", el.name.text()),
+                            )
+                            .note("pass an element to a param with `slot=\"name\"`")
+                            .note(self.params_note(sig)),
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+        for child in &el.children {
+            self.check_node(sc, child, Some(el));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_attr(
+        &mut self,
+        sc: &mut Scope,
+        el: &ast::Element,
+        a: &'a ast::Attr,
+        info: &ElementInfo,
+        sig: Option<CompId>,
+        placeholder: bool,
+        given: &mut BTreeSet<String>,
+    ) {
+        let file = sc.file;
+        let full = a.name.text();
+        // on:event={handler}
+        if let Some(prefix) = &a.name.prefix {
+            if prefix.name != "on" {
+                self.error(
+                    Diagnostic::error(
+                        prefix.span,
+                        format!("unknown attribute prefix `{}:`", prefix.name),
+                    )
+                    .note("only `on:` (event bindings) has a prefix"),
+                );
+                return;
+            }
+            let event = a
+                .name
+                .path
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            self.tab(file)
+                .attrs
+                .insert(a.id, AttrTarget::Handler(event.clone()));
+            let AttrValue::Expr(e) = &a.value else {
+                self.error(
+                    Diagnostic::error(
+                        a.span,
+                        format!("`on:{event}` needs a function: `on:{event}={{handler}}`"),
+                    )
+                    .note("a handler is a `fn` of this component, written without `()`"),
+                );
+                return;
+            };
+            let t = self.check_expr(sc, e, None);
+            let func = match t {
+                Ty::Fn(f) => f,
+                t if t.is_lenient() => FnRef::Unknown,
+                t => {
+                    let shown = self.env.show(&t);
+                    self.error(
+                        Diagnostic::error(e.span, format!("`on:{event}` needs a function, found `{shown}`"))
+                            .note("a handler is a `fn` of this component, written without `()`: `on:use={try_light}`"),
+                    );
+                    return;
+                }
+            };
+            self.pending_handlers.push(super::events::PendingHandler {
+                file,
+                attr: a.id,
+                span: e.span,
+                event,
+                event_span: a.name.span,
+                func,
+                element: info.clone(),
+                tag: el.name.text(),
+            });
+            return;
+        }
+        let name = full.as_str();
+        // Fixed attributes.
+        match name {
+            "ref" | "id" => return, // done while resolving
+            "slot" => {
+                if plain_attr(a).is_none() {
+                    self.error(Diagnostic::error(
+                        a.span,
+                        "`slot` takes a param name in quotes: `slot=\"head\"`",
+                    ));
+                } else {
+                    self.tab(file)
+                        .attrs
+                        .insert(a.id, AttrTarget::Slot(plain_attr(a).unwrap_or_default()));
+                }
+                return;
+            }
+            "style" => {
+                self.tab(file).attrs.insert(a.id, AttrTarget::Style);
+                let exp = Ty::Union(vec![Ty::Style, Ty::List(Box::new(Ty::Style))]);
+                if let AttrValue::Str(s) = &a.value {
+                    self.error(
+                        Diagnostic::error(
+                            s.span,
+                            "`style` takes a style name in braces, not a string",
+                        )
+                        .note(format!(
+                            "write `style={{{}}}`",
+                            s.as_plain().unwrap_or_else(|| "name".into())
+                        )),
+                    );
+                    return;
+                }
+                self.check_attr_value(sc, a, &exp);
+                return;
+            }
+            "layout" => {
+                self.tab(file).attrs.insert(a.id, AttrTarget::Layout);
+                let exp = match self
+                    .lookup_decl(self.prelude, "Layout", |d| matches!(d, DeclRef::Enum(_)))
+                {
+                    Ok(Some(DeclRef::Enum(e))) => Ty::Enum(e),
+                    _ => Ty::Unknown,
+                };
+                self.check_attr_value(sc, a, &exp);
+                return;
+            }
+            _ => {}
+        }
+        // A param of the element.
+        if let Some(sig) = sig
+            && !self.is_transparent(sig)
+        {
+            let comp = self.env.comp(sig);
+            if let Some(p) = comp.param(name).cloned() {
+                if name == "children" {
+                    self.error(
+                        Diagnostic::error(
+                            a.span,
+                            "`children` is passed between the tags, not as an attribute",
+                        )
+                        .note(format!("write `<{0}>...</{0}>`", el.name.text())),
+                    );
+                    return;
+                }
+                given.insert(name.to_string());
+                self.tab(file)
+                    .attrs
+                    .insert(a.id, AttrTarget::Param(name.to_string()));
+                self.check_attr_value(sc, a, &p.ty);
+                return;
+            }
+            // An item component is a stack: it takes `count` like a vanilla item.
+            if name == "count" && comp.origin == Origin::User && self.is_item_kind(&comp.kind) {
+                self.tab(file)
+                    .attrs
+                    .insert(a.id, AttrTarget::Param("count".into()));
+                self.check_attr_value(sc, a, &Ty::Int);
+                return;
+            }
+        }
+        if let Some(t) = self.env.placements.get(name).cloned() {
+            self.tab(file)
+                .attrs
+                .insert(a.id, AttrTarget::Placement(name.to_string()));
+            self.check_attr_value(sc, a, &t);
+            return;
+        }
+        match self.lookup_decl(file, name, |d| matches!(d, DeclRef::Prop(_))) {
+            Ok(Some(DeclRef::Prop(p))) => {
+                self.tab(file).attrs.insert(a.id, AttrTarget::Property(p));
+                let t = self.env.props[p.0 as usize].ty.clone();
+                self.check_attr_value(sc, a, &t);
+                return;
+            }
+            Err(c) => {
+                self.report_ambiguous(a.name.span, name, &c);
+                return;
+            }
+            _ => {}
+        }
+        // Unknown attribute.
+        self.tab(file)
+            .attrs
+            .insert(a.id, AttrTarget::Placeholder(name.to_string()));
+        if placeholder {
+            self.check_attr_value(sc, a, &Ty::Unknown);
+            return;
+        }
+        let mut cands: Vec<String> = Vec::new();
+        if let Some(sig) = sig {
+            cands.extend(self.env.comp(sig).params.iter().map(|p| p.name.clone()));
+        }
+        cands.extend(self.env.placements.keys().cloned());
+        cands.extend(FIXED_ATTRS.iter().map(|s| s.to_string()));
+        cands.extend(self.visible_names(file, |d| matches!(d, DeclRef::Prop(_))));
+        if let Some(near) = suggest::nearest(name, cands.iter().map(String::as_str)) {
+            let mut d = Diagnostic::error(
+                a.name.span,
+                format!("unknown attribute `{name}` on `<{}>`", el.name.text()),
+            )
+            .note(format!("did you mean `{near}`?"));
+            if let Some(sig) = sig {
+                d = d.note(self.params_note(sig));
+            }
+            self.error(d);
+            return;
+        }
+        let what = match sig {
+            Some(s) if self.env.comp(s).origin == Origin::User => format!(
+                "`{name}` (not a param of `<{}>`, a placement or a declared property)",
+                el.name.text()
+            ),
+            _ => format!("property `{name}`"),
+        };
+        self.placeholder(format!("property `{name}`"), a.name.span, what);
+        self.check_attr_value(sc, a, &Ty::Unknown);
+    }
+
+    pub(super) fn is_item_kind(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Item"))
+    }
+
+    /// Checks an attribute's value against `expected`: a string adapts like a string literal,
+    /// a bare flag means `true`.
+    fn check_attr_value(&mut self, sc: &mut Scope, a: &'a ast::Attr, expected: &Ty) {
+        match &a.value {
+            AttrValue::Str(s) => {
+                let t = self.check_str(sc, s, Some(expected), a.id);
+                self.report_mismatch(&t, expected, s.span, "this value");
+            }
+            AttrValue::Expr(e) => {
+                self.check_expr(sc, e, Some(expected));
+            }
+            AttrValue::Flag => {
+                if !fits(&Ty::Bool, expected) {
+                    self.error(
+                        Diagnostic::error(
+                            a.span,
+                            format!(
+                                "`{}` needs a value (`{}`)",
+                                a.name.text(),
+                                self.env.show(expected)
+                            ),
+                        )
+                        .note(format!(
+                            "a bare attribute means `{{true}}`; write `{}={{...}}`",
+                            a.name.text()
+                        )),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Where the children of one element go: what each child is expected to be.
+pub(super) struct ParentSlots {
+    target: TagTarget,
+    /// For transparent parents (`<group>`, `<pick>`): what *their* parent expects.
+    transparent_expected: Option<Ty>,
+    tag: String,
+}
+
+impl ParentSlots {
+    /// The expected type for child element `el`, recording its slot.
+    fn expect_for(&self, c: &mut Checker<'_>, el: &ast::Element) -> Option<Ty> {
+        let file = el.name.span.file;
+        let slot_attr = el
+            .attrs
+            .iter()
+            .find(|a| a.name.prefix.is_none() && a.name.text() == "slot");
+        let sig = match &self.target {
+            TagTarget::Component(s) | TagTarget::Native(s) => *s,
+            TagTarget::Vanilla { sig, .. } => *sig,
+            TagTarget::Placeholder(_) | TagTarget::Error => return Some(Ty::Unknown),
+        };
+        if c.is_transparent(sig) {
+            if let Some(a) = slot_attr {
+                c.error(Diagnostic::error(
+                    a.span,
+                    format!("`slot` doesn't pass through `<{}>`; put the element directly in its parent", self.tag),
+                ));
+            }
+            return self.transparent_expected.clone().or(Some(Ty::Unknown));
+        }
+        if let Some(a) = slot_attr {
+            let Some(name) = plain_attr(a) else {
+                return Some(Ty::Unknown);
+            };
+            let comp = c.env.comp(sig);
+            match comp.param(&name) {
+                Some(p) if p.name != "children" => {
+                    let t = p.ty.slot_elem();
+                    c.tab(file).child_slots.insert(el.id, name);
+                    return Some(t);
+                }
+                _ => {
+                    let cands: Vec<String> = comp
+                        .params
+                        .iter()
+                        .filter(|p| p.name != "children")
+                        .map(|p| p.name.clone())
+                        .collect();
+                    let mut d = Diagnostic::error(
+                        a.span,
+                        format!(
+                            "`<{}>` has no param `{name}` for `slot=\"{name}\"`",
+                            self.tag
+                        ),
+                    );
+                    if let Some(s) = suggest::did_you_mean(&name, cands.iter().map(String::as_str))
+                    {
+                        d = d.note(s);
+                    }
+                    d = d.note(format!("its params: {}", suggest::list(&cands, 20)));
+                    c.error(d);
+                    return Some(Ty::Unknown);
+                }
+            }
+        }
+        c.tab(file).child_slots.insert(el.id, "children".into());
+        match c.env.comp(sig).param("children") {
+            Some(p) => Some(p.ty.slot_elem()),
+            None => Some(Ty::Unknown), // reported by check_element
+        }
+    }
+}

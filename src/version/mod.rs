@@ -7,10 +7,12 @@
 //! - this file: version numbers, folder and file names, pack.mcmeta, game rule names;
 //! - [`chunk`]: how the version-neutral world model becomes chunk / entity-chunk NBT;
 //! - [`level`]: `level.dat`, `world_gen_settings.dat`, `game_rules.dat`;
-//! - [`server`]: the recommended `server.properties` for dedicated servers.
+//! - [`server`]: the recommended `server.properties` for dedicated servers;
+//! - [`registries`]: the vanilla block, item, entity, sound, particle, effect and biome ids.
 
 pub mod chunk;
 pub mod level;
+pub mod registries;
 pub mod server;
 
 /// Human-readable target version.
