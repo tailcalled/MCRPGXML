@@ -50,8 +50,10 @@ Claude maintains the repo (code, docs, agent roles, rules). Explain reasoning pl
 4. **Version-specific details live only in the version layer** (`src/version.rs` or a `version/`
    module): pack format, DataVersion, directory names, command/component syntax quirks.
 5. **Seed reproducibility:** same sources + same seed => byte-identical output. Randomness only
-   through our own seeded PRNG, keyed by the element's path in the tree (so editing one element
-   does not reroll unrelated ones). No `rand`, no HashMap iteration in output paths, no wall-clock time.
+   through our own seeded PRNG: keyed by the element's tree path, except that compile-time random
+   *expressions* draw from map-wide shuffle bags (one per expression; user, 2026-11-29), so an edit
+   may reshuffle later draws of the same expression but nothing else. No `rand`, no HashMap
+   iteration in output paths, no wall-clock time.
 6. **Never copy code verbatim from `~/GitHub/MCFantasyLife`.** It is a sibling project for a fixed
    map; much of it is specialised or poorly designed. Use it as a reference for file formats
    (NBT, region files, level.dat, datapack layout) and verified Minecraft facts, then write

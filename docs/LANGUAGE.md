@@ -588,3 +588,17 @@ see §8):
   (face toward it) as well as a direction.
 - The anchor names (`center`, `edge`, `corner`...) are reserved: naming a mark after one is an error.
 
+2026-11-29, shuffle bags (user; **not yet applied**):
+- Compile-time random draws avoid clumping, in the manner of a shuffle bag: each random
+  *expression* (its place in the source) has one bag for the **whole map**, shared by every
+  evaluation of it (loop iterations, every instance of a component, every area). `x | y | z` draws
+  without replacement until the bag is empty, then refills (reshuffled). Small integer ranges
+  (`2~4`) bag their values. Large or `real` ranges use stratified draws (equal bands, one value
+  per band, in shuffled order). `chance(p)` spreads its hits evenly too, e.g. by error diffusion
+  with a random phase.
+- Draws happen in expansion's traversal order, which is deterministic. Trade-off accepted: an edit
+  can reshuffle later draws of the *same* expression anywhere in the map (mostly decoration; key
+  plot elements are usually unique). Hand-written copies of an expression are separate bags; use
+  a loop or a component to share one.
+- Runtime randomness (`/random` in scripts) stays independent.
+
