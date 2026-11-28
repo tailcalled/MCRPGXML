@@ -248,6 +248,7 @@ impl<'a> Compiler<'a> {
             if clicks.is_empty() {
                 continue;
             }
+            self.npc_lint(n, &clicks[0]);
             let Some((min, size)) = self.tree.own_box(&n.path) else {
                 for b in &clicks {
                     self.warn(
@@ -362,6 +363,40 @@ impl<'a> Compiler<'a> {
             }
             self.interactions.push(i);
         }
+    }
+
+    /// An entity players talk to or use should say whether it can be hurt and whether it
+    /// moves (a handler changes neither; user, 2026-11-29): a warning unless both `ai` and
+    /// `invulnerable` are written.
+    fn npc_lint(&mut self, n: &crate::expand::Instance, b: &crate::expand::HandlerBinding) {
+        if !self.is_entity(&n.path) {
+            return;
+        }
+        let written = |a: &str| {
+            n.attr(a)
+                .is_some_and(|a| a.from == crate::expand::Provenance::Written)
+        };
+        let missing: Vec<&str> = ["invulnerable", "ai"]
+            .into_iter()
+            .filter(|a| !written(a))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let shown: Vec<String> = missing.iter().map(|a| format!("`{a}`")).collect();
+        self.warn(
+            n.span,
+            format!(
+                "`<{}>` has an `on:{}` handler but doesn't set {}",
+                n.tag,
+                b.event,
+                shown.join(" or ")
+            ),
+            Some(
+                "a handler doesn't change how an entity behaves: without `invulnerable={true}` players can kill it, and without `ai={false}` it can wander off from where the story needs it; write both (`ai={true}` or `invulnerable={false}` to keep vanilla behaviour on purpose)"
+                    .into(),
+            ),
+        );
     }
 
     /// `on start`: every component instance's, once per world.

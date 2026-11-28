@@ -722,25 +722,11 @@ pub fn make_entity(
         e = e.named(&name);
     }
     let flag = |n: &str| matches!(attr(n), Some(Value::Bool(true)));
-    // Who stands still (docs/SCRIPT.md, "Entities"): `ai={false}`, a sitting animal, and an
-    // entity players talk to or use (an NPC), unless it is written `ai={true}` (it roams).
-    // Standing still is NoAI, and such an entity can't be hurt (a quest giver must not die).
-    let ai_written = inst
-        .attr("ai")
-        .filter(|a| a.from == crate::expand::Provenance::Written)
-        .map(|a| initial.value(&a.value));
-    let clicked = inst
-        .handlers
-        .iter()
-        .any(|h| h.event == "talk" || h.event == "use");
-    let still = match ai_written {
-        Some(Value::Bool(b)) => !b,
-        _ => matches!(attr("ai"), Some(Value::Bool(false))) || flag("sitting") || clicked,
-    };
-    if still {
-        e.no_ai = true;
-        e.invulnerable = true;
-    }
+    // Only what is written (docs/SCRIPT.md, "Entities"; user, 2026-11-29): `ai={false}` stands
+    // still, `invulnerable` can't be hurt. A handler changes neither (the compiler warns about
+    // an NPC without both written).
+    e.no_ai = matches!(attr("ai"), Some(Value::Bool(false)));
+    e.invulnerable = flag("invulnerable");
     // A dormant mob waits without AI, unhurt, until a script wakes it (`wake()`).
     if flag("dormant") {
         e.no_ai = true;

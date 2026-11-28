@@ -216,7 +216,10 @@ fn tick_handlers_run_every_period_as_each_entity() {
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let cat = named(&c, "C");
-    assert!(cat.mob.sitting && cat.no_ai, "a sitting cat stays put");
+    assert!(
+        cat.mob.sitting && !cat.no_ai,
+        "sitting doesn't switch the AI off"
+    );
     let mut s = loaded(&c);
     s.run_ticks(40);
     assert_eq!(st(&s, "meows"), Some(1));
@@ -355,19 +358,35 @@ fn spawn_near_makes_an_elements_mobs_where_an_entity_is() {
 }
 
 #[test]
-fn npcs_people_talk_to_stand_still_unless_written_ai_true() {
+fn ai_and_invulnerable_are_only_what_is_written_and_npcs_get_a_lint() {
     let c = build(&map(
         "fn hi() { }",
-        "<villager name=\"Still\" on:talk={hi}/>
-         <villager name=\"Roams\" ai={true} on:talk={hi}/>
+        "<villager name=\"Bare\" on:talk={hi}/>
+         <villager name=\"Half\" ai={false} on:talk={hi}/>
+         <villager name=\"Still\" ai={false} invulnerable on:talk={hi}/>
+         <villager name=\"Roams\" ai={true} invulnerable={false} on:talk={hi}/>
          <villager name=\"Free\"/>
          <cat name=\"Sits\" sitting/>",
     ));
+    // A handler changes nothing (user, 2026-11-29).
+    let bare = named(&c, "Bare");
+    assert!(!bare.no_ai && !bare.invulnerable);
     assert!(named(&c, "Still").no_ai && named(&c, "Still").invulnerable);
-    assert!(!named(&c, "Roams").no_ai);
+    assert!(named(&c, "Half").no_ai && !named(&c, "Half").invulnerable);
+    assert!(!named(&c, "Roams").no_ai && !named(&c, "Roams").invulnerable);
     assert!(!named(&c, "Free").no_ai);
+    let w = warnings(&c);
+    assert_eq!(
+        w,
+        vec![
+            "`<villager>` has an `on:talk` handler but doesn't set `invulnerable` or `ai`"
+                .to_string(),
+            "`<villager>` has an `on:talk` handler but doesn't set `invulnerable`".to_string(),
+        ],
+        "only the NPCs that don't write both"
+    );
     let cat = named(&c, "Sits");
-    assert!(cat.no_ai && cat.mob.sitting);
+    assert!(!cat.no_ai && cat.mob.sitting);
     let snbt = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(cat)).to_snbt();
     assert!(snbt.contains("Sitting:1b"), "{snbt}");
 }
@@ -376,7 +395,7 @@ fn npcs_people_talk_to_stand_still_unless_written_ai_true() {
 fn teleport_to_takes_the_click_box_along() {
     let c = build(&map(
         "fn pet() { cat.teleport_to(#home); }",
-        "<cat ref=\"cat\" name=\"C\" on:talk={pet}/>
+        "<cat ref=\"cat\" name=\"C\" ai={false} invulnerable on:talk={pet}/>
          <area id=\"home\" length={6}/>",
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));

@@ -186,6 +186,10 @@ impl Datapack {
         self.functions.iter()
     }
 
+    pub fn advancements(&self) -> impl Iterator<Item = (&ResourceId, &String)> {
+        self.advancements.iter()
+    }
+
     /// Add (or replace) an advancement, as its JSON text.
     pub fn add_advancement(&mut self, id: ResourceId, json: String) {
         self.advancements.insert(id, json);

@@ -19,10 +19,11 @@
 //! the runtime can't watch yet (a field of an entity) is a warning: that step never completes
 //! by itself.
 //!
-//! **The quest log** is shared, like all quest state: a sidebar listing every running quest and
-//! its active step (`<ns>:quests/log` redraws it after every change), chat lines when a quest
-//! starts, a step is done and a quest completes, and `/trigger quests`, which shows the player
-//! every quest started so far with its steps (`<ns>:quests/show`).
+//! **The quest log** is shared, like all quest state: chat lines for everyone when a quest
+//! starts, a step is done and a quest completes, and the full log (`<ns>:quests/show`: every
+//! quest started so far with its steps) for one player, shown when they right-click their
+//! quest journal ([`super::journal`]) or run `/trigger quests`. There is no sidebar (user,
+//! second play-test: too wide, and vanilla can't change its font or place).
 
 use std::collections::BTreeSet;
 
@@ -38,11 +39,6 @@ struct Step {
     path: Path,
     text: String,
     cond: Option<Ir>,
-}
-
-/// The objective behind the sidebar quest log (`<ns>.log`).
-pub fn log_objective(ns: &str) -> String {
-    format!("{ns}.log")
 }
 
 /// The trigger players run to see their quests: `/trigger quests`. Not namespaced: players
@@ -226,7 +222,6 @@ impl<'a> Compiler<'a> {
         let started = self.names.progress(&q.path, "started");
         let done = self.names.progress(&q.path, "done");
         let names = self.names.clone();
-        let log = names.id("quests/log");
 
         // check
         let mut f = Function::new();
@@ -327,7 +322,6 @@ impl<'a> Compiler<'a> {
             self.watchers_of(&mut f, &sd);
             f.comment("The next step may already hold; the quest may be done.");
             f.cmd(cmd::call(&check.to_string()));
-            f.cmd(cmd::call(&log.to_string()));
             f.cmd(cmd::return_value(1));
             let id = names.id(&format!("{}.complete", names::fn_path(&s.path)));
             self.emit_fn(id, f);
@@ -376,7 +370,6 @@ impl<'a> Compiler<'a> {
         self.rewards(q, &mut f);
         self.done_handlers(&names, &mut f, &q.path);
         self.watchers_of(&mut f, &done);
-        f.cmd(cmd::call(&log.to_string()));
         f.cmd(cmd::return_value(1));
         self.emit_fn(names.id(&format!("{qp}.complete")), f);
 
@@ -393,7 +386,10 @@ impl<'a> Compiler<'a> {
             &cmd::text_component(&[
                 TextPart::colored("New quest: ", "gold"),
                 TextPart::plain(&title),
-                TextPart::colored(&format!("  (/trigger {QUESTS_TRIGGER})"), "gray"),
+                TextPart::colored(
+                    &format!("  (right-click your {})", cmd::JOURNAL_NAME),
+                    "gray",
+                ),
             ]),
         ));
         if let Some(first) = steps.first() {
@@ -408,28 +404,19 @@ impl<'a> Compiler<'a> {
         }
         self.watchers_of(&mut f, &started);
         f.cmd(cmd::call(&check.to_string()));
-        f.cmd(cmd::call(&log.to_string()));
         f.cmd(cmd::return_value(1));
         self.emit_fn(names.id(&format!("{qp}.start")), f);
     }
 
-    /// The quest log: the sidebar (`quests/log`, redrawn after every change and on load) and
-    /// `/trigger quests` (`quests/show`, as the player who ran it).
+    /// The full quest log (`quests/show`, as a player who used their journal or `/trigger
+    /// quests`), the trigger and the journal.
     fn quest_log(&mut self, quests: &[LogQuest]) {
         let names = self.names.clone();
-        let obj = log_objective(&names.ns);
-        let log = names.id("quests/log");
         let show = names.id("quests/show");
 
-        self.load
-            .comment("The quest log (docs/SCRIPT.md, \"Quests\"): a sidebar everyone sees, and /trigger quests.");
-        self.load.cmd(cmd::objective_add_named(
-            &obj,
-            "dummy",
-            &cmd::text_component(&[TextPart::colored("Quests", "gold")]),
-        ));
-        self.load.cmd(cmd::numberformat_blank(&obj));
-        self.load.cmd(cmd::sidebar(&obj));
+        self.load.comment(
+            "The quest log (docs/SCRIPT.md, \"Quests\"): the journal and /trigger quests.",
+        );
         self.load.cmd(cmd::objective_add_named(
             QUESTS_TRIGGER,
             "trigger",
@@ -445,68 +432,9 @@ impl<'a> Compiler<'a> {
             cmd::call(&show.to_string())
         ));
 
-        // The sidebar: two lines per running quest, its title and its active step, in source
-        // order (a higher score is higher up; the numbers are hidden).
-        let mut f = Function::new();
-        f.comment("Redraws the sidebar: each running quest's title and active step.");
-        f.cmd(cmd::reset_objective(&obj));
-        let n = quests.len() as i32;
-        for (i, q) in quests.iter().enumerate() {
-            let started = names.progress(&q.path, "started");
-            let done = names.progress(&q.path, "done");
-            let line = names.id(&format!("{}.log", names::fn_path(&q.path)));
-            f.cmd(format!(
-                "execute {} {} run {}",
-                cmd::matches(&started.name, &started.obj, "1"),
-                cmd::not_matches(&done.name, &done.obj, "1"),
-                cmd::call(&line.to_string())
-            ));
-            let title_h = q.path.to_string();
-            let step_h = format!("{}/step", q.path);
-            let score = 2 * (n - i as i32);
-            let mut g = Function::new();
-            g.comment(&format!(
-                "The sidebar lines of the running quest \"{}\".",
-                q.title
-            ));
-            g.cmd(cmd::score_set(&title_h, &obj, score + 1));
-            g.cmd(cmd::display_name(
-                &title_h,
-                &obj,
-                &cmd::text_component(&[TextPart::colored(&q.title, "gold")]),
-            ));
-            let steps: Vec<Step> = q
-                .steps
-                .iter()
-                .map(|(p, t)| Step {
-                    path: p.clone(),
-                    text: t.clone(),
-                    cond: None,
-                })
-                .collect();
-            for (j, s) in steps.iter().enumerate() {
-                g.cmd(cmd::when(
-                    &active_conds(&names, &steps, j),
-                    &cmd::score_set(&step_h, &obj, score),
-                ));
-                g.cmd(cmd::when(
-                    &active_conds(&names, &steps, j),
-                    &cmd::display_name(
-                        &step_h,
-                        &obj,
-                        &cmd::text_component(&[TextPart::plain(&format!(" - {}", s.text))]),
-                    ),
-                ));
-            }
-            g.cmd(cmd::return_value(1));
-            self.emit_fn(line, g);
-        }
-        f.cmd(cmd::return_value(1));
-        self.emit_fn(log, f);
-
         // `/trigger quests`: every quest started so far, its steps done and the active one.
         let mut f = Function::new();
-        f.comment("As a player who ran /trigger quests: their quests in chat.");
+        f.comment("As a player who used their journal or /trigger quests: their quests in chat.");
         f.cmd(cmd::score_set(cmd::SELF, QUESTS_TRIGGER, 0));
         f.cmd(cmd::tellraw(
             cmd::SELF,
@@ -585,10 +513,11 @@ impl<'a> Compiler<'a> {
             }
         }
         f.cmd(cmd::return_value(1));
-        self.emit_fn(show, f);
+        self.emit_fn(show.clone(), f);
+        self.journal(&show);
     }
 
-    /// A quest's `<reward>` items, given when it completes: `share="each"` (the default) to
+    /// A quest's `<reward>` items, given when it completes: `share="each"` to
     /// every online player, `share="one"` to the player who completed it, or to one random
     /// player when it completed by itself (a polled step, as the server).
     fn rewards(&mut self, q: &'a Instance, f: &mut Function) {
@@ -728,8 +657,7 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// Quest progress initialised on load, then every check once (constant-true steps), then
-    /// the sidebar drawn.
+    /// Quest progress initialised on load, then every check once (constant-true steps).
     pub fn quest_inits(&mut self) {
         let qs = self.quest_nodes();
         if qs.is_empty() {
@@ -754,7 +682,6 @@ impl<'a> Compiler<'a> {
             let check = self.names.id(&format!("{}.check", names::fn_path(&q.path)));
             f.cmd(cmd::call(&check.to_string()));
         }
-        f.cmd(cmd::call(&self.names.id("quests/log").to_string()));
         self.load.extend(&f);
     }
 }

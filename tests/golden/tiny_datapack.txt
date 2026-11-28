@@ -1,3 +1,18 @@
+=== data/tiny_hollow/advancement/quests/journal.json
+{
+  "criteria": {
+    "used": {
+      "trigger": "minecraft:consume_item",
+      "conditions": {
+        "item": {
+          "predicates": {"minecraft:custom_data": "{rml:{journal:1b}}"}
+        }
+      }
+    }
+  },
+  "requirements": [["used"]],
+  "rewards": {"function": "tiny_hollow:quests/journal/used"}
+}
 === data/tiny_hollow/advancement/tiny_hollow/map/garden/area/lamp_post.json
 {
   "criteria": {
@@ -24,11 +39,10 @@ scoreboard objectives add tiny_hollow.state dummy
 scoreboard players set #loaded tiny_hollow.state 1
 # Runtime scripts (docs/SCRIPT.md): function variables and temporaries.
 scoreboard objectives add tiny_hollow.var dummy
-# The quest log (docs/SCRIPT.md, "Quests"): a sidebar everyone sees, and /trigger quests.
-scoreboard objectives add tiny_hollow.log dummy ["",{"text":"Quests","color":"gold"}]
-scoreboard objectives modify tiny_hollow.log numberformat blank
-scoreboard objectives setdisplay sidebar tiny_hollow.log
+# The quest log (docs/SCRIPT.md, "Quests"): the journal and /trigger quests.
 scoreboard objectives add quests trigger "Quests"
+# The quest journal: every player keeps one (checked once a second).
+schedule function tiny_hollow:quests/journal/keep 20t replace
 # Component state: set on first load only, so /reload keeps the game going.
 # state lamp_lit (map.rml:83)
 execute unless score #tiny_hollow.lamp_lit tiny_hollow.state = #tiny_hollow.lamp_lit tiny_hollow.state run scoreboard players set #tiny_hollow.lamp_lit tiny_hollow.state 0
@@ -37,14 +51,35 @@ execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state = #t
 execute unless score #tiny_hollow/map/first_light.done tiny_hollow.state = #tiny_hollow/map/first_light.done tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.done tiny_hollow.state 0
 execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state = #tiny_hollow/map/first_light/step.done tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light/step.done tiny_hollow.state 0
 function tiny_hollow:tiny_hollow/map/first_light.check
-function tiny_hollow:quests/log
-=== data/tiny_hollow/function/quests/log.mcfunction
-# Redraws the sidebar: each running quest's title and active step.
-scoreboard players reset * tiny_hollow.log
-execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/first_light.log
+=== data/tiny_hollow/function/quests/journal/check.mcfunction
+# As a player: exactly one quest journal (docs/SCRIPT.md, "Quests").
+# A spent copy outside the hands (moved before the swap) is replaced too.
+clear @s *[minecraft:custom_data~{rml:{journal:1b,spent:1b}}] 64
+execute store result score #sys.journals tiny_hollow.var run clear @s *[minecraft:custom_data~{rml:{journal:1b}}] 0
+execute if score #sys.journals tiny_hollow.var matches 1 run return 1
+# More than one: keep one (a fresh one).
+execute if score #sys.journals tiny_hollow.var matches 2.. run clear @s *[minecraft:custom_data~{rml:{journal:1b}}] 64
+execute unless items entity @s hotbar.8 * run return run item replace entity @s hotbar.8 with minecraft:book[minecraft:custom_data={rml:{journal:1b}},minecraft:item_name="Quest Journal",minecraft:lore=["Right-click: your quests"],minecraft:max_stack_size=1,!minecraft:enchantable,minecraft:enchantment_glint_override=true,minecraft:consumable={consume_seconds:0.0f,animation:"none",sound:"minecraft:intentionally_empty",has_consume_particles:false},minecraft:use_cooldown={seconds:1.0f,cooldown_group:"tiny_hollow:quest_journal"},minecraft:use_remainder={id:"minecraft:book",components:{"minecraft:custom_data":{rml:{journal:1b,spent:1b}},"minecraft:item_name":"Quest Journal","minecraft:max_stack_size":1,"!minecraft:enchantable":{},"minecraft:enchantment_glint_override":true}}] 1
+give @s minecraft:book[minecraft:custom_data={rml:{journal:1b}},minecraft:item_name="Quest Journal",minecraft:lore=["Right-click: your quests"],minecraft:max_stack_size=1,!minecraft:enchantable,minecraft:enchantment_glint_override=true,minecraft:consumable={consume_seconds:0.0f,animation:"none",sound:"minecraft:intentionally_empty",has_consume_particles:false},minecraft:use_cooldown={seconds:1.0f,cooldown_group:"tiny_hollow:quest_journal"},minecraft:use_remainder={id:"minecraft:book",components:{"minecraft:custom_data":{rml:{journal:1b,spent:1b}},"minecraft:item_name":"Quest Journal","minecraft:max_stack_size":1,"!minecraft:enchantable":{},"minecraft:enchantment_glint_override":true}}] 1
+return 1
+=== data/tiny_hollow/function/quests/journal/keep.mcfunction
+# Every 20 ticks: dropped quest journals vanish; every player has one.
+execute as @e[type=minecraft:item] if items entity @s contents *[minecraft:custom_data~{rml:{journal:1b}}] run kill @s
+execute as @a run function tiny_hollow:quests/journal/check
+schedule function tiny_hollow:quests/journal/keep 20t replace
+return 1
+=== data/tiny_hollow/function/quests/journal/restore.mcfunction
+# As a player holding a spent quest journal: a full one in its place.
+execute if items entity @s weapon.mainhand *[minecraft:custom_data~{rml:{journal:1b,spent:1b}}] run item replace entity @s weapon.mainhand with minecraft:book[minecraft:custom_data={rml:{journal:1b}},minecraft:item_name="Quest Journal",minecraft:lore=["Right-click: your quests"],minecraft:max_stack_size=1,!minecraft:enchantable,minecraft:enchantment_glint_override=true,minecraft:consumable={consume_seconds:0.0f,animation:"none",sound:"minecraft:intentionally_empty",has_consume_particles:false},minecraft:use_cooldown={seconds:1.0f,cooldown_group:"tiny_hollow:quest_journal"},minecraft:use_remainder={id:"minecraft:book",components:{"minecraft:custom_data":{rml:{journal:1b,spent:1b}},"minecraft:item_name":"Quest Journal","minecraft:max_stack_size":1,"!minecraft:enchantable":{},"minecraft:enchantment_glint_override":true}}] 1
+execute if items entity @s weapon.offhand *[minecraft:custom_data~{rml:{journal:1b,spent:1b}}] run item replace entity @s weapon.offhand with minecraft:book[minecraft:custom_data={rml:{journal:1b}},minecraft:item_name="Quest Journal",minecraft:lore=["Right-click: your quests"],minecraft:max_stack_size=1,!minecraft:enchantable,minecraft:enchantment_glint_override=true,minecraft:consumable={consume_seconds:0.0f,animation:"none",sound:"minecraft:intentionally_empty",has_consume_particles:false},minecraft:use_cooldown={seconds:1.0f,cooldown_group:"tiny_hollow:quest_journal"},minecraft:use_remainder={id:"minecraft:book",components:{"minecraft:custom_data":{rml:{journal:1b,spent:1b}},"minecraft:item_name":"Quest Journal","minecraft:max_stack_size":1,"!minecraft:enchantable":{},"minecraft:enchantment_glint_override":true}}] 1
+return 1
+=== data/tiny_hollow/function/quests/journal/used.mcfunction
+# As a player who right-clicked their quest journal: their quests in chat.
+advancement revoke @s only tiny_hollow:quests/journal
+function tiny_hollow:quests/show
 return 1
 === data/tiny_hollow/function/quests/show.mcfunction
-# As a player who ran /trigger quests: their quests in chat.
+# As a player who used their journal or /trigger quests: their quests in chat.
 scoreboard players set @s quests 0
 tellraw @s ["",{"text":"== Quests ==","color":"gold"}]
 execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run tellraw @s ["",{"text":"No quests yet.","color":"gray"}]
@@ -59,6 +94,8 @@ execute as @a[tag=!tiny_hollow.placed] run function tiny_hollow:player/place
 # `/trigger quests`: every player may run it; it shows them their quests.
 scoreboard players enable @a quests
 execute as @a[scores={quests=1..}] run function tiny_hollow:quests/show
+# The quest journal: a used one (spent, in a hand) becomes a full one again.
+execute as @a if items entity @s weapon.* *[minecraft:custom_data~{rml:{journal:1b,spent:1b}}] run function tiny_hollow:quests/journal/restore
 === data/tiny_hollow/function/tiny_hollow/light.mcfunction
 # fn light (map.rml:85) of <tiny_hollow>
 # lamp_lit = true;  (map.rml:86)
@@ -88,23 +125,14 @@ return 1
 execute if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run return 1
 scoreboard players set #tiny_hollow/map/first_light.done tiny_hollow.state 1
 tellraw @a ["",{"text":"Quest complete: ","color":"gold"},"First Light"]
-function tiny_hollow:quests/log
-return 1
-=== data/tiny_hollow/function/tiny_hollow/map/first_light.log.mcfunction
-# The sidebar lines of the running quest "First Light".
-scoreboard players set tiny_hollow/map/first_light tiny_hollow.log 3
-scoreboard players display name tiny_hollow/map/first_light tiny_hollow.log ["",{"text":"First Light","color":"gold"}]
-execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run scoreboard players set tiny_hollow/map/first_light/step tiny_hollow.log 2
-execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run scoreboard players display name tiny_hollow/map/first_light/step tiny_hollow.log " - Light the lamp in the garden."
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/first_light.start.mcfunction
 # Quest "First Light" starts (quest.start()).
 execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return 1
 scoreboard players set #tiny_hollow/map/first_light.started tiny_hollow.state 1
-tellraw @a ["",{"text":"New quest: ","color":"gold"},"First Light",{"text":"  (/trigger quests)","color":"gray"}]
+tellraw @a ["",{"text":"New quest: ","color":"gold"},"First Light",{"text":"  (right-click your Quest Journal)","color":"gray"}]
 tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Next: ","color":"yellow"},"Light the lamp in the garden."]
 function tiny_hollow:tiny_hollow/map/first_light.check
-function tiny_hollow:quests/log
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/first_light/step.complete.mcfunction
 # Quest "First Light": the step "Light the lamp in the garden." is done (from its check or `advance()`).
@@ -113,7 +141,6 @@ scoreboard players set #tiny_hollow/map/first_light/step.done tiny_hollow.state 
 tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Done: ","color":"green"},"Light the lamp in the garden."]
 # The next step may already hold; the quest may be done.
 function tiny_hollow:tiny_hollow/map/first_light.check
-function tiny_hollow:quests/log
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.click.mcfunction
 # A player right-clicked <lamp_post> (map.rml:65); runs as that player.

@@ -99,7 +99,7 @@ const PIP: &str = "component m() {
         <area length={20}>
             <lever on:use={go}/>
             {% if #q.started %}
-            <cat name=\"Kit\" on:talk={pet}/>
+            <cat name=\"Kit\" ai={false} invulnerable on:talk={pet}/>
             {% else %}
             <wolf name=\"Rex\"/>
             {% endif %}
@@ -302,7 +302,7 @@ fn a_trading_villager_has_offers_and_no_click_box() {
 component m() {
     <map title=\"T\">
         <area length={20}>
-            <villager name=\"Bram\" profession=\"weaponsmith\" ai={false} on:talk={hi}>
+            <villager name=\"Bram\" profession=\"weaponsmith\" ai={false} invulnerable on:talk={hi}>
                 <trade><emerald count={2} slot=\"cost\"/><iron_sword slot=\"result\"/></trade>
                 <trade><oil count={3} slot=\"cost\"/><emerald slot=\"cost2\"/><oil slot=\"result\"/></trade>
             </villager>

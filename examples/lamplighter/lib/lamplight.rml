@@ -195,7 +195,7 @@ component murk_shade(
                 effects={[effect("invisibility", hidden: true)]}
                 tick={1s} on:spawn={puff} on:death={dissolve} on:tick={reveal}>
             <gray_stained_glass slot="head"/>
-            <drop chance={0.3}><glowcap/></drop>
+            <drop chance={0.3}><glowcap share="each"/></drop>
         </zombie>
     </spawner>
     {% endif %}

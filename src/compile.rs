@@ -371,11 +371,11 @@ pub fn compile(checked: &Checked, seed: u64) -> Result<Compiled, Vec<Diagnostic>
 /// "Choices").
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Choices {
-    /// A dialog screen for the chooser only.
+    /// Clickable lines in the chooser's chat (the default since the second play-test).
     #[default]
-    Dialog,
-    /// Clickable lines in the chooser's chat.
     Chat,
+    /// A dialog screen for the chooser only (`rmlc build --choices dialog`).
+    Dialog,
 }
 
 /// Compiler options that change the compiled map but not the language.

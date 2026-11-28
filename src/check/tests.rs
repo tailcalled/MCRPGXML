@@ -83,6 +83,36 @@ fn prelude_checks_clean() {
 }
 
 #[test]
+fn reward_and_drop_items_must_say_who_gets_them() {
+    one_error(
+        r#"component m() {
+    <map title="T"><quest title="Q"><step key="a">"A."</step>
+        <reward><emerald count={2}/></reward></quest></map>
+}"#,
+        &[
+            "error: `<emerald>` in a `<reward>` needs `share`: who gets it",
+            "`share=\"each\"` (every player gets one) or `share=\"one\"` (only the player who finished the quest)",
+        ],
+    );
+    one_error(
+        r#"component m() {
+    <map title="T"><area><zombie><drop chance={0.5}>
+        {% if true %}<group><emerald/></group>{% endif %}
+    </drop></zombie></area></map>
+}"#,
+        &[
+            "`<emerald>` in a `<drop>` needs `share`",
+            "a single item for whoever picks it up",
+        ],
+    );
+    no_errors(
+        r#"component m() {
+    <map title="T"><area><zombie><drop><emerald share="one"/><bread share="each"/></drop></zombie></area></map>
+}"#,
+    );
+}
+
+#[test]
 fn misspelt_param_suggests_the_param() {
     let e = one_error(
         r#"import "lib.rml";

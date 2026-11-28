@@ -54,7 +54,7 @@ component script_probe() {
             // but the function must load, which parses the item arguments.
             <reward>
                 <probe_gem share="one"/>
-                <emerald count={2}/>
+                <emerald count={2} share="each"/>
             </reward>
         </quest>
         // A step reading inventories is polled once a second while the quest runs.

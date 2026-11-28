@@ -480,9 +480,17 @@ impl<'a> Compiler<'a> {
 
     // --- methods ------------------------------------------------------------------------------
 
-    /// `x.wake()`: AI on, hurtable, its boss bar shown.
+    /// `x.wake()`: AI on and hurtable (unless written `ai={false}`, `invulnerable`), its boss
+    /// bar shown.
     pub fn wake_cmds(&self, r: &EntRef) -> Vec<String> {
-        let mut out = vec![self.ent_run(r, &cmd::wake_self())];
+        let n = self.tree.node(r.path());
+        let flag = |a: &str| {
+            n.and_then(|n| n.attr(a))
+                .map(|a| self.initial.value(&a.value))
+        };
+        let no_ai = flag("ai") == Some(Value::Bool(false));
+        let invulnerable = flag("invulnerable") == Some(Value::Bool(true));
+        let mut out = vec![self.ent_run(r, &cmd::wake_self(no_ai, invulnerable))];
         if let Some((id, _)) = self.ents.bossbars.get(r.path()) {
             out.push(cmd::bossbar_set(id, "visible", "true"));
         }
@@ -727,7 +735,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// The element's `<drop>`s, as the dying entity: each item with its `chance`; `share="each"`
-    /// (the default) drops one per player within 32 blocks that only they can pick up,
+    /// drops one per player within 32 blocks that only they can pick up,
     /// `share="one"` a single one.
     fn drops(&mut self, p: &Path) -> Vec<String> {
         let Some(n) = self.tree.node(p) else {
@@ -1001,18 +1009,16 @@ impl<'a> Compiler<'a> {
         )
     }
 
-    /// Click boxes of entities that move about by themselves (written `ai={true}`): (box tag,
-    /// entity element).
+    /// Click boxes of entities that move about by themselves (not `ai={false}`; a dormant one
+    /// once woken): (box tag, entity element).
     fn roaming(&self) -> Vec<(String, Path)> {
         self.interactions
             .iter()
             .filter(|i| {
                 self.tree.node(&i.path).is_some_and(|n| {
                     self.is_entity(&n.path)
-                        && n.attr("ai").is_some_and(|a| {
-                            a.from == crate::expand::Provenance::Written
-                                && self.initial.value(&a.value) == Value::Bool(true)
-                        })
+                        && n.attr("ai").map(|a| self.initial.value(&a.value))
+                            != Some(Value::Bool(false))
                 })
             })
             .map(|i| (i.tag.clone(), i.path.clone()))

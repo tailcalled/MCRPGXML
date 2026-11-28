@@ -797,6 +797,12 @@ impl<'a> Checker<'a> {
         for a in &el.attrs {
             self.check_attr(sc, el, a, &info, sig, placeholder, &mut given);
         }
+        if let TagTarget::Native(n) = info.target {
+            let name = self.env.comp(n).name.clone();
+            if name == "reward" || name == "drop" {
+                self.share_required(file, &name, &el.children);
+            }
+        }
         // Slot children fill params too.
         for child in &el.children {
             if let Node::Element(c) = child
@@ -914,6 +920,58 @@ impl<'a> Checker<'a> {
         }
         for child in &el.children {
             self.check_node(sc, child, Some(el));
+        }
+    }
+
+    /// Every item in a `<reward>` or `<drop>` says who gets it: `share` has no default (user,
+    /// 2026-11-29). Looks through `{% for %}`/`{% if %}`/`{% pick %}` and `<group>`.
+    fn share_required(&mut self, file: FileId, parent: &str, nodes: &[Node]) {
+        for n in nodes {
+            match n {
+                Node::Element(c) => {
+                    let group = matches!(
+                        self.tables[file.0 as usize].elements.get(&c.id).map(|i| &i.target),
+                        Some(TagTarget::Native(g)) if self.is_transparent(*g)
+                    );
+                    if group {
+                        self.share_required(file, parent, &c.children);
+                        continue;
+                    }
+                    if c.attrs.iter().any(|a| a.name.text() == "share") {
+                        continue;
+                    }
+                    let tag = c.name.text();
+                    let what = if parent == "drop" {
+                        "a single item for whoever picks it up"
+                    } else {
+                        "only the player who finished the quest"
+                    };
+                    self.error(
+                        Diagnostic::error(
+                            c.name.span,
+                            format!("`<{tag}>` in a `<{parent}>` needs `share`: who gets it"),
+                        )
+                        .note(format!(
+                            "write `share=\"each\"` (every player gets one) or `share=\"one\"` ({what})"
+                        )),
+                    );
+                }
+                Node::For(f) => self.share_required(file, parent, &f.body),
+                Node::If(i) => {
+                    for (_, b) in &i.branches {
+                        self.share_required(file, parent, b);
+                    }
+                    if let Some(b) = &i.else_body {
+                        self.share_required(file, parent, b);
+                    }
+                }
+                Node::Pick(p) => {
+                    for b in &p.branches {
+                        self.share_required(file, parent, &b.body);
+                    }
+                }
+                Node::Text(_) | Node::Expr(_) => {}
+            }
         }
     }
 

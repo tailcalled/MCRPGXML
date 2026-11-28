@@ -38,6 +38,7 @@ mod entity_tests;
 mod events;
 mod frames;
 mod ir;
+pub(crate) mod journal;
 mod lower;
 pub mod names;
 mod pickup;
@@ -282,6 +283,8 @@ pub struct Compiler<'a> {
     pub checkpoints: Vec<[i32; 3]>,
     pub load: Function,
     pub tick: Function,
+    /// Run as a newly joined player once they are placed (before the checkpoint).
+    pub place: Function,
     pub interactions: Vec<Interaction>,
     pub entity_tags: BTreeMap<Path, Vec<String>>,
     pub handlers: Vec<HandlerInfo>,
@@ -343,6 +346,7 @@ impl<'a> Compiler<'a> {
             initial: crate::reactive::Initial::new(root),
             load: Function::new(),
             tick: Function::new(),
+            place: Function::new(),
             interactions: Vec::new(),
             entity_tags: BTreeMap::new(),
             handlers: Vec::new(),
@@ -358,7 +362,7 @@ impl<'a> Compiler<'a> {
                 f64::from(layout.spawn.z) + 0.5,
             ],
             top_level: Vec::new(),
-            choices: crate::compile::Choices::Dialog,
+            choices: crate::compile::Choices::Chat,
             chooses: 0,
             ents: entities::EntState::default(),
         }
@@ -393,8 +397,8 @@ impl<'a> Compiler<'a> {
         self.frames();
     }
 
-    fn finish(self) -> Script {
-        let mut place = Function::new();
+    fn finish(mut self) -> Script {
+        let mut place = std::mem::take(&mut self.place);
         if !self.checkpoints.is_empty() {
             place.comment("The party's last checkpoint (party.checkpoint), if one was reached.");
             let cp = self.names.global("checkpoint");

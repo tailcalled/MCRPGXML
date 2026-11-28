@@ -1085,7 +1085,7 @@ fn item_steps_are_polled_and_rewards_go_by_share() {
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
             <step key=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
-            <reward><gem/><emerald count={{3}}/></reward>
+            <reward><gem share=\"each\"/><emerald count={{3}} share=\"each\"/></reward>
         </quest>
         <area length={{20}}><lever on:use={{go}}/></area>
     </map>

@@ -127,7 +127,7 @@ component workshop(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
 
 // ===== People. An NPC is just an entity with a name, no AI, and handlers. =====
 component mira() {
-    <villager ref="mira" name="Mira" profession="librarian" biome="plains" ai={false} at="behind"
+    <villager ref="mira" name="Mira" profession="librarian" biome="plains" ai={false} invulnerable at="behind"
               on:talk={talk}/>
 
     state met: bool = false;
@@ -167,7 +167,7 @@ component mira() {
 
 component bram() {
     // A real trading villager. Items inside a <trade> go to the slot they name.
-    <villager ref="bram" name="Bram" profession="weaponsmith" biome="plains" ai={false} at="anvil"
+    <villager ref="bram" name="Bram" profession="weaponsmith" biome="plains" ai={false} invulnerable at="anvil"
               on:talk={talk}>
         <trade>
             <emerald count={2} slot="cost"/>
@@ -189,7 +189,7 @@ component bram() {
 }
 
 component pip() {
-    <villager ref="pip" name="Pip" baby ai={false} at="bed" on:talk={talk}>
+    <villager ref="pip" name="Pip" baby ai={false} invulnerable at="bed" on:talk={talk}>
         // A quest can sit with the NPC who gives it. Its id makes it reachable from anywhere.
         <quest id="biscuit" title="Where's Biscuit?">
             <step key="find">"Find Pip's cat somewhere past the east gate."</step>
@@ -217,7 +217,7 @@ component pip() {
 component lost_cat() {
     // A reactive `if`: the cat only exists once Pip has asked about it.
     {% if #biscuit.started %}
-    <cat ref="cat" name="Biscuit" variant="british_shorthair" sitting
+    <cat ref="cat" name="Biscuit" variant="british_shorthair" sitting ai={false} invulnerable
          tick={10s} on:talk={found} on:tick={meow}/>
     {% endif %}
 

@@ -95,7 +95,7 @@ component drowned_lurkers(count: int = 2) {
 }
 
 component hesper() {
-    <witch ref="hesper" name="Hesper" ai={false} at="hearth" on:talk={talk}>
+    <witch ref="hesper" name="Hesper" ai={false} invulnerable at="hearth" on:talk={talk}>
         <quest id="lens" title="Through a Glass, Murkily">
             <step key="caps" done={party.count(glowcap) >= 5}>"Bring Hesper five glowcaps."</step>
             <step key="hand_in">"Give them to Hesper."</step>
