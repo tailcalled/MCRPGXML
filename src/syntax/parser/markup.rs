@@ -24,6 +24,24 @@ impl Parser<'_, '_> {
         self.at(Punct::Lt) && self.at_p(1, Punct::Slash)
     }
 
+    /// At a closing tag (`</name`) that isn't this element's (`tag`) but matches an element
+    /// open further out. A tag matching the current element always closes the current element,
+    /// so `<area><area></area></area>` nests as written.
+    fn closes_outer_element(&self, tag: &str) -> bool {
+        let mut look = self.pos + 2;
+        let mut name = String::new();
+        // A qualified name is `ident (: ident)*` with no spaces; rebuild it from the tokens.
+        while let Some(t) = self.toks.get(look) {
+            match &t.tok {
+                Tok::Ident(s) => name.push_str(s),
+                Tok::P(Punct::Colon) => name.push(':'),
+                _ => break,
+            }
+            look += 1;
+        }
+        !name.is_empty() && name != tag && self.open_tags.contains(&name)
+    }
+
     /// One markup node starting at `<` or `{%`. Returns `None` only for a stray template closer.
     pub(crate) fn markup_node(&mut self) -> PResult<Option<Node>> {
         if self.at(Punct::Lt) {
@@ -71,8 +89,18 @@ impl Parser<'_, '_> {
         };
         let mut children = Vec::new();
         if !self_closing {
+            self.open_tags.push(tag.clone());
             children = self.children();
-            if self.at_closing_tag() {
+            self.open_tags.pop();
+            if self.at_closing_tag() && self.closes_outer_element(&tag) {
+                // `<plaza><bench></plaza>`: the bench was never closed. Leave `</plaza>` for the
+                // plaza, so the rest of the file isn't swallowed as the bench's children.
+                self.error(
+                    Diagnostic::error(name.span, format!("<{tag}> is never closed")).note(format!(
+                        "close it with </{tag}>, or write <{tag} .../> if it has no children"
+                    )),
+                );
+            } else if self.at_closing_tag() {
                 let close_start = self.bump().span;
                 self.bump(); // `/`
                 let close = self.qual_name(&format!("`{tag}` in the closing tag"), true);

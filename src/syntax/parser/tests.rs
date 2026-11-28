@@ -15,6 +15,7 @@ fn expr_with_diags(src: &str) -> (String, Vec<Diagnostic>) {
         pos: 0,
         diags: &mut diags,
         next_id: &mut next_id,
+        open_tags: Vec::new(),
     };
     let e = p.expr();
     let rest_ok = p.at_eof();
@@ -517,10 +518,19 @@ fn several_independent_errors_in_one_run() {
 
 #[test]
 fn unclosed_and_mismatched_tags() {
+    // A closing tag that names an outer element closes the unclosed inner one: one error.
     let errs = errors("component a() { <room><bench></room> }");
-    assert_eq!(errs.len(), 2, "{errs:#?}");
-    assert!(errs[0].contains("closing tag </room> doesn't match <bench>"));
-    assert!(errs[1].contains("expected </room>, found `}`"));
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert!(errs[0].contains("<bench> is never closed"));
+
+    // Same-name nesting closes innermost first.
+    let errs = errors("component a() { <area><area><bench/></area></area> }");
+    assert!(errs.is_empty(), "{errs:#?}");
+
+    // A closing tag that matches nothing open is a plain mismatch.
+    let errs = errors("component a() { <room><bench></chair></room> }");
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert!(errs[0].contains("closing tag </chair> doesn't match <bench>"));
 
     let errs = errors("component a() { {% if x %}<a/>{% endfor %} }");
     assert!(errs[0].contains("expected `{% endif %}`"), "{errs:#?}");
@@ -592,4 +602,24 @@ fn missing_paren_in_params_still_parses_the_body() {
     assert_eq!(errs.len(), 2, "{errs:#?}");
     assert!(errs[0].contains("expected `,` or `)` after the parameter"));
     assert!(errs[1].contains("unquoted value for attribute `height`"));
+}
+
+#[test]
+fn forgotten_close_tag_closes_at_the_outer_tag() {
+    // `</plaza>` closes the unclosed <bench> too, so the members after the markup still parse
+    // and their own errors (the missing `;`) are reported instead of a cascade.
+    let errs = errors(
+        r#"
+        component a() {
+            <plaza>
+                <bench at="edge">
+            </plaza>
+            state lit: bool = false
+            fn f() { }
+        }
+        "#,
+    );
+    assert_eq!(errs.len(), 2, "{errs:#?}");
+    assert!(errs[0].starts_with("<bench> is never closed"));
+    assert!(errs[1].starts_with("expected `;` after the state declaration"));
 }

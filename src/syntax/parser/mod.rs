@@ -34,6 +34,7 @@ pub fn parse_tokens(file: FileId, toks: &[Token], diags: &mut Vec<Diagnostic>) -
             pos: 0,
             diags,
             next_id: &mut next_id,
+            open_tags: Vec::new(),
         };
         p.file()
     };
@@ -50,6 +51,9 @@ pub(crate) struct Parser<'t, 'd> {
     diags: &'d mut Vec<Diagnostic>,
     /// Shared with sub-parsers for string interpolations, so ids stay unique in the file.
     next_id: &'d mut u32,
+    /// Names of the elements currently open, outermost first. A closing tag that names an outer
+    /// element closes the inner ones too (error recovery for a forgotten close tag).
+    open_tags: Vec<String>,
 }
 
 const ITEM_HELP: &str =
@@ -270,6 +274,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                             pos: 0,
                             diags: &mut *self.diags,
                             next_id: &mut *self.next_id,
+                            open_tags: Vec::new(),
                         };
                         if sub.at_eof() {
                             sub.error(Diagnostic::error(*sp, "empty `{}` in a string").note(
