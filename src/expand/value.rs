@@ -577,7 +577,10 @@ pub fn binary(op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
                 return match op {
                     Add => Ok(Real(Fixed(wrap(x + y)))),
                     Sub => Ok(Real(Fixed(wrap(x - y)))),
-                    Mul => Ok(Real(Fixed(wrap(floor_div(x * y, 100))))),
+                    // In 128 bits: an int widened to real times a real can exceed 64.
+                    Mul => Ok(Real(Fixed(
+                        (i128::from(x) * i128::from(y)).div_euclid(100) as i32
+                    ))),
                     Div => Ok(Real(Fixed(wrap(floor_div(x * 100, y))))),
                     _ => mismatch(),
                 };

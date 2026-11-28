@@ -7,6 +7,7 @@
 //! - this file: version numbers, folder and file names, pack.mcmeta, game rule names;
 //! - [`block_states`]: every block's state properties, and how a quarter turn changes them;
 //! - [`chunk`]: how the version-neutral world model becomes chunk / entity-chunk NBT;
+//! - [`commands`]: the command, text-component and advancement syntax the script compiler emits;
 //! - [`level`]: `level.dat`, `world_gen_settings.dat`, `game_rules.dat`;
 //! - [`looks`]: block colours and rough shapes for the map renderer (`crate::render`);
 //! - [`server`]: the recommended `server.properties` for dedicated servers;
@@ -14,6 +15,7 @@
 
 pub mod block_states;
 pub mod chunk;
+pub mod commands;
 pub mod level;
 pub mod looks;
 pub mod registries;
@@ -64,6 +66,9 @@ pub const PACK_MCMETA_FILE: &str = "pack.mcmeta";
 pub const FUNCTION_DIR: &str = "function";
 pub const FUNCTION_EXT: &str = "mcfunction";
 pub const FUNCTION_TAG_DIR: &str = "tags/function";
+/// Advancements (event hooks). A reloadable resource, not a dynamic registry: no
+/// "experimental settings" warning (research section 2).
+pub const ADVANCEMENT_DIR: &str = "advancement";
 /// Structure templates (`.nbt`, gzipped), placeable with `/place template`. Not a dynamic
 /// registry, so it does not trigger the "experimental settings" warning (research section 2).
 pub const STRUCTURE_DIR: &str = "structure";

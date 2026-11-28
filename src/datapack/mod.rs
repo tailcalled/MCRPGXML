@@ -1,5 +1,5 @@
 //! The datapack model and writer: `pack.mcmeta`, functions, function tags (`#minecraft:load`,
-//! `#minecraft:tick`) and structure templates.
+//! `#minecraft:tick`), advancements (event hooks) and structure templates.
 //!
 //! Only content that is *not* a dynamic registry belongs here (functions, tags, structures,
 //! later loot tables, advancements, predicates): registry content such as dimensions, biomes or
@@ -101,6 +101,17 @@ impl Function {
         &self.lines
     }
 
+    /// Append every line of `other`.
+    pub fn extend(&mut self, other: &Function) -> &mut Self {
+        self.lines.extend(other.lines.iter().cloned());
+        self
+    }
+
+    /// Whether it has no lines at all.
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
     /// The file text. Fails on a command that is empty, spans lines, or starts with `/`
     /// (a function line with `/` is a parse error in the game).
     fn render(&self, id: &ResourceId) -> Result<String, DatapackError> {
@@ -138,6 +149,8 @@ pub struct Datapack {
     pub description: String,
     functions: BTreeMap<ResourceId, Function>,
     function_tags: BTreeMap<ResourceId, Vec<ResourceId>>,
+    /// Advancement JSON files (hidden event hooks whose reward runs a function).
+    advancements: BTreeMap<ResourceId, String>,
     structures: BTreeMap<ResourceId, Compound>,
 }
 
@@ -148,6 +161,7 @@ impl Datapack {
             description: description.to_string(),
             functions: BTreeMap::new(),
             function_tags: BTreeMap::new(),
+            advancements: BTreeMap::new(),
             structures: BTreeMap::new(),
         }
     }
@@ -160,6 +174,21 @@ impl Datapack {
     /// Add (or replace) a function.
     pub fn add_function(&mut self, id: ResourceId, f: Function) {
         self.functions.insert(id, f);
+    }
+
+    /// Whether the pack defines this function.
+    pub fn has_function(&self, id: &ResourceId) -> bool {
+        self.functions.contains_key(id)
+    }
+
+    /// Every function, by id (sorted).
+    pub fn functions(&self) -> impl Iterator<Item = (&ResourceId, &Function)> {
+        self.functions.iter()
+    }
+
+    /// Add (or replace) an advancement, as its JSON text.
+    pub fn add_advancement(&mut self, id: ResourceId, json: String) {
+        self.advancements.insert(id, json);
     }
 
     /// Get a function to append to, creating it if needed.
@@ -221,6 +250,9 @@ impl Datapack {
                 &tag.file(version::FUNCTION_TAG_DIR, "json"),
                 tag_json(values),
             );
+        }
+        for (id, json) in &self.advancements {
+            files.insert(&id.file(version::ADVANCEMENT_DIR, "json"), json.clone());
         }
         for (id, template) in &self.structures {
             let bytes = nbt::encode("", template).map_err(|e| DatapackError::Structure {

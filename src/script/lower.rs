@@ -1,0 +1,707 @@
+//! Lowering: source expressions (and expansion's residual values) become runtime IR
+//! ([`super::ir`]), text pieces ([`super::text`]) or compile-time things (elements, sounds,
+//! durations).
+//!
+//! Names come from the checker's tables, never re-resolved: a component's `state` is its
+//! instance's score; a param or property is the value expansion computed for this instance
+//! (a constant, or a residual reading state); a `ref` or `#id` is an element, known at compile
+//! time; a function's element params are fixed per unit. What the runtime can't hold yet
+//! (text state, lists, entity fields, `party.has`...) is an [`Unsup`], which makes the
+//! statement using it a warning.
+
+use super::ir::{self, CallIr, Ir, Num};
+use super::text::Piece;
+use super::{Compiler, MemberRef, Slot, UnitKey, Unsup};
+use crate::check::types::{CompId, FnRef, Ty};
+use crate::check::{CallInfo, Conversion, NameRef};
+use crate::expand::value::{Fixed, Residual, Target, Value};
+use crate::expand::{Kind, Path, PropKey};
+use crate::syntax::ast::{self, BinOp, Expr, ExprKind, StrPart, UnOp};
+use crate::syntax::source::{FileId, Span};
+
+/// A name in a function's scope.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Local {
+    /// An element (an element param, fixed per unit).
+    Elem(Path),
+    /// A number in a score (a `let`, a number param).
+    Var(super::Holder, Num),
+    /// Text known at compile time (a `let` of a constant string).
+    Text(String),
+}
+
+/// What an expression lowers to.
+#[derive(Clone, PartialEq, Debug)]
+pub enum RVal {
+    Num(Ir),
+    Text(Vec<Piece>),
+    /// An element, by path (compile time).
+    Elem(Path),
+    Party,
+    Player,
+    /// Anything else known at compile time: durations, ids, items, events, `none`.
+    Const(Value),
+}
+
+/// Where an expression is lowered: the component instance, the file (for the checker's
+/// tables) and the function's scope.
+pub struct Lx<'s> {
+    pub inst: &'s Path,
+    pub file: FileId,
+    pub scope: &'s [(String, Local)],
+    /// The unit being compiled (to reject recursive calls), if any.
+    pub unit: Option<&'s UnitKey>,
+}
+
+impl Lx<'_> {
+    fn local(&self, name: &str) -> Option<&Local> {
+        self.scope
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, l)| l)
+    }
+}
+
+impl<'a> Compiler<'a> {
+    fn name_ref(&self, file: FileId, e: &Expr) -> Option<&'a NameRef> {
+        let ck: &'a crate::check::Checked = self.ck;
+        ck.table(file).names.get(&e.id)
+    }
+
+    /// The element an expression names, at compile time.
+    pub fn elem_of(&self, lx: &Lx<'_>, e: &Expr) -> Result<Path, Unsup> {
+        let not = || Unsup::new(e.span, format!("`{}` as an element", self.src(e.span)));
+        match &e.kind {
+            ExprKind::Paren(x) => self.elem_of(lx, x),
+            ExprKind::Name(n) => match self.name_ref(lx.file, e) {
+                Some(NameRef::Local) => match lx.local(&n.name) {
+                    Some(Local::Elem(p)) => Ok(p.clone()),
+                    _ => Err(not()),
+                },
+                Some(NameRef::Ref(_, r)) => self.tree.ref_node(lx.inst, r).ok_or_else(not),
+                Some(NameRef::Native(b)) if b == "here" => Ok(lx.inst.clone()),
+                Some(NameRef::Param(_, p)) => match self.tree.node(lx.inst).and_then(|i| i.attr(p))
+                {
+                    Some(a) => match &a.value {
+                        Value::Ref(t) => self.tree.target(t).ok_or_else(not),
+                        _ => Err(not()),
+                    },
+                    None => Err(not()),
+                },
+                _ => Err(not()),
+            },
+            ExprKind::Id(i) => self.tree.ids.get(&i.name).cloned().ok_or_else(not),
+            ExprKind::Member(base, m) => match self.name_ref(lx.file, e) {
+                Some(NameRef::Step(..)) => {
+                    let q = self.elem_of(lx, base)?;
+                    self.tree.step(&q, &m.name).ok_or_else(not)
+                }
+                _ => Err(not()),
+            },
+            _ => Err(not()),
+        }
+    }
+
+    pub fn src(&self, span: Span) -> &'a str {
+        let ck: &'a crate::check::Checked = self.ck;
+        let f = ck.program.sources.get(span.file);
+        f.text
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("")
+    }
+
+    /// The unit a user-function call runs, and its arguments by param index.
+    pub fn user_call_key<'e>(
+        &self,
+        lx: &Lx<'_>,
+        callee: &Expr,
+        args: &'e [ast::Arg],
+        info: &CallInfo,
+    ) -> Result<(UnitKey, Vec<Option<&'e Expr>>), Unsup> {
+        let FnRef::User(comp, name) = &info.target else {
+            return Err(Unsup::new(callee.span, "this call"));
+        };
+        let inst = match &callee.kind {
+            ExprKind::Name(_) => lx.inst.clone(),
+            ExprKind::Member(base, _) => {
+                let p = self.elem_of(lx, base)?;
+                // The ref names the component's placement (the component node).
+                if self.comp_of(&p) == Some(*comp) {
+                    p
+                } else {
+                    return Err(Unsup::new(
+                        callee.span,
+                        format!("calling `{}` on this element", self.src(callee.span)),
+                    ));
+                }
+            }
+            _ => return Err(Unsup::new(callee.span, "this call")),
+        };
+        if self.comp_of(&inst) != Some(*comp) {
+            return Err(Unsup::new(callee.span, "this call"));
+        }
+        let member = MemberRef::Fn(name.clone());
+        let decl = self
+            .decl(&inst, &member)
+            .ok_or_else(|| Unsup::new(callee.span, "this call"))?;
+        let mut by_param: Vec<Option<&'e Expr>> = vec![None; decl.params.len()];
+        for (a, &i) in args.iter().zip(&info.args) {
+            if let Some(slot) = by_param.get_mut(i) {
+                *slot = Some(&a.value);
+            }
+        }
+        let mut elems = Vec::new();
+        for (p, a) in decl.params.iter().zip(&by_param) {
+            if let Ty::Elem(_) = self.ty(decl.file, &p.ty) {
+                match a {
+                    Some(a) => elems.push(self.elem_of(lx, a)?),
+                    None => {
+                        return Err(Unsup::new(
+                            callee.span,
+                            format!("a default for the element param `{}`", p.name.name),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok((
+            UnitKey {
+                inst,
+                member,
+                elems,
+            },
+            by_param,
+        ))
+    }
+
+    /// The values a unit's number params get: from the arguments, else their defaults.
+    pub fn bind_args(
+        &mut self,
+        lx: &Lx<'_>,
+        key: &UnitKey,
+        by_param: &[Option<&Expr>],
+        span: Span,
+    ) -> Result<Vec<(super::Holder, Ir)>, Unsup> {
+        let unit = self
+            .unit(key)
+            .ok_or_else(|| Unsup::new(span, "this call"))?;
+        let decl = self
+            .decl(&key.inst, &key.member)
+            .ok_or_else(|| Unsup::new(span, "this call"))?;
+        let mut out = Vec::new();
+        for (i, (pname, slot)) in unit.params.iter().enumerate() {
+            match slot {
+                Slot::Elem => {}
+                Slot::Var(h, num) => {
+                    let ir = match by_param.get(i).copied().flatten() {
+                        Some(a) => self.num(lx, a)?,
+                        None => match decl.params.get(i).and_then(|p| p.default.as_ref()) {
+                            Some(d) => {
+                                let dlx = Lx {
+                                    inst: &key.inst,
+                                    file: decl.file,
+                                    scope: &[],
+                                    unit: None,
+                                };
+                                self.num(&dlx, d)?
+                            }
+                            None => {
+                                return Err(Unsup::new(
+                                    span,
+                                    format!("a missing argument `{pname}`"),
+                                ));
+                            }
+                        },
+                    };
+                    out.push((h.clone(), ir::coerce(ir, *num)));
+                }
+                Slot::Other(t) => {
+                    if by_param.get(i).copied().flatten().is_some() {
+                        return Err(Unsup::new(span, format!("passing a `{t}` to a function")));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lowers to a runtime number.
+    pub fn num(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<Ir, Unsup> {
+        match self.lower(lx, e)? {
+            RVal::Num(ir) => Ok(ir),
+            _ => Err(Unsup::new(
+                e.span,
+                format!("`{}` as a number", self.src(e.span)),
+            )),
+        }
+    }
+
+    /// Lowers to text pieces.
+    pub fn text(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<Vec<Piece>, Unsup> {
+        let v = self.lower(lx, e)?;
+        self.rval_text(v, e.span)
+    }
+
+    pub fn rval_text(&self, v: RVal, span: Span) -> Result<Vec<Piece>, Unsup> {
+        match v {
+            RVal::Text(p) => Ok(p),
+            RVal::Num(ir) => Ok(vec![match ir.num() {
+                Num::Enum(en) => {
+                    let words = self.ck.env.enums[en.0 as usize].variants.clone();
+                    match ir.as_const() {
+                        Some(i) => Piece::Lit(words.get(i as usize).cloned().unwrap_or_default()),
+                        None => Piece::Word(ir, words),
+                    }
+                }
+                _ => Piece::of_num(ir),
+            }]),
+            RVal::Const(v) => Ok(vec![Piece::Lit(v.to_text())]),
+            _ => Err(Unsup::new(span, "this value as text")),
+        }
+    }
+
+    pub fn lower(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<RVal, Unsup> {
+        let v = self.lower_inner(lx, e)?;
+        let widen = matches!(
+            self.ck.table(lx.file).conversions.get(&e.id),
+            Some(Conversion::IntToReal)
+        );
+        Ok(match v {
+            RVal::Num(ir) if widen => RVal::Num(ir::widen(ir)),
+            v => v,
+        })
+    }
+
+    fn lower_inner(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<RVal, Unsup> {
+        let unsup = |what: &str| Err(Unsup::new(e.span, what.to_string()));
+        match &e.kind {
+            ExprKind::Int(n) => Ok(RVal::Num(Ir::Const(*n as i32, Num::Int))),
+            ExprKind::Real(r) => match Fixed::parse(r) {
+                Some(x) => Ok(RVal::Num(Ir::Const(x.0, Num::Real))),
+                None => unsup("this number"),
+            },
+            ExprKind::Bool(b) => Ok(RVal::Num(Ir::bool(*b))),
+            ExprKind::Duration(d) => Ok(RVal::Const(Value::Duration(d.ticks))),
+            ExprKind::None => Ok(RVal::Const(Value::None)),
+            ExprKind::Str(s) => self.lower_str(lx, s, e.id),
+            ExprKind::Paren(x) => self.lower(lx, x),
+            ExprKind::Name(n) => self.lower_name(lx, e, &n.name),
+            ExprKind::Id(_) => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+            ExprKind::Member(base, m) => self.lower_member(lx, e, base, &m.name),
+            ExprKind::Call(callee, args) => self.lower_call(lx, e, callee, args),
+            ExprKind::If(c, a, b) => {
+                let c = self.num(lx, c)?;
+                let (va, vb) = (self.lower(lx, a)?, self.lower(lx, b)?);
+                match (c.as_const(), va, vb) {
+                    (Some(1), va, _) => Ok(va),
+                    (Some(_), _, vb) => Ok(vb),
+                    (None, RVal::Num(x), RVal::Num(y)) => {
+                        if x.has_call() || y.has_call() {
+                            return unsup("a function call inside an `if` expression");
+                        }
+                        let (x, y) = if x.num() == Num::Real || y.num() == Num::Real {
+                            (ir::widen(x), ir::widen(y))
+                        } else {
+                            (x, y)
+                        };
+                        let n = x.num();
+                        Ok(RVal::Num(Ir::If(Box::new(c), Box::new(x), Box::new(y), n)))
+                    }
+                    _ => unsup("an `if` expression choosing text or elements at runtime"),
+                }
+            }
+            ExprKind::Unary(op, x) => match (op, self.lower(lx, x)?) {
+                (UnOp::Not, RVal::Num(a)) => Ok(RVal::Num(ir::not(a))),
+                (UnOp::Neg, RVal::Num(a)) => Ok(RVal::Num(ir::neg(a))),
+                (UnOp::Neg, RVal::Const(Value::Duration(t))) => {
+                    Ok(RVal::Const(Value::Duration(-t)))
+                }
+                _ => unsup("this operator"),
+            },
+            ExprKind::Binary(BinOp::Random, a, b) => {
+                let (a, b) = (self.lower(lx, a)?, self.lower(lx, b)?);
+                match (a, b) {
+                    (RVal::Num(x), RVal::Num(y)) => {
+                        let real = x.num() == Num::Real || y.num() == Num::Real;
+                        let (x, y) = if real {
+                            (ir::widen(x), ir::widen(y))
+                        } else {
+                            (x, y)
+                        };
+                        match (x.as_const(), y.as_const()) {
+                            (Some(lo), Some(hi)) => Ok(RVal::Num(Ir::Random(
+                                lo.min(hi),
+                                lo.max(hi),
+                                if real { Num::Real } else { Num::Int },
+                            ))),
+                            _ => unsup("a random range with runtime bounds"),
+                        }
+                    }
+                    _ => unsup("a random duration at runtime"),
+                }
+            }
+            ExprKind::Binary(op, a, b) => {
+                let (va, vb) = (self.lower(lx, a)?, self.lower(lx, b)?);
+                self.binary(*op, va, vb, e.span)
+            }
+            ExprKind::Choice(_) => unsup("`|` (a random choice) at runtime"),
+            ExprKind::List(_) => unsup("a list at runtime"),
+            ExprKind::Element(_) => unsup("making elements at runtime"),
+            ExprKind::Range { .. } => unsup("a range here"),
+            ExprKind::Size(..) => unsup("a size at runtime"),
+            ExprKind::Error => unsup("this expression"),
+        }
+    }
+
+    fn binary(&self, op: BinOp, a: RVal, b: RVal, span: Span) -> Result<RVal, Unsup> {
+        match (a, b) {
+            (RVal::Num(x), RVal::Num(y)) => {
+                if matches!(op, BinOp::And | BinOp::Or) && y.has_call() {
+                    return Err(Unsup::new(
+                        span,
+                        format!("a function call on the right of `{}`", op.text()),
+                    ));
+                }
+                ir::binary(op, x, y)
+                    .map(RVal::Num)
+                    .map_err(|m| Unsup::new(span, m))
+            }
+            (RVal::Const(x), RVal::Const(y)) => crate::expand::value::binary(op, &x, &y)
+                .map(|v| match v {
+                    Value::Bool(b) => RVal::Num(Ir::bool(b)),
+                    v => RVal::Const(v),
+                })
+                .map_err(|m| Unsup::new(span, m)),
+            (a @ (RVal::Text(_) | RVal::Const(Value::Text(_))), b) if op == BinOp::Add => {
+                let mut p = self.rval_text(a, span)?;
+                p.extend(self.rval_text(b, span)?);
+                Ok(RVal::Text(p))
+            }
+            (RVal::Elem(x), RVal::Elem(y)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+                Ok(RVal::Num(Ir::bool((x == y) == (op == BinOp::Eq))))
+            }
+            _ => Err(Unsup::new(span, format!("`{}` on these values", op.text()))),
+        }
+    }
+
+    fn lower_str(&mut self, lx: &Lx<'_>, s: &ast::StrLit, key: ast::NodeId) -> Result<RVal, Unsup> {
+        match self.ck.table(lx.file).conversions.get(&key) {
+            Some(Conversion::Enum(en, i)) => {
+                return Ok(RVal::Num(Ir::Const(*i as i32, Num::Enum(*en))));
+            }
+            Some(Conversion::Registry(kind, _)) => {
+                return Ok(RVal::Const(Value::Id {
+                    kind: *kind,
+                    id: s.as_plain().unwrap_or_default(),
+                }));
+            }
+            Some(Conversion::Event(ev)) => return Ok(RVal::Const(Value::Event(ev.clone()))),
+            _ => {}
+        }
+        let mut pieces = Vec::new();
+        for p in &s.parts {
+            match p {
+                StrPart::Lit(t, _) => pieces.push(Piece::Lit(t.clone())),
+                StrPart::Expr(x) => {
+                    let v = self.lower(lx, x)?;
+                    pieces.extend(self.rval_text(v, x.span)?);
+                }
+            }
+        }
+        Ok(RVal::Text(Piece::merge(pieces)))
+    }
+
+    fn lower_name(&mut self, lx: &Lx<'_>, e: &Expr, name: &str) -> Result<RVal, Unsup> {
+        match self.name_ref(lx.file, e) {
+            Some(NameRef::Local) => match lx.local(name) {
+                Some(Local::Elem(p)) => Ok(RVal::Elem(p.clone())),
+                Some(Local::Var(h, n)) => Ok(RVal::Num(Ir::Score(h.clone(), *n))),
+                Some(Local::Text(t)) => Ok(RVal::Text(vec![Piece::Lit(t.clone())])),
+                None => Err(Unsup::new(e.span, format!("the local `{name}`"))),
+            },
+            Some(NameRef::Param(_, p)) => {
+                let v = self
+                    .tree
+                    .node(lx.inst)
+                    .and_then(|i| i.attr(p))
+                    .map(|a| a.value.clone());
+                match v {
+                    Some(v) => self.value_rval(&v, e.span),
+                    None => Err(Unsup::new(e.span, format!("the param `{p}`"))),
+                }
+            }
+            Some(NameRef::State(c, s)) => self.state_ir(lx.inst, *c, s, e.span).map(RVal::Num),
+            Some(NameRef::Ref(_, r)) => self
+                .tree
+                .ref_node(lx.inst, r)
+                .map(RVal::Elem)
+                .ok_or_else(|| Unsup::new(e.span, format!("the ref `{r}` (not placed)"))),
+            Some(NameRef::Property(pid)) => {
+                let v = self
+                    .tree
+                    .node(lx.inst)
+                    .and_then(|i| i.props.get(&PropKey::Decl(*pid)))
+                    .map(|p| p.value.clone());
+                match v {
+                    Some(v) => self.value_rval(&v, e.span),
+                    None => Err(Unsup::new(e.span, format!("the property `{name}`"))),
+                }
+            }
+            Some(NameRef::Variant(en, i)) => Ok(RVal::Num(Ir::Const(*i as i32, Num::Enum(*en)))),
+            Some(NameRef::Native(b)) => match b.as_str() {
+                "party" => Ok(RVal::Party),
+                "player" => Ok(RVal::Player),
+                "here" => Ok(RVal::Elem(lx.inst.clone())),
+                other => Err(Unsup::new(e.span, format!("`{other}`"))),
+            },
+            Some(NameRef::Id(_)) => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+            Some(NameRef::ItemComponent(c)) => Ok(RVal::Const(Value::ItemComponent(
+                self.ck.env.comp(*c).name.clone(),
+            ))),
+            Some(NameRef::VanillaItem(i)) => Ok(RVal::Const(Value::Id {
+                kind: crate::version::registries::RegistryKind::Item,
+                id: i.clone(),
+            })),
+            _ => Err(Unsup::new(e.span, format!("`{name}`"))),
+        }
+    }
+
+    /// A component instance's state as IR.
+    pub fn state_ir(&self, inst: &Path, comp: CompId, name: &str, span: Span) -> Result<Ir, Unsup> {
+        let info = self
+            .ck
+            .env
+            .comp(comp)
+            .states
+            .get(name)
+            .ok_or_else(|| Unsup::new(span, format!("the state `{name}`")))?;
+        let num = Self::num_of(&info.ty).ok_or_else(|| {
+            Unsup::new(
+                span,
+                format!("state of type `{}`", self.ck.env.show(&info.ty)),
+            )
+        })?;
+        Ok(Ir::Score(self.names.state(inst, name), num))
+    }
+
+    fn lower_member(&mut self, lx: &Lx<'_>, e: &Expr, base: &Expr, m: &str) -> Result<RVal, Unsup> {
+        match self.name_ref(lx.file, e) {
+            Some(NameRef::Variant(en, i)) => Ok(RVal::Num(Ir::Const(*i as i32, Num::Enum(*en)))),
+            Some(NameRef::Step(..)) => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+            Some(NameRef::Property(pid)) => {
+                let v = self
+                    .tree
+                    .node(lx.inst)
+                    .and_then(|i| i.props.get(&PropKey::Decl(*pid)))
+                    .map(|p| p.value.clone());
+                match v {
+                    Some(v) => self.value_rval(&v, e.span),
+                    None => Err(Unsup::new(
+                        e.span,
+                        format!("the property `{}`", self.src(e.span)),
+                    )),
+                }
+            }
+            Some(NameRef::Native(full))
+                if full.starts_with("Quest.") || full.starts_with("Step.") =>
+            {
+                let p = self.elem_of(lx, base)?;
+                self.progress_ir(&p, m, e.span).map(RVal::Num)
+            }
+            _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
+        }
+    }
+
+    /// A quest's or step's `done` / `started` / `active` as IR.
+    pub fn progress_ir(&self, node: &Path, field: &str, span: Span) -> Result<Ir, Unsup> {
+        let kind = self.tree.node(node).map(|n| n.kind.clone());
+        let is = |k: &str| kind == Some(Kind::Native(k.into()));
+        let h = |f: &str| Ir::Score(self.names.progress(node, f), Num::Bool);
+        match field {
+            "done" if is("quest") || is("step") => Ok(h("done")),
+            "started" if is("quest") => Ok(h("started")),
+            "active" if is("quest") => Ok(Ir::And(
+                Box::new(h("started")),
+                Box::new(ir::not(h("done"))),
+            )),
+            // A step is active while its quest runs and it isn't done.
+            "active" if is("step") => {
+                let quest = self
+                    .tree
+                    .parent_where(node, |n| n.kind == Kind::Native("quest".into()))
+                    .ok_or_else(|| Unsup::new(span, "`.active` of a step outside a quest"))?;
+                let q = |f: &str| Ir::Score(self.names.progress(&quest, f), Num::Bool);
+                Ok(Ir::And(
+                    Box::new(Ir::And(
+                        Box::new(q("started")),
+                        Box::new(ir::not(q("done"))),
+                    )),
+                    Box::new(ir::not(h("done"))),
+                ))
+            }
+            _ => Err(Unsup::new(span, format!("`.{field}` of this element"))),
+        }
+    }
+
+    fn lower_call(
+        &mut self,
+        lx: &Lx<'_>,
+        e: &Expr,
+        callee: &Expr,
+        args: &[ast::Arg],
+    ) -> Result<RVal, Unsup> {
+        let Some(info) = self.ck.table(lx.file).calls.get(&e.id).cloned() else {
+            return Err(Unsup::new(e.span, "this call"));
+        };
+        match &info.target {
+            FnRef::User(..) => {
+                let (key, by_param) = self.user_call_key(lx, callee, args, &info)?;
+                if let Some(me) = lx.unit
+                    && self.recursive(me, &key)
+                {
+                    return Err(Unsup::new(e.span, "a recursive call"));
+                }
+                let unit = self
+                    .unit(&key)
+                    .ok_or_else(|| Unsup::new(e.span, "this call"))?;
+                if unit.is_async {
+                    return Err(Unsup::new(
+                        e.span,
+                        "using the result of a function that waits",
+                    ));
+                }
+                let Some(num) = unit.ret else {
+                    return Err(Unsup::new(e.span, "this call's result"));
+                };
+                let args = self.bind_args(lx, &key, &by_param, e.span)?;
+                Ok(RVal::Num(Ir::Call(
+                    Box::new(CallIr {
+                        function: unit.id.clone(),
+                        args,
+                        ret: self.names.var(&unit.path, "ret"),
+                    }),
+                    num,
+                )))
+            }
+            FnRef::Native(f) => {
+                let name = self.ck.env.native_fns[f.0 as usize].name.clone();
+                match name.as_str() {
+                    "chance" => {
+                        let p = args
+                            .first()
+                            .ok_or_else(|| Unsup::new(e.span, "`chance` without an argument"))?;
+                        let p = ir::widen(self.num(lx, &p.value)?);
+                        Ok(RVal::Num(match p.as_const() {
+                            Some(v) if v <= 0 => Ir::bool(false),
+                            Some(v) if v >= 100 => Ir::bool(true),
+                            _ => Ir::Chance(Box::new(p)),
+                        }))
+                    }
+                    _ => Err(Unsup::new(
+                        e.span,
+                        format!("`{}` in an expression", self.src(callee.span)),
+                    )),
+                }
+            }
+            FnRef::Unknown => Err(Unsup::new(e.span, "a placeholder's function")),
+        }
+    }
+
+    /// A value expansion computed (an attribute, a param, a property, a state's initial
+    /// value) as a runtime value.
+    pub fn value_rval(&self, v: &Value, span: Span) -> Result<RVal, Unsup> {
+        Ok(match v {
+            Value::Int(n) => RVal::Num(Ir::Const(*n, Num::Int)),
+            Value::Real(x) => RVal::Num(Ir::Const(x.0, Num::Real)),
+            Value::Bool(b) => RVal::Num(Ir::bool(*b)),
+            Value::Enum { ty, variant } => RVal::Num(self.enum_const(ty, variant, span)?),
+            Value::Text(t) => RVal::Text(vec![Piece::Lit(t.clone())]),
+            Value::Ref(t) => RVal::Elem(
+                self.tree
+                    .target(t)
+                    .ok_or_else(|| Unsup::new(span, format!("`{t}` (not placed)")))?,
+            ),
+            Value::Runtime(r) => self.residual(r, span)?,
+            Value::Unknown(t) => return Err(Unsup::new(span, format!("`{t}` (a placeholder)"))),
+            Value::Markup(_) | Value::List(_) | Value::Styles(_) | Value::Range { .. } => {
+                return Err(Unsup::new(span, format!("the value `{v}`")));
+            }
+            v => RVal::Const(v.clone()),
+        })
+    }
+
+    fn enum_const(&self, ty: &str, variant: &str, span: Span) -> Result<Ir, Unsup> {
+        for (i, en) in self.ck.env.enums.iter().enumerate() {
+            if en.name == ty
+                && let Some(k) = en.variants.iter().position(|v| v == variant)
+            {
+                return Ok(Ir::Const(
+                    k as i32,
+                    Num::Enum(crate::check::types::EnumId(i as u32)),
+                ));
+            }
+        }
+        Err(Unsup::new(span, format!("`{ty}.{variant}`")))
+    }
+
+    /// A residual (a value reading runtime state) as a runtime value.
+    pub fn residual(&self, r: &Residual, span: Span) -> Result<RVal, Unsup> {
+        let num = |s: &Self, r: &Residual| match s.residual(r, span)? {
+            RVal::Num(ir) => Ok(ir),
+            _ => Err(Unsup::new(span, format!("`{r}` as a number"))),
+        };
+        match r {
+            Residual::Const(v) => self.value_rval(v, span),
+            Residual::State { owner, name } => {
+                let p = Path(owner.split('/').map(String::from).collect());
+                let comp = self
+                    .comp_of(&p)
+                    .ok_or_else(|| Unsup::new(span, format!("the state `{name}`")))?;
+                self.state_ir(&p, comp, name, span).map(RVal::Num)
+            }
+            Residual::Via { value, .. } => self.residual(value, span),
+            Residual::Member(base, field) => match &**base {
+                Residual::Const(Value::Ref(t)) => {
+                    let p = self
+                        .tree
+                        .target(t)
+                        .ok_or_else(|| Unsup::new(span, format!("`{t}` (not placed)")))?;
+                    self.progress_ir(&p, field, span).map(RVal::Num)
+                }
+                _ => Err(Unsup::new(span, format!("`{r}`"))),
+            },
+            Residual::Unary(UnOp::Not, a) => Ok(RVal::Num(ir::not(num(self, a)?))),
+            Residual::Unary(UnOp::Neg, a) => Ok(RVal::Num(ir::neg(num(self, a)?))),
+            Residual::Binary(op, a, b) => {
+                let (a, b) = (self.residual(a, span)?, self.residual(b, span)?);
+                self.binary(*op, a, b, span)
+            }
+            Residual::If(c, a, b) => {
+                let c = num(self, c)?;
+                let (x, y) = (num(self, a)?, num(self, b)?);
+                Ok(RVal::Num(match c.as_const() {
+                    Some(1) => x,
+                    Some(_) => y,
+                    None => {
+                        let (x, y) = if x.num() == Num::Real || y.num() == Num::Real {
+                            (ir::widen(x), ir::widen(y))
+                        } else {
+                            (x, y)
+                        };
+                        let n = x.num();
+                        Ir::If(Box::new(c), Box::new(x), Box::new(y), n)
+                    }
+                }))
+            }
+            Residual::Builtin(b) => Err(Unsup::new(span, format!("`{b}` here"))),
+            Residual::Range(..) => Err(Unsup::new(span, "a range here")),
+            Residual::Call { .. } => Err(Unsup::new(span, format!("`{r}`"))),
+        }
+    }
+
+    /// The step or quest target of a `Target`, for reads like `#q.step.done`.
+    pub fn target_path(&self, t: &Target) -> Option<Path> {
+        self.tree.target(t)
+    }
+}

@@ -7,12 +7,22 @@
 # With --map FILE, it compiles that map with `rmlc build` instead (e.g. examples/tiny/map.rml)
 # and checks what the build report says it placed: the road under the spawn, the first
 # vanilla block, container, `build` prop, entity and placeholder marker, and that the datapack
-# loaded.
+# loaded. With a map, it also checks the first click box (interaction entity) the scripts placed,
+# and then runs script functions from the console and waits for conditions:
+#   --use          run the function the first `use`/`talk` handler starts (as the server: the
+#                  smoke test can't click as a player)
+#   --call ID      run `function ID` (repeatable; after --use, in the order given)
+#   --expect COND  an `execute` condition that must come true (repeatable), e.g.
+#                  'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1'
+# The tiny map's check (light() sets the state and completes the quest step):
+#   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
+#       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
+#       --expect 'if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1'
 #
 # The server runs in a scratch directory (a copy of nothing from the repo except the generated
 # world); `server/` only provides server.jar, eula.txt and the bundler's library cache.
 #
-# Usage: scripts/smoke-test.sh [--map FILE]
+# Usage: scripts/smoke-test.sh [--map FILE [--use] [--call ID]... [--expect COND]...]
 # Env:   SEED (default 42)
 #        TIMEOUT    hang guard in seconds for each wait (default 300; a wait that times out
 #                   after the machine was suspended means "retry", not "broken")
@@ -29,12 +39,21 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MAP=
+USE=
+CALLS=()
+EXPECTS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --map) MAP="$(realpath "$2")"; shift 2 ;;
-        *) echo "usage: $0 [--map FILE]" >&2; exit 2 ;;
+        --use) USE=1; shift ;;
+        --call) CALLS+=("$2"); shift 2 ;;
+        --expect) EXPECTS+=("$2"); shift 2 ;;
+        *) echo "usage: $0 [--map FILE [--use] [--call ID]... [--expect COND]...]" >&2; exit 2 ;;
     esac
 done
+if [[ -z "$MAP" && ( -n "$USE" || ${#CALLS[@]} -gt 0 || ${#EXPECTS[@]} -gt 0 ) ]]; then
+    echo "--use, --call and --expect need --map" >&2; exit 2
+fi
 SEED="${SEED:-42}"
 TIMEOUT="${TIMEOUT:-300}"
 PORT="${PORT:-25591}"
@@ -192,6 +211,26 @@ if [[ -n "$MAP" ]]; then
     if [[ -n "${ENTITY:-}" ]]; then check entity_ok "positioned $ENTITY if entity @e[type=$ENTITY_ID,tag=$NAMESPACE,dx=0,dy=0,dz=0]"; fi
     if [[ -n "${MARKER:-}" ]]; then check marker_ok "if block $MARKER minecraft:oak_sign if data block $MARKER front_text{messages:[\"$MARKER_LINE\"]}"; fi
     check void_ok "if loaded $OUTSIDE if biome $OUTSIDE minecraft:the_void if block $OUTSIDE minecraft:air"
+    # The scripts' click box over the first element with a `use`/`talk` handler.
+    if [[ -n "${INTERACTION:-}" ]]; then
+        check interaction_ok "positioned $INTERACTION if entity @e[type=minecraft:interaction,tag=$INTERACTION_TAG,distance=..2]"
+    fi
+    # Runtime scripts: run handlers and functions from the console, then wait for conditions
+    # (re-checked every half second, so functions that wait get their game ticks).
+    if [[ -n "$USE" ]]; then
+        [[ -n "${USE_FUNCTION:-}" ]] || fail "--use: the map has no use/talk handler"
+        send "function $USE_FUNCTION"
+        echo "   ran $USE_FUNCTION ($USE_EVENT on $USE_ELEMENT)"
+    fi
+    for c in "${CALLS[@]}"; do
+        send "function $c"
+        echo "   ran $c"
+    done
+    i=0
+    for cond in "${EXPECTS[@]}"; do
+        i=$((i + 1))
+        check "script_$i" "$cond"
+    done
 else
     grep -qF "Hello from the RML demo datapack (seed $SEED)" "$OUT" || fail "load function did not say hello"
     echo "   ok  load function ran"
@@ -245,4 +284,4 @@ if grep -qF '<--[HERE]' "$OUT"; then
     fail "a console command did not parse"
 fi
 grep -E 'Hello from|Seed: |data pack\(s\) enabled|Done \(' "$OUT"
-echo "SMOKE OK: ${MAP:-demo world}, seed $SEED, $PACK_ID enabled, checked blocks/block entities/entities/game rules, log clean"
+echo "SMOKE OK: ${MAP:-demo world}, seed $SEED, $PACK_ID enabled, checked blocks/block entities/entities/game rules${EXPECTS:+, ${#EXPECTS[@]} script condition(s)}, log clean"

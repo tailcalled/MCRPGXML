@@ -1043,3 +1043,35 @@ obfuscated), with the Java 25 runtime bundled with the launcher:
   keeps its value. (Older versions silently skipped the operation; same end result for the score,
   but now it is a command failure, so `execute store success` would see 0.)
 - `=` copies, `<` and `>` are `Math::min` / `Math::max`, `><` swaps.
+
+## 17. Commands the script compiler relies on (2026-11-29) [JAR, SERVER]
+
+Checked for `src/script/` (docs/SCRIPT.md). [JAR] by read-only `javap` of the 26.3 server
+classes and the vanilla data in the jar; [SERVER] by `scripts/smoke-test.sh` on the 26.3
+server with `examples/tiny`, `tests/maps/script_probe.rml` and the lamplighter map (every
+generated function and advancement loads with a clean log; the probe's scores come out as
+the compiler's interpreter predicts).
+
+- **Score holders and objective names have no length limit.** [JAR] `ScoreHolderArgument.parse`
+  reads up to the next space (a leading `@` is a selector, `*` the wildcard, `#...` a fixed
+  name); `ObjectiveArgument` has no length check. So holders like
+  `#tiny_hollow/map/first_light/step.done` work [SERVER].
+- **`return run function f`** inside `execute if ... run` ends the calling function once `f`
+  returns, when `f` ends in an explicit `return` (the compiler always writes one; the behaviour
+  of `return run` on a function *without* `return` was not checked) [SERVER: the probe's
+  `if`/`else if` chain and loops give the expected scores].
+- **`schedule function <id> <n>t append`** runs later as the server [SERVER: the probe's
+  `wait 10t`]. `execute as @a[tag=...,limit=1] at @s run ...` in the scheduled function
+  restores the player [UNVERIFIED with a real player online].
+- **Interaction click advancement.** [JAR] `PlayerInteractTrigger$TriggerInstance` has optional
+  `player`, `item` (item predicate) and `entity`, the last two being a single
+  `LootItemCondition` in 26.3; the vanilla `husbandry/feed_snifflet.json` uses
+  `"entity": {"type": "minecraft:entity_properties", "entity": "this", "predicate": {...}}`.
+  `EntitySubPredicates` registers `entity_tags` (`EntityTagPredicate`: `any_of`, `all_of`,
+  `none_of`). Our advancement (criterion `minecraft:player_interacted_with_entity`, entity with
+  `"minecraft:entity_tags": {"all_of": ["<tag>"]}`, reward function) loads without warnings
+  [SERVER]. **UNVERIFIED in a client**: that right-clicking the interaction fires it.
+- An `interaction` entity written into the entity chunk with `width`, `height` (floats),
+  `response:1b` and `Tags` is found by `@e[type=minecraft:interaction,tag=...]` [SERVER].
+- `random value <lo>..<hi>` exists [JAR `RandomCommand`]; not yet run by a smoke test.
+

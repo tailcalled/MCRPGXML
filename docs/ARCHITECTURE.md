@@ -17,9 +17,10 @@ the code around it (see CLAUDE.md, "Status").
            ─► build + measure (run `build` scripts in local boxes)            [v0: rmlc build]
            ─► layout (route / contents / scatter / grid / stack; cluster / split / anchor /
               overlay still packed in rows)                                     [v0: rmlc build]
-           ─► realize (blocks, entities, placeholder markers; reactive variants and diffs later)
-                                                                                [v0: rmlc build]
-           ─► script compile (handlers → mcfunction state machines)
+           ─► script compile (state → scores; handlers and functions → mcfunction in
+              continuation-passing style; events, quests)                       [v0: rmlc build]
+           ─► realize (blocks, entities, placeholder markers, the scripts' click boxes;
+              reactive variants and diffs later)                                [v0: rmlc build]
            ─► write: world folder (level.dat, region .mca, server.properties.example) + datapack
                                                                                 [done: rmlc build, rmlc demo-world]
 ```
@@ -45,7 +46,8 @@ reroll the rest.
 | `reactive` | The seam for the reactive stage: `Initial` gives every runtime read its initial value and resolves each `Switch` to its initial case, so build, layout and realize see one variant. |
 | `build` | The build stage: runs `fn build(box)` of every `build` component (via `expand::interp`, the compile-time statement interpreter on the expansion evaluator) in its local box, facing forward (front at -z); `BuildBox` holds the blocks and marks; a reactive build also runs in every combination of its boolean reads, and `Builds::extent` is the union of their boxes. |
 | `layout` | Layout v0 (`docs/LAYOUT.md`): measure (bottom-up footprints, children at offsets) and place (world positions). `route` (the map's road and each area's lanes, anchors and scatter), `pack` (rows, grid, scatter, stack, the occupancy grid), `marks` (`at="hearth"`: children at a build's `box.mark`), `ground` (the `Ground` trait; `FlatGround` stand-in). Parents turn children in quarter turns to face the road (`Item::turned`); a reactive `{% if %}` reserves its largest case. |
-| `realize` | The placed initial world becomes `World` blocks (turned: block states via `version::block_states`, build boxes, marks, entity yaw), block entities (chests with their items, signs) and entities; placeholders become coloured markers with a sign; the datapack (a load function). |
+| `script` | The runtime script compiler (`docs/SCRIPT.md`): `int`/`real`/`bool`/enum state as one score per instance (`names`: holders, functions and tags named after tree paths); `tree` (paths, refs, ids, positions from layout); `lower` (source expressions and expansion residuals to the runtime IR); `ir` (exact scoreboard arithmetic, conditions); `text` (chat components, case splits for bools/enums/reals); `calls` (which functions can wait, recursion); `stmt` (statements in continuation-passing style: branches, loops, `wait`, dialogue, calls that wait, built-ins); `events` (`use`/`talk` via interaction entity + advancement, `start`, static `emit`/`bubble` resolution); `quest` (steps completing when the state they read is assigned). `sim` (tests only) interprets the generated commands with the server's scoreboard semantics. |
+| `realize` | The placed initial world becomes `World` blocks (turned: block states via `version::block_states`, build boxes, marks, entity yaw), block entities (chests with their items, signs) and entities; the scripts' click boxes (interaction entities); placeholders become coloured markers with a sign; the datapack's load, tick and player-placing functions (the scripts are added to it after). |
 | `compile` | `rmlc build`: the pipeline from a checked program to a world folder, and the `BuildReport` (where things went, as `KEY=value` lines for the smoke test). |
 | `version` | **All** Minecraft-version-specific constants and schemas (26.3): DataVersion, pack format, folder names, game rule names (`mod.rs`); chunk/entity NBT (`chunk.rs`); `level.dat`, `world_gen_settings.dat` (void overworld), `game_rules.dat` (`level.rs`); block colours and rough shapes for the renderer (`looks.rs`, table in `data/26.3/block_colors.txt`); the recommended `server.properties` for hosts, written as `server.properties.example` in the world folder (`server.rs`); the vanilla registry ids (blocks, items, entity types, sounds, particles, effects, biomes) compiled in from `data/26.3/*.txt` (`registries.rs`, regenerated from the server jar by `scripts/gen-registries.sh`); every block's state properties (`data/26.3/block_states.txt`, same script) and how a quarter turn changes them (`block_states.rs`). |
 | `render` | Pictures of a `World` for checking output by eye (`rmlc render`, `docs/RENDER.md`): `topdown` (hillshaded map, translucent water, chunk grid, coordinate margin), `oblique` (2:1 isometric view of a box, painted by `x+y+z`, from any of four corners), `overlay` (labelled points, outlines, routes in world coordinates), `image`/`font`/`png` (raster, 5x7 bitmap font, own PNG encoder over `compress::zlib`). Block colours and rough shapes come from `version::looks` (`data/26.3/block_colors.txt`, hand-made, plus family rules). |
@@ -60,13 +62,20 @@ reroll the rest.
   `UPDATE_GOLDEN=1` rewrites it), and the lamplighter map and its test worlds expand without
   errors (`expand_examples.rs`).
 - `tests/build_examples.rs`: `examples/tiny` builds byte-identically twice and its build report
-  matches the world; the lamplighter map builds without errors, mostly as placeholder markers.
+  matches the world, and its datapack matches `tests/golden/tiny_datapack.txt`; the lamplighter
+  map builds without errors, mostly as placeholder markers. `tests/script_probe.rs`: the
+  smoke test's script map (`tests/maps/script_probe.rml`) builds cleanly.
+- `src/script/`: runtime arithmetic against the compile-time evaluator, and small maps run in
+  the test interpreter (`script::sim`); see `docs/SCRIPT.md`, "Testing".
 - `scripts/gen-registries.sh`: regenerates `data/26.3/*.txt` (ids and block states) with the data generator of the local
   server jar (no download; same one-JVM-at-a-time lock and free-RAM check as the smoke test).
 - `scripts/smoke-test.sh`: generate the demo world (twice, checking the bytes match), load it on
   the 26.3 server from `server/` in a scratch directory, check blocks, block entities, biomes,
   entities, game rules and the datapack from the console, and fail on warnings or errors in the
   log. `--map FILE` builds that map with `rmlc build` instead and checks what its report lists
-  (datapack loaded, road at spawn, heightmaps, a block, container, build prop, entity, marker).
+  (datapack loaded, road at spawn, heightmaps, a block, container, build prop, entity, marker,
+  the scripts' click box); `--use`, `--call ID` and `--expect COND` run script functions from
+  the console and wait for conditions (docs/SCRIPT.md has the commands for the tiny map and the
+  script probe).
   No wall-clock dependence beyond generous hang guards (CLAUDE.md); one server at a time
   (lock file in the shared git dir), and only with >= 3 GB RAM free.

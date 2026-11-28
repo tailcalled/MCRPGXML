@@ -335,7 +335,9 @@ Verdict: **doable** with diff templates. The compiler should report changed-bloc
    "rewards":{"function":"<ns>:npc/clicked"}}
   ```
   (The condition shape is a sketch. 26.2+ rejects unknown predicate keys and 26.3 uses `type` in inline predicates
-  (`minecraft-tech.md` sections 7 and 15.6). **Check the exact JSON on the server before relying on it.**)
+  (`minecraft-tech.md` sections 7 and 15.6). **Checked 2026-11-29** (`minecraft-tech.md` §17): in 26.3 the `entity`
+  condition is a single object, not a list, and the tag test is `"predicate": {"minecraft:entity_tags": {"all_of": [...]}}`;
+  that JSON loads on the server. Whether a client's click fires it is still unverified.)
   The reward function runs as the player. It revokes the advancement, then finds the clicked NPC:
   `execute as @e[type=interaction,tag=npc_click] if data entity @s interaction run ...`, handles it, and runs
   `data remove entity @s interaction`. The NPC's id lives in a score on the interaction.

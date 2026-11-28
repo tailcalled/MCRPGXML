@@ -1,0 +1,695 @@
+//! The runtime script compiler: component state, event handlers and the functions they call
+//! become mcfunction in the map's datapack (LANGUAGE.md §9–§11; the runtime model is in
+//! docs/SCRIPT.md).
+//!
+//! Input: the checked program, the expanded tree and its layout (positions for sounds,
+//! particles, dialogue and click boxes). Output: a [`Script`] (functions, advancements, lines
+//! for the load/tick functions, interaction entities for realize to place). Pure: the same
+//! sources and seed give the same bytes.
+//!
+//! - **State** (`int`, `real`, `bool`, enums) is one score per component instance
+//!   ([`names`]), initialised on load only if it has no value yet.
+//! - **Functions** are compiled per component instance (each has its own state), and per
+//!   element argument when a function takes the element that fired its event. A *unit* is
+//!   one such compiled function ([`UnitKey`]).
+//! - **Events**: `use`/`talk` through an interaction entity over the element and a hidden
+//!   advancement whose reward runs as the clicking player ([`events`]); `start` once per
+//!   world; custom events (`emit`, `bubble`, `on:x`, `on x`) resolved statically into calls.
+//! - **Statements** ([`stmt`]) compile in continuation-passing style: `wait`, dialogue
+//!   lines and calls of waiting functions split a function into pieces chained by `schedule`
+//!   and `return run function`.
+//! - **Quests** ([`quest`]): a step whose `done` reads state completes when that state is
+//!   assigned (the compiler knows every assignment), with a chat message.
+//!
+//! Anything not supported yet is a warning at the source, and the statement is left out:
+//! never a silent miscompile.
+
+mod calls;
+mod events;
+mod ir;
+mod lower;
+pub mod names;
+mod quest;
+#[cfg(test)]
+mod sim;
+mod stmt;
+#[cfg(test)]
+mod tests;
+mod text;
+mod tree;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::check::Checked;
+use crate::check::types::{CompId, Ty};
+use crate::datapack::{Datapack, Function, ResourceId};
+use crate::expand::{Instance, Kind, Path};
+use crate::layout::Layout;
+use crate::syntax::ast::{self, Item, Member};
+use crate::syntax::diag::Diagnostic;
+use crate::syntax::source::{FileId, Span};
+use crate::world::Hitbox;
+
+use ir::Num;
+use names::{Holder, Names};
+
+/// An interaction entity realize places over an element with `use`/`talk` handlers.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Interaction {
+    pub path: Path,
+    pub tag: String,
+    /// Feet position (the box rises from here, centred horizontally).
+    pub pos: [f64; 3],
+    pub hitbox: Hitbox,
+}
+
+/// One event binding the compiled map responds to, for the build report.
+#[derive(Clone, PartialEq, Debug)]
+pub struct HandlerInfo {
+    pub event: String,
+    pub element: Path,
+    /// The function the event runs.
+    pub function: ResourceId,
+}
+
+/// What the script compiler produced.
+#[derive(Debug, Default)]
+pub struct Script {
+    pub functions: BTreeMap<ResourceId, Function>,
+    pub advancements: BTreeMap<ResourceId, String>,
+    /// Appended to the map's load function.
+    pub load: Function,
+    /// Appended to the map's tick function.
+    pub tick: Function,
+    /// Appended to the function that places a newly joined player (checkpoints).
+    pub place: Function,
+    pub interactions: Vec<Interaction>,
+    pub handlers: Vec<HandlerInfo>,
+    /// Quest steps: path and the score that says it is done.
+    pub steps: Vec<(Path, Holder)>,
+    pub state_objective: String,
+    pub var_objective: String,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Script {
+    /// Adds everything to the map's datapack (whose load, tick and place functions exist).
+    pub fn install(
+        &self,
+        pack: &mut Datapack,
+        load: ResourceId,
+        tick: ResourceId,
+        place: ResourceId,
+    ) {
+        for (id, f) in &self.functions {
+            pack.add_function(id.clone(), f.clone());
+        }
+        for (id, a) in &self.advancements {
+            pack.add_advancement(id.clone(), a.clone());
+        }
+        pack.function_mut(load).extend(&self.load);
+        pack.function_mut(tick).extend(&self.tick);
+        if !self.place.is_empty() {
+            pack.function_mut(place).extend(&self.place);
+        }
+    }
+}
+
+/// Compiles the runtime scripts of an expanded, laid-out map. `ns` is the datapack namespace.
+pub fn compile<'a>(
+    checked: &'a Checked,
+    root: &'a Instance,
+    layout: &Layout<'_>,
+    ns: &str,
+) -> Script {
+    let mut c = Compiler::new(checked, root, layout, ns);
+    c.run();
+    c.finish()
+}
+
+/// Which member of a component a unit compiles.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum MemberRef {
+    /// `fn name`.
+    Fn(String),
+    /// The n-th `on event { }` (n counts members with that event).
+    On(String, usize),
+}
+
+/// One compiled function: a member of one component instance, with the elements it was
+/// given for its element params.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct UnitKey {
+    pub inst: Path,
+    pub member: MemberRef,
+    pub elems: Vec<Path>,
+}
+
+/// A param of a unit.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Slot {
+    /// An element, fixed per unit (see [`UnitKey::elems`]).
+    Elem,
+    /// A number in a score.
+    Var(Holder, Num),
+    /// A type the runtime can't hold yet (text, lists...): using it is a warning.
+    Other(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Unit {
+    pub id: ResourceId,
+    /// The function path (for its variables' holders).
+    pub path: String,
+    pub is_async: bool,
+    pub params: Vec<(String, Slot)>,
+    pub ret: Option<Num>,
+    /// Continuations to resume when it finishes, by site number (1-based; 0 = none).
+    pub sites: Vec<ResourceId>,
+    /// The source, for comments: "fn light (map.rml:87)".
+    pub what: String,
+}
+
+/// A member's source.
+#[derive(Clone, Copy)]
+pub struct Decl<'a> {
+    pub comp: CompId,
+    pub file: FileId,
+    pub params: &'a [ast::Param],
+    pub body: &'a ast::Block,
+    pub ret: Option<&'a ast::Type>,
+    pub span: Span,
+}
+
+/// Something the runtime can't do yet.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Unsup {
+    pub span: Span,
+    pub what: String,
+}
+
+impl Unsup {
+    pub fn new(span: Span, what: impl Into<String>) -> Unsup {
+        Unsup {
+            span,
+            what: what.into(),
+        }
+    }
+}
+
+/// How far an event may bubble (a guard; trees are never this deep).
+const MAX_CALL_DEPTH: usize = 64;
+
+pub struct Compiler<'a> {
+    pub ck: &'a Checked,
+    pub tree: tree::Tree<'a>,
+    pub names: Names,
+    pub out: BTreeMap<ResourceId, Function>,
+    pub advancements: BTreeMap<ResourceId, String>,
+    pub diags: Vec<Diagnostic>,
+    warned: BTreeSet<(u32, u32, u32, String)>,
+    pub units: BTreeMap<UnitKey, Unit>,
+    /// Specializations per (instance, member), to number their function names.
+    spec_count: BTreeMap<(Path, MemberRef), usize>,
+    queue: VecDeque<UnitKey>,
+    /// Whether each unit can wait (see [`calls`]).
+    asyncness: BTreeMap<UnitKey, bool>,
+    /// What each unit's body calls (see [`calls`]).
+    bodies: BTreeMap<UnitKey, std::rc::Rc<calls::Body>>,
+    /// Quest check functions to call when a holder is assigned.
+    pub watchers: BTreeMap<Holder, BTreeSet<ResourceId>>,
+    /// Checkpoint positions (index + 1 is the `#checkpoint` value).
+    pub checkpoints: Vec<[i32; 3]>,
+    pub load: Function,
+    pub tick: Function,
+    pub interactions: Vec<Interaction>,
+    pub handlers: Vec<HandlerInfo>,
+    pub steps: Vec<(Path, Holder)>,
+}
+
+impl<'a> Compiler<'a> {
+    fn new(ck: &'a Checked, root: &'a Instance, layout: &Layout<'_>, ns: &str) -> Compiler<'a> {
+        Compiler {
+            ck,
+            tree: tree::Tree::new(root, layout),
+            names: Names::new(ns),
+            out: BTreeMap::new(),
+            advancements: BTreeMap::new(),
+            diags: Vec::new(),
+            warned: BTreeSet::new(),
+            units: BTreeMap::new(),
+            spec_count: BTreeMap::new(),
+            queue: VecDeque::new(),
+            asyncness: BTreeMap::new(),
+            bodies: BTreeMap::new(),
+            watchers: BTreeMap::new(),
+            checkpoints: Vec::new(),
+            load: Function::new(),
+            tick: Function::new(),
+            interactions: Vec::new(),
+            handlers: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    fn run(&mut self) {
+        self.load
+            .comment("Runtime scripts (docs/SCRIPT.md): function variables and temporaries.");
+        self.load
+            .cmd(crate::version::commands::objective_add(&self.names.var_obj));
+        // Quests first: their checks watch state, which assignments then call.
+        self.quests();
+        self.states();
+        self.element_events();
+        self.start_event();
+        self.quest_inits();
+        self.every_function();
+        while let Some(k) = self.queue.pop_front() {
+            self.compile_unit(&k);
+        }
+        self.epilogues();
+    }
+
+    fn finish(self) -> Script {
+        let mut place = Function::new();
+        if !self.checkpoints.is_empty() {
+            place.comment("The party's last checkpoint (party.checkpoint), if one was reached.");
+            let cp = self.names.global("checkpoint");
+            for (i, p) in self.checkpoints.iter().enumerate() {
+                let cond =
+                    crate::version::commands::matches(&cp.name, &cp.obj, &(i + 1).to_string());
+                place.cmd(crate::version::commands::when(
+                    &cond,
+                    &crate::version::commands::spawnpoint("@s", *p),
+                ));
+                place.cmd(crate::version::commands::when(
+                    &cond,
+                    &crate::version::commands::teleport("@s", *p, 0.0),
+                ));
+            }
+        }
+        Script {
+            functions: self.out,
+            advancements: self.advancements,
+            load: self.load,
+            tick: self.tick,
+            place,
+            interactions: self.interactions,
+            handlers: self.handlers,
+            steps: self.steps,
+            state_objective: self.names.state_obj.clone(),
+            var_objective: self.names.var_obj.clone(),
+            diagnostics: self.diags,
+        }
+    }
+
+    // --- diagnostics --------------------------------------------------------------------------
+
+    /// Warns once per source place and message (a function compiled for many instances warns
+    /// once).
+    pub fn warn(&mut self, span: Span, msg: String, note: Option<String>) {
+        if !self
+            .warned
+            .insert((span.file.0, span.start, span.end, msg.clone()))
+        {
+            return;
+        }
+        let mut d = Diagnostic::warning(span, msg);
+        if let Some(n) = note {
+            d = d.note(n);
+        }
+        self.diags.push(d);
+    }
+
+    /// "not supported at runtime yet" for something a statement needs: the statement is left
+    /// out.
+    pub fn unsupported(&mut self, u: &Unsup) {
+        self.warn(
+            u.span,
+            format!("{} isn't supported at runtime yet", u.what),
+            Some("this statement is left out of the compiled map (docs/SCRIPT.md lists what is supported)".into()),
+        );
+    }
+
+    /// `map.rml:12`, for comments.
+    pub fn loc(&self, span: Span) -> String {
+        crate::expand::explain::location(&self.ck.program.sources, span)
+    }
+
+    pub fn emit_fn(&mut self, id: ResourceId, f: Function) {
+        if self.out.contains_key(&id) {
+            self.diags.push(Diagnostic::warning(
+                self.tree.root.span,
+                format!("internal: two generated functions are both named `{id}`; the second replaces the first"),
+            ));
+        }
+        self.out.insert(id, f);
+    }
+
+    // --- sources ------------------------------------------------------------------------------
+
+    /// The component of a component instance.
+    pub fn comp_of(&self, inst: &Path) -> Option<CompId> {
+        match &self.tree.node(inst)?.kind {
+            Kind::Component { comp, .. } => Some(*comp),
+            _ => None,
+        }
+    }
+
+    fn members(&self, comp: CompId) -> Option<&'a [Member]> {
+        let c = self.ck.env.comp(comp);
+        let item = c.item?;
+        match self
+            .ck
+            .program
+            .files
+            .get(c.file.0 as usize)?
+            .items
+            .get(item)?
+        {
+            Item::Component(ac) => Some(&ac.members),
+            _ => None,
+        }
+    }
+
+    /// The source of a member.
+    pub fn decl(&self, inst: &Path, m: &MemberRef) -> Option<Decl<'a>> {
+        let comp = self.comp_of(inst)?;
+        let file = self.ck.env.comp(comp).file;
+        let members = self.members(comp)?;
+        match m {
+            MemberRef::Fn(name) => members.iter().find_map(|mem| match mem {
+                Member::Fn(f) if &f.name.name == name => Some(Decl {
+                    comp,
+                    file,
+                    params: &f.params,
+                    body: &f.body,
+                    ret: f.ret.as_ref(),
+                    span: f.name.span,
+                }),
+                _ => None,
+            }),
+            MemberRef::On(ev, n) => members
+                .iter()
+                .filter_map(|mem| match mem {
+                    Member::On(o) if &o.event.name == ev => Some(o),
+                    _ => None,
+                })
+                .nth(*n)
+                .map(|o| Decl {
+                    comp,
+                    file,
+                    params: &o.params,
+                    body: &o.body,
+                    ret: None,
+                    span: o.event.span,
+                }),
+        }
+    }
+
+    /// The `on event` members of a component instance.
+    pub fn ons(&self, inst: &Path, event: &str) -> Vec<MemberRef> {
+        let Some(comp) = self.comp_of(inst) else {
+            return Vec::new();
+        };
+        let n = self
+            .members(comp)
+            .map(|ms| {
+                ms.iter()
+                    .filter(|m| matches!(m, Member::On(o) if o.event.name == event))
+                    .count()
+            })
+            .unwrap_or(0);
+        (0..n)
+            .map(|i| MemberRef::On(event.to_string(), i))
+            .collect()
+    }
+
+    /// Whether the component of `inst` has `bubble event;`.
+    pub fn bubbles(&self, inst: &Path, event: &str) -> bool {
+        self.comp_of(inst)
+            .is_some_and(|c| self.ck.env.comp(c).bubbles.iter().any(|(e, _)| e == event))
+    }
+
+    /// A type annotation, as the checker resolved it.
+    pub fn ty(&self, file: FileId, t: &ast::Type) -> Ty {
+        self.ck
+            .table(file)
+            .types
+            .get(&t.id)
+            .cloned()
+            .unwrap_or(Ty::Error)
+    }
+
+    /// How the runtime holds a value of type `t`.
+    pub fn num_of(t: &Ty) -> Option<Num> {
+        match t {
+            Ty::Int => Some(Num::Int),
+            Ty::Real => Some(Num::Real),
+            Ty::Bool => Some(Num::Bool),
+            Ty::Enum(e) => Some(Num::Enum(*e)),
+            _ => None,
+        }
+    }
+
+    // --- units --------------------------------------------------------------------------------
+
+    /// The unit for `key`, registering (and queueing) it the first time.
+    pub fn unit(&mut self, key: &UnitKey) -> Option<Unit> {
+        if let Some(u) = self.units.get(key) {
+            return Some(u.clone());
+        }
+        let decl = self.decl(&key.inst, &key.member)?;
+        let base = format!(
+            "{}/{}",
+            names::fn_path(&key.inst),
+            match &key.member {
+                MemberRef::Fn(n) => names::segment(n),
+                MemberRef::On(ev, 0) => format!("on.{}", names::segment(ev)),
+                MemberRef::On(ev, i) => format!("on.{}-{}", names::segment(ev), i + 1),
+            }
+        );
+        let n = self
+            .spec_count
+            .entry((key.inst.clone(), key.member.clone()))
+            .or_insert(0);
+        *n += 1;
+        let path = if *n == 1 { base } else { format!("{base}-{n}") };
+        let is_async = self.is_async(key);
+        let mut params = Vec::new();
+        for p in decl.params {
+            let t = self.ty(decl.file, &p.ty);
+            let slot = match (&t, Self::num_of(&t)) {
+                (Ty::Elem(_), _) => Slot::Elem,
+                (_, Some(num)) => Slot::Var(self.names.var(&path, &p.name.name), num),
+                _ => Slot::Other(self.ck.env.show(&t)),
+            };
+            params.push((p.name.name.clone(), slot));
+        }
+        let ret = decl.ret.and_then(|t| Self::num_of(&self.ty(decl.file, t)));
+        let what = match &key.member {
+            MemberRef::Fn(n) => format!("fn {n}"),
+            MemberRef::On(ev, _) => format!("on {ev}"),
+        };
+        let u = Unit {
+            id: self.names.id(&path),
+            path,
+            is_async,
+            params,
+            ret,
+            sites: Vec::new(),
+            what: format!("{what} ({})", self.loc(decl.span)),
+        };
+        self.units.insert(key.clone(), u.clone());
+        self.queue.push_back(key.clone());
+        Some(u)
+    }
+
+    /// Registers a continuation to resume when the async unit `key` finishes; its site number.
+    pub fn add_site(&mut self, key: &UnitKey, resume: ResourceId) -> usize {
+        match self.units.get_mut(key) {
+            Some(u) => {
+                if let Some(i) = u.sites.iter().position(|s| s == &resume) {
+                    return i + 1;
+                }
+                u.sites.push(resume);
+                u.sites.len()
+            }
+            None => 0,
+        }
+    }
+
+    /// The compile-time part of a unit's scope: its element params.
+    pub fn param_scope(&self, key: &UnitKey, decl: &Decl<'a>) -> Vec<(String, lower::Local)> {
+        let mut out = Vec::new();
+        let mut elems = key.elems.iter();
+        for p in decl.params {
+            if let Ty::Elem(_) = self.ty(decl.file, &p.ty)
+                && let Some(e) = elems.next()
+            {
+                out.push((p.name.name.clone(), lower::Local::Elem(e.clone())));
+            }
+        }
+        out
+    }
+
+    /// Every function of every component instance is compiled, even if no event reaches it,
+    /// so `<ns>:<instance>/<fn>` can always be run by hand (`/function`, tests, the smoke
+    /// test). Functions taking an element are compiled per element, when something calls them.
+    fn every_function(&mut self) {
+        let insts: Vec<(Path, CompId)> = self
+            .tree
+            .nodes
+            .values()
+            .filter_map(|n| match &n.kind {
+                Kind::Component { comp, .. } => Some((n.path.clone(), *comp)),
+                _ => None,
+            })
+            .collect();
+        for (inst, comp) in insts {
+            let Some(members) = self.members(comp) else {
+                continue;
+            };
+            let mut ons: BTreeMap<String, usize> = BTreeMap::new();
+            for m in members {
+                let member = match m {
+                    Member::Fn(f) if f.name.name != "build" => MemberRef::Fn(f.name.name.clone()),
+                    Member::On(o) => {
+                        let n = ons.entry(o.event.name.clone()).or_insert(0);
+                        *n += 1;
+                        MemberRef::On(o.event.name.clone(), *n - 1)
+                    }
+                    _ => continue,
+                };
+                let Some(decl) = self.decl(&inst, &member) else {
+                    continue;
+                };
+                let takes_elem = decl
+                    .params
+                    .iter()
+                    .any(|p| matches!(self.ty(decl.file, &p.ty), Ty::Elem(_)));
+                if !takes_elem {
+                    self.unit(&UnitKey {
+                        inst: inst.clone(),
+                        member,
+                        elems: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Every component instance's state, initialised on load.
+    fn states(&mut self) {
+        let nodes: Vec<&'a Instance> = self.tree.nodes.values().copied().collect();
+        let mut load = Function::new();
+        let mut any = false;
+        for n in nodes {
+            let Kind::Component { comp, .. } = &n.kind else {
+                continue;
+            };
+            for s in &n.states {
+                let Some(info) = self.ck.env.comp(*comp).states.get(&s.name) else {
+                    continue;
+                };
+                let span = info.span;
+                let Some(num) = Self::num_of(&info.ty) else {
+                    self.warn(
+                        span,
+                        format!(
+                            "state of type `{}` isn't supported at runtime yet",
+                            self.ck.env.show(&info.ty)
+                        ),
+                        Some("runtime state can be int, real, bool or an enum; assignments to it are left out".into()),
+                    );
+                    continue;
+                };
+                let h = self.names.state(&n.path, &s.name);
+                if !any {
+                    load.comment(
+                        "Component state: set on first load only, so /reload keeps the game going.",
+                    );
+                    any = true;
+                }
+                load.comment(&format!("state {} ({})", s.name, self.loc(span)));
+                match self.value_ir(&s.init, num, span) {
+                    Ok(ir) => match ir.as_const() {
+                        Some(v) => {
+                            load.cmd(crate::version::commands::score_init(&h.name, &h.obj, v));
+                        }
+                        None => {
+                            let mut e = ir::Emitter::new(&self.names);
+                            let v = e.eval(&mut load, &ir);
+                            let line = match v {
+                                ir::Opnd::Const(c) => {
+                                    crate::version::commands::score_set(&h.name, &h.obj, c)
+                                }
+                                ir::Opnd::Score(t) => crate::version::commands::score_op(
+                                    &h.name, &h.obj, "=", &t.name, &t.obj,
+                                ),
+                            };
+                            load.cmd(crate::version::commands::when(
+                                &crate::version::commands::unset(&h.name, &h.obj),
+                                &line,
+                            ));
+                        }
+                    },
+                    Err(u) => self.unsupported(&u),
+                }
+            }
+        }
+        self.load.extend(&load);
+    }
+
+    /// A compile-time or residual value as IR of kind `num` (`int` widened to `real`).
+    pub fn value_ir(
+        &mut self,
+        v: &crate::expand::Value,
+        num: Num,
+        span: Span,
+    ) -> Result<ir::Ir, Unsup> {
+        match self.value_rval(v, span)? {
+            lower::RVal::Num(ir) => Ok(ir::coerce(ir, num)),
+            _ => Err(Unsup::new(span, format!("the value `{v}`"))),
+        }
+    }
+
+    /// Every unit's epilogue (`.end`): resumes whichever caller is waiting for it.
+    fn epilogues(&mut self) {
+        let units: Vec<Unit> = self
+            .units
+            .values()
+            .filter(|u| u.is_async)
+            .cloned()
+            .collect();
+        for u in units {
+            let mut f = Function::new();
+            f.comment(&format!(
+                "{} finished: resume the caller that waits for it, if any.",
+                u.what
+            ));
+            let running = self.names.var(&u.path, "running");
+            f.cmd(crate::version::commands::score_set(
+                &running.name,
+                &running.obj,
+                0,
+            ));
+            f.cmd(crate::version::commands::tag_remove(
+                "@a",
+                &self.names.player_tag(&u.path),
+            ));
+            let site = self.names.var(&u.path, "site");
+            for (i, s) in u.sites.iter().enumerate() {
+                f.cmd(crate::version::commands::when(
+                    &crate::version::commands::matches(&site.name, &site.obj, &(i + 1).to_string()),
+                    &crate::version::commands::return_run(&crate::version::commands::call(
+                        &s.to_string(),
+                    )),
+                ));
+            }
+            f.cmd(crate::version::commands::return_value(1));
+            let id = self.names.id(&format!("{}.end", u.path));
+            self.emit_fn(id, f);
+        }
+    }
+}

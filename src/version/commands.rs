@@ -1,0 +1,382 @@
+//! The command, text-component and advancement syntax the script compiler emits (26.3).
+//!
+//! The script compiler (`crate::script`) decides *what* runs; this module spells it. Only
+//! syntax that is version-specific or easy to get wrong lives here, each item with its source:
+//! [JAR] read from the 26.3 server jar, [SERVER] seen working on the 26.3 server,
+//! [WIKI] from the wiki only (see `docs/research/minecraft-tech.md`).
+//!
+//! - Scoreboard: `scoreboard players set|add|remove|operation|reset`, `execute store`. Score
+//!   holders are any string without spaces, of any length; `#` names are hidden from the
+//!   sidebar. Objective names have no length limit either [JAR `ScoreHolderArgument.parse`,
+//!   `ObjectiveArgument`; minecraft-tech.md §9: `fantasylife.done_woodcutter` works].
+//! - `execute if score <h> <obj> matches <range>` fails for an unset score, so
+//!   `execute unless score h o = h o` is "h has no value yet" [WIKI; SERVER: state initial
+//!   values in the smoke test].
+//! - `return <n>`, and `execute if ... run return run function <f>` returning from the caller
+//!   once `f` (which ends in an explicit `return`) is done [JAR `ReturnCommand`; SERVER: the
+//!   `tests/maps/script_probe.rml` smoke test, an `if`/`else if` chain and loops].
+//! - `schedule function <id> <n>t append` [SERVER: the probe's `wait`].
+//! - `random value <lo>..<hi>` (since 1.20.2) [JAR `RandomCommand`; UNVERIFIED on 26.3 server].
+//! - Text components in commands are SNBT; the JSON-compatible subset we write
+//!   (`{"text":"..","color":".."}`, `{"score":{"name":..,"objective":..}}`, lists) parses as
+//!   SNBT [JAR `SnbtGrammar`; research §7, §9].
+//! - Advancement triggers: `minecraft:player_interacted_with_entity` with an `entity`
+//!   condition (a single loot condition in 26.3, `type: minecraft:entity_properties`) and the
+//!   `minecraft:entity_tags` entity sub-predicate (`all_of`) [JAR `PlayerInteractTrigger`,
+//!   `EntitySubPredicates`, `EntityTagPredicate`; vanilla `husbandry/feed_snifflet.json`;
+//!   SERVER: loads without warnings. That a client's click fires it is UNVERIFIED].
+
+use super::json_string;
+use crate::nbt::snbt_quote;
+
+/// Every online player.
+pub const ALL_PLAYERS: &str = "@a";
+/// The command's executor (the player who caused the event, inside a handler).
+pub const SELF: &str = "@s";
+
+/// A number as a command argument: `12`, `12.5`, `-3.25`.
+pub fn num(v: f64) -> String {
+    let s = format!("{v}");
+    if s == "-0" { "0".into() } else { s }
+}
+
+/// A world position as three command arguments.
+pub fn pos(p: [f64; 3]) -> String {
+    format!("{} {} {}", num(p[0]), num(p[1]), num(p[2]))
+}
+
+/// Players within `radius` blocks of `p` (independent of where the command runs).
+pub fn players_near(p: [f64; 3], radius: u32) -> String {
+    format!(
+        "@a[x={},y={},z={},distance=..{radius}]",
+        num(p[0]),
+        num(p[1]),
+        num(p[2])
+    )
+}
+
+/// The online player carrying `tag` (at most one).
+pub fn tagged_player(tag: &str) -> String {
+    format!("@a[tag={tag},limit=1]")
+}
+
+// --- Scoreboard --------------------------------------------------------------------------------
+
+pub fn objective_add(name: &str) -> String {
+    format!("scoreboard objectives add {name} dummy")
+}
+
+pub fn score_set(holder: &str, obj: &str, v: i32) -> String {
+    format!("scoreboard players set {holder} {obj} {v}")
+}
+
+/// `holder += v` with a literal (`add`/`remove` take non-negative amounts).
+pub fn score_add(holder: &str, obj: &str, v: i32) -> String {
+    if v >= 0 {
+        format!("scoreboard players add {holder} {obj} {v}")
+    } else {
+        format!(
+            "scoreboard players remove {holder} {obj} {}",
+            i64::from(v).unsigned_abs()
+        )
+    }
+}
+
+/// `a <op> b` between two scores: `op` is one of `= += -= *= /= %= < > ><`.
+pub fn score_op(a: &str, a_obj: &str, op: &str, b: &str, b_obj: &str) -> String {
+    format!("scoreboard players operation {a} {a_obj} {op} {b} {b_obj}")
+}
+
+/// Sets `holder` to `v` only if it has no value yet (state initial values survive `/reload`).
+pub fn score_init(holder: &str, obj: &str, v: i32) -> String {
+    format!(
+        "execute unless score {holder} {obj} = {holder} {obj} run {}",
+        score_set(holder, obj, v)
+    )
+}
+
+/// The condition "`holder` has no value yet", for `execute`.
+pub fn unset(holder: &str, obj: &str) -> String {
+    format!("unless score {holder} {obj} = {holder} {obj}")
+}
+
+/// An `execute` condition `if score holder obj matches <range>` (`range`: `1`, `..-1`, `5..`).
+pub fn matches(holder: &str, obj: &str, range: &str) -> String {
+    format!("if score {holder} {obj} matches {range}")
+}
+
+/// `unless score holder obj matches <range>`.
+pub fn not_matches(holder: &str, obj: &str, range: &str) -> String {
+    format!("unless score {holder} {obj} matches {range}")
+}
+
+/// `if score a obj <cmp> b obj` (`cmp`: `< <= = > >=`).
+pub fn compare(a: &str, a_obj: &str, cmp: &str, b: &str, b_obj: &str) -> String {
+    format!("if score {a} {a_obj} {cmp} {b} {b_obj}")
+}
+
+/// `execute store success score holder obj <conditions>`: 1 if every condition holds, else 0.
+pub fn store_success(holder: &str, obj: &str, conditions: &str) -> String {
+    format!("execute store success score {holder} {obj} {conditions}")
+}
+
+/// `execute store result score holder obj run <command>`.
+pub fn store_result(holder: &str, obj: &str, command: &str) -> String {
+    format!("execute store result score {holder} {obj} run {command}")
+}
+
+/// `execute <conditions> run <command>`.
+pub fn when(conditions: &str, command: &str) -> String {
+    format!("execute {conditions} run {command}")
+}
+
+/// A uniform random int in `lo..=hi`, as a command whose result can be stored.
+pub fn random_value(lo: i32, hi: i32) -> String {
+    format!("random value {lo}..{hi}")
+}
+
+// --- Control flow ------------------------------------------------------------------------------
+
+pub fn call(function: &str) -> String {
+    format!("function {function}")
+}
+
+/// Ends the current function with a value.
+pub fn return_value(v: i32) -> String {
+    format!("return {v}")
+}
+
+/// Runs `command` and ends the current function with its result.
+pub fn return_run(command: &str) -> String {
+    format!("return run {command}")
+}
+
+/// Runs `function` in `ticks` game ticks, as the server at the world spawn. `append` keeps
+/// earlier schedules of the same function.
+pub fn schedule(function: &str, ticks: u32) -> String {
+    format!("schedule function {function} {ticks}t append")
+}
+
+/// Runs `command` as (and at) each entity `selector` matches.
+pub fn as_at(selector: &str, command: &str) -> String {
+    format!("execute as {selector} at @s run {command}")
+}
+
+pub fn tag_add(selector: &str, tag: &str) -> String {
+    format!("tag {selector} add {tag}")
+}
+
+pub fn tag_remove(selector: &str, tag: &str) -> String {
+    format!("tag {selector} remove {tag}")
+}
+
+// --- Effects -----------------------------------------------------------------------------------
+
+/// A chat message to `targets`.
+pub fn tellraw(targets: &str, component: &str) -> String {
+    format!("tellraw {targets} {component}")
+}
+
+/// What `/title` shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleKind {
+    Title,
+    Subtitle,
+    Actionbar,
+}
+
+pub fn title(targets: &str, kind: TitleKind, component: &str) -> String {
+    let k = match kind {
+        TitleKind::Title => "title",
+        TitleKind::Subtitle => "subtitle",
+        TitleKind::Actionbar => "actionbar",
+    };
+    format!("title {targets} {k} {component}")
+}
+
+/// A sound at a position, heard by every player in range (`master` volume slider).
+pub fn playsound(sound: &str, targets: &str, at: [f64; 3], volume: f64, pitch: f64) -> String {
+    format!(
+        "playsound {sound} master {targets} {} {} {}",
+        pos(at),
+        num(volume),
+        num(pitch)
+    )
+}
+
+/// `count` particles around `at`, spread by `delta` on each axis.
+pub fn particle(id: &str, at: [f64; 3], delta: f64, speed: f64, count: i32) -> String {
+    let d = num(delta);
+    format!(
+        "particle {id} {} {d} {d} {d} {} {count}",
+        pos(at),
+        num(speed)
+    )
+}
+
+/// Particles that need options after their id (`dust{color:...}`, `block{block_state:...}`):
+/// `particle <id>` alone fails for them. From memory of the wiki's particle list, UNVERIFIED on 26.3;
+/// erring on the side of listing too many (those are a warning, never a broken command).
+pub fn particle_needs_options(id: &str) -> bool {
+    let id = id.strip_prefix("minecraft:").unwrap_or(id);
+    matches!(
+        id,
+        "block"
+            | "block_marker"
+            | "block_crumble"
+            | "dust"
+            | "dust_color_transition"
+            | "dust_pillar"
+            | "entity_effect"
+            | "falling_dust"
+            | "item"
+            | "sculk_charge"
+            | "shriek"
+            | "trail"
+            | "vibration"
+            | "tinted_leaves"
+            | "dragon_breath"
+            | "flash"
+            | "instant_effect"
+            | "effect"
+    )
+}
+
+/// A personal spawn point: used exactly, also for respawns (verified with the spawn fix).
+pub fn spawnpoint(targets: &str, at: [i32; 3]) -> String {
+    format!("spawnpoint {targets} {} {} {}", at[0], at[1], at[2])
+}
+
+/// Teleports to the middle of block `at`, facing `yaw`.
+pub fn teleport(targets: &str, at: [i32; 3], yaw: f32) -> String {
+    format!("tp {targets} {}.5 {} {}.5 {yaw} 0", at[0], at[1], at[2])
+}
+
+// --- Text components ---------------------------------------------------------------------------
+
+/// One piece of a chat line.
+#[derive(Clone, PartialEq, Debug)]
+pub enum TextPart {
+    /// Plain text, optionally coloured (a named colour: `gold`, `green`, `gray`...).
+    Text { text: String, color: Option<String> },
+    /// The current value of a score.
+    Score { holder: String, objective: String },
+}
+
+impl TextPart {
+    pub fn plain(t: &str) -> TextPart {
+        TextPart::Text {
+            text: t.to_string(),
+            color: None,
+        }
+    }
+
+    pub fn colored(t: &str, color: &str) -> TextPart {
+        TextPart::Text {
+            text: t.to_string(),
+            color: Some(color.to_string()),
+        }
+    }
+}
+
+/// A text component for a command. A list's first element is the parent of the rest (they
+/// inherit its style), so lists start with an empty string.
+pub fn text_component(parts: &[TextPart]) -> String {
+    let one = |p: &TextPart| match p {
+        TextPart::Text { text, color: None } => snbt_quote(text),
+        TextPart::Text {
+            text,
+            color: Some(c),
+        } => format!(
+            "{{\"text\":{},\"color\":{}}}",
+            snbt_quote(text),
+            snbt_quote(c)
+        ),
+        TextPart::Score { holder, objective } => format!(
+            "{{\"score\":{{\"name\":{},\"objective\":{}}}}}",
+            snbt_quote(holder),
+            snbt_quote(objective)
+        ),
+    };
+    match parts {
+        [] => "\"\"".into(),
+        [p @ TextPart::Text { color: None, .. }] => one(p),
+        ps => {
+            let v: Vec<String> = ps.iter().map(one).collect();
+            format!("[\"\",{}]", v.join(","))
+        }
+    }
+}
+
+// --- Advancements ------------------------------------------------------------------------------
+
+/// Takes an advancement away again from the executor, so it can fire next time.
+pub fn advancement_revoke_self(id: &str) -> String {
+    format!("advancement revoke @s only {id}")
+}
+
+/// A hidden advancement (no `display`: no toast, no chat line) whose reward runs `function`
+/// as the player who right-clicked an entity carrying scoreboard tag `tag` (an interaction
+/// entity). The function must revoke the advancement. [JAR; the JSON loads on the 26.3 server
+/// (smoke test); that a real client's click fires it is UNVERIFIED.]
+pub fn advancement_on_interact(tag: &str, function: &str) -> String {
+    format!(
+        "{{\n  \"criteria\": {{\n    \"clicked\": {{\n      \"trigger\": \"minecraft:player_interacted_with_entity\",\n      \"conditions\": {{\n        \"entity\": {{\n          \"type\": \"minecraft:entity_properties\",\n          \"entity\": \"this\",\n          \"predicate\": {{\n            \"minecraft:entity_tags\": {{\"all_of\": [{}]}}\n          }}\n        }}\n      }}\n    }}\n  }},\n  \"requirements\": [[\"clicked\"]],\n  \"rewards\": {{\"function\": {}}}\n}}\n",
+        json_string(tag),
+        json_string(function)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_positions_print_minimally() {
+        assert_eq!(num(12.0), "12");
+        assert_eq!(num(12.5), "12.5");
+        assert_eq!(num(-0.0), "0");
+        assert_eq!(pos([1.5, 64.0, -3.25]), "1.5 64 -3.25");
+        assert_eq!(
+            players_near([1.5, 64.0, 2.5], 32),
+            "@a[x=1.5,y=64,z=2.5,distance=..32]"
+        );
+    }
+
+    #[test]
+    fn score_add_uses_remove_for_negative_amounts() {
+        assert_eq!(score_add("#a", "o", 3), "scoreboard players add #a o 3");
+        assert_eq!(score_add("#a", "o", -3), "scoreboard players remove #a o 3");
+        assert_eq!(
+            score_add("#a", "o", i32::MIN),
+            "scoreboard players remove #a o 2147483648"
+        );
+    }
+
+    #[test]
+    fn text_components_are_snbt_lists_with_an_empty_parent() {
+        assert_eq!(
+            text_component(&[TextPart::plain("Hi \"you\"")]),
+            "\"Hi \\\"you\\\"\""
+        );
+        assert_eq!(
+            text_component(&[
+                TextPart::colored("Mira", "gold"),
+                TextPart::plain(": "),
+                TextPart::Score {
+                    holder: "#x".into(),
+                    objective: "ns.state".into()
+                },
+            ]),
+            "[\"\",{\"text\":\"Mira\",\"color\":\"gold\"},\": \",{\"score\":{\"name\":\"#x\",\"objective\":\"ns.state\"}}]"
+        );
+    }
+
+    #[test]
+    fn interact_advancement_matches_the_tag() {
+        let j = advancement_on_interact("ns.use.a", "ns:a.click");
+        assert!(j.contains("\"trigger\": \"minecraft:player_interacted_with_entity\""));
+        assert!(j.contains("\"minecraft:entity_tags\": {\"all_of\": [\"ns.use.a\"]}"));
+        assert!(j.contains("\"rewards\": {\"function\": \"ns:a.click\"}"));
+    }
+}

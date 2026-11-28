@@ -131,6 +131,16 @@ pub struct Entity {
     pub silent: bool,
     /// Scoreboard tags, for selecting the entity from functions.
     pub tags: Vec<String>,
+    /// For an `interaction` entity: its click box (it swings the player's hand when clicked).
+    pub hitbox: Option<Hitbox>,
+}
+
+/// The size of an `interaction` entity's box, centred on its position horizontally and
+/// rising from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hitbox {
+    pub width: f32,
+    pub height: f32,
 }
 
 impl Entity {
@@ -148,6 +158,7 @@ impl Entity {
             persistent: false,
             silent: false,
             tags: Vec::new(),
+            hitbox: None,
         }
     }
 

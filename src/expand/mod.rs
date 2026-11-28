@@ -193,6 +193,8 @@ pub struct HandlerBinding {
     pub event: String,
     pub func: String,
     pub owner: Path,
+    /// The `on:event={f}` attribute.
+    pub span: Span,
 }
 
 /// A component instance's `state` and its initial value.

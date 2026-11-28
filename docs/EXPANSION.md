@@ -84,7 +84,8 @@ Each `Instance` has:
     the left operand, so `x / 0 == x` and `x % 0 == x` at runtime too.
   - Int widens to real (×100, exact) where the checker recorded `IntToReal`, and in mixed
     arithmetic and comparisons. Durations are ticks (`n * d`, `d / n`, `d ~ d`).
-  - `real * real` is the exact product floored to hundredths, wrapped to 32 bits. The runtime
+  - `real * real` is the exact product floored to hundredths, wrapped to 32 bits (computed in
+    128 bits, since an int widened to real times a real can exceed 64). The runtime
     must get the same in 32-bit scoreboards, where multiplying two hundredths values directly
     overflows above about 463 × 463. **The contract for the script compiler**: split both
     operands with floor division and modulo by 100 (`x = 100·xw + xf`, `0 ≤ xf < 100`, likewise
@@ -95,6 +96,8 @@ Each `Instance` has:
     `yw`, `yf` from `/= 100` and `%= 100` with a constant-100 score). `value::real_mul_32`
     implements exactly these 32-bit steps and is tested against the exact product on edge
     values and 20 000 random pairs.
+    The script compiler emits these commands (`src/script/ir.rs`); its tests run them in an
+    interpreter with the server's semantics against the evaluator, for every operator.
   - `real / real` is `floor(100·x / y)`. At runtime: `q = x / y`, `r = x % y` (floor, so `r` has
     the sign of `y` and `|r| < |y|`), then `100·q + floor(100·r / y)`; `100·r` fits in 32 bits
     while `|y| ≤ 21 474 836` hundredths (214 748.36). Beyond that the script compiler needs two
