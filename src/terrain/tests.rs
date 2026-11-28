@@ -232,6 +232,8 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
     let o = run_checked(&crate::check::check_path(&path), 0).unwrap();
     o.terrain.water_is_stable().unwrap();
+    water_is_a_fixed_point(&o);
+    nothing_freezes(&o);
     no_way_out(&o);
 }
 
@@ -607,4 +609,200 @@ component tmap() {
         );
         assert!(low > 200, "{low} columns of leaves one above the ground");
     }
+}
+
+/// A water block as the game sees it: (a source, its amount 1..=8, falling).
+fn fluid(w: &crate::world::World, p: BlockPos) -> Option<(bool, i32, bool)> {
+    let st = w.block_state(w.get_block(p));
+    if st.id() != "minecraft:water" {
+        return None;
+    }
+    let level: i32 = st
+        .properties()
+        .iter()
+        .find(|(k, _)| k == "level")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    Some(match level {
+        0 => (true, 8, false),
+        8.. => (false, 8, true),
+        l => (false, 8 - l, false),
+    })
+}
+
+/// Whether flowing water could move into this block (air or a plant it washes away).
+fn floodable(w: &crate::world::World, p: BlockPos) -> bool {
+    let id = id_at(w, p);
+    !walk::solid(&id) && id != "minecraft:water"
+}
+
+/// Every water block in `o`'s world is already what the game's fluid rules compute
+/// (docs/research/minecraft-tech.md section 11): sources never spill, falls keep their shape,
+/// flowing water neither spreads nor turns into a source. Returns how many falling or flowing
+/// blocks it checked.
+fn water_is_a_fixed_point(o: &Out) -> usize {
+    let s = o.terrain.shaped();
+    let w = &o.world;
+    let n4 = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let mut moving = 0;
+    for i in 0..s.surface.v.len() {
+        if s.water.v[i] == NO_WATER {
+            continue;
+        }
+        let (x, z) = s.surface.xz(i);
+        let top = s.water.v[i].max(s.fall.v[i]) + 1;
+        for y in s.surface.v[i] + 1..=top {
+            let p = BlockPos::new(x, y, z);
+            let Some((source, amount, falling)) = fluid(w, p) else {
+                continue;
+            };
+            let below = p.offset(0, -1, 0);
+            assert!(
+                !floodable(w, below),
+                "water at {p:?} would fall into {below:?}"
+            );
+            if source {
+                for (dx, dz) in n4 {
+                    let q = p.offset(dx, 0, dz);
+                    assert!(!floodable(w, q), "source at {p:?} spills into {q:?}");
+                }
+                continue;
+            }
+            moving += 1;
+            let (mut best, mut sources) = (0, 0);
+            for (dx, dz) in n4 {
+                if let Some((src, a, _)) = fluid(w, p.offset(dx, 0, dz)) {
+                    best = best.max(a);
+                    sources += i32::from(src);
+                }
+            }
+            let below_fluid = fluid(w, below);
+            let holds = below_fluid.is_none_or(|f| f.0);
+            assert!(
+                !(sources >= 2 && holds),
+                "flowing water at {p:?} would become a source"
+            );
+            let want = if fluid(w, p.offset(0, 1, 0)).is_some() {
+                (8, true)
+            } else {
+                (best - 1, false)
+            };
+            assert_eq!((amount, falling), want, "water at {p:?} isn't settled");
+            // It spreads sideways only over solid ground (water under it is a hole).
+            if below_fluid.is_none() && amount > 1 {
+                for (dx, dz) in n4 {
+                    let q = p.offset(dx, 0, dz);
+                    assert!(!floodable(w, q), "water at {p:?} spreads into {q:?}");
+                }
+            }
+        }
+    }
+    moving
+}
+
+#[test]
+fn rivers_fall_and_all_water_is_a_fixed_point() {
+    for seed in 0..3 {
+        let o = run(&source(18, 12), seed).unwrap();
+        let moving = water_is_a_fixed_point(&o);
+        let s = o.terrain.shaped();
+        let falls = s.fall.v.iter().filter(|&&f| f != NO_WATER).count();
+        assert!(
+            falls > 3 && moving > 3,
+            "seed {seed}: {falls} falls, {moving} moving blocks"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn dbg_river_crossing() {
+    let o = sample();
+    let s = o.terrain.shaped();
+    let (_, lo, hi) = o
+        .forms
+        .iter()
+        .find(|f| f.0.ends_with("channel"))
+        .unwrap()
+        .clone();
+    let cx = (lo.0 + hi.0) / 2;
+    let rz = s.route.iter().find(|r| r.0 == cx).unwrap().1;
+    for z in rz - 12..=rz + 12 {
+        let mut line = format!("{z:4} ");
+        for x in cx - 9..=cx + 9 {
+            let i = s.surface.idx(x, z).unwrap();
+            let c = if s.deck.v[i] != NO_WATER {
+                format!(
+                    "D{}/{}",
+                    s.deck.v[i] - 60,
+                    if s.water.v[i] != NO_WATER {
+                        s.water.v[i] - 60
+                    } else {
+                        0
+                    }
+                )
+            } else if s.water.v[i] != NO_WATER {
+                format!(
+                    "~{}{}",
+                    s.water.v[i] - 60,
+                    if s.fall.v[i] != NO_WATER {
+                        format!("f{}", s.fall.v[i] - 60)
+                    } else {
+                        String::new()
+                    }
+                )
+            } else {
+                format!(
+                    "{}{}",
+                    s.surface.v[i] - 60,
+                    if s.road.v[i] == 1 { "r" } else { "" }
+                )
+            };
+            line.push_str(&format!("{c:>7}"));
+        }
+        eprintln!("{line}");
+    }
+    panic!("dbg");
+}
+
+/// No water block (and no ground players walk on) sits where the game would freeze it or let
+/// snow settle: checked against the 26.3 biome temperatures on the world's own biomes.
+fn nothing_freezes(o: &Out) {
+    use crate::version::climate;
+    let s = o.terrain.shaped();
+    let w = &o.world;
+    for i in 0..s.surface.v.len() {
+        let (x, z) = s.surface.xz(i);
+        let top = s.water.v[i].max(s.fall.v[i]);
+        if top != NO_WATER {
+            let p = BlockPos::new(x, top, z);
+            let b = w.biome_name(w.get_biome(p));
+            assert!(
+                !climate::may_freeze(b, top),
+                "water at {p:?} freezes in {b}"
+            );
+        } else if s.strip.v[i] < s.band_start.v[i] {
+            let p = BlockPos::new(x, s.surface.v[i] + 1, z);
+            let b = w.biome_name(w.get_biome(p));
+            assert!(!climate::may_freeze(b, p.y), "snow settles at {p:?} in {b}");
+        }
+    }
+}
+
+#[test]
+fn no_water_freezes_and_no_snow_where_players_walk() {
+    // A cold coast, a snowy area and a river in a taiga.
+    let src = r#"
+component tmap() {
+    <map title="T" edge="cliffs">
+        <area length={60} biome="snowy_taiga"><channel/></area>
+        <sea toward="right">
+            <area length={70} biome="stony_shore"><chest side="left"/></area>
+        </sea>
+    </map>
+}
+"#;
+    let o = run(src, 1).unwrap();
+    nothing_freezes(&o);
+    nothing_freezes(&sample());
 }

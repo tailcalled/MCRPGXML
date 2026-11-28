@@ -85,6 +85,9 @@ pub struct Shaped {
     pub natural: Grid<i32>,
     /// The top water block, or [`NO_WATER`].
     pub water: Grid<i32>,
+    /// Where a river steps down: the top of the fall into this column (falling water above its
+    /// pool, flowing water on top), or [`NO_WATER`].
+    pub fall: Grid<i32>,
     pub water_kind: Grid<WaterKind>,
     /// The road: 0 none, 1 road (painted), 2 shoulder.
     pub road: Grid<u8>,
@@ -413,7 +416,11 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut deck = base.like(NO_WATER);
     let mut channel = base.like(NO_WATER); // river water level per channel column
     for (lf, c) in &courses {
-        river(&mut h, &mut channel, lf, c, &route);
+        let near_sea = (c.za..=c.zb).any(|z| {
+            h.idx(c.at(z), z)
+                .is_some_and(|i| sea_side.v[i] > 0.0 || plan_kind.v[i] == WaterKind::Sea)
+        });
+        river(&mut h, &mut channel, lf, c, &route, near_sea);
     }
     for i in 0..w * d {
         if channel.v[i] != NO_WATER {
@@ -527,7 +534,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             .map(|i| strip.v[i] > band_start.v[i] + RING[edge_at(i).index()])
             .collect(),
     };
-    let (mut water, mut water_kind) =
+    let (mut water, mut water_kind, mut fall) =
         super::water::fill(&mut hi, &plan, &plan_kind, &road, &deck, &wild);
 
     // --- Invisible barriers wherever a player could still get out.
@@ -548,6 +555,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         if b != NO_WATER || posts.v[i] != NO_WATER {
             water.v[i] = NO_WATER;
             water_kind.v[i] = WaterKind::None;
+            fall.v[i] = NO_WATER;
         }
     }
 
@@ -555,6 +563,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         surface: hi,
         natural,
         water,
+        fall,
         water_kind,
         road,
         slab,
@@ -1280,6 +1289,7 @@ fn river(
     lf: &Landform,
     course: &Course,
     route: &[(i32, i32, i32)],
+    near_sea: bool,
 ) {
     let cx = lf.centre().0.round() as i32;
     let road_surf = match route.first() {
@@ -1305,21 +1315,25 @@ fn river(
         (0..bank.len()).rev().collect()
     };
     let cross = (rz - za) as usize;
+    // Where it meets the sea it is at the sea's level; elsewhere it may run a little below it
+    // (it never joins the sea).
+    let lowest = if near_sea { SEA_LEVEL } else { SEA_LEVEL - 4 };
     let mut level = vec![0i32; bank.len()];
     let mut cur = i32::MAX;
     for &j in &order {
         let mut l = (bank[j].floor() as i32 - 1).min(cur);
-        if (j as i32 - cross as i32).abs() <= half_w + 3 {
-            l = l.min(road_surf - 1);
+        // Under the bridge, a block of air between the water and the deck.
+        if (j as i32 - cross as i32).abs() <= half_w + 4 {
+            l = l.min(road_surf - 2);
         }
-        l = l.max(SEA_LEVEL);
+        l = l.max(lowest);
         cur = l;
         level[j] = l;
     }
     for (j, z) in (za..=zb).enumerate() {
         let c = course.at(z);
         let l = level[j];
-        for x in c - half_w - 2..=c + half_w + 2 {
+        for x in c - half_w - BANK..=c + half_w + BANK {
             let Some(i) = h.idx(x, z) else { continue };
             let off = (x - c).abs();
             if off <= half_w {
@@ -1327,11 +1341,17 @@ fn river(
                 h.v[i] = h.v[i].min(l as f32 - lf.depth as f32 + (lf.depth as f32 - 1.0) * edge);
                 channel.v[i] = l;
             } else {
-                h.v[i] = h.v[i].max(l as f32);
+                // Soft banks: at least the water's level (so it stays put), and low enough
+                // beside it to climb out, rising into the valley's sides.
+                let up = l as f32 + 0.6 + 0.8 * (off - half_w - 1) as f32;
+                h.v[i] = h.v[i].min(up).max(l as f32);
             }
         }
     }
 }
+
+/// How far beside a river's channel its banks are shaped.
+const BANK: i32 = 4;
 
 /// Lays the road exactly: its columns at the profile's level (with a slab on half steps), a
 /// deck over river columns, and shoulders easing into the land beside it.
@@ -1360,10 +1380,13 @@ fn lay_road(
         } else if road.v[i] == 0 {
             road.v[i] = 2;
         }
-        if channel.v[i] != NO_WATER && dist <= ROAD_HALF + 1.5 {
-            // A bridge: the river keeps its bed; the deck is the road's surface.
-            deck.v[i] = half / 2;
-            slab.v[i] = false;
+        if channel.v[i] != NO_WATER {
+            // A bridge: the river keeps its bed (beside the road too, so the water runs on
+            // under the deck); the deck is the road's surface.
+            if dist <= ROAD_HALF + 1.5 {
+                deck.v[i] = half / 2;
+                slab.v[i] = false;
+            }
             continue;
         }
         if dist <= ROAD_HALF + 1.0 {

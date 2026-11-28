@@ -104,6 +104,15 @@ INNER="$(ls "$SERVER_DIR"/versions/*/server-*.jar | head -n1)"
 unzip -Z1 "$INNER" 'data/minecraft/worldgen/biome/*.json' \
     | sed -e 's#^data/minecraft/worldgen/biome/##' -e 's#\.json$##' | LC_ALL=C sort -u >"$OUT_DIR/biomes.txt"
 [[ -s "$OUT_DIR/biomes.txt" ]] || fail "no biomes found in $INNER"
+# Each biome's temperature (and modifier, e.g. `frozen`): water freezes and snow falls where it
+# is below 0.15 (lower still with height above y 80). The terrain keeps water out of those.
+while read -r b; do
+    flat="$(unzip -p "$INNER" "data/minecraft/worldgen/biome/$b.json" | tr -d '\n ')"
+    t="$(grep -o '"temperature":[-0-9.]*' <<<"$flat" | head -n1 | cut -d: -f2)"
+    m="$(grep -o '"temperature_modifier":"[a-z]*"' <<<"$flat" | cut -d'"' -f4)"
+    echo "$b $t${m:+ $m}"
+done <"$OUT_DIR/biomes.txt" >"$OUT_DIR/biome_temperatures.txt"
+[[ -s "$OUT_DIR/biome_temperatures.txt" ]] || fail "no biome temperatures found in $INNER"
 
 for f in "$OUT_DIR"/*.txt; do echo "   $(wc -l <"$f") $(basename "$f")"; done
 echo "== wrote $OUT_DIR"

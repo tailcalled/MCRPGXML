@@ -185,7 +185,7 @@ impl Terrain {
         for (i, g) in ground.v.iter_mut().enumerate() {
             *g = (*g).max(s.barrier.v[i]).max(s.posts.v[i]);
         }
-        water::is_stable(&ground, &s.water)
+        water::is_stable(&ground, &s.water, &s.fall)
     }
 
     /// The shaped fields (for tests and renders).

@@ -11,6 +11,7 @@
 //! area's `edge` is forest, the barrier band is undergrowth and trunks too high to climb (no
 //! column lower than four blocks above the ground), and the scenery behind it is dense forest.
 
+use crate::version::climate;
 use crate::version::registries::RegistryKind;
 use crate::world::{BlockBox, BlockId, BlockPos, World, WorldError};
 
@@ -39,6 +40,8 @@ struct Blocks {
     moss: BlockId,
     snow: BlockId,
     water: BlockId,
+    falling: BlockId,
+    lip: BlockId,
     planks: BlockId,
     fence: BlockId,
     short_grass: BlockId,
@@ -69,6 +72,8 @@ impl Blocks {
             moss: b("moss_block")?,
             snow: b("snow_block")?,
             water: b("water[level=0]")?,
+            falling: b("water[level=8]")?,
+            lip: b("water[level=1]")?,
             planks: b("spruce_planks")?,
             fence: b("spruce_fence")?,
             short_grass: b("short_grass")?,
@@ -413,6 +418,17 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, water, z)),
                 b.water,
             )?;
+            // A fall from the higher pool beside: falling water, flowing water on top.
+            let f = s.fall.v[i];
+            if f != NO_WATER && f > water {
+                if f - 1 > water {
+                    world.fill(
+                        BlockBox::new(BlockPos::new(x, water + 1, z), BlockPos::new(x, f - 1, z)),
+                        b.falling,
+                    )?;
+                }
+                world.set_block(BlockPos::new(x, f, z), b.lip)?;
+            }
         }
         if s.road.v[i] == 1 && s.slab.v[i] {
             let (a, _, _) = s.area_blend.v[i];
@@ -743,11 +759,16 @@ pub fn biomes(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
     for cz in (bz0..=z1).step_by(4) {
         for cx in (bx0..=x1).step_by(4) {
             let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+            // The highest water in the cell and its kind; whether any of it is playable.
+            let (mut wet, mut sea, mut playable) = (NO_WATER, false, false);
             for z in cz..cz + 4 {
                 for x in cx..cx + 4 {
                     if let Some(i) = g.idx(x, z) {
                         lo = lo.min(g.v[i]);
-                        hi = hi.max(g.v[i]).max(s.water.v[i]);
+                        hi = hi.max(g.v[i]).max(s.water.v[i]).max(s.fall.v[i]);
+                        wet = wet.max(s.water.v[i]).max(s.fall.v[i]);
+                        sea |= s.water_kind.v[i] == WaterKind::Sea;
+                        playable |= s.strip.v[i] < s.band_start.v[i];
                     }
                 }
             }
@@ -757,7 +778,15 @@ pub fn biomes(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             let Some(i) = g.idx((cx + 2).clamp(g.x0, x1), (cz + 2).clamp(g.z0, z1)) else {
                 continue;
             };
-            let id = world.biome(biome_at(s, i));
+            // Water never freezes and snow never settles where players go: a cold biome there
+            // gives way to a mild one (the sea's, a river's, or plains).
+            let mut name = biome_at(s, i);
+            if wet != NO_WATER && !climate::mild(name, wet) {
+                name = if sea { "ocean" } else { "river" };
+            } else if playable && climate::may_freeze(name, hi + 2) {
+                name = "plains";
+            }
+            let id = world.biome(name);
             let y0 = (lo - 8).max(world.min_y());
             let y1 = (hi + 24).min(world.max_y() - 1);
             world.fill_biome(
