@@ -1,0 +1,351 @@
+//! The route's height profile, derived from the landforms along it (the proposal's option b).
+//!
+//! Layout placed the route in 2D. Each landform beside the road that carries it (a plateau,
+//! peak or pillar: the village on the hill, the lighthouse on the stack) is a **hard**
+//! requirement: along the stretch of road beside it, the road runs at its top. Landforms that
+//! hold a whole area at a water level (a wetland, a shore) are **soft**: the road keeps to
+//! their level where it can, and leaves it where it must climb to a hard one. Elsewhere the
+//! road eases between them.
+//!
+//! The road never climbs more than one block per [`RUN`] blocks: two hard requirements too close
+//! for their difference in height are an error saying how much road is missing. The result is
+//! in half blocks, so the road can be graded with slabs and never needs a jump.
+
+use crate::syntax::diag::Diagnostic;
+
+use super::features::{Form, LAND, Landform, SEA_LEVEL};
+
+/// Blocks of road per block of climb, at most (a gradient of 1 in 3).
+pub const RUN: i32 = 3;
+/// Moving-average radius that rounds the corners of the profile.
+const SMOOTH: usize = 4;
+
+/// One requirement on a stretch of road: route indices `from..=to`, a surface level.
+#[derive(Clone, Debug)]
+struct Need {
+    from: usize,
+    to: usize,
+    level: f32,
+    hard: bool,
+    form: Form,
+    span: crate::syntax::source::Span,
+}
+
+/// The road's surface, per route point, in half blocks (`2 * y`; odd values have a bottom slab
+/// on the block below). `Err` holds gradient errors.
+pub fn profile(route: &[(i32, i32)], landforms: &[Landform]) -> Result<Vec<i32>, Vec<Diagnostic>> {
+    let n = route.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let x0 = route[0].0;
+    let index = |x: i32| (x - x0).clamp(0, n as i32 - 1) as usize;
+    let mut needs: Vec<Need> = Vec::new();
+    for lf in landforms {
+        let (hard, level) = match lf.form {
+            f if f.carries_road() => (true, lf.top as f32),
+            Form::Wetland if lf.wraps_area => (false, lf.top as f32),
+            Form::Sea if lf.wraps_area => (false, LAND as f32),
+            _ => continue,
+        };
+        needs.push(Need {
+            from: index(lf.min.0),
+            to: index(lf.max.0),
+            level,
+            hard,
+            form: lf.form,
+            span: lf.span,
+        });
+    }
+    let g = 1.0 / RUN as f32;
+
+    // Hard requirements, in route order: check the climb between each pair of neighbours.
+    let mut hard: Vec<&Need> = needs.iter().filter(|r| r.hard).collect();
+    hard.sort_by_key(|r| (r.from, r.to));
+    let mut errors = Vec::new();
+    for pair in hard.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let rise = (b.level - a.level).abs();
+        let gap = b.from.saturating_sub(a.to) as f32;
+        if rise > 0.0 && rise > gap * g + 1e-3 {
+            let need = (rise * RUN as f32).ceil() as i32;
+            let msg = if b.from <= a.to {
+                format!(
+                    "the road can't run at two heights at once: beside this {} it must be at y {}, \
+                     but beside the {} it overlaps it must be at y {}",
+                    describe(b.form),
+                    b.level as i32 + 1,
+                    describe(a.form),
+                    a.level as i32 + 1
+                )
+            } else {
+                format!(
+                    "the road is too steep here: it must climb {} blocks to reach this {} but has only \
+                     {} blocks of road since the {} before it (at most 1 block of climb per {RUN} of road)",
+                    rise as i32,
+                    describe(b.form),
+                    gap as i32,
+                    describe(a.form),
+                )
+            };
+            errors.push(
+                Diagnostic::error(b.span, msg)
+                    .note(format!(
+                        "about {} more blocks of road are needed: make the area longer (`length`), \
+                         put more between them, or bring their heights closer",
+                        (need - gap as i32).max(1)
+                    ))
+                    .note("explicit stairs aren't available yet"),
+            );
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    // What each point would like: soft and hard levels where given (hard wins), linear
+    // between given points, ordinary land before the first and after the last.
+    let mut want: Vec<Option<f32>> = vec![None; n];
+    let mut fixed = vec![false; n];
+    for r in needs.iter().filter(|r| !r.hard) {
+        for w in &mut want[r.from..=r.to] {
+            *w = Some(w.map_or(r.level, |v: f32| v.min(r.level)));
+        }
+    }
+    for r in &hard {
+        for i in r.from..=r.to {
+            want[i] = Some(match (want[i], fixed[i]) {
+                (Some(v), true) => v.max(r.level),
+                _ => r.level,
+            });
+            fixed[i] = true;
+        }
+    }
+    let filled = fill_gaps(&want, LAND as f32);
+
+    // Keep within reach of every hard point (an envelope of slope g around them), then take
+    // the largest function of slope at most g below that: hard points stay exact (the
+    // envelope guarantees it), everything else may only come down.
+    let (lower, upper) = envelope(&filled, &fixed, g);
+    let clamped: Vec<f32> = filled
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| v.clamp(lower[i], upper[i]))
+        .collect();
+    let limited = lipschitz_below(&clamped, g);
+    // Round the corners (an average of a slope-limited function keeps the limit), then put
+    // the hard stretches back exactly.
+    let mut smooth = moving_average(&limited, SMOOTH);
+    for i in 0..n {
+        if fixed[i] {
+            smooth[i] = filled[i];
+        }
+    }
+    // Half blocks; neighbours differ by at most one half block.
+    let mut half: Vec<i32> = smooth.iter().map(|v| (v * 2.0).round() as i32).collect();
+    for i in 1..n {
+        half[i] = half[i].clamp(half[i - 1] - 1, half[i - 1] + 1);
+    }
+    for i in (0..n - 1).rev() {
+        if !fixed[i] {
+            half[i] = half[i].clamp(half[i + 1] - 1, half[i + 1] + 1);
+        }
+    }
+    // Never below the sea.
+    for h in &mut half {
+        *h = (*h).max(2 * (SEA_LEVEL + 1));
+    }
+    Ok(half)
+}
+
+fn describe(f: Form) -> &'static str {
+    match f {
+        Form::Plateau => "plateau",
+        Form::Peak => "peak",
+        Form::Pillar => "pillar",
+        Form::Basin => "basin",
+        Form::Wetland => "wetland",
+        Form::Sea => "sea",
+        Form::Ridge => "ridge",
+        Form::Channel => "channel",
+    }
+}
+
+/// Linear interpolation over the gaps between given values; `default` before the first and
+/// after the last.
+fn fill_gaps(want: &[Option<f32>], default: f32) -> Vec<f32> {
+    let n = want.len();
+    let given: Vec<usize> = (0..n).filter(|&i| want[i].is_some()).collect();
+    if given.is_empty() {
+        return vec![default; n];
+    }
+    // Before the first and after the last given point the road would like ordinary land
+    // (the slope limit then decides how soon it starts climbing).
+    let mut out = vec![default; n];
+    for pair in given.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (va, vb) = (want[a].expect("given"), want[b].expect("given"));
+        for (i, o) in out.iter_mut().enumerate().take(b + 1).skip(a) {
+            let t = (i - a) as f32 / (b - a).max(1) as f32;
+            *o = va + (vb - va) * t;
+        }
+    }
+    out
+}
+
+/// The band every point must stay in to reach every fixed point at slope `g`.
+fn envelope(v: &[f32], fixed: &[bool], g: f32) -> (Vec<f32>, Vec<f32>) {
+    let n = v.len();
+    let mut lower = vec![f32::MIN; n];
+    let mut upper = vec![f32::MAX; n];
+    // Forward and backward sweeps carry the nearest constraints at slope g.
+    let (mut lo, mut hi) = (f32::MIN, f32::MAX);
+    for i in 0..n {
+        lo -= g;
+        hi += g;
+        if fixed[i] {
+            lo = lo.max(v[i]);
+            hi = hi.min(v[i]);
+        }
+        lower[i] = lower[i].max(lo);
+        upper[i] = upper[i].min(hi);
+    }
+    let (mut lo, mut hi) = (f32::MIN, f32::MAX);
+    for i in (0..n).rev() {
+        lo -= g;
+        hi += g;
+        if fixed[i] {
+            lo = lo.max(v[i]);
+            hi = hi.min(v[i]);
+        }
+        lower[i] = lower[i].max(lo);
+        upper[i] = upper[i].min(hi);
+    }
+    (lower, upper)
+}
+
+/// The largest function with slope at most `g` that stays at or below `v`.
+fn lipschitz_below(v: &[f32], g: f32) -> Vec<f32> {
+    let mut out = v.to_vec();
+    for i in 1..out.len() {
+        out[i] = out[i].min(out[i - 1] + g);
+    }
+    for i in (0..out.len().saturating_sub(1)).rev() {
+        out[i] = out[i].min(out[i + 1] + g);
+    }
+    out
+}
+
+fn moving_average(v: &[f32], r: usize) -> Vec<f32> {
+    let n = v.len();
+    (0..n)
+        .map(|i| {
+            let lo = i.saturating_sub(r);
+            let hi = (i + r).min(n - 1);
+            // Mirror the window at the ends so they keep their level.
+            let k = (i - lo).min(hi - i);
+            let (lo, hi) = (i - k, i + k);
+            v[lo..=hi].iter().sum::<f32>() / (hi - lo + 1) as f32
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expand::Path;
+    use crate::syntax::source::Span;
+    use crate::terrain::features::Toward;
+
+    fn lf(form: Form, x0: i32, x1: i32, top: i32) -> Landform {
+        Landform {
+            form,
+            path: Path::default(),
+            span: Span {
+                file: crate::syntax::FileId(0),
+                start: 0,
+                end: 0,
+            },
+            min: (x0, 0),
+            max: (x1, 5),
+            wraps_area: matches!(form, Form::Wetland | Form::Sea),
+            top,
+            depth: 3,
+            water: true,
+            toward: Toward::Right,
+            width: 5,
+            key: 0,
+        }
+    }
+
+    fn route(n: i32) -> Vec<(i32, i32)> {
+        (0..n).map(|x| (x, 10)).collect()
+    }
+
+    /// The climb over any stretch is within the limit (in half blocks, with rounding slack).
+    fn check_grade(p: &[i32]) {
+        for w in p.windows(2) {
+            assert!((w[1] - w[0]).abs() <= 1, "{w:?}");
+        }
+        for i in 0..p.len() {
+            for j in i + 1..p.len().min(i + 40) {
+                let rise = (p[j] - p[i]).abs() as f32 / 2.0;
+                assert!(
+                    rise <= (j - i) as f32 / RUN as f32 + 1.0,
+                    "{i}..{j}: {rise}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_road_runs_at_the_top_of_a_hill_beside_it() {
+        let r = route(200);
+        let p = profile(&r, &[lf(Form::Plateau, 100, 130, 75)]).unwrap();
+        assert_eq!(p[110], 150);
+        assert_eq!(p[100], 150);
+        assert_eq!(p[130], 150);
+        // Far from it, the road is back on ordinary land.
+        assert_eq!(p[0], 2 * LAND);
+        assert_eq!(p[199], 2 * LAND);
+        check_grade(&p);
+    }
+
+    #[test]
+    fn soft_levels_yield_to_climbs() {
+        let r = route(300);
+        let hill = lf(Form::Plateau, 200, 220, 85);
+        let marsh = lf(Form::Wetland, 0, 220, SEA_LEVEL + 1);
+        let p = profile(&r, &[hill, marsh]).unwrap();
+        assert_eq!(
+            p[10],
+            2 * (SEA_LEVEL + 1),
+            "the marsh's level far from the hill"
+        );
+        assert_eq!(p[210], 170, "the hill's top beside it");
+        check_grade(&p);
+    }
+
+    #[test]
+    fn too_steep_is_an_error_saying_how_much_is_missing() {
+        let r = route(200);
+        let a = lf(Form::Plateau, 10, 20, 70);
+        let b = lf(Form::Pillar, 30, 40, 90);
+        let e = profile(&r, &[a, b]).unwrap_err();
+        assert_eq!(e.len(), 1);
+        assert!(e[0].message.contains("too steep"), "{}", e[0].message);
+        assert!(e[0].message.contains("climb 20 blocks"), "{}", e[0].message);
+        // 20 blocks of climb need 60 of road; 10 are there.
+        assert!(
+            e[0].notes.iter().any(|n| n.contains("about 50 more")),
+            "{:?}",
+            e[0].notes
+        );
+    }
+
+    #[test]
+    fn nothing_beside_the_road_is_ordinary_land() {
+        let p = profile(&route(50), &[]).unwrap();
+        assert!(p.iter().all(|&h| h == 2 * LAND));
+    }
+}

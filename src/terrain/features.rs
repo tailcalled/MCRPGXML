@@ -1,0 +1,347 @@
+//! Terrain features, read from the laid-out tree.
+//!
+//! The RPG tree doesn't build terrain; it *anchors* features (docs/proposals/terrain.md §3).
+//! Layout has already placed everything in 2D, so each feature gets its geometry from layout:
+//!
+//! - **landforms with children** (`<pillar><lighthouse/></pillar>`) are containers: their
+//!   footprint is their children's plus a margin, and the children stand on their top;
+//! - **a landform around an area** (`<wetland><area>...</area></wetland>`) shapes the whole
+//!   area: its footprint is the area's;
+//! - **childless point and region landforms** (`<peak/>`, `<basin size={20x14}/>`) are laid
+//!   out like any other thing beside the road, with their `size` as footprint;
+//! - **childless area-wide landforms** (`<sea/>`, `<wetland/>`, `<ridge/>`) take no space:
+//!   they shape the area they are written in (a sea and a ridge on one side of it);
+//! - **a `<channel>`** (a river) is laid out across the road, `width` plus its banks long.
+//!
+//! Plus the features nobody writes: the route corridor, the `edge` barrier and the world rim
+//! (`shape.rs`).
+
+use crate::expand::value::Value;
+use crate::expand::{Instance, Kind, Path};
+use crate::layout::{Attrs, Layout, Placed};
+use crate::syntax::source::Span;
+
+/// The water surface of the sea (the y of the top water block).
+pub const SEA_LEVEL: i32 = 62;
+/// The ordinary land level when nothing says otherwise: the surface block's y.
+pub const LAND: i32 = SEA_LEVEL + 3;
+
+/// What a landform is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Form {
+    /// A flat-topped rise with long smooth slopes (a hill, a mesa).
+    Plateau,
+    /// A summit: steeper, pointed slopes; its top holds a small pad.
+    Peak,
+    /// A steep-sided column (a sea stack, a crag).
+    Pillar,
+    /// A hollow, filled with water unless `water={false}` (a lake, a pond, a dry dell).
+    Basin,
+    /// Low wet ground at a water level, with pools (a marsh, a fen).
+    Wetland,
+    /// The sea on one side, behind a shoreline.
+    Sea,
+    /// A long crest on one side, along the area.
+    Ridge,
+    /// A river crossing the road.
+    Channel,
+}
+
+/// The native terrain-feature elements (`src/check/prelude.rml`, kind `Landform`).
+pub const NATIVES: [(&str, Form); 8] = [
+    ("plateau", Form::Plateau),
+    ("peak", Form::Peak),
+    ("pillar", Form::Pillar),
+    ("basin", Form::Basin),
+    ("wetland", Form::Wetland),
+    ("sea", Form::Sea),
+    ("ridge", Form::Ridge),
+    ("channel", Form::Channel),
+];
+
+/// The landform a native element name stands for.
+pub fn form(native: &str) -> Option<Form> {
+    NATIVES.iter().find(|(n, _)| *n == native).map(|(_, f)| *f)
+}
+
+impl Form {
+    /// Takes no space when it has no children: it shapes its whole area.
+    pub fn area_wide(self) -> bool {
+        matches!(self, Form::Sea | Form::Wetland | Form::Ridge)
+    }
+
+    /// The footprint of a childless one laid out beside the road, without `size`.
+    pub fn default_size(self) -> (i32, i32) {
+        match self {
+            Form::Plateau => (14, 12),
+            Form::Peak => (5, 5),
+            Form::Pillar => (7, 7),
+            Form::Basin => (14, 10),
+            _ => (1, 1),
+        }
+    }
+
+    /// Default height of the top above sea level (surface y = [`SEA_LEVEL`] + height).
+    fn default_height(self) -> i32 {
+        match self {
+            Form::Plateau => 12,
+            Form::Peak => 40,
+            Form::Pillar => 20,
+            Form::Ridge => 30,
+            _ => 0,
+        }
+    }
+
+    /// The road beside it must run at its top (option b of the proposal: the route's height
+    /// derives from the landforms along it).
+    pub fn carries_road(self) -> bool {
+        matches!(self, Form::Plateau | Form::Peak | Form::Pillar)
+    }
+}
+
+/// Which side of the road (the route heads east: left is north).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    Left,
+    Right,
+}
+
+impl Toward {
+    /// -1 for north (left), +1 for south (right).
+    pub fn sign(self) -> i32 {
+        match self {
+            Toward::Left => -1,
+            Toward::Right => 1,
+        }
+    }
+}
+
+/// One landform, with its geometry from layout.
+#[derive(Clone, Debug)]
+pub struct Landform {
+    pub form: Form,
+    pub path: Path,
+    pub span: Span,
+    /// Footprint (inclusive, x/z). For area-wide ones, the area's.
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+    /// It holds an area (or is area-wide): it shapes the whole area.
+    pub wraps_area: bool,
+    /// Surface y of its top (plateau, peak, pillar, ridge), or its water level (basin and
+    /// wetland: computed later for basins; sea: [`SEA_LEVEL`]).
+    pub top: i32,
+    /// Basin depth below its water, channel depth.
+    pub depth: i32,
+    /// Basin: holds water.
+    pub water: bool,
+    /// Sea and ridge: which side.
+    pub toward: Toward,
+    /// Channel: water width.
+    pub width: i32,
+    /// Seed for its own noise (keyed by its path).
+    pub key: u64,
+}
+
+impl Landform {
+    pub fn centre(&self) -> (f32, f32) {
+        (
+            (self.min.0 + self.max.0) as f32 / 2.0,
+            (self.min.1 + self.max.1) as f32 / 2.0,
+        )
+    }
+}
+
+/// An area along the route, with the ambience the terrain reads from it.
+#[derive(Clone, Debug)]
+pub struct AreaInfo {
+    pub path: Path,
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+    pub biome: String,
+    pub roughness: f32,
+    pub edge: Edge,
+    /// The road block (`palette.path`).
+    pub road_block: String,
+}
+
+/// What keeps players near the route, past the playable strip (the inherited `edge`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    /// Dense forest: a band of undergrowth and trees too high to climb.
+    Forest,
+    /// Natural cliffs rising into mountains.
+    Cliffs,
+}
+
+/// Everything the terrain needs from the laid-out tree.
+#[derive(Clone, Debug)]
+pub struct Skeleton {
+    pub landforms: Vec<Landform>,
+    pub areas: Vec<AreaInfo>,
+    /// The route's centre line, one point per x, west to east (x, z).
+    pub route: Vec<(i32, i32)>,
+    /// Footprints of everything placed (x/z, inclusive), for the playable strip.
+    pub extent: ((i32, i32), (i32, i32)),
+}
+
+fn path_key(seed: u64, path: &Path) -> u64 {
+    super::noise::sub(seed, &path.to_string())
+}
+
+/// Reads the skeleton from a layout.
+pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Skeleton {
+    let mut areas = Vec::new();
+    for a in layout.route_areas() {
+        areas.push(area_info(a, attrs));
+    }
+    let route: Vec<(i32, i32)> = layout.root.road.iter().map(|p| (p.x, p.z)).collect();
+    let mut landforms = Vec::new();
+    collect(&layout.root, attrs, seed, &mut landforms);
+    // Area-wide landforms: childless `sea`, `wetland`, `ridge` written in an area.
+    for a in layout.root.walk() {
+        if a.thing != crate::layout::Thing::Area || std::ptr::eq(a, &layout.root) {
+            continue;
+        }
+        let mut found = Vec::new();
+        area_wide(a.inst, &mut found);
+        for inst in found {
+            let Kind::Native(n) = &inst.kind else {
+                continue;
+            };
+            let Some(f) = form(n) else { continue };
+            let mut lf = landform(inst, f, attrs, seed);
+            lf.min = (a.min.x, a.min.z);
+            let m = a.max();
+            lf.max = (m.x, m.z);
+            lf.wraps_area = true;
+            landforms.push(lf);
+        }
+    }
+    let (lo, hi) = (layout.root.min, layout.root.max());
+    Skeleton {
+        landforms,
+        areas,
+        route,
+        extent: ((lo.x, lo.z), (hi.x, hi.z)),
+    }
+}
+
+/// Landforms that are laid out (they have a placed node).
+fn collect(p: &Placed<'_>, attrs: &Attrs<'_>, seed: u64, out: &mut Vec<Landform>) {
+    if let Kind::Native(n) = &p.inst.kind
+        && let Some(f) = form(n)
+        && p.path == p.inst.path
+    {
+        let mut lf = landform(p.inst, f, attrs, seed);
+        let m = p.max();
+        lf.min = (p.min.x, p.min.z);
+        lf.max = (m.x, m.z);
+        lf.wraps_area = holds_area(p);
+        out.push(lf);
+    }
+    for c in &p.children {
+        collect(c, attrs, seed, out);
+    }
+}
+
+/// Whether a placed node holds an area directly (through single-child wrappers).
+fn holds_area(p: &Placed<'_>) -> bool {
+    let mut n = p;
+    for _ in 0..64 {
+        match n.children.as_slice() {
+            [c] if c.thing == crate::layout::Thing::Area => return true,
+            [c] => n = c,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Childless area-wide landforms under an area's instance (not inside nested areas).
+fn area_wide<'t>(inst: &'t Instance, out: &mut Vec<&'t Instance>) {
+    for c in &inst.children {
+        match &c.kind {
+            Kind::Native(n) if n == "area" || n == "map" => {}
+            Kind::Native(n) => {
+                if form(n).is_some_and(Form::area_wide) && !has_spatial_children(c) {
+                    out.push(c);
+                } else {
+                    area_wide(c, out);
+                }
+            }
+            _ => area_wide(c, out),
+        }
+    }
+}
+
+fn has_spatial_children(inst: &Instance) -> bool {
+    inst.children
+        .iter()
+        .any(|c| !matches!(c.kind, Kind::Text(_)))
+}
+
+fn int_attr(attrs: &Attrs<'_>, inst: &Instance, name: &str, default: i32) -> i32 {
+    attrs.int(inst, name).unwrap_or(default)
+}
+
+fn landform(inst: &Instance, f: Form, attrs: &Attrs<'_>, seed: u64) -> Landform {
+    let height = int_attr(attrs, inst, "height", f.default_height());
+    let toward = match attrs.text(inst, "toward").as_deref() {
+        Some("left") => Toward::Left,
+        Some("right") => Toward::Right,
+        _ if f == Form::Ridge => Toward::Left,
+        _ => Toward::Right,
+    };
+    let water = !matches!(attrs.value(inst, "water"), Some(Value::Bool(false)));
+    let top = match f {
+        Form::Wetland => SEA_LEVEL + int_attr(attrs, inst, "level", 1),
+        Form::Sea | Form::Basin | Form::Channel => SEA_LEVEL,
+        _ => SEA_LEVEL + height.max(1),
+    };
+    Landform {
+        form: f,
+        path: inst.path.clone(),
+        span: inst.span,
+        min: (0, 0),
+        max: (0, 0),
+        wraps_area: false,
+        top,
+        depth: int_attr(attrs, inst, "depth", if f == Form::Channel { 2 } else { 3 }).max(1),
+        water,
+        toward,
+        width: int_attr(attrs, inst, "width", 5).clamp(1, 32),
+        key: path_key(seed, &inst.path),
+    }
+}
+
+fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>) -> AreaInfo {
+    let inst = a.inst;
+    let prop = |name: &str| inst.prop(name).map(|p| attrs.initial.value(&p.value));
+    let text = |v: Option<Value>| match v {
+        Some(Value::Id { id, .. } | Value::Text(id)) => Some(id),
+        Some(Value::Enum { variant, .. }) => Some(variant),
+        _ => None,
+    };
+    let biome = text(prop("biome")).unwrap_or_else(|| "plains".into());
+    let roughness = match prop("roughness") {
+        Some(Value::Real(r)) => r.0 as f32 / 100.0,
+        Some(Value::Int(n)) => n as f32,
+        _ => 0.3,
+    }
+    .clamp(0.0, 1.0);
+    let edge = match text(prop("edge")).as_deref() {
+        Some("cliffs") => Edge::Cliffs,
+        _ => Edge::Forest,
+    };
+    let road_block = text(prop("palette.path")).unwrap_or_else(|| "dirt_path".into());
+    let m = a.max();
+    AreaInfo {
+        path: a.path.clone(),
+        min: (a.min.x, a.min.z),
+        max: (m.x, m.z),
+        biome,
+        roughness,
+        edge,
+        road_block,
+    }
+}

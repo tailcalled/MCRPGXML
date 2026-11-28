@@ -19,10 +19,11 @@ import "areas/gulls_tooth.rml";
 component last_lamplighter() {
     // A map is an area whose layout is a route: its child areas are placed one after another along
     // a winding path, and the roads between them are implied (`approach` styles the road leading
-    // into an area). `edge` is the terrain that walls in the route; it keeps the map linear
-    // without invisible walls.
+    // into an area). `edge` is what walls in the route beyond the playable strip: natural cliffs
+    // here (or "forest"); it keeps the map linear without invisible walls. The land itself comes
+    // from landforms (std/landforms.rml): the village's hill, the Mirefen's marsh, the sea stack.
     <map title="The Last Lamplighter" difficulty="normal"
-         edge="mountains" style={hollowmere} time="dusk">
+         edge="cliffs" style={hollowmere} time="dusk">
 
         // The main quest (lib/quests.rml). It is placed once, here; the areas that talk about it
         // import its file and name it `#the_road_dark`.

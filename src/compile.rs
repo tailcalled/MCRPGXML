@@ -1,8 +1,9 @@
 //! `rmlc build`: the whole pipeline from a checked program to a world folder.
 //!
 //! expand → initial state ([`crate::reactive`]) → `build` scripts ([`crate::build`]) → layout
-//! ([`crate::layout`]) → runtime scripts ([`crate::script`]) → realize ([`crate::realize`]) →
-//! world folder ([`crate::world::render`]).
+//! ([`crate::layout`], in 2D) → terrain ([`crate::terrain`]: the landscape, and each site moved
+//! to its ground) → runtime scripts ([`crate::script`]) → realize ([`crate::realize`]) → world
+//! folder ([`crate::world::render`]).
 //! Each stage is pure; [`write`] is the only step touching the disk. A stage with errors stops
 //! the pipeline, and all its errors are reported together.
 //!
@@ -240,6 +241,42 @@ pub struct Compiled {
 }
 
 impl Compiled {
+    /// The pictures `rmlc render` writes for a map: the standard views with the layout drawn
+    /// as overlays (`top.png`, `oblique.png`), the bare terrain from above (`terrain.png`), and
+    /// each area of the route from two opposite corners (`area<N>_<name>_se.png`, `_nw.png`).
+    pub fn views(&self) -> Result<crate::render::Views, crate::render::RenderError> {
+        use crate::render::{Facing, Oblique, TopDown, oblique, top_down};
+        use crate::world::BlockBox;
+        let w = &self.world;
+        let overlays = self.report.overlays(w);
+        let mut views = crate::render::standard_views(w, &overlays)?;
+        let bounds = crate::render::content_bounds(w).ok_or(crate::render::RenderError::Empty)?;
+        let span = (bounds.max.x - bounds.min.x + 1).max(bounds.max.z - bounds.min.z + 1);
+        let bare = TopDown {
+            area: Some(bounds),
+            scale: (1800 / span.max(1)).clamp(1, 16) as u32,
+            grid: false,
+            entities: false,
+            ..TopDown::default()
+        };
+        views.add("terrain.png", top_down(w, &bare, &[])?);
+        for (k, (path, min, max)) in self.report.areas.iter().enumerate() {
+            let around = BlockBox::new(
+                BlockPos::new(min.x - 30, (min.y - 14).max(w.min_y()), min.z - 30),
+                BlockPos::new(max.x + 30, (max.y + 60).min(w.max_y() - 1), max.z + 30),
+            );
+            for facing in [Facing::SouthEast, Facing::NorthWest] {
+                let o = Oblique {
+                    facing,
+                    ..Oblique::of(around)
+                };
+                let name = format!("area{k}_{}_{}.png", area_label(path), facing.short());
+                views.add(&name, oblique(w, &o, &[])?);
+            }
+        }
+        Ok(views)
+    }
+
     /// The world folder's files, for a folder called `folder_name`.
     pub fn files(&self, folder_name: &str) -> Result<FileTree, crate::world::WorldError> {
         crate::world::render(
@@ -255,17 +292,33 @@ fn errors(d: &[Diagnostic]) -> bool {
     d.iter().any(Diagnostic::is_error)
 }
 
-/// Compiles the map of a checked program (which must have no errors). `Err` holds every
-/// diagnostic of the stage that failed (and the warnings before it).
+/// Compiles the map of a checked program (which must have no errors) on real terrain. `Err`
+/// holds every diagnostic of the stage that failed (and the warnings before it).
 pub fn compile(checked: &Checked, seed: u64) -> Result<Compiled, Vec<Diagnostic>> {
-    compile_with(checked, seed, &FlatGround)
+    compile_on(checked, seed, None)
 }
 
+/// [`compile`] on the given ground instead of terrain built for the map (tests use
+/// [`FlatGround`]).
 pub fn compile_with(
     checked: &Checked,
     seed: u64,
     ground: &dyn Ground,
 ) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_on(checked, seed, Some(ground))
+}
+
+/// [`compile`] on flat ground.
+pub fn compile_flat(checked: &Checked, seed: u64) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_on(checked, seed, Some(&FlatGround))
+}
+
+fn compile_on(
+    checked: &Checked,
+    seed: u64,
+    given: Option<&dyn Ground>,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let base: &dyn Ground = given.unwrap_or(&FlatGround);
     let exp = crate::expand::expand_map(checked, seed);
     let mut diags = exp.diagnostics;
     let Some(root) = exp.root else {
@@ -289,7 +342,7 @@ pub fn compile_with(
     if errors(&diags) {
         return Err(diags);
     }
-    let layout = match crate::layout::layout(&root, &builds, &initial, ground, seed) {
+    let mut layout = match crate::layout::layout(&root, &builds, &initial, base, seed) {
         Ok(l) => l,
         Err(d) => {
             diags.push(d);
@@ -300,6 +353,22 @@ pub fn compile_with(
     if errors(&diags) {
         return Err(diags);
     }
+    // The terrain, from the 2D layout; then every site stands on its ground.
+    let terrain;
+    let ground: &dyn Ground = match given {
+        Some(g) => g,
+        None => {
+            terrain = match crate::terrain::build(&layout, &initial, seed) {
+                Ok(t) => t,
+                Err(d) => {
+                    diags.extend(d);
+                    return Err(diags);
+                }
+            };
+            terrain.settle(&mut layout);
+            &terrain
+        }
+    };
     let name = match &root.kind {
         crate::expand::Kind::Component { name, .. } => name.clone(),
         _ => "map".into(),
@@ -363,12 +432,35 @@ pub fn write(compiled: &Compiled, out: &std::path::Path) -> Result<(), Box<dyn s
 /// (`.../emberwick/area` is "emberwick"), without sibling numbers.
 fn area_label(path: &str) -> String {
     let segs: Vec<&str> = path.split('/').collect();
-    let pick = match segs.as_slice() {
-        [.., parent, last] if last.starts_with("area") => parent,
-        [.., last] => last,
-        [] => &"",
-    };
-    pick.split('#').next().unwrap_or("").to_string()
+    // Landforms around an area (`mirefen/marsh/wetland/area`) aren't its name.
+    const WRAPPERS: [&str; 10] = [
+        "plateau",
+        "peak",
+        "pillar",
+        "wetland",
+        "sea",
+        "hill",
+        "mountain",
+        "marsh",
+        "shore",
+        "sea_stack",
+    ];
+    let mut segs = segs.as_slice();
+    if let [rest @ .., last] = segs
+        && last.starts_with("area")
+        && !rest.is_empty()
+    {
+        segs = rest;
+        while let [rest @ .., last] = segs
+            && WRAPPERS.contains(&last.split('#').next().unwrap_or(""))
+            && !rest.is_empty()
+        {
+            segs = rest;
+        }
+    }
+    segs.last()
+        .map_or("", |s| s.split('#').next().unwrap_or(""))
+        .to_string()
 }
 
 #[cfg(test)]
@@ -380,5 +472,6 @@ mod overlay_tests {
         assert_eq!(area_label("lamplighter/map/emberwick/area"), "emberwick");
         assert_eq!(area_label("lamplighter/map/area#2"), "map");
         assert_eq!(area_label("t/map/garden"), "garden");
+        assert_eq!(area_label("l/map/mirefen/marsh/wetland/area"), "mirefen");
     }
 }

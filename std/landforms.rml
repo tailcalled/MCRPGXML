@@ -1,0 +1,56 @@
+// The standard landforms: named shapes of land, built on the native terrain features
+// (`plateau`, `peak`, `pillar`, `basin`, `wetland`, `sea`, `ridge`, `channel`; see
+// docs/TERRAIN.md). Import with `import "std/landforms.rml";`.
+//
+// A landform is a container: what you write inside it stands on its top, and its shape blends
+// out into the land beyond its footprint. Around a whole `<area>` it shapes the area. Heights
+// are in blocks; the road beside a hill, a stack or a mountain runs at its top, so the road
+// climbs to meet it (at most 1 block per 3 of road; too steep is an error).
+//
+//     <hill rise={10}><village/></hill>          a village on a hill beside the road
+//     <sea_stack><lighthouse/></sea_stack>       a lighthouse on a sea stack
+//     <marsh><area>...</area></marsh>            a whole area of marsh, pools and reeds
+//     <shore sea="right"><area>...</area></shore> an area along the coast, the sea on its right
+//     <lake size={18x12}/>                        a lake beside the road
+//     <river/>                                    a river across the road, under a bridge
+
+// A broad, rounded hill whose top is `rise` blocks above the ordinary land.
+component hill(rise: int = 10, size: Size? = none,
+          children: [Area | Site | Building | Prop | Entity] = []) {
+    <plateau height={rise + 3} size={size}>{children}</plateau>
+}
+
+// A mountain: a summit `height` blocks above the sea, with long steep slopes.
+component mountain(height: int = 40, size: Size? = none,
+          children: [Area | Site | Building | Prop | Entity] = []) {
+    <peak height={height} size={size}>{children}</peak>
+}
+
+// A sea stack: a sheer rock column standing out of the shallows, `height` above the sea.
+component sea_stack(height: int = 20, size: Size? = none,
+          children: [Area | Site | Building | Prop | Entity] = []) {
+    <pillar height={height} size={size}>{children}</pillar>
+}
+
+// Marsh: low wet ground at the water's level, full of pools. Around an area it fills the area.
+component marsh(level: int = 1,
+          children: [Area | Site | Building | Prop | Entity] = []) {
+    <wetland level={level}>{children}</wetland>
+}
+
+// A coast: the sea on one side of the road (`sea`), behind a wavering shoreline.
+component shore(sea: Side = Side.right,
+          children: [Area | Site | Building | Prop | Entity] = []) {
+    <sea toward={sea}>{children}</sea>
+}
+
+// A lake beside the road, its water two blocks below the road.
+component lake(depth: int = 3, size: Size = 16x12) {
+    <basin depth={depth} size={size}/>
+}
+
+// A river across the road: it springs from the land on one side and runs to the other,
+// stepping down in pools, under a bridge where the road crosses.
+component river(width: int = 5, depth: int = 2) {
+    <channel width={width} depth={depth}/>
+}

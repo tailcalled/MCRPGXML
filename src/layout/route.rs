@@ -74,6 +74,8 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         let side = match side {
             Some(s) => Some(s),
             None if end.is_some() => Some(Side::Across),
+            // A river crosses the road.
+            None if is_crossing(&k) => Some(Side::Across),
             None if !k.loose => {
                 let s = if alternate % 2 == 0 {
                     Side::Left
@@ -355,6 +357,21 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         loose: false,
         at_owner: None,
     }
+}
+
+/// A `<channel>` (a river, through a component wrapper or not): it lies across the road.
+fn is_crossing(item: &Item<'_>) -> bool {
+    let mut it = item;
+    for _ in 0..64 {
+        if it.inst.kind == crate::expand::Kind::Native("channel".into()) {
+            return true;
+        }
+        match it.kids.as_slice() {
+            [k] => it = &k.item,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// A compass `facing` (fixed whatever side the item lands on), if it has one it can use.

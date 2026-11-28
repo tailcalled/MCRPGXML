@@ -200,13 +200,16 @@ if [[ -n "$MAP" ]]; then
     send "execute store result score #advance_time $LOADED_OBJECTIVE run gamerule advance_time"
     check advance_time_off "if score #advance_time $LOADED_OBJECTIVE matches 0"
 
-    # Load the ground (strips of 16 chunks: forceload takes at most 256 chunks per command)
+    # Load the ground (strips at most 256 chunks each: forceload takes no more per command)
     # and one chunk well outside it.
     read -r GX0 _ GZ0 <<<"$GROUND_MIN"
     read -r GX1 GY GZ1 <<<"$GROUND_MAX"
     OUTSIDE="$((GX1 + 200)) $GY $GZ0"
-    for ((x = GX0; x <= GX1; x += 256)); do
-        send "forceload add $x $GZ0 $((x + 255 < GX1 ? x + 255 : GX1)) $GZ1"
+    ZCHUNKS=$(( (GZ1 >> 4) - (GZ0 >> 4) + 1 ))
+    # (one chunk less than fits, as a strip that doesn't start on a chunk border spans one more)
+    STRIP=$(( 16 * (256 / ZCHUNKS > 1 ? 256 / ZCHUNKS - 1 : 1) ))
+    for ((x = GX0; x <= GX1; x += STRIP)); do
+        send "forceload add $x $GZ0 $((x + STRIP - 1 < GX1 ? x + STRIP - 1 : GX1)) $GZ1"
     done
     send "forceload add $((GX1 + 200)) $GZ0"
     check ground_loaded "if loaded $SPAWN if loaded $GROUND_MIN if loaded $GROUND_MAX"

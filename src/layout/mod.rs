@@ -21,10 +21,14 @@
 //! its variants (docs/LAYOUT.md).
 //!
 //! Everything random is keyed by tree path; every search has a hard cap; things that don't fit
-//! are errors saying how much is missing. The ground is behind [`ground::Ground`] (a flat
-//! stand-in for now). Only the initial state is placed ([`Initial`], the reactive seam).
+//! are errors saying how much is missing. Landforms (`<pillar>`, `<wetland>`...) are containers
+//! whose children stand on their top ([`landform`]). Layout is 2D: everything is placed at one
+//! stand level, and the terrain (`crate::terrain`) later moves each site to its ground. The
+//! ground is behind [`ground::Ground`]. Only the initial state is placed ([`Initial`], the
+//! reactive seam).
 
 pub mod ground;
+mod landform;
 mod marks;
 pub mod pack;
 mod route;
@@ -441,6 +445,10 @@ impl<'c> Measurer<'c> {
                     .collect();
                 vec![self.marker(inst, n, lines)]
             }
+            Kind::Native(n) if landform::form(n).is_some() => match landform::form(n) {
+                Some(form) => landform::items(self, inst, form),
+                None => Vec::new(),
+            },
             Kind::Native(n) if n == "area" || n == "map" => {
                 let kids = self.children_items(inst);
                 vec![self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))]

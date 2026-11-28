@@ -228,10 +228,16 @@ change sizes in v0 (vanilla blocks are always 1 × 1; a reactive `size` or `layo
 handled). The reactive stage will draw the other variants into the reserved space; layout keeps
 only the initial case's positions for now.
 
-**The ground** is behind `layout::ground::Ground` (`stand_y`, `paint`). The stand-in,
-`FlatGround`, is grass at y 64 over dirt and stone, gravel roads, and a two-block stone brick
-wall 8 blocks outside everything, so nobody walks off into the void. The terrain engine
-(`docs/proposals/terrain.md`) replaces it.
+**The ground** is behind `layout::ground::Ground` (`stand_y`, `surface_y`, `natural_y`,
+`water_y`, `site`, `paint`). Layout is 2D: everything is placed at one stand level, then the
+terrain engine (`src/terrain/`, docs/TERRAIN.md) is built from the layout and moves each site to
+the ground level it chose (`Terrain::settle`). `FlatGround` (grass at y 64, gravel roads, a low
+stone brick wall around the edge) is the stand-in tests use (`compile::compile_flat`).
+
+**Landforms** (`layout/landform.rs`): a native terrain feature with children is a container,
+packed like a placeholder plus 2 blocks of top all round (at least its `size`); around an area it
+is a pure wrapper; a childless `sea`, `wetland` or `ridge` takes no space; a childless `channel` (a
+river) lies across the road; other childless ones take their `size`.
 
 **Spawn** is on the road at the start of the route, facing east.
 
@@ -311,7 +317,7 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 
 ## Limits (v0)
 
-- Flat ground; `edge`, `relief`, `water`, `underground`, `approach` and `path` are ignored.
+- `underground`, `approach` and `path` are ignored (the terrain's limits: docs/TERRAIN.md).
 - Turns only in quarter steps, and areas never turn. A thing facing a spot keeps the turn
   decided before its container's second pass, so it may face slightly off the spot.
 - Nested areas sit beside the road like any other child; nothing connects them (no side path).

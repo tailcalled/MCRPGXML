@@ -1,0 +1,436 @@
+//! Terrain tests: properties of a small map with every landform (the route's gradient, stable
+//! water, things standing on the ground, landform tops, no way out past the barrier),
+//! determinism, the gradient error, how sites are levelled (soft, rounded, not a rectangle),
+//! and how far an edit reaches. Positions come from the layout and terrain under test.
+
+use super::grid::Grid;
+use super::shape::{NO_WATER, WaterKind};
+use super::*;
+use crate::build::Builds;
+use crate::check::check_str;
+use crate::layout::ground::FlatGround;
+use crate::world::BlockId;
+
+/// A map with a plateau holding things, a basin, a marsh area, a river with a forest edge, and
+/// a coast with a pillar.
+fn source(pillar: i32, plateau: i32) -> String {
+    format!(
+        r#"
+component tmap() {{
+    <map title="T" edge="cliffs">
+        <area length={{70}} biome="meadow">
+            <plateau height={{{plateau}}}>
+                <chest/>
+                <villager/>
+            </plateau>
+            <basin size={{12x8}}/>
+        </area>
+        <wetland>
+            <area length={{60}} biome="swamp">
+                <chest side="left"/>
+            </area>
+        </wetland>
+        <area length={{50}} edge="forest" biome="forest">
+            <channel/>
+        </area>
+        <sea toward="right">
+            <area length={{90}} biome="stony_shore">
+                <chest side="left"/>
+                <pillar height={{{pillar}}} side="right"><chest/></pillar>
+            </area>
+        </sea>
+    </map>
+}}
+"#
+    )
+}
+
+/// A landform's path and footprint (x/z).
+type Form = (String, (i32, i32), (i32, i32));
+
+struct Out {
+    terrain: Terrain,
+    world: crate::world::World,
+    spawn: BlockPos,
+    /// Leaves: path, kind, min corner.
+    leaves: Vec<(String, Thing, BlockPos)>,
+    /// Landforms: path, footprint min/max (x/z).
+    forms: Vec<Form>,
+}
+
+fn run(src: &str, seed: u64) -> Result<Out, Vec<Diagnostic>> {
+    run_checked(&check_str(src), seed)
+}
+
+fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Diagnostic>> {
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let exp = crate::expand::expand_map(checked, seed);
+    assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
+    let root = exp.root.expect("map");
+    let initial = Initial::new(&root);
+    let builds: Builds = crate::build::run(checked, exp.bags, &root, &initial);
+    let mut layout =
+        crate::layout::layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
+    assert_eq!(layout.errors(), 0, "{:?}", layout.diagnostics);
+    let terrain = build(&layout, &initial, seed)?;
+    terrain.settle(&mut layout);
+    let r = crate::realize::realize(&layout, &builds, &initial, &terrain, "m", "t", seed);
+    assert!(
+        r.diagnostics.iter().all(|d| !d.is_error()),
+        "{:?}",
+        r.diagnostics
+    );
+    let leaves = layout
+        .leaves()
+        .into_iter()
+        .map(|p| (p.path.to_string(), p.thing.clone(), p.min))
+        .collect();
+    let forms = layout
+        .root
+        .walk()
+        .into_iter()
+        .filter(|p| matches!(&p.inst.kind, Kind::Native(n) if features::form(n).is_some()))
+        .map(|p| {
+            let m = p.max();
+            (p.path.to_string(), (p.min.x, p.min.z), (m.x, m.z))
+        })
+        .collect();
+    Ok(Out {
+        terrain,
+        world: r.world,
+        spawn: layout.spawn,
+        leaves,
+        forms,
+    })
+}
+
+fn sample() -> Out {
+    run(&source(18, 12), 3).unwrap_or_else(|d| panic!("{d:?}"))
+}
+
+fn id_at(w: &crate::world::World, p: BlockPos) -> String {
+    w.block_state(w.get_block(p)).id().to_string()
+}
+
+#[test]
+fn the_road_never_climbs_faster_than_the_limit() {
+    let o = sample();
+    let route = &o.terrain.shaped().route;
+    assert!(route.len() > 200);
+    for w in route.windows(2) {
+        assert!((w[1].2 - w[0].2).abs() <= 1, "a jump in the road: {w:?}");
+    }
+    for i in 0..route.len() {
+        for j in i + 1..route.len().min(i + 60) {
+            let rise = (route[j].2 - route[i].2).abs() as f32 / 2.0;
+            let allowed = (j - i) as f32 / profile::RUN as f32 + 1.0;
+            assert!(rise <= allowed, "{i}..{j}: {rise} > {allowed}");
+        }
+    }
+    // The road on the ground: its blocks are the road's surface.
+    let g = &o.terrain.shaped().surface;
+    let deck = &o.terrain.shaped().deck;
+    for &(x, z, h) in route {
+        if deck.at(x, z) == NO_WATER {
+            assert_eq!(g.at(x, z), h / 2, "road column ({x}, {z})");
+        } else {
+            assert_eq!(deck.at(x, z), h / 2, "bridge at ({x}, {z})");
+        }
+    }
+}
+
+#[test]
+fn water_never_spills() {
+    let o = sample();
+    o.terrain.water_is_stable().unwrap();
+    let s = o.terrain.shaped();
+    let kinds = |k: WaterKind| s.water_kind.v.iter().filter(|&&w| w == k).count();
+    assert!(kinds(WaterKind::Sea) > 1000, "a sea");
+    assert!(kinds(WaterKind::Marsh) > 20, "marsh pools");
+    assert!(kinds(WaterKind::River) > 20, "a river");
+    assert!(kinds(WaterKind::Lake) > 10, "a lake");
+    assert!(s.deck.v.iter().any(|&d| d != NO_WATER), "a bridge");
+    // In the world: every water block is held on four sides and below.
+    let w = &o.world;
+    let mut checked = 0;
+    for i in 0..s.water.v.len() {
+        let top = s.water.v[i];
+        if top == NO_WATER {
+            continue;
+        }
+        let (x, z) = s.water.xz(i);
+        for y in s.surface.v[i] + 1..=top {
+            let p = BlockPos::new(x, y, z);
+            assert_eq!(id_at(w, p), "minecraft:water", "water at {p:?}");
+            for q in [
+                p.offset(1, 0, 0),
+                p.offset(-1, 0, 0),
+                p.offset(0, 0, 1),
+                p.offset(0, 0, -1),
+                p.offset(0, -1, 0),
+            ] {
+                assert_ne!(
+                    w.get_block(q),
+                    BlockId::AIR,
+                    "water at {p:?} spills into {q:?}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 1000);
+}
+
+#[test]
+fn things_stand_on_the_ground_and_on_landform_tops() {
+    let o = sample();
+    let w = &o.world;
+    for (path, thing, min) in &o.leaves {
+        let below = id_at(w, min.offset(0, -1, 0));
+        assert!(
+            below != "minecraft:air" && below != "minecraft:water",
+            "{path} ({thing:?}) at {min:?} stands on {below}"
+        );
+    }
+    // The plateau's chest is on its top: 12 above the sea.
+    let chest = o
+        .leaves
+        .iter()
+        .find(|(p, _, _)| p.contains("plateau") && p.ends_with("chest"))
+        .expect("the plateau's chest");
+    assert_eq!(chest.2.y, SEA_LEVEL + 12 + 1);
+    // The road beside the plateau runs at its top.
+    let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("plateau")).unwrap();
+    let route = &o.terrain.shaped().route;
+    for &(x, _, h) in route.iter().filter(|r| (lo.0..=hi.0).contains(&r.0)) {
+        assert_eq!(h, 2 * (SEA_LEVEL + 12), "road at x {x}");
+    }
+    // The pillar's chest too.
+    let chest = o
+        .leaves
+        .iter()
+        .find(|(p, _, _)| p.contains("pillar") && p.ends_with("chest"))
+        .expect("the pillar's chest");
+    assert_eq!(chest.2.y, SEA_LEVEL + 18 + 1);
+}
+
+#[test]
+fn nobody_walks_out_past_the_barrier() {
+    for seed in 0..4 {
+        no_way_out(&run(&source(18, 12), seed).unwrap());
+    }
+}
+
+#[test]
+fn the_lamplighter_map_has_no_way_out_and_still_water() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
+    let o = run_checked(&crate::check::check_path(&path), 0).unwrap();
+    o.terrain.water_is_stable().unwrap();
+    no_way_out(&o);
+}
+
+fn no_way_out(o: &Out) {
+    let (out, reached) = walk::escape(&o.terrain, &o.world, (o.spawn.x, o.spawn.z));
+    if let Some((x, z)) = out {
+        let s = o.terrain.shaped();
+        let mut map = String::new();
+        for zz in z - 6..=z + 6 {
+            for xx in x - 8..=x + 8 {
+                let i = s.surface.idx(xx, zz).unwrap();
+                let f = walk::feet_at(&o.terrain, &o.world, xx, zz).unwrap_or(0);
+                let band = s.strip.v[i] - s.band_start.v[i];
+                map.push_str(&format!(
+                    "{f:4}{}",
+                    if band > 0.0 {
+                        if band > shape::BAND_WIDTH { '#' } else { '+' }
+                    } else {
+                        ' '
+                    }
+                ));
+            }
+            map.push('\n');
+        }
+        panic!("a way out at ({x}, {z}) after {reached} columns:\n{map}");
+    }
+    // The road itself is all walkable from the spawn.
+    let s = o.terrain.shaped();
+    assert!(
+        reached > s.route.len() * 5,
+        "reached only {reached} columns"
+    );
+}
+
+#[test]
+fn biomes_follow_the_areas() {
+    let o = sample();
+    let w = &o.world;
+    let s = o.terrain.shaped();
+    let at = |x: i32, z: i32| {
+        let y = s.surface.at(x, z) + 1;
+        w.biome_name(w.get_biome(BlockPos::new(x, y, z)))
+            .to_string()
+    };
+    let r = &s.route;
+    assert_eq!(at(r[5].0, r[5].1), "minecraft:meadow");
+    let marsh = o.forms.iter().find(|f| f.0.ends_with("wetland")).unwrap();
+    let mx = (marsh.1.0 + marsh.2.0) / 2;
+    let rz = r.iter().find(|p| p.0 == mx).unwrap().1;
+    assert_eq!(at(mx, rz), "minecraft:swamp");
+    let last = r.last().unwrap();
+    assert_eq!(at(last.0 - 3, last.1), "minecraft:stony_shore");
+}
+
+#[test]
+fn terrain_is_deterministic_and_seeded() {
+    let a = sample();
+    let b = sample();
+    assert!(a.terrain.shaped().surface == b.terrain.shaped().surface);
+    assert!(a.terrain.shaped().water == b.terrain.shaped().water);
+    let files = |o: &Out| {
+        let level = crate::world::LevelSettings::adventure("t", 0, o.spawn);
+        let packs: [crate::datapack::Datapack; 0] = [];
+        crate::world::render(&o.world, &level, &packs, "w").unwrap()
+    };
+    assert!(files(&a) == files(&b), "same sources and seed, same bytes");
+    let c = run(&source(18, 12), 4).unwrap();
+    assert!(
+        a.terrain.shaped().surface != c.terrain.shaped().surface,
+        "the seed matters"
+    );
+}
+
+#[test]
+fn a_climb_too_steep_is_an_error_saying_what_is_missing() {
+    let src = r#"
+component tmap() {
+    <map title="T">
+        <area length={40}>
+            <plateau height={8} side="left"><chest/></plateau>
+            <pillar height={40} side="left"><chest/></pillar>
+        </area>
+    </map>
+}
+"#;
+    let e = run(src, 0).err().expect("too steep");
+    assert!(e[0].message.contains("too steep"), "{}", e[0].message);
+    assert!(e[0].notes.iter().any(|n| n.contains("more blocks of road")));
+}
+
+/// Levels one site on a sloping synthetic heightfield.
+fn level_on_slope(seed: u64) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
+    let (w, d) = (60usize, 50usize);
+    let mut h = Grid::new(0, 0, w, d, 0.0f32);
+    for i in 0..w * d {
+        let (x, z) = h.xz(i);
+        h.v[i] = 70.0 + 0.6 * x as f32 + 0.1 * z as f32;
+    }
+    let before = h.clone();
+    let hi = Grid {
+        v: h.v.iter().map(|v| v.round() as i32).collect(),
+        ..h.like(0)
+    };
+    let site = SiteIn {
+        path: Path(vec!["s".into()]),
+        min: (24, 20),
+        max: (33, 27),
+        single: false,
+    };
+    let mut occ = h.like(false);
+    let (plan, road, channel) = (h.like(NO_WATER), h.like(0u8), h.like(NO_WATER));
+    let sg = shape::level_sites(
+        &mut h,
+        &hi,
+        &plan,
+        &road,
+        &channel,
+        &mut occ,
+        std::slice::from_ref(&site),
+        seed,
+    );
+    (before, h, sg[&site.path], site)
+}
+
+#[test]
+fn a_site_gets_a_soft_rounded_level_not_a_rectangular_pad() {
+    let (before, after, sg, site) = level_on_slope(11);
+    // The level that disturbs least: the median of the ground under it.
+    assert!(sg.natural_min < sg.floor_y - 1 && sg.floor_y - 1 < sg.natural_max);
+    // Inside the footprint the ground is (nearly) at that level.
+    for z in site.min.1..=site.max.1 {
+        for x in site.min.0..=site.max.0 {
+            assert!((after.at(x, z) - (sg.floor_y - 1) as f32).abs() < 0.5);
+        }
+    }
+    // Around it, the land eases back: no step steeper than the natural slope allows, at any
+    // distance (no sheer cut or wall at the outline).
+    let flat = (sg.floor_y - 1) as f32;
+    for z in site.min.1 - 12..=site.max.1 + 12 {
+        for x in site.min.0 - 12..=site.max.0 + 12 {
+            for (dx, dz) in [(1, 0), (0, 1)] {
+                let step = (after.at(x + dx, z + dz) - after.at(x, z)).abs();
+                assert!(step <= 2.0, "a {step}-block step at ({x}, {z})");
+            }
+        }
+    }
+    // Not a rectangle: at a given distance outside the footprint, some columns are levelled
+    // and some aren't (the outline is rounded and noisy, and the falloff is gradual).
+    let mut partial = 0;
+    for r in 1..=8 {
+        let ring: Vec<(i32, i32)> = (site.min.1 - r..=site.max.1 + r)
+            .flat_map(|z| (site.min.0 - r..=site.max.0 + r).map(move |x| (x, z)))
+            .filter(|&(x, z)| {
+                let dx = (site.min.0 - x).max(x - site.max.0);
+                let dz = (site.min.1 - z).max(z - site.max.1);
+                dx.max(dz) == r
+            })
+            .collect();
+        let level = ring
+            .iter()
+            .filter(|&&(x, z)| (after.at(x, z) - flat).abs() < 0.5)
+            .count() as f32
+            / ring.len() as f32;
+        if level > 0.05 && level < 0.95 {
+            partial += 1;
+        }
+    }
+    assert!(partial >= 2, "the levelled outline looks like a rectangle");
+    // Far away, the land is untouched.
+    assert_eq!(after.at(2, 2), before.at(2, 2));
+    assert_eq!(after.at(58, 48), before.at(58, 48));
+}
+
+#[test]
+fn an_edit_far_away_leaves_this_end_alone() {
+    // Changing the pillar at the far end of the route changes the road's climb toward it, so
+    // the land changes back to the last landform the road must meet (the plateau); beyond
+    // that it stays put, apart from rare one-block roundings where the global solve shifts by
+    // a hair.
+    let a = run(&source(18, 12), 3).unwrap();
+    let b = run(&source(24, 12), 3).unwrap();
+    let (_, lo, hi) = a
+        .forms
+        .iter()
+        .find(|f| f.0.ends_with("plateau"))
+        .unwrap()
+        .clone();
+    let (sa, sb) = (&a.terrain.shaped().surface, &b.terrain.shaped().surface);
+    let (mut total, mut changed) = (0, 0);
+    for z in lo.1 - 30..=hi.1 + 30 {
+        for x in sa.x0..=hi.0 {
+            total += 1;
+            if sa.at(x, z) != sb.at(x, z) {
+                changed += 1;
+            }
+        }
+    }
+    assert!(
+        changed * 100 <= total,
+        "{changed} of {total} columns changed near the plateau"
+    );
+}

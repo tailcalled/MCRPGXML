@@ -86,7 +86,8 @@ fn default_explain_is_small_and_its_hints_work() {
         .lines()
         .filter_map(|l| l.split_once("rmlc explain map.rml ").map(|(_, p)| p))
         .collect();
-    assert!(hints.len() > 10, "{out}");
+    // Collapsed subtrees each get a hint (landform wrappers around areas mean fewer of them).
+    assert!(hints.len() >= 8, "{out}");
     for p in hints {
         let more = explain::explain(&exp, &checked.program.sources, &opts(Some(p)))
             .unwrap_or_else(|e| panic!("{p}: {e}"));

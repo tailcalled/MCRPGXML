@@ -2,22 +2,27 @@
 // The players arrive at dusk on the hill road, meet Mira the chandler, get Oswin's lantern, and leave
 // through the east gate. There's a side quest for Pip's lost cat.
 
+import "std/landforms.rml";
 import "../lib/lamplight.rml";
 import "../lib/quests.rml";   // the gate and Mira talk about #the_road_dark
 
 component emberwick() {
     // An area's `layout` decides how its children are arranged. The default, "route", places them
     // in order along the road, like paragraphs down a page; `side` says which side each one is on.
-    <area biome="meadow" relief="gentle_hill" trees="sparse" length={110~140} gloom={0.0}>
+    <area biome="meadow" trees="sparse" length={110~140} gloom={0.0}>
 
         <arrival>
             <spawn_point facing="road"/>
             <signpost side="right">"Emberwick"</signpost>
         </arrival>
 
+        // The village stands on a hill: a landform is a container, and what it holds stands on
+        // its top. The road beside it climbs to the hilltop (the road's height comes from the
+        // landforms along it).
         // <village> is a standard component around <area layout="cluster">: it packs its children
         // around the first one (the square), biggest first, generates streets between them, and
         // turns buildings to face the nearest street.
+        <hill rise={8}>
         <village walls="palisade" style={lived_in}>
             <square id="village_square" surface="cobblestone">
                 <wayshrine lit/>
@@ -49,6 +54,7 @@ component emberwick() {
             // Reactive: the gate unlocks itself once the first quest step is done.
             <gate at="road_exit" locked={!#the_road_dark.lantern.done}/>
         </village>
+        </hill>
 
         // Just past the gate, the gloom begins. <group> adds nothing to the world; it sets
         // properties for what's inside it. Its default layout is "contents": its children join

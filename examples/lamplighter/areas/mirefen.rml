@@ -3,13 +3,17 @@
 // Hesper the fen-witch trades a Fen-Glass Lens for glowcaps, which the players need later.
 // The first cold wayshrine stands at the far end; lighting it lifts the area's gloom.
 
+import "std/landforms.rml";
 import "../lib/lamplight.rml";
 
 component mirefen() {
     // `gloom` depends on runtime state, so this area is reactive: the compiler builds its decor
     // both ways and swaps it when `cleansed` flips. Terrain shape never depends on runtime state;
     // only decor, light, water, entities and spawners can.
-    <area biome="swamp" relief="flat" water={0.45} trees="willow" style={fen_stilts}
+    // The whole area is a marsh: low wet ground at the water's level, full of pools. The road
+    // crosses it at the water's level.
+    <marsh>
+    <area biome="swamp" roughness={0.1} trees="willow" style={fen_stilts}
           length={140~180} path="boardwalk" gloom={if cleansed { 0.0 } else { 1.0 }}>
 
         // Wisps drift off the road; following them leads to a small dead end with a reward.
@@ -40,6 +44,7 @@ component mirefen() {
 
         <wayshrine on:lit={cleanse}/>
     </area>
+    </marsh>
 
     // The wayshrine's `lit` would stop at this component's boundary; `bubble` passes it on
     // to the map, which counts lamps.

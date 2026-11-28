@@ -1,0 +1,712 @@
+//! Painting the shaped terrain into the world: rock and soil by fields, water, the road,
+//! biomes, plants and trees, and the forest barrier.
+//!
+//! Surface materials come from fields, not from areas: steep columns are rock (a mix of stone,
+//! andesite and tuff), columns near water are sand or gravel (mud in a marsh), high ground is
+//! stone and then snow, and everything else is the biome's soil: grass on dirt, with patches.
+//! Biomes are written per 4x4 column cell, blended between areas along the route with a
+//! dithered, blotchy edge.
+//!
+//! Plants and trees keep off the road and site footprints but grow right up to them. Where an
+//! area's `edge` is forest, the barrier band is undergrowth and trunks too high to climb (no
+//! column lower than four blocks above the ground), and the scenery behind it is dense forest.
+
+use crate::version::registries::RegistryKind;
+use crate::world::{BlockBox, BlockId, BlockPos, World, WorldError};
+
+use super::features::{Edge, SEA_LEVEL};
+use super::grid::{Grid, smoothstep};
+use super::noise;
+use super::shape::{BAND_WIDTH, NO_WATER, Shaped, WaterKind};
+
+/// Leaves never decay (no log within reach is needed).
+const LEAVES: [&str; 4] = ["oak", "birch", "spruce", "dark_oak"];
+
+/// Interned blocks used while painting.
+struct Blocks {
+    stone: BlockId,
+    andesite: BlockId,
+    tuff: BlockId,
+    dirt: BlockId,
+    coarse: BlockId,
+    grass: BlockId,
+    podzol: BlockId,
+    sand: BlockId,
+    sandstone: BlockId,
+    gravel: BlockId,
+    mud: BlockId,
+    clay: BlockId,
+    moss: BlockId,
+    snow: BlockId,
+    water: BlockId,
+    planks: BlockId,
+    fence: BlockId,
+    short_grass: BlockId,
+    fern: BlockId,
+    lily: BlockId,
+    flowers: Vec<BlockId>,
+    logs: Vec<BlockId>,
+    leaves: Vec<BlockId>,
+    vines: [BlockId; 4],
+}
+
+impl Blocks {
+    fn new(world: &mut World) -> Result<Blocks, WorldError> {
+        let mut b = |s: &str| world.block_str(s);
+        Ok(Blocks {
+            stone: b("stone")?,
+            andesite: b("andesite")?,
+            tuff: b("tuff")?,
+            dirt: b("dirt")?,
+            coarse: b("coarse_dirt")?,
+            grass: b("grass_block[snowy=false]")?,
+            podzol: b("podzol[snowy=false]")?,
+            sand: b("sand")?,
+            sandstone: b("sandstone")?,
+            gravel: b("gravel")?,
+            mud: b("mud")?,
+            clay: b("clay")?,
+            moss: b("moss_block")?,
+            snow: b("snow_block")?,
+            water: b("water[level=0]")?,
+            planks: b("spruce_planks")?,
+            fence: b("spruce_fence")?,
+            short_grass: b("short_grass")?,
+            fern: b("fern")?,
+            lily: b("lily_pad")?,
+            flowers: [
+                "dandelion",
+                "poppy",
+                "azure_bluet",
+                "oxeye_daisy",
+                "cornflower",
+            ]
+            .iter()
+            .map(|f| b(f))
+            .collect::<Result<_, _>>()?,
+            logs: LEAVES
+                .iter()
+                .map(|t| b(&format!("{t}_log[axis=y]")))
+                .collect::<Result<_, _>>()?,
+            leaves: LEAVES
+                .iter()
+                .map(|t| b(&format!("{t}_leaves[persistent=true]")))
+                .collect::<Result<_, _>>()?,
+            vines: [
+                b("vine[north=true]")?,
+                b("vine[south=true]")?,
+                b("vine[east=true]")?,
+                b("vine[west=true]")?,
+            ],
+        })
+    }
+}
+
+/// The kind of tree a biome grows (an index into [`LEAVES`]), and how densely (trees per
+/// 4x4 cell), inside the playable strip.
+fn trees_of(biome: &str) -> (usize, f32) {
+    match biome {
+        "swamp" | "mangrove_swamp" => (0, 0.10),
+        "forest" | "flower_forest" => (1, 0.30),
+        "dark_forest" => (3, 0.40),
+        "taiga" | "snowy_taiga" | "old_growth_spruce_taiga" | "grove" => (2, 0.25),
+        "meadow" => (1, 0.03),
+        "plains" | "sunflower_plains" => (0, 0.05),
+        "stony_shore" | "beach" | "desert" | "badlands" | "stony_peaks" => (0, 0.0),
+        _ => (0, 0.06),
+    }
+}
+
+/// The biome a column gets: its area's, blended toward the next one along the route.
+pub fn biome_at(s: &Shaped, i: usize) -> &str {
+    let (a, b, t) = s.area_blend.v[i];
+    let (x, z) = s.surface.xz(i);
+    let n = noise::fbm(noise::sub(s.seed, "biome"), x as f32, z as f32, 20.0, 2) * 0.3;
+    let pick = if t + n > 0.5 { b } else { a };
+    let base = s
+        .areas
+        .get(pick as usize)
+        .map_or("plains", |a| a.biome.as_str());
+    if s.water_kind.v[i] == WaterKind::Sea && s.strip.v[i] > s.band_start.v[i] {
+        "ocean"
+    } else {
+        base
+    }
+}
+
+fn edge_of(s: &Shaped, i: usize) -> Edge {
+    if s.cliffness.v[i] >= 0.5 {
+        Edge::Cliffs
+    } else {
+        Edge::Forest
+    }
+}
+
+/// How steep the land is around a column, smoothed over a 5x5 square: the height range
+/// there over its width (about the gradient, in blocks per block).
+pub fn steepness(surface: &Grid<i32>, x: i32, z: i32) -> f32 {
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for dz in [-2, 0, 2] {
+        for dx in [-2, 0, 2] {
+            let h = surface.at(x + dx, z + dz);
+            lo = lo.min(h);
+            hi = hi.max(h);
+        }
+    }
+    (hi - lo) as f32 / 4.0
+}
+
+/// The steepest drop or rise to a neighbour, in blocks.
+pub fn slope(surface: &Grid<i32>, i: usize) -> i32 {
+    let h = surface.v[i];
+    surface
+        .neighbours(i)
+        .map(|j| (surface.v[j] - h).abs())
+        .max()
+        .unwrap_or(0)
+}
+
+/// A slab for a road block (`cobblestone` → `cobblestone_slab`), or mud brick.
+fn road_slab(block: &str) -> String {
+    let id = block.split('[').next().unwrap_or(block);
+    let alike = match id {
+        "gravel" | "andesite" => "andesite_slab",
+        "dirt_path" | "dirt" | "coarse_dirt" | "grass_block" | "rooted_dirt" | "mud" => {
+            "mud_brick_slab"
+        }
+        "sand" => "sandstone_slab",
+        "red_sand" => "red_sandstone_slab",
+        _ => "",
+    };
+    if !alike.is_empty() {
+        return alike.into();
+    }
+    let candidates = [
+        format!("{id}_slab"),
+        format!("{}_slab", id.trim_end_matches('s')),
+        format!("{}_slab", id.trim_end_matches("_planks")),
+    ];
+    candidates
+        .into_iter()
+        .find(|c| RegistryKind::Block.contains(c))
+        .unwrap_or_else(|| "mud_brick_slab".into())
+}
+
+/// Paints the terrain into `world`.
+pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
+    let b = Blocks::new(world)?;
+    let g = &s.surface;
+    let (w, d) = (g.w, g.d);
+    let lowest = g.v.iter().copied().min().unwrap_or(SEA_LEVEL);
+    let floor = (lowest - 6).max(world.min_y());
+    let k = |label: &str| noise::sub(s.seed, label);
+    let (k_rock, k_patch, k_plant, k_tree) = (k("rock"), k("patch"), k("plant"), k("tree"));
+
+    // Rock under everything, a chunk-sized box at a time.
+    let cw = w.div_ceil(16);
+    let mut chunk_low = vec![i32::MAX; cw * d.div_ceil(16)];
+    for cz in (0..d).step_by(16) {
+        for cx in (0..w).step_by(16) {
+            let mut low = i32::MAX;
+            for z in cz..(cz + 16).min(d) {
+                for x in cx..(cx + 16).min(w) {
+                    low = low.min(g.v[z * w + x]);
+                }
+            }
+            chunk_low[(cz / 16) * cw + cx / 16] = low - 4;
+            let (x0, z0) = g.xz(cz * w + cx);
+            let (x1, z1) = g.xz(((cz + 16).min(d) - 1) * w + (cx + 16).min(w) - 1);
+            if low - 4 >= floor {
+                world.fill(
+                    BlockBox::new(BlockPos::new(x0, floor, z0), BlockPos::new(x1, low - 4, z1)),
+                    b.stone,
+                )?;
+            }
+        }
+    }
+
+    let road_blocks: Vec<(BlockId, BlockId)> = s
+        .areas
+        .iter()
+        .map(|a| {
+            let top = world.block_str(&a.road_block).unwrap_or(b.gravel);
+            let slab = world
+                .block_str(&format!("{}[type=bottom]", road_slab(&a.road_block)))
+                .unwrap_or(b.stone);
+            (top, slab)
+        })
+        .collect();
+    let fallback_road = (b.gravel, b.stone);
+
+    for i in 0..w * d {
+        let (x, z) = g.xz(i);
+        let (fx, fz) = (x as f32, z as f32);
+        let top = g.v[i];
+        let water = s.water.v[i];
+        let kind = s.water_kind.v[i];
+        let st = slope(g, i);
+        let steep = steepness(g, x, z);
+        let biome = biome_at(s, i);
+        let rockn = noise::fbm(k_rock, fx, fz, 7.0, 2);
+        let patch = noise::fbm(k_patch, fx, fz, 9.0, 3);
+        let near_water = if water == NO_WATER {
+            let mut best = NO_WATER;
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    if let Some(j) = s.water.idx(x + dx, z + dz) {
+                        best = best.max(s.water.v[j]);
+                    }
+                }
+            }
+            best
+        } else {
+            NO_WATER
+        };
+        let rock = if rockn > 0.35 {
+            b.tuff
+        } else if rockn < -0.3 {
+            b.andesite
+        } else {
+            b.stone
+        };
+        let (surface, under) = if s.road.v[i] == 1 && s.deck.v[i] == NO_WATER {
+            let (a, _, _) = s.area_blend.v[i];
+            let rb = road_blocks
+                .get(a as usize)
+                .copied()
+                .unwrap_or(fallback_road)
+                .0;
+            (rb, b.dirt)
+        } else if water != NO_WATER {
+            let bed = match kind {
+                WaterKind::Marsh => {
+                    if patch > 0.0 {
+                        b.mud
+                    } else {
+                        b.clay
+                    }
+                }
+                WaterKind::River => {
+                    if patch > 0.2 {
+                        b.sand
+                    } else {
+                        b.gravel
+                    }
+                }
+                _ if biome == "stony_shore" => {
+                    if patch > -0.2 {
+                        b.gravel
+                    } else {
+                        b.stone
+                    }
+                }
+                _ => {
+                    if patch > 0.45 {
+                        b.gravel
+                    } else {
+                        b.sand
+                    }
+                }
+            };
+            (bed, if bed == b.sand { b.sandstone } else { b.dirt })
+        } else if st >= 3 || steep + 0.3 * patch > 1.3 {
+            (rock, rock)
+        } else if top > SEA_LEVEL + 70 {
+            (b.snow, b.stone)
+        } else if top > SEA_LEVEL + 52 {
+            (rock, rock)
+        } else if near_water != NO_WATER && top <= near_water + 2 {
+            match biome {
+                "swamp" | "mangrove_swamp" => (
+                    if patch > 0.3 {
+                        b.mud
+                    } else if patch < -0.4 {
+                        b.moss
+                    } else {
+                        b.grass
+                    },
+                    b.dirt,
+                ),
+                "stony_shore" => (if patch > 0.0 { b.gravel } else { b.stone }, b.stone),
+                _ if near_kind(s, x, z) == WaterKind::River => {
+                    (if patch > 0.0 { b.gravel } else { b.coarse }, b.dirt)
+                }
+                _ if near_kind(s, x, z) == WaterKind::Marsh => {
+                    (if patch > 0.2 { b.mud } else { b.grass }, b.dirt)
+                }
+                _ => (b.sand, b.sandstone),
+            }
+        } else {
+            match biome {
+                "stony_shore" | "stony_peaks" => {
+                    if patch > 0.35 {
+                        (b.gravel, b.stone)
+                    } else if patch > 0.1 {
+                        (rock, rock)
+                    } else if patch > -0.05 {
+                        (b.coarse, b.dirt)
+                    } else {
+                        (b.grass, b.dirt)
+                    }
+                }
+                "desert" | "beach" => (b.sand, b.sandstone),
+                "swamp" | "mangrove_swamp" => {
+                    if patch > 0.45 {
+                        (b.mud, b.dirt)
+                    } else if patch < -0.5 {
+                        (b.moss, b.dirt)
+                    } else {
+                        (b.grass, b.dirt)
+                    }
+                }
+                _ if steep + 0.3 * patch > 0.95 => (b.coarse, b.dirt),
+                _ if edge_of(s, i) == Edge::Forest
+                    && s.strip.v[i] > s.band_start.v[i]
+                    && patch > 0.1 =>
+                {
+                    (b.podzol, b.dirt)
+                }
+                _ => {
+                    if patch > 0.6 {
+                        (b.coarse, b.dirt)
+                    } else {
+                        (b.grass, b.dirt)
+                    }
+                }
+            }
+        };
+        // The column: rock, then three layers of subsoil, then the surface.
+        let low = chunk_low[((i / w) / 16) * cw + (i % w) / 16];
+        if low < top - 4 {
+            world.fill(
+                BlockBox::new(BlockPos::new(x, low + 1, z), BlockPos::new(x, top - 4, z)),
+                b.stone,
+            )?;
+        }
+        world.fill(
+            BlockBox::new(
+                BlockPos::new(x, (top - 3).max(floor), z),
+                BlockPos::new(x, top - 1, z),
+            ),
+            under,
+        )?;
+        world.set_block(BlockPos::new(x, top, z), surface)?;
+        if water != NO_WATER && water > top {
+            world.fill(
+                BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, water, z)),
+                b.water,
+            )?;
+        }
+        if s.road.v[i] == 1 && s.slab.v[i] {
+            let (a, _, _) = s.area_blend.v[i];
+            let sl = road_blocks
+                .get(a as usize)
+                .copied()
+                .unwrap_or(fallback_road)
+                .1;
+            world.set_block(BlockPos::new(x, top + 1, z), sl)?;
+        }
+        if s.deck.v[i] != NO_WATER {
+            let y = s.deck.v[i];
+            world.set_block(BlockPos::new(x, y, z), b.planks)?;
+            if s.road.v[i] != 1 {
+                world.set_block(BlockPos::new(x, y + 1, z), b.fence)?;
+            }
+        }
+    }
+
+    // Plants, trees, and the forest barrier.
+    let mut trees: Vec<(i32, i32, usize, u64)> = Vec::new();
+    for i in 0..w * d {
+        let (x, z) = g.xz(i);
+        let top = g.v[i];
+        let ds = s.strip.v[i];
+        let d0 = s.band_start.v[i];
+        let land = s.water.v[i] == NO_WATER && s.road.v[i] == 0 && s.deck.v[i] == NO_WATER;
+        if s.water.v[i] != NO_WATER && s.water_kind.v[i] == WaterKind::Marsh {
+            let wy = s.water.v[i];
+            if noise::unit(k_plant, x, z) < 0.07
+                && world.get_block(BlockPos::new(x, wy + 1, z)) == BlockId::AIR
+            {
+                world.set_block(BlockPos::new(x, wy + 1, z), b.lily)?;
+            }
+            continue;
+        }
+        if !land || s.occupied.v[i] {
+            continue;
+        }
+        let forest_edge = edge_of(s, i) == Edge::Forest;
+        if s.wall.v[i] != NO_WATER {
+            forest_wall(world, &b, x, top, s.wall.v[i], z, s.seed)?;
+            continue;
+        }
+        // In front of a forest wall, a fringe of low bushes (two blocks at most, so they never
+        // make a stair up the wall, which is at least four).
+        if forest_edge && ds >= d0 - 2.5 && ds < d0 && noise::unit(k_plant ^ 8, x, z) < 0.45 {
+            let h = 1 + (noise::hash(k_plant ^ 9, x, z) % 2) as i32;
+            world.fill(
+                BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, top + h, z)),
+                b.leaves[(noise::hash(k_plant ^ 10, x, z) % 2) as usize * 3],
+            )?;
+            continue;
+        }
+        // Trees: one candidate per 4x4 cell, jittered.
+        if (x - g.x0) % 4 == 0 && (z - g.z0) % 4 == 0 {
+            let h = noise::hash(k_tree, x, z);
+            let (jx, jz) = ((h & 3) as i32, ((h >> 2) & 3) as i32);
+            let (tx, tz) = (x + jx, z + jz);
+            if let Some(t) = g.idx(tx, tz) {
+                let biome = biome_at(s, t);
+                let (kind, mut p) = trees_of(biome);
+                let wild = s.strip.v[t] > s.band_start.v[t] + BAND_WIDTH;
+                let mut kind = kind;
+                if wild {
+                    if edge_of(s, t) == Edge::Forest {
+                        p = 0.6;
+                        kind = if noise::unit(k_tree ^ 1, tx, tz) < 0.3 {
+                            3
+                        } else {
+                            kind.max(1)
+                        };
+                    } else {
+                        p = if g.v[t] < SEA_LEVEL + 50 { 0.12 } else { 0.0 };
+                        kind = 2;
+                    }
+                }
+                // Trees stand in groves and clumps, with clearings between.
+                let grove = smoothstep(
+                    -0.35,
+                    0.35,
+                    noise::fbm(k_tree ^ 4, tx as f32, tz as f32, 40.0, 3),
+                );
+                let p = p * (0.15 + 1.7 * grove);
+                if noise::unit(k_tree ^ 2, tx, tz) < p && tree_spot_ok(s, t, tx, tz) {
+                    trees.push((tx, tz, kind, h));
+                }
+            }
+        }
+        // Ground cover.
+        let biome = biome_at(s, i);
+        let soil = world.get_block(BlockPos::new(x, top, z));
+        if soil != b.grass && soil != b.podzol && soil != b.moss {
+            continue;
+        }
+        let u = noise::unit(k_plant, x, z);
+        // Flowers grow in drifts, grass in patches.
+        let drift = smoothstep(
+            0.15,
+            0.55,
+            noise::fbm(k_plant ^ 5, x as f32, z as f32, 14.0, 2),
+        );
+        let tufts = 0.4
+            + 0.6
+                * smoothstep(
+                    -0.4,
+                    0.4,
+                    noise::fbm(k_plant ^ 6, x as f32, z as f32, 8.0, 2),
+                );
+        let (grass, flowers) = match biome {
+            "meadow" => (0.3, 0.12),
+            "swamp" | "mangrove_swamp" => (0.3, 0.0),
+            "forest" | "dark_forest" | "taiga" => (0.25, 0.02),
+            _ => (0.2, 0.05),
+        };
+        let (grass, flowers) = (grass * tufts, flowers * drift);
+        let above = BlockPos::new(x, top + 1, z);
+        if u < flowers {
+            let f = b.flowers[(noise::hash(k_plant ^ 3, x, z) % b.flowers.len() as u64) as usize];
+            world.set_block(above, f)?;
+        } else if u < flowers + grass {
+            let plant = if biome.contains("taiga") || (ds > d0 && forest_edge && u < 0.12) {
+                b.fern
+            } else {
+                b.short_grass
+            };
+            world.set_block(above, plant)?;
+        }
+    }
+    for (x, z, kind, h) in trees {
+        let Some(i) = g.idx(x, z) else { continue };
+        let swamp = matches!(biome_at(s, i), "swamp" | "mangrove_swamp");
+        tree(world, &b, x, g.v[i], z, kind, h, swamp)?;
+    }
+    Ok(())
+}
+
+fn near_kind(s: &Shaped, x: i32, z: i32) -> WaterKind {
+    for dz in -2..=2 {
+        for dx in -2..=2 {
+            if let Some(j) = s.water_kind.idx(x + dx, z + dz)
+                && s.water_kind.v[j] != WaterKind::None
+            {
+                return s.water_kind.v[j];
+            }
+        }
+    }
+    WaterKind::None
+}
+
+/// A tree needs dry, gentle ground with nothing placed or paved within reach of its crown.
+fn tree_spot_ok(s: &Shaped, i: usize, x: i32, z: i32) -> bool {
+    if s.water.v[i] != NO_WATER || slope(&s.surface, i) > 1 {
+        return false;
+    }
+    for dz in -3..=3 {
+        for dx in -3..=3 {
+            if let Some(j) = s.surface.idx(x + dx, z + dz) {
+                if s.occupied.v[j] || s.road.v[j] != 0 || s.deck.v[j] != NO_WATER {
+                    return false;
+                }
+                let ds = s.strip.v[j];
+                if ds >= s.band_start.v[j] - 1.0 && ds <= s.band_start.v[j] + BAND_WIDTH + 1.0 {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// A round-crowned tree: a trunk of 4 to 6 logs and a blob of leaves (vines in swamps).
+#[allow(clippy::too_many_arguments)]
+fn tree(
+    world: &mut World,
+    b: &Blocks,
+    x: i32,
+    ground: i32,
+    z: i32,
+    kind: usize,
+    h: u64,
+    swamp: bool,
+) -> Result<(), WorldError> {
+    let height = 4 + ((h >> 8) % 3) as i32 + if kind == 3 { 1 } else { 0 };
+    let top = ground + height;
+    for y in ground + 1..=top {
+        world.set_block(BlockPos::new(x, y, z), b.logs[kind])?;
+    }
+    let leaf = b.leaves[kind];
+    let layers: [(i32, i32); 4] = [(-2, 2), (-1, 2), (0, 1), (1, 1)];
+    for (k, &(dy, r)) in layers.iter().enumerate() {
+        let y = top + dy;
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let corner = dx.abs() == r && dz.abs() == r;
+                let bit = (h >> (16 + ((k as i32 * 25 + (dz + 2) * 5 + dx + 2) % 40))) & 1;
+                if corner && (r == 1 || bit == 0) {
+                    continue;
+                }
+                let p = BlockPos::new(x + dx, y, z + dz);
+                if world.get_block(p) == BlockId::AIR {
+                    world.set_block(p, leaf)?;
+                }
+                // Vines hang from the outer leaves of swamp trees.
+                if swamp && dy == -2 && (dx.abs() == r || dz.abs() == r) && bit == 1 {
+                    let (ox, oz, v) = if dx.abs() == r {
+                        (dx.signum(), 0, if dx > 0 { b.vines[3] } else { b.vines[2] })
+                    } else {
+                        (0, dz.signum(), if dz > 0 { b.vines[0] } else { b.vines[1] })
+                    };
+                    let len = 1 + ((h >> (k * 3 + 5)) % 3) as i32;
+                    for dl in 0..len {
+                        let q = BlockPos::new(x + dx + ox, y - dl, z + dz + oz);
+                        if world.get_block(q) != BlockId::AIR || q.y <= ground + 1 {
+                            break;
+                        }
+                        world.set_block(q, v)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The forest barrier at one column: leaves from the ground up to 4 to 7 blocks, with a trunk
+/// rising through them now and then, and a crown layer on top.
+fn forest_wall(
+    world: &mut World,
+    b: &Blocks,
+    x: i32,
+    ground: i32,
+    top: i32,
+    z: i32,
+    seed: u64,
+) -> Result<(), WorldError> {
+    let k = noise::sub(seed, "forest_wall");
+    let height = top - ground;
+    let kind = if noise::unit(k ^ 7, x, z) < 0.35 {
+        3
+    } else {
+        0
+    };
+    // Every so often a tree: its trunk rises through the thicket into a crown above it.
+    let trunk = noise::unit(k ^ 9, x, z) < 0.12;
+    let height = height
+        + if trunk {
+            2 + (noise::hash(k ^ 11, x, z) % 3) as i32
+        } else {
+            0
+        };
+    let fill = if trunk { b.logs[kind] } else { b.leaves[kind] };
+    world.fill(
+        BlockBox::new(
+            BlockPos::new(x, ground + 1, z),
+            BlockPos::new(x, ground + height, z),
+        ),
+        fill,
+    )?;
+    if trunk {
+        let crown = ground + height;
+        for (dy, r) in [(-1i32, 2i32), (0, 2), (1, 1), (2, 1)] {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() == r && dz.abs() == r {
+                        continue;
+                    }
+                    let p = BlockPos::new(x + dx, crown + dy, z + dz);
+                    if world.get_block(p) == BlockId::AIR {
+                        world.set_block(p, b.leaves[kind])?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes biomes per 4x4 column cell (the game's biome resolution), from the cell's middle
+/// column, over the height range around the ground and water there.
+pub fn biomes(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
+    let g = &s.surface;
+    let (w, d) = (g.w, g.d);
+    // Cells aligned to the world's 4-block biome grid.
+    let (bx0, bz0) = (g.x0.div_euclid(4) * 4, g.z0.div_euclid(4) * 4);
+    let (x1, z1) = g.xz(w * d - 1);
+    for cz in (bz0..=z1).step_by(4) {
+        for cx in (bx0..=x1).step_by(4) {
+            let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+            for z in cz..cz + 4 {
+                for x in cx..cx + 4 {
+                    if let Some(i) = g.idx(x, z) {
+                        lo = lo.min(g.v[i]);
+                        hi = hi.max(g.v[i]).max(s.water.v[i]);
+                    }
+                }
+            }
+            if lo == i32::MAX {
+                continue;
+            }
+            let Some(i) = g.idx((cx + 2).clamp(g.x0, x1), (cz + 2).clamp(g.z0, z1)) else {
+                continue;
+            };
+            let id = world.biome(biome_at(s, i));
+            let y0 = (lo - 8).max(world.min_y());
+            let y1 = (hi + 24).min(world.max_y() - 1);
+            world.fill_biome(
+                BlockBox::new(BlockPos::new(cx, y0, cz), BlockPos::new(cx + 3, y1, cz + 3)),
+                id,
+            )?;
+        }
+    }
+    Ok(())
+}
