@@ -12,8 +12,9 @@
 //! boxes and their marks, entity yaw, and marker signs.
 //!
 //! Only the initial state is drawn (the reactive stage will draw the variants; see
-//! [`crate::reactive`]). Runtime scripts aren't compiled yet: the datapack only has a load
-//! function that marks the map as loaded.
+//! [`crate::reactive`]). The datapack gets the load, tick and player-placing functions here;
+//! the runtime scripts (`crate::script`) are added to it afterwards, and the click boxes they
+//! need (interaction entities over elements with `use`/`talk` handlers) are placed here.
 
 use std::collections::BTreeMap;
 
@@ -26,6 +27,7 @@ use crate::layout::ground::Ground;
 use crate::layout::{Layout, Placed, Thing};
 use crate::reactive::Initial;
 use crate::rng::Rng;
+use crate::script::Interaction;
 use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
 use crate::version::block_states::rotate;
@@ -136,6 +138,8 @@ struct Realizer<'c> {
     drawn: Vec<Drawn>,
     marks: BTreeMap<(Path, String), BlockPos>,
     diags: Vec<Diagnostic>,
+    /// The map element (for errors about generated things).
+    root_span: crate::syntax::source::Span,
 }
 
 /// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
@@ -149,6 +153,21 @@ pub fn realize(
     title: &str,
     seed: u64,
 ) -> Realized {
+    realize_with(layout, builds, initial, ground, name, title, seed, &[])
+}
+
+/// [`realize`], also placing the scripts' click boxes (interaction entities).
+#[allow(clippy::too_many_arguments)]
+pub fn realize_with(
+    layout: &Layout<'_>,
+    builds: &Builds,
+    initial: &Initial,
+    ground: &dyn Ground,
+    name: &str,
+    title: &str,
+    seed: u64,
+    interactions: &[Interaction],
+) -> Realized {
     let map = layout.root.inst;
     let biome = prop_id(map, "biome").unwrap_or_else(|| "plains".into());
     let mut r = Realizer {
@@ -160,6 +179,7 @@ pub fn realize(
         drawn: Vec::new(),
         marks: BTreeMap::new(),
         diags: Vec::new(),
+        root_span: map.span,
     };
     let (lo, hi) = layout.ground;
     let roads: Vec<Vec<BlockPos>> = layout
@@ -185,6 +205,9 @@ pub fn realize(
     }
     for p in &nodes {
         r.leaf(p);
+    }
+    for i in interactions {
+        r.interaction(i);
     }
 
     let mut level = LevelSettings::adventure(title, seed, layout.spawn);
@@ -222,7 +245,7 @@ fn datapack(ns: &str, title: &str, spawn: BlockPos, yaw: f32) -> Result<Datapack
     let mut pack = Datapack::new(ns, &format!("{title} (compiled by rmlc)"));
     let mut load = Function::new();
     load.comment("Runs when the world loads and on /reload (#minecraft:load).")
-        .comment("Handlers aren't compiled yet (layout v0): this only marks the map as loaded.")
+        .comment("Marks the map as loaded; the runtime scripts' setup follows.")
         .cmd(format!(
             "scoreboard objectives add {} dummy",
             loaded_objective(ns)
@@ -531,6 +554,22 @@ impl Realizer<'_> {
             id,
             line: None,
         });
+    }
+
+    /// A click box over an element with `use`/`talk` handlers (see `crate::script`).
+    fn interaction(&mut self, i: &Interaction) {
+        let mut r = self.rng.fork_path(i.path.segments()).fork("interaction");
+        let mut e = Entity::new("interaction", i.pos, r.uuid())
+            .tagged(&self.ns)
+            .tagged(&i.tag);
+        e.hitbox = Some(i.hitbox);
+        e.persistent = true;
+        if let Err(err) = self.world.add_entity(e) {
+            self.diags.push(Diagnostic::error(
+                self.root_span,
+                format!("can't place the click box of {}: {err}", i.path),
+            ));
+        }
     }
 
     fn marker(&mut self, p: &Placed<'_>, name: &str, text: &[String]) {

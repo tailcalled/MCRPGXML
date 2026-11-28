@@ -1,0 +1,74 @@
+// A small map that exercises the runtime script compiler on the real server:
+//     scripts/smoke-test.sh --map tests/maps/script_probe.rml --use \
+//         --call script_probe:script_probe/go --expect ...
+// (the full command is in docs/SCRIPT.md). `tests/script_probe.rs` runs the same steps in the
+// compiler's test interpreter, so both must agree.
+
+// Pulling the lever emits `pulled` out of the lever component; the room's binding counts it,
+// a line of dialogue follows, and `bubble` passes the event on to the map.
+component probe_lever() -> Prop {
+    <lever on:use={pull}/>
+
+    fn pull() {
+        emit pulled(2);
+    }
+}
+
+component probe_room() {
+    <area length={20}>
+        <probe_lever on:pulled={count}/>
+        <villager ref="mira" name="Mira" ai={false}/>
+    </area>
+
+    state pulls: int = 0;
+
+    fn count(n: int) {
+        pulls += n;
+        mira: "Two more.";
+        pulls += 100;
+    }
+
+    bubble pulled;
+}
+
+component script_probe() {
+    <map title="Script Probe">
+        <quest id="probe" title="Probe" active>
+            <step key="sum" done={total >= 10}>"Sum to ten."</step>
+        </quest>
+        <probe_room/>
+    </map>
+
+    state total: int = 0;
+    state x: real = 1.5;
+    state branch: int = 0;
+    state waited: int = 0;
+    state heard: int = 0;
+
+    on pulled(n: int) {
+        heard += n;
+    }
+
+    // Loops, real arithmetic, an if chain, text, and a call that waits.
+    pub fn go() {
+        for i in 1..5 {
+            total += i;
+        }
+        x = x * 2.25 - 0.4;
+        if total > 100 {
+            branch = 1;
+        } else if total == 10 {
+            branch = 2;
+        } else {
+            branch = 3;
+        }
+        party.say("total {total}, x {x}");
+        slow();
+        waited += 1;
+    }
+
+    fn slow() {
+        wait 10t;
+        waited = 10;
+    }
+}

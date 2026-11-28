@@ -151,3 +151,30 @@ fn players_are_placed_exactly_at_the_spawn() {
         c.level.game_rules
     );
 }
+
+/// The datapack `examples/tiny` compiles to: every function and advancement except
+/// `player/place` (it holds the spawn's coordinates, which come from layout), concatenated.
+/// To update deliberately: `UPDATE_GOLDEN=1 cargo test --test build_examples`.
+#[test]
+fn tiny_datapack_matches_golden() {
+    let c = build("examples/tiny/map.rml", 0);
+    let files = c.pack.render().unwrap();
+    let mut out = String::new();
+    for p in files.paths() {
+        let script = p.ends_with(".mcfunction") || p.contains("/advancement/");
+        if !script || p.ends_with("player/place.mcfunction") {
+            continue;
+        }
+        out.push_str(&format!("=== {p}\n"));
+        out.push_str(std::str::from_utf8(files.get(p).unwrap()).unwrap());
+    }
+    let golden = example("tests/golden/tiny_datapack.txt");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &out).expect("write golden");
+    }
+    let want = std::fs::read_to_string(&golden).expect("golden file (UPDATE_GOLDEN=1 writes it)");
+    assert!(
+        out == want,
+        "the compiled datapack changed; if intended, run with UPDATE_GOLDEN=1\n--- got ---\n{out}"
+    );
+}

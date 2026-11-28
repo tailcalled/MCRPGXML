@@ -13,8 +13,9 @@ Status: **design phase.** The language is being worked out against a draft adven
 `examples/lamplighter/`; the notes are in `docs/LANGUAGE.md`. The compiler (`src/`) has a
 working parser (`rmlc parse`), resolver and type checker (`rmlc check`), component expansion
 (`rmlc explain`), and a first build pipeline (`rmlc build`: `build` scripts, layout v0 on flat
-ground, placeholders drawn as markers; verified on the server). Terrain (see
-`docs/proposals/terrain.md`), reactive variants and the script compiler come next.
+ground, placeholders drawn as markers, and a runtime script compiler v0: state, `use`/`talk`/
+`start`/custom events, waits, dialogue, quest steps; `docs/SCRIPT.md`; verified on the server).
+Terrain (see `docs/proposals/terrain.md`) and reactive variants come next.
 The semantics are provisional and should follow what is natural to implement (user): propose
 language changes when something is awkward. The compiler **does type-check**: types guide
 resolution (what `<chest/>` means in a slot, string literals as enums/block ids). "Lenient"
@@ -87,6 +88,7 @@ scripts/gen-registries.sh                                 # regenerate data/26.3
 cargo run -- build examples/tiny/map.rml --out out/tiny [--seed N]  # compile a map to a world folder
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
 scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.3 server
+#   with --map: --use / --call ID / --expect COND run script functions and wait for conditions (docs/SCRIPT.md, "Testing")
 scripts/play.sh [MAP] [--creative]                         # user play-testing: build MAP (default tiny), run the server in the foreground; connect to localhost
 cargo run -- render examples/tiny/map.rml --out out/render/  # build a map in memory and draw it (top.png, oblique.png); or --demo; look with Read
 ```
@@ -105,6 +107,7 @@ one per line), or a single `<path>`; `--depth N|all` widens the default view.
 - `docs/ARCHITECTURE.md`: compiler pipeline and modules
 - `docs/GRAMMAR.md`: the grammar the parser implements (precedence, decisions, notes for the type checker)
 - `docs/CHECKER.md`: how resolution and type checking work, what is not checked yet, open language questions
+- `docs/SCRIPT.md`: the runtime script compiler: naming, events, continuations, what is supported
 - `docs/LAYOUT.md`: `build` scripts, layout v0, realize, and their open questions
 - `docs/EXPANSION.md`: how component expansion works (properties, randomness, provenance), open questions
 - `docs/proposals/`: design proposals under discussion (terrain)

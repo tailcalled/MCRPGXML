@@ -1,0 +1,1040 @@
+//! Statements: one unit (a function of one component instance) becomes mcfunction, in
+//! continuation-passing style.
+//!
+//! Every generated function ends in an explicit `return`, so `return run function X` always
+//! returns X's result and ends the caller there. Control flow uses that:
+//!
+//! - `if c { A } else { B }; REST`: `REST` becomes a function `J` (unless it is empty); each
+//!   branch is a function ending in a jump to `J`, run by `execute if <c> run return run
+//!   function <branch>`; the `else` follows inline. Conditions after the first are only
+//!   evaluated when the earlier ones failed.
+//! - `while c { BODY }; REST`: a loop function testing `c`, running `BODY` (which jumps back to
+//!   the loop) or else `REST`. `for i in a..b` is a `while` over a counter.
+//! - `wait d; REST`: `schedule function <resume> <d>t append`, then return. `<resume>` runs
+//!   `REST` as the player who started the function (tagged), or as the server if they left.
+//!   `wait until c` polls every tick the same way. Dialogue lines wait for their read time.
+//! - Calling a function that waits: the caller's `REST` becomes a continuation, registered as a
+//!   numbered *site* of the callee; the callee's epilogue (`.end`) resumes the site it was
+//!   called from.
+//!
+//! A function that can wait has a `running` flag: events and `fork` don't start it again while
+//! it runs (docs/SCRIPT.md, "Concurrency").
+
+use std::collections::BTreeMap;
+
+use super::ir::{self, Emitter, Ir, Num};
+use super::lower::{Local, Lx, RVal};
+use super::names::Names;
+use super::text::{self, Piece};
+use super::{Compiler, Decl, Slot, Unit, UnitKey, Unsup};
+use crate::check::NameRef;
+use crate::check::types::FnRef;
+use crate::datapack::{Function, ResourceId};
+use crate::expand::Value;
+use crate::syntax::ast::{self, AssignOp, Block, Expr, ExprKind, Speaker, Stmt, StmtKind};
+use crate::version::commands::{self as cmd, TextPart, TitleKind};
+use crate::version::registries::RegistryKind;
+
+/// Players within this many blocks of a speaker read their lines.
+pub const SPEECH_RADIUS: u32 = 32;
+
+/// How long a dialogue line waits, in ticks: one second plus a tick per character (about 20
+/// characters a second), at most ten seconds.
+pub fn read_ticks(chars: usize) -> u32 {
+    (20 + chars as u32).min(200)
+}
+
+/// Where a block goes when it falls off its end.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Cont {
+    /// The end of the function.
+    Finish,
+    /// Jump to this function.
+    Jump(ResourceId),
+}
+
+/// The lowering context of a [`Gen`], borrowing only its fields (so `self.c` stays free).
+macro_rules! lx {
+    ($g:expr) => {
+        Lx {
+            inst: &$g.key.inst,
+            file: $g.decl.file,
+            scope: &$g.scope,
+            unit: Some(&$g.key),
+        }
+    };
+}
+
+struct Gen<'g, 'a> {
+    c: &'g mut Compiler<'a>,
+    key: UnitKey,
+    unit: Unit,
+    decl: Decl<'a>,
+    names: Names,
+    scope: Vec<(String, Local)>,
+    blocks: Vec<(ResourceId, Function)>,
+    counters: BTreeMap<&'static str, usize>,
+    lets: BTreeMap<String, usize>,
+}
+
+impl<'a> Compiler<'a> {
+    /// Compiles one unit (and queues the units it calls).
+    pub fn compile_unit(&mut self, key: &UnitKey) {
+        let (Some(unit), Some(decl)) = (
+            self.units.get(key).cloned(),
+            self.decl(&key.inst, &key.member),
+        ) else {
+            return;
+        };
+        let mut scope = self.param_scope(key, &decl);
+        for (name, slot) in &unit.params {
+            if let Slot::Var(h, n) = slot {
+                scope.push((name.clone(), Local::Var(h.clone(), *n)));
+            }
+        }
+        let names = self.names.clone();
+        let mut g = Gen {
+            c: self,
+            key: key.clone(),
+            unit: unit.clone(),
+            decl,
+            names,
+            scope,
+            blocks: Vec::new(),
+            counters: BTreeMap::new(),
+            lets: BTreeMap::new(),
+        };
+        let mut f = Function::new();
+        f.comment(&format!("{} of <{}>", unit.what, key.inst));
+        if !key.elems.is_empty() {
+            let e: Vec<String> = key.elems.iter().map(|p| p.to_string()).collect();
+            f.comment(&format!("with element(s): {}", e.join(", ")));
+        }
+        if unit.is_async {
+            f.comment("Can wait: runs in pieces. Remember who started it, and that it is running.");
+            let running = g.names.var(&unit.path, "running");
+            f.cmd(cmd::score_set(&running.name, &running.obj, 1));
+            let tag = g.names.player_tag(&unit.path);
+            f.cmd(cmd::tag_remove(cmd::ALL_PLAYERS, &tag));
+            f.cmd(cmd::tag_add("@s[type=minecraft:player]", &tag));
+        }
+        g.block(&decl.body.stmts, &mut f, &Cont::Finish);
+        let blocks = std::mem::take(&mut g.blocks);
+        self.emit_fn(unit.id.clone(), f);
+        for (id, b) in blocks {
+            self.emit_fn(id, b);
+        }
+    }
+}
+
+impl<'g, 'a> Gen<'g, 'a> {
+    fn new_block(&mut self, kind: &'static str) -> ResourceId {
+        let n = self.counters.entry(kind).or_insert(0);
+        *n += 1;
+        self.names.id(&format!("{}.{kind}{n}", self.unit.path))
+    }
+
+    fn emitter(&self, uses_call: bool) -> Emitter<'_> {
+        let mut e = Emitter::new(&self.names);
+        if uses_call {
+            e.scope = Some(self.unit.path.clone());
+        }
+        e
+    }
+
+    /// The function a continuation names.
+    fn target(&self, k: &Cont) -> ResourceId {
+        match k {
+            Cont::Jump(id) => id.clone(),
+            Cont::Finish => self.names.id(&format!("{}.end", self.unit.path)),
+        }
+    }
+
+    /// Ends a block: jump to `k`, or finish the function.
+    fn cont(&self, f: &mut Function, k: &Cont) {
+        match k {
+            Cont::Finish if !self.unit.is_async => {
+                f.cmd(cmd::return_value(1));
+            }
+            k => {
+                f.cmd(cmd::return_run(&cmd::call(&self.target(k).to_string())));
+            }
+        }
+    }
+
+    /// `REST` as a continuation: `k` itself when there is nothing left.
+    fn rest_cont(&mut self, rest: &'a [Stmt], k: &Cont, why: &str) -> Cont {
+        if rest.is_empty() {
+            return k.clone();
+        }
+        let id = self.new_block("k");
+        let mut f = Function::new();
+        f.comment(&format!("{} continues here ({why}).", self.unit.what));
+        self.block(rest, &mut f, k);
+        self.blocks.push((id.clone(), f));
+        Cont::Jump(id)
+    }
+
+    /// Leaves a statement out: a warning at the source, and a comment in the output.
+    fn skip(&mut self, f: &mut Function, u: &Unsup) {
+        f.comment(&format!(
+            "(left out: {} isn't supported at runtime yet)",
+            u.what
+        ));
+        self.c.unsupported(u);
+    }
+
+    /// A comment naming the statement: its first source line and location.
+    fn note(&self, f: &mut Function, s: &Stmt) {
+        let src = self.c.src(s.span);
+        let first = src.lines().next().unwrap_or("").trim();
+        let mut shown: String = first.chars().take(80).collect();
+        if first.chars().count() > 80 || src.lines().nth(1).is_some() {
+            shown.push_str(" ...");
+        }
+        f.comment(&format!("{shown}  ({})", self.c.loc(s.span)));
+    }
+
+    fn block(&mut self, stmts: &'a [Stmt], f: &mut Function, k: &Cont) {
+        let mark = self.scope.len();
+        self.block_inner(stmts, f, k);
+        self.scope.truncate(mark);
+    }
+
+    fn block_inner(&mut self, stmts: &'a [Stmt], f: &mut Function, k: &Cont) {
+        for (i, s) in stmts.iter().enumerate() {
+            let rest = &stmts[i + 1..];
+            if !matches!(s.kind, StmtKind::Error) {
+                self.note(f, s);
+            }
+            match &s.kind {
+                StmtKind::Let { name, value, .. } => self.let_(&name.name, value, f),
+                StmtKind::Assign { target, op, value } => self.assign(target, *op, value, f),
+                StmtKind::Expr(e) => {
+                    if self.call_stmt(e, rest, f, k) {
+                        return;
+                    }
+                }
+                StmtKind::If {
+                    branches,
+                    else_body,
+                } => {
+                    if self.if_(branches, else_body.as_ref(), rest, f, k) {
+                        return;
+                    }
+                }
+                StmtKind::While { cond, body } => {
+                    if self.while_(cond, body, rest, f, k) {
+                        return;
+                    }
+                }
+                StmtKind::For { var, iter, body } => {
+                    if self.for_(&var.name, iter, body, rest, f, k) {
+                        return;
+                    }
+                }
+                StmtKind::Return(v) => {
+                    self.ret(v.as_ref(), f);
+                    return;
+                }
+                StmtKind::Wait(d) => {
+                    if self.wait(d, rest, f, k) {
+                        return;
+                    }
+                }
+                StmtKind::WaitUntil(c) => {
+                    if self.wait_until(c, rest, f, k) {
+                        return;
+                    }
+                }
+                StmtKind::Say { speaker, line } => {
+                    if self.say(s, speaker, line, rest, f, k) {
+                        return;
+                    }
+                }
+                StmtKind::Emit { event, args } => self.emit(s, &event.name, args.as_deref(), f),
+                StmtKind::Fork(e) => self.fork(e, f),
+                StmtKind::Choose(_) => self.skip(f, &Unsup::new(s.span, "`choose`")),
+                StmtKind::Parallel(_) => self.skip(f, &Unsup::new(s.span, "`parallel`")),
+                StmtKind::Cutscene(_) => self.skip(f, &Unsup::new(s.span, "`cutscene`")),
+                StmtKind::Error => {}
+            }
+        }
+        self.cont(f, k);
+    }
+
+    // --- simple statements --------------------------------------------------------------------
+
+    fn let_(&mut self, name: &str, value: &'a Expr, f: &mut Function) {
+        let v = self.c.lower(&lx!(self), value);
+        match v {
+            Ok(RVal::Num(ir)) => {
+                let n = self.lets.entry(name.to_string()).or_insert(0);
+                *n += 1;
+                let var = if *n == 1 {
+                    name.to_string()
+                } else {
+                    format!("{name}-{n}")
+                };
+                let h = self.names.var(&self.unit.path, &var);
+                let num = ir.num();
+                let mut e = self.emitter(ir.has_call());
+                e.store(f, &ir, &h);
+                self.scope.push((name.to_string(), Local::Var(h, num)));
+            }
+            Ok(RVal::Elem(p)) => self.scope.push((name.to_string(), Local::Elem(p))),
+            Ok(RVal::Text(pieces)) if Piece::plain(&pieces).is_some() => {
+                let t = Piece::plain(&pieces).unwrap_or_default();
+                self.scope.push((name.to_string(), Local::Text(t)));
+            }
+            Ok(_) => self.skip(
+                f,
+                &Unsup::new(value.span, "a local holding this kind of value"),
+            ),
+            Err(u) => self.skip(f, &u),
+        }
+    }
+
+    /// The score an assignment writes.
+    fn target_holder(&self, target: &Expr) -> Result<(super::Holder, Num), Unsup> {
+        let not = || {
+            Unsup::new(
+                target.span,
+                format!("assigning to `{}`", self.c.src(target.span)),
+            )
+        };
+        let ExprKind::Name(n) = &target.kind else {
+            return Err(not());
+        };
+        match self.c.ck.table(self.decl.file).names.get(&target.id) {
+            Some(NameRef::State(c, s)) => {
+                match self.c.state_ir(&self.key.inst, *c, s, target.span)? {
+                    Ir::Score(h, num) => Ok((h, num)),
+                    _ => Err(not()),
+                }
+            }
+            Some(NameRef::Local) => match self.scope.iter().rev().find(|(x, _)| x == &n.name) {
+                Some((_, Local::Var(h, num))) => Ok((h.clone(), *num)),
+                _ => Err(not()),
+            },
+            _ => Err(not()),
+        }
+    }
+
+    fn assign(&mut self, target: &'a Expr, op: AssignOp, value: &'a Expr, f: &mut Function) {
+        let r = (|| {
+            let (h, num) = self.target_holder(target)?;
+            let v = self.c.num(&lx!(self), value)?;
+            if op != AssignOp::Set {
+                // Typed like `x = x + v` (the same rules and wrapping)...
+                let bop = if op == AssignOp::Add {
+                    ast::BinOp::Add
+                } else {
+                    ast::BinOp::Sub
+                };
+                ir::binary(bop, Ir::Score(h.clone(), num), v.clone())
+                    .map_err(|m| Unsup::new(value.span, m))?;
+            }
+            Ok((h, ir::coerce(v, num)))
+        })();
+        match r {
+            Ok((h, v)) => {
+                let mut e = self.emitter(v.has_call());
+                match op {
+                    AssignOp::Set => e.store(f, &v, &h),
+                    // ...but computed in place: `scoreboard players add` or `+=`.
+                    AssignOp::Add | AssignOp::Sub => e.add_to(f, &h, &v, op == AssignOp::Sub),
+                }
+                self.watch(&h, f);
+            }
+            Err(u) => self.skip(f, &u),
+        }
+    }
+
+    /// After a state changes: re-check the quests that watch it.
+    fn watch(&self, h: &super::Holder, f: &mut Function) {
+        if let Some(checks) = self.c.watchers.get(h) {
+            for id in checks {
+                f.cmd(cmd::call(&id.to_string()));
+            }
+        }
+    }
+
+    fn ret(&mut self, v: Option<&'a Expr>, f: &mut Function) {
+        if let Some(e) = v {
+            match (self.c.num(&lx!(self), e), self.unit.ret) {
+                (Ok(ir), Some(num)) => {
+                    let h = self.names.var(&self.unit.path, "ret");
+                    let ir = ir::coerce(ir, num);
+                    let mut em = self.emitter(ir.has_call());
+                    em.store(f, &ir, &h);
+                }
+                (Ok(_), None) => {}
+                (Err(u), _) => self.skip(f, &u),
+            }
+        }
+        self.cont(f, &Cont::Finish);
+    }
+
+    // --- calls --------------------------------------------------------------------------------
+
+    /// A call statement. `true` if it split the block (a call of a function that waits).
+    fn call_stmt(&mut self, e: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
+        let ExprKind::Call(callee, args) = &e.kind else {
+            return false;
+        };
+        let Some(info) = self.c.ck.table(self.decl.file).calls.get(&e.id).cloned() else {
+            return false;
+        };
+        match &info.target {
+            FnRef::User(..) => {
+                let r = (|| {
+                    let lx = lx!(self);
+                    let (key, by_param) = self.c.user_call_key(&lx, callee, args, &info)?;
+                    if self.c.recursive(&self.key, &key) {
+                        return Err(Unsup::new(e.span, "a recursive call"));
+                    }
+                    let args = self.c.bind_args(&lx!(self), &key, &by_param, e.span)?;
+                    let unit = self
+                        .c
+                        .unit(&key)
+                        .ok_or_else(|| Unsup::new(e.span, "this call"))?;
+                    Ok((key, unit, args))
+                })();
+                let (key, unit, args) = match r {
+                    Ok(x) => x,
+                    Err(u) => {
+                        self.skip(f, &u);
+                        return false;
+                    }
+                };
+                let has_call = args.iter().any(|(_, a)| a.has_call());
+                if !unit.is_async {
+                    let mut em = self.emitter(has_call);
+                    em.set_args(f, &args, None);
+                    f.cmd(cmd::call(&unit.id.to_string()));
+                    return false;
+                }
+                if !self.unit.is_async {
+                    // The analysis didn't see this call wait (it couldn't resolve it); never
+                    // compile a wait into a function that isn't split for it.
+                    self.skip(
+                        f,
+                        &Unsup::new(e.span, "calling a function that waits from here"),
+                    );
+                    return false;
+                }
+                // The callee can wait: the rest of this function resumes when it finishes.
+                let kr = self.rest_cont(rest, k, &format!("after {} finishes", unit.what));
+                let resume = self.target(&kr);
+                let site = self.c.add_site(&key, resume);
+                let mut em = self.emitter(has_call);
+                em.set_args(f, &args, None);
+                let sh = self.names.var(&unit.path, "site");
+                f.cmd(cmd::score_set(&sh.name, &sh.obj, site as i32));
+                f.cmd(cmd::return_run(&cmd::call(&unit.id.to_string())));
+                true
+            }
+            FnRef::Native(id) => {
+                let name = self.c.ck.env.native_fns[id.0 as usize].name.clone();
+                let mut by_param: Vec<Option<&'a Expr>> = vec![None; 8];
+                for (a, &i) in args.iter().zip(&info.args) {
+                    if i < by_param.len() {
+                        by_param[i] = Some(&a.value);
+                    }
+                }
+                let recv = match &callee.kind {
+                    ExprKind::Member(base, _) => match self.c.lower(&lx!(self), base) {
+                        Ok(v) => Some(v),
+                        Err(u) => {
+                            self.skip(f, &u);
+                            return false;
+                        }
+                    },
+                    _ => None,
+                };
+                if let Err(u) = self.native(&name, recv, &by_param, e, f) {
+                    self.skip(f, &u);
+                }
+                false
+            }
+            FnRef::Unknown => {
+                self.skip(f, &Unsup::new(e.span, "a placeholder's function"));
+                false
+            }
+        }
+    }
+
+    /// `fork f(args);`: start it without waiting.
+    fn fork(&mut self, e: &'a Expr, f: &mut Function) {
+        let r = (|| {
+            let ExprKind::Call(callee, args) = &e.kind else {
+                return Err(Unsup::new(e.span, "`fork` of something other than a call"));
+            };
+            let info = self
+                .c
+                .ck
+                .table(self.decl.file)
+                .calls
+                .get(&e.id)
+                .cloned()
+                .ok_or_else(|| Unsup::new(e.span, "this call"))?;
+            let lx = lx!(self);
+            let (key, by_param) = self.c.user_call_key(&lx, callee, args, &info)?;
+            let args = self.c.bind_args(&lx!(self), &key, &by_param, e.span)?;
+            Ok((key, args))
+        })();
+        match r {
+            Ok((key, args)) => {
+                let names = self.names.clone();
+                self.c.start_unit(&names, f, &key, &args);
+            }
+            Err(u) => self.skip(f, &u),
+        }
+    }
+
+    /// `emit name(args);`: every handler the event reaches, started without waiting.
+    fn emit(&mut self, s: &'a Stmt, event: &str, args: Option<&'a [ast::Arg]>, f: &mut Function) {
+        let mut vals = Vec::new();
+        for a in args.unwrap_or(&[]) {
+            match self.c.num(&lx!(self), &a.value) {
+                Ok(v) => vals.push(v),
+                Err(u) => {
+                    self.skip(f, &u);
+                    return;
+                }
+            }
+        }
+        let receivers = self.c.receivers(&self.key.inst, event);
+        if receivers.is_empty() {
+            f.comment(&format!("(nothing handles `{event}` here)"));
+            return;
+        }
+        // The values are computed once, before any handler runs (a handler may change what
+        // they read), into this function's own scores.
+        if receivers.len() > 1 || vals.iter().any(Ir::has_call) {
+            let mut em = self.emitter(vals.iter().any(Ir::has_call));
+            for (i, v) in vals.iter_mut().enumerate() {
+                if v.as_const().is_none() {
+                    let h = self
+                        .names
+                        .var(&self.unit.path, &format!("{event}.{}", i + 1));
+                    em.store(f, v, &h);
+                    *v = Ir::Score(h, v.num());
+                }
+            }
+        }
+        for r in receivers {
+            let names = self.names.clone();
+            match self.c.receiver_call(&r, &vals, s.span) {
+                Ok((key, args)) => self.c.start_unit(&names, f, &key, &args),
+                Err(u) => self.skip(f, &u),
+            }
+        }
+    }
+
+    // --- control flow -------------------------------------------------------------------------
+
+    fn if_(
+        &mut self,
+        branches: &'a [(Expr, Block)],
+        else_body: Option<&'a Block>,
+        rest: &'a [Stmt],
+        f: &mut Function,
+        k: &Cont,
+    ) -> bool {
+        let mut conds = Vec::new();
+        for (c, _) in branches {
+            match self.c.num(&lx!(self), c) {
+                Ok(ir) => conds.push(ir),
+                Err(u) => {
+                    self.skip(f, &u);
+                    return false;
+                }
+            }
+        }
+        // Constant conditions decide at compile time.
+        let mut live: Vec<(Ir, &'a Block)> = Vec::new();
+        let mut otherwise = else_body;
+        for (ir, (_, b)) in conds.into_iter().zip(branches) {
+            match ir.as_const() {
+                Some(0) => {}
+                Some(_) => {
+                    otherwise = Some(b);
+                    break;
+                }
+                None => live.push((ir, b)),
+            }
+        }
+        let kr = self.rest_cont(rest, k, "after the `if`");
+        for (ir, b) in live {
+            let bid = self.new_block("if");
+            let mut fb = Function::new();
+            fb.comment(&format!("{}: a branch of an `if`.", self.unit.what));
+            self.block(&b.stmts, &mut fb, &kr);
+            self.blocks.push((bid.clone(), fb));
+            let mut em = self.emitter(ir.has_call());
+            let c = em.cond(f, &ir);
+            f.cmd(cmd::when(
+                &c,
+                &cmd::return_run(&cmd::call(&bid.to_string())),
+            ));
+        }
+        match otherwise {
+            Some(b) => self.block(&b.stmts, f, &kr),
+            None => self.cont(f, &kr),
+        }
+        true
+    }
+
+    fn while_(
+        &mut self,
+        cond: &'a Expr,
+        body: &'a Block,
+        rest: &'a [Stmt],
+        f: &mut Function,
+        k: &Cont,
+    ) -> bool {
+        let c = match self.c.num(&lx!(self), cond) {
+            Ok(c) => c,
+            Err(u) => {
+                self.skip(f, &u);
+                return false;
+            }
+        };
+        if c.as_const() == Some(0) {
+            return false;
+        }
+        let lid = self.new_block("loop");
+        let mut fl = Function::new();
+        fl.comment(&format!(
+            "{}: a `while` loop (runs the body, which comes back here).",
+            self.unit.what
+        ));
+        let bid = self.new_block("body");
+        let mut fb = Function::new();
+        self.block(&body.stmts, &mut fb, &Cont::Jump(lid.clone()));
+        self.blocks.push((bid.clone(), fb));
+        if c.as_const().is_some() {
+            fl.cmd(cmd::return_run(&cmd::call(&bid.to_string())));
+        } else {
+            let mut em = self.emitter(c.has_call());
+            let cs = em.cond(&mut fl, &c);
+            fl.cmd(cmd::when(
+                &cs,
+                &cmd::return_run(&cmd::call(&bid.to_string())),
+            ));
+            self.block(rest, &mut fl, k);
+        }
+        self.blocks.push((lid.clone(), fl));
+        f.cmd(cmd::return_run(&cmd::call(&lid.to_string())));
+        true
+    }
+
+    fn for_(
+        &mut self,
+        var: &str,
+        iter: &'a Expr,
+        body: &'a Block,
+        rest: &'a [Stmt],
+        f: &mut Function,
+        k: &Cont,
+    ) -> bool {
+        let ExprKind::Range { lo, hi, inclusive } = &iter.kind else {
+            self.skip(f, &Unsup::new(iter.span, "a `for` loop over a list"));
+            return false;
+        };
+        let (lo, hi) = match (self.c.num(&lx!(self), lo), self.c.num(&lx!(self), hi)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(u), _) | (_, Err(u)) => {
+                self.skip(f, &u);
+                return false;
+            }
+        };
+        let n = self.lets.entry(var.to_string()).or_insert(0);
+        *n += 1;
+        let vname = if *n == 1 {
+            var.to_string()
+        } else {
+            format!("{var}-{n}")
+        };
+        let v = self.names.var(&self.unit.path, &vname);
+        let end = self.names.var(&self.unit.path, &format!("{vname}.end"));
+        let mut em = self.emitter(lo.has_call() || hi.has_call());
+        em.store(f, &lo, &v);
+        em.store(f, &hi, &end);
+        let lid = self.new_block("loop");
+        let sid = self.new_block("next");
+        let bid = self.new_block("body");
+        let mut fb = Function::new();
+        self.scope
+            .push((var.to_string(), Local::Var(v.clone(), Num::Int)));
+        self.block(&body.stmts, &mut fb, &Cont::Jump(sid.clone()));
+        self.scope.pop();
+        self.blocks.push((bid.clone(), fb));
+        let mut fs = Function::new();
+        fs.cmd(cmd::score_add(&v.name, &v.obj, 1));
+        fs.cmd(cmd::return_run(&cmd::call(&lid.to_string())));
+        self.blocks.push((sid, fs));
+        let mut fl = Function::new();
+        fl.comment(&format!("{}: a `for` loop over `{var}`.", self.unit.what));
+        let op = if *inclusive { "<=" } else { "<" };
+        fl.cmd(cmd::when(
+            &cmd::compare(&v.name, &v.obj, op, &end.name, &end.obj),
+            &cmd::return_run(&cmd::call(&bid.to_string())),
+        ));
+        self.block(rest, &mut fl, k);
+        self.blocks.push((lid.clone(), fl));
+        f.cmd(cmd::return_run(&cmd::call(&lid.to_string())));
+        true
+    }
+
+    // --- waiting ------------------------------------------------------------------------------
+
+    /// A duration known at compile time, in ticks.
+    fn ticks(&mut self, d: &'a Expr) -> Result<i64, Unsup> {
+        match self.c.lower(&lx!(self), d)? {
+            RVal::Const(Value::Duration(t)) => Ok(t),
+            _ => Err(Unsup::new(d.span, "a duration computed at runtime")),
+        }
+    }
+
+    /// Schedules `REST` in `ticks` ticks and ends this piece.
+    fn schedule_rest(
+        &mut self,
+        ticks: u32,
+        rest: &'a [Stmt],
+        f: &mut Function,
+        k: &Cont,
+        why: &str,
+    ) {
+        let kr = self.rest_cont(rest, k, why);
+        let resume = self.target(&kr);
+        let wid = self.new_block("wait");
+        let mut fw = Function::new();
+        fw.comment(&format!(
+            "{}: resumes {why}, as the player who started it (if still online).",
+            self.unit.what
+        ));
+        let tag = self.names.player_tag(&self.unit.path);
+        fw.cmd(cmd::as_at(
+            &cmd::tagged_player(&tag),
+            &cmd::return_run(&cmd::call(&resume.to_string())),
+        ));
+        fw.cmd(cmd::return_run(&cmd::call(&resume.to_string())));
+        self.blocks.push((wid.clone(), fw));
+        f.cmd(cmd::schedule(&wid.to_string(), ticks));
+        f.cmd(cmd::return_value(1));
+    }
+
+    fn wait(&mut self, d: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
+        match self.ticks(d) {
+            Ok(t) if t <= 0 => false,
+            Ok(t) => {
+                let t = u32::try_from(t).unwrap_or(u32::MAX);
+                self.schedule_rest(
+                    t,
+                    rest,
+                    f,
+                    k,
+                    &format!("after `wait {}`", self.c.src(d.span)),
+                );
+                true
+            }
+            Err(u) => {
+                self.skip(f, &u);
+                false
+            }
+        }
+    }
+
+    fn wait_until(&mut self, c: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
+        let cond = match self.c.num(&lx!(self), c) {
+            Ok(x) => x,
+            Err(u) => {
+                self.skip(f, &u);
+                return false;
+            }
+        };
+        if cond.as_const() == Some(1) {
+            return false;
+        }
+        let kr = self.rest_cont(rest, k, "once the `wait until` holds");
+        let resume = self.target(&kr);
+        let pid = self.new_block("until");
+        let again = self.names.id(&format!("{}.again", pid.path));
+        let mut fp = Function::new();
+        fp.comment(&format!(
+            "{}: `wait until {}`, checked every tick.",
+            self.unit.what,
+            self.c.src(c.span)
+        ));
+        let mut em = self.emitter(cond.has_call());
+        let cs = em.cond(&mut fp, &cond);
+        fp.cmd(cmd::when(
+            &cs,
+            &cmd::return_run(&cmd::call(&resume.to_string())),
+        ));
+        fp.cmd(cmd::schedule(&again.to_string(), 1));
+        fp.cmd(cmd::return_value(1));
+        self.blocks.push((pid.clone(), fp));
+        let mut fa = Function::new();
+        let tag = self.names.player_tag(&self.unit.path);
+        fa.cmd(cmd::as_at(
+            &cmd::tagged_player(&tag),
+            &cmd::return_run(&cmd::call(&pid.to_string())),
+        ));
+        fa.cmd(cmd::return_run(&cmd::call(&pid.to_string())));
+        self.blocks.push((again, fa));
+        f.cmd(cmd::return_run(&cmd::call(&pid.to_string())));
+        true
+    }
+
+    /// `speaker: "line";`: the line in chat to everyone near the speaker, then a pause to read.
+    fn say(
+        &mut self,
+        s: &'a Stmt,
+        speaker: &'a Speaker,
+        line: &'a Expr,
+        rest: &'a [Stmt],
+        f: &mut Function,
+        k: &Cont,
+    ) -> bool {
+        let r = (|| {
+            let (name, at) = match speaker {
+                Speaker::Ref(id) => {
+                    let p = match self.scope.iter().rev().find(|(n, _)| n == &id.name) {
+                        Some((_, Local::Elem(p))) => Some(p.clone()),
+                        _ => self.c.tree.ref_node(&self.key.inst, &id.name),
+                    }
+                    .ok_or_else(|| Unsup::new(id.span, format!("the speaker `{}`", id.name)))?;
+                    (self.speaker_name(&p, &id.name), p)
+                }
+                Speaker::Id(id) => {
+                    let p = self.c.tree.ids.get(&id.name).cloned().ok_or_else(|| {
+                        Unsup::new(id.span, format!("the speaker `#{}`", id.name))
+                    })?;
+                    (self.speaker_name(&p, &id.name), p)
+                }
+                Speaker::Name(sl) => {
+                    let n = sl
+                        .as_plain()
+                        .ok_or_else(|| Unsup::new(sl.span, "a speaker name with `{...}` in it"))?;
+                    (n, self.key.inst.clone())
+                }
+            };
+            let pieces = self.c.text(&lx!(self), line)?;
+            Ok((name, at, pieces))
+        })();
+        let (name, at, pieces) = match r {
+            Ok(x) => x,
+            Err(u) => {
+                self.skip(f, &u);
+                return false;
+            }
+        };
+        let pos = self.c.tree.center(&at);
+        let targets = cmd::players_near(pos, SPEECH_RADIUS);
+        let mut em = self.emitter(Piece::has_call(&pieces));
+        let prefix = [TextPart::colored(&name, "gold"), TextPart::plain(": ")];
+        if !text::emit(&mut em, f, &prefix, &pieces, &|c| cmd::tellraw(&targets, c)) {
+            self.skip(
+                f,
+                &Unsup::new(line.span, "text with this many runtime cases"),
+            );
+            return false;
+        }
+        let chars: usize = pieces
+            .iter()
+            .map(|p| match p {
+                Piece::Lit(t) => t.chars().count(),
+                _ => 3,
+            })
+            .sum();
+        self.schedule_rest(
+            read_ticks(chars),
+            rest,
+            f,
+            k,
+            &format!("after {name}'s line at {}", self.c.loc(s.span)),
+        );
+        true
+    }
+
+    /// What a speaker is called: its `name` attribute, else its ref or id.
+    fn speaker_name(&self, p: &crate::expand::Path, fallback: &str) -> String {
+        match self
+            .c
+            .tree
+            .node(p)
+            .and_then(|n| n.attr("name"))
+            .map(|a| &a.value)
+        {
+            Some(Value::Text(t)) => t.clone(),
+            _ => fallback.to_string(),
+        }
+    }
+
+    // --- built-in functions -------------------------------------------------------------------
+
+    fn native(
+        &mut self,
+        name: &str,
+        recv: Option<RVal>,
+        args: &[Option<&'a Expr>],
+        call: &'a Expr,
+        f: &mut Function,
+    ) -> Result<(), Unsup> {
+        let span = call.span;
+        let arg = |i: usize| args.get(i).copied().flatten();
+        let need = |i: usize, what: &str| {
+            arg(i).ok_or_else(|| Unsup::new(span, format!("`{name}` without its {what}")))
+        };
+        match name {
+            "Party.say" | "Player.actionbar" => {
+                let pieces = self.c.text(&lx!(self), need(0, "text")?)?;
+                let mut em = self.emitter(Piece::has_call(&pieces));
+                let ok = if name == "Party.say" {
+                    text::emit(&mut em, f, &[], &pieces, &|c| {
+                        cmd::tellraw(cmd::ALL_PLAYERS, c)
+                    })
+                } else {
+                    text::emit(&mut em, f, &[], &pieces, &|c| {
+                        cmd::title(cmd::SELF, TitleKind::Actionbar, c)
+                    })
+                };
+                ok.then_some(())
+                    .ok_or_else(|| Unsup::new(span, "text with this many runtime cases"))
+            }
+            "Party.title" => {
+                let title = self.c.text(&lx!(self), need(0, "title")?)?;
+                let sub = match arg(1) {
+                    Some(e) => self.c.text(&lx!(self), e)?,
+                    None => vec![Piece::Lit(String::new())],
+                };
+                let mut em = self.emitter(Piece::has_call(&title) || Piece::has_call(&sub));
+                let ok = text::emit(&mut em, f, &[], &sub, &|c| {
+                    cmd::title(cmd::ALL_PLAYERS, TitleKind::Subtitle, c)
+                }) && text::emit(&mut em, f, &[], &title, &|c| {
+                    cmd::title(cmd::ALL_PLAYERS, TitleKind::Title, c)
+                });
+                ok.then_some(())
+                    .ok_or_else(|| Unsup::new(span, "text with this many runtime cases"))
+            }
+            "sound" => {
+                let at = self.position(need(0, "place")?)?;
+                let id = self.registry_id(need(1, "sound")?, RegistryKind::Sound)?;
+                let volume = self.const_real(arg(2), 1.0)?;
+                let pitch = self.const_real(arg(3), 1.0)?;
+                f.cmd(cmd::playsound(&id, cmd::ALL_PLAYERS, at, volume, pitch));
+                Ok(())
+            }
+            "particles" => {
+                let at = self.position(need(0, "place")?)?;
+                let pe = need(1, "particle")?;
+                let id = self.registry_id(pe, RegistryKind::Particle)?;
+                if crate::version::commands::particle_needs_options(&id) {
+                    return Err(Unsup::new(
+                        pe.span,
+                        format!("the particle `{id}` (it needs options)"),
+                    ));
+                }
+                let count = match arg(2) {
+                    Some(e) => self.const_int(e)?,
+                    None => 1,
+                };
+                let spread = self.const_real(arg(3), 0.0)?;
+                f.cmd(cmd::particle(&id, at, spread, 0.0, count));
+                Ok(())
+            }
+            "command" => {
+                let pieces = self.c.text(&lx!(self), need(0, "command")?)?;
+                let line = Piece::plain(&pieces)
+                    .ok_or_else(|| Unsup::new(span, "`command` with `{...}` in it"))?;
+                let line = line.trim().trim_start_matches('/').to_string();
+                if line.is_empty() || line.contains('\n') {
+                    return Err(Unsup::new(span, "an empty or multi-line `command`"));
+                }
+                f.cmd(line);
+                Ok(())
+            }
+            "Party.checkpoint" => {
+                let at = self.c.elem_of(&lx!(self), need(0, "place")?)?;
+                let spot = self.c.tree.road_spot(&at);
+                let p = [spot.x, spot.y, spot.z];
+                let i = match self.c.checkpoints.iter().position(|q| *q == p) {
+                    Some(i) => i,
+                    None => {
+                        self.c.checkpoints.push(p);
+                        self.c.checkpoints.len() - 1
+                    }
+                };
+                let cp = self.names.global("checkpoint");
+                f.cmd(cmd::score_set(&cp.name, &cp.obj, i as i32 + 1));
+                f.cmd(cmd::spawnpoint(cmd::ALL_PLAYERS, p));
+                Ok(())
+            }
+            "Quest.start" | "Quest.complete" => {
+                let Some(RVal::Elem(q)) = recv else {
+                    return Err(Unsup::new(span, format!("`{name}` on this value")));
+                };
+                let what = if name == "Quest.start" {
+                    "start"
+                } else {
+                    "complete"
+                };
+                let id = self
+                    .names
+                    .id(&format!("{}.{what}", super::names::fn_path(&q)));
+                f.cmd(cmd::call(&id.to_string()));
+                Ok(())
+            }
+            other => {
+                let shown = match &call.kind {
+                    ExprKind::Call(c, _) => self.c.src(c.span).to_string(),
+                    _ => other.to_string(),
+                };
+                Err(Unsup::new(span, format!("`{shown}`")))
+            }
+        }
+    }
+
+    fn position(&self, e: &'a Expr) -> Result<[f64; 3], Unsup> {
+        let p = self.c.elem_of(&lx!(self), e)?;
+        Ok(self.c.tree.center(&p))
+    }
+
+    fn registry_id(&mut self, e: &'a Expr, kind: RegistryKind) -> Result<String, Unsup> {
+        match self.c.lower(&lx!(self), e)? {
+            RVal::Const(Value::Id { kind: k, id }) if k == kind => Ok(if id.contains(':') {
+                id
+            } else {
+                format!("minecraft:{id}")
+            }),
+            _ => Err(Unsup::new(e.span, "an id computed at runtime")),
+        }
+    }
+
+    fn const_real(&mut self, e: Option<&'a Expr>, default: f64) -> Result<f64, Unsup> {
+        let Some(e) = e else {
+            return Ok(default);
+        };
+        match self.c.num(&lx!(self), e)? {
+            ir @ Ir::Const(..) => {
+                let v = ir::widen(ir).as_const().unwrap_or(0);
+                Ok(f64::from(v) / 100.0)
+            }
+            _ => Err(Unsup::new(
+                e.span,
+                "a volume, pitch or spread computed at runtime",
+            )),
+        }
+    }
+
+    fn const_int(&mut self, e: &'a Expr) -> Result<i32, Unsup> {
+        match self.c.num(&lx!(self), e)? {
+            Ir::Const(v, Num::Int) => Ok(v),
+            _ => Err(Unsup::new(e.span, "a count computed at runtime")),
+        }
+    }
+}

@@ -286,6 +286,13 @@ pub fn entity_nbt(e: &Entity) -> Compound {
     if !e.tags.is_empty() {
         c.insert("Tags", Tag::strings(&e.tags));
     }
+    // Interaction entities: `width`, `height`, `response` (hand swing and sound on click)
+    // [JAR; minecraft-tech.md §9, §15.5].
+    if let Some(h) = e.hitbox {
+        c.insert("width", Tag::Float(h.width));
+        c.insert("height", Tag::Float(h.height));
+        c.insert("response", true);
+    }
     c
 }
 

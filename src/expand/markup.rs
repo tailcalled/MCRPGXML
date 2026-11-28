@@ -676,6 +676,7 @@ impl<'a> Expander<'a> {
                         event,
                         func,
                         owner: env.frame.path.clone(),
+                        span: a.span,
                     });
                 }
                 AttrTarget::Style => {

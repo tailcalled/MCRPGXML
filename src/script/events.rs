@@ -1,0 +1,338 @@
+//! Events: how handlers get started.
+//!
+//! - **`use` / `talk`**: realize places an `interaction` entity over the element (slightly
+//!   larger than its box, so the click lands on it), tagged per element. A hidden advancement
+//!   (`player_interacted_with_entity` with that tag) runs `<element>.click` as the clicking
+//!   player; it revokes the advancement (so it fires again) and starts every handler bound
+//!   to the element (research rpg-runtime.md §5).
+//! - **`start`**: once per world, on the first tick with a player online (`#started`).
+//! - **Custom events** are resolved here at compile time (expansion knows the whole tree): an
+//!   `emit` leaves its component, arrives where the component was placed and bubbles through
+//!   the markup of the component that placed it, running `on:event={f}` bindings on the way;
+//!   that component's `on event` members catch it; with `bubble event;` it goes on from that
+//!   component's own placement (LANGUAGE.md §9). Each receiver becomes a direct call.
+//! - Other built-in events (`enter`, `leave`, `tick`, `spawn`, `hurt`, `death`) aren't
+//!   supported yet: a warning at the binding, and the handler never runs.
+//!
+//! Handlers are started, not called: the event doesn't wait for them, and a handler that can
+//! wait isn't started again while it is still running.
+
+use super::ir::{self, Emitter, Ir};
+use super::names::{self, Names};
+use super::{Compiler, HandlerInfo, Interaction, MemberRef, Slot, UnitKey, Unsup};
+use crate::check::types::Ty;
+use crate::datapack::Function;
+use crate::expand::{Kind, Path};
+use crate::syntax::source::Span;
+use crate::version::commands as cmd;
+use crate::world::Hitbox;
+
+/// Built-in element events the runtime doesn't fire yet.
+const LATER: [&str; 6] = ["enter", "leave", "tick", "spawn", "hurt", "death"];
+
+/// How much bigger than the element its click box is (so the box, not the block, is hit
+/// first: research minecraft-tech.md §15.5).
+const HITBOX_MARGIN: f32 = 0.05;
+
+/// One handler an event reaches.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Receiver {
+    /// `on:event={func}` written in the markup of the component instance at `owner`.
+    Bound {
+        owner: Path,
+        func: String,
+        firing: Path,
+        span: Span,
+    },
+    /// The `on event` member of the component instance at `inst`.
+    On {
+        inst: Path,
+        member: MemberRef,
+        firing: Path,
+    },
+}
+
+impl<'a> Compiler<'a> {
+    /// Starts a unit without waiting for it (an event, `fork`, `start`): params set, and for a
+    /// function that can wait, only if it isn't running already.
+    pub fn start_unit(
+        &mut self,
+        names: &Names,
+        f: &mut Function,
+        key: &UnitKey,
+        args: &[(super::Holder, Ir)],
+    ) {
+        let Some(unit) = self.unit(key) else {
+            return;
+        };
+        let mut em = Emitter::new(names);
+        if args.iter().any(|(_, a)| a.has_call()) {
+            em.scope = Some(format!("{}.start", unit.path));
+        }
+        if unit.is_async {
+            let running = names.var(&unit.path, "running");
+            let guard = cmd::not_matches(&running.name, &running.obj, "1");
+            em.set_args(f, args, Some(&guard));
+            let site = names.var(&unit.path, "site");
+            f.cmd(cmd::when(&guard, &cmd::score_set(&site.name, &site.obj, 0)));
+            f.cmd(cmd::when(&guard, &cmd::call(&unit.id.to_string())));
+        } else {
+            em.set_args(f, args, None);
+            f.cmd(cmd::call(&unit.id.to_string()));
+        }
+    }
+
+    /// Every handler `emit event` from the component instance at `from` reaches, in order.
+    pub fn receivers(&self, from: &Path, event: &str) -> Vec<Receiver> {
+        let mut out = Vec::new();
+        let mut src = from.clone();
+        for _ in 0..super::MAX_CALL_DEPTH {
+            if src == self.tree.root.path {
+                break;
+            }
+            let Some(node) = self.tree.node(&src) else {
+                break;
+            };
+            let owner = node.owner.clone();
+            // Up through the markup of `owner`, from the placement to the component.
+            let mut cur = Some(src.clone());
+            while let Some(p) = cur {
+                if p == owner {
+                    break;
+                }
+                if let Some(n) = self.tree.node(&p)
+                    && n.owner == owner
+                {
+                    for b in n.handlers.iter().filter(|b| b.event == event) {
+                        out.push(Receiver::Bound {
+                            owner: b.owner.clone(),
+                            func: b.func.clone(),
+                            firing: src.clone(),
+                            span: b.span,
+                        });
+                    }
+                }
+                cur = self.tree.parent.get(&p).cloned();
+            }
+            for m in self.ons(&owner, event) {
+                out.push(Receiver::On {
+                    inst: owner.clone(),
+                    member: m,
+                    firing: src.clone(),
+                });
+            }
+            if !self.bubbles(&owner, event) {
+                break;
+            }
+            src = owner;
+        }
+        out
+    }
+
+    /// The unit a receiver runs and its params: the firing element for an element param, then
+    /// the event's values in order.
+    pub fn receiver_call(
+        &mut self,
+        r: &Receiver,
+        values: &[Ir],
+        span: Span,
+    ) -> Result<(UnitKey, Vec<(super::Holder, Ir)>), Unsup> {
+        let (inst, member, firing, at) = match r {
+            Receiver::Bound {
+                owner,
+                func,
+                firing,
+                span,
+            } => (
+                owner.clone(),
+                MemberRef::Fn(func.clone()),
+                firing.clone(),
+                *span,
+            ),
+            Receiver::On {
+                inst,
+                member,
+                firing,
+            } => (inst.clone(), member.clone(), firing.clone(), span),
+        };
+        let decl = self
+            .decl(&inst, &member)
+            .ok_or_else(|| Unsup::new(at, format!("the handler `{}`", self.src(at))))?;
+        let mut elems = Vec::new();
+        if let Some(p) = decl.params.first()
+            && matches!(self.ty(decl.file, &p.ty), Ty::Elem(_))
+        {
+            elems.push(firing);
+        }
+        let key = UnitKey {
+            inst,
+            member,
+            elems,
+        };
+        let unit = self
+            .unit(&key)
+            .ok_or_else(|| Unsup::new(at, "this handler"))?;
+        let mut vals = values.iter();
+        let mut args = Vec::new();
+        for (name, slot) in &unit.params {
+            match slot {
+                Slot::Elem => {}
+                Slot::Var(h, num) => match vals.next() {
+                    Some(v) => args.push((h.clone(), ir::coerce(v.clone(), *num))),
+                    None => {
+                        return Err(Unsup::new(
+                            at,
+                            format!("a handler param `{name}` the event doesn't send"),
+                        ));
+                    }
+                },
+                Slot::Other(t) => {
+                    return Err(Unsup::new(at, format!("a handler param of type `{t}`")));
+                }
+            }
+        }
+        Ok((key, args))
+    }
+
+    /// `use`/`talk` bindings: click boxes, advancements and dispatch functions; warnings for
+    /// the built-in events that don't run yet.
+    pub fn element_events(&mut self) {
+        let nodes: Vec<&'a crate::expand::Instance> = self.tree.nodes.values().copied().collect();
+        for n in nodes {
+            if n.handlers.is_empty() {
+                continue;
+            }
+            let mut clicks = Vec::new();
+            for b in &n.handlers {
+                if LATER.contains(&b.event.as_str()) {
+                    self.warn(
+                        b.span,
+                        format!("the `{}` event isn't supported at runtime yet", b.event),
+                        Some("this handler never runs in the compiled map (docs/SCRIPT.md lists what is supported)".into()),
+                    );
+                } else if b.event == "use" || b.event == "talk" {
+                    clicks.push(b.clone());
+                }
+            }
+            if clicks.is_empty() {
+                continue;
+            }
+            let Some((min, size)) = self.tree.own_box(&n.path) else {
+                for b in &clicks {
+                    self.warn(
+                        b.span,
+                        format!("`on:{}` on an element the initial world doesn't place isn't supported yet", b.event),
+                        Some("elements inside a reactive `{% if %}` get no click box yet; this handler never runs".into()),
+                    );
+                }
+                continue;
+            };
+            let elem = names::fn_path(&n.path);
+            let tag = self.names.click_tag(&elem);
+            let click = self.names.id(&format!("{elem}.click"));
+            let adv = self.names.id(&elem);
+            let mut f = Function::new();
+            f.comment(&format!(
+                "A player right-clicked <{}> ({}); runs as that player.",
+                n.tag,
+                self.loc(n.span)
+            ));
+            f.cmd(cmd::advancement_revoke_self(&adv.to_string()));
+            let names = self.names.clone();
+            for b in &clicks {
+                let r = Receiver::Bound {
+                    owner: b.owner.clone(),
+                    func: b.func.clone(),
+                    firing: n.path.clone(),
+                    span: b.span,
+                };
+                match self.receiver_call(&r, &[], b.span) {
+                    Ok((key, args)) => {
+                        f.comment(&format!(
+                            "on:{}={{{}}}  ({})",
+                            b.event,
+                            b.func,
+                            self.loc(b.span)
+                        ));
+                        self.start_unit(&names, &mut f, &key, &args);
+                        if let Some(u) = self.units.get(&key) {
+                            self.handlers.push(HandlerInfo {
+                                event: b.event.clone(),
+                                element: n.path.clone(),
+                                function: u.id.clone(),
+                            });
+                        }
+                    }
+                    Err(u) => self.warn(
+                        u.span,
+                        format!("{} isn't supported as a handler at runtime yet", u.what),
+                        Some("this handler never runs in the compiled map".into()),
+                    ),
+                }
+            }
+            f.cmd(cmd::return_value(1));
+            self.emit_fn(click.clone(), f);
+            self.advancements
+                .insert(adv, cmd::advancement_on_interact(&tag, &click.to_string()));
+            let (w, d, h) = (size.w as f32, size.d as f32, size.h as f32);
+            self.interactions.push(Interaction {
+                path: n.path.clone(),
+                tag,
+                pos: [
+                    f64::from(min.x) + f64::from(size.w) / 2.0,
+                    f64::from(min.y),
+                    f64::from(min.z) + f64::from(size.d) / 2.0,
+                ],
+                hitbox: Hitbox {
+                    width: w.max(d) + HITBOX_MARGIN,
+                    height: h + HITBOX_MARGIN,
+                },
+            });
+        }
+    }
+
+    /// `on start`: every component instance's, once per world.
+    pub fn start_event(&mut self) {
+        let insts: Vec<Path> = self
+            .tree
+            .nodes
+            .values()
+            .filter(|n| matches!(n.kind, Kind::Component { .. }))
+            .map(|n| n.path.clone())
+            .collect();
+        let mut f = Function::new();
+        let mut any = false;
+        let names = self.names.clone();
+        for p in insts {
+            for m in self.ons(&p, "start") {
+                let key = UnitKey {
+                    inst: p.clone(),
+                    member: m,
+                    elems: Vec::new(),
+                };
+                if !any {
+                    let started = names.global("started");
+                    f.comment("`on start`: once per world, when the first player is online.");
+                    f.cmd(cmd::score_set(&started.name, &started.obj, 1));
+                    any = true;
+                }
+                f.comment(&format!("on start of <{p}>"));
+                self.start_unit(&names, &mut f, &key, &[]);
+            }
+        }
+        if !any {
+            return;
+        }
+        f.cmd(cmd::return_value(1));
+        let id = names.id("sys/start");
+        self.emit_fn(id.clone(), f);
+        let started = names.global("started");
+        self.tick
+            .comment("`on start` handlers, once per world (when a player is online).");
+        self.tick.cmd(format!(
+            "execute {} if entity @a run {}",
+            cmd::not_matches(&started.name, &started.obj, "1"),
+            cmd::call(&id.to_string())
+        ));
+    }
+}

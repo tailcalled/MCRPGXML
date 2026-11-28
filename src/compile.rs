@@ -1,7 +1,8 @@
 //! `rmlc build`: the whole pipeline from a checked program to a world folder.
 //!
 //! expand → initial state ([`crate::reactive`]) → `build` scripts ([`crate::build`]) → layout
-//! ([`crate::layout`]) → realize ([`crate::realize`]) → world folder ([`crate::world::render`]).
+//! ([`crate::layout`]) → runtime scripts ([`crate::script`]) → realize ([`crate::realize`]) →
+//! world folder ([`crate::world::render`]).
 //! Each stage is pure; [`write`] is the only step touching the disk. A stage with errors stops
 //! the pipeline, and all its errors are reported together.
 //!
@@ -35,10 +36,23 @@ pub struct BuildReport {
     pub drawn: Vec<realize::Drawn>,
     /// `box.mark`s: "path:name" and position.
     pub marks: Vec<(String, BlockPos)>,
+    /// Event bindings the datapack runs (`use`/`talk`), with their functions.
+    pub handlers: Vec<crate::script::HandlerInfo>,
+    /// Click boxes: element path, tag, block position.
+    pub interactions: Vec<(String, String, BlockPos)>,
+    /// Quest steps: path and the `holder objective` of their done flag.
+    pub steps: Vec<(String, String)>,
+    pub state_objective: String,
+    pub var_objective: String,
 }
 
 impl BuildReport {
-    fn new(layout: &Layout<'_>, r: &Realized, title: &str) -> BuildReport {
+    fn new(
+        layout: &Layout<'_>,
+        r: &Realized,
+        title: &str,
+        script: &crate::script::Script,
+    ) -> BuildReport {
         let floor = layout.spawn.offset(0, -1, 0);
         let floor_block = r
             .world
@@ -64,6 +78,26 @@ impl BuildReport {
                 .iter()
                 .map(|((p, n), pos)| (format!("{p}:{n}"), *pos))
                 .collect(),
+            handlers: script.handlers.clone(),
+            interactions: script
+                .interactions
+                .iter()
+                .map(|i| {
+                    let p = BlockPos::new(
+                        i.pos[0].floor() as i32,
+                        i.pos[1].floor() as i32,
+                        i.pos[2].floor() as i32,
+                    );
+                    (i.path.to_string(), i.tag.clone(), p)
+                })
+                .collect(),
+            steps: script
+                .steps
+                .iter()
+                .map(|(p, h)| (p.to_string(), format!("{} {}", h.name, h.obj)))
+                .collect(),
+            state_objective: script.state_objective.clone(),
+            var_objective: script.var_objective.clone(),
         }
     }
 
@@ -146,6 +180,20 @@ impl BuildReport {
                 }
             }
         }
+        text(&mut s, "STATE_OBJECTIVE", &self.state_objective);
+        text(&mut s, "VAR_OBJECTIVE", &self.var_objective);
+        if let Some(h) = self.handlers.first() {
+            text(&mut s, "USE_EVENT", &h.event);
+            text(&mut s, "USE_ELEMENT", &h.element.to_string());
+            text(&mut s, "USE_FUNCTION", &h.function.to_string());
+        }
+        if let Some((path, tag, p)) = self.interactions.first() {
+            pos(&mut s, "INTERACTION", *p);
+            text(&mut s, "INTERACTION_TAG", tag);
+            text(&mut s, "INTERACTION_PATH", path);
+        }
+        let steps: Vec<&str> = self.steps.iter().map(|(_, h)| h.as_str()).collect();
+        text(&mut s, "STEP_HOLDERS", &steps.join(","));
         let _ = writeln!(s, "AREAS={}", self.areas.len());
         s
     }
@@ -261,16 +309,40 @@ pub fn compile_with(
         _ => name.clone(),
     };
     debug_assert!(layout.root.thing == Thing::Area);
-    let r = realize::realize(&layout, &builds, &initial, ground, &name, &title, seed);
+    let ns = realize::namespace(&name);
+    let script = crate::script::compile(checked, &root, &layout, &ns);
+    diags.extend(script.diagnostics.iter().cloned());
+    let r = realize::realize_with(
+        &layout,
+        &builds,
+        &initial,
+        ground,
+        &name,
+        &title,
+        seed,
+        &script.interactions,
+    );
     diags.extend(r.diagnostics.iter().cloned());
     if errors(&diags) {
         return Err(diags);
     }
-    let report = BuildReport::new(&layout, &r, &title);
+    let report = BuildReport::new(&layout, &r, &title, &script);
+    let mut pack = r.pack;
+    let id = |p: &str| crate::datapack::ResourceId::new(&ns, p);
+    match (id("load"), id("tick"), id("player/place")) {
+        (Ok(load), Ok(tick), Ok(place)) => script.install(&mut pack, load, tick, place),
+        _ => {
+            diags.push(Diagnostic::error(
+                root.span,
+                format!("the map's name `{name}` doesn't make a valid datapack namespace"),
+            ));
+            return Err(diags);
+        }
+    }
     Ok(Compiled {
         world: r.world,
         level: r.level,
-        pack: r.pack,
+        pack,
         report,
         diagnostics: diags,
     })
