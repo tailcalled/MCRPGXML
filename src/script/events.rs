@@ -14,9 +14,10 @@
 //! - Other built-in events (`enter`, `leave`, `tick`, `spawn`, `hurt`, `death`) aren't
 //!   supported yet: a warning at the binding, and the handler never runs.
 //!
-//! Handlers are started, not called: the event doesn't wait for them, and a handler that can
-//! wait isn't started again while it is still running.
+//! Handlers are started, not called: the event doesn't wait for them. A handler that can wait
+//! runs each start as a call of its own (its policy, if any, decides about overlaps).
 
+use super::frames;
 use super::ir::{self, Emitter, Ir};
 use super::names::{self, Names};
 use super::{Compiler, HandlerInfo, Interaction, MemberRef, Slot, UnitKey, Unsup};
@@ -53,14 +54,18 @@ pub enum Receiver {
 }
 
 impl<'a> Compiler<'a> {
-    /// Starts a unit without waiting for it (an event, `fork`, `start`): params set, and for a
-    /// function that can wait, only if it isn't running already.
+    /// Starts a unit without waiting for it (an event, `fork`, `start`, quest `on:done`):
+    /// params set, then run. A function that can wait gets a new frame (subject to its
+    /// policy); `top` says the start isn't made from inside a call (a click, `on start`), so
+    /// the new call may run at once. Otherwise it runs once the current piece has yielded,
+    /// which keeps the running call's variables safe (see [`super::frames`]).
     pub fn start_unit(
         &mut self,
         names: &Names,
         f: &mut Function,
         key: &UnitKey,
         args: &[(super::Holder, Ir)],
+        top: bool,
     ) {
         let Some(unit) = self.unit(key) else {
             return;
@@ -69,15 +74,14 @@ impl<'a> Compiler<'a> {
         if args.iter().any(|(_, a)| a.has_call()) {
             em.scope = Some(format!("{}.start", unit.path));
         }
-        if unit.is_async {
-            let running = names.var(&unit.path, "running");
-            let guard = cmd::not_matches(&running.name, &running.obj, "1");
-            em.set_args(f, args, Some(&guard));
-            let site = names.var(&unit.path, "site");
-            f.cmd(cmd::when(&guard, &cmd::score_set(&site.name, &site.obj, 0)));
-            f.cmd(cmd::when(&guard, &cmd::call(&unit.id.to_string())));
+        let args = self.pass_args(&unit, args);
+        em.set_args(f, &args, None);
+        if unit.is_async && !top {
+            f.cmd(cmd::call(&names.id(frames::HERE).to_string()));
+            f.cmd(cmd::call(
+                &names.id(&format!("{}.new", unit.path)).to_string(),
+            ));
         } else {
-            em.set_args(f, args, None);
             f.cmd(cmd::call(&unit.id.to_string()));
         }
     }
@@ -254,7 +258,7 @@ impl<'a> Compiler<'a> {
                             b.func,
                             self.loc(b.span)
                         ));
-                        self.start_unit(&names, &mut f, &key, &args);
+                        self.start_unit(&names, &mut f, &key, &args, true);
                         if let Some(u) = self.units.get(&key) {
                             self.handlers.push(HandlerInfo {
                                 event: b.event.clone(),
@@ -272,6 +276,7 @@ impl<'a> Compiler<'a> {
             }
             f.cmd(cmd::return_value(1));
             self.emit_fn(click.clone(), f);
+            self.top_level.push(click.clone());
             self.advancements
                 .insert(adv, cmd::advancement_on_interact(&tag, &click.to_string()));
             let (w, d, h) = (size.w as f32, size.d as f32, size.h as f32);
@@ -317,7 +322,7 @@ impl<'a> Compiler<'a> {
                     any = true;
                 }
                 f.comment(&format!("on start of <{p}>"));
-                self.start_unit(&names, &mut f, &key, &[]);
+                self.start_unit(&names, &mut f, &key, &[], true);
             }
         }
         if !any {
@@ -326,6 +331,7 @@ impl<'a> Compiler<'a> {
         f.cmd(cmd::return_value(1));
         let id = names.id("sys/start");
         self.emit_fn(id.clone(), f);
+        self.top_level.push(id.clone());
         let started = names.global("started");
         self.tick
             .comment("`on start` handlers, once per world (when a player is online).");

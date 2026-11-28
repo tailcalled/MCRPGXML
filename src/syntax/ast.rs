@@ -265,11 +265,44 @@ pub struct StateDecl {
     pub span: Span,
 }
 
-/// `[pub] fn name(params) [-> Type] { body }`
+/// How calls of a function that waits overlap (LANGUAGE.md §10): the default is
+/// concurrent (every call runs); a prefix word picks another.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Policy {
+    /// `exclusive fn`: a call while one runs (on that instance) is ignored.
+    Exclusive,
+    /// `queued fn`: calls run one after another, in order.
+    Queued,
+    /// `restarting fn`: a new call cancels the running one and starts over.
+    Restarting,
+}
+
+impl Policy {
+    pub fn word(self) -> &'static str {
+        match self {
+            Policy::Exclusive => "exclusive",
+            Policy::Queued => "queued",
+            Policy::Restarting => "restarting",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Policy> {
+        match w {
+            "exclusive" => Some(Policy::Exclusive),
+            "queued" => Some(Policy::Queued),
+            "restarting" => Some(Policy::Restarting),
+            _ => None,
+        }
+    }
+}
+
+/// `[pub] [policy] fn name(params) [-> Type] { body }`
 #[derive(Clone, PartialEq, Debug)]
 pub struct FnDecl {
     pub id: NodeId,
     pub public: bool,
+    /// `exclusive`, `queued` or `restarting`, and where it is written.
+    pub policy: Option<(Policy, Span)>,
     pub name: Ident,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
@@ -277,10 +310,11 @@ pub struct FnDecl {
     pub span: Span,
 }
 
-/// `on event[(params)] { body }`
+/// `[policy] on event[(params)] { body }`
 #[derive(Clone, PartialEq, Debug)]
 pub struct OnDecl {
     pub id: NodeId,
+    pub policy: Option<(Policy, Span)>,
     pub event: Ident,
     pub params: Vec<Param>,
     pub body: Block,

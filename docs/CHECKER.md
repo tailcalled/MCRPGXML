@@ -83,6 +83,11 @@ where this file and the design disagree, the design wins and this file lists the
   Emberwick's gate watches the main quest), suggesting to place the declaring component too.
   Element values made at run time (`spawn_near(boss, <x/>)`) aren't followed. One report per id
   and world.
+- **Concurrency policies** (`exclusive`/`queued`/`restarting` before `fn` or `on`,
+  `src/check/policy.rs`): a warning when the function never waits, since the policy only
+  changes how overlapping calls behave. "Waits" is the script compiler's rule: a `wait`, `wait
+  until`, dialogue line or `choose` (also inside `parallel`/`cutscene`/`if`/loops), or a call
+  statement of a user function that waits; `fork` and `emit` don't count.
 - **Leniency**: an unknown tag, attribute or built-in API member that isn't a near-miss of
   something defined is a *placeholder*: one warning per name (later uses are counted in a note),
   typed `Unknown`, which fits everything and has every member. A near-miss (edit distance 1, or 2

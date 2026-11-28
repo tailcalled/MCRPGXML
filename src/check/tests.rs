@@ -1151,3 +1151,26 @@ component c() { <area style={s}><group style={s}><chest style={s}/><k style={s}/
         "{errs:?}"
     );
 }
+
+#[test]
+fn a_policy_on_a_function_that_never_waits_is_a_warning() {
+    let c = no_errors(
+        "component m() {
+    <area/>
+    state n: int = 0;
+    exclusive fn quick() { n += 1; }
+    queued fn slow() { wait 1s; }
+    restarting fn calls_slow() { slow(); }
+    exclusive on talk { quick(); }
+    queued fn forks() { fork slow(); }
+}",
+    );
+    let w: Vec<String> = warnings(&c)
+        .into_iter()
+        .filter(|w| w.contains("changes nothing"))
+        .collect();
+    assert_eq!(w.len(), 3, "{w:#?}");
+    assert!(w[0].contains("`exclusive` changes nothing here: `fn quick` never waits"));
+    assert!(w[1].contains("`on talk`"));
+    assert!(w[2].contains("`queued` changes nothing here: `fn forks`"));
+}

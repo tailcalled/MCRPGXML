@@ -26,6 +26,7 @@ mod env;
 mod events;
 mod expr;
 mod markup;
+mod policy;
 mod rest;
 mod suggest;
 pub mod types;
@@ -311,6 +312,7 @@ impl<'a> Checker<'a> {
         self.check_all_markup();
         self.check_all_scripts();
         self.check_events();
+        self.check_policies();
         self.check_placements();
         self.finish_placeholders();
     }

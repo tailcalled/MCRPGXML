@@ -1,14 +1,15 @@
 //! The call graph between units, before any of them is compiled: which functions can wait,
 //! and which calls would recurse.
 //!
-//! A unit *can wait* if its body has a `wait`, `wait until` or dialogue line, or calls (as a
-//! statement) a unit that can wait. Then it is compiled in pieces, and its callers wait for
-//! it, so they can wait too. Calls inside expressions can't wait (using a waiting function's
+//! A unit *can wait* if its body has a `wait`, `wait until`, dialogue line or a `parallel`
+//! holding one, or calls (as a statement) a unit that can wait. Then it is compiled in pieces,
+//! and its callers wait for it, so they can wait too. Calls inside expressions can't wait (using a waiting function's
 //! result is rejected where it is compiled). `fork` and `emit` start their targets without
 //! waiting, so they don't count.
 //!
-//! Recursion isn't supported at runtime (a function's variables are one score each), so a call
-//! that can lead back to its caller is rejected where it is compiled.
+//! Recursion of units that never wait isn't supported at runtime (their variables are one score
+//! each), so such a call that can lead back to its caller is rejected where it is compiled. A
+//! unit that waits runs each call on a frame of its own, so it may recurse.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -51,29 +52,52 @@ impl<'a> Compiler<'a> {
         b
     }
 
-    /// Whether a unit can wait.
+    /// Whether a unit can wait: a fixpoint over every unit it can reach, so calls that go
+    /// round in a circle get the same answer whichever is asked first.
     pub fn is_async(&mut self, key: &UnitKey) -> bool {
-        let mut visiting = BTreeSet::new();
-        self.async_of(key, &mut visiting)
-    }
-
-    fn async_of(&mut self, key: &UnitKey, visiting: &mut BTreeSet<UnitKey>) -> bool {
         if let Some(a) = self.asyncness.get(key) {
             return *a;
         }
-        if !visiting.insert(key.clone()) {
-            return false; // a cycle: rejected as recursion where it is compiled
+        let mut reach: Vec<UnitKey> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![key.clone()];
+        while let Some(k) = stack.pop() {
+            if self.asyncness.contains_key(&k) || !seen.insert(k.clone()) {
+                continue;
+            }
+            for (c, _) in &self.body(&k).calls {
+                stack.push(c.clone());
+            }
+            reach.push(k);
         }
-        let body = self.body(key);
-        let mut a = body.waits;
-        for (k, stmt) in &body.calls {
-            if *stmt && !a {
-                a = self.async_of(k, visiting);
+        let mut a: std::collections::BTreeMap<UnitKey, bool> = reach
+            .iter()
+            .map(|k| (k.clone(), self.body(k).waits))
+            .collect();
+        loop {
+            let mut changed = false;
+            for k in &reach {
+                if a[k] {
+                    continue;
+                }
+                let waits = self.body(k).calls.iter().any(|(c, stmt)| {
+                    *stmt
+                        && a.get(c)
+                            .copied()
+                            .or_else(|| self.asyncness.get(c).copied())
+                            .unwrap_or(false)
+                });
+                if waits {
+                    a.insert(k.clone(), true);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
-        visiting.remove(key);
-        self.asyncness.insert(key.clone(), a);
-        a
+        self.asyncness.extend(a);
+        self.asyncness.get(key).copied().unwrap_or(false)
     }
 
     /// Whether `caller` calling `callee` recurses: `callee` is `caller` or calls it, directly
@@ -166,6 +190,8 @@ impl<'a> Compiler<'a> {
                         self.walk_expr(inst, file, scope, &a.value, out);
                     }
                 }
+                // Each statement of a `parallel` is a branch the function waits for.
+                StmtKind::Parallel(b) => self.walk_block(inst, file, scope, &b.stmts, out),
                 // `fork` starts without waiting; the rest is left out of the compiled map.
                 _ => {}
             }

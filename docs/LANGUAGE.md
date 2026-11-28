@@ -61,7 +61,8 @@ element values inside expressions (`spawn_near(boss, <murk_shade count={2}/>)`).
   - **Script keywords** can never be used as identifiers in script (variables, params, functions,
     state, refs used from script): `import as component fn pub state let if else for in while
     return wait until fork parallel cutscene emit on bubble test style extends enum inherit
-    property choose true false none`. (`native` too, if the prelude uses it.)
+    property choose true false none exclusive queued restarting`. (`native` too, if the prelude
+    uses it.)
   - **Markup names** (tags and attributes) are not affected by script keywords: `<area style={...}>`,
     `<test_dummy for="x">` are fine. Markup's own reserved words are the template keywords inside
     `{% %}` (`for in if elif else endif endfor pick or endpick`, and `weight` in a pick) and the attribute names the compiler gives a fixed
@@ -385,6 +386,17 @@ Statements: `let x = e;`, assignment (`=`, `+=`, `-=`), `if / else if / else`, `
 (`..=` inclusive), `while`, `return`, `wait`, `emit`, `fork f();` (start without waiting),
 `parallel { a; b; }` (run together, continue when all finish), calls with positional then named
 arguments. `if` is also an expression: `if c { a } else { b }`.
+
+**Calls run concurrently**, like coroutines: a function that waits can be running several
+times at once (two players talking to the same NPC), each call with its own locals and its own
+`player`. Shared `state` is shared, as in any concurrent program. A one-word prefix picks
+another behaviour for overlapping calls, per component instance: `exclusive fn` (a call while
+one runs is ignored), `queued fn` (calls run one after another, in order), `restarting fn` (a
+new call cancels the running one, with whatever it waits for, and starts over). The prefixes
+also go on handlers: `exclusive on talk { }`. A prefix on a function that never waits changes
+nothing and is a warning. Each statement of a `parallel` is a branch with a copy of the
+function's locals, so a branch can read them but not change them. (Runtime details:
+docs/SCRIPT.md, "Frames".)
 Operators: `+ - * / %`, `== != < <= > >=`, `! && ||`, `~`, `|`.
 
 **Dialogue is ordinary code:**
@@ -625,8 +637,9 @@ see §8):
 - Runtime randomness (`/random` in scripts) stays independent.
 
 2026-11-29, runtime semantics (user; see `docs/SCRIPT.md`):
-- **Concurrency (not yet applied):** calls run truly concurrently, like coroutines. No ignoring,
-  queueing or restarting, which could lock players out if a critical function must run twice in
+- **Concurrency (applied, with the policies, `parallel` and recursion of functions that wait;
+  see §10 and docs/SCRIPT.md "Frames"):** calls run truly concurrently, like coroutines. No
+  ignoring, queueing or restarting, which could lock players out if a critical function must run twice in
   quick succession. Implementation plan: a function that can `wait` keeps each call's locals,
   its starting player and its wake time on a marker entity of its own (in an always-loaded chunk);
   one tick dispatcher resumes due markers `as` them, and the marker is removed when the call ends.

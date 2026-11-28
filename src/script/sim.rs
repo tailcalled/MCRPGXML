@@ -6,7 +6,10 @@
 //! It is strict about our own conventions: a function run through `return run function` must
 //! end in an explicit `return` (the compiler's invariant), and anything it doesn't understand
 //! panics. Effects (`tellraw`, `title`, `playsound`...) go to [`Sim::log`]. Players are names
-//! with tags; selectors with positions match every player.
+//! with tags (and may leave); entities are markers with tags (the frames); selectors with
+//! positions match every player or entity. `execute` applies each subcommand to every context
+//! before the next, as the game does (conditions are tested for all before any `run`).
+//! Each tick runs the scheduled functions, then the frame dispatcher (`<ns>:sys/frames`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,14 +20,34 @@ pub struct Sim {
     pub functions: BTreeMap<String, Vec<String>>,
     pub scores: BTreeMap<(String, String), i32>,
     pub players: Vec<(String, BTreeSet<String>)>,
+    /// Players who left (indices stay valid; selectors skip them).
+    pub left: BTreeSet<usize>,
     /// Each player's inventory: stacks of (item key, count); the first stack is in the main
     /// hand. A key is an item component's name or a vanilla id (see [`item_key`]).
     pub inventories: Vec<Vec<(String, i32)>>,
+    /// Entities: their tags, and whether they still exist (`kill` removes them).
+    pub entities: Vec<(BTreeSet<String>, bool)>,
     pub log: Vec<String>,
     /// (due tick, function).
     pub scheduled: Vec<(u64, String)>,
+    /// Functions run every tick after the scheduled ones (the frame dispatchers).
+    pub tick_fns: Vec<String>,
     pub tick: u64,
     steps: usize,
+}
+
+/// Who runs a command.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Who {
+    Server,
+    Player(usize),
+    Entity(usize),
+}
+
+impl From<Option<usize>> for Who {
+    fn from(p: Option<usize>) -> Who {
+        p.map_or(Who::Server, Who::Player)
+    }
 }
 
 /// What a command did to the function running it.
@@ -43,6 +66,9 @@ impl Sim {
         let mut s = Sim::default();
         for (id, f) in pack.functions() {
             s.functions.insert(id.to_string(), f.lines().to_vec());
+            if id.path == "sys/frames" {
+                s.tick_fns.push(id.to_string());
+            }
         }
         s
     }
@@ -51,6 +77,16 @@ impl Sim {
         self.players.push((name.to_string(), BTreeSet::new()));
         self.inventories.push(Vec::new());
         self.players.len() - 1
+    }
+
+    /// A player leaves (their scores stay, as in the game).
+    pub fn leave(&mut self, player: usize) {
+        self.left.insert(player);
+    }
+
+    /// Entities that exist now.
+    pub fn live_entities(&self) -> usize {
+        self.entities.iter().filter(|(_, alive)| *alive).count()
     }
 
     /// Puts `n` of an item into a player's inventory (the first stack given is held).
@@ -97,10 +133,11 @@ impl Sim {
     /// Runs a function as `who` (a player index) or the server; its result.
     pub fn call(&mut self, id: &str, who: Option<usize>) -> Option<i32> {
         self.steps = 0;
-        self.run_fn(id, who, false)
+        self.run_fn(id, who.into(), false)
     }
 
-    /// Advances `n` ticks, running scheduled functions as they come due.
+    /// Advances `n` ticks, running scheduled functions as they come due, then the tick
+    /// functions.
     pub fn run_ticks(&mut self, n: u64) {
         for _ in 0..n {
             self.tick += 1;
@@ -114,10 +151,13 @@ impl Sim {
             for f in due {
                 self.call(&f, None);
             }
+            for f in self.tick_fns.clone() {
+                self.call(&f, None);
+            }
         }
     }
 
-    fn run_fn(&mut self, id: &str, who: Option<usize>, must_return: bool) -> Option<i32> {
+    fn run_fn(&mut self, id: &str, who: Who, must_return: bool) -> Option<i32> {
         let lines = self
             .functions
             .get(id)
@@ -138,70 +178,138 @@ impl Sim {
         None
     }
 
-    fn selector(&self, sel: &str, who: Option<usize>) -> Vec<usize> {
-        if let Some(rest) = sel.strip_prefix("@s") {
-            return who
-                .into_iter()
-                .filter(|&w| self.matches_args(w, rest))
-                .collect();
+    /// What `@s` is as a score holder (none for the server).
+    fn holder_of(&self, who: Who) -> Option<String> {
+        match who {
+            Who::Server => None,
+            Who::Player(p) => Some(self.players[p].0.clone()),
+            Who::Entity(e) => Some(format!("entity-{e}")),
         }
-        if sel == "@r" {
-            // "One random player": the first, so tests are repeatable.
-            return (0..self.players.len()).take(1).collect();
-        }
-        if let Some(rest) = sel.strip_prefix("@a") {
-            let mut v: Vec<usize> = (0..self.players.len())
-                .filter(|&p| self.matches_args(p, rest))
-                .collect();
-            if rest.contains("limit=1") {
-                v.truncate(1);
-            }
-            return v;
-        }
-        panic!("selector {sel}");
     }
 
-    fn matches_args(&self, p: usize, args: &str) -> bool {
+    /// A score holder as written (`@s` is the executor).
+    fn holder(&self, h: &str, who: Who) -> Option<String> {
+        if h == "@s" {
+            self.holder_of(who)
+        } else {
+            assert!(!h.starts_with('@'), "score holder selector {h}");
+            Some(h.to_string())
+        }
+    }
+
+    fn name(&self, who: Who) -> String {
+        match who {
+            Who::Server => "server".into(),
+            Who::Player(p) => self.players[p].0.clone(),
+            Who::Entity(_) => "entity".into(),
+        }
+    }
+
+    fn selector(&self, sel: &str, who: Who) -> Vec<Who> {
+        let (base, args) = match sel.find('[') {
+            Some(i) => (&sel[..i], &sel[i..]),
+            None => (sel, ""),
+        };
+        let online = (0..self.players.len()).filter(|p| !self.left.contains(p));
+        let mut v: Vec<Who> = match base {
+            "@s" => vec![who],
+            // "One random player": the first, so tests are repeatable.
+            "@r" => online.take(1).map(Who::Player).collect(),
+            "@a" => online.map(Who::Player).collect(),
+            "@e" => {
+                assert!(
+                    args.contains("type=minecraft:marker"),
+                    "@e without a type: {sel}"
+                );
+                (0..self.entities.len())
+                    .filter(|&e| self.entities[e].1)
+                    .map(Who::Entity)
+                    .collect()
+            }
+            _ => panic!("selector {sel}"),
+        };
+        v.retain(|&w| w != Who::Server && self.matches_args(w, args));
+        if args.contains("limit=1") {
+            v.truncate(1);
+        }
+        v
+    }
+
+    fn tags(&self, w: Who) -> Option<&BTreeSet<String>> {
+        match w {
+            Who::Server => None,
+            Who::Player(p) => Some(&self.players[p].1),
+            Who::Entity(e) => Some(&self.entities[e].0),
+        }
+    }
+
+    fn matches_args(&self, w: Who, args: &str) -> bool {
         let args = args.trim_start_matches('[').trim_end_matches(']');
         args.split(',').filter(|a| !a.is_empty()).all(|a| {
+            let tags = self.tags(w);
             if let Some(t) = a.strip_prefix("tag=!") {
-                !self.players[p].1.contains(t)
+                !tags.is_some_and(|ts| ts.contains(t))
             } else if let Some(t) = a.strip_prefix("tag=") {
-                self.players[p].1.contains(t)
+                tags.is_some_and(|ts| ts.contains(t))
+            } else if let Some(t) = a.strip_prefix("type=") {
+                match t {
+                    "minecraft:player" => matches!(w, Who::Player(_)),
+                    "minecraft:marker" => matches!(w, Who::Entity(_)),
+                    other => panic!("selector type {other}"),
+                }
             } else {
-                true // positions, distance, type, limit
+                true // positions, distance, limit
             }
         })
     }
 
-    fn get(&self, h: &str, o: &str) -> Option<i32> {
-        self.score(h, o)
+    fn get(&self, h: &str, o: &str, who: Who) -> Option<i32> {
+        self.score(&self.holder(h, who)?, o)
     }
 
-    fn run(&mut self, line: &str, who: Option<usize>) -> Flow {
+    fn run(&mut self, line: &str, who: Who) -> Flow {
         self.steps += 1;
         assert!(self.steps < MAX_STEPS, "too many commands (a loop?)");
         let w: Vec<&str> = line.split_whitespace().collect();
         match w.as_slice() {
             ["scoreboard", "objectives", "add", ..] => Flow::Next(Some(1)),
-            ["scoreboard", "players", "set", h, o, v] => {
-                self.set(h, o, v.parse().unwrap());
-                Flow::Next(Some(1))
-            }
+            ["scoreboard", "players", "set", h, o, v] => match self.holder(h, who) {
+                Some(h) => {
+                    self.set(&h, o, v.parse().unwrap());
+                    Flow::Next(Some(1))
+                }
+                None => Flow::Next(None),
+            },
             ["scoreboard", "players", op @ ("add" | "remove"), h, o, v] => {
+                let Some(h) = self.holder(h, who) else {
+                    return Flow::Next(None);
+                };
                 let v: i64 = v.parse().unwrap();
-                let cur = i64::from(self.get(h, o).unwrap_or(0));
+                let cur = i64::from(self.score(&h, o).unwrap_or(0));
                 let n = if *op == "add" { cur + v } else { cur - v };
-                self.set(h, o, n as i32);
-                Flow::Next(Some(1))
+                self.set(&h, o, n as i32);
+                Flow::Next(Some(n as i32))
             }
             ["scoreboard", "players", "reset", h, o] => {
-                self.scores.remove(&(h.to_string(), o.to_string()));
+                if let Some(h) = self.holder(h, who) {
+                    self.scores.remove(&(h, o.to_string()));
+                }
+                Flow::Next(Some(1))
+            }
+            ["scoreboard", "players", "reset", h] => {
+                if let Some(h) = self.holder(h, who) {
+                    self.scores.retain(|(x, _), _| *x != h);
+                }
                 Flow::Next(Some(1))
             }
             ["scoreboard", "players", "operation", a, ao, op, b, bo] => {
-                let x = self.get(a, ao).unwrap_or(0);
-                let y = self.get(b, bo).unwrap_or(0);
+                let (Some(a), Some(b)) = (self.holder(a, who), self.holder(b, who)) else {
+                    return Flow::Next(None);
+                };
+                // Unset scores count as 0 [JAR: `performOperation` uses
+                // `getOrCreatePlayerScore` for both].
+                let y = self.score(&b, bo).unwrap_or(0);
+                let x = self.score(&a, ao).unwrap_or(0);
                 let r = match *op {
                     "=" => y,
                     "+=" => x.wrapping_add(y),
@@ -214,7 +322,7 @@ impl Sim {
                     ">" => x.max(y),
                     other => panic!("operation {other}"),
                 };
-                self.set(a, ao, r);
+                self.set(&a, ao, r);
                 Flow::Next(Some(r))
             }
             ["function", id] => match self.run_fn(id, who, false) {
@@ -244,10 +352,19 @@ impl Sim {
                 self.scheduled.push((self.tick + t, id.to_string()));
                 Flow::Next(Some(1))
             }
+            ["time", "query", "gametime"] => Flow::Next(Some(self.tick as i32)),
+            ["forceload", "add", _, _] => Flow::Next(Some(1)),
+            ["kill", "@s"] => match who {
+                Who::Entity(e) => {
+                    self.entities[e].1 = false;
+                    Flow::Next(Some(1))
+                }
+                _ => panic!("kill @s as {who:?}"),
+            },
             ["clear", sel, pred, max] => {
                 let key = item_key(pred);
                 let max: i32 = max.parse().unwrap();
-                let ps = self.selector(sel, who);
+                let ps = self.players_of(sel, who);
                 let total: i32 = ps.into_iter().map(|p| self.clear(p, &key, max)).sum();
                 // No player, or nothing matched: the command fails.
                 Flow::Next((total > 0).then_some(total))
@@ -256,7 +373,7 @@ impl Sim {
                 let item = w[2..w.len() - 1].join(" ");
                 let key = item_key(&item);
                 let n: i32 = count.parse().unwrap();
-                let ps = self.selector(sel, who);
+                let ps = self.players_of(sel, who);
                 let any = !ps.is_empty();
                 for p in ps {
                     self.give(p, &key, n);
@@ -268,12 +385,16 @@ impl Sim {
                 Flow::Next(Some(lo.parse().unwrap()))
             }
             ["tag", sel, op, t] => {
-                let ps = self.selector(sel, who);
-                for p in ps {
+                for x in self.selector(sel, who) {
+                    let tags = match x {
+                        Who::Player(p) => &mut self.players[p].1,
+                        Who::Entity(e) => &mut self.entities[e].0,
+                        Who::Server => continue,
+                    };
                     if *op == "add" {
-                        self.players[p].1.insert(t.to_string());
+                        tags.insert(t.to_string());
                     } else {
-                        self.players[p].1.remove(*t);
+                        tags.remove(*t);
                     }
                 }
                 Flow::Next(Some(1))
@@ -284,9 +405,7 @@ impl Sim {
                 | "advancement",
                 ..,
             ] => {
-                let who_name = who
-                    .map(|w| self.players[w].0.clone())
-                    .unwrap_or("server".into());
+                let who_name = self.name(who);
                 self.log.push(format!("{who_name}: {line}"));
                 Flow::Next(Some(1))
             }
@@ -294,16 +413,29 @@ impl Sim {
         }
     }
 
-    fn execute(&mut self, rest: &str, who: Option<usize>) -> Flow {
+    /// The players a selector means (commands that only take players).
+    fn players_of(&self, sel: &str, who: Who) -> Vec<usize> {
+        self.selector(sel, who)
+            .into_iter()
+            .filter_map(|w| match w {
+                Who::Player(p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn execute(&mut self, rest: &str, who: Who) -> Flow {
         let mut toks = rest.split(' ');
         let mut store: Option<(bool, String, String)> = None;
-        let mut whos: Vec<Option<usize>> = vec![who];
+        let mut whos: Vec<Who> = vec![who];
         loop {
             let Some(t) = toks.next() else {
                 // No `run`: the conditions are the result.
                 let ok = !whos.is_empty();
-                if let Some((_, h, o)) = &store {
-                    self.set(h, o, i32::from(ok));
+                if let Some((_, h, o)) = &store
+                    && let Some(h) = self.holder(h, who)
+                {
+                    self.set(&h, o, i32::from(ok));
                 }
                 return Flow::Next(ok.then_some(1));
             };
@@ -311,50 +443,27 @@ impl Sim {
                 "if" | "unless" => {
                     let neg = t == "unless";
                     let kind = toks.next().unwrap();
-                    let ok = match kind {
+                    let mut args: Vec<&str> = Vec::new();
+                    match kind {
                         "score" => {
-                            let (h, o, op) = (
-                                toks.next().unwrap(),
-                                toks.next().unwrap(),
-                                toks.next().unwrap(),
-                            );
-                            let x = self.get(h, o);
-                            if op == "matches" {
-                                let r = toks.next().unwrap();
-                                x.is_some_and(|x| in_range(x, r))
-                            } else {
-                                let (b, bo) = (toks.next().unwrap(), toks.next().unwrap());
-                                match (x, self.get(b, bo)) {
-                                    (Some(x), Some(y)) => match op {
-                                        "<" => x < y,
-                                        "<=" => x <= y,
-                                        "=" => x == y,
-                                        ">" => x > y,
-                                        ">=" => x >= y,
-                                        o => panic!("compare {o}"),
-                                    },
-                                    _ => false,
-                                }
+                            args.extend([toks.next().unwrap(), toks.next().unwrap()]);
+                            let op = toks.next().unwrap();
+                            args.push(op);
+                            args.push(toks.next().unwrap());
+                            if op != "matches" {
+                                args.push(toks.next().unwrap());
                             }
                         }
-                        "entity" => {
-                            let sel = toks.next().unwrap();
-                            !self.selector(sel, who).is_empty()
-                        }
+                        "entity" => args.push(toks.next().unwrap()),
                         "items" => {
                             assert_eq!(toks.next(), Some("entity"));
-                            let sel = toks.next().unwrap();
+                            args.push(toks.next().unwrap());
                             assert_eq!(toks.next(), Some("weapon.*"), "only hands are modelled");
-                            let key = item_key(toks.next().unwrap());
-                            self.selector(sel, who).into_iter().any(|p| {
-                                self.inventories[p].first().is_some_and(|(k, _)| *k == key)
-                            })
+                            args.push(toks.next().unwrap());
                         }
                         k => panic!("execute if {k}"),
-                    };
-                    if ok == neg {
-                        whos.clear();
                     }
+                    whos.retain(|&w| self.condition(kind, &args, w) != neg);
                 }
                 "store" => {
                     let what = toks.next().unwrap();
@@ -364,36 +473,83 @@ impl Sim {
                 }
                 "as" => {
                     let sel = toks.next().unwrap();
+                    whos = whos.iter().flat_map(|w| self.selector(sel, *w)).collect();
+                }
+                "at" | "in" => {
+                    toks.next();
+                }
+                "positioned" => {
+                    toks.next();
+                    toks.next();
+                    toks.next();
+                }
+                "summon" => {
+                    assert_eq!(toks.next(), Some("minecraft:marker"));
                     whos = whos
                         .iter()
-                        .flat_map(|w| self.selector(sel, *w).into_iter().map(Some))
+                        .map(|_| {
+                            self.entities.push((BTreeSet::new(), true));
+                            Who::Entity(self.entities.len() - 1)
+                        })
                         .collect();
-                }
-                "at" => {
-                    toks.next();
                 }
                 "run" => {
                     let cmd: Vec<&str> = toks.collect();
                     let cmd = cmd.join(" ");
                     let mut last = None;
                     for w in whos.clone() {
-                        match self.run(&cmd, w) {
+                        let r = match self.run(&cmd, w) {
                             Flow::Return(v) => return Flow::Return(v),
-                            Flow::Next(r) => last = r,
-                        }
-                    }
-                    if let Some((success, h, o)) = &store {
-                        let v = if *success {
-                            i32::from(last.is_some())
-                        } else {
-                            last.unwrap_or(0)
+                            Flow::Next(r) => r,
                         };
-                        self.set(h, o, v);
+                        if let Some((success, h, o)) = &store
+                            && let Some(h) = self.holder(h, w)
+                        {
+                            let v = if *success {
+                                i32::from(r.is_some())
+                            } else {
+                                r.unwrap_or(0)
+                            };
+                            self.set(&h, o, v);
+                        }
+                        last = r;
                     }
                     return Flow::Next(last);
                 }
                 other => panic!("execute {other}"),
             }
+        }
+    }
+
+    /// One `execute if` condition for one context.
+    fn condition(&self, kind: &str, args: &[&str], who: Who) -> bool {
+        match kind {
+            "score" => {
+                let x = self.get(args[0], args[1], who);
+                if args[2] == "matches" {
+                    x.is_some_and(|x| in_range(x, args[3]))
+                } else {
+                    match (x, self.get(args[3], args[4], who)) {
+                        (Some(x), Some(y)) => match args[2] {
+                            "<" => x < y,
+                            "<=" => x <= y,
+                            "=" => x == y,
+                            ">" => x > y,
+                            ">=" => x >= y,
+                            o => panic!("compare {o}"),
+                        },
+                        _ => false,
+                    }
+                }
+            }
+            "entity" => !self.selector(args[0], who).is_empty(),
+            "items" => {
+                let key = item_key(args[1]);
+                self.players_of(args[0], who)
+                    .into_iter()
+                    .any(|p| self.inventories[p].first().is_some_and(|(k, _)| *k == key))
+            }
+            k => panic!("execute if {k}"),
         }
     }
 }

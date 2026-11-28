@@ -1074,6 +1074,22 @@ the compiler's interpreter predicts).
 - An `interaction` entity written into the entity chunk with `width`, `height` (floats),
   `response:1b` and `Tags` is found by `@e[type=minecraft:interaction,tag=...]` [SERVER].
 - `random value <lo>..<hi>` exists [JAR `RandomCommand`]; not yet run by a smoke test.
+- **Frames** (docs/SCRIPT.md "Frames", 2026-11-28) [SERVER: the probe's concurrency checks
+  pass with a clean log]: `execute in minecraft:overworld positioned <x y z> summon
+  minecraft:marker run function <f>` runs `f` as the new marker; scores on markers (`@s` as a
+  holder); `scoreboard players reset @s` (every objective) and `kill @s` remove a marker so it
+  no longer matches `@e`; `@e[type=minecraft:marker,tag=...,x=..,y=..,z=..,distance=..0.5]`
+  finds them from any context once `in minecraft:overworld` sets the level; `execute store
+  result score ... run time query gametime` works as a wake clock; `forceload add` from the
+  load function. [JAR] A selector with a position only searches the source's level and the
+  entity sections in its box (`EntitySelector.findEntities` calls `ServerLevel.getEntities(type,
+  AABB, ...)`); without one it walks every entity of every level. `scoreboard players
+  operation` creates an unset source (and target) at 0 (`performOperation` uses
+  `getOrCreatePlayerScore` for both). UNVERIFIED: that `execute` applies each subcommand to
+  every context before the next (Brigadier's `ContextChain` runs modifiers over all sources),
+  so `as @e[...] if score ...` tests every entity before any `run`; the frame code doesn't rely
+  on it either way (each frame re-checks before it runs). UNVERIFIED: resuming as a real
+  player online (`execute as @a if score @s <ns>.pid = ...`).
 
 
 ## 18. Items: identity, predicates, counting and taking (2026-11-28) [JAR, SERVER]

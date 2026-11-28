@@ -191,13 +191,328 @@ fn wait_resumes_later_as_the_player_who_started() {
     s.run_ticks(1);
     assert_eq!(st(&s, "n"), Some(2));
     assert!(s.said().contains(&"alex: done".to_string()), "{:?}", s.log);
-    // While it runs, using the lever again doesn't start it twice.
+    // Calls run concurrently: using the lever twice more while it runs starts two more.
     use_lever(&c, &mut s);
     assert_eq!(st(&s, "n"), Some(1));
     use_lever(&c, &mut s);
     s.run_ticks(40);
     assert_eq!(st(&s, "n"), Some(2));
-    assert_eq!(s.said().iter().filter(|l| *l == "alex: done").count(), 2);
+    assert_eq!(s.said().iter().filter(|l| *l == "alex: done").count(), 3);
+    assert_frames_gone(&s);
+}
+
+/// Every frame was removed once its call ended (markers and the frame count).
+fn assert_frames_gone(s: &Sim) {
+    assert_eq!(s.live_entities(), 0, "frames left over");
+    assert_eq!(s.score("#sys.frames", "m.var"), Some(0));
+}
+
+#[test]
+fn overlapping_calls_each_keep_their_own_locals_and_params() {
+    let c = build(&map(
+        "state calls: int = 0;
+    state log: int = 0;
+    state forked: int = 0;
+    fn go() {
+        calls += 1;
+        let mine = calls;
+        wait 10t;
+        log = log * 10 + mine;
+    }
+    fn tagged(k: int) {
+        wait 5t;
+        forked = forked * 10 + k;
+    }
+    pub fn both() {
+        fork tagged(1);
+        fork tagged(2);
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    s.run_ticks(5);
+    use_lever(&c, &mut s);
+    s.run_ticks(5);
+    assert_eq!(st(&s, "log"), Some(1));
+    s.run_ticks(5);
+    assert_eq!(st(&s, "log"), Some(12));
+    // Two forked calls with different arguments. `both` doesn't wait, so it runs outside any
+    // frame: the calls it starts begin at the next tick's dispatcher run.
+    s.call("m:m/both", Some(0));
+    s.run_ticks(5);
+    assert_eq!(st(&s, "forked"), Some(0));
+    s.run_ticks(1);
+    assert_eq!(st(&s, "forked"), Some(12));
+    assert_frames_gone(&s);
+}
+
+#[test]
+fn exclusive_ignores_a_call_while_one_runs() {
+    let c = build(&map(
+        "state n: int = 0;
+    state after: int = 0;
+    exclusive fn go() {
+        n += 1;
+        wait 10t;
+        n += 10;
+    }
+    pub fn outer() {
+        go();
+        after = n;
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    use_lever(&c, &mut s);
+    s.run_ticks(5);
+    use_lever(&c, &mut s);
+    assert_eq!(st(&s, "n"), Some(1));
+    // A caller of an ignored call goes on at once.
+    s.call("m:m/outer", Some(0));
+    assert_eq!(st(&s, "after"), Some(1));
+    s.run_ticks(5);
+    assert_eq!(st(&s, "n"), Some(11));
+    // Once it ended, a call runs again.
+    use_lever(&c, &mut s);
+    s.run_ticks(10);
+    assert_eq!(st(&s, "n"), Some(22));
+    assert_frames_gone(&s);
+}
+
+#[test]
+fn a_restarting_function_may_restart_itself_while_it_runs() {
+    let c = build(&map(
+        "state n: int = 0;
+    state m: int = 0;
+    restarting fn go() {
+        n += 1;
+        if n < 3 {
+            fork go();
+        }
+        wait 5t;
+        m += 1;
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    // Each call cancelled itself by starting the next (which ran once it had yielded).
+    assert_eq!(st(&s, "n"), Some(3));
+    s.run_ticks(5);
+    assert_eq!(st(&s, "m"), Some(1));
+    assert_frames_gone(&s);
+}
+
+#[test]
+fn queued_calls_run_one_after_another_in_order() {
+    let c = build(&map(
+        "state log: int = 0;
+    state calls: int = 0;
+    queued fn go() {
+        calls += 1;
+        let mine = calls;
+        log = log * 10 + mine;
+        wait 5t;
+        log = log * 10 + mine;
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    use_lever(&c, &mut s);
+    use_lever(&c, &mut s);
+    assert_eq!(st(&s, "log"), Some(1));
+    s.run_ticks(5);
+    // The first ended, and the second started at once.
+    assert_eq!(st(&s, "log"), Some(112));
+    s.run_ticks(5);
+    assert_eq!(st(&s, "log"), Some(11223));
+    s.run_ticks(5);
+    assert_eq!(st(&s, "log"), Some(112233));
+    assert_frames_gone(&s);
+}
+
+#[test]
+fn restarting_cancels_the_running_call_and_what_it_waits_for() {
+    let c = build(&map(
+        "state n: int = 0;
+    state m: int = 0;
+    state after: int = 0;
+    restarting fn go() {
+        n += 1;
+        slow();
+        n += 100;
+    }
+    fn slow() {
+        wait 10t;
+        m += 1;
+    }
+    pub fn outer() {
+        go();
+        after += 1;
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    s.run_ticks(5);
+    use_lever(&c, &mut s);
+    assert_eq!(st(&s, "n"), Some(2));
+    s.run_ticks(5);
+    // The first call's `slow` was cancelled with it.
+    assert_eq!(st(&s, "m"), Some(0));
+    s.run_ticks(5);
+    assert_eq!(st(&s, "m"), Some(1));
+    assert_eq!(st(&s, "n"), Some(102));
+    assert_frames_gone(&s);
+    // A caller waiting for a cancelled call goes on as if it had ended.
+    s.call("m:m/outer", Some(0));
+    s.run_ticks(2);
+    use_lever(&c, &mut s);
+    s.run_ticks(1);
+    assert_eq!(st(&s, "after"), Some(1));
+    s.run_ticks(10);
+    assert_eq!(st(&s, "n"), Some(204));
+    assert_frames_gone(&s);
+}
+
+#[test]
+fn wait_until_rechecks_on_each_calls_frame() {
+    let c = build(&map(
+        "state n: int = 0;
+    state calls: int = 0;
+    state log: int = 0;
+    fn go() {
+        calls += 1;
+        let mine = calls;
+        wait until n >= mine;
+        log = log * 10 + mine;
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    use_lever(&c, &mut s);
+    s.run_ticks(3);
+    assert_eq!(st(&s, "log"), Some(0));
+    s.set("#m.n", "m.state", 1);
+    s.run_ticks(1);
+    assert_eq!(st(&s, "log"), Some(1));
+    s.set("#m.n", "m.state", 2);
+    s.run_ticks(1);
+    assert_eq!(st(&s, "log"), Some(12));
+    assert_frames_gone(&s);
+}
+
+#[test]
+fn a_call_goes_on_without_its_player_when_they_leave() {
+    let c = build(&map(
+        "state n: int = 0;
+    fn go() {
+        wait 10t;
+        player.actionbar(\"still here\");
+        n += 1;
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    let bob = s.join("bob");
+    use_lever(&c, &mut s);
+    s.call(&c.report.handlers[0].function.to_string(), Some(bob));
+    s.leave(0);
+    s.run_ticks(10);
+    assert_eq!(st(&s, "n"), Some(2));
+    let said = s.said();
+    assert!(said.contains(&"bob: still here".to_string()), "{said:?}");
+    assert!(!said.iter().any(|l| l.starts_with("alex")), "{said:?}");
+    assert_frames_gone(&s);
+}
+
+#[test]
+fn parallel_runs_its_branches_together_and_goes_on_when_all_end() {
+    let c = build(&map(
+        "state x: int = 0;
+    state y: int = 0;
+    state n: int = 0;
+    fn go() {
+        let k = 3;
+        parallel {
+            a(k);
+            b();
+        }
+        n = x + y;
+    }
+    fn a(by: int) {
+        wait 5t;
+        x += by;
+    }
+    fn b() {
+        wait 10t;
+        y += 1;
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    s.run_ticks(5);
+    assert_eq!((st(&s, "x"), st(&s, "n")), (Some(3), Some(0)));
+    s.run_ticks(5);
+    assert_eq!((st(&s, "y"), st(&s, "n")), (Some(1), Some(4)));
+    assert_frames_gone(&s);
+}
+
+#[test]
+fn a_parallel_branch_cant_change_the_functions_locals() {
+    let c = build(&map(
+        "state n: int = 0;
+    fn go() {
+        let k = 1;
+        parallel {
+            k = 2;
+            wait 1t;
+        }
+        n = k;
+    }",
+        "",
+    ));
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("changing `k` inside `parallel`")),
+        "{:?}",
+        warnings(&c)
+    );
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    s.run_ticks(2);
+    assert_eq!(st(&s, "n"), Some(1));
+}
+
+#[test]
+fn a_function_that_waits_may_call_itself() {
+    let c = build(&map(
+        "state n: int = 0;
+    fn count(k: int) {
+        if k > 0 {
+            wait 1t;
+            n += 1;
+            count(k - 1);
+            n += 10;
+        }
+    }
+    fn go() {
+        count(3);
+    }",
+        "",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    s.run_ticks(3);
+    assert_eq!(st(&s, "n"), Some(33));
+    assert_frames_gone(&s);
 }
 
 #[test]
@@ -552,9 +867,10 @@ fn script_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(get(&s, "#script_probe/map/probe/step.done"), Some(1));
     assert_eq!(get(&s, "#script_probe.waited"), Some(0));
     // (`said` shows the scores as they are now: check before other functions reuse the
-    // temporaries the line printed.)
+    // temporaries the line printed. `go` waits, so started by the server it runs as its
+    // frame: "entity".)
     assert!(
-        s.said().iter().any(|l| l == "server: total 10, x 2.97"),
+        s.said().iter().any(|l| l == "entity: total 10, x 2.97"),
         "{:?}",
         s.said()
     );
@@ -579,6 +895,21 @@ fn script_probe_runs_like_the_smoke_test_expects() {
         .find(|(path, _)| path.to_string().contains("gems"))
         .expect("the gems step");
     assert_eq!(get(&s, &format!("#{}.done", gems.0)), Some(1));
+    // Concurrency: `gated`, then each function twice in a row, as the smoke test does.
+    s.call("script_probe:script_probe/gated", None);
+    for f in ["side_by_side", "alone", "in_line", "over", "together"] {
+        for _ in 0..2 {
+            s.call(&format!("script_probe:script_probe/{f}"), None);
+        }
+    }
+    s.run_ticks(30);
+    assert_eq!(get(&s, "#script_probe.both"), Some(12));
+    assert_eq!(get(&s, "#script_probe.solo"), Some(11));
+    assert_eq!(get(&s, "#script_probe.line"), Some(1212));
+    assert_eq!(get(&s, "#script_probe.again"), Some(102));
+    assert_eq!(get(&s, "#script_probe.gate"), Some(1));
+    assert_eq!(get(&s, "#script_probe.par"), Some(222));
+    assert_eq!(s.live_entities(), 0, "every frame removed");
 }
 
 // --- items --------------------------------------------------------------------------------

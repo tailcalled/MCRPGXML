@@ -16,8 +16,9 @@
 //!   advancement whose reward runs as the clicking player ([`events`]); `start` once per
 //!   world; custom events (`emit`, `bubble`, `on:x`, `on x`) resolved statically into calls.
 //! - **Statements** ([`stmt`]) compile in continuation-passing style: `wait`, dialogue
-//!   lines and calls of waiting functions split a function into pieces chained by `schedule`
-//!   and `return run function`.
+//!   lines, `parallel` and calls of waiting functions split a function into pieces chained by
+//!   `return run function`; each call of a function that waits runs on a frame of its own
+//!   ([`frames`]: a marker entity holding its variables, player and resume point).
 //! - **Quests** ([`quest`]): a step whose `done` reads state completes when that state is
 //!   assigned (the compiler knows every assignment), with a chat message; one reading
 //!   inventories is polled once a second; rewards are given by `share`.
@@ -29,6 +30,7 @@
 
 mod calls;
 mod events;
+mod frames;
 mod ir;
 mod lower;
 pub mod names;
@@ -161,16 +163,22 @@ pub enum Slot {
 
 #[derive(Clone, Debug)]
 pub struct Unit {
+    /// The function: for one that waits, the one that starts a call (see [`frames`]).
     pub id: ResourceId,
     /// The function path (for its variables' holders).
     pub path: String,
     pub is_async: bool,
     pub params: Vec<(String, Slot)>,
     pub ret: Option<Num>,
-    /// Continuations to resume when it finishes, by site number (1-based; 0 = none).
-    pub sites: Vec<ResourceId>,
+    /// How overlapping calls behave (only for a unit that waits).
+    pub policy: Option<ast::Policy>,
+    /// The function path without the per-element suffix: a policy holds per function of an
+    /// instance, whichever elements its calls were given.
+    pub scope: String,
     /// The source, for comments: "fn light (map.rml:87)".
     pub what: String,
+    /// What the frame runtime needs, filled when the unit is compiled (units that wait).
+    pub frame: frames::UnitFrame,
 }
 
 /// A member's source.
@@ -181,6 +189,7 @@ pub struct Decl<'a> {
     pub params: &'a [ast::Param],
     pub body: &'a ast::Block,
     pub ret: Option<&'a ast::Type>,
+    pub policy: Option<ast::Policy>,
     pub span: Span,
 }
 
@@ -232,6 +241,12 @@ pub struct Compiler<'a> {
     pub interactions: Vec<Interaction>,
     pub handlers: Vec<HandlerInfo>,
     pub steps: Vec<(Path, Holder)>,
+    /// Where frames (calls of functions that wait) live: the spawn block, whose chunk the
+    /// load function keeps loaded ([`frames`]).
+    pub frame_at: [f64; 3],
+    /// Functions run from outside any frame (click dispatch, `on start`): they run the calls
+    /// they started at their end ([`frames`]).
+    pub top_level: Vec<ResourceId>,
 }
 
 impl<'a> Compiler<'a> {
@@ -258,6 +273,12 @@ impl<'a> Compiler<'a> {
             interactions: Vec::new(),
             handlers: Vec::new(),
             steps: Vec::new(),
+            frame_at: [
+                f64::from(layout.spawn.x) + 0.5,
+                f64::from(layout.spawn.y),
+                f64::from(layout.spawn.z) + 0.5,
+            ],
+            top_level: Vec::new(),
         }
     }
 
@@ -277,7 +298,7 @@ impl<'a> Compiler<'a> {
         while let Some(k) = self.queue.pop_front() {
             self.compile_unit(&k);
         }
-        self.epilogues();
+        self.frames();
     }
 
     fn finish(self) -> Script {
@@ -395,6 +416,7 @@ impl<'a> Compiler<'a> {
                     params: &f.params,
                     body: &f.body,
                     ret: f.ret.as_ref(),
+                    policy: f.policy.map(|(p, _)| p),
                     span: f.name.span,
                 }),
                 _ => None,
@@ -412,6 +434,7 @@ impl<'a> Compiler<'a> {
                     params: &o.params,
                     body: &o.body,
                     ret: None,
+                    policy: o.policy.map(|(p, _)| p),
                     span: o.event.span,
                 }),
         }
@@ -484,6 +507,7 @@ impl<'a> Compiler<'a> {
             .entry((key.inst.clone(), key.member.clone()))
             .or_insert(0);
         *n += 1;
+        let scope = base.clone();
         let path = if *n == 1 { base } else { format!("{base}-{n}") };
         let is_async = self.is_async(key);
         let mut params = Vec::new();
@@ -507,26 +531,34 @@ impl<'a> Compiler<'a> {
             is_async,
             params,
             ret,
-            sites: Vec::new(),
+            policy: if is_async { decl.policy } else { None },
+            scope,
             what: format!("{what} ({})", self.loc(decl.span)),
+            frame: frames::UnitFrame::default(),
         };
         self.units.insert(key.clone(), u.clone());
         self.queue.push_back(key.clone());
         Some(u)
     }
 
-    /// Registers a continuation to resume when the async unit `key` finishes; its site number.
-    pub fn add_site(&mut self, key: &UnitKey, resume: ResourceId) -> usize {
-        match self.units.get_mut(key) {
-            Some(u) => {
-                if let Some(i) = u.sites.iter().position(|s| s == &resume) {
-                    return i + 1;
-                }
-                u.sites.push(resume);
-                u.sites.len()
-            }
-            None => 0,
+    /// The arguments of a call of `unit`, retargeted for a function that waits: into the
+    /// holders its new frame copies them from (see [`names::Names::arg`]).
+    pub fn pass_args(&self, unit: &Unit, args: &[(Holder, ir::Ir)]) -> Vec<(Holder, ir::Ir)> {
+        if !unit.is_async {
+            return args.to_vec();
         }
+        args.iter()
+            .map(|(h, ir)| {
+                let name = unit.params.iter().find_map(|(n, s)| match s {
+                    Slot::Var(p, _) if p == h => Some(n.as_str()),
+                    _ => None,
+                });
+                match name {
+                    Some(n) => (self.names.arg(&unit.path, n), ir.clone()),
+                    None => (h.clone(), ir.clone()),
+                }
+            })
+            .collect()
     }
 
     /// The compile-time part of a unit's scope: its element params.
@@ -661,45 +693,6 @@ impl<'a> Compiler<'a> {
         match self.value_rval(v, span)? {
             lower::RVal::Num(ir) => Ok(ir::coerce(ir, num)),
             _ => Err(Unsup::new(span, format!("the value `{v}`"))),
-        }
-    }
-
-    /// Every unit's epilogue (`.end`): resumes whichever caller is waiting for it.
-    fn epilogues(&mut self) {
-        let units: Vec<Unit> = self
-            .units
-            .values()
-            .filter(|u| u.is_async)
-            .cloned()
-            .collect();
-        for u in units {
-            let mut f = Function::new();
-            f.comment(&format!(
-                "{} finished: resume the caller that waits for it, if any.",
-                u.what
-            ));
-            let running = self.names.var(&u.path, "running");
-            f.cmd(crate::version::commands::score_set(
-                &running.name,
-                &running.obj,
-                0,
-            ));
-            f.cmd(crate::version::commands::tag_remove(
-                "@a",
-                &self.names.player_tag(&u.path),
-            ));
-            let site = self.names.var(&u.path, "site");
-            for (i, s) in u.sites.iter().enumerate() {
-                f.cmd(crate::version::commands::when(
-                    &crate::version::commands::matches(&site.name, &site.obj, &(i + 1).to_string()),
-                    &crate::version::commands::return_run(&crate::version::commands::call(
-                        &s.to_string(),
-                    )),
-                ));
-            }
-            f.cmd(crate::version::commands::return_value(1));
-            let id = self.names.id(&format!("{}.end", u.path));
-            self.emit_fn(id, f);
         }
     }
 }
