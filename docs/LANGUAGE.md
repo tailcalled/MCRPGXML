@@ -617,10 +617,15 @@ see §8):
   its starting player and its wake time on a marker entity of its own (in an always-loaded chunk);
   one tick dispatcher resumes due markers `as` them, and the marker is removed when the call ends.
   Functions that never wait are unchanged. Shared `state` is shared, as in any concurrent program.
+  **Policies (user follow-up):** concurrent is the default; a one-word prefix picks another, per
+  component instance: `exclusive fn` (a call while one runs is ignored), `queued fn` (calls run one
+  after another, in order), `restarting fn` (a new call cancels the running one and starts over).
+  They also go on handlers (`exclusive on lit { }`). The checker warns when the function never
+  waits (the prefix would change nothing). Precedent: redux-saga's takeEvery/takeLeading/
+  takeLatest and queued channels. A per-player variant can come later if a real case needs it.
 - `emit` doesn't wait for its handlers, and `on:x` bindings don't stop bubbling (as implemented).
   A way to stop further event processing (`stop()`) may come later, mostly useful for events
   with default behaviour, which we rarely have.
 - Item checks are the next gap to close (in progress). The dialogue defaults stand: 32-block
   radius, 1 s plus 1 tick per character capped at 10 s, steps complete in any order, quest log
   as chat messages for now.
-
