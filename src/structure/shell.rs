@@ -697,17 +697,12 @@ fn ring_order(plan: &Plan, outer: &BTreeSet<(i32, i32)>) -> Vec<(i32, i32)> {
     let (cx2, cz2) = (b.x0 + b.x1, b.z0 + b.z1);
     let mut cells: Vec<(i32, i32)> = outer.iter().copied().collect();
     // By angle around the middle, starting north-west, clockwise.
-    cells.sort_by(|&(ax, az), &(bx, bz)| {
-        let ang = |x: i32, z: i32| {
-            let (vx, vz) = (f64::from(2 * x - cx2), f64::from(2 * z - cz2));
-            let a = vz.atan2(vx); // clockwise in screen terms (z down)
-            (a + std::f64::consts::PI * 1.75).rem_euclid(std::f64::consts::TAU)
-        };
-        ang(ax, az)
-            .partial_cmp(&ang(bx, bz))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then((ax, az).cmp(&(bx, bz)))
-    });
+    let ang = |x: i32, z: i32| {
+        let a = super::pseudo_angle(i64::from(2 * x - cx2), i64::from(2 * z - cz2));
+        // Start at the north-west (half way from west to north).
+        (a + super::ANGLE_UNIT / 2).rem_euclid(4 * super::ANGLE_UNIT)
+    };
+    cells.sort_by_key(|&(x, z)| (ang(x, z), x, z));
     cells
 }
 

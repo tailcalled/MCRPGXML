@@ -438,6 +438,25 @@ pub fn with_axis(block: &str, axis: &str) -> String {
     }
 }
 
+/// A stand-in for the angle of `(vx, vz)` (east is 0, then clockwise as seen from above:
+/// south, west, north), in `0..4 * ANGLE_UNIT`, increasing with the true angle. Integer
+/// arithmetic only (the "diamond angle"), so sorting by it is the same on every platform.
+pub fn pseudo_angle(vx: i64, vz: i64) -> i64 {
+    if vx == 0 && vz == 0 {
+        return 0;
+    }
+    let u = ANGLE_UNIT;
+    match (vx >= 0, vz >= 0) {
+        (true, true) if vx > 0 || vz == 0 => u * vz / (vx + vz),
+        (_, true) => u + u * (-vx) / (-vx + vz),
+        (false, false) => 2 * u + u * (-vz) / (-vx - vz),
+        _ => 3 * u + u * vx / (vx - vz),
+    }
+}
+
+/// [`pseudo_angle`]'s quarter turn.
+pub const ANGLE_UNIT: i64 = 1 << 20;
+
 /// An rng for one spot of one structure: `key` (from the element's path) and the position.
 pub fn spot_rng(key: &Rng, p: Pos, what: &str) -> Rng {
     key.fork(&format!("{what}@{},{},{}", p.0, p.1, p.2))

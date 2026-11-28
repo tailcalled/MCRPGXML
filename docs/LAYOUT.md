@@ -83,7 +83,10 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 | `layout="scatter"` | random spots with a free block between, in a square that grows until they fit (8 growths at most) |
 | `layout="grid"` | equal cells in a square-ish grid; `spacing` free blocks between cells, `jitter` moves each child up to that many blocks inside its cell |
 | `layout="stack"` | on top of each other, centred |
-| `anchor`, `split`, `cluster`, `overlay` (and `<room>`, `<floor>`, which default to the first two) | not implemented: children packed in rows, one warning per layout |
+| `<building>` (its floors `stack`ed, each `split` into rooms) | measured whole: footprint, rooms by `weight` with inner walls and doors, stairs to every floor, then each room's furniture `anchor`ed; its shell is a leaf (`Thing::Shell`) drawn at realize. docs/STRUCTURES.md |
+| `anchor` (`<room>`'s default, `<group layout="anchor">`, a build with `<group layout="anchor">` markup) | things at `wall`, `corner`, `center`, `door`, `behind`, `floor`... of the space, keeping doors and stairs free and connected (docs/STRUCTURES.md) |
+| `<area layout="cluster">` (the standard `village`) | the square in the middle, the rest packed round it facing it, streets from every door, an outline for `walls`; the cluster turns as a whole to face its road (docs/STRUCTURES.md) |
+| `overlay` | not implemented: children packed in rows, one warning per layout |
 | a component instance | its root element (one child: the component is the item, so its `side` counts; placement attributes on the root element count too) |
 | a component with markup and `fn build` | its blocks, with its markup children at its marks (`at="hearth"`) or packed beside it |
 | a reactive `{% if %}` (`Switch`) | one item: its initial case packed in rows, in a footprint as large as its largest case (see "Reactive footprints") |
@@ -160,12 +163,13 @@ area's footprint.
 | parent | `at` | `facing` (points) |
 |---|---|---|
 | `<area>` (`route`) | `center`, `edge`, `corner`, `road_entry`, `road_exit` | `center` (the area's middle), `road_entry`, `road_exit` (the ends of its road) |
-| `anchor` layout (`<room>`) | `center`, `edge`, `corner`, `wall`, `floor`, `door`, `behind` | `center`, `door` |
+| `anchor` layout (`<room>`, paved places) | `center`, `edge`, `corner`, `wall`, `floor`, `door`, `behind` | `center`, `door` |
+| `cluster` (`<area layout="cluster">`) | `edge`, `road_entry`, `road_exit` (both: where the entrance street leaves) | `center` (the square), `road_entry`, `road_exit` |
+| a build with markup (`counter`) | `behind` (just behind its back), and its marks | `center` |
 | any other container (`pack`, `grid`, `stack`, `scatter`, a component's children) | none | `center` (the middle of its children) |
 | `<map>`, a placeholder | none | none |
 
-The `anchor` layout isn't implemented, so its spots are accepted and ignored (its own warning
-says it packs instead). Every built-in name is **reserved**: `box.mark("center", ...)` is an
+Every built-in name is **reserved**: `box.mark("center", ...)` is an
 error that lists the reserved names, since `at="center"` would never reach the mark. The
 `facing` directions `road`, `away`, `north`, `east`, `south` and `west` are reserved too
 (**implemented**): `facing` reads them as directions before spots, so `facing="north"` could
@@ -231,7 +235,10 @@ only the initial case's positions for now.
 **The ground** is behind `layout::ground::Ground` (`stand_y`, `paint`). The stand-in,
 `FlatGround`, is grass at y 64 over dirt and stone, gravel roads, and a two-block stone brick
 wall 8 blocks outside everything, so nobody walks off into the void. The terrain engine
-(`docs/proposals/terrain.md`) replaces it.
+(`docs/proposals/terrain.md`) replaces it. `layout::hills::Hills` is rolling test ground
+(`rmlc render --ground hills`, tests). After placement, `building::settle` puts every
+building's floor at the level that disturbs the ground least (docs/STRUCTURES.md, "Ground
+contact").
 
 **Spawn** is on the road at the start of the route, facing east.
 
@@ -311,15 +318,16 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 
 ## Limits (v0)
 
-- Flat ground; `edge`, `relief`, `water`, `underground`, `approach` and `path` are ignored.
+- Flat ground (buildings and village streets follow whatever `Ground` gives); `edge`,
+  `relief`, `water`, `underground`, `approach` and `path` are ignored.
 - Turns only in quarter steps, and areas never turn. A thing facing a spot keeps the turn
   decided before its container's second pass, so it may face slightly off the spot.
 - Nested areas sit beside the road like any other child; nothing connects them (no side path).
 - Only the initial state is drawn; reactive things reserve room for their other variants, but a
   reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
   `side`s), and only boolean reads of a build are tried both ways.
-- `at` knows an area's `center`, `edge`, `corner`, `road_entry`, `road_exit` and the marks of
-  builds; the `anchor` layout's spots are ignored.
+- `at` knows an area's `center`, `edge`, `corner`, `road_entry`, `road_exit`, the `anchor`
+  and `cluster` spots, and the marks of builds.
 - A `build` component without markup drops the children it is given (nowhere to put them).
 - Written books get no pages; villagers no profession; spawners and pickups are markers.
 

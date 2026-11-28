@@ -367,3 +367,24 @@ fn box_set_forms_and_facings() {
     assert!(shaped("stone", Some("sideways"), None).is_err());
     assert!(shaped("stone", None, Some("chair")).is_err());
 }
+
+#[test]
+fn pseudo_angles_go_round_clockwise() {
+    let u = ANGLE_UNIT;
+    let pts = [
+        (5, 0),
+        (5, 5),
+        (0, 5),
+        (-5, 5),
+        (-5, 0),
+        (-5, -5),
+        (0, -5),
+        (5, -5),
+    ];
+    let a: Vec<i64> = pts.iter().map(|&(x, z)| pseudo_angle(x, z)).collect();
+    assert_eq!(
+        a,
+        [0, u / 2, u, 3 * u / 2, 2 * u, 5 * u / 2, 3 * u, 7 * u / 2]
+    );
+    assert!(a.windows(2).all(|w| w[0] < w[1]));
+}

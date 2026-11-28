@@ -268,18 +268,19 @@ pub(super) fn cluster<'t>(
         occupied[(z * side + x) as usize] = true;
     }
     let dist = chamfer(side, &occupied);
+    // The margin (in thirds of a block) wavers round the village: seeded values for eight
+    // sectors, eased between by angle. Integer arithmetic only.
     let mut fr = rng.fork("hull");
-    let phase = (
-        fr.range_f64(0.0, std::f64::consts::TAU),
-        fr.range_f64(0.0, std::f64::consts::TAU),
-    );
+    let sectors: Vec<i64> = (0..8)
+        .map(|_| i64::from(3 * MARGIN + 1) + fr.range_i32(0, 9) as i64)
+        .collect();
     let reach = |x: i32, z: i32| {
-        let a = f64::from(2 * z - scz2).atan2(f64::from(2 * x - scx2));
-        let m = f64::from(MARGIN)
-            + 1.5
-            + 1.1 * (3.0 * a + phase.0).sin()
-            + 0.7 * (5.0 * a + phase.1).sin();
-        (m.max(1.0) * 3.0) as i32
+        use crate::structure::{ANGLE_UNIT, pseudo_angle};
+        let a = pseudo_angle(i64::from(2 * x - scx2), i64::from(2 * z - scz2));
+        let per = ANGLE_UNIT / 2; // eight sectors round the circle
+        let (k, t) = ((a / per) as usize % 8, a % per);
+        let (v0, v1) = (sectors[k], sectors[(k + 1) % 8]);
+        (v0 + (v1 - v0) * t / per) as i32
     };
     let mut inside = vec![false; (side * side) as usize];
     for z in 0..side {

@@ -19,8 +19,12 @@ writes, for the hand-built demo world with its layout drawn as overlays:
 | `spawn_se.png`, `spawn_nw.png` | close-ups of the spawn area from two opposite corners |
 
 It prints the files written and any blocks missing from the colour table (see below).
-`rmlc render <map.rml> --out ...` is reserved for when the build stage produces a `World`;
-it will call `render::standard_views` (top + oblique of everything written).
+`rmlc render <map.rml> --out <dir> [--seed N] [--ground flat|hills]` builds the map in memory
+and writes `top.png` and `oblique.png` (`render::standard_views`) plus close-ups of every
+building and village (`render::site_views`, up to 24): `site_NN_<name>_se.png`, `_nw.png`
+(oblique from two corners) and `_plan.png` (from above; a building cut away just above its
+ground floor). `--ground hills` builds on rolling test ground, to check how buildings meet
+slopes (docs/STRUCTURES.md).
 
 ## Reading the pictures
 

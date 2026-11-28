@@ -857,12 +857,9 @@ fn wall_ring(plan: &Plan, room: &Rect) -> Vec<(i32, i32)> {
         })
         .collect();
     let (cx2, cz2) = (room.x0 + room.x1, room.z0 + room.z1);
-    edge.sort_by(|&(ax, az), &(bx, bz)| {
-        let ang = |x: i32, z: i32| f64::from(2 * z - cz2).atan2(f64::from(2 * x - cx2));
-        ang(ax, az)
-            .partial_cmp(&ang(bx, bz))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then((ax, az).cmp(&(bx, bz)))
+    edge.sort_by_key(|&(x, z)| {
+        let a = crate::structure::pseudo_angle(i64::from(2 * x - cx2), i64::from(2 * z - cz2));
+        (a, x, z)
     });
     // Join diagonal steps through a cell of the room.
     let mut out: Vec<(i32, i32)> = Vec::new();
