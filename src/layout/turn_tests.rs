@@ -203,15 +203,7 @@ fn four_quarter_turns_are_the_identity_for_a_laid_out_tree() {
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
     let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-    let mut m = Measurer {
-        attrs: Attrs { initial: &initial },
-        builds: &builds,
-        rng: Rng::new(0),
-        diags: Vec::new(),
-        fallbacks: BTreeMap::new(),
-        placeholder_spots: BTreeMap::new(),
-        warned: Default::default(),
-    };
+    let mut m = Measurer::new(&initial, &builds, Rng::new(0));
     let group = root
         .walk()
         .into_iter()
