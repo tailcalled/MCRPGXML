@@ -331,7 +331,14 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 }
             };
             (bed, if bed == b.sand { b.sandstone } else { b.dirt })
-        } else if st >= 3 || steep + 0.3 * patch > 1.3 {
+        } else if (st >= 3 || steep + 0.3 * patch > 1.3)
+            && !(near_water != NO_WATER
+                && top <= near_water + 2
+                && near_kind(s, x, z) != WaterKind::Sea)
+        {
+            // Rock where the land is steep; but the banks of rivers, lakes and pools stay soft
+            // (their beds below make them look steep).
+
             (rock, rock)
         } else if top > SEA_LEVEL + 70 {
             (b.snow, b.stone)
@@ -351,7 +358,14 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 ),
                 "stony_shore" => (if patch > 0.0 { b.gravel } else { b.stone }, b.stone),
                 _ if near_kind(s, x, z) == WaterKind::River => {
-                    (if patch > 0.0 { b.gravel } else { b.coarse }, b.dirt)
+                    let bank = if patch > 0.35 {
+                        b.gravel
+                    } else if patch < -0.35 {
+                        b.coarse
+                    } else {
+                        b.grass
+                    };
+                    (bank, b.dirt)
                 }
                 _ if near_kind(s, x, z) == WaterKind::Marsh => {
                     (if patch > 0.2 { b.mud } else { b.grass }, b.dirt)

@@ -362,7 +362,10 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                 raise(&mut h, &mut tops, lf, &reference, &base)
             }
             Form::Ridge => ridge(&mut h, lf, &sk.route, &reference, &base),
-            Form::Wetland => wetland(&mut h, &mut plan, &mut plan_kind, lf, &base, k_pool),
+            Form::Wetland => {
+                let edge = (&strip, &band_start);
+                wetland(&mut h, &mut plan, &mut plan_kind, lf, &base, k_pool, edge)
+            }
             Form::Basin => basin(&mut h, &mut plan, &mut plan_kind, lf, &route, &base),
             Form::Sea | Form::Channel => {}
         }
@@ -1107,6 +1110,7 @@ fn wetland(
     lf: &Landform,
     base: &Grid<f32>,
     k_pool: u64,
+    (strip, band_start): (&Grid<f32>, &Grid<f32>),
 ) {
     let level = lf.top as f32;
     // Around a whole area the marsh spreads well beyond it, into the land on either side.
@@ -1122,8 +1126,13 @@ fn wetland(
             return;
         }
         let n = noise::fbm(k_pool, x as f32, z as f32, 11.0, 3);
-        h.v[i] = lerp(h.v[i], level - 0.2 + 2.2 * n, f);
-        if sd <= 2.0 {
+        // Toward the edge of the playable land the marsh dries out: the ground rises a little
+        // above the water, soft and wooded, and no pool reaches into the treeline (where its
+        // water would be a way out, or a cliff to stop one).
+        let dry = smoothstep(-9.0, -3.0, strip.v[i] - band_start.v[i]);
+        let ground = lerp(level - 0.2 + 2.2 * n, level + 1.3 + 1.2 * n.abs(), dry);
+        h.v[i] = lerp(h.v[i], ground, f);
+        if sd <= 2.0 && dry < 0.5 {
             plan.v[i] = plan.v[i].max(lf.top);
             plan_kind.v[i] = WaterKind::Marsh;
         }
@@ -1190,7 +1199,7 @@ impl Course {
 
 /// How far past the band's start a river runs on into the scenery (a gorge in the mountains,
 /// a stream into the woods).
-const RIVER_RUN: f32 = 28.0;
+const RIVER_RUN: f32 = 64.0;
 
 /// A river's course: straight across the road (so its bridge is square), meandering more
 /// and more away from it, from far in the scenery on one side to the other.
@@ -1264,18 +1273,24 @@ fn river_valley(h: &mut Grid<f32>, lf: &Landform, course: &Course) {
         cur = cur.min(along[j] - 1.0);
         floor[j] = cur.max(SEA_LEVEL as f32 + 1.0);
     }
-    let side = half_w + 14;
+    // Sides about one in two (steeper or gentler as the noise goes), as wide as the cut needs:
+    // a valley, never a trench.
+    let reach = half_w + 40;
     for (j, z) in (course.za..=course.zb).enumerate() {
         let c = course.at(z);
-        for x in c - side..=c + side {
+        for x in c - reach..=c + reach {
             let Some(i) = h.idx(x, z) else { continue };
-            let off = (x - c).abs() as f32;
-            let f = 1.0 - smoothstep(half_w as f32 + 1.0, side as f32, off);
-            let v = lerp(
-                h.v[i],
-                floor[j] + 0.6 * (off - half_w as f32).max(0.0) / 4.0,
-                f,
-            );
+            let off = (x - c).abs() as f32 - half_w as f32 - 1.0;
+            let n = noise::fbm(lf.key ^ 21, x as f32, z as f32, 24.0, 2);
+            let slope = 0.45 + 0.2 * n;
+            // Toward the course's ends the valley narrows and rises until it pinches out (no
+            // cut-off edge across it), as if the stream came from further in the hills.
+            let closing = (24.0 - (z - course.za).min(course.zb - z) as f32).max(0.0);
+            let off = off + 1.5 * closing;
+            let v = floor[j]
+                + 0.5 * closing
+                + 0.15 * off.max(0.0).min(4.0)
+                + slope * (off - 4.0).max(0.0);
             h.v[i] = h.v[i].min(v);
         }
     }
@@ -1331,6 +1346,11 @@ fn river(
         level[j] = l;
     }
     for (j, z) in (za..=zb).enumerate() {
+        // The water ends (sinks away) a little before the valley closes up downstream.
+        let to_end = if downstream_south { zb - z } else { z - za };
+        if to_end < 24 {
+            continue;
+        }
         let c = course.at(z);
         let l = level[j];
         for x in c - half_w - BANK..=c + half_w + BANK {
