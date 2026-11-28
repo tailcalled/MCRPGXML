@@ -160,6 +160,28 @@ pub fn block_entity_slots(block_id: &str) -> Option<u8> {
     block_entity_type(block_id).map(|(_, slots)| slots)
 }
 
+/// The block entity type of a block that needs one but holds nothing we write (beds, bells,
+/// campfires, lecterns, furnaces, banners...): [`BlockEntity::Plain`]. Type ids from the 26.3
+/// `block_entity_type` registry (UNVERIFIED in-game for each block; the smoke test loads them).
+pub fn plain_block_entity(block_id: &str) -> Option<&'static str> {
+    let name = block_id.strip_prefix("minecraft:").unwrap_or(block_id);
+    let name = name.split('[').next().unwrap_or(name);
+    Some(match name {
+        n if n.ends_with("_bed") => "minecraft:bed",
+        "bell" => "minecraft:bell",
+        "campfire" | "soul_campfire" => "minecraft:campfire",
+        "lectern" => "minecraft:lectern",
+        "enchanting_table" => "minecraft:enchanting_table",
+        "furnace" => "minecraft:furnace",
+        "smoker" => "minecraft:smoker",
+        "blast_furnace" => "minecraft:blast_furnace",
+        "decorated_pot" => "minecraft:decorated_pot",
+        "ender_chest" => "minecraft:ender_chest",
+        n if n.ends_with("_banner") => "minecraft:banner",
+        _ => return None,
+    })
+}
+
 fn block_entity_type(block_id: &str) -> Option<(&'static str, u8)> {
     let name = block_id.strip_prefix("minecraft:")?;
     Some(match name {
@@ -196,6 +218,15 @@ pub fn block_entity_nbt(
         block: block_id.to_string(),
         kind: be.kind(),
     };
+    if let BlockEntity::Plain = be {
+        let type_id = plain_block_entity(block_id).ok_or_else(mismatch)?;
+        return Ok(Compound::new()
+            .with("id", type_id)
+            .with("x", pos.x)
+            .with("y", pos.y)
+            .with("z", pos.z)
+            .with("keepPacked", false));
+    }
     let (type_id, slots) = block_entity_type(block_id).ok_or_else(mismatch)?;
     let mut c = Compound::new()
         .with("id", type_id)
@@ -233,6 +264,7 @@ pub fn block_entity_nbt(
             c.insert("back_text", sign_side_nbt(back));
             c.insert("is_waxed", *waxed);
         }
+        BlockEntity::Plain => unreachable!("handled above"),
     }
     Ok(c)
 }

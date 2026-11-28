@@ -88,13 +88,23 @@ fn tiny_report_matches_the_world() {
 }
 
 #[test]
-fn lamplighter_builds_mostly_as_markers() {
+fn lamplighter_builds_with_its_buildings() {
     let c = build("examples/lamplighter/map.rml", 0);
     let r = &c.report;
     let count = |k| r.drawn.iter().filter(|d| d.kind == k).count();
     let markers = count(DrawnKind::Marker);
-    assert!(markers > 50, "{markers} markers");
-    assert!(markers > count(DrawnKind::Block) + count(DrawnKind::Built));
+    // The standard library builds the village, the chapel, the hut and the lighthouse;
+    // what it doesn't define yet (terrain features, dungeon halls) is still a marker.
+    let buildings = r
+        .drawn
+        .iter()
+        .filter(|d| d.id == "minecraft:building")
+        .count();
+    assert!(buildings >= 10, "{buildings} buildings");
+    assert!(
+        markers > 0 && markers < count(DrawnKind::Block) + count(DrawnKind::Built),
+        "{markers} markers"
+    );
     assert!(count(DrawnKind::Entity) > 0, "the villagers");
     assert_eq!(r.areas.len(), 5);
     for w in r.areas.windows(2) {

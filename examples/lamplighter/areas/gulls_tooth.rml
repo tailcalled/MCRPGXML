@@ -8,6 +8,8 @@
 // The bell option only appears for parties carrying the Fen-Glass Lens: only people who have
 // seen the shades for what they are know to ask for it.
 
+import "std/buildings.rml";
+import "std/rooms.rml";
 import "../lib/lamplight.rml";
 import "../lib/quests.rml";   // the echo gives a hint for #the_road_dark
 

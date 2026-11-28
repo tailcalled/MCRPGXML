@@ -311,6 +311,7 @@ impl Env {
                 v
             }
             Ty::Opaque(i) => vec![self.opaque[*i as usize].clone()],
+            Ty::Size => vec!["Size".into()],
             _ => Vec::new(),
         }
     }

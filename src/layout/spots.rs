@@ -26,7 +26,7 @@ pub struct Spot {
     pub done: bool,
 }
 
-const fn spot(name: &'static str, at: bool, point: bool, done: bool) -> Spot {
+pub(super) const fn spot(name: &'static str, at: bool, point: bool, done: bool) -> Spot {
     Spot {
         name,
         at,
@@ -45,16 +45,16 @@ pub const ROUTE: [Spot; 5] = [
     spot("road_exit", true, true, true),
 ];
 
-/// The `anchor` layout (a room's default). Not implemented yet: these are accepted and
-/// ignored (the layout's own warning says it packs its children instead).
+/// The `anchor` layout (a room's default, `layout/anchor.rs`): against a wall, in a corner,
+/// in the middle, by the door, behind the thing before it, anywhere on the floor.
 pub const ANCHOR: [Spot; 7] = [
-    spot("center", true, true, false),
-    spot("edge", true, false, false),
-    spot("corner", true, false, false),
-    spot("wall", true, false, false),
-    spot("floor", true, false, false),
-    spot("door", true, true, false),
-    spot("behind", true, false, false),
+    spot("center", true, true, true),
+    spot("edge", true, false, true),
+    spot("corner", true, false, true),
+    spot("wall", true, false, true),
+    spot("floor", true, false, true),
+    spot("door", true, true, true),
+    spot("behind", true, false, true),
 ];
 
 /// Any other container (`pack`, `grid`, `stack`, `scatter`, a component's children): its
@@ -74,6 +74,7 @@ pub fn default_layout(native: &str) -> &'static str {
         "group" => "contents",
         "room" => "anchor",
         "floor" => "split",
+        "building" => "stack",
         _ => "pack",
     }
 }
@@ -83,6 +84,7 @@ pub fn default_layout(native: &str) -> &'static str {
 pub fn offered(inst: &Instance, layout: &str) -> &'static [Spot] {
     match &inst.kind {
         Kind::Native(n) if n == "map" => &NONE,
+        Kind::Native(n) if n == "area" && layout == "cluster" => &super::cluster::CLUSTER,
         Kind::Native(n) if n == "area" => &ROUTE,
         Kind::Placeholder(_) => &NONE,
         _ => match layout {

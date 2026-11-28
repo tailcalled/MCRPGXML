@@ -1,0 +1,57 @@
+// A small village showing off the standard library: a square with a well and a notice
+// board, cottages, a house, a smithy, a tavern, a tower, and a ruined chapel down the road.
+// `rmlc render examples/village/map.rml --out <dir>` draws it, with a close-up of each building.
+
+import "std/buildings.rml";
+import "std/rooms.rml";
+import "std/places.rml";
+
+style timber {
+    palette.wall: "spruce_planks",
+    palette.frame: "stripped_dark_oak_log",
+    palette.roof: "dark_oak_stairs",
+    palette.stone: "cobblestone",
+    palette.floor: "spruce_planks",
+    palette.trim: "stripped_spruce_log",
+    palette.post: "spruce_fence",
+    palette.path: "dirt_path",
+}
+
+style whitewash extends timber {
+    palette.wall: "white_terracotta",
+    palette.roof: "deepslate_tile_stairs",
+}
+
+component village_map() {
+    <map title="Thornbury" style={timber}>
+        <area length={90}>
+            <signpost side="right">"Thornbury"</signpost>
+
+            <village walls="palisade" clutter={0.5}>
+                <square>
+                    <well at="center"/>
+                    <notice_board>
+                        <notice>"Fresh bread at the inn."</notice>
+                        <notice>"Mind the bog road."</notice>
+                    </notice_board>
+                    <bench/>
+                </square>
+
+                <tavern name="The Crooked Lantern" residents={3}/>
+                <smithy/>
+                <house sign="Weaver" style={whitewash}/>
+                {% for i in 0..4 %}
+                    <cottage residents={1~2}/>
+                {% endfor %}
+                <tower radius={4} floors={3}/>
+
+                <gate at="road_exit" locked={false}/>
+            </village>
+        </area>
+
+        <area length={40}>
+            <milestone side="right">"Old chapel"</milestone>
+            <ruined_chapel side="left"/>
+        </area>
+    </map>
+}

@@ -101,6 +101,12 @@ impl fmt::Debug for Bags {
 
 impl Bags {
     /// The bags of `ck`'s random expressions, all full, for `seed`.
+    /// The map's seeded stream for things keyed by tree path rather than drawn from a bag
+    /// (the weathering of the `Box` building helpers).
+    pub fn root(&self) -> &Rng {
+        &self.root
+    }
+
     pub fn new(ck: &Checked, seed: u64) -> Bags {
         let root = Rng::new(seed).fork("bag");
         let mut ids = BTreeMap::new();

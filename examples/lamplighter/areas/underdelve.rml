@@ -4,6 +4,8 @@
 // Seen through the Fen-Glass Lens, the shades here are the drowned townsfolk of old Hollowmere:
 // the first hint of the twist.
 
+import "std/rooms.rml";
+import "std/places.rml";
 import "../lib/lamplight.rml";
 
 component underdelve() {

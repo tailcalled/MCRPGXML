@@ -2,6 +2,9 @@
 // The players arrive at dusk on the hill road, meet Mira the chandler, get Oswin's lantern, and leave
 // through the east gate. There's a side quest for Pip's lost cat.
 
+import "std/buildings.rml";
+import "std/rooms.rml";
+import "std/places.rml";
 import "../lib/lamplight.rml";
 import "../lib/quests.rml";   // the gate and Mira talk about #the_road_dark
 
@@ -32,11 +35,11 @@ component emberwick() {
             <chandlery/>
 
             <smithy>
-                <bram id="bram"/>
+                <bram id="bram"/>   // stands at the anvil (it marks `anvil`)
             </smithy>
 
             <cottage id="pips_house">
-                <pip id="pip"/>
+                <pip id="pip"/>     // sits on the bed (it marks `bed`)
             </cottage>
 
             // Filler: the standard cottage furnishes itself from the inherited style.

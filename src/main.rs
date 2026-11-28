@@ -291,7 +291,22 @@ fn main() -> ExitCode {
                     match rml::compile::compile(&checked, seed) {
                         Ok(c) => {
                             let overlays = c.report.overlays(&c.world);
-                            rml::render::standard_views(&c.world, &overlays)
+                            let sites: Vec<_> = c
+                                .report
+                                .sites
+                                .iter()
+                                .map(|s| {
+                                    (
+                                        s.name.clone(),
+                                        rml::world::BlockBox::new(s.min, s.max),
+                                        s.floor_y,
+                                    )
+                                })
+                                .collect();
+                            rml::render::standard_views(&c.world, &overlays).and_then(|mut v| {
+                                v.extend(rml::render::site_views(&c.world, &sites, 24)?);
+                                Ok(v)
+                            })
                         }
                         Err(diags) => {
                             for d in &diags {

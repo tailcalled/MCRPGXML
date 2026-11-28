@@ -86,6 +86,9 @@ pub enum BlockEntity {
         /// Waxed signs cannot be edited by players (wanted in adventure maps).
         waxed: bool,
     },
+    /// A block entity with no data of its own (a bed, bell, campfire, lectern...): the game
+    /// expects one for these blocks, so they get an empty one.
+    Plain,
 }
 
 impl BlockEntity {
@@ -115,6 +118,7 @@ impl BlockEntity {
         match self {
             BlockEntity::Container { .. } => "container",
             BlockEntity::Sign { .. } => "sign",
+            BlockEntity::Plain => "plain",
         }
     }
 }

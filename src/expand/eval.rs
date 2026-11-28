@@ -479,6 +479,10 @@ impl<'a> Expander<'a> {
             // Runtime fields: `#lens.started`, `boss.health`; tests reading inner state.
             Some(NameRef::Native(_) | NameRef::State(..) | NameRef::Ref(..)) => {
                 match self.value(cx, base) {
+                    // `size.w`, `size.d`: a Size's width and depth.
+                    Value::Size(w, d) if m.name == "w" || m.name == "d" => {
+                        Val::V(Value::Int(if m.name == "w" { w } else { d }))
+                    }
                     v @ (Value::Ref(_) | Value::Runtime(_)) => {
                         runtime(Residual::Member(Box::new(v.residual()), m.name.clone()))
                     }

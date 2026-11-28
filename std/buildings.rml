@@ -1,0 +1,128 @@
+// std/buildings.rml: buildings (docs/STRUCTURES.md). Import "std/rooms.rml" too for the
+// room kinds (`bedroom`, `storeroom`...) to write your own floors.
+//
+// Each is a `<building>`: its floors stacked, each split into its rooms by `weight`, the shell
+// (foundation meeting the ground, walls, windows, doors, stairs, roof) generated from the
+// palette roles and `wear`/`moss`. Written facing forward: the entrance is at the front (-z),
+// and layout turns the building to face its road or street. Pass your own `<floor>`s to the
+// ones that take them; the others furnish themselves.
+
+import "rooms.rml";
+
+// A town house: by default a living room and a kitchen below, two bedrooms above.
+component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size: Size? = none,
+                chimney: bool = chance(0.7), children: [Floor] = []) {
+    <building roof={roof} sign={sign} size={size} chimney={chimney}>
+        {% if children.len() == 0 %}
+            <floor>
+                <living_room door="street" weight={2}/>
+                <kitchen door="yard"/>
+            </floor>
+            <floor>
+                <bedroom/>
+                <bedroom/>
+            </floor>
+        {% else %}
+            {children}
+        {% endif %}
+    </building>
+}
+
+// A one-room cottage: a bed, a table, a chest, its residents at home. What's written inside
+// goes in the room (`<pip at="bed"/>`).
+component cottage(residents: int = 1, size: Size = 8x7 | 9x7 | 8x8 | 10x7 | 9x8,
+                  roof: Roof = "gable" | "gable" | "hip", children: [Prop | Entity] = []) {
+    <building size={size} roof={roof} chimney={chance(0.6)}>
+        <floor>
+            <room door="street">
+                <bed at="wall"/>
+                <table at="center"/>
+                <chest at="corner"/>
+                {% if chance(0.5) %}<barrel at="wall"/>{% endif %}
+                {% if chance(clutter) %}<crafting_table at="wall"/>{% endif %}
+                {% for i in 0..residents %}
+                    <villager ai={false}/>
+                {% endfor %}
+                {children}
+            </room>
+        </floor>
+    </building>
+}
+
+// A smithy: the forge room (forge, anvil marking `anvil`, grindstone) and a store.
+component smithy(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] = []) {
+    <building size={size} roof="gable" chimney story={5}>
+        <floor>
+            <forge_room door="street" weight={2}>{children}</forge_room>
+            <storeroom/>
+        </floor>
+    </building>
+}
+
+// A tavern with a sign: the common room (counter, tables) and kitchen below, rooms above.
+component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 | 13x11,
+                 children: [Prop | Entity] = []) {
+    <building size={size} sign={name} roof="gable" chimney>
+        <floor>
+            <common_room door="street" weight={3}>
+                {% for i in 1..residents %}
+                    <villager ai={false}/>
+                {% endfor %}
+                {children}
+            </common_room>
+            <kitchen door="yard"/>
+        </floor>
+        <floor>
+            <bedroom/>
+            <bedroom/>
+            <bedroom/>
+        </floor>
+    </building>
+}
+
+// A tower: round (or square), its floors one room each unless you give them, climbed by a
+// stair that winds round the walls.
+component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spiral",
+                roof: Roof = "cone", floors: int = 3, children: [Floor] = []) {
+    <building shape={shape} radius={radius} stairs={stairs} roof={roof} story={5}>
+        {% if children.len() == 0 %}
+            {% for i in 0..floors %}
+                <floor><room door="street"/></floor>
+            {% endfor %}
+        {% else %}
+            {children}
+        {% endif %}
+    </building>
+}
+
+// A hut on stilts, `height` blocks over wet or rough ground: one room with a hearth
+// (marking `hearth`) and a bed.
+component stilt_hut(height: int = 3, size: Size = 7x6 | 7x7 | 8x6,
+                    children: [Prop | Entity] = []) {
+    <building size={size} foundation="stilts" lift={height} roof="hip">
+        <floor>
+            <room door="street">
+                <hearth at="wall"/>
+                <bed at="wall"/>
+                <barrel at="corner"/>
+                {children}
+            </room>
+        </floor>
+    </building>
+}
+
+// A chapel: a tall nave with pews facing the altar (which marks `altar`).
+component chapel(size: Size = 9x15 | 9x14 | 10x15, children: [Prop | Entity] = []) {
+    <building size={size} story={7} roof="gable">
+        <floor>
+            <nave door="street">{children}</nave>
+        </floor>
+    </building>
+}
+
+// A chapel long abandoned: worn, mossy, its roof fallen in in places.
+component ruined_chapel(children: [Prop | Entity] = []) {
+    <chapel wear={if wear > 0.75 { wear } else { 0.8 }} moss={if moss > 0.5 { moss } else { 0.6 }}>
+        {children}
+    </chapel>
+}

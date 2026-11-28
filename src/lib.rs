@@ -26,6 +26,7 @@ pub mod realize;
 pub mod render;
 pub mod rng;
 pub mod script;
+pub mod structure;
 pub mod syntax;
 pub mod version;
 pub mod world;
