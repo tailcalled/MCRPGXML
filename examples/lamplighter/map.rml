@@ -9,6 +9,7 @@
 
 // Imports are per file and resolved statically, relative to this file.
 import "lib/lamplight.rml";
+import "lib/quests.rml";
 import "areas/emberwick.rml";
 import "areas/mirefen.rml";
 import "areas/underdelve.rml";
@@ -23,15 +24,9 @@ component last_lamplighter() {
     <map title="The Last Lamplighter" difficulty="normal"
          edge="mountains" style={hollowmere} time="dusk">
 
-        // Quests are world content and live in the markup. They take no space; layout skips them.
-        // A step completes by itself when its `done` condition becomes true (it is watched like any
-        // reactive attribute); other steps are advanced from script.
-        <quest id="the_road_dark" title="The Road Gone Dark" main active>
-            <step key="lantern" done={party.has(oswins_lantern)}>"Ask Mira the chandler about Oswin."</step>
-            <step key="fen" done={lamps_lit >= 2}>"Relight the wayshrine in the Mirefen."</step>
-            <step key="delve" done={lamps_lit >= 3}>"Find a way through the Underdelve."</step>
-            <step key="beacon" done={ending_chosen}>"Climb Gull's Tooth and find Oswin."</step>
-        </quest>
+        // The main quest (lib/quests.rml). It is placed once, here; the areas that talk about it
+        // import its file and name it `#the_road_dark`.
+        <main_quest ref="quest"/>
 
         <emberwick/>
 
@@ -47,19 +42,15 @@ component last_lamplighter() {
         <gulls_tooth approach="cliff_path"/>
     </map>
 
-    // Map state is global in practice, since there is exactly one map.
-    state lamps_lit: int = 1;        // Emberwick's shrine never went out
-    state ending_chosen: bool = false;
-
     // `on lit` catches `lit` arriving from inside this component's markup. The areas pass their
-    // wayshrine's `lit` on with `bubble lit;`.
+    // wayshrine's `lit` on with `bubble lit;`. The quest sits beside the areas, not around them,
+    // so the map forwards the news to it.
     on lit {
-        lamps_lit += 1;
-        party.title("The Murk recedes", subtitle: "{lamps_lit} of 4 lamps burn again");
+        quest.lamp_lit();
     }
 
     on ending(choice: Ending) {
-        ending_chosen = true;
+        quest.ending_reached();
         wait 3s;
         party.fade_out(2s);
         if choice == Ending.beacon {

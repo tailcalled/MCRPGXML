@@ -20,8 +20,9 @@ where this file and the design disagree, the design wins and this file lists the
   used. Duplicate declarations in a file are errors.
 - **Tags**, by expected type: user component, native element, or vanilla id whose registry's kind
   fits the slot (block = `Prop`, item = `Item`, entity = `Entity`). `item:`/`block:`/`entity:`
-  force a registry. Several registries fitting and nothing deciding (a component root) is an error
-  suggesting the prefixed forms. `<group>` and `<pick>` are transparent: their children are
+  force a registry. A component's declared kind (`-> Item`, `-> Prop`) is its root's expected
+  type, so it decides too. Several registries fitting and nothing deciding (a component root
+  without `-> Kind`) is an error suggesting the prefixed forms; attributes never decide. `<group>` and `<pick>` are transparent: their children are
   checked against what the group's parent expects.
 - **Content model**: children go to `children` or to the param named by `slot=`, and must fit
   its type; text children only where `children: text`; required params must be given (as an
@@ -39,9 +40,19 @@ where this file and the design disagree, the design wins and this file lists the
   `on:x={f}` must name an event the element fires (built-ins on any element, plus the placed
   component's outgoing events) and `f` must take: nothing, the firing element, the event's values,
   or the element and then the values.
-- **`#id`s**: global and unique; unknown ones are errors with a suggestion. A component that sets
+- **`#id`s**: unique in the whole program; unknown ones are errors with a suggestion. An id is
+  visible in the file that declares it and in files that import that file directly (with or
+  without `as`: ids aren't qualified); using one from elsewhere is an error naming the declaring
+  file and the `import` line to add (as a path relative to the using file). A component that sets
   an `id` inside its own markup and is placed twice (or in a `{% for %}`) in one world (the map, or
   one test) is an error naming both placements. A component placing itself is an error.
+- **Ids per world**: each world (the map, or one test's markup) must place every `#id` used by
+  its root's markup and script and by every component placed in it (transitively), or the id
+  names nothing at run time. Missing in the map, or used by a test's own markup or script: an
+  error. Used only by a component a test places: a warning (the test may never reach that code;
+  Emberwick's gate watches the main quest), suggesting to place the declaring component too.
+  Element values made at run time (`spawn_near(boss, <x/>)`) aren't followed. One report per id
+  and world.
 - **Leniency**: an unknown tag, attribute or built-in API member that isn't a near-miss of
   something defined is a *placeholder*: one warning per name (later uses are counted in a note),
   typed `Unknown`, which fits everything and has every member. A near-miss (edit distance 1, or 2
@@ -54,18 +65,25 @@ where this file and the design disagree, the design wins and this file lists the
 
 ### Numbers
 
-`int` widens to `real` implicitly (exact: the fixed-point value is the int × 100), in arguments,
+Decided (user, 2026-11-29): `int` widens to `real` implicitly (exact: the fixed-point value is the int × 100), in arguments,
 assignments and mixed arithmetic (`0.3 + 1` is `real`); the widening is recorded as
 `Conversion::IntToReal`. `real` never becomes `int` implicitly. `int / int` stays `int` (rounds
 down). A `real` literal with more than two decimals is an error. Durations: `d + d`, `d - d`,
 `n * d`, `d * n`, `d / n` are durations, `d ~ d` too; comparisons need two numbers or two
 durations. `text + text` joins text.
 
-### String literals
+### String literals and item names
 
-A string literal where an enum, a registry id (`Block`, `ItemType`, `EntityType`, `Sound`,
-`Particle`, `EffectType`, `Biome`) or an `Event` is expected is checked as one and recorded as a
-conversion. With `{...}` interpolation it is an error there. Block states (`lantern[hanging=true]`)
+A string literal where an enum, a registry id (`Block`, `EntityType`, `Sound`, `Particle`,
+`EffectType`, `Biome`) or an `Event` is expected is checked as one and recorded as a
+conversion. With `{...}` interpolation it is an error there.
+
+`ItemType` is the exception (user, 2026-11-29): a vanilla item is its bare name, like an item
+component (`p.count(emerald)`, `p.has(oswins_lantern)`), recorded as `NameRef::VanillaItem`. The
+bare name is tried after locals, the component's members and declarations (so those shadow it),
+and only where an `ItemType` is expected; elsewhere `emerald` is an unknown name whose error says
+where it would work. A string literal where only an `ItemType` fits is an error ("write
+`emerald` without quotes", or a did-you-mean), so there is one way to write it. Block states (`lantern[hanging=true]`)
 are accepted and only the id before `[` is checked. The id lists are the real 26.3 registries
 (`data/26.3/`, from the server jar's data generator; regenerate with `scripts/gen-registries.sh`).
 
@@ -82,36 +100,38 @@ are accepted and only the id before `[` is checked. The id lists are the real 26
 
 Each lists the options seen and what is implemented now (the narrowest reading).
 
-1. **Ambiguous vanilla roots.** `component oswins_lantern() { <lantern .../> }`: `lantern` is a
-   block and an item, and a component root has no slot to decide. Options: (a) require the prefix,
-   `<item:lantern>`; (b) let `-> Item` on a component with markup be the root's expected type;
-   (c) decide by which signature accepts the attributes and children (`name=`, `<lore>` → item).
-   **Implemented: (a), and (b) also works** (a declared kind is used as the root's expected type).
-   The examples now write `<item:lantern>`, `<item:tripwire_hook>` and `<block:bell>`.
-2. **Floors that are one room.** LANGUAGE.md says `<floor>` has `children: [Room]`, but the
-   lighthouse put shades, a pedestal, the beacon and the warden straight into floors. Options:
-   (a) strict `[Room]`; (b) a floor whose children aren't rooms is one implicit room (natural for
-   towers). **Implemented: (a)**; the lighthouse now wraps them in `<room>`s (the loop floors get a
-   second room, "the landing").
-3. **Items lying in rooms.** A journal page sat directly in a `<room>`. Options: (a) an item in a
-   world slot must be in a `<pickup>`; (b) an item where props go is implicitly a pickup.
-   **Implemented: (a)**; the lighthouse wraps it. Under placeholder parents (`<ruined_chapel>`,
-   `<tunnel_mouth>`) the examples still place `<journal_page>` directly; that will become an error
-   under (a) once those components exist.
-4. **Vanilla items as values.** Tests wrote `a.count(emerald)`. Options: (a) a string literal
-   adapting to `ItemType` (`"emerald"`); (b) a bare vanilla name resolves where an `ItemType` is
-   expected (symmetric with `player.holds(oswins_lantern)`). **Implemented: (a)**; the error notes
-   the string form. (b) is easy if wanted: it is the same rule as tags.
+1. **Ambiguous vanilla roots.** *Decided (user, 2026-11-29): (a) and (b), never (c).*
+   `component oswins_lantern() { <lantern .../> }`: `lantern` is a block and an item, and a
+   component root has no slot to decide. The prefix (`<item:lantern>`) stays allowed, and a
+   declared `-> Item` (or `-> Prop`) decides it too; guessing from the attributes and children
+   (`name=`, `<lore>` → item) was rejected as too unpredictable. The example now uses `-> Item`
+   for `oswins_lantern` and `sluice_key` and `-> Prop` for `drowned_bell`, so the tags read as
+   plain vanilla names.
+2. **Floors that are one room.** *Decided (user, 2026-11-29): strict.* `<floor>` has
+   `children: [Room]`; a floor whose children aren't rooms is an error, not an implicit room. The
+   lighthouse wraps its floors' contents in `<room>`s (the loop floors get a second room, "the
+   landing").
+3. **Items lying in rooms.** *Decided (user, 2026-11-29): strict.* An item in a world slot must be
+   in a `<pickup>`; it is not implicitly one. Under placeholder parents (`<ruined_chapel>`,
+   `<tunnel_mouth>`) the examples still place `<journal_page>` directly; that becomes an error
+   once those components exist and say what they take.
+4. **Vanilla items as values.** *Decided (user, 2026-11-29): bare names.* `p.count(emerald)`
+   resolves `emerald` against the 26.3 item list where an `ItemType` is expected, the same as
+   `player.holds(oswins_lantern)`. String literals are no longer accepted there (one way to write
+   it; the error says to drop the quotes). See "String literals and item names".
 5. **Event names as values.** `sim.emitted(shrine, lit)` named an event as a bare word. Options:
    (a) an `Event` type that string literals adapt to, validated against every emitted or built-in
    event; (b) bare event names in `Event` slots; (c) check against the events of the first
    argument's component (dependent on the other argument). **Implemented: (a)**, written `"lit"`.
-6. **Ids in partial worlds.** Emberwick's gate and Mira use `#the_road_dark`, which the map
-   declares; a test that places only `<emberwick/>` has no such quest in its world. Options:
-   (a) ids are checked against declarations in the loaded program (the test imports the map);
-   (b) per world: every id that a placed component references must be placed in the same world
-   (error, or a warning in tests); (c) move the quest into Emberwick. **Implemented: (a)**;
-   `tests/emberwick.rml` now imports `map.rml`. (b) is what the simulator will actually need.
+6. **Ids in partial worlds.** *Decided (user, 2026-11-29): ids follow imports.* An id is visible
+   in its own file and in files that import it directly, so the main quest moved into a shared
+   file (`lib/quests.rml`, component `<main_quest>`) that Emberwick, Gull's Tooth, the map and the
+   walkthrough import; nothing imports the map any more, and the example has no import cycles
+   (`tests/examples_parse.rs` checks that). On top of visibility, the checker does (b), the
+   narrowest per-world check: an id used in a world must be placed in it; in a test, a placed
+   component's use is a warning, the test's own use an error (see "Ids per world"). Emberwick's
+   tests place `<group><main_quest/><emberwick/></group>`: the quest takes no space, and it is
+   what the gate and Mira's hint talk about, so the test world is complete without the map.
 7. **`count` on item components.** `<glowcap count={4} slot="cost"/>`, but `glowcap` declares no
    params. Options: (a) item-kind components take `count` (stack size) implicitly; (b) `count` is a
    placement property for every element ("place N"), shadowed by a declared param (`murk_shade`'s
@@ -126,9 +146,8 @@ Each lists the options seen and what is implemented now (the narrowest reading).
    written as strings. **Implemented: `center`** (matching `at="center"`); `<wrecked_cart>` uses it.
 10. **`p.choose(...)` in tests.** `choose` is a keyword, so the sim method is now `p.answer(...)`
     (walkthrough test and LANGUAGE.md §13 updated).
-11. **Mixed `int`/`real`.** Options: (a) int widens to real (exact) everywhere; (b) no implicit
-    conversion (`real(x)`), keeping "string literals are the only conversion" literally true.
-    **Implemented: (a).** LANGUAGE.md §3 should say so if accepted.
+11. **Mixed `int`/`real`.** *Decided (user, 2026-11-29): int widens to real (exact) everywhere*;
+    LANGUAGE.md §3 says so. See "Numbers".
 12. **Ambiguous tags under placeholders.** Inside an undefined component nothing says what a slot
     takes, so `<chest/>` there picks block, then entity, then item, silently. Revisit when those
     components exist (then the slot decides).

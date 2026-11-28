@@ -101,6 +101,8 @@ pub struct Comp {
     pub bubbles: Vec<(String, Span)>,
     /// `id="..."` set directly in this component's markup.
     pub ids: Vec<(String, Span)>,
+    /// `#id`s used in this component's markup and script (or a test's), in source order.
+    pub id_uses: Vec<(String, Span)>,
 }
 
 impl Comp {
@@ -441,6 +443,7 @@ impl<'a> Checker<'a> {
                             ons: Vec::new(),
                             bubbles: Vec::new(),
                             ids: Vec::new(),
+                            id_uses: Vec::new(),
                         });
                         self.env.tests.push(id);
                     }
@@ -863,6 +866,7 @@ impl<'a> Checker<'a> {
             ons,
             bubbles,
             ids: Vec::new(),
+            id_uses: Vec::new(),
         });
         id
     }
@@ -933,6 +937,7 @@ impl<'a> Checker<'a> {
                     ons: Vec::new(),
                     bubbles: Vec::new(),
                     ids: Vec::new(),
+                    id_uses: Vec::new(),
                 });
             }
             NativeKind::Fn => {

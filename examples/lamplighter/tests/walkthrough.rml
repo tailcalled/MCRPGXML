@@ -3,6 +3,9 @@
 
 import "../map.rml";
 import "../lib/lamplight.rml";
+// Ids follow imports: #mira and #oswins_chest are declared in Emberwick, #the_road_dark in quests.
+import "../lib/quests.rml";
+import "../areas/emberwick.rml";
 
 test "Mira hands over the lantern and the road opens" {
     <last_lamplighter/>

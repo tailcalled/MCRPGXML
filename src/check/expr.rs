@@ -465,11 +465,11 @@ impl<'a> Checker<'a> {
             StmtKind::Say { speaker, line } => {
                 match speaker {
                     Speaker::Ref(id) => {
-                        let t = self.name(sc, id, None);
+                        let t = self.name(sc, id, None, None);
                         self.check_speaker(&t, id.span);
                     }
                     Speaker::Id(id) => {
-                        let t = self.id_ref(id, None);
+                        let t = self.id_ref(sc, id, None);
                         self.check_speaker(&t, id.span);
                     }
                     Speaker::Name(s) => {
@@ -622,6 +622,9 @@ impl<'a> Checker<'a> {
                     suggest::list(&en.variants, 20)
                 ));
             }
+            (_, Ty::Id(RegistryKind::Item)) => {
+                d = d.note("an `ItemType` is the bare name of a vanilla item or an item component (`emerald`, `oswins_lantern`)")
+            }
             (_, Ty::Id(r)) => {
                 d = d.note(format!(
                     "a `{}` is a string literal naming a vanilla {} (`\"...\"`)",
@@ -671,8 +674,8 @@ impl<'a> Checker<'a> {
             ExprKind::Str(s) => self.check_str(sc, s, hint, e.id),
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::None => Ty::NoneLit,
-            ExprKind::Name(n) => self.name(sc, n, Some(e.id)),
-            ExprKind::Id(n) => self.id_ref(n, Some((sc.file, e.id))),
+            ExprKind::Name(n) => self.name(sc, n, Some(e.id), hint),
+            ExprKind::Id(n) => self.id_ref(sc, n, Some(e.id)),
             ExprKind::List(xs) => {
                 let elem_hint = match hint {
                     Some(Ty::List(t)) => Some((**t).clone()),
@@ -921,6 +924,30 @@ impl<'a> Checker<'a> {
         if adaptable.is_empty() {
             return Ty::Text;
         }
+        // Vanilla items are bare names, not strings (one way to write them), so a string never
+        // adapts to an `ItemType`; with nothing else to adapt to, say how to write it.
+        let item = Ty::Id(RegistryKind::Item);
+        let only_item = adaptable.contains(&item);
+        let adaptable: Vec<Ty> = adaptable.into_iter().filter(|t| *t != item).collect();
+        if adaptable.is_empty() && only_item {
+            let mut d =
+                Diagnostic::error(s.span, "an `ItemType` is a bare name, not a string literal");
+            if let Some(text) = s.as_plain() {
+                let base = RegistryKind::Item.base_id(&text).to_string();
+                if RegistryKind::Item.contains(&text) {
+                    d = d.note(format!("write `{base}` without quotes"));
+                } else {
+                    d = d.note(format!("`{base}` is not in the 26.3 `item` registry"));
+                    if let Some(x) =
+                        suggest::did_you_mean(&base, RegistryKind::Item.ids().iter().copied())
+                    {
+                        d = d.note(x);
+                    }
+                }
+            }
+            self.error(d.note("vanilla items and item components are written as names: `p.count(emerald)`, `p.has(oswins_lantern)`"));
+            return Ty::Error;
+        }
         let Some(text) = s.as_plain() else {
             let shown = self.env.show(&adaptable[0]);
             self.error(
@@ -1023,8 +1050,15 @@ impl<'a> Checker<'a> {
             .unwrap_or(Ty::Error)
     }
 
-    /// A plain name in an expression.
-    pub(super) fn name(&mut self, sc: &mut Scope, id: &Ident, node: Option<ast::NodeId>) -> Ty {
+    /// A plain name in an expression. Where an `ItemType` is expected (`hint`), a vanilla item
+    /// is its bare name (`p.count(emerald)`), like an item component; names in scope win.
+    pub(super) fn name(
+        &mut self,
+        sc: &mut Scope,
+        id: &Ident,
+        node: Option<ast::NodeId>,
+        hint: Option<&Ty>,
+    ) -> Ty {
         let file = sc.file;
         let n = id.name.as_str();
         if let Some(l) = sc.lookup(n) {
@@ -1070,6 +1104,10 @@ impl<'a> Checker<'a> {
                     .note(format!("write `{n}.variant`")),
             );
             return Ty::Error;
+        }
+        if hint.is_some_and(expects_item) && RegistryKind::Item.contains(n) {
+            self.record(file, node, NameRef::VanillaItem(n.to_string()));
+            return Ty::Id(RegistryKind::Item);
         }
         if let Some(l) = self.env.native_let(n) {
             let t = l.ty.clone();
@@ -1123,7 +1161,9 @@ impl<'a> Checker<'a> {
             d = d.note(s);
         }
         if RegistryKind::Item.contains(n) {
-            d = d.note(format!("a vanilla item as a value is a string: `\"{n}\"`"));
+            d = d.note(format!(
+                "`{n}` is a vanilla item: its bare name is a value only where an `ItemType` is expected (`p.count({n})`)"
+            ));
         }
         self.error(d);
         Ty::Error
@@ -1170,28 +1210,59 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `#id`.
-    pub(super) fn id_ref(&mut self, id: &Ident, node: Option<(FileId, ast::NodeId)>) -> Ty {
-        match self.ids.get(&id.name) {
-            Some((r, _)) => {
-                let r = *r;
-                if let Some((f, n)) = node {
-                    self.tab(f).names.insert(n, NameRef::Id(id.name.clone()));
-                }
-                self.element_ty(r)
+    /// `#id`: visible in the file that declares it and in files that import that file directly
+    /// (like declarations; imports aren't re-exported). The use is recorded on the owner for the
+    /// per-world check in `events`.
+    pub(super) fn id_ref(&mut self, sc: &Scope, id: &Ident, node: Option<ast::NodeId>) -> Ty {
+        let file = sc.file;
+        let Some(&(r, decl_span)) = self.ids.get(&id.name) else {
+            let names: Vec<&str> = self.ids.keys().map(String::as_str).collect();
+            let mut d = Diagnostic::error(id.span, format!("unknown id `#{}`", id.name));
+            if let Some(s) = suggest::nearest(&id.name, names.iter().copied()) {
+                d = d.note(format!("did you mean `#{s}`?"));
             }
-            None => {
-                let names: Vec<&str> = self.ids.keys().map(String::as_str).collect();
-                let mut d = Diagnostic::error(id.span, format!("unknown id `#{}`", id.name));
-                if let Some(s) = suggest::nearest(&id.name, names.iter().copied()) {
-                    d = d.note(format!("did you mean `#{s}`?"));
-                }
-                self.error(d.note(
-                    "an id is declared on an element in markup: `<cottage id=\"pips_house\"/>`",
-                ));
-                Ty::Error
-            }
+            self.error(
+                d.note("an id is declared on an element in markup: `<cottage id=\"pips_house\"/>`"),
+            );
+            return Ty::Error;
+        };
+        if !self.id_visible(file, r.file) {
+            let from = &self.prog.sources.get(file).path;
+            let to = &self.prog.sources.get(r.file).path;
+            let rel = relative_import(from, to);
+            self.error(
+                Diagnostic::error(
+                    id.span,
+                    format!(
+                        "id `#{}` is declared in `{}`, which this file doesn't import",
+                        id.name,
+                        to.display()
+                    ),
+                )
+                .label(decl_span, "declared here")
+                .note(format!("add `import \"{rel}\";` to this file"))
+                .note("an id is visible in the file that declares it and in files that import that file directly"),
+            );
+            return Ty::Error;
         }
+        if let Some(n) = node {
+            self.tab(file).names.insert(n, NameRef::Id(id.name.clone()));
+        }
+        if let Some(c) = sc.owner {
+            self.env.comps[c.0 as usize]
+                .id_uses
+                .push((id.name.clone(), id.span));
+        }
+        self.element_ty(r)
+    }
+
+    /// Whether ids declared in `decl` are visible in `file`: the same file, or a direct import
+    /// (with or without `as`: ids aren't qualified, so an alias doesn't hide them).
+    fn id_visible(&self, file: FileId, decl: FileId) -> bool {
+        let scope = &self.env.scopes[file.0 as usize];
+        file == decl
+            || scope.imports.contains(&decl)
+            || scope.aliases.values().any(|(f, _)| *f == decl)
     }
 
     /// Whether a plain name is a value here (so a dotted path starting with it is a member).
@@ -1706,4 +1777,29 @@ impl<'a> Checker<'a> {
         }
         t
     }
+}
+
+/// The import path from the file `from` to the file `to` (both as loaded): `../lib/quests.rml`.
+pub(super) fn relative_import(from: &std::path::Path, to: &std::path::Path) -> String {
+    use std::path::Component;
+    let dir: Vec<Component> = from
+        .parent()
+        .map(|p| p.components().collect())
+        .unwrap_or_default();
+    let to: Vec<Component> = to.components().collect();
+    let common = dir.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<String> = vec!["..".to_string(); dir.len() - common];
+    parts.extend(
+        to[common..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+    );
+    parts.join("/")
+}
+
+/// Whether `t` accepts an `ItemType` (alone, optional, or in a union).
+fn expects_item(t: &Ty) -> bool {
+    t.alternatives()
+        .iter()
+        .any(|a| matches!(a, Ty::Id(RegistryKind::Item)))
 }

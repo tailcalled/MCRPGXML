@@ -61,7 +61,65 @@ fn lamplighter_map_imports_reach_every_area() {
             "lamplight.rml",
             "map.rml",
             "mirefen.rml",
+            "quests.rml",
             "underdelve.rml"
         ]
     );
+}
+
+/// `#id`s follow imports and nothing refers upward, so the example's imports form no cycle
+/// (the loader itself tolerates cycles).
+#[test]
+fn lamplighter_imports_have_no_cycles() {
+    use rml::syntax::ast::Item;
+    use rml::syntax::loader::normalize;
+    use std::collections::BTreeMap;
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter");
+    let mut files = Vec::new();
+    rml_files(&dir, &mut files);
+    // Every file's imports, by path.
+    let mut graph: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for root in &files {
+        let prog = load(root);
+        assert!(!prog.has_errors(), "{}", prog.render_diagnostics());
+        for f in &prog.files {
+            let path = prog.sources.get(f.file).path.clone();
+            let base = path.parent().unwrap().to_path_buf();
+            let targets = f
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Import(imp) => Some(normalize(&base.join(&imp.path))),
+                    _ => None,
+                })
+                .collect();
+            graph.insert(normalize(&path), targets);
+        }
+    }
+    // Depth-first search with colours: 1 = on the current path, 2 = done.
+    fn visit(
+        n: &PathBuf,
+        g: &BTreeMap<PathBuf, Vec<PathBuf>>,
+        colour: &mut BTreeMap<PathBuf, u8>,
+        path: &mut Vec<PathBuf>,
+    ) {
+        match colour.get(n) {
+            Some(2) => return,
+            Some(1) => panic!("import cycle: {path:?} -> {n:?}"),
+            _ => {}
+        }
+        colour.insert(n.clone(), 1);
+        path.push(n.clone());
+        for m in g.get(n).into_iter().flatten() {
+            visit(m, g, colour, path);
+        }
+        path.pop();
+        colour.insert(n.clone(), 2);
+    }
+    let mut colour = BTreeMap::new();
+    for n in graph.keys() {
+        visit(n, &graph, &mut colour, &mut Vec::new());
+    }
+    assert!(graph.len() >= 10, "{:?}", graph.keys());
 }

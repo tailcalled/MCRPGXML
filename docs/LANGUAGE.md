@@ -78,17 +78,25 @@ the type out when it is obvious from the value (as in Rust).
 | `real` | `0.5`, `1.25`. **Fixed-point with two decimals**, stored as `int * 100`, with the same results at compile time and at runtime. Range about ±21 million. Division and multiplication round down, as Minecraft's scoreboard division does. |
 | `duration` | `10t` (ticks), `2s`, `5m`, `1h`, and combinations from largest to smallest unit: `1m30s`, `1h15m`, `2s10t`. Only the last part may have decimals (`1m2.5s`). Stored as ticks. `(8~15) * 1s` |
 | `Size` | `7x7`, `31x23` (width x depth) |
-| Minecraft ids: `Block`, `ItemType`, `EntityType`, `Sound`, `Particle` | String literals checked against the 26.3 registries: `"soul_lantern"`, `"lantern[hanging=true]"`. An item component's name is also an `ItemType` (`player.holds(oswins_lantern)`). |
+| Minecraft ids: `Block`, `ItemType`, `EntityType`, `Sound`, `Particle` | String literals checked against the 26.3 registries: `"soul_lantern"`, `"lantern[hanging=true]"`. An `ItemType` is written as a bare name instead, the same for vanilla items and item components: `p.count(emerald)`, `player.holds(oswins_lantern)`. |
 | enums | `enum Ending { beacon, bell }`; written `Ending.bell`, or as a string literal `"bell"` where the type is known |
 | `[T]`, `T?`, `A \| B` | Lists, optionals (`none`), unions |
 | Element kinds | `Map`, `Area`, `Site`, `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Quest`, ... |
 
-**String literals adapt to the expected type**: where an enum, block, item, entity type, sound or
-particle is expected, a string literal is checked as one. This is the only implicit conversion.
+**String literals adapt to the expected type**: where an enum, block, entity type, sound or
+particle is expected, a string literal is checked as one. Items are the exception: where an
+`ItemType` is expected, a vanilla item is its bare name (`party.has(emerald)`), like an item
+component, and a string there is an error.
+
+**`int` widens to `real` implicitly**, and exactly (the fixed-point value is the int × 100): in
+arguments, assignments and mixed arithmetic (`0.3 + 1` is a `real`). A `real` never becomes an
+`int` implicitly. These two (string literals, int to real) are the only implicit conversions.
 
 **Element kinds are the content model.** `<floor>` has `children: [Room]`. A component's kind is
 the kind of its outermost element, so `component workshop() { <room>...</room> }` is a `Room` and
 fits anywhere a room does. A component without markup (only `build`) states its kind: `-> Prop`.
+A component may also state it when its root is a vanilla name that is both a block and an item:
+`component oswins_lantern() -> Item { <lantern .../> }` (the same as writing `<item:lantern>`).
 
 **Randomness is part of the expression language**, in markup and script alike:
 - `a~b` is a random value in the range (inclusive): `height={3~5}`, `0..4~6`. It binds tighter
@@ -135,7 +143,7 @@ fits anywhere a room does. A component without markup (only `build`) states its 
   `for` runs at compile time. An `if` whose condition reads runtime state is **reactive** (§9):
   `{% if #biscuit.started %}<cat .../>{% endif %}` makes the cat appear when the quest starts.
   That replaces a separate `when` attribute.
-- `ref="name"` names an element for this component's script. `id="name"` names it globally (§7).
+- `ref="name"` names an element for this component's script. `id="name"` names it for other components, in this file and files that import it (§7).
 
 ## 5. Declarations
 
@@ -202,9 +210,18 @@ everything below it. (`.` separates property namespaces; `:` separates import na
   member), `Ending.bell` (an enum value). The first segment decides. A name that could mean two of
   these (an import alias called `palette`) is an error asking you to rename the alias.
 - **`ref` names are lexical**: visible only to the script of the component whose markup they're in.
-- **`#id` names are global and unique**: `id="pips_house"` anywhere, `#pips_house` from any
-  script. A component that sets an `id` inside itself can be placed only once. Quests that other
-  components talk about get ids (`#biscuit`); steps are reached through them (`#biscuit.find.active`).
+- **`#id` names are unique in the whole program and follow imports**: `id="pips_house"` is
+  visible as `#pips_house` in the file that declares it and in files that import that file
+  directly (like declarations; imports aren't re-exported). Using one from a file you don't
+  import is an error that names the file to import. Because nothing refers upward, imports never
+  need to form cycles: something many files talk about lives in a shared file they all import
+  (the main quest is `<main_quest>` in `lib/quests.rml`). A component that sets an `id` inside
+  itself can be placed only once. Quests that other components talk about get ids (`#biscuit`);
+  steps are reached through them (`#biscuit.find.active`).
+- **An id names something only in a world that places it.** Every `#id` the map (or anything
+  placed in it) uses must be placed in the map. A test world may place a component that uses an
+  id the test doesn't place: that is a warning (place the declaring component too, as
+  `tests/emberwick.rml` does with `<main_quest/>`); a test's own script using one is an error.
 
 ## 8. Layout
 
@@ -402,12 +419,14 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
 - Keywords are fixed, not contextual, with separate sets for script and markup.
 - Durations also take `m` and `h`, and combinations like `1m30s`.
 
-2026-11-29, evening (user; recorded, **not yet applied** to the code or the example):
+2026-11-29, evening (user; applied to the checker and the example):
 - **`#id`s follow imports**: an id is visible in the file that declares it and in files that import
   that file. No upward references, so no import cycles. Things many files talk about live in a
   shared file: e.g. the main quest becomes a component in `lib/quests.rml` holding
   `<quest id="the_road_dark">` and the state its steps watch (`lamps_lit`). The map places it once
-  and forwards events to it (`#the_road_dark.lamp_lit()`). Areas import `lib/quests.rml`.
+  and forwards events to it. Areas import `lib/quests.rml`. (Applied: the map places
+  `<main_quest ref="quest"/>` and calls `quest.lamp_lit()`, since the id names the `<quest>`
+  element and the functions belong to the component; test worlds place `<main_quest/>` too.)
 - Vanilla items are bare names wherever an item type is expected (`p.count(emerald)`), like custom
   item components (`p.has(oswins_lantern)`).
 - A component root that's both a block and an item: the registry prefix (`<item:lantern>`) stays

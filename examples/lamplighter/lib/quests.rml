@@ -1,0 +1,37 @@
+// The main quest, in a file of its own because many files talk about it: Emberwick's gate
+// watches it, and Mira and Oswin's echo give hints for it.
+//
+// An `#id` is visible in the file that declares it and in the files that import this file
+// directly, the same as declarations. So the areas that mention `#the_road_dark` import this
+// file, and nothing here imports an area or the map: no file refers upward, and there are no
+// import cycles.
+
+import "lamplight.rml";
+
+// The quest and the state its steps watch. The map places this once and forwards what happens
+// along the road to it by calling its functions (through a `ref` on the placement).
+component main_quest() {
+    // Quests are world content and live in the markup. They take no space; layout skips them.
+    // A step completes by itself when its `done` condition becomes true (it is watched like any
+    // reactive attribute); other steps are advanced from script.
+    <quest id="the_road_dark" title="The Road Gone Dark" main active>
+        <step key="lantern" done={party.has(oswins_lantern)}>"Ask Mira the chandler about Oswin."</step>
+        <step key="fen" done={lamps_lit >= 2}>"Relight the wayshrine in the Mirefen."</step>
+        <step key="delve" done={lamps_lit >= 3}>"Find a way through the Underdelve."</step>
+        <step key="beacon" done={ending_chosen}>"Climb Gull's Tooth and find Oswin."</step>
+    </quest>
+
+    state lamps_lit: int = 1;        // Emberwick's shrine never went out
+    state ending_chosen: bool = false;
+
+    // A wayshrine somewhere on the road was relit.
+    pub fn lamp_lit() {
+        lamps_lit += 1;
+        party.title("The Murk recedes", subtitle: "{lamps_lit} of 4 lamps burn again");
+    }
+
+    // The party chose how the story ends.
+    pub fn ending_reached() {
+        ending_chosen = true;
+    }
+}

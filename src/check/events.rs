@@ -1,5 +1,5 @@
 //! Events and placement: what each `on`, `bubble` and `on:x={f}` can receive, and `#id`s in
-//! components placed more than once.
+//! components placed more than once, and every `#id` a world uses being placed in that world.
 //!
 //! Which events can arrive at a component's markup (LANGUAGE.md §9): an explicit `emit` leaves
 //! its component and arrives at the element where it was placed; events from inside a
@@ -366,6 +366,7 @@ impl<'a> Checker<'a> {
             let mut sites: BTreeMap<CompId, Vec<(Span, bool)>> = BTreeMap::new();
             let mut stack = vec![r];
             self.walk_placements(r, false, &mut stack, &mut sites, &mut cycles);
+            self.check_world_ids(r, &sites);
             for (c, s) in sites {
                 let comp = self.env.comp(c);
                 if comp.ids.is_empty() || reported.contains(&c) {
@@ -395,6 +396,69 @@ impl<'a> Checker<'a> {
                     );
                 }
                 self.error(d.note("`#id`s are global, so each names one element; set the id where the component is placed instead (`<x id=\"...\"/>`)"));
+            }
+        }
+    }
+
+    /// Every `#id` used in a world (the root's own markup and script, and every component placed
+    /// in it) must be declared in that world, or at run time it names nothing. In the map, and in
+    /// a test's own markup and script, that is an error. A component placed in a test may use ids
+    /// the test's world doesn't place (Emberwick's gate watches the main quest): a warning, since
+    /// the simulator can't run that code but the test may never reach it.
+    fn check_world_ids(&mut self, root: CompId, sites: &BTreeMap<CompId, Vec<(Span, bool)>>) {
+        let world: Vec<CompId> = std::iter::once(root)
+            .chain(sites.keys().copied().filter(|c| *c != root))
+            .collect();
+        let declared: BTreeSet<String> = world
+            .iter()
+            .flat_map(|c| self.env.comp(*c).ids.iter().map(|(n, _)| n.clone()))
+            .collect();
+        let is_test = self.env.comp(root).origin == Origin::Test;
+        let root_name = self.env.comp(root).name.clone();
+        let mut reported: BTreeSet<String> = BTreeSet::new();
+        for c in world {
+            let uses = self.env.comp(c).id_uses.clone();
+            for (id, use_span) in uses {
+                if declared.contains(&id) || !reported.insert(id.clone()) {
+                    continue;
+                }
+                let Some(&(decl, decl_span)) = self.ids.get(&id) else {
+                    continue;
+                };
+                let decl_owner = self.tables[decl.file.0 as usize]
+                    .elements
+                    .get(&decl.node)
+                    .map(|i| self.env.comp(i.owner).name.clone())
+                    .unwrap_or_default();
+                let user = self.env.comp(c).name.clone();
+                let world_name = if is_test {
+                    format!("test \"{root_name}\"")
+                } else {
+                    format!("the map `<{root_name}>`")
+                };
+                let mut d = if c == root {
+                    Diagnostic::error(
+                        use_span,
+                        format!("`#{id}` is not placed in {world_name}, so it names nothing here"),
+                    )
+                } else {
+                    let mut d = Diagnostic::error(
+                        use_span,
+                        format!("`<{user}>` uses `#{id}`, which {world_name} doesn't place"),
+                    );
+                    if is_test {
+                        d.severity = crate::syntax::diag::Severity::Warning;
+                    }
+                    if let Some((span, _)) = sites.get(&c).and_then(|s| s.first()) {
+                        d = d.label(*span, format!("`<{user}>` placed here"));
+                    }
+                    d
+                };
+                d = d.label(decl_span, format!("declared here, in `<{decl_owner}>`"));
+                d = d.note(format!(
+                    "place `<{decl_owner}/>` in {world_name} too, so the id exists there"
+                ));
+                self.error(d);
             }
         }
     }

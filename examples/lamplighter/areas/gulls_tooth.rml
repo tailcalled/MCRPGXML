@@ -9,6 +9,7 @@
 // seen the shades for what they are know to ask for it.
 
 import "../lib/lamplight.rml";
+import "../lib/quests.rml";   // the echo gives a hint for #the_road_dark
 
 component gulls_tooth() {
     <area biome="stony_shore" relief="sea_stack" water="sea" length={90~110}
@@ -138,8 +139,9 @@ component great_beacon() {
     }
 }
 
-component drowned_bell() {
-    <block:bell ref="bell" half_buried on:use={ring}/>
+// `bell` is a block and an item; `-> Prop` says this one is the block.
+component drowned_bell() -> Prop {
+    <bell ref="bell" half_buried on:use={ring}/>
 
     state has_clapper: bool = false;
 
