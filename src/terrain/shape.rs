@@ -247,12 +247,17 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let [c, f, sw] = edges.v[i];
         let (mut t, mut a) = (0.0, 0.0);
         if c > 0.0 {
+            // v1's mountains (rising at once, gentler further up, green where they aren't
+            // steep), but eased in over the first ten blocks or so: meadow runs into rolling
+            // foothills and those into the mountains with no seam between them.
             let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
             let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
-            let u = ((ds - d0) / 70.0).clamp(0.0, 1.0);
-            let rise = 1.0 - (1.0 - u) * (1.0 - u);
-            t += c * (r + 3.0 + 5.0 * body + rise * (16.0 + 44.0 * crest));
-            a += c * smoothstep(d0 - 3.0, d0 + 1.0, ds);
+            let e = ds - d0;
+            let foot = smoothstep(-5.0, 12.0, e) * (3.0 + 6.0 * body);
+            let u = (e.max(0.0) / 70.0).min(1.0);
+            let rise = smoothstep(-4.0, 18.0, e) * (1.0 - (1.0 - u) * (1.0 - u));
+            t += c * (r + foot + rise * (16.0 + 44.0 * crest));
+            a += c * smoothstep(d0 - 7.0, d0 + 3.0, ds);
         }
         if f > 0.0 {
             let body = noise::eroded(k_hill, fx, fz, 70.0, 4) * 0.5 + 0.5;
@@ -334,9 +339,6 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let a = wgt.v[i];
         h.v[i] = lerp(b, tgt.v[i], a * a);
     }
-
-    // --- The foot of the mountains: steep, broken slopes in tiers, rising from the band.
-    mountain_foot(&mut h, &edges, &strip, &band_start, &sea_side, seed);
 
     // --- Landforms, blended in locally.
     let mut plan = base.like(NO_WATER); // the water level each column is meant to have
@@ -695,47 +697,6 @@ fn smooth_line(v: &[f32], r: usize) -> Vec<f32> {
             v[lo..=hi].iter().sum::<f32>() / (hi - lo + 1) as f32
         })
         .collect()
-}
-
-/// Where the edge is mountains, the land rises from the band in steep, broken tiers: ledges
-/// with rock faces between them, crags jutting out, heights and widths varying along it.
-/// Steep enough that mostly nobody climbs it; where somebody could, an invisible barrier
-/// stands (see [`barriers`]), so it never needs to be a wall.
-fn mountain_foot(
-    h: &mut Grid<f32>,
-    edges: &Grid<[f32; 3]>,
-    strip: &Grid<f32>,
-    band_start: &Grid<f32>,
-    sea_side: &Grid<f32>,
-    seed: u64,
-) {
-    let (k_foot, k_ledge, k_crag) = (
-        noise::sub(seed, "foot"),
-        noise::sub(seed, "ledge"),
-        noise::sub(seed, "crag"),
-    );
-    for i in 0..h.v.len() {
-        // Not out in the sea.
-        let c = edges.v[i][Edge::Cliffs.index()] * (1.0 - smoothstep(-10.0, 0.0, sea_side.v[i]));
-        let e = strip.v[i] - band_start.v[i];
-        if c <= 0.0 || e <= -2.0 {
-            continue;
-        }
-        let (x, z) = h.xz(i);
-        let (fx, fz) = (x as f32, z as f32);
-        // Along the band the foot comes and goes: here a crag twenty blocks high, there
-        // hardly a bank (where an invisible barrier does the work).
-        let n = (noise::fbm(k_foot, fx, fz, 48.0, 3) * 0.6 + 0.5).clamp(0.0, 1.0);
-        let height = 2.0 + 20.0 * n * n;
-        let width = 4.0 + 10.0 * (1.0 - n);
-        let t = smoothstep(-1.0, width, e);
-        // Three tiers: flat-ish ledges with steep risers, the risers wandering.
-        let q = t * 3.0 + 0.9 * noise::fbm(k_ledge, fx, fz, 11.0, 2);
-        let tier = q.floor() + smoothstep(0.45, 0.95, q - q.floor());
-        let tt = (tier / 3.0).clamp(0.0, 1.0);
-        let crag = 4.0 * noise::ridged(k_crag, fx, fz, 13.0, 2) * smoothstep(0.0, 5.0, e);
-        h.v[i] += c * (height * tt + crag);
-    }
 }
 
 /// Invisible barriers (`minecraft:barrier`): a flood from the spawn over the columns a player
