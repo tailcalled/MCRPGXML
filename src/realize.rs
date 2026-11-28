@@ -146,6 +146,8 @@ struct Realizer<'c> {
     root_span: crate::syntax::source::Span,
     /// Extra tags on the entities of elements, by path (from the scripts).
     entity_tags: &'c BTreeMap<Path, Vec<String>>,
+    /// Entities riding the entities of elements, by path (from the scripts).
+    riders: &'c BTreeMap<Path, Entity>,
 }
 
 /// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
@@ -169,11 +171,12 @@ pub fn realize(
         seed,
         &[],
         &BTreeMap::new(),
+        &BTreeMap::new(),
     )
 }
 
-/// [`realize`], also placing the scripts' click boxes (interaction entities) and adding the
-/// tags they find elements' entities by (`entity_tags`, by element path).
+/// [`realize`], also placing the scripts' click boxes (interaction entities), adding the tags
+/// they find elements' entities by (`entity_tags`, by element path) and their riders.
 #[allow(clippy::too_many_arguments)]
 pub fn realize_with(
     layout: &Layout<'_>,
@@ -185,6 +188,7 @@ pub fn realize_with(
     seed: u64,
     interactions: &[Interaction],
     entity_tags: &BTreeMap<Path, Vec<String>>,
+    riders: &BTreeMap<Path, Entity>,
 ) -> Realized {
     let map = layout.root.inst;
     let biome = prop_id(map, "biome").unwrap_or_else(|| "plains".into());
@@ -200,6 +204,7 @@ pub fn realize_with(
         diags: Vec::new(),
         root_span: map.span,
         entity_tags,
+        riders,
     };
     let (lo, hi) = layout.ground;
     let roads: Vec<Vec<BlockPos>> = layout
@@ -367,7 +372,11 @@ impl Realizer<'_> {
             Thing::Entity => self.entity(p),
             Thing::Marker { name, lines } => self.marker(p, name, lines),
             Thing::Shell(plan) => self.shell(p, plan),
-            Thing::Reserved { .. } | Thing::Container | Thing::Area | Thing::Paving(_) => {}
+            Thing::Reserved { .. }
+            | Thing::Container
+            | Thing::Area
+            | Thing::Paving(_)
+            | Thing::Zone => {}
         }
     }
 
@@ -614,6 +623,9 @@ impl Realizer<'_> {
         // Tags the scripts find it by: the reactive `{% if %}`s it is in, a click tag.
         if let Some(tags) = self.entity_tags.get(&p.path) {
             e.tags.extend(tags.iter().cloned());
+        }
+        if let Some(rider) = self.riders.get(&p.path) {
+            e.passengers.push(rider.clone());
         }
         let id = e.id.clone();
         if let Err(err) = self.world.add_entity(e) {

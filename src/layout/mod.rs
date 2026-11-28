@@ -100,13 +100,21 @@ pub enum Thing {
     /// A cluster's streets and enclosure, drawn on the ground (`structure::paving`). Not a
     /// leaf: things stand on it.
     Paving(std::rc::Rc<crate::structure::paving::Paving>),
+    /// Room kept free where the runtime makes things (a `<spawner>`'s mobs appear on its
+    /// cells). A leaf that draws nothing.
+    Zone,
 }
 
 impl Thing {
     pub fn is_leaf(&self) -> bool {
         matches!(
             self,
-            Thing::Block | Thing::Built | Thing::Entity | Thing::Marker { .. } | Thing::Shell(_)
+            Thing::Block
+                | Thing::Built
+                | Thing::Entity
+                | Thing::Marker { .. }
+                | Thing::Shell(_)
+                | Thing::Zone
         )
     }
 }
@@ -454,7 +462,7 @@ impl<'c> Measurer<'c> {
             Kind::Native(n) if n == "spawner" => vec![Item::leaf(
                 inst,
                 inst.path.clone(),
-                Thing::Container,
+                Thing::Zone,
                 SPAWNER_ZONE,
                 0,
             )],

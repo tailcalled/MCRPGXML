@@ -177,7 +177,7 @@ impl<'t> Switches<'t> {
                 | Thing::Paving(_) => {
                     cx.blocks.insert(outer);
                 }
-                Thing::Container | Thing::Area => {}
+                Thing::Container | Thing::Area | Thing::Zone => {}
             }
         }
         for c in &p.children {

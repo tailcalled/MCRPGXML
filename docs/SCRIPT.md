@@ -32,6 +32,8 @@ leads back to its source element, and the same sources always give the same name
 | Frame fields | objectives `<ns>.fid`, `.pid` (also on players), `.caller`, `.pc`, `.wake`, `.unit`, `.join`, `.r1`, `.r2`... (saved variables) | `tiny_hollow.wake` |
 | Temporaries | `#t<n>` in `<ns>.var` (`#<function path>.t<n>` inside an expression that calls a function) | |
 | Tags | `<ns>.use.<element path with dots>` (click boxes); on frames `<ns>.frame`, `<ns>.new` (due at once), `<ns>.q` (in a `queued` line), `<ns>.u.<function path with dots>` (calls of a function with a policy) | |
+| Entities | tag `<ns>.e.<element path with dots>` on every entity of an element; `<ns>.dead`, `<ns>.mob` (made by the runtime), `<ns>.sp.<spawner>`, `<ns>.init` (to set up), `<ns>.fresh`; players inside an element `<ns>.in.<element>`; objectives `<ns>.eid`, `<ns>.hp`; `#<element>.dead`, `#<spawner>.done/.n/.next/.k` in `<ns>.state` | `tiny_hollow.e.tiny_hollow.map.cat` |
+| Entity functions | `<element>.on.<event>` (dispatch), `.watch`, `.died`, `.summon`, `.born`, `.init`, `.drop<n>`, `.enter`, `.leave`; `<spawner>.check`, `.fill`, `.one`; timers `sys/ent/watch`, `sys/ent/tick<n>`, `sys/ent/init`, `sys/ent/follow`, `sys/regions`, `sys/spawners`; boss bars `<ns>:<element path>` | |
 
 Path segments are made valid resource paths: lowercase, `#n` (n-th sibling) and `=` (a
 `{% for %}` level) become `-`, anything else outside `[a-z0-9_-]` becomes `_`. `.` is never
@@ -58,8 +60,9 @@ are left out).
   (research minecraft-tech.md §15.5), tagged `<ns>.use.<element>`. A hidden advancement
   (`player_interacted_with_entity`, entity with that tag) runs `<element>.click` **as the
   clicking player**; it revokes the advancement so it fires again, then starts every `use`/
-  `talk` handler bound to the element. The click box doesn't move: elements that walk around
-  leave it behind. An element in a reactive `{% if %}` gets its box with the case: summoned and
+  `talk` handler bound to the element. An entity with a click box stands still unless written
+  `ai={true}` (then the box follows it), and `teleport_to` takes the box along (see Entities).
+  An element in a reactive `{% if %}` gets its box with the case: summoned and
   removed with its entity (see Reactive entities).
   **A villager with trades gets no box** (it would keep the trade screen from opening): the
   advancement matches the villager itself, which carries the click tag. Opening the trade
@@ -80,8 +83,9 @@ are left out).
   function, with the emitted values computed once beforehand. A handler taking an element
   gets the element the event came from (the emitting component's placement).
 - **Quest `done`**: `on:done={f}` on a step or quest runs when it completes.
-- `enter`, `leave`, `tick`, `spawn`, `hurt`, `death` are **not supported yet**: a warning at
-  the binding, and the handler never runs.
+- **Entity events** `hurt`, `death`, `tick`, `spawn` and **region events** `enter`, `leave`:
+  polled, see Entities. An entity event on an element that isn't an entity, or a region event
+  on one that takes no place, is a warning (the handler never runs).
 
 Events *start* their handlers: the event (or `emit`, or `fork`) doesn't wait for them.
 
@@ -242,6 +246,123 @@ in a chunk whose blocks are loaded but whose entities haven't been loaded yet (e
 load asynchronously) isn't seen by `kill`, so a change at that moment could leave the old entity
 behind until the next change; the smoke test keeps every chunk loaded, so it can't show this.
 
+## Entities
+
+`src/script/entities.rs`. Every entity the map has, summons or spawns carries
+`<ns>.e.<element path with dots>`, so scripts find an element's entities by tag.
+
+**Naming an entity.** An element with one entity (an NPC, a boss: `boss`, `#bram`, `cat`) is
+`@e[tag=<ns>.e.<path>,limit=1]`. An element with many (a spawner's mob, or one `spawn_near`
+makes: a *template*) can only be named in its own handlers: the handler's entity param
+(`fn puff(shade: Entity)`) holds which one, as the entity's id (`<ns>.eid`, counted up in
+`#sys.eids` when the runtime makes it). Such a param is passed like a number (a function that
+waits saves it on its frame), and `shade` means `@e[tag=...] if score @s <ns>.eid = <param>`.
+Naming a template anywhere else is a warning. Every command on an entity runs `as` it, `at` it
+(`execute as <entity> at @s run ...`), so effects play where it is *now*.
+
+**Events.** Handlers of entity events run *as the entity* (a handler that waits runs on its
+frame, as the server); `player` means nobody there (`player.holds` is false: item checks only
+look at players).
+- `hurt` and `death` are noticed by **the health poll** (`sys/ent/watch`, every 5 ticks, a
+  `schedule` loop started on load): it reads each watched entity's `Health` (in hundredths, into
+  `<ns>.hp` on the entity). Less than at the last poll is `hurt` (any cause: a hit, a fall,
+  poison; healing isn't), none left is `death`, once (the entity gets `<ns>.dead`). A mob can be
+  hurt at most once in 10 ticks (its invulnerability after a hit) and a dying one stays 20 ticks,
+  so the poll misses neither; several hits between two polls are one `hurt`. The first time the
+  poll sees an entity it only notes its health. Watched: entities with `hurt`/`death` handlers,
+  a boss bar, or whose `.alive` a script reads. Cost: one selector per watched element and, per
+  entity found, one `data get` (it serialises the entity) and about six commands, every 5 ticks.
+- `death` also hides the boss bar and drops the element's `<drop>`s (below), then runs the
+  handlers. An element's only entity also sets `#<element>.dead` (what `.alive` reads).
+  Entities a reactive `{% if %}` removes are marked dead first: removal isn't a death.
+- `tick` runs every `tick={1s}` (per element; one `schedule` loop per period, `sys/ent/tick<n>`)
+  as each of the element's entities. Without `tick=`, every second (a warning).
+- `spawn` runs when the runtime makes the entity (a spawner, `spawn_near`), right after its
+  id and setup; entities of the initial world, and those a reactive `{% if %}` brings back,
+  don't fire it.
+- `enter` / `leave` (rooms, floors, areas, anything with a box): every 10 ticks (`sys/regions`)
+  each element's box is checked against players: `@a[x,y,z,dx,dy,dz,tag=!<ns>.in.<element>]`
+  entering (tagged, `enter` runs as them), tagged players outside it leaving. Cost: two player
+  selectors per element every 10 ticks. A player can be up to half a second late, and one who
+  dashes through a small room between two checks isn't seen.
+
+**Fields and methods.** `x.health` is its health now, rounded down (0 if it isn't loaded).
+`x.alive`: for an element's only entity, that it hasn't died (`#<element>.dead`, so it holds
+while its chunk is unloaded; a reactive `{% if %}` bringing it back makes it alive again); for
+one of many, that it is there and not dying. `x.room` is the room or floor the element was
+placed in (compile time). `x.wake()` turns a `dormant` mob's AI on, makes it hurtable and shows
+its boss bar. `x.effect(id, level:, duration:)` is `effect give` (seconds rounded up, `infinite`
+without a duration). `x.show_name(t)` sets its name, shown above it (constant text only).
+`x.teleport_to(e)`: to the element's middle at its floor (a room, a floor, an entity), else the
+road beside it (a building is solid); to `room.random_edge()`, one of up to eight spots a block
+in from the room's walls, chosen at runtime. An entity with a click box takes the box along.
+`x.walk_to(e)` teleports too, with a warning (walking a path isn't built). `x.look_at(e)` turns
+it. `sound(x, ...)`, `particles(x, ...)` and dialogue (`boss: "..."`) play where the entity is
+(dialogue to players within 32 blocks of it); a speaker that isn't loaded is heard by nobody.
+`party.near(x, r)` is the players within `r` blocks of `x` (an entity's position now, else the
+element's middle): `.say`, `.title` and `.effect` take it as their receiver. `party.effect(...)`
+gives every player an effect. `party.any(near: x, within: r, holding: item)` is whether such a
+player (holding the item in either hand) is there.
+
+**Who stands still.** An entity is NoAI (it doesn't move, and can't be hurt) if it is written
+`ai={false}`, is `sitting` (a cat, wolf or parrot: `Sitting:1b`, and without AI the pose stays),
+or **has a `talk` or `use` handler** (an NPC people talk to stays where its click box is), unless
+it is written `ai={true}`: then it roams, and its click box follows it (`sys/ent/follow`, every 10
+ticks). A `dormant` mob is NoAI and unhurt until `wake()`.
+
+**Settings** (prelude `vanilla entity`, written into the entity's data; [JAR] save keys in
+`version::chunk::mob_traits`): `health` (the `max_health` attribute and `Health`), `scale`,
+`knockback_resistance` (attributes), `effects` (`active_effects`; `hidden` hides particles and
+icon; no duration is for ever), `sitting`, `baby`, `variant` (`variant`, e.g. a cat's), `speed`
+(a multiplier of the mob's own speed: an attribute modifier `<ns>:speed` added by `/attribute`
+when the entity first appears, `sys/ent/init` once a second for the initial world, at birth for
+spawned ones, since writing a base would need each mob's default). `burns_in_daylight={false}`
+needs a head item (anything worn on the head keeps an undead mob from burning [JAR
+`Mob.burnUndead`]); without one it is a warning. Equipment never drops (`drop_chances` 0).
+
+**Drops.** `<drop chance={0.3}><glowcap/></drop>` children: when the entity dies, each item with
+its chance (`random value 0..99`); `share="one"` drops one item entity, `share="each"` (the
+default) one per player within 32 blocks, owned by them (`Owner` set to their UUID, so only they
+can pick it up). A mob with drops has no vanilla loot (`DeathLootTable` names a table the
+datapack doesn't have, which the game treats as empty [JAR]).
+
+**Boss bars.** `bossbar="red"` (a colour: pink, blue, red, green, yellow, purple, white; other
+text is a warning and white): a `/bossbar` per element, `<ns>:<element path>`, made on load
+(named after the entity; `max` its health in hundredths), hidden at first for a `dormant` mob.
+The health poll sets its value and shows it to players within 48 blocks; `wake()` shows it,
+`death` hides it.
+
+## Spawners
+
+`src/script/spawners.rs`. A `<spawner>` is a zone layout gives 3x3 cells of floor
+(`layout::SPAWNER_ZONE`, a `Zone` that draws nothing); its entity children are templates, made
+by the datapack (not the vanilla spawner block). Every 20 ticks `sys/spawners` checks each
+spawner whose chunk is loaded (with `trigger="near"`, only while a player is within `radius`,
+default 8):
+- `leash={16}`: its mobs further away than that are teleported back to its middle.
+- The first time, `count` of each template appear, one per cell in turn (`count` may read state;
+  at most 16 at once).
+- `respawn={40s}`: when fewer than `count` are left, one more appears `respawn` after the
+  spawner noticed (then the next, and so on). Without `respawn` the dead stay dead.
+- A mob is made by `<template>.summon` (where the command runs: `summon` with the template's
+  data and `<ns>.fresh`), then `<template>.born` as it: its id, its setup, its `spawn` handlers.
+  It carries `<ns>.mob`, `<ns>.sp.<spawner>` and the tags of every reactive `{% if %}` around
+  the spawner.
+- **In a reactive `{% if %}`** (the murk shades' `{% if gloom > 0.5 %}`): the spawner runs only
+  while its case shows (its line in `sys/spawners` is guarded by the switches' `#shown`); when
+  the case goes, its mobs go with the switch's other entities, and the spawner starts afresh if
+  it shows again.
+
+Cost: one score test and one `if loaded` per spawner every second; for a loaded one, two
+selectors over the loaded entities, a few score commands, and the summons.
+
+`spawn_near(x, <murk_shade count={phase}/>)` makes an element's mobs at once where `x` is (an
+entity's position now): expansion builds the element at compile time in the calling instance's
+scope (`<instance>/spawn/<element>`, like `give`'s items), and for each spawner in it `count` of
+each template appear, or each entity in it. A reactive `{% if %}` in the element is decided
+there and then. Their handlers are the built element's (the spawned `murk_shade` puffs and
+dissolves like the others). They belong to no spawner: nothing removes them.
+
 ## Trades
 
 `<trade>` children of an entity (`slot="cost"`, optional `slot="cost2"`, `slot="result"`
@@ -368,12 +489,15 @@ element (elements are often solid; the road always has room to stand) and record
 `#checkpoint`; players who join later are placed there. A checkpoint is reused when two
 elements share the spot.
 
+Entities: their fields and methods, `party.near`, `party.any`, `party.effect`, `spawn_near`
+(see Entities, Spawners). `wait if c { 8s } else { 15s };` chooses among durations known at
+compile time.
+
 Not supported yet (a warning; the statement is left out): `choose`, `cutscene`,
-`party.near`, `party.any`, `party.fade_out/in`, `party.effect`, entity and room methods
-(`walk_to`, `show_name`, `lock_doors`...), entity fields (`.health`), `spawn_near`,
+`party.fade_out/in`, room and floor methods (`lock_doors`, `unlock_doors`), `swing`,
 `quest.advance/hint`, runtime `|` choices, lists, text state. A left-out statement is a comment
 in the generated function too. Note that leaving out an `if` whose condition is unsupported
-leaves out its branches as well, including guard clauses like `if boss.health < 160 { ... }`.
+leaves out its branches as well.
 
 ## Quests
 
@@ -408,6 +532,13 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
   `give` (types, elements, counts, the runtime-param error), the `share="one"` error, the
   checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map.
   The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
+- `src/script/entity_tests.rs`: entities: `hurt`/`death` through the health poll (first sight,
+  healing, death once, `.alive`), a dormant boss's wake, bar and effects, `tick`, spawners
+  (first batch, ids, the param naming one mob, respawn, drops, removal with a reactive `{% if %}`),
+  `spawn_near` with a runtime count, who stands still, `teleport_to` with the click box, the
+  entity probe, and the lamplighter finale (the lamp room wakes the warden; its phases, its
+  summons, its fall leading to Oswin's echo). The interpreter models entity health and `data
+  merge`.
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
   so it has no frame runtime; the probe below covers that on the server.
@@ -478,7 +609,45 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{count:3,components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}},sell:{id:"minecraft:emerald"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] VillagerData{profession:"minecraft:toolsmith"}' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] {Xp:1}'
+  # Entities: events, methods, boss bars, spawners, spawn_near, drops (tests/maps/entity_probe.rml).
+  scripts/smoke-test.sh --map tests/maps/entity_probe.rml --use \
+      --call entity_probe:entity_probe/begin --call entity_probe:entity_probe/map/yard.enter \
+      --run 'execute store result score #barmax entity_probe.var run bossbar get entity_probe:entity_probe/map/yard/dummy max' \
+      --run 'damage @e[type=minecraft:zombie,name="Dummy",limit=1] 15' \
+      --run 'kill @e[type=minecraft:zombie,name="Dummy"]' \
+      --run 'kill @e[type=minecraft:husk,name="Born"]' \
+      --expect 'if score #entity_probe.hellos entity_probe.state matches 1' \
+      --expect 'if score #entity_probe.entries entity_probe.state matches 1' \
+      --expect 'if score #entity_probe/spawn/probe_pack.seen entity_probe.state matches 2' \
+      --expect 'if entity @e[type=minecraft:husk,name="Pack"]' \
+      --expect 'if score #barmax entity_probe.var matches 4000' \
+      --expect 'if score #entity_probe.hurts entity_probe.state matches 1..' \
+      --expect 'if score #entity_probe.low entity_probe.state matches 1' \
+      --expect 'if score #entity_probe.deaths entity_probe.state matches 1' \
+      --expect 'if score #entity_probe.up entity_probe.state matches 0' \
+      --expect 'if score #entity_probe.losses entity_probe.state matches 2' \
+      --expect 'if score #entity_probe.births entity_probe.state matches 3..' \
+      --expect 'if score #entity_probe.purrs entity_probe.state matches 1..' \
+      --expect 'if entity @e[type=minecraft:item,nbt={Item:{components:{"minecraft:custom_data":{rml:{item:"probe_gem"}}}}}]' \
+      --expect 'unless entity @e[type=minecraft:zombie,name="Dummy"]' \
+      --expect 'if data entity @e[type=minecraft:skeleton,name="Statue",limit=1] {Health:30.0f,NoAI:1b,Invulnerable:1b}' \
+      --expect 'if data entity @e[type=minecraft:skeleton,name="Statue",limit=1] attributes[{id:"minecraft:scale",base:1.5d}]' \
+      --expect 'if data entity @e[type=minecraft:skeleton,name="Statue",limit=1] active_effects[{id:"minecraft:glowing",show_particles:0b}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Keeper",limit=1] {NoAI:1b,Invulnerable:1b}' \
+      --expect 'if data entity @e[type=minecraft:cat,name="Sitter",limit=1] {Sitting:1b,NoAI:1b,variant:"minecraft:calico"}' \
+      --expect 'if data entity @e[type=minecraft:husk,name="Born",limit=1] attributes[{id:"minecraft:movement_speed",modifiers:[{id:"entity_probe:speed"}]}]' \
+      --expect 'if data entity @e[type=minecraft:husk,name="Born",limit=1] {Health:10.0f,DeathLootTable:"entity_probe:no_loot"}' \
+      --expect 'unless entity @e[type=minecraft:marker,tag=entity_probe.frame]'
   ```
+
+  The entity probe (no player can join the smoke server, so the console stands in): `--use` is
+  Keeper's talk; `begin` wakes the dormant dummy (its boss bar, an effect) and `spawn_near`s a
+  pack of two whose `spawn` handlers run; the yard's `enter` function is run by hand (the box
+  check itself needs a player); `damage` and `kill` hurt and kill the dummy (its `hurt` sees the
+  health under 30, its `death` drops the gem and `.alive` turns false); killing the spawner's
+  mobs (named "Born" by their `spawn` handler) runs their `death` and the spawner respawns them;
+  the cat purrs every second. The rest checks the entity data as written. The interpreter test
+  `entity_probe_runs_like_the_smoke_test_expects` runs the same steps.
 
   The reactive probe swaps a wolf for a cat (and the cat's click box) when a quest starts and
   makes a fox come and go with a state toggled three times; on the server this verifies [SERVER]
@@ -536,3 +705,17 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
    should a line wait for the *player* (click to continue) instead?
 5. **`start` timing**: on the first tick with a player online, as the server. A cutscene in
    `on start` will want it per joining player, or after a short delay.
+6. **Entity events: narrowest readings** (see Entities). `hurt` is any loss of health the
+   5-tick poll sees (several hits between polls are one); `spawn` fires only for entities the
+   runtime makes (spawners, `spawn_near`), not the initial world's; handlers run as the entity
+   and `player` is nobody there. Should `player` in `hurt`/`death` be the attacker (`execute on
+   attacker` exists in 26.3)?
+7. **Who stands still** (decided here, for the play-test's wandering Biscuit): an entity with a
+   `talk`/`use` handler is NoAI and unhurtable unless written `ai={true}`; `sitting` implies it
+   too; `dormant` is NoAI and unhurtable until `wake()`. Is unhurtable right for every NPC?
+8. **Drops**: `share="each"` (the default, as for rewards) drops one item per player within 32
+   blocks, each only its player can pick up; `share="one"` a single item. Mobs with `<drop>`s
+   lose their vanilla loot.
+9. **`spawn_near`'s mobs** belong to no spawner, so nothing removes them (a reactive `{% if %}`
+   in the spawned element only decides whether they appear). `x.alive` for an element's only
+   entity means "hasn't died", not "is loaded".

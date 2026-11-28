@@ -394,6 +394,22 @@ pub fn entity_data(e: &Entity) -> Compound {
         }
     }
     mob_traits(&mut c, &e.mob);
+    // Riders: full entity data with their id (no position: riding sets it) [SERVER: a marker
+    // riding a summoned zombie, docs/research/minecraft-tech.md §20].
+    if !e.passengers.is_empty() {
+        let list = e
+            .passengers
+            .iter()
+            .map(|p| {
+                let mut d = Compound::new().with("id", p.id.as_str());
+                for (k, v) in entity_data(p).iter() {
+                    d.insert(k, v.clone());
+                }
+                Tag::Compound(d)
+            })
+            .collect();
+        c.insert("Passengers", Tag::List(list));
+    }
     if let Some(v) = &e.villager {
         c.insert(
             "VillagerData",

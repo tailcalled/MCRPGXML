@@ -157,6 +157,8 @@ pub struct Entity {
     pub villager: Option<VillagerLook>,
     /// Mob settings (health, size, effects, pose...); defaults leave the game's own.
     pub mob: MobTraits,
+    /// Entities riding it (written with it; the game positions them).
+    pub passengers: Vec<Entity>,
 }
 
 /// Settings of a living entity, each left to the game when unset.
@@ -234,6 +236,7 @@ impl Entity {
             offers: Vec::new(),
             villager: None,
             mob: MobTraits::default(),
+            passengers: Vec::new(),
         }
     }
 

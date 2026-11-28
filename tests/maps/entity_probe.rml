@@ -1,0 +1,101 @@
+// A small map for entities on the real server: entity events, methods, boss bars, spawners,
+// `spawn_near` and drops, driven from the console (summon, damage and kill, then check scores
+// and entities):
+//     scripts/smoke-test.sh --map tests/maps/entity_probe.rml --call entity_probe:entity_probe/begin ...
+// (the full command is in docs/SCRIPT.md, "Testing"). The interpreter test
+// `script::entity_tests::entity_probe_runs_like_the_smoke_test_expects` runs the same steps.
+
+component probe_gem() {
+    <emerald name="Probe Gem"/>
+}
+
+// Mobs a script spawns next to the dummy.
+component probe_pack(count: int = 1) {
+    <spawner count={count}>
+        <husk name="Pack" on:spawn={joined}/>
+    </spawner>
+
+    state seen: int = 0;
+
+    fn joined(h: Entity) {
+        seen += 1;
+    }
+}
+
+component entity_probe() {
+    <map title="Entity Probe">
+        <area id="yard" length={32} on:enter={entered}>
+            // A dormant mob with a boss bar: woken by `begin`, then hurt and killed from the
+            // console.
+            <zombie ref="dummy" name="Dummy" health={40} dormant bossbar="red"
+                    on:hurt={hurt} on:death={died}>
+                <iron_helmet slot="head"/>
+                <drop><probe_gem share="one"/></drop>
+            </zombie>
+            // Settings as written: health, size, knockback, an effect; it stays dormant.
+            <skeleton name="Statue" health={30} scale={1.5} knockback_resistance={0.5}
+                      effects={[effect("glowing", hidden: true)]} dormant/>
+            // An NPC people talk to stands still; a sitting cat too.
+            <villager name="Keeper" on:talk={hello}/>
+            <cat name="Sitter" variant="calico" sitting tick={1s} on:tick={purr}/>
+            // A spawner: two mobs at once, one more 2 seconds after one goes missing.
+            <spawner count={2} respawn={2s} leash={12}>
+                <husk name="Probe Mob" health={10} speed={1.2}
+                      on:spawn={born} on:death={lost}>
+                    <drop chance={0.5}><emerald/></drop>
+                </husk>
+            </spawner>
+        </area>
+    </map>
+
+    state hurts: int = 0;
+    state deaths: int = 0;
+    state low: bool = false;
+    state births: int = 0;
+    state losses: int = 0;
+    state purrs: int = 0;
+    state entries: int = 0;
+    state hellos: int = 0;
+    state up: bool = false;
+
+    pub fn begin() {
+        dummy.wake();
+        dummy.effect("speed", level: 1, duration: 30s);
+        spawn_near(dummy, <probe_pack count={2}/>);
+        up = dummy.alive;
+    }
+
+    fn hurt() {
+        hurts += 1;
+        if dummy.health < 30 {
+            low = true;
+        }
+    }
+
+    fn died() {
+        deaths += 1;
+        up = dummy.alive;
+    }
+
+    fn born(m: Entity) {
+        births += 1;
+        m.show_name("Born");
+    }
+
+    fn lost(m: Entity) {
+        losses += 1;
+        particles(m, "soul", count: 5);
+    }
+
+    fn purr() {
+        purrs += 1;
+    }
+
+    fn entered() {
+        entries += 1;
+    }
+
+    fn hello() {
+        hellos += 1;
+    }
+}

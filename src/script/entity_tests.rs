@@ -426,6 +426,24 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
     let warden = "last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden";
     let boss_tag = format!("{ns}.e.{}", format!("{warden}/boss").replace('/', "."));
     let boss = s.tagged(&boss_tag).expect("the warden is in the world");
+    // Phase 3 sends it to the edge of its room: spots on the room's floor, where it stands.
+    let feet = entities(&c)
+        .into_iter()
+        .find(|e| e.tags.contains(&boss_tag))
+        .map(|e| e.pos[1])
+        .unwrap();
+    let spots: Vec<f64> = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .filter(|l| l.contains("lamp_room.room.warden.boss") && l.contains("run tp @s "))
+        .map(|l| {
+            let w: Vec<&str> = l.rsplit(' ').take(3).collect();
+            w[1].parse::<f64>().unwrap()
+        })
+        .collect();
+    assert!(!spots.is_empty());
+    assert!(spots.iter().all(|y| *y == feet), "{spots:?} vs {feet}");
     assert!(s.kinds[boss].1.contains("NoAI:1b"), "dormant");
     // A player steps into the lamp room (the sim has every player in every box).
     s.join("alex");
@@ -458,5 +476,66 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
             .any(|l| l.contains("You climbed all this way")),
         "{:?}",
         s.said()
+    );
+}
+
+#[test]
+fn entity_probe_runs_like_the_smoke_test_expects() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/maps/entity_probe.rml");
+    let checked = crate::check::check_path(&path);
+    let c = compile(&checked, 0).unwrap_or_else(|d| panic!("{d:?}"));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = Sim::new(&c.pack);
+    for e in entities(&c) {
+        let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+        s.add_entity(&e.id, &e.tags, &data);
+    }
+    s.call("entity_probe:load", None);
+    let st = |s: &Sim, n: &str| s.score(&format!("#entity_probe.{n}"), "entity_probe.state");
+    // The server has run a while before the console's commands.
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 2);
+    assert_eq!(st(&s, "births"), Some(2));
+    let dummy = s
+        .tagged("entity_probe.e.entity_probe.map.yard.dummy")
+        .unwrap();
+    // --use (Keeper's talk), begin, the yard's enter.
+    let talk = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.event == "talk")
+        .unwrap();
+    s.call(&talk.function.to_string(), None);
+    s.call("entity_probe:entity_probe/begin", None);
+    s.call("entity_probe:entity_probe/map/yard.enter", None);
+    // damage, kill the dummy, kill the spawner's mobs.
+    s.health[dummy] = 26.2;
+    s.health[dummy] = 0.0;
+    for m in s.all_tagged("entity_probe.e.entity_probe.map.yard.spawner.husk") {
+        s.health[m] = 0.0;
+    }
+    s.run_ticks(200);
+    assert_eq!(st(&s, "hellos"), Some(1));
+    assert_eq!(st(&s, "entries"), Some(1));
+    assert_eq!(
+        s.score("#entity_probe/spawn/probe_pack.seen", "entity_probe.state"),
+        Some(2)
+    );
+    assert_eq!(st(&s, "hurts"), Some(1));
+    assert_eq!(st(&s, "low"), Some(1));
+    assert_eq!(st(&s, "deaths"), Some(1));
+    assert_eq!(st(&s, "up"), Some(0));
+    assert_eq!(st(&s, "losses"), Some(2));
+    assert!(st(&s, "births").unwrap() >= 3, "respawned");
+    assert!(st(&s, "purrs").unwrap() >= 1);
+    assert!(
+        s.living("minecraft:item")
+            .iter()
+            .any(|d| d.contains("probe_gem")),
+        "the dummy's drop"
+    );
+    assert!(
+        s.all_tagged("entity_probe.frame").is_empty(),
+        "no frame left"
     );
 }

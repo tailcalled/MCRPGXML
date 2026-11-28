@@ -157,14 +157,27 @@ impl<'a> Compiler<'a> {
     }
 
     /// The `execute` part selecting the entity (`as ...`, with a test for one of many). A
-    /// dying entity is still selected (its `death` handlers play effects where it fell).
+    /// selector doesn't find a dying mob, so a watched element's entities are reached through
+    /// their riders (`on vehicle`), which still works while it dies: its `death` handlers play
+    /// their effects where it fell.
     pub fn ent_context(&self, r: &EntRef) -> String {
-        match r {
-            EntRef::One(p) => format!("as @e[tag={},limit=1]", self.tag_of(p)),
-            EntRef::Many(p, h) => format!(
-                "as @e[tag={}] if score @s {} = {} {}",
+        let eid = self.names.frame_obj("eid");
+        let watched = self.ents.watched.contains(r.path());
+        match (r, watched) {
+            (EntRef::One(p), false) => format!("as @e[tag={},limit=1]", self.tag_of(p)),
+            (EntRef::One(p), true) => format!(
+                "as @e[type=minecraft:marker,tag={},limit=1] on vehicle",
+                self.watch_tag(p)
+            ),
+            (EntRef::Many(p, h), false) => format!(
+                "as @e[tag={}] if score @s {eid} = {} {}",
                 self.tag_of(p),
-                self.names.frame_obj("eid"),
+                h.name,
+                h.obj
+            ),
+            (EntRef::Many(p, h), true) => format!(
+                "as @e[type=minecraft:marker,tag={}] if score @s {eid} = {} {} on vehicle",
+                self.watch_tag(p),
                 h.name,
                 h.obj
             ),
@@ -527,7 +540,8 @@ impl<'a> Compiler<'a> {
             || !self.ents.ticking.is_empty()
             || !self.ents.summoned.is_empty()
             || !self.ents.regions.is_empty()
-            || !self.ents.init.is_empty();
+            || !self.ents.init.is_empty()
+            || !self.roaming().is_empty();
         if !any {
             return;
         }
@@ -539,6 +553,7 @@ impl<'a> Compiler<'a> {
         self.tick_polls(&mut load);
         self.init_poll(&mut load);
         self.region_poll(&mut load);
+        self.follow_poll(&mut load);
         for p in self.ents.summoned.clone() {
             self.born_fn(&p);
         }
@@ -558,7 +573,6 @@ impl<'a> Compiler<'a> {
         if self.ents.watched.is_empty() {
             return;
         }
-        let dead = self.names.frame_tag("dead");
         let mut poll = Function::new();
         poll.comment(&format!(
             "Every {WATCH_TICKS} ticks: each watched entity's health (hurt, death, boss bars)."
@@ -600,10 +614,23 @@ impl<'a> Compiler<'a> {
         }
         for p in self.ents.watched.clone() {
             let w = self.watch_fn(&p);
+            // As each rider: its mob (alive or dying), else it is left over.
+            let ride = self.names.id(&format!("{}.ride", names::fn_path(&p)));
+            let mut g = Function::new();
+            g.comment(&format!(
+                "As the rider of a <{p}>: watch its mob; a rider without one goes."
+            ));
+            g.cmd(format!(
+                "execute on vehicle at @s run {}",
+                cmd::return_run(&cmd::call(&w.to_string()))
+            ));
+            g.cmd(cmd::kill_self());
+            g.cmd(cmd::return_value(0));
+            self.emit_fn(ride.clone(), g);
             poll.cmd(format!(
-                "execute as @e[tag={},tag=!{dead}] at @s run {}",
-                self.tag_of(&p),
-                cmd::call(&w.to_string())
+                "execute as @e[type=minecraft:marker,tag={}] run {}",
+                self.watch_tag(&p),
+                cmd::call(&ride.to_string())
             ));
         }
         self.timer(load, "sys/ent/watch", WATCH_TICKS, &mut poll);
@@ -618,6 +645,10 @@ impl<'a> Compiler<'a> {
         let mut f = Function::new();
         f.comment(&format!(
             "<{p}>: its health now (hundredths), against the last poll's."
+        ));
+        f.cmd(cmd::when(
+            &format!("if entity @s[tag={}]", self.names.frame_tag("dead")),
+            &cmd::return_value(0),
         ));
         f.cmd(cmd::store_result(
             &now.name,
@@ -878,6 +909,15 @@ impl<'a> Compiler<'a> {
             let within = self.switches.within(&sp);
             e.tags.extend(self.switch_tags(&within));
         }
+        if self.ents.watched.contains(p) {
+            let within = self
+                .tree
+                .parent_where(p, |n| n.kind == Kind::Native("spawner".into()))
+                .map(|sp| self.switches.within(&sp))
+                .unwrap_or_default();
+            let tags = self.switch_tags(&within);
+            e.passengers.push(self.rider(p, &tags));
+        }
         let born = self.names.id(&format!("{elem}.born"));
         let mut f = Function::new();
         f.comment(&format!(
@@ -908,6 +948,18 @@ impl<'a> Compiler<'a> {
             &eids.name,
             &eids.obj,
         ));
+        if self.ents.watched.contains(p) {
+            f.cmd(format!(
+                "execute on passengers run {}",
+                cmd::score_op(
+                    "@s",
+                    &self.names.frame_obj("eid"),
+                    "=",
+                    &eids.name,
+                    &eids.obj
+                )
+            ));
+        }
         if self.ents.init.contains(p) {
             let id = self.init_fn(p);
             f.cmd(cmd::call(&id.to_string()));
@@ -919,6 +971,27 @@ impl<'a> Compiler<'a> {
         self.emit_fn(born, f);
     }
 
+    /// The tag on the marker riding each watched entity: `<ns>.watch.<element path>`. A
+    /// selector doesn't find a dying mob (its health is 0), but its rider is still there and
+    /// `execute on vehicle` reaches it [SERVER], so the poll goes through the riders.
+    pub fn watch_tag(&self, p: &Path) -> String {
+        format!(
+            "{}.watch.{}",
+            self.names.ns,
+            names::fn_path(p).replace('/', ".")
+        )
+    }
+
+    /// The marker riding a watched entity of element `p` (`more`: the tags of the reactive
+    /// `{% if %}`s around it, so it goes with its mob).
+    pub fn rider(&self, p: &Path, more: &[String]) -> crate::world::Entity {
+        let mut m = crate::world::Entity::new("marker", [0.0; 3], 0)
+            .tagged(&self.names.ns)
+            .tagged(&self.watch_tag(p));
+        m.tags.extend(more.iter().cloned());
+        m
+    }
+
     /// The tag on a spawner's mobs: `<ns>.sp.<spawner path>`.
     pub fn spawner_tag(&self, sp: &Path) -> String {
         format!(
@@ -926,6 +999,43 @@ impl<'a> Compiler<'a> {
             self.names.ns,
             names::fn_path(sp).replace('/', ".")
         )
+    }
+
+    /// Click boxes of entities that move about by themselves (written `ai={true}`): (box tag,
+    /// entity element).
+    fn roaming(&self) -> Vec<(String, Path)> {
+        self.interactions
+            .iter()
+            .filter(|i| {
+                self.tree.node(&i.path).is_some_and(|n| {
+                    self.is_entity(&n.path)
+                        && n.attr("ai").is_some_and(|a| {
+                            a.from == crate::expand::Provenance::Written
+                                && self.initial.value(&a.value) == Value::Bool(true)
+                        })
+                })
+            })
+            .map(|i| (i.tag.clone(), i.path.clone()))
+            .collect()
+    }
+
+    /// `sys/ent/follow`: the click boxes of roaming entities go where they are.
+    fn follow_poll(&mut self, load: &mut Function) {
+        let roaming = self.roaming();
+        if roaming.is_empty() {
+            return;
+        }
+        let mut f = Function::new();
+        f.comment(&format!(
+            "Every {REGION_TICKS} ticks: click boxes follow the entities that roam."
+        ));
+        for (tag, p) in roaming {
+            f.cmd(format!(
+                "execute as @e[type=minecraft:interaction,tag={tag}] at @e[tag={},limit=1] run tp @s ~ ~ ~",
+                self.tag_of(&p)
+            ));
+        }
+        self.timer(load, "sys/ent/follow", REGION_TICKS, &mut f);
     }
 
     /// `sys/regions`: players stepping into or out of the boxes of elements with `enter` /

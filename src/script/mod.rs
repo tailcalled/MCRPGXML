@@ -120,6 +120,9 @@ pub struct Script {
     /// Tags realize adds to elements' own entities, by path: the reactive `{% if %}`s an
     /// entity is in, the click tag of a trading villager.
     pub entity_tags: BTreeMap<Path, Vec<String>>,
+    /// Entities realize gives a rider (the marker the health poll goes through, see
+    /// [`entities`]), by element path.
+    pub riders: BTreeMap<Path, crate::world::Entity>,
     pub handlers: Vec<HandlerInfo>,
     /// Quest steps: path and the score that says it is done.
     pub steps: Vec<(Path, Holder)>,
@@ -396,6 +399,16 @@ impl<'a> Compiler<'a> {
                 ));
             }
         }
+        let riders = self
+            .ents
+            .watched
+            .iter()
+            .filter(|p| !self.is_template(p))
+            .map(|p| {
+                let within = self.switches.within(p);
+                (p.clone(), self.rider(p, &self.switch_tags(&within)))
+            })
+            .collect();
         Script {
             functions: self.out,
             advancements: self.advancements,
@@ -404,6 +417,7 @@ impl<'a> Compiler<'a> {
             place,
             interactions: self.interactions,
             entity_tags: self.entity_tags,
+            riders,
             handlers: self.handlers,
             steps: self.steps,
             state_objective: self.names.state_obj.clone(),

@@ -247,7 +247,12 @@ impl BuildReport {
         }
         text(&mut s, "STATE_OBJECTIVE", &self.state_objective);
         text(&mut s, "VAR_OBJECTIVE", &self.var_objective);
-        if let Some(h) = self.handlers.first() {
+        // The first click (the smoke test's `--use`), not an entity or region event.
+        if let Some(h) = self
+            .handlers
+            .iter()
+            .find(|h| h.event == "use" || h.event == "talk")
+        {
             text(&mut s, "USE_EVENT", &h.event);
             text(&mut s, "USE_ELEMENT", &h.element.to_string());
             text(&mut s, "USE_FUNCTION", &h.function.to_string());
@@ -457,6 +462,7 @@ fn compile_on(
         seed,
         &script.interactions,
         &script.entity_tags,
+        &script.riders,
     );
     diags.extend(r.diagnostics.iter().cloned());
     if errors(&diags) {

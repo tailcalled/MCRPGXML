@@ -264,6 +264,10 @@ impl<'a> Compiler<'a> {
             if let Some(t) = self.self_clicks.get(&p) {
                 ent.tags.push(t.clone());
             }
+            if self.ents.watched.contains(&p) {
+                let tags = self.switch_tags(&e.within);
+                ent.passengers.push(self.rider(&p, &tags));
+            }
             out.push(cmd::when(&guard(self, &e.within), &cmd::summon(&ent)));
             if self.ents.watched.contains(&p) {
                 // Back again: alive.
