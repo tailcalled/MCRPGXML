@@ -1325,3 +1325,42 @@ console commands on the same map), clean log.
   phases), players entering a box (`enter`/`leave`), boss bars on screen, `effect` on players
   (`party.near(...).effect`), dialogue heard near the speaking mob, the click box following a
   roaming or teleported entity.
+
+
+## 22. The quest journal item and attackers (2026-11-29) [JAR, SERVER]
+
+For docs/SCRIPT.md, "Quests" (the journal) and "Entities" (`by` in `hurt`/`death`). [JAR]:
+read-only `javap -c -p -constants` of the 26.3 server classes (`server-26.3.jar` from the
+bundler). [SERVER]: `scripts/smoke-test.sh` on `tests/maps/runtime_probe.rml` and the
+lamplighter map (commands in docs/SCRIPT.md, "Testing"), clean logs. The pattern is §15.1's
+(MCFantasyLife's ability items), checked again for what the journal uses.
+
+- **Base item**: `Items.BOOK` is registered as a plain `Item` with `Item$Properties.enchantable(1)`
+  (there is no `BookItem` class), so its `use` is `Item.use`, which starts from the `consumable`
+  component (§15.1). Recipes match by item id, ignoring components (a journal can be crafted
+  into a book and quill with ink and a feather; the runtime then gives a new one).
+- **Component fields** (`DataComponents` has `consumable`, `use_remainder`, `use_cooldown`,
+  `item_name`, `enchantable`, `enchantment_glint_override`, `max_stack_size`, `lore`,
+  `custom_data`): `Consumable` codec fields `consume_seconds`, `animation` (`ItemUseAnimation`:
+  `none eat drink block bow trident crossbow spyglass toot_horn brush`...), `sound`,
+  `has_consume_particles`, `on_consume_effects`; `UseCooldown` `seconds`, `cooldown_group`;
+  `UseRemainder` wraps an `ItemStackTemplate` (`id`, `count`, `components`, the last a
+  `DataComponentPatch`, so `"!minecraft:enchantable":{}` removes one there too).
+  `minecraft:intentionally_empty` is a sound event (data/26.3/sounds.txt). [SERVER: the item
+  argument with all of these, in `give` and `item replace`, loads in our functions.]
+- **The trigger**: `ConsumeItemTrigger$TriggerInstance` has `player` and `item` (an
+  `ItemPredicate`: `items`, `count`, plus `DataComponentMatchers`' `components` and
+  `predicates`). `predicates."minecraft:custom_data"` is an `NbtPredicate`, whose codec is
+  `TagParser.LENIENT_CODEC`: a string is parsed as SNBT, so `"{rml:{journal:1b}}"` keeps the
+  byte (a JSON number would be an int, which doesn't match `1b`). [SERVER: the advancement
+  loads.] It fires only for a real player (UNVERIFIED in a client, as in §15.1).
+- **Slots**: `ExecuteCommand.countItems` sums the counts of matching stacks, so `unless items
+  entity @s hotbar.8 *` means "the slot is empty". `SlotRanges` has `contents`, which
+  `ItemEntity.getSlot` serves: `execute as @e[type=minecraft:item] if items entity @s contents
+  <pred> run kill @s` kills dropped journals [SERVER: a summoned item with the journal's
+  `custom_data` vanished after `quests/journal/keep`; a plain book stayed].
+- **Attackers**: `execute on attacker` returns the entity's last attacker, players included
+  (§15.2, [SERVER]); `hurt`/`death` handlers run through it as an attacking player. [SERVER: the
+  lamplighter map's `sys/ent/attacker` functions load, and a console `damage` (no attacker) runs
+  the warden's handlers as the warden.] UNVERIFIED in a client: a real player's hit, and how long
+  the game keeps the last attacker.

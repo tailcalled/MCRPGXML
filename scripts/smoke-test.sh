@@ -27,6 +27,7 @@
 #
 # Usage: scripts/smoke-test.sh [--map FILE [--use] [--call ID | --run CMD]... [--expect COND]...]
 # Env:   SEED (default 42)
+#        CHOICES    passed to `rmlc build --choices` (`chat`, the default, or `dialog`)
 #        TIMEOUT    hang guard in seconds for each wait (default 300; a wait that times out
 #                   after the machine was suspended means "retry", not "broken")
 #        JAVA       Java 25 binary (default: the Minecraft launcher's bundled runtime)
@@ -97,7 +98,7 @@ echo "== build and generate (seed $SEED)"
 (cd "$ROOT" && cargo build --offline -q)
 RMLC="$ROOT/target/debug/rmlc"
 if [[ -n "$MAP" ]]; then
-    generate() { "$RMLC" build "$MAP" --out "$1" --seed "$SEED"; }
+    generate() { "$RMLC" build "$MAP" --out "$1" --seed "$SEED" --choices "${CHOICES:-chat}"; }
 else
     generate() { "$RMLC" demo-world --out "$1" --seed "$SEED"; }
 fi

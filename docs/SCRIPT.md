@@ -26,8 +26,9 @@ leads back to its source element, and the same sources always give the same name
 | Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
-| Quest functions | `<quest path>.check`, `.start`, `.advance`, `.complete`, `.log`; `<step path>.complete`, `.try`; `quests/log` (the sidebar), `quests/show` (`/trigger quests`) | |
-| Quest log | objective `<ns>.log` (the sidebar; holders `<quest path>`, `<quest path>/step`), trigger `quests` | `tiny_hollow.log` |
+| Quest functions | `<quest path>.check`, `.start`, `.advance`, `.complete`; `<step path>.complete`, `.try`; `quests/show` (the log, for one player) | |
+| Quest log | trigger `quests`; the journal: advancement `<ns>:quests/journal`, `quests/journal/used`, `/restore`, `/keep`, `/check`, `#sys.journals` | |
+| Attackers (`hurt`/`death`) | `<ns>:sys/ent/attacker`, `sys/ent/attacker_id`; `#sys.by`, `#sys.by_player`, `#sys.ent_eid`, `#sys.hp_lost`; tag `<ns>.known` on attackers; `<element>.hurt` | |
 | `choose` | trigger `<ns>.choice`, `<ns>.chooser` (on players); pieces `<fn>.option<n>`, `.choice<n>` (the wait), `.choices<n>` (chat lines) | |
 | Pickups | `#<pickup path>.taken` in `<ns>.state`; `<pickup path>.click` | |
 | Function variables | `#<function path>.<name>` in `<ns>.var` (`let`s, params, `ret`); `#<function path>.<param>.arg` (an argument on its way to a new frame) | |
@@ -63,8 +64,9 @@ are left out).
   (research minecraft-tech.md §15.5), tagged `<ns>.use.<element>`. A hidden advancement
   (`player_interacted_with_entity`, entity with that tag) runs `<element>.click` **as the
   clicking player**; it revokes the advancement so it fires again, then starts every `use`/
-  `talk` handler bound to the element. An entity with a click box stands still unless written
-  `ai={true}` (then the box follows it), and `teleport_to` takes the box along (see Entities).
+  `talk` handler bound to the element. A handler doesn't make its entity stand still or
+  unhurtable (see Entities, "Only what is written"); the box follows an entity with AI, and
+  `teleport_to` takes it along.
   An element in a reactive `{% if %}` gets its box with the case: summoned and
   removed with its entity (see Reactive entities).
   **A villager with trades gets no box** (it would keep the trade screen from opening): the
@@ -91,6 +93,14 @@ are left out).
 - **Entity events** `hurt`, `death`, `tick`, `spawn` and **region events** `enter`, `leave`:
   polled, see Entities. An entity event on an element that isn't an entity, or a region event
   on one that takes no place, is a warning (the handler never runs).
+
+**What a handler can take** (user, 2026-11-29; the checker validates it, CHECKER.md
+"Events"): the element the event happened to (a first param it fits), then any prefix of the
+event's values, in order. Custom events send what `emit` gives; built-in ones: `hurt(by:
+Entity?, amount: real)`, `death(by: Entity?)`, the others nothing. **`player` is the player
+who caused the event**: who clicked (`use`, `talk`, `pickup`), who entered or left; for `hurt`
+and `death` the attacker when it is a player (see Entities); nobody for `tick`, `spawn`,
+`start`, quest `done`.
 
 Events *start* their handlers: the event (or `emit`, or `fork`) doesn't wait for them.
 
@@ -268,11 +278,20 @@ waits saves it on its frame), and `shade` means `@e[tag=...] if score @s <ns>.ei
 Naming a template anywhere else is a warning. Every command on an entity runs `as` it, `at` it
 (`execute as <entity> at @s run ...`), so effects play where it is *now*.
 
-**Events.** Handlers of entity events run *as the entity* (a handler that waits runs on its
-frame, as the server); `player` means nobody there: player-only commands do nothing, and
+**Events.** Handlers of `tick` and `spawn` run *as the entity* (a handler that waits runs on
+its frame, as the server); `player` means nobody there: player-only commands do nothing, and
 inventory checks find nothing, except `player.holds`, which looks at the hands of whoever runs
 it (a mob's own, in a handler that doesn't wait; the script probe relies on that to check a
-villager's main hand).
+villager's main hand). Handlers of `hurt` and `death` run **as the attacker if it is a
+player** (so `player` is them, and a handler that waits resumes as them), else as the entity.
+Before them `sys/ent/attacker` (as the entity) notes its own id (`#sys.ent_eid`, what an
+entity param of a spawner's mob gets) and its attacker's: `execute on attacker` (the last mob
+or player that hurt it, which the game keeps for a while [SERVER §15.2]) runs
+`sys/ent/attacker_id`, which gives the attacker an id (`<ns>.eid`, from `#sys.eids`) if it has
+none and the tag `<ns>.known`, and copies it to `#sys.by` (0: nobody) and whether it is a
+player to `#sys.by_player`. `by` is that id (an `Entity?` is a score: `by == none` is
+`matches 0`; at runtime `@e[tag=<ns>.known] if score @s <ns>.eid = ...` names it), and `amount`
+(`hurt`) is the health lost since the last poll, `#sys.hp_lost` in hundredths (a `real`).
 - `hurt` and `death` are noticed by **the health poll** (`sys/ent/watch`, every 5 ticks, a
   `schedule` loop started on load): it reads each watched entity's `Health` (in hundredths, into
   `<ns>.hp` on the entity). Less than at the last poll is `hurt` (any cause: a hit, a fall,
@@ -314,11 +333,15 @@ element's middle): `.say`, `.title` and `.effect` take it as their receiver. `pa
 gives every player an effect. `party.any(near: x, within: r, holding: item)` is whether such a
 player (holding the item in either hand) is there.
 
-**Who stands still.** An entity is NoAI (it doesn't move, and can't be hurt) if it is written
-`ai={false}`, is `sitting` (a cat, wolf or parrot: `Sitting:1b`, and without AI the pose stays),
-or **has a `talk` or `use` handler** (an NPC people talk to stays where its click box is), unless
-it is written `ai={true}`: then it roams, and its click box follows it (`sys/ent/follow`, every 10
-ticks). A `dormant` mob is NoAI and unhurt until `wake()`.
+**Only what is written** (user, 2026-11-29: no implicit effects from handlers). `ai={false}`
+is `NoAI:1b` (it doesn't move), `invulnerable` is `Invulnerable:1b` (it can't be hurt); a
+handler changes neither. **An entity with a `talk`/`use` handler that doesn't write both gets
+a warning** (players could kill a quest NPC, or it could wander off), so an NPC is written
+`<villager name="Mira" ai={false} invulnerable on:talk={talk}/>`. `sitting` only sits
+(`Sitting:1b`; a sitting animal with AI may stand up, so Biscuit is also `ai={false}`). A
+`dormant` mob is NoAI and unhurtable until `wake()`, which then gives it what is written (AI
+unless `ai={false}`, hurtable unless `invulnerable`). The click box of an entity with AI follows
+it (`sys/ent/follow`, every 10 ticks).
 
 **Settings** (prelude `vanilla entity`, written into the entity's data; [JAR] save keys in
 `version::chunk::mob_traits`): `health` (the `max_health` attribute and `Health`), `scale`,
@@ -331,8 +354,8 @@ needs a head item (anything worn on the head keeps an undead mob from burning [J
 `Mob.burnUndead`]); without one it is a warning. Equipment never drops (`drop_chances` 0).
 
 **Drops.** `<drop chance={0.3}><glowcap/></drop>` children: when the entity dies, each item with
-its chance (`random value 0..99`); `share="one"` drops one item entity, `share="each"` (the
-default) one per player within 32 blocks, owned by them (`Owner` set to their UUID, so only they
+its chance (`random value 0..99`); every item must say `share` (no default: a checker error);
+`share="one"` drops one item entity, `share="each"` one per player within 32 blocks, owned by them (`Owner` set to their UUID, so only they
 can pick it up). A mob with drops has no vanilla loot (`DeathLootTable` names a table the
 datapack doesn't have, which the game treats as empty [JAR]).
 
@@ -488,8 +511,8 @@ timer) and runs the check of each such quest that is started and not done. Cost:
 polled quest per second while it isn't active; while it is, its check (a `clear ... 0` per item
 condition and a few score tests). Nothing runs per tick. A quest can be up to a second late.
 
-**Rewards.** When a quest completes, each item in its `<reward>` is given with `give`:
-`share="each"` (the default) to every online player, `share="one"` to the player who completed
+**Rewards.** When a quest completes, each item in its `<reward>` is given with `give` (each says `share`; no default):
+`share="each"` to every online player, `share="one"` to the player who completed
 it (`@s` in the `.complete` function: the player whose action finished the last step).
 **A `share="one"` reward on a quest that can complete by itself is a build error** at the reward
 (LANGUAGE.md decision log, 2026-11-29). The rule, decided statically: a quest can complete by
@@ -593,25 +616,50 @@ condition only while the step is active: a condition needing commands of its own
 something the runtime can't watch yet (an entity's `health`) is a warning: that step never
 completes by itself.
 
-**The quest log** is shared by the party, like all quest state:
-- **The sidebar** (objective `<ns>.log`, numbers hidden with `numberformat blank`, shown with
-  `setdisplay sidebar`): two lines per running quest, its title (gold) and ` - <active step>`,
-  `main` quests first, then in source order. Holders are the quest's path and `<path>/step`
-  with a `scoreboard players display name`. `<ns>:quests/log` redraws it (`reset *`, then each
-  running quest's `<quest>.log`) after every start, step and completion, and on load. The
-  sidebar shows 15 lines: 7 running quests.
-- **Chat**: `New quest: <title>  (/trigger quests)` and `[<title>] Next: <first step>` when a
-  quest starts, `[<title>] Done: <step>` and `[<title>] Next: <next step>` when a step is done,
-  `Quest complete: <title>`. An `active` quest is running from the start, so it only shows in
-  the sidebar.
-- **`/trigger quests`** (an objective named just `quests`, since players type it): every quest
-  started so far, with `[x]` for steps done and `[ ]` for the active one, in the player's chat
-  only. The tick function enables the trigger for every player and runs `<ns>:quests/show` as
+**The quest log** is shared by the party, like all quest state. **There is no sidebar** (user,
+second play-test: it was too wide, and vanilla can't change its font or place).
+- **Chat**: `New quest: <title>  (right-click your Quest Journal)` and `[<title>] Next: <first
+  step>` when a quest starts, `[<title>] Done: <step>` and `[<title>] Next: <next step>` when a
+  step is done, `Quest complete: <title>`. An `active` quest is running from the start, so it
+  has no "New quest" line; the journal lists it.
+- **The full log** (`<ns>:quests/show`, as one player, in their chat only): every quest started
+  so far, `main` ones first, then in source order; a finished one as `<title> (complete)`, a
+  running one with `[x]` for its steps done and `[ ]` for the active one (later steps aren't
+  shown: they appear one by one, as "Next:" says).
+- **The quest journal** (`src/script/journal.rs`; the item is spelled in the version layer,
+  `commands::journal_item`, research minecraft-tech.md §22). Every player carries one, and
+  right-clicking it shows them the full log. It is a book (`minecraft:book` is a plain `Item`, so
+  its use is the `consumable` component's) with `custom_data {rml:{journal:1b}}`, `item_name
+  "Quest Journal"`, a lore line, `max_stack_size 1`, a glint, `enchantable` removed (an
+  enchanting table would make it an enchanted book), an instant `consumable` (`consume_seconds
+  0`, no animation, particles or sound), `use_cooldown` 1 s (its own group: a held right-click
+  can't flood chat) and `use_remainder`: a *spent* copy (`spent:1b`, no `consumable`). A
+  right-click consumes it at once, which fires the hidden `consume_item` advancement
+  `<ns>:quests/journal`; its reward `quests/journal/used` (as the player) revokes it and runs
+  `quests/show`. The spent copy left in the hand is replaced by a full journal on the next tick
+  (the tick function: `execute as @a if items entity @s weapon.* <spent> run
+  .../restore`, which `item replace`s either hand). **Keeping one** (`quests/journal/check`, as
+  each player): on being placed (first join), then every second (`quests/journal/keep`, a
+  `schedule` loop): spent copies outside the hands are taken; a player with exactly one is left
+  alone; with more, all are taken and one is given; with none, one goes into the last hotbar slot
+  if it is free (`item replace ... hotbar.8`), else wherever `give` puts it. Dropped journals
+  vanish (`kill` of item entities holding one, every second, before anyone can pick them up:
+  a thrown item can't be picked up for 2 s). So a journal comes back within a second after a
+  death (the dropped one vanishes; the new one arrives once the player respawned), a drop, or
+  one left in a chest. Cost: per second, about 5 commands per player and one selector over item
+  entities; per tick, one selector over players. Narrowest readings: a journal used as a crafting
+  ingredient (a book with ink and a feather makes a book and quill: recipes ignore components)
+  or put in a chiseled bookshelf is replaced, not prevented.
+- **`/trigger quests`** (an objective named just `quests`, since players type it) shows the
+  same log. The tick function enables the trigger for every player and runs `quests/show` as
   any player who used it (one selector per tick).
 
-A dialog screen or a book as the quest log would need registry content (a `dialog` in the
-datapack, which marks it experimental) or a book rewritten on every change and handed out;
-the sidebar is always visible and costs nothing per tick.
+**Needs a client**: that right-clicking the journal consumes it instantly and fires the
+advancement (the trigger only fires for a real player; MCFantasyLife's ability items use the
+same pattern, also unverified in a client there), that the spent copy is swapped back without a
+visible flicker, that the cooldown overlay shows, that the item lands in the hotbar, and how
+the log reads in chat. The smoke test verifies that every journal function (with the item
+argument and its components) and the advancement load, and that a dropped journal vanishes.
 
 ## Choices
 
@@ -620,7 +668,10 @@ choose.rs`) offers its options to the player who started the call (the *chooser*
 the call waits (on its frame, so the function can wait) until they pick one; then that
 option's body runs and the function goes on after the `choose`.
 
-- **A dialog screen** (the default): `dialog show @s {type:"minecraft:multi_action",...}` with
+- **Clickable chat** (the default since the second play-test; the user doesn't like the
+  dialog): a gray "Choose:" and one `[Option]` line per option, each with a `click_event`
+  running the trigger.
+- **A dialog screen** (`rmlc build --choices dialog`): `dialog show @s {type:"minecraft:multi_action",...}` with
   the definition inline, so the datapack has no `dialog` registry entry and no experimental
   warning (research rpg-runtime.md §2). One button per option; the title is the speaker of the
   last dialogue line before the `choose` in that function, the body that line (when it is
@@ -628,8 +679,6 @@ option's body runs and the function goes on after the `choose`.
   Escape does: a multi-action dialog's cancel action is its exit action [JAR
   `ButtonListDialog.onCancel`]) closes the screen and puts the options in the chooser's chat
   instead, where they stay clickable: a closed screen never strands the conversation.
-- **Clickable chat** (`rmlc build --choices chat`): a gray "Choose:" and one `[Option]` line
-  per option, each with a `click_event` running the trigger.
 - **Conditions**: an option whose `if` doesn't hold isn't shown. A dialog is emitted per
   combination of the conditional options (each condition computed once into a temporary;
   at most 4 conditional options, else the options go to chat). An answer counts only if its
@@ -681,20 +730,24 @@ console goes on without a choice.
   The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
 - `src/script/runtime_tests.rs`: sequential steps (a later step's condition holding early,
   `advance()`, `complete()`, `.active`), Pip's Biscuit quest (talking to Pip twice doesn't
-  finish it before the cat is found), the sidebar and `/trigger quests`, `choose` (the dialog
-  only for the chooser, waiting, conditions when shown and when answered, the chooser leaving,
-  a newer `choose` taking the chooser over, "Later" putting the options in chat, chat mode, no
+  finish it before the cat is found), the chat lines and `/trigger quests` (and no sidebar),
+  the quest journal (given on placing, used: the log and the spent copy swapped back, given
+  again when lost, one kept of two; none without quests), `choose` (chat by default; the
+  dialog only for the chooser, waiting, conditions when shown and when answered, the chooser
+  leaving, a newer `choose` taking the chooser over, "Later" putting the options in chat, no
   player), pickups (item display, click box, `share`, the `pickup` event, once only), written
   book pages, and the runtime probe. The interpreter models triggers (`scoreboard players
-  enable`, a player's `/trigger`, `Sim::answer` clicking an option), display names and the
-  sidebar.
+  enable`, a player's `/trigger`, `Sim::answer` clicking an option), hotbar slots and `item
+  replace`, and the journal's copies.
 - `src/script/entity_tests.rs`: entities: `hurt`/`death` through the health poll (first sight,
   healing, death once, `.alive`), a dormant boss's wake, bar and effects, `tick`, spawners
   (first batch, ids, the param naming one mob, respawn, drops, removal with a reactive `{% if %}`),
-  `spawn_near` with a runtime count, who stands still, `teleport_to` with the click box, the
+  `spawn_near` with a runtime count, `ai`/`invulnerable` only as written and the NPC warning,
+  `hurt`/`death` naming the attacker (`by`, `amount`, `player` as an attacking player, nobody
+  for a mob or no attacker), `teleport_to` with the click box, the
   entity probe, and the lamplighter finale (the lamp room wakes the warden; its phases, its
   summons, its fall leading to Oswin's echo). The interpreter models entity health and `data
-  merge`.
+  merge`, and who attacked an entity (`Sim::attackers`, for `execute on attacker`).
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
   so it has no frame runtime; the probe below covers that on the server.
@@ -742,7 +795,7 @@ console goes on without a choice.
       --expect 'if score #sys.frames script_probe.var matches 0' \
       --expect 'unless entity @e[type=minecraft:marker,tag=script_probe.frame]'
   # Every generated function loads; Pip's talk starts her quest and Biscuit appears (sitting,
-  # still); Bram trades; the shades' spawners have spawned; the finale from the console: the lamp
+  # still, unhurtable, as written); Bram trades; the shades' spawners have spawned; the finale from the console: the lamp
   # room's `enter` wakes the warden (its bar's maximum is its health), a hit sends it to phase 2,
   # and its death is noticed.
   scripts/smoke-test.sh --map examples/lamplighter/map.rml \
@@ -752,14 +805,16 @@ console goes on without a choice.
       --run 'damage @e[type=minecraft:wither_skeleton,name="The Murk Warden",limit=1] 100' \
       --run 'kill @e[type=minecraft:wither_skeleton,name="The Murk Warden"]' \
       --expect 'if entity @e[type=minecraft:cat,name="Biscuit"]' \
-      --expect 'if data entity @e[type=minecraft:cat,name="Biscuit",limit=1] {NoAI:1b,Sitting:1b}' \
+      --expect 'if data entity @e[type=minecraft:cat,name="Biscuit",limit=1] {NoAI:1b,Sitting:1b,Invulnerable:1b}' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Pip",limit=1] {NoAI:1b,Invulnerable:1b}' \
       --expect 'if score #barmax last_lamplighter.var matches 24000' \
       --expect 'if entity @e[type=minecraft:zombie,name="Murk Shade"]' \
       --expect 'if score #last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden.phase last_lamplighter.state matches 2' \
       --expect 'if score #last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden/boss.dead last_lamplighter.state matches 1' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:iron_sword"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]' \
-      --expect 'if score last_lamplighter/map/emberwick/area/hill/plateau/village/area/pips_house/building/floor/room/pip/pip/biscuit/step last_lamplighter.log matches 1..'
+      --expect 'if score #last_lamplighter/map/emberwick/area/hill/plateau/village/area/pips_house/building/floor/room/pip/pip/biscuit.started last_lamplighter.state matches 1' \
+      --expect 'if function last_lamplighter:quests/journal/keep'
   # Reactive entities, nested switch state, trades and give (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \
       --call reactive_probe:reactive_probe/begin \
@@ -778,20 +833,25 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{count:3,components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}},sell:{id:"minecraft:emerald"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] VillagerData{profession:"minecraft:toolsmith"}' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] {Xp:1}'
-  # Sequential steps, advance(), the sidebar, choose, pickups, books and undrinkable oil
-  # (tests/maps/runtime_probe.rml).
+  # Sequential steps, advance(), the quest journal, choose, pickups, books and undrinkable oil
+  # (tests/maps/runtime_probe.rml). A dropped journal vanishes; a plain book doesn't. Run it
+  # with CHOICES=dialog too, so the dialog commands load.
   scripts/smoke-test.sh --map tests/maps/runtime_probe.rml \
       --call runtime_probe:runtime_probe/ask --call runtime_probe:runtime_probe/second \
       --call runtime_probe:runtime_probe/chore \
       --call runtime_probe:runtime_probe/map/area/group/pickup.click \
+      --run 'execute positioned {chest} run summon minecraft:item ~ ~1 ~ {Item:{id:"minecraft:book",count:1,components:{"minecraft:custom_data":{rml:{journal:1b}}}},Tags:["probe_journal"],PickupDelay:32767s}' \
+      --run 'execute positioned {chest} run summon minecraft:item ~ ~1 ~ {Item:{id:"minecraft:book",count:1},Tags:["probe_book"],PickupDelay:32767s}' \
+      --call runtime_probe:quests/journal/keep \
       --expect 'if score #runtime_probe.asked runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe.chose runtime_probe.state matches 0' \
       --expect 'if score #runtime_probe/map/errand/step.done runtime_probe.state matches 0' \
       --expect 'if score #runtime_probe/map/errand/step#2.done runtime_probe.state matches 0' \
       --expect 'if score #runtime_probe/map/chores/step.done runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe/map/chores/step#2.done runtime_probe.state matches 0' \
-      --expect 'if score runtime_probe/map/errand/step runtime_probe.log matches 4' \
-      --expect 'if score runtime_probe/map/chores/step runtime_probe.log matches 2' \
+      --expect 'if function runtime_probe:quests/journal/keep' \
+      --expect 'unless entity @e[type=minecraft:item,tag=probe_journal]' \
+      --expect 'if entity @e[type=minecraft:item,tag=probe_book]' \
       --expect 'if score #runtime_probe.got runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe/map/area/group/pickup.taken runtime_probe.state matches 1' \
       --expect 'unless entity @e[type=minecraft:item_display,tag=runtime_probe.use.runtime_probe.map.area.group.pickup]' \
@@ -805,15 +865,18 @@ console goes on without a choice.
 
   Every map's smoke test also checks that natural mob spawning is off (`gamerule spawn_mobs`
   is 0; the map's level.dat sets it). The runtime probe verifies on the server [SERVER] that
-  every quest-log command (`objectives add ... trigger`, `numberformat blank`, `setdisplay
-  sidebar`, `players display name`, `reset *`, `players enable`, the `scores=` selector), every
-  inline `dialog show` and chat link, the pickup advancement and the removed components load;
-  that steps are sequential and `advance()` completes the active one (the sidebar scores
-  follow); that a `choose` run from the console goes on without a choice; that a pickup's click
-  removes its display and box, sets `taken` and fires `on:pickup`; that a written book's
-  content and a removed `consumable` are stored as written. **Needs a client**: the dialog
-  screen and its buttons, chat links, reading the book, right-clicking a pickup, what the
-  sidebar looks like, and that the oil really can't be drunk.
+  every quest-log command (`objectives add ... trigger`, `players enable`, the `scores=`
+  selector), the journal's functions (its item argument with every component, `item replace
+  ... hotbar.8`, `if items ... contents`) and its `consume_item` advancement, every chat link
+  (and, with `CHOICES=dialog`, every inline `dialog show`), the pickup advancement and the
+  removed components load; that a dropped journal vanishes and a plain book stays; that steps
+  are sequential and `advance()` completes the active one; that a `choose` run from the
+  console goes on without a choice; that a pickup's click removes its display and box, sets
+  `taken` and fires `on:pickup`; that a written book's content and a removed `consumable` are
+  stored as written. **Needs a client**: using the journal (see Quests), the dialog screen and
+  its buttons, chat links, reading the book, right-clicking a pickup, and that the oil really
+  can't be drunk. The lamplighter run verifies `execute on attacker` and the attacker functions
+  load; that a real player's hit makes `player` the attacker needs a client.
 
   ```sh
   # Entities: events, methods, boss bars, spawners, spawn_near, drops (tests/maps/entity_probe.rml).
@@ -919,17 +982,14 @@ console goes on without a choice.
    ending the conversation. Should a `choose` with no answer end the whole call instead?
 7. **`quest.complete()`** leaves steps that weren't done as they are (no "Done" lines for
    them, their `on:done` doesn't run). Narrowest reading.
-10. **Entity events: narrowest readings** (see Entities). `hurt` is any loss of health the
-   5-tick poll sees (several hits between polls are one); `spawn` fires only for entities the
-   runtime makes (spawners, `spawn_near`), not the initial world's; handlers run as the entity
-   and `player` is nobody there. Should `player` in `hurt`/`death` be the attacker (`execute on
-   attacker` exists in 26.3)?
-11. **Who stands still** (decided here, for the play-test's wandering Biscuit): an entity with a
-   `talk`/`use` handler is NoAI and unhurtable unless written `ai={true}`; `sitting` implies it
-   too; `dormant` is NoAI and unhurtable until `wake()`. Is unhurtable right for every NPC?
-10. **Drops**: `share="each"` (the default, as for rewards) drops one item per player within 32
-   blocks, each only its player can pick up; `share="one"` a single item. Mobs with `<drop>`s
-   lose their vanilla loot.
-11. **`spawn_near`'s mobs** belong to no spawner, so nothing removes them (a reactive `{% if %}`
+8. **Entity events: narrowest readings** (see Entities). `hurt` is any loss of health the
+   5-tick poll sees (several hits between polls are one, and `amount` is their total); `by` is
+   `execute on attacker`, the last mob or player that hurt it (the game keeps that for a while,
+   so a fall soon after a hit still names the hitter); `spawn` fires only for entities the
+   runtime makes (spawners, `spawn_near`), not the initial world's. `by` can only be compared
+   with `none` so far (the checker doesn't narrow `Entity?` after `if by != none`): should it?
+9. **Drops**: `share="each"` drops one item per player within 32 blocks, each only its player
+   can pick up; `share="one"` a single item. Mobs with `<drop>`s lose their vanilla loot.
+10. **`spawn_near`'s mobs** belong to no spawner, so nothing removes them (a reactive `{% if %}`
    in the spawned element only decides whether they appear). `x.alive` for an element's only
    entity means "hasn't died", not "is loaded".

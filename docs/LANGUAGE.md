@@ -141,11 +141,18 @@ A component may also state it when its root is a vanilla name that is both a blo
   is a custom item, usable as `<lamp_oil/>` and as an `ItemType`. (In Minecraft a custom item is a
   vanilla item with extra data, so this maps directly. The compiler tags each one with its
   component name for `has`/`holds` checks.)
-- **There is no NPC/mob distinction.** An "NPC" is an entity with a `name`, `ai={false}` and an
-  `on:talk` handler; a "mob" is one in a `<spawner>`.
+- **There is no NPC/mob distinction.** An "NPC" is an entity with a `name`, `ai={false}
+  invulnerable` and an `on:talk` handler; a "mob" is one in a `<spawner>`. A handler changes
+  nothing about the entity: `ai` and `invulnerable` are only what is written (an entity with a
+  `talk`/`use` handler that doesn't write both gets a warning).
 - **Event bindings**: `on:use={try_light}` calls a function of this component's script when that
   element fires `use`. The function may take the element as its first parameter
-  (`fn try_light(lamp: Prop)`); for entities in a spawner, that's the particular entity.
+  (`fn try_light(lamp: Prop)`); for entities in a spawner, that's the particular entity. After
+  the element it may take the event's values, from the first, as many as it needs: a custom
+  event's (`emit rung(3, "loud")`), or a built-in event's: `hurt(by: Entity?, amount: real)`
+  (who attacked, player or not, `none` if nobody; the health lost) and `death(by: Entity?)`
+  (`fn hit(boss: Entity, by: Entity?, amount: real)`, `fn fell(by: Entity?)`). Other built-in
+  events send no values.
 - `<group>` adds nothing to the world. It sets inherited properties for its children
   (`<group gloom={0.7}>`). By default its layout is `contents`: its children join the parent's
   layout as if the group weren't there. With another layout (`<group layout="scatter">`) it
@@ -412,11 +419,13 @@ Operators: `+ - * / %`, `== != < <= > >=`, `! && ||`, `~`, `|`.
   ref (`mira`), a global id (`#bram`), or a quoted name with no body (`"Oswin's Echo"`).
 - `choose { "Option" => stmt, "Other" if cond => { ... }, }` offers options to the player who
   started the conversation and waits for the choice.
-- In multiplayer, lines go to everyone near the speaker. **Lines in chat; choices as a dialog
-  screen for the chooser only** (see §11). A compiler flag can turn choices into clickable chat instead.
+- In multiplayer, lines go to everyone near the speaker. **Lines in chat; choices as clickable
+  chat lines for the chooser only** (see §11). A compiler flag (`--choices dialog`) shows them
+  as a dialog screen instead.
 
-Context values: `here` (this component's position or main mark), `player` (who caused the
-current event), `party` (everyone). Escape hatch: `command("raw mcfunction");`, runtime only.
+Context values: `here` (this component's position or main mark), `player` (the player who
+caused the current event: who clicked, entered or picked up; for `hurt`/`death` the attacker
+if it is a player, else nobody; nobody for `tick`, `spawn`, `start`), `party` (everyone). Escape hatch: `command("raw mcfunction");`, runtime only.
 
 ## 11. Multiplayer
 
@@ -428,14 +437,15 @@ The party shares one world state; inventories, positions and health are per play
 - `holds` means either hand; `has` and `count` mean anywhere in the inventory. A `take` is all
   or nothing and says whether it took (`if party.take(glowcap, 5) { ... }`): if the party has
   fewer than `n`, nothing is taken. (Runtime details: docs/SCRIPT.md, "Items".)
-- Rewards and drops say per item who gets them: `share="each"` (everyone gets a copy, the
-  default) or `share="one"` (only the player who finished the quest or picked it up). A
+- Rewards and drops say per item who gets them, always (no default): `share="each"` (everyone
+  gets a copy) or `share="one"` (only the player who finished the quest; for a drop, a single
+  item). A
   `share="one"` reward on a quest that can finish by itself (a step that watches inventories) is
   an error: nobody "did it".
 - `player.give(x)`, `party.give(x, n)`: `x` is an item type (`lamp_oil`) or an item element built
   when the map is compiled (`<journal_page n={3}/>`).
 
-**Dialog screens in multiplayer**: a dialog screen is per player, so it doesn't block anyone else.
+**Dialog screens in multiplayer** (`--choices dialog`): a dialog screen is per player, so it doesn't block anyone else.
 With `pause: false` the game keeps running, which matters because singleplayer would otherwise
 pause. The catch is that a player in a screen can't move or fight, and nearby mobs can still hit
 them. Hence screens only for the chooser, and only for the moment of choosing; every line of the
@@ -758,3 +768,26 @@ see §8):
   water), not be blocked off (MCFantasyLife solved this: stable falling water). Blend with the far
   terrain where possible.
 
+
+2026-11-29, second runtime play-test (user; **applied**, docs/SCRIPT.md):
+- `choose` offers its options as **clickable chat lines** by default (the user doesn't like the
+  dialog); `rmlc build --choices dialog` keeps the dialog screen.
+- **No quest sidebar** (it was too wide, and vanilla can't change its font or place). The quest
+  UI is the chat lines on start/step/completion and a **quest journal item** every player keeps
+  (a book in the last hotbar slot, given on joining and again within a second whenever a player
+  has none: after death, a drop, left in a chest). Right-clicking it shows that player every
+  quest started so far with its steps done and the active one. `/trigger quests` still works.
+  The journal is item components only (an instant `consumable`, a `consume_item` advancement),
+  no registry content.
+- **`player` is the player who caused the event**: for `hurt`/`death` the attacker when it is a
+  player, otherwise nobody. Built-in events send values like custom events, and a handler takes
+  the element, then as many of them as it needs, from the first: `hurt(by: Entity?, amount:
+  real)`, `death(by: Entity?)`; `talk`/`use`/`enter`/`leave`/`pickup` send only the element.
+  The checker validates the params against what the event sends. (Decided here: a handler may
+  take a prefix of a *custom* event's values too, so both kinds work the same way.)
+- **No implicit effects from handlers**: `ai` and `invulnerable` (a new entity attribute) are
+  only what is written. An entity with a `talk`/`use` handler that doesn't write both gets a
+  warning (players could kill a quest NPC, or it could wander off). `sitting` only sits;
+  `dormant` is still without AI and unhurtable until `wake()`.
+- **`share` has no default**: every `<reward>` and `<drop>` item must say `share="each"` or
+  `share="one"` (a checker error otherwise).
