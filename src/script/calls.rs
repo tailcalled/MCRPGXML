@@ -192,6 +192,16 @@ impl<'a> Compiler<'a> {
                 }
                 // Each statement of a `parallel` is a branch the function waits for.
                 StmtKind::Parallel(b) => self.walk_block(inst, file, scope, &b.stmts, out),
+                // `choose` waits for the choice, then runs one option's body.
+                StmtKind::Choose(opts) => {
+                    out.waits = true;
+                    for o in opts {
+                        if let Some(c) = &o.cond {
+                            self.walk_expr(inst, file, scope, c, out);
+                        }
+                        self.walk_block(inst, file, scope, &o.body.stmts, out);
+                    }
+                }
                 // `fork` starts without waiting; the rest is left out of the compiled map.
                 _ => {}
             }

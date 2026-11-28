@@ -1,0 +1,684 @@
+//! Tests of the play-test runtime fixes, run in the interpreter ([`super::sim`]): sequential
+//! quest steps and `advance()`, the quest log, `choose` (dialog and chat, conditions, the
+//! chooser leaving or being taken over), and pickups.
+
+use super::sim::Sim;
+use crate::check::check_str;
+use crate::compile::{Choices, Compiled, Options, compile, compile_opts};
+use crate::syntax::diag::Severity;
+
+fn build_with(src: &str, choices: Choices) -> Compiled {
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let r = match choices {
+        Choices::Dialog => compile(&checked, 0),
+        Choices::Chat => compile_opts(&checked, 0, &Options { choices }),
+    };
+    match r {
+        Ok(c) => c,
+        Err(d) => panic!(
+            "build failed:\n{}",
+            d.iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>()
+        ),
+    }
+}
+
+fn build(src: &str) -> Compiled {
+    build_with(src, Choices::Dialog)
+}
+
+/// A map `m` with one lever (`on:use={go}`), plus `members` and extra `markup` in its area.
+fn map(members: &str, markup: &str) -> String {
+    format!(
+        "component m() {{
+    <map title=\"T\">
+        <area length={{20}}>
+            <lever on:use={{go}}/>
+            {markup}
+        </area>
+    </map>
+    {members}
+}}
+"
+    )
+}
+
+fn loaded(c: &Compiled) -> Sim {
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    s
+}
+
+fn st(s: &Sim, name: &str) -> Option<i32> {
+    s.score(&format!("#m.{name}"), "m.state")
+}
+
+/// Runs the handler of the first `event` binding as player `p`.
+fn fire(c: &Compiled, s: &mut Sim, event: &str, p: usize) {
+    let h = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.event == event)
+        .unwrap_or_else(|| panic!("a {event} handler"));
+    s.call(&h.function.to_string(), Some(p));
+}
+
+fn warnings(c: &Compiled) -> Vec<String> {
+    c.diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+/// A progress flag of the map's only quest (`step: None`) or of its `step`-th step (0-based).
+fn progress(c: &Compiled, s: &Sim, step: Option<usize>, flag: &str) -> Option<i32> {
+    let steps: Vec<String> = c.report.steps.iter().map(|(p, _)| p.to_string()).collect();
+    let name = match step {
+        Some(i) => format!("#{}.{flag}", steps[i]),
+        // The quest is the steps' parent.
+        None => format!("#{}.{flag}", steps[0].rsplit_once('/').unwrap().0),
+    };
+    s.score(&name, "m.state")
+}
+
+// --- quests -----------------------------------------------------------------------------------
+
+#[test]
+fn quest_steps_are_done_in_order_and_watched_only_while_active() {
+    let c = build(&map(
+        "state a: int = 0;
+    state b: int = 0;
+    fn go() { b = 1; }
+    pub fn first() { a = 1; }",
+        "<quest id=\"q\" title=\"Q\" active>
+            <step key=\"one\" done={a >= 1}>\"Do A.\"</step>
+            <step key=\"two\" done={b >= 1}>\"Do B.\"</step>
+        </quest>",
+    ));
+    let mut s = loaded(&c);
+    // `two`'s condition holds first, but `two` isn't active yet.
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(progress(&c, &s, Some(1), "done"), Some(0));
+    assert_eq!(progress(&c, &s, Some(0), "done"), Some(0));
+    assert_eq!(progress(&c, &s, None, "done"), Some(0));
+    // Doing A completes `one`; `two` is active now and already holds; so is the quest done.
+    s.call("m:m/first", Some(0));
+    assert_eq!(progress(&c, &s, Some(0), "done"), Some(1));
+    assert_eq!(progress(&c, &s, Some(1), "done"), Some(1));
+    assert_eq!(progress(&c, &s, None, "done"), Some(1));
+    let said = s.said();
+    let i = said.iter().position(|l| l.contains("Done: Do A.")).unwrap();
+    let j = said.iter().position(|l| l.contains("Done: Do B.")).unwrap();
+    assert!(i < j, "{said:?}");
+    assert!(
+        said.iter().any(|l| l.contains("[Q] Next: Do B.")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn advance_completes_the_active_step_and_complete_finishes_the_quest() {
+    let c = build(&map(
+        "fn go() { #q.advance(); }
+    pub fn finish() { #q.complete(); }
+    pub fn begin() { #q.start(); }
+    state on_two: bool = false;
+    pub fn ask() { on_two = #q.two.active; }",
+        "<quest id=\"q\" title=\"Q\">
+            <step key=\"one\">\"One.\"</step>
+            <step key=\"two\">\"Two.\"</step>
+            <step key=\"three\">\"Three.\"</step>
+        </quest>",
+    ));
+    let mut s = loaded(&c);
+    // Not started: advance does nothing.
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(progress(&c, &s, Some(0), "done"), Some(0));
+    s.call("m:m/begin", Some(0));
+    s.call("m:m/ask", Some(0));
+    assert_eq!(
+        st(&s, "on_two"),
+        Some(0),
+        "step two isn't active before one"
+    );
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(progress(&c, &s, Some(0), "done"), Some(1));
+    assert_eq!(progress(&c, &s, Some(1), "done"), Some(0));
+    s.call("m:m/ask", Some(0));
+    assert_eq!(st(&s, "on_two"), Some(1));
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(progress(&c, &s, Some(1), "done"), Some(1));
+    assert_eq!(progress(&c, &s, Some(2), "done"), Some(0));
+    assert_eq!(progress(&c, &s, None, "done"), Some(0));
+    s.call("m:m/finish", Some(0));
+    assert_eq!(progress(&c, &s, None, "done"), Some(1));
+    // Steps not done stay so; advancing a finished quest does nothing.
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(progress(&c, &s, Some(2), "done"), Some(0));
+}
+
+#[test]
+fn the_quest_log_shows_running_quests_and_their_active_step() {
+    let c = build(&map(
+        "fn go() { #q.advance(); }
+    pub fn begin() { #q.start(); }",
+        "<quest id=\"q\" title=\"Find the Cat\">
+            <step key=\"find\">\"Look past the gate.\"</step>
+            <step key=\"home\">\"Tell Pip.\"</step>
+        </quest>
+        <quest id=\"r\" title=\"Main\" active>
+            <step key=\"go\">\"Walk.\"</step>
+        </quest>",
+    ));
+    let mut s = loaded(&c);
+    let log = "m.log";
+    assert_eq!(s.sidebar(log), vec!["Main", " - Walk."]);
+    s.call("m:m/begin", Some(0));
+    assert_eq!(
+        s.sidebar(log),
+        vec!["Find the Cat", " - Look past the gate.", "Main", " - Walk."]
+    );
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(
+        s.sidebar(log),
+        vec!["Find the Cat", " - Tell Pip.", "Main", " - Walk."]
+    );
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(s.sidebar(log), vec!["Main", " - Walk."]);
+    // `/trigger quests`: every quest started, in chat, for that player only.
+    s.join("sam");
+    s.call("m:tick", None);
+    assert!(s.trigger(0, "quests", 1));
+    s.call("m:tick", None);
+    let shown = s.said();
+    let new: Vec<&String> = shown.iter().filter(|l| l.starts_with("alex:")).collect();
+    for want in [
+        "alex: == Quests ==",
+        "alex: Find the Cat (complete)",
+        "alex:   [x] Look past the gate.",
+        "alex:   [x] Tell Pip.",
+        "alex: Main",
+        "alex:   [ ] Walk.",
+    ] {
+        assert!(new.iter().any(|l| *l == want), "{want} in {new:?}");
+    }
+    assert!(!shown.iter().any(|l| l.starts_with("sam: == Quests")));
+    // It can be run again.
+    s.call("m:tick", None);
+    assert!(s.trigger(0, "quests", 1));
+}
+
+#[test]
+fn pips_quest_needs_the_cat_found_before_it_completes() {
+    let c = build(
+        "component m() {
+    <map title=\"T\">
+        <area length={20}>
+            <villager ref=\"pip\" name=\"Pip\" ai={false} on:talk={talk}>
+                <quest id=\"biscuit\" title=\"Where's Biscuit?\">
+                    <step key=\"find\">\"Find the cat.\"</step>
+                    <step key=\"return_home\">\"Tell Pip.\"</step>
+                </quest>
+            </villager>
+            <cat ref=\"cat\" name=\"Biscuit\" on:talk={found}/>
+        </area>
+    </map>
+    fn talk() {
+        if !#biscuit.started {
+            #biscuit.start();
+        } else if #biscuit.return_home.active {
+            #biscuit.complete();
+        }
+    }
+    fn found() {
+        if !#biscuit.find.active { return; }
+        #biscuit.advance();
+    }
+}
+",
+    );
+    let mut s = loaded(&c);
+    let pip = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.function.to_string().ends_with("/talk"))
+        .unwrap()
+        .function
+        .to_string();
+    let cat = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.function.to_string().ends_with("/found"))
+        .unwrap()
+        .function
+        .to_string();
+    s.call(&pip, Some(0));
+    assert_eq!(progress(&c, &s, None, "started"), Some(1));
+    // Talking to Pip again doesn't finish it: the cat isn't found.
+    s.call(&pip, Some(0));
+    s.call(&pip, Some(0));
+    assert_eq!(progress(&c, &s, None, "done"), Some(0));
+    s.call(&cat, Some(0));
+    assert_eq!(progress(&c, &s, Some(0), "done"), Some(1));
+    s.call(&cat, Some(0));
+    assert_eq!(progress(&c, &s, Some(1), "done"), Some(0));
+    s.call(&pip, Some(0));
+    assert_eq!(progress(&c, &s, None, "done"), Some(1));
+}
+
+#[test]
+fn dialogue_lines_wait_half_a_second_plus_25_characters_a_second() {
+    use super::stmt::read_ticks;
+    assert_eq!(read_ticks(0), 10);
+    assert_eq!(read_ticks(5), 14);
+    assert_eq!(read_ticks(100), 90);
+    assert_eq!(read_ticks(200), 160);
+    assert_eq!(read_ticks(10_000), 160);
+}
+
+// --- choose -----------------------------------------------------------------------------------
+
+const CHOOSER: &str = "state picked: int = 0;
+    state after: int = 0;
+    state open: bool = false;
+    fn go() {
+        mira: \"Well?\";
+        choose {
+            \"Yes.\" => { picked = 1; },
+            \"Tell me more.\" if open => { picked = 2; },
+            \"No.\" => {},
+        }
+        after += 1;
+    }
+    pub fn unlock() { open = true; }";
+
+const MIRA: &str = "<villager ref=\"mira\" name=\"Mira\" ai={false}/>";
+
+/// The dialog commands logged for player `name`.
+fn dialogs<'s>(s: &'s Sim, name: &str) -> Vec<&'s String> {
+    s.log
+        .iter()
+        .filter(|l| l.starts_with(&format!("{name}: dialog show")))
+        .collect()
+}
+
+#[test]
+fn choose_shows_a_dialog_to_the_chooser_and_waits_for_the_answer() {
+    let c = build(&map(CHOOSER, MIRA));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.join("sam");
+    fire(&c, &mut s, "use", 0);
+    // The line first; the dialog after it.
+    assert!(dialogs(&s, "alex").is_empty());
+    s.run_ticks(u64::from(super::stmt::read_ticks("Well?".len())) + 1);
+    let d = dialogs(&s, "alex");
+    assert_eq!(d.len(), 1, "{:?}", s.log);
+    let d = d[0].clone();
+    assert!(d.contains("\"Yes.\"") && d.contains("\"No.\""), "{d}");
+    assert!(!d.contains("Tell me more."), "a hidden option: {d}");
+    assert!(
+        d.contains("title:\"Mira\"") && d.contains("contents:\"Well?\""),
+        "{d}"
+    );
+    assert!(d.contains("pause:false"), "{d}");
+    assert!(dialogs(&s, "sam").is_empty(), "only the chooser sees it");
+    // Waits.
+    s.run_ticks(40);
+    assert_eq!(st(&s, "after"), Some(0));
+    // Sam can't answer for Alex (it isn't enabled for him).
+    assert!(!s.trigger(1, "m.choice", 101));
+    assert!(s.answer(0, "Yes."));
+    s.run_ticks(1);
+    assert_eq!(st(&s, "picked"), Some(1));
+    assert_eq!(st(&s, "after"), Some(1));
+    assert!(s.log.iter().any(|l| l == "alex: dialog clear @s"));
+    assert_eq!(s.score("#sys.frames", "m.var"), Some(0), "no frame left");
+}
+
+#[test]
+fn choose_honours_conditions_when_shown_and_when_answered() {
+    let c = build(&map(CHOOSER, MIRA));
+    let mut s = loaded(&c);
+    s.call("m:m/unlock", None);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(40);
+    let d = dialogs(&s, "alex").last().unwrap().to_string();
+    assert!(d.contains("Tell me more."), "{d}");
+    // The condition stops holding before the answer comes: the answer is ignored.
+    s.set("#m.open", "m.state", 0);
+    assert!(s.answer(0, "Tell me more."));
+    s.run_ticks(2);
+    assert_eq!(st(&s, "picked"), Some(0));
+    assert_eq!(st(&s, "after"), Some(0), "still waiting");
+    s.set("#m.open", "m.state", 1);
+    assert!(s.answer(0, "Tell me more."), "asked again: enabled again");
+    s.run_ticks(2);
+    assert_eq!(st(&s, "picked"), Some(2));
+    assert_eq!(st(&s, "after"), Some(1));
+}
+
+#[test]
+fn choose_goes_on_without_a_choice_when_the_chooser_leaves() {
+    let c = build(&map(CHOOSER, MIRA));
+    let mut s = loaded(&c);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(40);
+    assert_eq!(dialogs(&s, "alex").len(), 1);
+    s.leave(0);
+    s.run_ticks(2);
+    assert_eq!(st(&s, "picked"), Some(0));
+    assert_eq!(st(&s, "after"), Some(1));
+    assert_eq!(s.score("#sys.frames", "m.var"), Some(0), "no frame left");
+}
+
+#[test]
+fn a_newer_choose_takes_the_chooser_over() {
+    let c = build(&map(CHOOSER, MIRA));
+    let mut s = loaded(&c);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(40);
+    // Talking again while the first waits: the second choose has the player.
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(40);
+    assert_eq!(
+        st(&s, "after"),
+        Some(1),
+        "the first goes on without a choice"
+    );
+    assert!(s.answer(0, "Yes."));
+    s.run_ticks(2);
+    assert_eq!(st(&s, "picked"), Some(1));
+    assert_eq!(st(&s, "after"), Some(2));
+    assert_eq!(s.score("#sys.frames", "m.var"), Some(0));
+}
+
+#[test]
+fn later_puts_the_options_in_chat_and_they_still_work() {
+    let c = build(&map(CHOOSER, MIRA));
+    let mut s = loaded(&c);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(40);
+    assert!(s.answer(0, "Later"));
+    s.run_ticks(2);
+    let said = s.said();
+    assert!(said.iter().any(|l| l == "alex:   [No.]"), "{said:?}");
+    assert_eq!(st(&s, "after"), Some(0));
+    assert!(s.answer(0, "No."));
+    s.run_ticks(2);
+    assert_eq!(st(&s, "after"), Some(1));
+    assert_eq!(st(&s, "picked"), Some(0));
+}
+
+#[test]
+fn choose_in_chat_mode_offers_clickable_lines() {
+    let c = build_with(&map(CHOOSER, MIRA), Choices::Chat);
+    let mut s = loaded(&c);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(40);
+    assert!(dialogs(&s, "alex").is_empty());
+    let link = s
+        .log
+        .iter()
+        .find(|l| l.contains("[Yes.]"))
+        .expect("a link")
+        .clone();
+    assert!(
+        link.contains(
+            "\"click_event\":{\"action\":\"run_command\",\"command\":\"/trigger m.choice set "
+        ),
+        "{link}"
+    );
+    assert!(!s.log.iter().any(|l| l.contains("[Tell me more.]")));
+    assert!(s.answer(0, "Yes."));
+    s.run_ticks(2);
+    assert_eq!(st(&s, "picked"), Some(1));
+}
+
+#[test]
+fn choose_without_a_player_goes_on_at_once() {
+    let c = build(&map(
+        "state after: int = 0;
+    fn go() { }
+    pub fn ask() {
+        choose { \"A\" => { after = 5; }, }
+        after += 1;
+    }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    s.call("m:m/ask", None);
+    s.run_ticks(1);
+    assert_eq!(st(&s, "after"), Some(1));
+}
+
+// --- pickups ----------------------------------------------------------------------------------
+
+const PICKUPS: &str = "<pickup><emerald count={2}/><coin share=\"one\"/></pickup>";
+
+fn pickup_map(members: &str) -> String {
+    format!(
+        "component coin() {{ <gold_nugget name=\"Coin\"/> }}
+{}",
+        map(
+            &format!("fn go() {{ }}\n    state got: int = 0;\n    {members}"),
+            &format!("<group on:pickup={{got_it}}>{PICKUPS}</group>")
+        )
+    )
+}
+
+#[test]
+fn a_pickup_is_an_item_display_with_a_click_box() {
+    let c = build(&pickup_map("fn got_it() { got += 1; }"));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let (path, tag, _) = c
+        .report
+        .interactions
+        .iter()
+        .find(|(p, _, _)| p.ends_with("pickup"))
+        .expect("a click box over the pickup")
+        .clone();
+    let display = c
+        .world
+        .chunks()
+        .flat_map(|(_, ch)| ch.entities().iter())
+        .find(|e| e.id == "minecraft:item_display")
+        .expect("the item display");
+    assert!(display.tags.contains(&tag), "{:?}", display.tags);
+    let nbt = crate::nbt::Tag::Compound(crate::version::chunk::entity_nbt(display)).to_snbt();
+    assert!(
+        nbt.contains("item:{id:\"minecraft:emerald\",count:1}")
+            && nbt.contains("item_display:\"ground\"")
+            && nbt.contains("billboard:\"vertical\""),
+        "{nbt}"
+    );
+    assert!(path.contains("pickup"));
+}
+
+#[test]
+fn picking_up_gives_by_share_fires_the_event_and_happens_once() {
+    let c = build(&pickup_map("fn got_it() { got += 1; }"));
+    let mut s = loaded(&c);
+    s.join("sam");
+    let path = c
+        .report
+        .interactions
+        .iter()
+        .find(|(p, _, _)| p.ends_with("pickup"))
+        .unwrap()
+        .0
+        .clone();
+    let click = format!("m:{path}.click");
+    s.call(&click, Some(1));
+    // Emeralds to everyone, the coin to Sam only.
+    assert_eq!(s.count(0, "minecraft:emerald"), 2);
+    assert_eq!(s.count(1, "minecraft:emerald"), 2);
+    assert_eq!(s.count(0, "coin"), 0);
+    assert_eq!(s.count(1, "coin"), 1);
+    assert_eq!(st(&s, "got"), Some(1));
+    assert!(
+        s.said()
+            .iter()
+            .any(|l| l == "sam: Picked up: emerald, Coin"),
+        "{:?}",
+        s.said()
+    );
+    // Once.
+    s.call(&click, Some(0));
+    assert_eq!(s.count(0, "minecraft:emerald"), 2);
+    assert_eq!(st(&s, "got"), Some(1));
+}
+
+#[test]
+fn a_journal_page_is_a_written_book_with_its_pages() {
+    let c = build(&format!(
+        "component journal(n: int, children: text) {{
+    <written_book title=\"Journal, p. {{n}}\" author=\"Oswin\"><page>{{children}}</page></written_book>
+}}
+{}",
+        map(
+            "fn go() { }",
+            "<pickup><journal n={2}>\"The fen was dry land once.\"</journal></pickup>"
+        )
+    ));
+    let mut s = loaded(&c);
+    let path = c
+        .report
+        .interactions
+        .iter()
+        .find(|(p, _, _)| p.ends_with("pickup"))
+        .unwrap()
+        .0
+        .clone();
+    s.call(&format!("m:{path}.click"), Some(0));
+    let give = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines())
+        .find(|l| l.contains("give @a minecraft:written_book"))
+        .expect("the give")
+        .clone();
+    assert!(
+        give.contains("minecraft:written_book_content={title:\"Journal, p. 2\",author:\"Oswin\",pages:[\"The fen was dry land once.\"]}"),
+        "{give}"
+    );
+    // A book has no use to remove: it still opens.
+    assert!(!give.contains('!'), "{give}");
+    assert_eq!(s.count(0, "journal"), 1);
+}
+
+#[test]
+fn items_keep_their_base_behaviour_unless_switched_off() {
+    let c = build(&format!(
+        "component oil() {{ <honey_bottle name=\"Oil\" consumable={{false}}/> }}
+component mead() {{ <honey_bottle name=\"Mead\"/> }}
+{}",
+        map("fn go() { party.give(oil); party.give(mead); }", "")
+    ));
+    let gives: Vec<&String> = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines())
+        .filter(|l| l.starts_with("give @a"))
+        .collect();
+    let oil = gives.iter().find(|l| l.contains("\"oil\"")).unwrap();
+    let mead = gives.iter().find(|l| l.contains("\"mead\"")).unwrap();
+    assert!(
+        oil.contains("!minecraft:consumable,!minecraft:food,!minecraft:use_remainder"),
+        "{oil}"
+    );
+    assert!(!mead.contains('!'), "{mead}");
+}
+
+// --- the probe map ----------------------------------------------------------------------------
+
+#[test]
+fn runtime_probe_runs_like_the_smoke_test_expects() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/maps/runtime_probe.rml");
+    let checked = crate::check::check_path(&path);
+    let c = compile(&checked, 42).unwrap_or_else(|d| panic!("{d:?}"));
+    assert!(c.diagnostics.is_empty(), "{:?}", c.diagnostics);
+    let mut s = Sim::new(&c.pack);
+    for (_, ch) in c.world.chunks() {
+        for e in ch.entities() {
+            if e.tags.iter().any(|t| t.contains(".use.")) {
+                s.add_entity(&e.id, &e.tags, "");
+            }
+        }
+    }
+    let ns = "runtime_probe";
+    let state = |s: &Sim, h: &str| s.score(h, "runtime_probe.state");
+    // As on the server's console: nobody online.
+    s.call(&format!("{ns}:load"), None);
+    s.call(&format!("{ns}:{ns}/ask"), None);
+    s.call(&format!("{ns}:{ns}/second"), None);
+    s.call(&format!("{ns}:{ns}/chore"), None);
+    s.call(&format!("{ns}:{ns}/map/area/group/pickup.click"), None);
+    s.run_ticks(40);
+    assert_eq!(state(&s, "#runtime_probe.asked"), Some(1));
+    assert_eq!(state(&s, "#runtime_probe.chose"), Some(0));
+    assert_eq!(state(&s, "#runtime_probe/map/errand/step.done"), Some(0));
+    assert_eq!(state(&s, "#runtime_probe/map/errand/step#2.done"), Some(0));
+    assert_eq!(state(&s, "#runtime_probe/map/chores/step.done"), Some(1));
+    assert_eq!(state(&s, "#runtime_probe/map/chores/step#2.done"), Some(0));
+    let log = |s: &Sim, h: &str| s.score(h, "runtime_probe.log");
+    assert_eq!(log(&s, "runtime_probe/map/errand/step"), Some(4));
+    assert_eq!(log(&s, "runtime_probe/map/chores/step"), Some(2));
+    assert_eq!(
+        s.sidebar("runtime_probe.log"),
+        vec!["Errand", " - Do the first thing.", "Chores", " - Mop."]
+    );
+    assert_eq!(state(&s, "#runtime_probe.got"), Some(1));
+    assert_eq!(
+        state(&s, "#runtime_probe/map/area/group/pickup.taken"),
+        Some(1)
+    );
+    let tagged = |s: &Sim, ty: &str, tag: &str| {
+        (0..s.entities.len())
+            .filter(|&e| s.entities[e].1 && s.kinds[e].0 == ty && s.entities[e].0.contains(tag))
+            .count()
+    };
+    let taken = "runtime_probe.use.runtime_probe.map.area.group.pickup";
+    let lying = "runtime_probe.use.runtime_probe.map.area.pickup";
+    assert_eq!(tagged(&s, "minecraft:item_display", taken), 0);
+    assert_eq!(tagged(&s, "minecraft:interaction", taken), 0);
+    assert_eq!(tagged(&s, "minecraft:item_display", lying), 1);
+    assert_eq!(s.score("#sys.frames", "runtime_probe.var"), Some(0));
+    // The chest's book and oil, as the smoke test reads them.
+    let chest = c
+        .world
+        .chunks()
+        .flat_map(|(_, ch)| ch.block_entities())
+        .find_map(|(_, be)| match be {
+            crate::world::BlockEntity::Container { items, .. } => Some(items.clone()),
+            _ => None,
+        })
+        .expect("the chest");
+    let nbt: Vec<String> = chest
+        .iter()
+        .map(|(_, i)| crate::nbt::Tag::Compound(crate::version::chunk::item_nbt(i)).to_snbt())
+        .collect();
+    assert!(
+        nbt.iter()
+            .any(|n| n.contains("\"!minecraft:consumable\":{}")),
+        "{nbt:?}"
+    );
+    assert!(
+        nbt.iter()
+            .any(|n| n.contains("pages:[\"The first page.\"]") && n.contains("author:\"Probe\"")),
+        "{nbt:?}"
+    );
+}

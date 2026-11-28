@@ -18,6 +18,28 @@ pub struct ItemStack {
     /// `player.has(oswins_lantern)` and the like check (written as `custom_data` by the
     /// version layer; docs/SCRIPT.md, "Items"). `None` for a plain vanilla item.
     pub component: Option<String>,
+    /// The name's colour class (`common`, `uncommon`, `rare`, `epic`), if not the item's own.
+    pub rarity: Option<String>,
+    /// Shimmers as if enchanted.
+    pub glint: bool,
+    /// The most that stack together (1..=99), if not the item's own.
+    pub max_stack: Option<u8>,
+    /// A written book's title, author and pages.
+    pub book: Option<Book>,
+    /// It can't be eaten or drunk (`consumable={false}`): the version layer removes what makes
+    /// its base item consumable (docs/SCRIPT.md, "Items").
+    pub no_consume: bool,
+    /// It can't be worn (`equippable={false}`).
+    pub no_equip: bool,
+}
+
+/// What a written book holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Book {
+    pub title: String,
+    pub author: String,
+    /// Plain text, one string per page.
+    pub pages: Vec<String>,
 }
 
 impl ItemStack {
@@ -29,6 +51,12 @@ impl ItemStack {
             custom_name: None,
             lore: Vec::new(),
             component: None,
+            rarity: None,
+            glint: false,
+            max_stack: None,
+            book: None,
+            no_consume: false,
+            no_equip: false,
         }
     }
 
@@ -155,6 +183,9 @@ pub struct Entity {
     pub offers: Vec<Offer>,
     /// A villager's look and job (written with its offers, so the job and the offers stay).
     pub villager: Option<VillagerLook>,
+    /// For an `item_display` entity: the item it shows, as an item lying on the ground (a
+    /// `<pickup>`).
+    pub display: Option<ItemStack>,
 }
 
 /// One trade a villager offers: what it costs (one or two stacks) and what it gives.
@@ -200,6 +231,7 @@ impl Entity {
             equipment: Vec::new(),
             offers: Vec::new(),
             villager: None,
+            display: None,
         }
     }
 

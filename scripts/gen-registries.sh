@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Regenerates data/26.3/*.txt: the vanilla registry ids (blocks, items, entity types, sounds,
 # particles, effects, biomes) the checker validates string literals and vanilla tags against,
-# and the block-state properties of every block (block_states.txt, used to rotate blocks).
+# the block-state properties of every block (block_states.txt, used to rotate blocks), and the
+# components that give items a use (item_uses.txt, removed by `consumable={false}` and the like).
 #
 # Runs Mojang's own data generator from the local server jar (`--reports`). Nothing is
 # downloaded: the jar is the one the user put in server/ by hand (CLAUDE.md, "Mojang files").
@@ -82,6 +83,22 @@ BLOCKS="$WORK/generated/reports/blocks.json"
         "$BLOCKS" | LC_ALL=C sort
 } >"$OUT_DIR/block_states.txt"
 (( $(wc -l <"$OUT_DIR/block_states.txt") > 100 )) || fail "block_states.txt is suspiciously short"
+# Item uses: per item, the default components that make using (right-clicking) it do something
+# (drink, eat, equip, glide, block, play...), from the generator's per-item component reports.
+# `consumable={false}` / `equippable={false}` remove them (docs/SCRIPT.md, "Items"), so "Lamp Oil" can't be drunk.
+COMPS="$WORK/generated/reports/minecraft/components/item"
+[[ -d "$COMPS" ]] || fail "no item component reports"
+USES='["minecraft:consumable","minecraft:food","minecraft:use_remainder","minecraft:equippable","minecraft:glider","minecraft:death_protection","minecraft:jukebox_playable","minecraft:instrument","minecraft:blocks_attacks","minecraft:kinetic_weapon","minecraft:piercing_weapon"]'
+{
+    echo "# Default components of 26.3 items that give them a use (scripts/gen-registries.sh; do not edit)."
+    echo "# Format: item component component ... (without the minecraft: prefix)"
+    for f in "$COMPS"/*.json; do
+        jq -r --arg id "$(basename "$f" .json)" --argjson uses "$USES" \
+            '[.components | keys[] | select(. as $k | $uses | index($k))] | map(sub("^minecraft:"; ""))
+             | select(length > 0) | $id + " " + join(" ")' "$f"
+    done | LC_ALL=C sort
+} >"$OUT_DIR/item_uses.txt"
+(( $(wc -l <"$OUT_DIR/item_uses.txt") > 50 )) || fail "item_uses.txt is suspiciously short"
 # Biomes are a data-driven registry: list the vanilla data pack inside the versioned jar.
 INNER="$(ls "$SERVER_DIR"/versions/*/server-*.jar | head -n1)"
 unzip -Z1 "$INNER" 'data/minecraft/worldgen/biome/*.json' \

@@ -216,6 +216,14 @@ Verdict: fades and black screens are **doable with tricks**. Letterboxing is **n
 
 Verdict: **easy**, with no experimental warning. Inline dialogs are the main UI and chat links the fallback.
 
+**Implemented** for `choose` (2026-11-29; docs/SCRIPT.md, "Choices"; field names checked in the jar,
+minecraft-tech.md §20): the dialog goes to the chooser only (not everyone near the speaker, as
+LANGUAGE.md §11 settled), `pause:false`, a "Later" exit action (also run by Escape:
+`ButtonListDialog.onCancel` is the exit action) that moves the options to clickable chat. Inline
+definitions are decoded when the function loads, so the smoke test catches a malformed one; the
+screen itself, the buttons running `/trigger` without a confirmation prompt, and Escape still need a
+client.
+
 ---
 
 ## 3. Per-area atmosphere and fog

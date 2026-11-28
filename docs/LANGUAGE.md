@@ -358,7 +358,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   a component like any other, and there is one, so its state is effectively global. For an entity
   inside a `<spawner>`, handlers run per spawned entity. All state is shared by the whole party.
 - **Events**: elements fire `talk`, `use`, `enter`, `leave`, `spawn`, `hurt`, `death`, `tick`
-  (period set by `tick={1s}`); quests and steps fire `started`, `done`. `start` is broadcast to
+  (period set by `tick={1s}`), and a `<pickup>` fires `pickup` when taken (it bubbles like an
+  `emit`); quests and steps fire `started`, `done`. `start` is broadcast to
   every component with an `on start`. Custom events: `emit name(value);`.
 - **An explicit `emit` always leaves its component**: it arrives at the element where the component
   was placed, in the parent component's markup (`<wayshrine on:lit={cleanse}/>`), and bubbles up
@@ -709,11 +710,23 @@ see §8):
   a road climbing onto it), and should look less geometric (rule of cool: a lighthouse on a stack
   is fine). The outer rim and partial locality are fine.
 - Quests: steps are **sequential by default**; `advance()` completes the active step. The quest
-  log must be visible (players should see their quests and current steps).
+  log must be visible (players should see their quests and current steps). **Applied**
+  (docs/SCRIPT.md, "Quests"): only the first unfinished step is active and only its `done` is
+  watched; `complete()` finishes the quest; the log is a sidebar of running quests and their
+  active steps, chat lines on start/step/completion, and `/trigger quests` listing every quest.
 - Runtime: dialogue a little faster; natural mob spawning off; custom items don't keep their base
   item's use (you can drink "Lamp Oil"); written books readable; `<pickup>` implemented; NPCs that
   shouldn't wander don't (Biscuit), and entity methods (`teleport_to`...) work; the finale works
-  (needs `choose`, entity events, entity methods).
+  (needs `choose`, entity events, entity methods). **Applied** (docs/SCRIPT.md): dialogue
+  (0.5 s + 25 characters a second, at most 8 s); `spawn_mobs` off; items keep their base
+  item's behaviour unless switched off (user correction: opt-out, not opt-in): new item
+  attributes `consumable={false}` (can't be eaten or drunk: `<honey_bottle name="Lamp Oil"
+  consumable={false}>`) and `equippable={false}` (can't be worn); no `placeable`, since block
+  items can't be placed in adventure mode anyway; written books get their title, author and
+  pages (long pages split); `<pickup>` (an item display with a click box; taking it gives by
+  `share` and fires `pickup`, a new built-in element event); `choose` (a dialog for the
+  chooser, `--choices chat` for clickable chat; nothing is chosen if the chooser leaves). Not
+  yet: NPCs that shouldn't wander, entity events and methods (another task).
 - Structures: finish the remaining placeholders (`thicket`...); fix stairs (no turning steps that
   need a jump, never an entry facing a wall); notice text wraps instead of overflowing; the
   chandler's counter must read the right way round (candles merged into it). `plaza` shape and

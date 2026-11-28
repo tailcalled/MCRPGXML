@@ -1,0 +1,164 @@
+# Default components of 26.3 items that give them a use (scripts/gen-registries.sh; do not edit).
+# Format: item component component ... (without the minecraft: prefix)
+apple consumable food
+baked_potato consumable food
+beef consumable food
+beetroot consumable food
+beetroot_soup consumable food use_remainder
+black_carpet equippable
+black_harness equippable
+blue_carpet equippable
+blue_harness equippable
+bread consumable food
+brown_carpet equippable
+brown_harness equippable
+carrot consumable food
+carved_pumpkin equippable
+chainmail_boots equippable
+chainmail_chestplate equippable
+chainmail_helmet equippable
+chainmail_leggings equippable
+chicken consumable food
+chorus_fruit consumable food
+cod consumable food
+cod_bucket food
+cooked_beef consumable food
+cooked_chicken consumable food
+cooked_cod consumable food
+cooked_mutton consumable food
+cooked_porkchop consumable food
+cooked_rabbit consumable food
+cooked_salmon consumable food
+cookie consumable food
+copper_boots equippable
+copper_chestplate equippable
+copper_helmet equippable
+copper_horse_armor equippable
+copper_leggings equippable
+copper_nautilus_armor equippable
+copper_spear kinetic_weapon piercing_weapon
+creeper_head equippable
+cyan_carpet equippable
+cyan_harness equippable
+diamond_boots equippable
+diamond_chestplate equippable
+diamond_helmet equippable
+diamond_horse_armor equippable
+diamond_leggings equippable
+diamond_nautilus_armor equippable
+diamond_spear kinetic_weapon piercing_weapon
+dragon_head equippable
+dried_kelp consumable food
+elytra equippable glider
+enchanted_golden_apple consumable food
+glow_berries consumable food
+goat_horn instrument
+golden_apple consumable food
+golden_boots equippable
+golden_carrot consumable food
+golden_chestplate equippable
+golden_helmet equippable
+golden_horse_armor equippable
+golden_leggings equippable
+golden_nautilus_armor equippable
+golden_spear kinetic_weapon piercing_weapon
+gray_carpet equippable
+gray_harness equippable
+green_carpet equippable
+green_harness equippable
+honey_bottle consumable food use_remainder
+iron_boots equippable
+iron_chestplate equippable
+iron_helmet equippable
+iron_horse_armor equippable
+iron_leggings equippable
+iron_nautilus_armor equippable
+iron_spear kinetic_weapon piercing_weapon
+leather_boots equippable
+leather_chestplate equippable
+leather_helmet equippable
+leather_horse_armor equippable
+leather_leggings equippable
+light_blue_carpet equippable
+light_blue_harness equippable
+light_gray_carpet equippable
+light_gray_harness equippable
+lime_carpet equippable
+lime_harness equippable
+magenta_carpet equippable
+magenta_harness equippable
+melon_slice consumable food
+milk_bucket consumable use_remainder
+mushroom_stew consumable food use_remainder
+music_disc_11 jukebox_playable
+music_disc_13 jukebox_playable
+music_disc_5 jukebox_playable
+music_disc_blocks jukebox_playable
+music_disc_bounce jukebox_playable
+music_disc_cat jukebox_playable
+music_disc_chirp jukebox_playable
+music_disc_creator jukebox_playable
+music_disc_creator_music_box jukebox_playable
+music_disc_far jukebox_playable
+music_disc_lava_chicken jukebox_playable
+music_disc_mall jukebox_playable
+music_disc_mellohi jukebox_playable
+music_disc_otherside jukebox_playable
+music_disc_pigstep jukebox_playable
+music_disc_precipice jukebox_playable
+music_disc_relic jukebox_playable
+music_disc_stal jukebox_playable
+music_disc_strad jukebox_playable
+music_disc_tears jukebox_playable
+music_disc_wait jukebox_playable
+music_disc_ward jukebox_playable
+mutton consumable food
+netherite_boots equippable
+netherite_chestplate equippable
+netherite_helmet equippable
+netherite_horse_armor equippable
+netherite_leggings equippable
+netherite_nautilus_armor equippable
+netherite_spear kinetic_weapon piercing_weapon
+ominous_bottle consumable
+orange_carpet equippable
+orange_harness equippable
+piglin_head equippable
+pink_carpet equippable
+pink_harness equippable
+player_head equippable
+poisonous_potato consumable food
+porkchop consumable food
+potato consumable food
+potion consumable use_remainder
+pufferfish consumable food
+pufferfish_bucket food
+pumpkin_pie consumable food
+purple_carpet equippable
+purple_harness equippable
+rabbit consumable food
+rabbit_stew consumable food use_remainder
+red_carpet equippable
+red_harness equippable
+rotten_flesh consumable food
+saddle equippable
+salmon consumable food
+salmon_bucket food
+shield blocks_attacks equippable
+skeleton_skull equippable
+spider_eye consumable food
+stone_spear kinetic_weapon piercing_weapon
+suspicious_stew consumable food use_remainder
+sweet_berries consumable food
+totem_of_undying death_protection
+tropical_fish consumable food
+tropical_fish_bucket food
+turtle_helmet equippable
+white_carpet equippable
+white_harness equippable
+wither_skeleton_skull equippable
+wolf_armor equippable
+wooden_spear kinetic_weapon piercing_weapon
+yellow_carpet equippable
+yellow_harness equippable
+zombie_head equippable

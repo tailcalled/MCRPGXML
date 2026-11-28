@@ -20,8 +20,8 @@ use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
 
 /// Events every element can fire.
-pub const ELEMENT_EVENTS: [&str; 8] = [
-    "talk", "use", "enter", "leave", "spawn", "hurt", "death", "tick",
+pub const ELEMENT_EVENTS: [&str; 9] = [
+    "talk", "use", "enter", "leave", "spawn", "hurt", "death", "tick", "pickup",
 ];
 /// Events quests and steps fire.
 pub const QUEST_EVENTS: [&str; 2] = ["started", "done"];

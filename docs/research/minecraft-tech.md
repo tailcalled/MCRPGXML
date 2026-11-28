@@ -1201,3 +1201,69 @@ and `Xp` load as written (`data get entity` shows them; fields equal to their de
 them); `execute in minecraft:overworld run summon <id> <x y z> <data>` with `Tags`, `CustomName`,
 `NoAI`; `execute in minecraft:overworld if loaded <x y z>`; `kill @e[tag=...]` (a named mob's
 death is logged as "<name> was killed", hence the move below the world first).
+
+## 20. Quest log, choices, books, item uses, pickups (2026-11-29) [JAR, SERVER]
+
+For the first play-test's runtime fixes (docs/SCRIPT.md, "Quests", "Choices", "Items",
+"Pickups"). [JAR]: read-only `javap -c -p -constants` of the 26.3 server classes and the data
+generator's reports (`--reports`: `commands.json`, `minecraft/components/item/*.json`).
+[SERVER]: `scripts/smoke-test.sh --map tests/maps/runtime_probe.rml` (the command is in
+docs/SCRIPT.md, "Testing"), every check passing with a clean log.
+
+- **Game rule** `spawn_mobs` (was `doMobSpawning`): `GameRules.SPAWN_MOBS`, read by
+  `ServerChunkCache` before natural spawning; `spawn_monsters` is a separate rule. [SERVER:
+  `gamerule spawn_mobs` reads 0 from our level.dat.]
+- **Sidebar**: `scoreboard objectives add <obj> <criteria> <display component>`, `objectives
+  modify <obj> numberformat blank`, `objectives setdisplay sidebar <obj>`, `players display name
+  <holders> <obj> <component>`, `players reset * <obj>` (`commands.json`; `ScoreboardCommand`).
+  Holders starting with `#` never show in the sidebar; ours are tree paths. [SERVER: all load
+  and set the scores the probe expects.] How it looks: needs a client.
+- **Triggers**: `scoreboard objectives add <obj> trigger`, `scoreboard players enable <targets>
+  <obj>`; `/trigger <obj> set <n>` works for any player only while enabled and disables it
+  again (`TriggerCommand`: `commands.trigger.failed.unprimed`). Selector `@a[scores={obj=1..}]`.
+- **Inline dialogs**: `dialog show <players> <dialog>`, `dialog clear <players>`
+  (`commands.json`: `minecraft:dialog` argument). `ResourceOrIdArgument.parse` decodes an inline
+  SNBT definition with the dialog codec while the function is parsed, so a bad definition is
+  a load error [SERVER: ours load]. Fields: `CommonDialogData` `title`, `external_title`, `body`,
+  `inputs`, `can_close_with_escape`, `pause`, `after_action` (`close`, `none`,
+  `wait_for_response`); types `notice confirmation multi_action dialog_list server_links`;
+  `MultiActionDialog` `actions` (non-empty), `exit_action`, `columns`; `ActionButton` = label
+  (`CommonButtonData` `label`, `tooltip`, `width`) + `action`; `PlainMessage` `contents`,
+  `width`. A static action is a click event: `{type:"minecraft:run_command", command:"..."}`
+  (`ClickEvent$RunCommand` has one field, `command`). `ButtonListDialog.onCancel()` is
+  `exitAction().flatMap(action)`: closing a multi-action dialog with Escape runs its exit
+  action (the client's screen calls it; UNVERIFIED in a client).
+- **Chat links**: style key `click_event` with `{action:"run_command", command:"/trigger ..."}`
+  (`Style$Serializer` keys: `bold click_event color font hover_event insertion italic
+  obfuscated shadow_color strikethrough underlined`). Whether the client wants the leading `/`
+  in a dialog's command and in a chat link: we follow rpg-runtime.md §2 (dialog without, chat
+  with); UNVERIFIED in a client.
+- **Written books**: `minecraft:written_book_content` = `WrittenBookContent`: `title` (a
+  `Filterable<String>` of `Codec.string(0, 32)`: at most 32 characters, required), `author`
+  (string, required), `generation` (0..3, default 0), `pages` (list of `Filterable<Component>`,
+  each page's JSON at most 32767 characters; default empty), `resolved` (default false).
+  `Filterable.codec` is `{raw, filtered?}` with the bare value as an alternative: we write bare
+  strings, the game saves `{raw:"..."}` [SERVER: `if data block ... pages:[{raw:"The first
+  page."}]` holds]. A string tag is a literal text component in 26.x NBT. Opening and reading
+  the book: needs a client.
+- **Removing a default component**: `DataComponentPatch` keys with a `!` prefix and a unit value:
+  `"!minecraft:consumable":{}` in NBT, `item[!minecraft:consumable]` in an item argument.
+  Removing one the item doesn't have is normalised away. [SERVER: the chest's oil keeps
+  `"!minecraft:consumable":{}`; an item display's item keeps `"!minecraft:food"`.] `Item.use`
+  starts from the `consumable` component, so a honey bottle without it can't be drunk (needs
+  a client to see).
+- **Use components** (data generator, `data/26.3/item_uses.txt`): 162 items have one of
+  `consumable food use_remainder equippable glider death_protection jukebox_playable instrument
+  blocks_attacks kinetic_weapon piercing_weapon`; e.g. honey_bottle `consumable food
+  use_remainder`, glow_berries `consumable food`, potion `consumable use_remainder`, shield
+  `blocks_attacks equippable`, elytra `equippable glider`, goat_horn `instrument`, iron_spear
+  `kinetic_weapon piercing_weapon`. Every item also has `use_effects` and `attack_animation`
+  (not uses). Ender pearls, bows, buckets and the like act from their item class, not a component.
+- **Other item components** we write: `minecraft:rarity` (`common uncommon rare epic`),
+  `minecraft:enchantment_glint_override` (bool), `minecraft:max_stack_size` (1..99; not with
+  `max_damage`) [SERVER: `max_stack_size:8` loads].
+- **Item displays**: `Display$ItemDisplay` `item` (an item stack), `item_display` (an
+  `ItemDisplayContext`: `none thirdperson_* firstperson_* head gui ground fixed on_shelf`);
+  `Display` `billboard` (`fixed vertical horizontal center`), `transformation`, `brightness`,
+  `view_range`, `shadow_radius`... [SERVER: our pickup's display loads with its tags and item,
+  and `kill @e[tag=...]` removes it and its interaction box without a log line.]

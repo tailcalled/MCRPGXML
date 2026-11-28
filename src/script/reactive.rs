@@ -256,7 +256,8 @@ impl<'a> Compiler<'a> {
             if let Some(t) = self.self_clicks.get(&p) {
                 ent.tags.push(t.clone());
             }
-            out.push(cmd::when(&guard(self, &e.within), &cmd::summon(&ent)));
+            let g = format!("{}{}", guard(self, &e.within), self.not_taken(&p));
+            out.push(cmd::when(&g, &cmd::summon(&ent)));
         }
         let boxes: Vec<_> = self
             .reactive_clicks
@@ -266,7 +267,8 @@ impl<'a> Compiler<'a> {
             .collect();
         for (within, b) in boxes {
             let ent = b.entity(&names.ns, 0);
-            out.push(cmd::when(&guard(self, &within), &cmd::summon(&ent)));
+            let g = format!("{}{}", guard(self, &within), self.not_taken(&b.path));
+            out.push(cmd::when(&g, &cmd::summon(&ent)));
         }
         out
     }

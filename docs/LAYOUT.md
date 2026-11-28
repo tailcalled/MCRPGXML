@@ -91,7 +91,8 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 | a component with markup and `fn build` | its blocks, with its markup children at its marks (`at="hearth"`) or packed beside it |
 | a reactive `{% if %}` (`Switch`) | one item: its initial case packed in rows, in a footprint as large as its largest case (see "Reactive footprints") |
 | a placeholder component | its children packed in rows next to a marker, inside a one-block margin; at least `size` (and `length` along x) if given |
-| `<spawner>`, `<pickup>` | a marker naming what they hold (runtime machinery comes with the script compiler) |
+| `<spawner>` | a marker naming what it holds (runtime machinery comes with the script compiler) |
+| `<pickup>` | a one-block entity: an item display with a click box (docs/SCRIPT.md, "Pickups") |
 
 **An area** is `length` blocks along its road (x) by a width (z) that fits its children; the road
 (3 wide) runs along its middle. Its children are:
@@ -338,7 +339,7 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 - `at` knows an area's `center`, `edge`, `corner`, `road_entry`, `road_exit`, the `anchor`
   and `cluster` spots, and the marks of builds.
 - A `build` component without markup drops the children it is given (nowhere to put them).
-- Written books get no pages; villagers no profession; spawners and pickups are markers.
+- Spawners are markers.
 
 ## Open questions
 

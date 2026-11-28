@@ -26,7 +26,10 @@ leads back to its source element, and the same sources always give the same name
 | Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
-| Quest functions | `<quest path>.check`, `.start`, `.complete`; `<step path>.complete` | |
+| Quest functions | `<quest path>.check`, `.start`, `.advance`, `.complete`, `.log`; `<step path>.complete`, `.try`; `quests/log` (the sidebar), `quests/show` (`/trigger quests`) | |
+| Quest log | objective `<ns>.log` (the sidebar; holders `<quest path>`, `<quest path>/step`), trigger `quests` | `tiny_hollow.log` |
+| `choose` | trigger `<ns>.choice`, `<ns>.chooser` (on players); pieces `<fn>.option<n>`, `.choice<n>` (the wait), `.choices<n>` (chat lines) | |
+| Pickups | `#<pickup path>.taken` in `<ns>.state`; `<pickup path>.click` | |
 | Function variables | `#<function path>.<name>` in `<ns>.var` (`let`s, params, `ret`); `#<function path>.<param>.arg` (an argument on its way to a new frame) | |
 | Frame runtime variables | `#sys.<name>` in `<ns>.var` (`frames`, `now`, `status`, `pc`, `ticks`, `new`, `fids`, `pids`...) | `#sys.frames` |
 | Frame fields | objectives `<ns>.fid`, `.pid` (also on players), `.caller`, `.pc`, `.wake`, `.unit`, `.join`, `.r1`, `.r2`... (saved variables) | `tiny_hollow.wake` |
@@ -80,6 +83,8 @@ are left out).
   function, with the emitted values computed once beforehand. A handler taking an element
   gets the element the event came from (the emitting component's placement).
 - **Quest `done`**: `on:done={f}` on a step or quest runs when it completes.
+- **`pickup`**: right-clicking a `<pickup>` picks it up (see Pickups); the event goes to
+  `on:pickup` bindings on it and around it, and on outward like an `emit`.
 - `enter`, `leave`, `tick`, `spawn`, `hurt`, `death` are **not supported yet**: a warning at
   the binding, and the handler never runs.
 
@@ -121,8 +126,11 @@ server by the smoke test below).
 - `emit x(v);`: see Events.
 - `speaker: "line";` (dialogue) sends the line in chat to every player within 32 blocks of the
   speaker (`[speaker name]: line`; the name is the element's `name`, else its ref or id; a quoted
-  speaker name speaks from the component's position), then waits for it to be read: one second
-  plus a tick per character, at most ten seconds.
+  speaker name speaks from the component's position), then waits for it to be read: half a
+  second plus 4/5 of a tick per character (25 characters a second), at most eight seconds; a
+  100-character line waits 4.5 s (`stmt::read_ticks`; before the first play-test it was one
+  second plus a tick per character, at most ten).
+- `choose { ... }`: see Choices.
 - `let x = e;` gives `x` a score (`#<fn>.x`, `#<fn>.x-2` for a second `x`); a `let` of an
   element or of constant text is known at compile time instead.
 - Assignments: `=`, `+=`, `-=` to state or `let`s.
@@ -294,6 +302,35 @@ that is *not* an item component's stack (`<emerald name="Coin"/>` placed plainly
 vanilla emerald, but the stacks of `component coin() { <emerald .../> }` are coins, not
 emeralds).
 
+**An item keeps its base item's behaviour unless it switches it off** (user, after the first
+play-test, where "Lamp Oil" on a honey bottle could be drunk): a custom sword still cuts, custom
+food is still eaten. On the item element (in an item component, its root item):
+`consumable={false}` means it can't be eaten or drunk (`<honey_bottle name="Lamp Oil"
+consumable={false}>`): the stack removes the base's `consumable`, `food` and `use_remainder`;
+`equippable={false}` means it can't be worn: `equippable` and `glider`. Only components the
+base item has by default are removed; which item has which comes from the data generator
+(`data/26.3/item_uses.txt`, written by `scripts/gen-registries.sh` from its per-item component
+reports, which also lists the uses no attribute switches off yet: `death_protection`,
+`jukebox_playable`, `instrument`, `blocks_attacks`, `kinetic_weapon`, `piercing_weapon`). In
+NBT a removed component is `"!minecraft:consumable":{}`, in an item argument
+`[!minecraft:consumable]`. Checked against the 26.3 jar: `Item.use` starts with the
+`consumable` component, so without it a honey bottle does nothing. There is no `placeable`:
+in adventure mode a block item can only be placed on blocks its `can_place_on` lists, and ours
+list none, so the lantern or glow berries are never placed. Behaviour built into an item's code
+rather than a component (throwing an ender pearl, shooting a bow, emptying a bucket) can't be
+switched off this way. Two attributes, one per behaviour a map wants to stop, read more
+naturally than one general `usable`, and say what is switched off.
+
+**Looks**: `rarity` (if not `common`) is `minecraft:rarity`, `glint` is
+`minecraft:enchantment_glint_override`, `stack={8}` is `minecraft:max_stack_size` (1..99).
+
+**Written books** (`<written_book title=".." author="..">` with `<page>` children) get
+`minecraft:written_book_content`: `{title, author, pages:[...]}`, each page a text component
+(plain text). A page longer than 200 characters is split into several at spaces (a page shows
+about 14 lines of 19 characters); titles are cut to 32 characters, the most the game accepts.
+Without `author` the book has an empty author. Written plain, the game saves titles and pages
+as `{raw:"..."}` (its "filterable" form), which is what `/data` shows.
+
 **Checks** (each is one command; the predicate syntax is in minecraft-tech.md §18):
 
 | Source | Means | Command |
@@ -350,8 +387,38 @@ everywhere. A param of the element that depends on runtime state, or on a local,
 `party.give` is `give @a ...`. `has`, `count`, `holds` and `take` take only an item type: an
 element there is a checker error explaining that they match by identity.
 
-Not done yet: `party.any(..., holding:)`, `party.near(...)` as a receiver, and pickups and drops
-(not realized yet; when they are, they use `crate::items` and so get the tag).
+Not done yet: `party.any(..., holding:)`, `party.near(...)` as a receiver, and drops (not
+realized yet; when they are, they use `crate::items` and so get the tag). Pickups: see below.
+
+## Pickups
+
+`<pickup>` is an item lying in the world (`<pickup><glowcap count={2}/></pickup>`;
+`look="glow_lichen"` shows that block's item instead of the first item). Layout places it as a
+one-block entity; realize draws an `item_display` there showing the item as it looks on the
+ground (`item_display:"ground"`, turning to face the viewer like a dropped item,
+`billboard:"vertical"`, a quarter block up), and the script compiler puts a click box over it
+(an 0.8-block `interaction`, the same advancement mechanism as `use`; both carry the click
+tag). Right-clicking it runs `<pickup>.click` as the player:
+
+1. once only: `#<pickup>.taken` in `<ns>.state` (a second click, or a second player, gets nothing);
+2. the item display and the click box are removed (`kill @e[tag=<click tag>]`; display and
+   interaction entities leave no puff or drops);
+3. each item is given by its `share`: `"each"` (the default) to every online player, `"one"` to
+   the player who picked it up (one random player when the server runs it);
+4. the player sees "Picked up: <names>" on the action bar;
+5. `use` handlers bound to the pickup run, then the `pickup` event: `on:pickup` bindings on the
+   pickup and on the elements around it in its component's markup, that component's `on
+   pickup` members, and on outward with `bubble pickup;` (like an `emit`).
+
+A pickup in a reactive `{% if %}` comes and goes with its case (as an entity), and isn't
+summoned again once taken.
+
+Why not a dropped `item` entity (no despawn, no pickup delay)? Picking one up is the game's
+own code: it fires nothing a datapack can hook per item, gives the stack to whoever touches it
+first (so `share="each"` couldn't work), and the item can be knocked about by explosions or
+water, burn, or merge with others. A display with a click box stays where layout put it.
+**Needs a client**: that the click box takes the right-click (as for `use`), how the item
+looks.
 
 ## Built-ins
 
@@ -359,34 +426,111 @@ Supported: `party.say(text)` (chat to everyone), `player.actionbar(text)`, `part
 subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spread:)` at an
 element's position (constant volume, pitch, count, spread; particles that need options are a
 warning), `party.checkpoint(at)`, `command("...")` (a constant raw command), `quest.start()`,
-`quest.complete()`, `chance(p)`, reading `#quest.done/.started/.active` and `#quest.step.done/
-.active`, the item checks, takes and gifts (`player.holds/has/count/take/give`,
-`party.has/count/take/give`; see Items).
+`quest.advance()`, `quest.complete()`, `chance(p)`, reading `#quest.done/.started/.active` and
+`#quest.step.done/.active`, the item checks, takes and gifts (`player.holds/has/count/take/give`,
+`party.has/count/take/give`; see Items), `choose` (see Choices).
 
 `party.checkpoint(at)` sets every online player's spawn point to the road spot nearest the
 element (elements are often solid; the road always has room to stand) and records it in
 `#checkpoint`; players who join later are placed there. A checkpoint is reused when two
 elements share the spot.
 
-Not supported yet (a warning; the statement is left out): `choose`, `cutscene`,
+Not supported yet (a warning; the statement is left out): `cutscene`,
 `party.near`, `party.any`, `party.fade_out/in`, `party.effect`, entity and room methods
 (`walk_to`, `show_name`, `lock_doors`...), entity fields (`.health`), `spawn_near`,
-`quest.advance/hint`, runtime `|` choices, lists, text state. A left-out statement is a comment
+`quest.hint`, runtime `|` choices, lists, text state. A left-out statement is a comment
 in the generated function too. Note that leaving out an `if` whose condition is unsupported
 leaves out its branches as well, including guard clauses like `if boss.health < 160 { ... }`.
 
 ## Quests
 
 Each quest has `#<quest>.started` (from `active`, or `quest.start()`) and `#<quest>.done`;
-each step `#<step>.done`. A step's `done={...}` is a value expansion computed (usually a
-residual reading state). The compiler knows every assignment to state, so instead of polling,
-each assignment to a score some `done` reads calls that quest's `.check`, which completes each
-step whose condition holds (once) and then the quest when all its steps are done. Completing
-a step re-checks the quests that read it. On load every check runs once. The quest log is
-chat for now: `[<quest title>] Done: <step text>`, `Quest complete: <title>`, `New quest: <title>`.
-A step whose `done` reads inventories (`party.has(...)`) is polled once a second instead, and a
-completed quest gives its `<reward>` items (see Items). A `done` reading something the runtime
-can't watch yet (an entity's `health`) is a warning: that step never completes by itself.
+each step `#<step>.done`.
+
+**Steps are sequential** (LANGUAGE.md decision log, first full play-test): only the first step
+that isn't done is *active* (`#q.step.active`: the quest runs, the step before it is done and it
+isn't), and a step's `done={...}` condition is only checked while its step is active. A
+condition that holds early (the cat already found when Pip asks) completes its step as soon as
+the step becomes active. `quest.advance()` completes the active step (nothing if the quest
+isn't running); `quest.complete()` finishes the quest (its rewards, its `on:done`), leaving the
+steps that weren't done as they are. The last step done completes the quest.
+
+A step's `done={...}` is a value expansion computed (usually a residual reading state). The
+compiler knows every assignment to state, so instead of polling, each assignment to a score
+some `done` reads calls that quest's `.check`, which completes the active step if its condition
+holds; completing a step calls the check again (the next step may already hold) and re-checks
+the quests that read the step. On load every check runs once. A step whose `done` reads
+inventories (`party.has(...)`) is polled once a second instead (its quest's check, and the
+condition only while the step is active: a condition needing commands of its own goes in
+`<step>.try`), and a completed quest gives its `<reward>` items (see Items). A `done` reading
+something the runtime can't watch yet (an entity's `health`) is a warning: that step never
+completes by itself.
+
+**The quest log** is shared by the party, like all quest state:
+- **The sidebar** (objective `<ns>.log`, numbers hidden with `numberformat blank`, shown with
+  `setdisplay sidebar`): two lines per running quest, its title (gold) and ` - <active step>`,
+  `main` quests first, then in source order. Holders are the quest's path and `<path>/step`
+  with a `scoreboard players display name`. `<ns>:quests/log` redraws it (`reset *`, then each
+  running quest's `<quest>.log`) after every start, step and completion, and on load. The
+  sidebar shows 15 lines: 7 running quests.
+- **Chat**: `New quest: <title>  (/trigger quests)` and `[<title>] Next: <first step>` when a
+  quest starts, `[<title>] Done: <step>` and `[<title>] Next: <next step>` when a step is done,
+  `Quest complete: <title>`. An `active` quest is running from the start, so it only shows in
+  the sidebar.
+- **`/trigger quests`** (an objective named just `quests`, since players type it): every quest
+  started so far, with `[x]` for steps done and `[ ]` for the active one, in the player's chat
+  only. The tick function enables the trigger for every player and runs `<ns>:quests/show` as
+  any player who used it (one selector per tick).
+
+A dialog screen or a book as the quest log would need registry content (a `dialog` in the
+datapack, which marks it experimental) or a book rewritten on every change and handed out;
+the sidebar is always visible and costs nothing per tick.
+
+## Choices
+
+`choose { "Option" => stmt, "Other" if cond => { ... }, }` (LANGUAGE.md §10, §11; `src/script/
+choose.rs`) offers its options to the player who started the call (the *chooser*) only, and
+the call waits (on its frame, so the function can wait) until they pick one; then that
+option's body runs and the function goes on after the `choose`.
+
+- **A dialog screen** (the default): `dialog show @s {type:"minecraft:multi_action",...}` with
+  the definition inline, so the datapack has no `dialog` registry entry and no experimental
+  warning (research rpg-runtime.md §2). One button per option; the title is the speaker of the
+  last dialogue line before the `choose` in that function, the body that line (when it is
+  plain text). `pause:false`, so singleplayer doesn't pause. A footer button "Later" (also what
+  Escape does: a multi-action dialog's cancel action is its exit action [JAR
+  `ButtonListDialog.onCancel`]) closes the screen and puts the options in the chooser's chat
+  instead, where they stay clickable: a closed screen never strands the conversation.
+- **Clickable chat** (`rmlc build --choices chat`): a gray "Choose:" and one `[Option]` line
+  per option, each with a `click_event` running the trigger.
+- **Conditions**: an option whose `if` doesn't hold isn't shown. A dialog is emitted per
+  combination of the conditional options (each condition computed once into a temporary;
+  at most 4 conditional options, else the options go to chat). An answer counts only if its
+  option's condition still holds when it arrives (otherwise the chooser is asked again). With
+  no option shown, nothing is chosen.
+- **Answers** come back through `/trigger <ns>.choice set <n*100+i>`: `n` numbers the `choose`
+  statements of the map, `i` the option (1-based; 0 is "Later"), so a click on an old line of
+  another `choose` is ignored. Any player may run `/trigger` once it is enabled for them
+  (`scoreboard players enable`), with no operator rights and no confirmation screen (research
+  §2). Showing the options enables it for the chooser and sets their `<ns>.chooser` score to the
+  waiting frame's id (`#sys.fid`, copied from the frame in `.resume` for units with a
+  `choose`). The call then checks every tick (like a `wait until`): the chooser's score, each
+  option's condition, and re-enables the trigger (using it disables it).
+- **When there is nothing to wait for** (decided here): if the call has no player (it was
+  started by the server, `on start`, or its player had left), if the chooser leaves the game
+  while it waits, or if a newer `choose` takes the chooser over (their `<ns>.chooser` names
+  another frame: they started another conversation), `choose` picks nothing and the call goes
+  on after it, as a call goes on without its player after a `wait`. There is **no timeout**: a
+  chooser who is online can always still answer (from the screen, or from chat after "Later").
+  An author who wants a fallback writes an option for it ("Not yet.").
+- Option texts must be plain text (no `{...}`; a warning, and the `choose` is left out).
+
+Cost: while it waits, about 10 commands per tick per waiting `choose`, plus its conditions.
+**Needs a client**: that the screen shows and its buttons run `/trigger` without a
+confirmation screen, that Escape runs "Later", that chat links work, how it all looks. The
+smoke test only shows that every `dialog show` and chat line parses when the functions load
+(an inline dialog is decoded then [JAR `ResourceOrIdArgument`]) and that a `choose` run from the
+console goes on without a choice.
 
 ## Testing
 
@@ -408,6 +552,15 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
   `give` (types, elements, counts, the runtime-param error), the `share="one"` error, the
   checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map.
   The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
+- `src/script/runtime_tests.rs`: sequential steps (a later step's condition holding early,
+  `advance()`, `complete()`, `.active`), Pip's Biscuit quest (talking to Pip twice doesn't
+  finish it before the cat is found), the sidebar and `/trigger quests`, `choose` (the dialog
+  only for the chooser, waiting, conditions when shown and when answered, the chooser leaving,
+  a newer `choose` taking the chooser over, "Later" putting the options in chat, chat mode, no
+  player), pickups (item display, click box, `share`, the `pickup` event, once only), written
+  book pages, and the runtime probe. The interpreter models triggers (`scoreboard players
+  enable`, a player's `/trigger`, `Sim::answer` clicking an option), display names and the
+  sidebar.
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
   so it has no frame runtime; the probe below covers that on the server.
@@ -459,7 +612,8 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
       --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/plateau/village/area/pips_house/building/floor/room/pip/talk \
       --expect 'if entity @e[type=minecraft:cat,name="Biscuit"]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:iron_sword"}}]' \
-      --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]'
+      --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]' \
+      --expect 'if score last_lamplighter/map/emberwick/area/hill/plateau/village/area/pips_house/building/floor/room/pip/pip/biscuit/step last_lamplighter.log matches 1..'
   # Reactive entities, nested switch state, trades and give (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \
       --call reactive_probe:reactive_probe/begin \
@@ -478,7 +632,42 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{count:3,components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}},sell:{id:"minecraft:emerald"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] VillagerData{profession:"minecraft:toolsmith"}' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] {Xp:1}'
+  # Sequential steps, advance(), the sidebar, choose, pickups, books and undrinkable oil
+  # (tests/maps/runtime_probe.rml).
+  scripts/smoke-test.sh --map tests/maps/runtime_probe.rml \
+      --call runtime_probe:runtime_probe/ask --call runtime_probe:runtime_probe/second \
+      --call runtime_probe:runtime_probe/chore \
+      --call runtime_probe:runtime_probe/map/area/group/pickup.click \
+      --expect 'if score #runtime_probe.asked runtime_probe.state matches 1' \
+      --expect 'if score #runtime_probe.chose runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/errand/step.done runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/errand/step#2.done runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/chores/step.done runtime_probe.state matches 1' \
+      --expect 'if score #runtime_probe/map/chores/step#2.done runtime_probe.state matches 0' \
+      --expect 'if score runtime_probe/map/errand/step runtime_probe.log matches 4' \
+      --expect 'if score runtime_probe/map/chores/step runtime_probe.log matches 2' \
+      --expect 'if score #runtime_probe.got runtime_probe.state matches 1' \
+      --expect 'if score #runtime_probe/map/area/group/pickup.taken runtime_probe.state matches 1' \
+      --expect 'unless entity @e[type=minecraft:item_display,tag=runtime_probe.use.runtime_probe.map.area.group.pickup]' \
+      --expect 'unless entity @e[type=minecraft:interaction,tag=runtime_probe.use.runtime_probe.map.area.group.pickup]' \
+      --expect 'if entity @e[type=minecraft:item_display,tag=runtime_probe.use.runtime_probe.map.area.pickup]' \
+      --expect 'if data entity @e[type=minecraft:item_display,limit=1,tag=runtime_probe.use.runtime_probe.map.area.pickup] item.components."!minecraft:food"' \
+      --expect 'if data block {chest} Items[{id:"minecraft:written_book",components:{"minecraft:written_book_content":{author:"Probe",pages:[{raw:"The first page."}]}}}]' \
+      --expect 'if data block {chest} Items[{id:"minecraft:honey_bottle",components:{"!minecraft:consumable":{},"minecraft:max_stack_size":8}}]' \
+      --expect 'if score #sys.frames runtime_probe.var matches 0'
   ```
+
+  Every map's smoke test also checks that natural mob spawning is off (`gamerule spawn_mobs`
+  is 0; the map's level.dat sets it). The runtime probe verifies on the server [SERVER] that
+  every quest-log command (`objectives add ... trigger`, `numberformat blank`, `setdisplay
+  sidebar`, `players display name`, `reset *`, `players enable`, the `scores=` selector), every
+  inline `dialog show` and chat link, the pickup advancement and the removed components load;
+  that steps are sequential and `advance()` completes the active one (the sidebar scores
+  follow); that a `choose` run from the console goes on without a choice; that a pickup's click
+  removes its display and box, sets `taken` and fires `on:pickup`; that a written book's
+  content and a removed `consumable` are stored as written. **Needs a client**: the dialog
+  screen and its buttons, chat links, reading the book, right-clicking a pickup, what the
+  sidebar looks like, and that the oil really can't be drunk.
 
   The reactive probe swaps a wolf for a cat (and the cat's click box) when a quest starts and
   makes a fox come and go with a state toggled three times; on the server this verifies [SERVER]
@@ -532,7 +721,14 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
    the server without being polled (from `on start`, or after its player left) still goes to a
    random player. `give(<x count={2}/>, 3)` gives 6 (three copies of the element). Narrowest
    readings.
-4. **Dialogue pacing**: 32-block radius, one second plus a tick per character. Easy to tune;
-   should a line wait for the *player* (click to continue) instead?
+4. **Dialogue pacing**: 32-block radius, half a second plus 25 characters a second, at most
+   8 s (faster since the first play-test). Easy to tune; should a line wait for the *player*
+   (click to continue) instead?
 5. **`start` timing**: on the first tick with a player online, as the server. A cutscene in
    `on start` will want it per joining player, or after a short delay.
+6. **`choose` without an answer** (see Choices): the chooser leaving, being taken over by a
+   newer `choose`, or no player at all means nothing is chosen and the call goes on after the
+   `choose`; there is no timeout, and closing the screen moves the options to chat rather than
+   ending the conversation. Should a `choose` with no answer end the whole call instead?
+7. **`quest.complete()`** leaves steps that weren't done as they are (no "Done" lines for
+   them, their `on:done` doesn't run). Narrowest reading.

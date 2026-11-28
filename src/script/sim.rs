@@ -36,6 +36,10 @@ pub struct Sim {
     pub tick_fns: Vec<String>,
     pub tick: u64,
     steps: usize,
+    /// `scoreboard players display name`: (holder, objective) -> text component.
+    pub display_names: BTreeMap<(String, String), String>,
+    /// Triggers a player may run (`scoreboard players enable`): (player, objective).
+    pub enabled: BTreeSet<(String, String)>,
 }
 
 /// Who runs a command.
@@ -79,6 +83,57 @@ impl Sim {
         self.players.push((name.to_string(), BTreeSet::new()));
         self.inventories.push(Vec::new());
         self.players.len() - 1
+    }
+
+    /// A player runs `/trigger <obj> set <value>`: only if it was enabled for them, and it is
+    /// disabled again (as the game does). Whether it ran.
+    pub fn trigger(&mut self, player: usize, obj: &str, value: i32) -> bool {
+        let h = self.players[player].0.clone();
+        if !self.enabled.remove(&(h.clone(), obj.to_string())) {
+            return false;
+        }
+        self.set(&h, obj, value);
+        true
+    }
+
+    /// A player clicks the option labelled `label` in the latest dialog or chat line that
+    /// offered it to them: runs its `/trigger <obj> set <v>`. Whether it ran.
+    pub fn answer(&mut self, player: usize, label: &str) -> bool {
+        let name = self.players[player].0.clone();
+        let quoted = format!("\"{label}\"");
+        let link = format!("[{label}]\"");
+        let found = self.log.iter().rev().find_map(|l| {
+            let rest = l.strip_prefix(&format!("{name}: "))?;
+            let at = rest.find(&quoted).or_else(|| rest.find(&link))?;
+            let after = &rest[at..];
+            let t = after.find("trigger ")?;
+            let w: Vec<&str> = after[t..].split([' ', '"']).collect();
+            // trigger <obj> set <v>
+            Some((w[1].to_string(), w[3].parse::<i32>().ok()?))
+        });
+        match found {
+            Some((obj, v)) => self.trigger(player, &obj, v),
+            None => false,
+        }
+    }
+
+    /// The sidebar of objective `obj`: each holder's display name (or name) as plain text,
+    /// highest score first.
+    pub fn sidebar(&self, obj: &str) -> Vec<String> {
+        let mut rows: Vec<(i32, String)> = self
+            .scores
+            .iter()
+            .filter(|((h, o), _)| o == obj && !h.starts_with('#'))
+            .map(|((h, o), v)| {
+                let shown = match self.display_names.get(&(h.clone(), o.clone())) {
+                    Some(t) => self.render(t),
+                    None => h.clone(),
+                };
+                (*v, shown)
+            })
+            .collect();
+        rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        rows.into_iter().map(|(_, t)| t).collect()
     }
 
     /// A player leaves (their scores stay, as in the game).
@@ -285,6 +340,11 @@ impl Sim {
                 !tags.is_some_and(|ts| ts.contains(t))
             } else if let Some(t) = a.strip_prefix("tag=") {
                 tags.is_some_and(|ts| ts.contains(t))
+            } else if let Some(s) = a.strip_prefix("scores={") {
+                let (o, r) = s.trim_end_matches('}').split_once('=').unwrap();
+                self.holder_of(w)
+                    .and_then(|h| self.score(&h, o))
+                    .is_some_and(|v| in_range(v, r))
             } else if let Some(t) = a.strip_prefix("type=") {
                 match w {
                     Who::Player(_) => t == "minecraft:player",
@@ -306,7 +366,27 @@ impl Sim {
         assert!(self.steps < MAX_STEPS, "too many commands (a loop?)");
         let w: Vec<&str> = line.split_whitespace().collect();
         match w.as_slice() {
-            ["scoreboard", "objectives", "add", ..] => Flow::Next(Some(1)),
+            ["scoreboard", "objectives", "add", ..]
+            | ["scoreboard", "objectives", "modify" | "setdisplay", ..] => Flow::Next(Some(1)),
+            ["scoreboard", "players", "display", "name", h, o, ..] => {
+                let text = line.splitn(7, ' ').nth(6).unwrap_or("").to_string();
+                let h = self.holder(h, who).unwrap();
+                self.display_names.insert((h, o.to_string()), text);
+                Flow::Next(Some(1))
+            }
+            ["scoreboard", "players", "reset", "*", o] => {
+                self.scores.retain(|(_, x), _| x != o);
+                self.display_names.retain(|(_, x), _| x != o);
+                Flow::Next(Some(1))
+            }
+            ["scoreboard", "players", "enable", sel, o] => {
+                for x in self.selector(sel, who) {
+                    if let Some(h) = self.holder_of(x) {
+                        self.enabled.insert((h, o.to_string()));
+                    }
+                }
+                Flow::Next(Some(1))
+            }
             ["scoreboard", "players", "set", h, o, v] => match self.holder(h, who) {
                 Some(h) => {
                     self.set(&h, o, v.parse().unwrap());
@@ -449,7 +529,7 @@ impl Sim {
             }
             ["execute", ..] => self.execute(&line["execute ".len()..], who),
             [
-                "tellraw" | "title" | "playsound" | "particle" | "spawnpoint" | "tp"
+                "tellraw" | "title" | "playsound" | "particle" | "spawnpoint" | "tp" | "dialog"
                 | "advancement",
                 ..,
             ] => {

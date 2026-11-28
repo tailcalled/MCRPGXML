@@ -24,6 +24,11 @@ scoreboard objectives add tiny_hollow.state dummy
 scoreboard players set #loaded tiny_hollow.state 1
 # Runtime scripts (docs/SCRIPT.md): function variables and temporaries.
 scoreboard objectives add tiny_hollow.var dummy
+# The quest log (docs/SCRIPT.md, "Quests"): a sidebar everyone sees, and /trigger quests.
+scoreboard objectives add tiny_hollow.log dummy ["",{"text":"Quests","color":"gold"}]
+scoreboard objectives modify tiny_hollow.log numberformat blank
+scoreboard objectives setdisplay sidebar tiny_hollow.log
+scoreboard objectives add quests trigger "Quests"
 # Component state: set on first load only, so /reload keeps the game going.
 # state lamp_lit (map.rml:83)
 execute unless score #tiny_hollow.lamp_lit tiny_hollow.state = #tiny_hollow.lamp_lit tiny_hollow.state run scoreboard players set #tiny_hollow.lamp_lit tiny_hollow.state 0
@@ -32,9 +37,28 @@ execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state = #t
 execute unless score #tiny_hollow/map/first_light.done tiny_hollow.state = #tiny_hollow/map/first_light.done tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.done tiny_hollow.state 0
 execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state = #tiny_hollow/map/first_light/step.done tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light/step.done tiny_hollow.state 0
 function tiny_hollow:tiny_hollow/map/first_light.check
+function tiny_hollow:quests/log
+=== data/tiny_hollow/function/quests/log.mcfunction
+# Redraws the sidebar: each running quest's title and active step.
+scoreboard players reset * tiny_hollow.log
+execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/first_light.log
+return 1
+=== data/tiny_hollow/function/quests/show.mcfunction
+# As a player who ran /trigger quests: their quests in chat.
+scoreboard players set @s quests 0
+tellraw @s ["",{"text":"== Quests ==","color":"gold"}]
+execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run tellraw @s ["",{"text":"No quests yet.","color":"gray"}]
+execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run tellraw @s ["",{"text":"First Light","color":"green"},{"text":" (complete)","color":"gray"}]
+execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run tellraw @s ["",{"text":"First Light","color":"gold"}]
+execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run tellraw @s ["",{"text":"  [x] Light the lamp in the garden.","color":"gray"}]
+execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run tellraw @s "  [ ] Light the lamp in the garden."
+return 1
 === data/tiny_hollow/function/tick.mcfunction
 # Runs every tick (#minecraft:tick). Cheap: one selector over online players.
 execute as @a[tag=!tiny_hollow.placed] run function tiny_hollow:player/place
+# `/trigger quests`: every player may run it; it shows them their quests.
+scoreboard players enable @a quests
+execute as @a[scores={quests=1..}] run function tiny_hollow:quests/show
 === data/tiny_hollow/function/tiny_hollow/light.mcfunction
 # fn light (map.rml:85) of <tiny_hollow>
 # lamp_lit = true;  (map.rml:86)
@@ -43,32 +67,53 @@ function tiny_hollow:tiny_hollow/map/first_light.check
 # party.say("The lamp catches.");  (map.rml:87)
 tellraw @a "The lamp catches."
 return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light.advance.mcfunction
+# Quest "First Light": `advance()` completes the active step (nothing if it isn't running).
+execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return 0
+execute if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run return 0
+execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/step.complete
+return 0
 === data/tiny_hollow/function/tiny_hollow/map/first_light.check.mcfunction
-# Quest "First Light" (map.rml:58): complete the steps whose `done` holds, then the quest.
-# Called after every assignment to state a step reads.
+# Quest "First Light" (map.rml:58): complete the active step if its `done` holds; the quest once all are.
+# Called after every assignment to state a step reads. Steps are done in order: only the active one is checked.
 execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return 1
 execute if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run return 1
 # step "Light the lamp in the garden."
-execute if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/first_light/step.complete
+execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/first_light/step.complete
+# The last step is done: so is the quest.
 execute if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/first_light.complete
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/first_light.complete.mcfunction
-# Quest "First Light" is complete.
+# Quest "First Light" is complete (its last step, or `complete()`; steps not done stay so).
 execute if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run return 1
 scoreboard players set #tiny_hollow/map/first_light.done tiny_hollow.state 1
 tellraw @a ["",{"text":"Quest complete: ","color":"gold"},"First Light"]
+function tiny_hollow:quests/log
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light.log.mcfunction
+# The sidebar lines of the running quest "First Light".
+scoreboard players set tiny_hollow/map/first_light tiny_hollow.log 3
+scoreboard players display name tiny_hollow/map/first_light tiny_hollow.log ["",{"text":"First Light","color":"gold"}]
+execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run scoreboard players set tiny_hollow/map/first_light/step tiny_hollow.log 2
+execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run scoreboard players display name tiny_hollow/map/first_light/step tiny_hollow.log " - Light the lamp in the garden."
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/first_light.start.mcfunction
 # Quest "First Light" starts (quest.start()).
 execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return 1
 scoreboard players set #tiny_hollow/map/first_light.started tiny_hollow.state 1
-tellraw @a ["",{"text":"New quest: ","color":"gold"},"First Light"]
+tellraw @a ["",{"text":"New quest: ","color":"gold"},"First Light",{"text":"  (/trigger quests)","color":"gray"}]
+tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Next: ","color":"yellow"},"Light the lamp in the garden."]
 function tiny_hollow:tiny_hollow/map/first_light.check
+function tiny_hollow:quests/log
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/first_light/step.complete.mcfunction
-# Quest "First Light": the step "Light the lamp in the garden." is done.
+# Quest "First Light": the step "Light the lamp in the garden." is done (from its check or `advance()`).
+execute if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run return 1
 scoreboard players set #tiny_hollow/map/first_light/step.done tiny_hollow.state 1
 tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Done: ","color":"green"},"Light the lamp in the garden."]
+# The next step may already hold; the quest may be done.
+function tiny_hollow:tiny_hollow/map/first_light.check
+function tiny_hollow:quests/log
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.click.mcfunction
 # A player right-clicked <lamp_post> (map.rml:65); runs as that player.

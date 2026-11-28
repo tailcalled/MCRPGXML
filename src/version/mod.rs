@@ -129,6 +129,10 @@ pub mod rules {
     /// Weather changes (was `doWeatherCycle`).
     pub const ADVANCE_WEATHER: &str = "advance_weather";
     pub const MOB_GRIEFING: &str = "mob_griefing";
+    /// Natural mob spawning (was `doMobSpawning`) [JAR `GameRules.SPAWN_MOBS`, read by
+    /// `ServerChunkCache` before it runs the natural spawner]. Off in adventure maps: only the
+    /// map's own spawners make mobs. `/summon` and the map's scripts are not affected.
+    pub const SPAWN_MOBS: &str = "spawn_mobs";
     pub const SPAWN_PHANTOMS: &str = "spawn_phantoms";
     pub const SPAWN_PATROLS: &str = "spawn_patrols";
     pub const SPAWN_WANDERING_TRADERS: &str = "spawn_wandering_traders";
