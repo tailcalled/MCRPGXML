@@ -9,7 +9,7 @@ import "../lib/lamplight.rml";
 component underdelve() {
     // `underground` turns the route into a tunnel carved into the mountain that the map's
     // `edge` already put here. Children still follow the route in order.
-    <area underground palette={dwarf_stone} light="none" length={120~150}
+    <area underground style={dwarf_stone} light="none" length={120~150}
           gloom={if cleansed { 0.2 } else { 1.0 }}>
 
         <tunnel_mouth style={abandoned}>
@@ -25,22 +25,22 @@ component underdelve() {
         </tunnel>
 
         // The hub of the dungeon. The route leaves through its far side, which is underwater until drained.
-        // A <branch> hangs a side path off its parent instead of following the route.
+        // An <area> inside a site is a side path off it: the hall gets four short corridors.
         <hall ref="great_hall" size={31x23} height={14} pillars={2x4} flooded={!drained}>
-            <branch side="left">
+            <area side="left">
                 <valve_chamber valve={1}/>
-            </branch>
-            <branch side="right">
+            </area>
+            <area side="right">
                 <valve_chamber valve={2}>
                     <murk_shade count={3}/>
                 </valve_chamber>
-            </branch>
-            <branch side="left" depth={2}>
+            </area>
+            <area side="left" length={12}>
                 <foreman_office/>
-            </branch>
-            <branch side="right" depth={2}>
+            </area>
+            <area side="right" length={12}>
                 <valve_chamber valve={3} key={sluice_key}/>
-            </branch>
+            </area>
         </hall>
 
         <tunnel length={15~20} climb="rising">

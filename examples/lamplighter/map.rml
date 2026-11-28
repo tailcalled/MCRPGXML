@@ -21,7 +21,7 @@ component last_lamplighter() {
     // into an area). `edge` is the terrain that walls in the route; it keeps the map linear
     // without invisible walls.
     <map title="The Last Lamplighter" difficulty="normal"
-         edge="mountains" palette={hollowmere} time="dusk">
+         edge="mountains" style={hollowmere} time="dusk">
 
         // Quests are world content and live in the markup. They take no space; layout skips them.
         // A step completes by itself when its `done` condition becomes true (it is watched like any
@@ -56,6 +56,17 @@ component last_lamplighter() {
     on lit {
         lamps_lit += 1;
         party.title("The Murk recedes", subtitle: "{lamps_lit} of 4 lamps burn again");
+    }
+
+    // A walkthrough test compiles the whole map and plays it in the simulator, event by event.
+    // Movement isn't simulated: `p.talk(#mira)` fires the talk event as if the player walked there.
+    test "Mira hands over the lantern" {
+        let p = sim.join();
+        p.talk(#mira);
+        p.choose("We're going after him.");
+        p.take_all(#oswins_chest);
+        assert(#the_road_dark.lantern.done);
+        assert(p.has(oswins_lantern));
     }
 
     on ending(choice: Ending) {

@@ -65,7 +65,7 @@ component gulls_tooth() {
 
 // The lighthouse: a round tower. Floors are generated in a loop; the stairs spiral up through all of them.
 component lighthouse(floors: int = 4~5) {
-    <tower shape="round" radius={5} stairs="spiral" palette={lighthouse_white} style={ruined}>
+    <tower shape="round" radius={5} stairs="spiral" style={[lighthouse_white, ruined]}>
         <floor>
             <room>
                 <journal_page n={4} at="floor">"The beacon won't take oil any more. It wants

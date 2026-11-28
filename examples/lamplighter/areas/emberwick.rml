@@ -50,7 +50,8 @@ component emberwick() {
         </village>
 
         // Just past the gate, the gloom begins. <group> adds nothing to the world; it sets
-        // properties (and optionally a layout) for what's inside it.
+        // properties for what's inside it. Its default layout is "contents": its children join
+        // the parent's layout as if the group weren't there.
         <group gloom={0.7}>
             <thicket side="left" size={12x10}>
                 <lost_cat/>
@@ -201,9 +202,11 @@ component pip() {
 }
 
 component lost_cat() {
-    // `when` is reactive: the cat only exists once Pip has asked about it.
-    <cat ref="cat" name="Biscuit" variant="british_shorthair" sitting when={#biscuit.started}
+    // A reactive `if`: the cat only exists once Pip has asked about it.
+    {% if #biscuit.started %}
+    <cat ref="cat" name="Biscuit" variant="british_shorthair" sitting
          tick={10s} on:talk={found} on:tick={meow}/>
+    {% endif %}
 
     fn found() {
         if !#biscuit.find.active { return; }

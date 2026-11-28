@@ -11,48 +11,54 @@ inherit property gloom: real = 0.0;   // 0 = normal, 1 = drowned in fog
 // How the story ends. Used by Gull's Tooth (which emits it) and the map (which handles it).
 enum Ending { beacon, bell }
 
-// ===================== Palettes and styles =====================
-// A palette is a record of block roles. Components ask for roles (palette.wall), never block ids.
-palette hollowmere {
-    wall: "spruce_planks",
-    frame: "stripped_dark_oak_log",
-    roof: "deepslate_tile_stairs",
-    stone: "cobblestone",
-    floor: "spruce_planks",
-    trim: "dark_oak_planks",
-    post: "dark_oak_fence",
-    glass: "glass_pane",
-    path: "gravel",
+// ===================== Styles =====================
+// Properties can live in namespaces. The standard library declares the `palette.*` block roles
+// (palette.wall, palette.roof...), and any library may add to a namespace. Components ask for
+// roles, never block ids, so a style that sets palette roles reskins everything inside it.
+inherit property palette.lamp: Block = "lantern";
+
+// A style is a named bundle of property values, applied with style={hollowmere} or
+// style={[hollowmere, ruined]}. It applies only where it is written (no selectors).
+// Attributes written on the element itself win; later styles in a list win over earlier ones.
+// A "palette" is just a style that sets palette roles.
+style hollowmere {
+    palette.wall: "spruce_planks",
+    palette.frame: "stripped_dark_oak_log",
+    palette.roof: "deepslate_tile_stairs",
+    palette.stone: "cobblestone",
+    palette.floor: "spruce_planks",
+    palette.trim: "dark_oak_planks",
+    palette.post: "dark_oak_fence",
+    palette.glass: "glass_pane",
+    palette.path: "gravel",
 }
 
-palette fen_stilts extends hollowmere {
-    wall: "mangrove_planks",
-    frame: "mangrove_log",
-    roof: "mud_brick_stairs",
-    stone: "mud_bricks",
-    post: "mangrove_fence",
+style fen_stilts extends hollowmere {
+    palette.wall: "mangrove_planks",
+    palette.frame: "mangrove_log",
+    palette.roof: "mud_brick_stairs",
+    palette.stone: "mud_bricks",
+    palette.post: "mangrove_fence",
 }
 
-palette dwarf_stone extends hollowmere {
-    wall: "stone_bricks",
-    frame: "polished_deepslate",
-    roof: "deepslate_brick_stairs",
-    stone: "deepslate_bricks",
-    floor: "polished_andesite",
-    trim: "chiseled_stone_bricks",
-    post: "iron_bars",
+style dwarf_stone extends hollowmere {
+    palette.wall: "stone_bricks",
+    palette.frame: "polished_deepslate",
+    palette.roof: "deepslate_brick_stairs",
+    palette.stone: "deepslate_bricks",
+    palette.floor: "polished_andesite",
+    palette.trim: "chiseled_stone_bricks",
+    palette.post: "iron_bars",
 }
 
-palette lighthouse_white extends hollowmere {
-    wall: "smooth_quartz",
-    frame: "white_terracotta",
-    stone: "stone_bricks",
-    trim: "red_terracotta",
-    roof: "red_nether_brick_stairs",
+style lighthouse_white extends hollowmere {
+    palette.wall: "smooth_quartz",
+    palette.frame: "white_terracotta",
+    palette.stone: "stone_bricks",
+    palette.trim: "red_terracotta",
+    palette.roof: "red_nether_brick_stairs",
 }
 
-// A style is a named bundle of property values, applied with style={ruined} or
-// style={[ruined, coastal]}. It applies only where it is written (no selectors).
 style lived_in  { wear: 0.15, clutter: 0.6, light: "warm", flowers: 0.4 }
 style abandoned { wear: 0.55, clutter: 0.3, light: "none", moss: 0.3, cobwebs: 0.2 }
 style ruined    { wear: 0.85, clutter: 0.15, light: "none", moss: 0.5, broken: 0.35, cobwebs: 0.4 }
@@ -124,7 +130,7 @@ component lamp_column(height: int = 3~5, lit: bool = false) -> Prop {
             box.set(0, y, 0, palette.post);
         }
         box.set(0, height, 0, palette.trim);
-        box.set(0, height + 1, 0, if lit { "lantern" } else { "soul_lantern" });
+        box.set(0, height + 1, 0, if lit { palette.lamp } else { "soul_lantern" });
         box.mark("lamp", 0, height + 1, 0);
         // `wear` is inherited from wherever the lamp is placed: a ruined lamp may lose its cap.
         if chance(wear * 0.5) {
@@ -138,7 +144,7 @@ component lamp_column(height: int = 3~5, lit: bool = false) -> Prop {
 component wayshrine(lit: bool = false) {
     <plaza size={7x7} surface={palette.stone} shape="round">
         // `on:use` binds the element's `use` event to a function in this component's script.
-        <lamp_column at="center" height={5} lit={burning} on:use={try_light}/>
+        <lamp_column ref="lamp" at="center" height={5} lit={burning} on:use={try_light}/>
         <bench at="edge" facing="center"/>
         {% for i in 0..2~4 %}
             <flower_pot at="edge"/>
@@ -164,6 +170,24 @@ component wayshrine(lit: bool = false) {
         party.checkpoint(here);   // every player respawns here from now on
         emit lit;                 // an explicit emit always leaves the component
     }
+
+    // Tests run in the compiler's simulator, without Minecraft (`rmlc test`). A test inside a
+    // component places one instance of it on its own and can use its refs and state.
+    test "the lantern lights a cold shrine" {
+        let p = sim.join();
+        p.give(<oswins_lantern/>);
+        p.use(lamp);
+        sim.run(2s);
+        assert(burning);
+        assert(sim.emitted(lit));
+    }
+
+    test "a cold wick needs the lantern" {
+        let p = sim.join();
+        p.use(lamp);
+        assert(!burning);
+        assert(p.saw_actionbar("The wick is cold."));
+    }
 }
 
 // A Murk shade: a zombie in disguise. There is no NPC/mob split; entities are entities.
@@ -173,8 +197,10 @@ component murk_shade(
     respawn: duration? = none,
     true_name: text = "Agnes Tull" | "Corwin the Ferryman" | "Little Wren" | "Hob Marsh" | "Widow Pell",
 ) {
-    // `when` is reactive: when the surrounding gloom lifts, the spawner shuts off and its shades dissolve.
-    <spawner when={gloom > 0.5} count={count} respawn={respawn} leash={16}>
+    // When gloom depends on runtime state, this `if` is reactive: once the gloom lifts, the spawner
+    // is removed and its shades dissolve. The root of a component may be an `if`.
+    {% if gloom > 0.5 %}
+    <spawner count={count} respawn={respawn} leash={16}>
         <zombie name="Murk Shade" health={16} speed={1.1} silent burns_in_daylight={false}
                 effects={[effect("invisibility", hidden: true)]}
                 tick={1s} on:spawn={puff} on:death={dissolve} on:tick={reveal}>
@@ -182,6 +208,7 @@ component murk_shade(
             <drop chance={0.3}><glowcap/></drop>
         </zombie>
     </spawner>
+    {% endif %}
 
     // For an entity in a spawner, handlers run once per spawned entity.
     fn puff(shade: Entity) {

@@ -3,20 +3,36 @@
 Rule: nothing is installed or added without explicit user approval (see CLAUDE.md).
 Each request needs: maintainer(s), popularity, transitive deps, build scripts/proc-macros, alternatives.
 
-## Approved
-_None yet._ (There is no Cargo project yet.)
+## Approved (2026-11-28, user: "add the dependencies from Fantasy Life")
 
-## Likely requests (not approved; listed so they can be decided together)
-These were approved for the sibling project MCFantasyLife on 2026-11-23. That approval does
-**not** carry over; ask again when the Cargo project is created.
-- **`flate2`** (gzip/zlib, default pure-Rust `miniz_oxide` backend): `level.dat` is gzipped NBT and
-  region chunks are zlib-compressed. Alternative: stored (uncompressed) deflate blocks plus our own
-  CRC32/Adler-32 (~60 lines, valid but larger files).
-- **`clap`** (CLI parsing): optional; a hand-rolled parser or `lexopt` (zero deps) is enough for a
-  compiler with a handful of flags.
+Both were vetted for the sibling project MCFantasyLife on 2026-11-23. The lockfile was seeded
+from MCFantasyLife's `Cargo.lock`, so the exact versions match (clap 4.6.9, flate2 1.1.11),
+and the first build ran `--offline` from the local cache: nothing new was downloaded.
+
+### `clap` 4 with `derive` (CLI parsing)
+- **Why:** subcommands (`parse`, `check`, `build`, `test`, `render`...) with `--help` and validation.
+- **Maintainers:** clap-rs org (Ed Page and others); one of the most downloaded crates.
+- **Risk:** several transitive crates (`clap_builder`, `clap_lex`, `anstream`, `strsim`...). The
+  `derive` feature adds the `clap_derive` proc-macro (runs code at build time) plus `syn`/`quote`/`proc-macro2`.
+- **Alternatives:** a hand-rolled parser; `lexopt` (tiny, zero deps).
+
+### `flate2` 1 (gzip/zlib), default `miniz_oxide` backend
+- **Why:** `level.dat` is gzip-compressed NBT; region-file chunks are zlib-compressed.
+- **Maintainers:** rust-lang org; extremely widely used.
+- **Risk:** the default backend is pure Rust (`miniz_oxide`, `adler2`, `crc32fast`). Other backends
+  (`zlib`, `zlib-ng`) use C build scripts; stay on the default.
+- **Alternatives:** stored (uncompressed) deflate blocks plus our own CRC32/Adler-32 (~60 lines).
+
+### Transitive crates (`cargo tree -e normal,build`: 28 crates plus ours)
+- **Proc-macros / build-time code:** `clap_derive`, `syn`, `quote`, `proc-macro2`, `unicode-ident`, `heck`.
+- **clap runtime:** `clap_builder`, `clap_lex`, `strsim`, and the `anstream`/`anstyle` family.
+- **flate2:** `miniz_oxide`, `adler2`, `simd-adler32`, `crc32fast`, `cfg-if`.
+
+## Pending
+_None._
 
 ## Deliberately avoided
-- **XML parser crates** (`quick-xml`, `roxmltree`, ...): the source language is deliberately *not*
-  XML, so a general XML parser would accept the wrong things and give the wrong errors. We write our own.
+- **XML parser crates** (`quick-xml`, `roxmltree`, ...): the language is deliberately *not* XML;
+  a general XML parser would accept the wrong things and give the wrong errors. We write our own.
 - **`fastnbt`**: single maintainer; NBT writing is small enough to own.
 - **`rand`**: `StdRng` output is not stable across versions. We use our own seeded PRNG.

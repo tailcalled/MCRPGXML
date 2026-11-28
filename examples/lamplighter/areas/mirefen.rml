@@ -9,7 +9,7 @@ component mirefen() {
     // `gloom` depends on runtime state, so this area is reactive: the compiler builds its decor
     // both ways and swaps it when `cleansed` flips. Terrain shape never depends on runtime state;
     // only decor, light, water, entities and spawners can.
-    <area biome="swamp" relief="flat" water={0.45} trees="willow" palette={fen_stilts}
+    <area biome="swamp" relief="flat" water={0.45} trees="willow" style={fen_stilts}
           length={140~180} path="boardwalk" gloom={if cleansed { 0.0 } else { 1.0 }}>
 
         // Wisps drift off the road; following them leads to a small dead end with a reward.
@@ -72,12 +72,14 @@ component glowcap_patch() {
 }
 
 component drowned_lurkers(count: int = 2) {
-    <spawner count={count} trigger="near" radius={6} when={gloom > 0.5}>
+    {% if gloom > 0.5 %}
+    <spawner count={count} trigger="near" radius={6}>
         <drowned name="Fen Drowned" health={20}>
             // `chance` on an equipment item: sometimes the drowned carries a trident.
             <trident slot="mainhand" chance={0.2}/>
         </drowned>
     </spawner>
+    {% endif %}
 }
 
 component hesper() {

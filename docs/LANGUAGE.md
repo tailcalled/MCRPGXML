@@ -6,7 +6,8 @@ something turns out unnatural to compile or generate, we change the language rat
 the implementation (user, 2026-11-28). So the first compiler should be lenient and quick to
 change; strict checking comes after the semantics settle.
 
-Revision 3 (2026-11-28) follows the user's second review; see §14 for the decision log.
+Revision 3 (2026-11-28) follows the user's second review, plus a few follow-ups (namespaced
+properties, `contents` layout, no `<branch>`/`when`, tests); see §14 for the decision log.
 File extension: `.rml`.
 
 ## 1. Goals
@@ -16,7 +17,7 @@ File extension: `.rml`.
   compile-time `build` functions. Built-in components are written the same way as user ones.
 - **Markup is for world content**: places, things, entities, items, and also quests (the quest
   log is part of the world). Definitions and behaviour are script: components, params, state,
-  functions, palettes, styles, properties.
+  functions, styles, properties, tests.
 - **No coordinates, few references.** Position comes from where an element sits in the tree.
   References are local (`ref`) by default; global ones are explicit (`#id`).
 - **The generator fills in the details**: seeded procedural code does the blocks.
@@ -113,9 +114,14 @@ fits anywhere a room does. A component without markup (only `build`) states its 
   element fires `use`. The function may take the element as its first parameter
   (`fn try_light(lamp: Prop)`); for entities in a spawner, that's the particular entity.
 - `<group>` adds nothing to the world. It sets inherited properties for its children
-  (`<group gloom={0.7}>`) and/or lays them out (`<group layout="scatter">`).
-- Templating is Jinja-style and runs at compile time: `{% for i in 2..=floors %} ... {% endfor %}`,
+  (`<group gloom={0.7}>`). By default its layout is `contents`: its children join the parent's
+  layout as if the group weren't there. With another layout (`<group layout="scatter">`) it
+  arranges them itself.
+- Templating is Jinja-style: `{% for i in 2..=floors %} ... {% endfor %}`,
   `{% if c %} ... {% elif d %} ... {% else %} ... {% endif %}`. `<pick>` places one of its children.
+  `for` runs at compile time. An `if` whose condition reads runtime state is **reactive** (§9):
+  `{% if #biscuit.started %}<cat .../>{% endif %}` makes the cat appear when the quest starts.
+  That replaces a separate `when` attribute.
 - `ref="name"` names an element for this component's script. `id="name"` names it globally (§7).
 
 ## 5. Declarations
@@ -124,8 +130,8 @@ fits anywhere a room does. A component without markup (only `build`) states its 
 |---|---|
 | `component name(params) { <markup/> members... }` | the building block |
 | `inherit property name: T = default;` | a new inherited property (§6) |
-| `palette name extends other { role: "block", ... }` | block roles |
-| `style name { prop: value, ... }` | a property bundle |
+| `inherit property palette.lamp: Block = "lantern";` | a property in a namespace (§6) |
+| `style name extends other { prop: value, ... }` | a property bundle (also how palettes are made) |
 | `enum Name { a, b }` | an enum type |
 
 Component members, after the markup:
@@ -138,6 +144,7 @@ Component members, after the markup:
 | `on event { }` | handles an event arriving at this component's markup from inside (§9) |
 | `bubble event;` | lets an event from inside pass out of this component (§9) |
 | `fn build(box: Box) { }` | compile-time block generation (§10) |
+| `test "name" { }` | a test of this component, placed on its own (§13) |
 
 Params with defaults are optional. Defaults may be random (`height: int = 3~5`): one pick per placed instance.
 
@@ -147,23 +154,31 @@ An attribute on an element is one of three things:
 
 - **A param** of that component, local to it (like a function argument).
 - **An inherited property**, declared once (`inherit property gloom: real = 0.0;`; the standard
-  library declares `palette`, `wear`, `moss`, `light`, `clutter`, `biome`, `time`...). Setting it
+  library declares `wear`, `moss`, `light`, `clutter`, `biome`, `time`, `palette.*`...). Setting it
   on any element sets it for the whole subtree, *including inside the components used there*
   (dynamic scope), until something closer sets it again. This is the mixin mechanism: the lamp
   doesn't know it's in a ruin, but it reads `wear` and loses its cap.
 - **A placement property** (`side`, `at`, `along`, `facing`, `weight`, `length`, `approach`,
-  `layout`, `when`, `ref`, `id`, `slot`, `share`, `style`, `on:*`): read by the parent's layout or
+  `layout`, `ref`, `id`, `slot`, `share`, `style`, `on:*`): read by the parent's layout or
   by the compiler, and allowed on any element, including component uses.
 
 `style={ruined}` / `style={[ruined, coastal]}` applies a bundle where it is written; attributes on
-the element win, and later styles win over earlier ones. Components ask for palette roles (`palette.wall`), never block ids.
+the element win, and later styles win over earlier ones. `extends` copies another style first.
+
+**Properties can be namespaced**, and any library can add to a namespace: the standard library
+declares the block roles `palette.wall`, `palette.roof`, `palette.post`..., and the lamplighter
+library adds `inherit property palette.lamp: Block = "lantern";`. Attributes use the dotted name
+(`<house palette.roof="mud_brick_stairs">`). A palette is therefore not a separate concept: it's a
+style that sets `palette.*` roles (`style fen_stilts extends hollowmere { palette.wall: ... }`).
+Components ask for roles (`palette.wall`), never block ids, so swapping the style reskins
+everything below it. (`.` separates property namespaces; `:` separates import namespaces.)
 
 ## 7. Names
 
-- **Declarations** (components, palettes, styles, properties, enums) are visible in their own file
+- **Declarations** (components, styles, properties, enums) are visible in their own file
   and in files that import it. Two imports declaring the same name is fine until you use the name;
   then the error asks you to import one of them with `as`. Qualified names look like XML
-  namespaces: `import "lib/lamplight.rml" as lamp;` → `<lamp:wayshrine/>`, `lamp:hollowmere`.
+  namespaces: `import "lib/lamplight.rml" as lamp;` → `<lamp:wayshrine/>`, `style={lamp:hollowmere}`.
 - Registry namespaces `item:`, `block:`, `entity:` disambiguate vanilla ids.
 - **`ref` names are lexical**: visible only to the script of the component whose markup they're in.
 - **`#id` names are global and unique**: `id="pips_house"` anywhere, `#pips_house` from any
@@ -184,7 +199,8 @@ Every container has a **`layout`** attribute, with a default that suits the elem
 | `stack` | on top of each other | buildings (their `<floor>` children) |
 | `split` | by dividing the footprint by `weight` | `<floor>` (its rooms) |
 | `anchor` | at semantic spots: `at="wall\|corner\|center\|edge\|behind\|door"` | `<room>` |
-| `grid`, `scatter` | on a (jittered) grid, or randomly with spacing | `<group>` |
+| `contents` | not at all: the children join the parent's layout | `<group>` |
+| `grid`, `scatter` | on a (jittered) grid, or randomly with spacing | |
 | `overlay` | each child gets the whole footprint | `<fenced>`, `<patch>`, `<group>` with several layouts inside |
 
 Different arrangements in one space are nested groups: in `dead_orchard`, a `<fenced>` overlays
@@ -193,7 +209,9 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 - **The map's route** never crosses itself, and everything off it is filled with the inherited
   `edge` terrain (`mountains`, `sea_cliffs`). That keeps the map linear without invisible walls.
   Roads between areas are implied; `approach="boardwalk"` styles the road into an area.
-- **`<branch>`** hangs a side path off its parent: side rooms, optional areas.
+- **An `<area>` inside a site is a side path off it**: a corridor or path joins it to its parent,
+  on its `side`. That's how dungeons get side rooms and how optional areas exist without breaking
+  the linear route. (No separate `<branch>` element.)
 - Things that don't fit are an error saying how much is missing, never a silent overlap.
 - Non-spatial elements (`<quest>`) take no space and are skipped by layout.
 - **Generated props measure themselves**: the compiler runs `build` first, in the component's own
@@ -219,7 +237,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   through the component that wrote them, not the one hosting the slot.
 - **Reactive attributes**: if an attribute expression reads runtime state
   (`gloom={if cleansed { 0.0 } else { 1.0 }}`, `lit={burning}`, `flooded={!drained}`,
-  `locked={!#the_road_dark.lantern.done}`, a step's `done={...}`), the compiler builds the subtree
+  `locked={!#the_road_dark.lantern.done}`, a step's `done={...}`), or an `{% if %}` condition
+  does (`{% if gloom > 0.5 %}<spawner>...{% endif %}`), the compiler builds the subtree
   once per possible value and swaps blocks or entities when the state changes. Limits:
   - only state with a few values (bools, enums, small int ranges) can drive it;
   - terrain *shape* is never reactive; decor, light, water, blocks inside sites, entities and spawners can be;
@@ -295,6 +314,25 @@ LLM-facing commands:
 - `explain <path>`: the expanded tree under an element, and for each property where its value came
   from (param, style, which ancestor, which random pick). Like devtools' "computed styles".
 
+### Tests
+
+Tests are part of the language, so an LLM can check its own map before anyone plays it.
+- `test "name" { ... }` inside a component places one instance of that component on its own and
+  runs the body. It can use the component's refs and state (see the wayshrine tests).
+- A test in the map component is a **walkthrough**: the whole map is compiled and played event
+  by event (see "Mira hands over the lantern" in `map.rml`).
+- Tests run in the compiler's **simulator**: the same interpreter that runs compile-time script,
+  plus a model of players, inventories, entities, quests and time. Movement isn't simulated:
+  `p.talk(#mira)` fires the event as if the player had walked over. That keeps tests fast and
+  free of Minecraft. Test API sketch: `sim.join()`, `sim.run(2s)`, `sim.emitted(e)`,
+  `p.give/use/talk/choose/take_all/has`, `p.saw_actionbar(text)`, `assert(c)`.
+- Static checks double as tests: `rmlc check` should fail on a quest step nothing can complete,
+  or a `#id` nobody declares.
+- In-game tests on the real server come later, for things the simulator can't know (does the
+  camera move smoothly, does a swap finish in time). If they need registry content such as
+  test instances, they go in a separate optional datapack, so the real map never shows the
+  "Experimental Settings" warning.
+
 A 26.3 server for in-game tests is in `server/` (git-ignored; copied from MCFantasyLife 2026-11-28, EULA accepted by the user).
 
 ## 14. Decision log
@@ -326,6 +364,14 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
 - `real` is two-decimal fixed-point, with the same semantics at compile time and runtime.
 - `choose` goes to the player who started the conversation. Keep `.rml`.
 - Don't make parsing and checks rigid yet: semantics will follow what is natural to implement.
+
+2026-11-28, follow-ups (user):
+- `layout="contents"` flattens an element's children into the parent's layout; `<group>`'s default.
+- No separate palettes: properties have namespaces (`palette.wall`) that any library can add to,
+  and a palette is a style setting `palette.*`.
+- No `<branch>`: an `<area>` inside a site is a side path. No `when`: reactive `{% if %}`.
+- Unit and walkthrough tests in the language, run in a simulator.
+- Ready to build. Dependencies `flate2` and `clap` approved.
 
 Still open:
 1. **Failure and death**: draft: respawn at the last checkpoint; an encounter resets when everyone

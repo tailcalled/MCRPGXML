@@ -10,7 +10,8 @@ Target: **Minecraft Java 26.3**, vanilla only (no mods, no server plugins), adve
 multiplayer with shared quest state (solo must also work).
 
 Status: **design phase.** The language is being worked out against a draft adventure in
-`examples/lamplighter/`; the notes are in `docs/LANGUAGE.md`. No compiler code yet.
+`examples/lamplighter/`; the notes are in `docs/LANGUAGE.md`. The compiler (`src/`) is being
+started: syntax front end and world/datapack back end first.
 The semantics are provisional and should follow what is natural to implement (user): keep the
 first compiler lenient and easy to change, and propose language changes when something is awkward.
 
@@ -66,8 +67,18 @@ Test speed: suite time should grow with real content, never from hangs or waste.
 - When the suite gets long, split it into a fast tier (run while iterating) and a full tier
   (run before committing/merging) rather than dropping coverage.
 
+## Commands
+
+```sh
+cargo build                                  # (add --offline: all approved crates are cached)
+cargo test
+cargo clippy --all-targets && cargo fmt
+cargo run -- parse examples/lamplighter/map.rml [--dump]
+```
+
 ## Doc map
 
+- `docs/ARCHITECTURE.md`: compiler pipeline and modules
 - `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions
 - `docs/STYLE.md`: Rust, naming, emission, and test conventions
 - `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
