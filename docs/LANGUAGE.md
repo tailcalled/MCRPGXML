@@ -347,8 +347,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 - **Terrain comes from landforms** (docs/TERRAIN.md; design in docs/proposals/terrain.md). A
   landform is a container whose children stand on its top, and its shape blends beyond its
   footprint: `<hill rise={8}><village/></hill>`, `<sea_stack><lighthouse/></sea_stack>`,
-  `<marsh><area>...</area></marsh>` (std/landforms.rml, on native `plateau`, `peak`, `pillar`,
-  `basin`, `wetland`, `sea`, `ridge`, `channel`). The road's height follows the landforms beside
+  `<marsh><area>...</area></marsh>` (native: `hill`, `mountain`, `sea_stack`, `lake`, `marsh`,
+  `shore`, `ridge`, `river`; std/landforms.rml composes them). The road's height follows the landforms beside
   it (at most 1 block of climb per 3 of road). Areas set the ambience: `biome`, `roughness`, and
   `edge` (`forest` or `cliffs`: what walls in the route beyond the playable strip).
 
@@ -715,7 +715,14 @@ see §8):
   "Lamp Oil" was drinkable); written books readable; `<pickup>` implemented; NPCs that
   shouldn't wander don't (Biscuit), and entity methods (`teleport_to`...) work; the finale works
   (needs `choose`, entity events, entity methods).
-- Structures: finish the remaining placeholders (`thicket`...); fix stairs (no turning steps that
+- Structures (**applied**, structures v2, docs/STRUCTURES.md and docs/proposals/structures.md
+  revision 2: looks as `<building walls= windows=>`, `<roof>` as the top story with an attic,
+  `<floor below>` cellars, `<wing>`s, `<stilts>`, attachments at the shell's marks, named slots in
+  the templates, group placement defaults, `stairs()`/`slab()`/`wall_of()`/`dyed()`, `Color` and
+  `PlazaShape` enums, the landform natives under their plain names; stairs straight in and out
+  with landings at the turns, walked by a test; every placeholder of the lamplighter defined;
+  sign text wrapped to the sign's width; the counter solid towards the customers, its keeper
+  behind it, the candles apart): finish the remaining placeholders (`thicket`...); fix stairs (no turning steps that
   need a jump, never an entry facing a wall); notice text wraps instead of overflowing; the
   chandler's counter must read the right way round (candles merged into it). `plaza` shape and
   colours as enums. A function gives stair/slab variants of palette blocks (`stairs(palette.wall)`)

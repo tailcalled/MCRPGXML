@@ -23,20 +23,23 @@ solve.rs, noise.rs, water.rs) ─► settle the layout ─► realize paints it 
 **Landforms** are native elements of kind `Landform` (`src/check/prelude.rml`). A landform is a
 **container**: what it holds stands on its top, and its shape blends out into the land beyond its
 footprint. The checker treats the kind as transparent (`check/markup.rs`, `is_landform`): a
-landform goes wherever what it holds may go, so `<pillar><lighthouse/></pillar>` sits in an area
-and `<wetland><area>...</area></wetland>` sits in the map. Heights are blocks above the sea's
-surface (y 62); ordinary land is 3 above it.
+landform goes wherever what it holds may go, so `<sea_stack><lighthouse/></sea_stack>` sits in
+an area and `<marsh><area>...</area></marsh>` sits in the map. Heights are blocks above the
+sea's surface (y 62), except a hill's `rise` (above ordinary land, which is 3 above the sea).
+The natives carry the plain names (structures v2; before, `std/landforms.rml` wrapped natives
+called `plateau`, `peak`, `pillar`, `basin`, `wetland`, `sea`, `channel`; the code still calls
+the forms by those names, `terrain::features::Form`).
 
-| Native | Kind of feature | What it does |
-|---|---|---|
-| `plateau(height, size?)` | region | a flat top with long smooth slopes |
-| `peak(height, size?)` | point | a summit pad with steep, concave slopes |
-| `pillar(height, size?)` | point | sheer sides and a short scree apron |
-| `basin(depth, water, size?)` | region | an oval hollow; its water sits 2 below the road |
-| `wetland(level)` | region | ground at its water level, pools below and hummocks above |
-| `sea(toward)` | region (its edge is the shoreline curve) | the sea on one side of the road |
-| `ridge(height, toward)` | curve | a crest along its area's side, beyond the lanes |
-| `channel(width, depth)` | curve | a river across the road, under a bridge |
+| Native | Form | Kind of feature | What it does |
+|---|---|---|---|
+| `hill(rise, size?)` | plateau | region | a flat top `rise` above the land, long smooth slopes |
+| `mountain(height, size?)` | peak | point | a summit pad with steep, concave slopes |
+| `sea_stack(height, size?)` | pillar | point | sheer sides and a short scree apron |
+| `lake(depth, water, size?)` | basin | region | an oval hollow; its water sits 2 below the road |
+| `marsh(level)` | wetland | region | ground at its water level, pools below and hummocks above |
+| `shore(sea)` | sea | region (its edge is the shoreline curve) | the sea on one side of the road |
+| `ridge(height, toward)` | ridge | curve | a crest along its area's side, beyond the lanes |
+| `river(width, depth)` | channel | curve | a river across the road, under a bridge |
 
 The route itself is the fourth curve (below). How each is laid out (`src/layout/landform.rs`):
 
@@ -44,14 +47,13 @@ The route itself is the fourth curve (below). How each is laid out (`src/layout/
   (at least its `size`), and laid out beside the road like any site;
 - **around an area** it's a pure wrapper: the map lays the area out as usual, and the landform
   shapes the whole area (`<marsh><area>`, `<shore sea="right"><area>`);
-- **childless** `sea`, `wetland` and `ridge` take no space and shape the area they're written in;
-  `channel` is a strip laid across the road (`side` defaults to `across`); the others take
+- **childless** `shore`, `marsh` and `ridge` take no space and shape the area they're written in;
+  `river` is a strip laid across the road (`side` defaults to `across`); the others take
   their `size` beside the road.
 
-**`std/landforms.rml`** names them (RML components): `hill(rise)` (a plateau `rise` above
-ordinary land), `mountain(height)`, `sea_stack(height)`, `marsh(level)`, `shore(sea)`,
-`lake(depth, size)`, `river(width, depth)`. `examples/landforms/map.rml` walks past all of them
-(renders: `out/terrain-v2/`).
+**`std/landforms.rml`** keeps only compositions of them: `islet` (a low hill in a marsh or a
+lake), `pool` (a small deep lake) and `beach` (a dry hollow just above the water line).
+`examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v2/`).
 
 **Ambience** comes from inherited properties of the areas: `biome`, `roughness` (0 smooth to 1
 rugged, default 0.3), `edge` (`forest`, `cliffs` or `sea`, default `forest`; set per area, e.g.

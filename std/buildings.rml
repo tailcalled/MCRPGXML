@@ -155,6 +155,29 @@ component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size
     </building>
 }
 
+// A farmhouse: L-shaped, its kitchen in a wing at the back; a cellar for the stores and a
+// bedroom up under its steep roof. What's written inside goes in the living room; `kitchen`,
+// `cellar` and `attic` are slots.
+component farmhouse(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] = [],
+                    kitchen: [Prop | Entity] = [], cellar: [Prop | Entity] = [],
+                    attic: [Prop | Entity] = []) {
+    <building size={size}>
+        <floor below><storeroom>{cellar}</storeroom></floor>
+        <floor>
+            <living_room door="street">{children}</living_room>
+        </floor>
+        <roof kind="steep"><bedroom>{attic}</bedroom></roof>
+        <wing side="back" align={"end" | "start"} size={7x7}>
+            <floor><kitchen door="yard">{kitchen}</kitchen></floor>
+            <roof/>
+        </wing>
+        <window_sill at="window"/>
+        <door_hood at="door"/>
+        <chimney at="ridge"/>
+        {% if chance(0.5) %}<woodshed at="side_wall"/>{% endif %}
+    </building>
+}
+
 // A one-room cottage: a bed, a table, a chest, its residents at home. What's written inside
 // goes in the room (`<pip at="bed"/>`).
 component cottage(residents: int = 1, size: Size = 8x7 | 9x7 | 8x8 | 10x7 | 9x8,
@@ -243,7 +266,7 @@ component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spi
 
 // A hut on stilts, `height` blocks over wet or rough ground: one room with a hearth
 // (marking `hearth`) and a bed.
-component stilt_hut(height: int = 3, size: Size = 7x6 | 7x7 | 8x6,
+component stilt_hut(height: int = 3, size: Size = 8x7 | 8x6 | 9x7,
                     children: [Prop | Entity] = []) {
     <stilts height={height}>
         <building size={size}>

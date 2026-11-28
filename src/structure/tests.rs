@@ -399,3 +399,38 @@ fn pseudo_angles_go_round_clockwise() {
     );
     assert!(a.windows(2).all(|w| w[0] < w[1]));
 }
+
+#[test]
+fn sign_text_wraps_to_the_sign_and_loses_nothing() {
+    use super::shell::{SIGN_WIDTH, sign_lines, text_width, wrap_sign};
+    // The notice that lost "road." in the play-test.
+    let text = "MISSING: Lamplighter O. Hale. Last seen on the east road.";
+    let lines = wrap_sign(text);
+    assert!(
+        lines.iter().all(|l| text_width(l) <= SIGN_WIDTH),
+        "{lines:?}"
+    );
+    assert_eq!(lines.join(" "), text, "every word kept, in order");
+    assert!(lines.len() <= 4, "narrow letters fit more: {lines:?}");
+    // A word longer than a line is broken; a long text is cut at four lines on one sign.
+    let long = "Supercalifragilisticexpialidocious";
+    assert!(wrap_sign(long).iter().all(|l| text_width(l) <= SIGN_WIDTH));
+    assert_eq!(wrap_sign(long).concat(), long);
+    assert_eq!(sign_lines(&"word ".repeat(40)).len(), 4);
+}
+
+#[test]
+fn dyed_blocks_change_colour_and_keep_their_state() {
+    use crate::version::families::dyed;
+    assert_eq!(
+        dyed("red_bed[facing=south,part=foot]", "light_blue"),
+        "light_blue_bed[facing=south,part=foot]"
+    );
+    assert_eq!(
+        dyed("candle[candles=2,lit=true]", "red"),
+        "red_candle[candles=2,lit=true]"
+    );
+    assert_eq!(dyed("light_gray_wool", "gray"), "gray_wool");
+    // Not a dyed block: as it is.
+    assert_eq!(dyed("stone", "red"), "stone");
+}

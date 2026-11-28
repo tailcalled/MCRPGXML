@@ -23,7 +23,7 @@ component last_lamplighter() {
     // into an area). `edge` is what lies beyond the playable strip: mountains here ("cliffs"),
     // and areas change it ("forest", "sea"); the scenery blends where it changes. Where the land
     // alone wouldn't keep players in, the compiler adds invisible barriers. The land itself
-    // comes from landforms (std/landforms.rml): the village's hill, the Mirefen's marsh, the
+    // comes from landforms (built in): the village's hill, the Mirefen's marsh, the
     // sea stack.
     <map title="The Last Lamplighter" difficulty="normal"
          edge="cliffs" style={hollowmere} time="dusk">

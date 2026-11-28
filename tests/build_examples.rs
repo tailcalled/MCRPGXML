@@ -117,8 +117,8 @@ fn village_example_builds_every_building_reproducibly() {
         .filter(|d| d.id == "minecraft:building")
         .count();
     assert_eq!(
-        buildings, 9,
-        "tavern, smithy, house, 4 cottages, tower, chapel"
+        buildings, 10,
+        "tavern, smithy, house, farmhouse, 4 cottages, tower, chapel"
     );
     assert!(
         a.report.drawn.iter().all(|d| d.kind != DrawnKind::Marker),

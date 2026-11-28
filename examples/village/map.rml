@@ -1,5 +1,6 @@
 // A small village showing off the standard library: a square with a well and a notice
-// board, cottages, a house, a smithy, a tavern, a tower, and an old chapel down the road.
+// board, cottages, a house, a farmhouse (a wing, a cellar, an attic), a smithy, a tavern, a
+// tower, and an old chapel down the road.
 // `rmlc render examples/village/map.rml --out <dir>` draws it, with a close-up of each building.
 
 import "std/buildings.rml";
@@ -40,6 +41,7 @@ component village_map() {
                 <tavern name="The Crooked Lantern" residents={3}/>
                 <smithy/>
                 <house sign="Weaver" style={whitewash}/>
+                <farmhouse/>
                 {% for i in 0..4 %}
                     <cottage residents={1~2}/>
                 {% endfor %}

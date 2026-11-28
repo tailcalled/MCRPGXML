@@ -144,6 +144,9 @@ struct WingSrc<'t> {
     chain: Vec<&'t Instance>,
     body: BodySrc<'t>,
     side: Dir,
+    /// Whether `side` (or `corner`) was written: else a wing `to` a room goes on the side
+    /// that room touches.
+    side_given: bool,
     align: Align,
     /// A corner wing projects past the main body's end by half its depth (`toward`).
     toward: Option<Dir>,
@@ -389,10 +392,12 @@ fn body_of<'t>(
                     Some("end") => Align::End,
                     _ => Align::Center,
                 };
+                let side_given = text("side").is_some() || toward.is_some();
                 wing_list.push(WingSrc {
                     chain,
                     body,
                     side,
+                    side_given,
                     align,
                     toward,
                     to: text("to"),
@@ -613,14 +618,15 @@ fn lay_out<'t>(
     }
     bodies.push(laid);
     // 2. The wings, against the main body.
+    let sides: Vec<Dir> = wings.iter().map(|w| wing_side(&bodies[0], w)).collect();
     for (k, w) in wings.iter().enumerate() {
         let (ww, wd) = sizes[k + 1];
-        let rect = place_wing(m, &bodies[0], w, ww, wd);
+        let rect = place_wing(m, &bodies[0], w, sides[k], ww, wd);
         let wr = rng.fork(&format!("wing{k}"));
         let mut laid = new_body(
             &w.body,
             rect,
-            Some(w.side.opposite()),
+            Some(sides[k].opposite()),
             &wr,
             foundation,
             lift,
@@ -632,7 +638,7 @@ fn lay_out<'t>(
                 k + 1,
             )));
         }
-        if let Err(why) = shared_doors(&mut bodies[0], &mut laid, w, &wr) {
+        if let Err(why) = shared_doors(&mut bodies[0], &mut laid, w, sides[k], &wr) {
             let which = if w.to.is_some() || w.body.spec.size.is_some() {
                 0
             } else {
@@ -654,7 +660,8 @@ fn lay_out<'t>(
     // The main body's front door, unless a wing stands in front: then it is the way in.
     let front_wing = wings
         .iter()
-        .position(|w| w.side == Dir::North && w.toward.is_none());
+        .zip(&sides)
+        .position(|(w, s)| *s == Dir::North && w.toward.is_none());
     for (k, b) in bodies.iter_mut().enumerate() {
         let others: Vec<(Rect, Rect)> = rects
             .iter()
@@ -932,12 +939,13 @@ fn place_wing(
     m: &mut Measurer<'_>,
     main: &Laid<'_, '_>,
     w: &WingSrc<'_>,
+    side: Dir,
     ww: i32,
     wd: i32,
 ) -> Rect {
     let b = main.plan.body;
     // The run along the shared wall: x for front/back wings, z for side wings.
-    let along_x = matches!(w.side, Dir::North | Dir::South);
+    let along_x = matches!(side, Dir::North | Dir::South);
     let (lo, hi, len) = if along_x {
         (b.x0, b.x1, ww)
     } else {
@@ -983,13 +991,42 @@ fn place_wing(
             }
         }
     }
-    let (x0, z0) = match w.side {
+    let (x0, z0) = match side {
         Dir::West => (b.x0 - ww + 1, start),
         Dir::East => (b.x1, start),
         Dir::North => (start, b.z0 - wd + 1),
         Dir::South => (start, b.z1),
     };
     Rect::new(x0, z0, x0 + ww - 1, z0 + wd - 1)
+}
+
+/// The side a wing goes on: as written, or (a wing `to` a room, without a `side`) the first
+/// of back, right, left, front that the room touches.
+fn wing_side(main: &Laid<'_, '_>, w: &WingSrc<'_>) -> Dir {
+    if w.side_given {
+        return w.side;
+    }
+    let Some(r) = w.to.as_ref().and_then(|t| {
+        let k = named_room(main.src, t)?;
+        main.plan
+            .floors
+            .get(main.plan.cellars)?
+            .rooms
+            .get(k)
+            .copied()
+    }) else {
+        return w.side;
+    };
+    let b = main.plan.body;
+    [Dir::South, Dir::East, Dir::West, Dir::North]
+        .into_iter()
+        .find(|d| match d {
+            Dir::South => r.z1 == b.z1 - 1,
+            Dir::East => r.x1 == b.x1 - 1,
+            Dir::West => r.x0 == b.x0 + 1,
+            Dir::North => r.z0 == b.z0 + 1,
+        })
+        .unwrap_or(w.side)
 }
 
 /// The main body's ground-floor room a wing's `to` names (its index): by the room's kind
@@ -1007,9 +1044,9 @@ fn shared_doors(
     main: &mut Laid<'_, '_>,
     wing: &mut Laid<'_, '_>,
     w: &WingSrc<'_>,
+    side: Dir,
     rng: &Rng,
 ) -> Result<(), Diagnostic> {
-    let side = w.side;
     let (dx, dz) = side.step();
     let mb = main.plan.body;
     // The shared wall's cells: the main body's wall on that side, inside the wing's body.

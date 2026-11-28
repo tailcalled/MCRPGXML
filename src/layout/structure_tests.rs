@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use super::ground::FlatGround;
 use super::hills::Hills;
 use super::*;
+use crate::structure::Dir;
 use crate::structure::plan::{Plan, Rect, StairKind};
 
 /// Checks a one-file program that may import the standard library.
@@ -106,7 +107,12 @@ fn check_plan(plan: &Plan) {
                 .position(|r| r.contains(x, z) && plan.is_inside(x, z))
         };
         let mut adj: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-        for d in fp.doors.iter().filter(|d| !d.exterior) {
+        // (A door through a wall shared with a wing has its other side in the other body.)
+        let shared = |d: &&crate::structure::plan::Door| {
+            let (dx, dz) = d.dir.step();
+            !plan.is_inside(d.x + dx, d.z + dz) || !plan.is_inside(d.x - dx, d.z - dz)
+        };
+        for d in fp.doors.iter().filter(|d| !d.exterior && !shared(d)) {
             let (dx, dz) = d.dir.step();
             let a = room_of(d.x + dx, d.z + dz).expect("a room on one side of the door");
             let b = room_of(d.x - dx, d.z - dz).expect("a room on the other side");
@@ -127,7 +133,7 @@ fn check_plan(plan: &Plan) {
             fp.rooms.len(),
             "floor {i}: rooms not all joined by doors"
         );
-        if i == 0 {
+        if i == plan.cellars && plan.wings.iter().all(|w| w.body.z0 >= plan.body.z0) {
             let ext: Vec<_> = fp.doors.iter().filter(|d| d.exterior).collect();
             assert!(!ext.is_empty(), "the ground floor has an entrance");
             for d in ext {
@@ -141,11 +147,12 @@ fn check_plan(plan: &Plan) {
             }
         }
     }
-    // Stairs to every floor.
-    assert_eq!(plan.stairs.len(), plan.floors.len() - 1);
+    // Stairs to every floor (and the attic).
+    let levels = plan.floors.len() + usize::from(plan.attic.is_some());
+    assert_eq!(plan.stairs.len(), levels - 1);
     for (i, st) in plan.stairs.iter().enumerate() {
         assert_eq!(st.from, i);
-        let (lo, hi) = (&plan.floors[i], &plan.floors[i + 1]);
+        let (lo, hi) = (plan.level(i).unwrap(), plan.level(i + 1).unwrap());
         let in_room = |fp: &crate::structure::plan::FloorPlan, c: (i32, i32)| {
             plan.is_inside(c.0, c.1) && fp.rooms.iter().any(|r| r.contains(c.0, c.1))
         };
@@ -611,5 +618,193 @@ fn every_stair_in_the_test_town_is_walkable() {
         let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
         let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).unwrap();
         walk_all(&l, &initial, seed);
+    }
+}
+
+const V2: &str = "component m() { <map title=\"t\"><area>\
+    <chapel/>\
+    <farmhouse/>\
+    <stilt_hut/>\
+    <building size={9x7}><floor><room door=\"street\"/></floor>\
+    <window_sill at=\"window\" odds={1.0}/><chimney at=\"ridge\"/><woodshed at=\"side_wall\"/></building>\
+    <tavern/>\
+    </area></map> }";
+
+/// The plan of the first building made by component `name`.
+fn plan_of<'a>(l: &'a Layout<'_>, name: &str) -> &'a Plan {
+    shells(l)
+        .into_iter()
+        .find(|(p, _)| p.path.to_string().contains(name))
+        .map(|(_, plan)| plan)
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+#[test]
+fn wings_share_a_wall_and_a_door() {
+    for seed in [0, 3] {
+        with_layout(V2, seed, &FlatGround, |l| {
+            let chapel = plan_of(l, "chapel");
+            assert_eq!(chapel.wings.len(), 1, "the tower");
+            let tower = &chapel.wings[0];
+            check_plan(tower);
+            assert!(tower.floors.len() >= 3);
+            // The tower stands in front, sharing the nave's front wall, and is the way in.
+            assert!(tower.body.z0 < chapel.body.z0);
+            let shared: Vec<_> = chapel.floors[0]
+                .doors
+                .iter()
+                .filter(|d| !d.exterior)
+                .filter(|d| tower.in_body(d.x, d.z))
+                .collect();
+            assert_eq!(shared.len(), 1, "one door through the shared wall");
+            assert!(tower.floors[0].doors.contains(shared[0]));
+            assert!(!chapel.floors[0].doors.iter().any(|d| d.exterior));
+            assert!(tower.floors[0].doors.iter().any(|d| d.exterior));
+            // The farmhouse's kitchen wing at the back.
+            let farm = plan_of(l, "farmhouse");
+            assert_eq!(farm.wings.len(), 1);
+            assert!(farm.wings[0].body.z1 > farm.body.z1, "behind");
+            assert_eq!(farm.wings[0].shared, Some(Dir::North));
+        });
+    }
+}
+
+#[test]
+fn cellars_attics_and_stilts() {
+    with_layout(V2, 1, &FlatGround, |l| {
+        let farm = plan_of(l, "farmhouse");
+        check_plan(farm);
+        assert_eq!(farm.cellars, 1);
+        assert!(farm.floor_y(0) < 0, "the cellar is below the ground floor");
+        assert_eq!(farm.floor_y(1), 0);
+        let attic = farm.attic.as_ref().expect("an attic");
+        assert_eq!(attic.rooms.len(), 1);
+        // Stairs from the cellar up, and from the ground floor into the attic.
+        assert_eq!(farm.stairs.len(), 2);
+        assert_eq!(farm.level_y(farm.stairs[1].from + 1), farm.wall_top() + 1);
+        let hut = plan_of(l, "stilt_hut");
+        assert_eq!(hut.foundation, crate::structure::plan::Foundation::Stilts);
+        assert_eq!(hut.lift, 3);
+    });
+}
+
+#[test]
+fn attachments_stand_at_every_mark() {
+    with_layout(V2, 2, &FlatGround, |l| {
+        let (_, plan) = shells(l)
+            .into_iter()
+            .find(|(p, _)| p.path.to_string().ends_with("area/building/shell"))
+            .expect("the plain building");
+        // A sill under every window (odds 1), a chimney, a woodshed.
+        let sills = plan
+            .attached
+            .iter()
+            .filter(|a| a.blocks.iter().any(|(_, b)| b.contains("half=top")))
+            .count();
+        assert!(!plan.windows.is_empty());
+        assert_eq!(sills, plan.windows.len(), "one sill per window");
+        for w in &plan.windows {
+            let (dx, dz) = w.dir.step();
+            let at = (w.x + dx, plan.floor_y(w.floor), w.z + dz);
+            assert!(
+                plan.attached
+                    .iter()
+                    .any(|a| a.blocks.iter().any(|(p, _)| *p == at)),
+                "a sill outside the window at {at:?}"
+            );
+        }
+        let roof = crate::structure::shell::roof_heights(plan);
+        let top = roof.values().max().copied().unwrap();
+        assert!(
+            plan.attached.iter().any(|a| a
+                .blocks
+                .iter()
+                .any(|((_, y, _), b)| *y > top && b.contains("cobble"))),
+            "a chimney above the roof"
+        );
+        assert!(
+            plan.attached.iter().any(|a| !a.footings.is_empty()),
+            "a woodshed on footings"
+        );
+        // Everything inside the footprint.
+        for a in &plan.attached {
+            for ((x, _, z), _) in &a.blocks {
+                assert!((0..plan.size.0).contains(x) && (0..plan.size.1).contains(z));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_counter_keeps_its_keeper_behind_it() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <building size={9x7}><floor><room door=\"street\">\
+        <counter at=\"wall\"><villager name=\"Keeper\" ai={false}/></counter>\
+        </room></floor></building></area></map> }";
+    for seed in [0, 1, 2] {
+        with_layout(src, seed, &FlatGround, |l| {
+            let counter = l
+                .root
+                .walk()
+                .into_iter()
+                .find(|p| p.path.to_string().ends_with("counter"))
+                .expect("the counter");
+            let keeper = counter
+                .walk()
+                .into_iter()
+                .find(|p| p.thing == Thing::Entity)
+                .expect("its keeper");
+            let built = counter
+                .walk()
+                .into_iter()
+                .find(|p| p.thing == Thing::Built)
+                .expect("its build");
+            // Behind is +z turned with the counter: the keeper is on the far side from its
+            // front, never level with it.
+            let back = crate::world::Turn::quarters(built.turn.n()).dir("south");
+            let (kx, kz, bx, bz) = (keeper.min.x, keeper.min.z, built.min.x, built.min.z);
+            let ok = match back {
+                "south" => kz > bz,
+                "north" => kz < bz,
+                "east" => kx > bx,
+                _ => kx < bx,
+            };
+            assert!(ok, "the keeper stands behind the counter ({back})");
+        });
+    }
+}
+
+#[test]
+fn corner_towers_and_wings_into_a_room() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <building size={13x9}>\
+        <floor><kitchen/><room door=\"street\" weight={2}/><storeroom/></floor>\
+        <wing corner=\"front_left\" size={6x6} story={5}>\
+        <floor><room door=\"street\"/></floor><floor><room/></floor><roof kind=\"cone\"/></wing>\
+        <wing to=\"kitchen\" size={6x7}><floor><room/></floor></wing>\
+        </building></area></map> }";
+    for seed in [0, 4] {
+        with_layout(src, seed, &FlatGround, |l| {
+            let (_, plan) = shells(l).into_iter().next().expect("the building");
+            assert_eq!(plan.wings.len(), 2);
+            let (tower, side) = (&plan.wings[0], &plan.wings[1]);
+            // The corner tower shares the left wall and projects past the front.
+            assert_eq!(tower.body.x1, plan.body.x0);
+            assert!(tower.body.z0 < plan.body.z0 && tower.body.z1 > plan.body.z0);
+            assert_eq!(tower.shared, Some(Dir::East));
+            check_plan(tower);
+            // The side wing opens into the kitchen (the floor's first room, as written).
+            let kitchen = plan.floors[0].rooms[0];
+            let door = plan.floors[0]
+                .doors
+                .iter()
+                .find(|d| !d.exterior && side.in_body(d.x, d.z))
+                .expect("a door into the side wing");
+            let (dx, dz) = door.dir.step();
+            assert!(
+                kitchen.contains(door.x - dx, door.z - dz),
+                "into the kitchen"
+            );
+        });
     }
 }

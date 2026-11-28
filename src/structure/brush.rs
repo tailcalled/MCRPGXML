@@ -222,7 +222,7 @@ pub fn roof(
                         (false, false) => Dir::West,
                     };
                     if k > 0 {
-                        put(b, x, y - 1, z, style.roof_full.clone(), false);
+                        put(b, x, y - 1, z, stairs_top(&style.roof, f), false);
                     }
                     put(b, x, y, z, stairs(&style.roof, f), k == 0);
                 }

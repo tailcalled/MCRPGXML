@@ -114,7 +114,8 @@ native component building(size: Size? = none, radius: int? = none, shape: Outlin
 // A part of a building against one of its walls, sharing it, with doors through it on every
 // level both have: its own floors, roof and stairs. `side` (front, back, left, right) and
 // `align`, or a `corner` (a tower projecting past the front or back), or `to` a room of the
-// ground floor (by kind, `ref` or `id`) it opens into. Looks as for `<building>`.
+// ground floor (by kind, `ref` or `id`) it opens into, on the side that room touches unless
+// `side` says. Looks as for `<building>`.
 native component wing(corner: Corner? = none, align: Align = Align.center, to: text? = none,
                       size: Size? = none, radius: int? = none, shape: Outline = Outline.rect,
                       story: int = 4, stairs: Stairs = Stairs.auto,
