@@ -67,6 +67,41 @@ impl BuildReport {
         }
     }
 
+    /// Labelled overlays for `rmlc render`: area outlines, the spawn, chests, placeholder
+    /// markers (labelled with the component they stand in for) and entities.
+    pub fn overlays(&self, world: &World) -> Vec<crate::render::Overlay> {
+        use crate::render::{Overlay, colors};
+        use crate::world::BlockBox;
+        let mut out = Vec::new();
+        for (path, min, max) in &self.areas {
+            out.push(
+                Overlay::area(BlockBox::new(*min, *max))
+                    .label(&area_label(path))
+                    .color(colors::WHITE),
+            );
+        }
+        out.push(
+            Overlay::point(self.spawn)
+                .label("SPAWN")
+                .color(colors::CYAN),
+        );
+        for d in &self.drawn {
+            match d.kind {
+                realize::DrawnKind::Marker => out.push(
+                    Overlay::point(d.pos)
+                        .label(d.line.as_deref().unwrap_or("?"))
+                        .color(colors::MAGENTA),
+                ),
+                realize::DrawnKind::Chest => {
+                    out.push(Overlay::point(d.pos).label("CHEST").color(colors::YELLOW))
+                }
+                _ => {}
+            }
+        }
+        out.extend(crate::render::overlay::entity_overlays(world, None));
+        out
+    }
+
     /// `KEY=value` lines for shell scripts to `source` (positions as `"x y z"`): the spawn,
     /// the ground, the datapack, and the first thing drawn of each kind.
     pub fn env(&self) -> String {
@@ -249,4 +284,28 @@ pub fn write(compiled: &Compiled, out: &std::path::Path) -> Result<(), Box<dyn s
     let files = compiled.files(folder_name)?;
     files.replace_dir(out, crate::version::LEVEL_DAT_FILE)?;
     Ok(())
+}
+
+/// A readable name for an area from its tree path: the component that made it
+/// (`.../emberwick/area` is "emberwick"), without sibling numbers.
+fn area_label(path: &str) -> String {
+    let segs: Vec<&str> = path.split('/').collect();
+    let pick = match segs.as_slice() {
+        [.., parent, last] if last.starts_with("area") => parent,
+        [.., last] => last,
+        [] => &"",
+    };
+    pick.split('#').next().unwrap_or("").to_string()
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::area_label;
+
+    #[test]
+    fn area_labels_name_the_component_that_made_them() {
+        assert_eq!(area_label("lamplighter/map/emberwick/area"), "emberwick");
+        assert_eq!(area_label("lamplighter/map/area#2"), "map");
+        assert_eq!(area_label("t/map/garden"), "garden");
+    }
 }

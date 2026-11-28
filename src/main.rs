@@ -65,7 +65,7 @@ enum Command {
     /// Render PNG pictures of a world: a top-down map (top.png) and an oblique view
     /// (oblique.png). Prints the files written and any blocks missing from the colour table.
     Render {
-        /// The root file of a map (needs the build stage; not wired in yet).
+        /// The root file of a map: it is built in memory, then drawn with its layout as overlays.
         file: Option<PathBuf>,
         /// Render the hand-built demo world (with its layout as overlays) instead of a map.
         #[arg(long, conflicts_with = "file")]
@@ -200,11 +200,25 @@ fn main() -> ExitCode {
             let views = match (demo, file) {
                 (true, _) => rml::render::demo_views(seed),
                 (false, Some(f)) => {
-                    eprintln!(
-                        "render: rendering {} needs the build stage, which is not wired in yet; use --demo",
-                        f.display()
-                    );
-                    return ExitCode::FAILURE;
+                    let checked = rml::check::check_path(&f);
+                    if checked.errors() > 0 {
+                        eprint!("{}", checked.program.render_diagnostics());
+                        eprintln!("render: {} error(s); fix them first", checked.errors());
+                        return ExitCode::FAILURE;
+                    }
+                    match rml::compile::compile(&checked, seed) {
+                        Ok(c) => {
+                            let overlays = c.report.overlays(&c.world);
+                            rml::render::standard_views(&c.world, &overlays)
+                        }
+                        Err(diags) => {
+                            for d in &diags {
+                                eprint!("{}", d.render(&checked.program.sources));
+                            }
+                            eprintln!("render: the map doesn't build");
+                            return ExitCode::FAILURE;
+                        }
+                    }
                 }
                 (false, None) => {
                     eprintln!("render: give a map file or --demo");

@@ -85,7 +85,7 @@ scripts/gen-registries.sh                                 # regenerate data/26.3
 cargo run -- build examples/tiny/map.rml --out out/tiny [--seed N]  # compile a map to a world folder
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
 scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.3 server
-cargo run -- render --demo --out out/render/              # PNGs of the demo world (top.png, oblique.png...); look with Read
+cargo run -- render examples/tiny/map.rml --out out/render/  # build a map in memory and draw it (top.png, oblique.png); or --demo; look with Read
 ```
 
 ## Doc map
