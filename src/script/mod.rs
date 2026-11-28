@@ -35,6 +35,9 @@ mod ir;
 mod lower;
 pub mod names;
 mod quest;
+mod reactive;
+#[cfg(test)]
+mod reactive_tests;
 #[cfg(test)]
 mod sim;
 mod stmt;
@@ -66,6 +69,24 @@ pub struct Interaction {
     /// Feet position (the box rises from here, centred horizontally).
     pub pos: [f64; 3],
     pub hitbox: Hitbox,
+    /// More tags: the reactive `{% if %}`s the element is in (see [`reactive`]).
+    pub tags: Vec<String>,
+    /// Whether the element is in the initial world (realize places the box); otherwise the
+    /// runtime summons it with the element.
+    pub initial: bool,
+}
+
+impl Interaction {
+    /// The interaction entity (tagged with the namespace, its click tag and `tags`).
+    pub fn entity(&self, ns: &str, uuid: u128) -> crate::world::Entity {
+        let mut e = crate::world::Entity::new("interaction", self.pos, uuid)
+            .tagged(ns)
+            .tagged(&self.tag);
+        e.tags.extend(self.tags.iter().cloned());
+        e.hitbox = Some(self.hitbox);
+        e.persistent = true;
+        e
+    }
 }
 
 /// One event binding the compiled map responds to, for the build report.
@@ -89,6 +110,9 @@ pub struct Script {
     /// Appended to the function that places a newly joined player (checkpoints).
     pub place: Function,
     pub interactions: Vec<Interaction>,
+    /// Tags realize adds to elements' own entities, by path: the reactive `{% if %}`s an
+    /// entity is in, the click tag of a trading villager.
+    pub entity_tags: BTreeMap<Path, Vec<String>>,
     pub handlers: Vec<HandlerInfo>,
     /// Quest steps: path and the score that says it is done.
     pub steps: Vec<(Path, Holder)>,
@@ -120,14 +144,16 @@ impl Script {
     }
 }
 
-/// Compiles the runtime scripts of an expanded, laid-out map. `ns` is the datapack namespace.
+/// Compiles the runtime scripts of an expanded, laid-out map, with every case of its reactive
+/// `{% if %}`s placed (`switches`). `ns` is the datapack namespace.
 pub fn compile<'a>(
     checked: &'a Checked,
     root: &'a Instance,
     layout: &Layout<'_>,
+    switches: &'a crate::switches::Switches<'a>,
     ns: &str,
 ) -> Script {
-    let mut c = Compiler::new(checked, root, layout, ns);
+    let mut c = Compiler::new(checked, root, layout, switches, ns);
     c.run();
     c.finish()
 }
@@ -239,8 +265,21 @@ pub struct Compiler<'a> {
     pub load: Function,
     pub tick: Function,
     pub interactions: Vec<Interaction>,
+    pub entity_tags: BTreeMap<Path, Vec<String>>,
     pub handlers: Vec<HandlerInfo>,
     pub steps: Vec<(Path, Holder)>,
+    /// Every case of each reactive `{% if %}`, placed ([`reactive`]).
+    pub switches: &'a crate::switches::Switches<'a>,
+    /// Per switch: its cases' conditions as IR (`None` for an `else`), or `None` when the
+    /// runtime can't watch them (the switch keeps its initial case).
+    pub switch_conds: Vec<Option<Vec<Option<ir::Ir>>>>,
+    /// Updates of switches whose conditions read inventories (polled with the quests).
+    pub polled_switches: Vec<ResourceId>,
+    /// Elements clicked on directly (a trading villager): the click tag on their own entity.
+    pub self_clicks: BTreeMap<Path, String>,
+    /// Click boxes of elements in reactive `{% if %}`s, with the switches around them: they
+    /// are summoned and removed with the case.
+    pub reactive_clicks: Vec<(Vec<(usize, usize)>, Interaction)>,
     /// Where frames (calls of functions that wait) live: the spawn block, whose chunk the
     /// load function keeps loaded ([`frames`]).
     pub frame_at: [f64; 3],
@@ -250,10 +289,20 @@ pub struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
-    fn new(ck: &'a Checked, root: &'a Instance, layout: &Layout<'_>, ns: &str) -> Compiler<'a> {
+    fn new(
+        ck: &'a Checked,
+        root: &'a Instance,
+        layout: &Layout<'_>,
+        switches: &'a crate::switches::Switches<'a>,
+        ns: &str,
+    ) -> Compiler<'a> {
+        let mut tree = tree::Tree::new(root, layout);
+        for (p, b) in &switches.boxes {
+            tree.boxes.entry(p.clone()).or_insert(*b);
+        }
         Compiler {
             ck,
-            tree: tree::Tree::new(root, layout),
+            tree,
             names: Names::new(ns),
             out: BTreeMap::new(),
             advancements: BTreeMap::new(),
@@ -271,8 +320,14 @@ impl<'a> Compiler<'a> {
             load: Function::new(),
             tick: Function::new(),
             interactions: Vec::new(),
+            entity_tags: BTreeMap::new(),
             handlers: Vec::new(),
             steps: Vec::new(),
+            switches,
+            switch_conds: Vec::new(),
+            polled_switches: Vec::new(),
+            self_clicks: BTreeMap::new(),
+            reactive_clicks: Vec::new(),
             frame_at: [
                 f64::from(layout.spawn.x) + 0.5,
                 f64::from(layout.spawn.y),
@@ -287,12 +342,15 @@ impl<'a> Compiler<'a> {
             .comment("Runtime scripts (docs/SCRIPT.md): function variables and temporaries.");
         self.load
             .cmd(crate::version::commands::objective_add(&self.names.var_obj));
-        // Quests first: their checks watch state, which assignments then call.
+        // What reactive `{% if %}`s and quests read: assignments (and quest progress) call
+        // their updates and checks, so these come before anything assigning is compiled.
+        self.reactive_watch();
         self.quests();
         self.states();
         self.element_events();
         self.start_event();
         self.quest_inits();
+        self.reactive();
         self.poll_quests();
         self.every_function();
         while let Some(k) = self.queue.pop_front() {
@@ -326,6 +384,7 @@ impl<'a> Compiler<'a> {
             tick: self.tick,
             place,
             interactions: self.interactions,
+            entity_tags: self.entity_tags,
             handlers: self.handlers,
             steps: self.steps,
             state_objective: self.names.state_obj.clone(),

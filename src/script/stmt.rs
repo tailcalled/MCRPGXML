@@ -1098,6 +1098,27 @@ impl<'g, 'a> Gen<'g, 'a> {
                 f.cmd(cmd::call(&id.to_string()));
                 Ok(())
             }
+            "Party.give" | "Player.give" => {
+                let item = need(0, "item")?;
+                let Some(stack) = self.c.give_stack(self.key.inst.clone(), item)? else {
+                    return Ok(());
+                };
+                let n = match arg(1) {
+                    Some(e) => self.const_int(e)?,
+                    None => 1,
+                };
+                if n <= 0 {
+                    return Ok(());
+                }
+                let total = u32::from(stack.count).saturating_mul(n as u32);
+                let who = if name == "Party.give" {
+                    cmd::ALL_PLAYERS
+                } else {
+                    cmd::SELF_PLAYER
+                };
+                f.cmd(cmd::give(who, &stack, total));
+                Ok(())
+            }
             // `party.take(glowcap, 5);`: the take, its result unused.
             n if super::lower::is_item_fn(n) => {
                 let ir = self.c.num(&lx!(self), call)?;

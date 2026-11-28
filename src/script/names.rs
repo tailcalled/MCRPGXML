@@ -131,6 +131,12 @@ impl Names {
         format!("{}.use.{}", self.ns, tag_safe(elem_fn_path))
     }
 
+    /// The tag on every entity a reactive `{% if %}` holds (in any case, nested ones too):
+    /// `<ns>.case.<switch path with dots>`.
+    pub fn switch_tag(&self, switch_fn_path: &str) -> String {
+        format!("{}.case.{}", self.ns, tag_safe(switch_fn_path))
+    }
+
     /// Where a call of a waiting function receives its argument for param `name` (the
     /// param's own score is the running call's, which another call may be using).
     pub fn arg(&self, fn_path: &str, name: &str) -> Holder {

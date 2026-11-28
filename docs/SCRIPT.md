@@ -58,8 +58,16 @@ are left out).
   (research minecraft-tech.md §15.5), tagged `<ns>.use.<element>`. A hidden advancement
   (`player_interacted_with_entity`, entity with that tag) runs `<element>.click` **as the
   clicking player**; it revokes the advancement so it fires again, then starts every `use`/
-  `talk` handler bound to the element. The click box doesn't move: elements that walk around,
-  and elements only a reactive `{% if %}` places, get no click box yet (a warning).
+  `talk` handler bound to the element. The click box doesn't move: elements that walk around
+  leave it behind. An element in a reactive `{% if %}` gets its box with the case: summoned and
+  removed with its entity (see Reactive entities).
+  **A villager with trades gets no box** (it would keep the trade screen from opening): the
+  advancement matches the villager itself, which carries the click tag. Opening the trade
+  screen is a successful interaction, which fires the trigger [JAR `Villager.mobInteract`
+  returns `SUCCESS` after `startTrading`; `ServerGamePacketListenerImpl` fires
+  `player_interacted_with_entity` on any `InteractionResult.Success`], so one right-click opens
+  the trades **and** runs `talk`. (A baby villager or one without offers also succeeds, but only
+  traders are clicked directly.)
 - **`start`**: every `on start` of every component instance, once per world, on the first
   tick with a player online (`#started` in `<ns>.state`). It runs as the server, so `player`
   is nobody there.
@@ -194,6 +202,62 @@ it on a busy map).
 Determinism: frame ids, pids and resume points are numbered in a fixed order (units sorted by
 key, resume points in source order); nothing depends on wall-clock time.
 
+## Reactive entities
+
+An `{% if %}` whose condition reads runtime state (LANGUAGE.md §9) becomes a `Switch` with every
+case (docs/EXPANSION.md); layout reserves room for its largest case and draws the initial one
+(docs/LAYOUT.md, "Reactive footprints"). `crate::switches` places every other case in the same
+room (`layout::switch_cases`: measured and packed exactly as the initial case, turned with the
+switch; for the initial case it gives the layout's own positions, which a test checks), and lists
+the entities in each. `src/script/reactive.rs` makes them come and go:
+
+- Each switch with entities has `#<switch path>.shown` (the case whose entities are in the
+  world; the number of cases for "none") and `#<switch path>.want` in `<ns>.state`. The load
+  function sets `shown` to the initial case if it has no value yet, then runs the update.
+- `<switch path>.update` computes `want` (the first case whose condition holds). Every
+  assignment to a score a condition reads calls it, as quest checks are called (state
+  assignments, `quest.start()`, step and quest completion); a condition reading inventories is
+  polled with the quests (`quests.poll`, once a second).
+- If `want` differs from `shown` and every chunk the switch's entities stand in is loaded
+  (`execute in minecraft:overworld if loaded ...`, one block per chunk), `<switch path>.apply`
+  sets `shown`, removes every entity tagged `<ns>.case.<switch path with dots>` (moved 1000
+  blocks down, below the world, then `kill`ed, so neither the death puff nor its loot shows) and
+  summons the entities and click boxes of the case now shown, each under `execute if score
+  #<s>.shown ... matches <case>` for every switch around it (switches nest: an entity exists
+  while each enclosing switch shows its case). Otherwise the switch is marked pending
+  (`#<switch>.pending`) and `<ns>:sys/reactive/retry` runs the pending updates again after 20
+  ticks (`schedule ... replace`), until the chunks load. Nothing runs per tick.
+- Entities of the initial case are written into the world by realize with the same tags; summoned
+  ones are built by the same function (`realize::make_entity`: name, `ai`, equipment, offers),
+  without a UUID (the game gives a fresh one).
+- **Blocks in reactive cases don't change yet** (that needs structure-template diffs, research
+  rpg-runtime.md §4): they keep their initial look, with the warning "not yet: blocks in a
+  reactive `{% if %}` keep their initial look" once per `{% if %}` in the source. A `use`/`talk`
+  handler on a block in a case that isn't shown initially never runs (a warning).
+- A condition the runtime can't lower (a warning) leaves the switch as the initial world has it.
+
+Cost: nothing per tick. A change costs the conditions, one `kill @e[tag=...]` (it scans every
+loaded entity once) and one `summon` per entity of the new case. **Unverified**: an entity saved
+in a chunk whose blocks are loaded but whose entities haven't been loaded yet (entity sections
+load asynchronously) isn't seen by `kill`, so a change at that moment could leave the old entity
+behind until the next change; the smoke test keeps every chunk loaded, so it can't show this.
+
+## Trades
+
+`<trade>` children of an entity (`slot="cost"`, optional `slot="cost2"`, `slot="result"`
+items) become its offers (`Offers.Recipes` in entity NBT; minecraft-tech.md §19). An item
+component costs its identity: the paid stack must carry its `custom_data` tag and nothing else is
+checked; a vanilla cost takes any stack of that item. Results are the stacks `crate::items` makes
+(name, lore and identity tag), as in chests. Every offer has `maxUses` 2147483647, so it never runs
+out and never needs a restock; it gives no trade experience (the villager never levels up and gains
+no vanilla trades) and its price never changes (`priceMultiplier` 0). A trading villager also gets
+`VillagerData` (its `profession` if it is a 26.3 profession, else `none` with a warning; its type
+from the `biome` property when that names a villager type, else `plains`) and `Xp:1`: a villager
+with AI and a job keeps it (`ResetProfession` only resets a novice with 0 xp), and changing jobs
+would throw the offers away [JAR]. A villager without AI never restocks or changes jobs at all
+(its brain doesn't run). A trade written with attributes (`result={<bread/>}`) isn't supported yet
+(a warning).
+
 ## Numbers
 
 Runtime arithmetic computes exactly what the compile-time evaluator does (the contract in
@@ -265,15 +329,29 @@ condition and a few score tests). Nothing runs per tick. A quest can be up to a 
 
 **Rewards.** When a quest completes, each item in its `<reward>` is given with `give`:
 `share="each"` (the default) to every online player, `share="one"` to the player who completed
-it (`@s` in the `.complete` function: the player whose action finished the last step). A quest
-that completed by itself (a polled step, or `start` running as the server) has no such player;
-then a `share="one"` item goes to one random online player (`@r`). A full inventory drops the
-rest at the player's feet.
+it (`@s` in the `.complete` function: the player whose action finished the last step).
+**A `share="one"` reward on a quest that can complete by itself is a build error** at the reward
+(LANGUAGE.md decision log, 2026-11-29). The rule, decided statically: a quest can complete by
+itself when one of its steps is polled (its `done` reads inventories), since the poll runs as the
+server. Steps watching state complete as whoever assigned it, usually a player; when that is the
+server after all (an assignment in `on start`, or in a call whose player left), a `share="one"`
+item goes to one random online player (`@r`) as before. A full inventory drops the rest at the
+player's feet.
 
-Not done yet: `give(...)` in scripts (it needs the stack of a markup value like
-`<oswins_lantern/>` made at runtime: expansion doesn't expand script expressions), `party.any(...,
-holding:)`, `party.near(...)` as a receiver, and pickups, drops and trades (not realized yet;
-when they are, they use `crate::items` and so get the tag).
+**Giving.** `player.give(x)`, `player.give(x, n)`, `party.give(x)`, `party.give(x, n)`: `x` is an
+item type (`emerald`, `lamp_oil`) or an item element (`<journal_page n={3}/>`). Expansion builds
+the item of each `give` call when it expands the component instance whose function it is
+(`Instance::script_items`, in the instance's scope: its params and properties; an item component
+named by its type is built with its defaults), and `crate::items` makes its stack, tagged as
+everywhere. A param of the element that depends on runtime state, or on a local, is a build error
+("an item given by a script is built at compile time, but its `n` depends on runtime state").
+`n` copies are given (`give(<lamp_oil count={2}/>, 3)` gives 6); `n` must be known at compile time.
+`player.give` is `give @s[type=minecraft:player] ...` (nothing when the server runs it), and
+`party.give` is `give @a ...`. `has`, `count`, `holds` and `take` take only an item type: an
+element there is a checker error explaining that they match by identity.
+
+Not done yet: `party.any(..., holding:)`, `party.near(...)` as a receiver, and pickups and drops
+(not realized yet; when they are, they use `crate::items` and so get the tag).
 
 ## Built-ins
 
@@ -282,8 +360,8 @@ subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spr
 element's position (constant volume, pitch, count, spread; particles that need options are a
 warning), `party.checkpoint(at)`, `command("...")` (a constant raw command), `quest.start()`,
 `quest.complete()`, `chance(p)`, reading `#quest.done/.started/.active` and `#quest.step.done/
-.active`, and the item checks and takes (`player.holds/has/count/take`, `party.has/count/take`;
-see Items).
+.active`, the item checks, takes and gifts (`player.holds/has/count/take/give`,
+`party.has/count/take/give`; see Items).
 
 `party.checkpoint(at)` sets every online player's spawn point to the road spot nearest the
 element (elements are often solid; the road always has room to stand) and records it in
@@ -291,7 +369,7 @@ element (elements are often solid; the road always has room to stand) and record
 elements share the spot.
 
 Not supported yet (a warning; the statement is left out): `choose`, `cutscene`,
-`give`, `party.near`, `party.any`, `party.fade_out/in`, `party.effect`, entity and room methods
+`party.near`, `party.any`, `party.fade_out/in`, `party.effect`, entity and room methods
 (`walk_to`, `show_name`, `lock_doors`...), entity fields (`.health`), `spawn_near`,
 `quest.advance/hint`, runtime `|` choices, lists, text state. A left-out statement is a comment
 in the generated function too. Note that leaving out an `if` whose condition is unsupported
@@ -324,6 +402,12 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
   recursion of a waiting function, and every frame removed at the end. The interpreter models
   markers (summon, tags, kill) and runs `<ns>:sys/frames` each tick.
   The interpreter asserts the "explicit `return`" invariant.
+- `src/script/reactive_tests.rs`: reactive entities (a quest start swapping a wolf for a cat and
+  its click box, state toggling an entity back and forth, nested switches, blocks warning, every
+  case placed in the reserved room), trades (offers NBT, no click box over a trader, its `talk`),
+  `give` (types, elements, counts, the runtime-param error), the `share="one"` error, the
+  checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map.
+  The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
   so it has no frame runtime; the probe below covers that on the server.
@@ -370,8 +454,41 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
       --expect 'if score #script_probe.par script_probe.state matches 222' \
       --expect 'if score #sys.frames script_probe.var matches 0' \
       --expect 'unless entity @e[type=minecraft:marker,tag=script_probe.frame]'
-  scripts/smoke-test.sh --map examples/lamplighter/map.rml   # every generated function loads
+  # Every generated function loads; Pip's talk starts her quest and Biscuit appears; Bram trades.
+  scripts/smoke-test.sh --map examples/lamplighter/map.rml \
+      --call last_lamplighter:last_lamplighter/map/emberwick/area/village/pips_house/pip/talk \
+      --expect 'if entity @e[type=minecraft:cat,name="Biscuit"]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:iron_sword"}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]'
+  # Reactive entities, nested switch state, trades and give (tests/maps/reactive_probe.rml).
+  scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \
+      --call reactive_probe:reactive_probe/begin \
+      --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/toggle \
+      --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/gifts \
+      --expect 'if entity @e[type=minecraft:cat,name="Probe Cat",tag=reactive_probe.case.reactive_probe.map.area.if]' \
+      --expect 'unless entity @e[type=minecraft:wolf]' \
+      --expect 'if entity @e[type=minecraft:fox,name="Probe Fox"]' \
+      --expect 'if entity @e[type=minecraft:interaction,tag=reactive_probe.case.reactive_probe.map.area.if]' \
+      --expect 'if score #reactive_probe/map/area/if.shown reactive_probe.state matches 0' \
+      --expect 'if score #reactive_probe/map/area/if#2.shown reactive_probe.state matches 0' \
+      --expect 'if score #reactive_probe.gave reactive_probe.state matches 1' \
+      --expect 'if entity @e[type=minecraft:villager,name="Trader",tag=reactive_probe.use.reactive_probe.map.area.villager]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},maxUses:2147483647,rewardExp:0b,xp:0}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{sell:{id:"minecraft:honey_bottle",components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{count:3,components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}},sell:{id:"minecraft:emerald"}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] VillagerData{profession:"minecraft:toolsmith"}' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] {Xp:1}'
   ```
+
+  The reactive probe swaps a wolf for a cat (and the cat's click box) when a quest starts and
+  makes a fox come and go with a state toggled three times; on the server this verifies [SERVER]
+  `summon` with our entity data, `execute in ... if loaded`, the tagged `kill`, and that the
+  trader's `Offers`, `VillagerData` and `Xp` load as written (the interpreter test
+  `reactive_probe_runs_like_the_smoke_test_expects` checks the same). **Still unverified without
+  a client**: that right-clicking the trader opens the trade screen *and* fires the advancement
+  (so `talk` runs alongside), that trading takes the right items (an item component cost by its
+  tag), that a summoned entity's click box takes clicks, that the moved-then-killed entities
+  leave no visible puff or drops, and `give` on a real player.
 
   `tests/maps/script_probe.rml` exercises emits through a binding and `bubble`, a dialogue
   line, loops, real arithmetic, an `if` chain, text and a call that waits; then frames: two
@@ -411,11 +528,10 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
    design doesn't say either way; these were the narrowest readings.
 3. **Items** (see Items): `holds` means either hand; `has`/`count` count the whole inventory
    including armour, crafting grid and cursor; takes are all or nothing and return a bool (the
-   prelude's `take` now returns `bool`); a `share="one"` reward of a quest that completed by
-   itself goes to a random player. All narrowest readings; the design doesn't say. Should a
-   self-completing quest's `share="one"` reward go elsewhere (the nearest player to the quest
-   giver, say), and should `give(...)` in scripts take an `ItemType` and a count instead of a
-   markup value (which would make it cheap)?
+   prelude's `take` now returns `bool`); a `share="one"` reward of a quest that completed as
+   the server without being polled (from `on start`, or after its player left) still goes to a
+   random player. `give(<x count={2}/>, 3)` gives 6 (three copies of the element). Narrowest
+   readings.
 4. **Dialogue pacing**: 32-block radius, one second plus a tick per character. Easy to tune;
    should a line wait for the *player* (click to continue) instead?
 5. **`start` timing**: on the first tick with a player online, as the server. A cutscene in

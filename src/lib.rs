@@ -3,7 +3,8 @@
 //!
 //! Front end: `syntax` (lexing, parsing, source spans, diagnostics), `check` (resolution and
 //! type checking), `expand` (components, properties, templating: the instance tree).
-//! Middle: `reactive` (the initial state, a seam for the reactive stage), `build` (runs
+//! Middle: `reactive` (the initial state, a seam for the reactive stage), `switches` (every
+//! case of a reactive `{% if %}` placed, for the runtime), `build` (runs
 //! `fn build(box)`), `layout` (measure and place), `realize` (blocks, entities, datapack);
 //! `compile` runs the pipeline for `rmlc build`.
 //! Back end: `world` (chunks, region files, level.dat), `datapack` (functions, pack.mcmeta),
@@ -26,6 +27,7 @@ pub mod realize;
 pub mod render;
 pub mod rng;
 pub mod script;
+pub mod switches;
 pub mod syntax;
 pub mod version;
 pub mod world;

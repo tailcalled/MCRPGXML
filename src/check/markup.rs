@@ -495,13 +495,18 @@ impl<'a> Checker<'a> {
             && !fits(&ty, e)
         {
             let found = self.describe_element(el, &target, &ty);
-            self.error(
-                Diagnostic::error(
-                    el.name.span,
-                    format!("{found} can't go here: expected `{}`", self.env.show(e)),
-                )
-                .note(format!("allowed here: {}", self.allowed_text(e))),
-            );
+            let mut d = Diagnostic::error(
+                el.name.span,
+                format!("{found} can't go here: expected `{}`", self.env.show(e)),
+            )
+            .note(format!("allowed here: {}", self.allowed_text(e)));
+            if value && *e == Ty::Id(crate::version::registries::RegistryKind::Item) {
+                d = d.note(format!(
+                    "items are matched by identity, so `has`, `count`, `holds` and `take` take an item type: its bare name (`{}`), not an element, whose params would be ignored",
+                    el.name.text()
+                ));
+            }
+            self.error(d);
         }
         if value && let Some(sp) = el.spreads.first() {
             self.error(

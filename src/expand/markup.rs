@@ -282,6 +282,7 @@ impl<'a> Expander<'a> {
             states: Vec::new(),
             note: None,
             children,
+            script_items: Vec::new(),
         })
     }
 
@@ -391,6 +392,7 @@ impl<'a> Expander<'a> {
             states: Vec::new(),
             note: None,
             children: Vec::new(),
+            script_items: Vec::new(),
         }
     }
 
@@ -1168,6 +1170,7 @@ impl<'a> Expander<'a> {
                 });
             }
         }
+        self.script_items(decl, &cenv, &path, &props, &mut inst);
         if let Some(root) = &decl.markup {
             if self.depth >= MAX_DEPTH {
                 self.diags.push(
@@ -1195,6 +1198,62 @@ impl<'a> Expander<'a> {
         inst
     }
 
+    /// The items the instance's functions give (`give(<x/>)`, `give(x)` with an item
+    /// component), expanded in the instance's scope (its params and properties) under
+    /// `<instance>/give`. A param of the item reading runtime state stays a residual (the
+    /// script compiler rejects it).
+    fn script_items(
+        &mut self,
+        decl: &'a ast::Component,
+        env: &Env<'a>,
+        path: &Path,
+        props: &Props,
+        inst: &mut Instance,
+    ) {
+        let mut found: Vec<(&'a ast::Expr, ast::NodeId)> = Vec::new();
+        for m in &decl.members {
+            let body = match m {
+                Member::Fn(f) if f.name.name != "build" => &f.body,
+                Member::On(o) => &o.body,
+                _ => continue,
+            };
+            give_args(self.ck, &body.stmts, &mut found);
+        }
+        if found.is_empty() {
+            return;
+        }
+        let parent = path.child("give");
+        let mut sibs = Siblings::default();
+        for (arg, id) in found {
+            let item = match &arg.kind {
+                ast::ExprKind::Element(el) => self.element(el, env, &parent, props, &mut sibs),
+                ast::ExprKind::Name(_) => match self.ck.table(arg.span.file).names.get(&arg.id) {
+                    Some(NameRef::ItemComponent(c)) => {
+                        let name = self.ck.env.comp(*c).name.clone();
+                        let p = parent.child(sibs.next(&name));
+                        Some(self.component(
+                            *c,
+                            None,
+                            arg.span,
+                            env,
+                            p,
+                            props.clone(),
+                            BTreeMap::new(),
+                            Vec::new(),
+                            Vec::new(),
+                        ))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            self.take_picks();
+            if let Some(i) = item {
+                inst.script_items.push((id, i));
+            }
+        }
+    }
+
     /// `children: text`: the text and `{value}` children joined, evaluated where written.
     fn text_children(&mut self, pieces: &[Piece<'a>], env: &Env<'a>) -> Value {
         let mut out = String::new();
@@ -1219,6 +1278,80 @@ impl<'a> Expander<'a> {
 /// Adjacent text children become one text node, joined with nothing in between (strings are
 /// verbatim, so long text is written as adjacent strings). A runtime part makes the joined
 /// text runtime. The joined node keeps the first one's path and span.
+/// The item arguments of `Party.give`/`Player.give` calls in `stmts` (any depth), with
+/// their node ids.
+fn give_args<'a>(
+    ck: &Checked,
+    stmts: &'a [ast::Stmt],
+    out: &mut Vec<(&'a ast::Expr, ast::NodeId)>,
+) {
+    use ast::{ExprKind, StmtKind};
+    fn expr<'a>(ck: &Checked, e: &'a ast::Expr, out: &mut Vec<(&'a ast::Expr, ast::NodeId)>) {
+        let mut sub: Vec<&'a ast::Expr> = Vec::new();
+        match &e.kind {
+            ExprKind::Call(callee, args) => {
+                let give = matches!(
+                    ck.table(e.span.file).calls.get(&e.id).map(|c| &c.target),
+                    Some(FnRef::Native(f)) if matches!(
+                        ck.env.native_fns[f.0 as usize].name.as_str(),
+                        "Party.give" | "Player.give"
+                    )
+                );
+                if give && let Some(a) = args.first() {
+                    out.push((&a.value, a.value.id));
+                }
+                sub.push(callee);
+                sub.extend(args.iter().map(|a| &a.value));
+            }
+            ExprKind::Paren(x) | ExprKind::Unary(_, x) | ExprKind::Member(x, _) => sub.push(x),
+            ExprKind::Binary(_, a, b) => sub.extend([&**a, &**b]),
+            ExprKind::If(c, a, b) => sub.extend([&**c, &**a, &**b]),
+            _ => {}
+        }
+        for x in sub {
+            expr(ck, x, out);
+        }
+    }
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Let { value: e, .. }
+            | StmtKind::Assign { value: e, .. }
+            | StmtKind::Return(Some(e))
+            | StmtKind::Wait(e)
+            | StmtKind::WaitUntil(e)
+            | StmtKind::Fork(e)
+            | StmtKind::Expr(e) => expr(ck, e, out),
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
+                for (c, b) in branches {
+                    expr(ck, c, out);
+                    give_args(ck, &b.stmts, out);
+                }
+                if let Some(b) = else_body {
+                    give_args(ck, &b.stmts, out);
+                }
+            }
+            StmtKind::For { iter, body, .. } => {
+                expr(ck, iter, out);
+                give_args(ck, &body.stmts, out);
+            }
+            StmtKind::While { cond, body } => {
+                expr(ck, cond, out);
+                give_args(ck, &body.stmts, out);
+            }
+            StmtKind::Parallel(b) | StmtKind::Cutscene(b) => give_args(ck, &b.stmts, out),
+            StmtKind::Choose(opts) => {
+                for o in opts {
+                    give_args(ck, &o.body.stmts, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn join_text(kids: &mut Vec<Instance>) {
     let mut out: Vec<Instance> = Vec::with_capacity(kids.len());
     for k in kids.drain(..) {

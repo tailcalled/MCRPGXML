@@ -194,6 +194,38 @@ pub fn summon_marker_run(at: [f64; 3], function: &str) -> String {
     )
 }
 
+// --- Reactive entities (docs/SCRIPT.md "Reactive entities") ------------------------------------
+
+/// Summons `e` where it stands, with its data (name, tags, equipment, offers...), in the
+/// overworld. No UUID: the game gives the new entity a fresh one [JAR `SummonCommand`: the
+/// tag is loaded, then `snapTo` the command's position; no "position loaded" check, only
+/// `Level.isInSpawnableBounds`].
+pub fn summon(e: &crate::world::Entity) -> String {
+    format!(
+        "execute {IN_OVERWORLD} run summon {} {} {}",
+        e.id,
+        pos(e.pos),
+        crate::nbt::Tag::Compound(super::chunk::entity_data(e)).to_snbt()
+    )
+}
+
+/// Removes every entity (of any type, anywhere) carrying `tag`, out of sight: `kill` is a
+/// death (death puff, loot such as a cat's string) [SERVER: the reactive probe's log shows
+/// "Probe Wolf was killed"], so they are first moved 1000 blocks down, below the world, where
+/// the puff can't be seen and the drops fall out of the world (UNVERIFIED in a client).
+pub fn remove_tagged(tag: &str) -> [String; 2] {
+    [
+        format!("execute as @e[tag={tag}] at @s run tp @s ~ ~-1000 ~"),
+        format!("kill @e[tag={tag}]"),
+    ]
+}
+
+/// The `execute` condition "the block at `at` is in a loaded chunk", in the overworld
+/// (`execute if loaded`, since 1.19.4) [WIKI; SERVER: the smoke test's `ground_loaded`].
+pub fn if_loaded(at: crate::world::BlockPos) -> String {
+    format!("{IN_OVERWORLD} if loaded {} {} {}", at.x, at.y, at.z)
+}
+
 /// Removes the executing entity.
 pub fn kill_self() -> String {
     "kill @s".into()

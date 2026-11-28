@@ -1,0 +1,62 @@
+// A small map for reactive entities, trades and `give` on the real server:
+//     scripts/smoke-test.sh --map tests/maps/reactive_probe.rml --call reactive_probe:reactive_probe/begin ...
+// (the full command is in docs/SCRIPT.md, "Testing"). The interpreter test
+// `script::reactive_tests::reactive_probe_runs_like_the_smoke_test_expects` runs the same steps.
+
+// An item component: sold and bought by the trader by its identity tag.
+component probe_oil() {
+    <honey_bottle name="Probe Oil"/>
+}
+
+component reactive_probe() {
+    <map title="Reactive Probe">
+        <quest id="lost" title="Lost"><step key="find">"Find the cat."</step></quest>
+        <area length={24}>
+            <lever on:use={toggle}/>
+            // Starting the quest swaps the wolf for the cat (and the cat's click box).
+            {% if #lost.started %}
+            <cat name="Probe Cat" ai={false} on:talk={pet}/>
+            {% else %}
+            <wolf name="Probe Wolf" ai={false}/>
+            {% endif %}
+            // State: the fox comes and goes with every toggle.
+            {% if lit %}
+            <fox name="Probe Fox" ai={false}/>
+            {% endif %}
+            // A trader: clicked on directly (no click box), so the trade screen opens.
+            <villager name="Trader" profession="toolsmith" ai={false} on:talk={hello}>
+                <trade><emerald count={2} slot="cost"/><probe_oil slot="result"/></trade>
+                <trade><probe_oil count={3} slot="cost"/><emerald slot="result"/></trade>
+            </villager>
+        </area>
+    </map>
+
+    state lit: bool = false;
+    state petted: int = 0;
+    state hellos: int = 0;
+    state gave: int = 0;
+
+    pub fn begin() {
+        #lost.start();
+    }
+
+    pub fn toggle() {
+        lit = !lit;
+    }
+
+    fn pet() {
+        petted += 1;
+    }
+
+    fn hello() {
+        hellos += 1;
+    }
+
+    // Run from the console nobody receives anything, but the item arguments must parse.
+    pub fn gifts() {
+        party.give(probe_oil, 2);
+        player.give(<probe_oil count={3}/>);
+        party.give(emerald);
+        gave = 1;
+    }
+}
