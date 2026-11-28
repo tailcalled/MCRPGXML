@@ -450,10 +450,35 @@ pub fn entity_data(e: &Entity) -> Compound {
     // the probe map's villager, minecraft-tech.md §18].
     if !e.equipment.is_empty() {
         let mut eq = Compound::new();
+        // The map's items never drop when the mob dies: `drop_chances` per slot (a map of
+        // `EquipmentSlot` names to floats; the default for mob equipment is 0.085) [JAR `Mob`,
+        // `DropChances.CODEC`].
+        let mut chances = Compound::new();
         for (slot, item) in &e.equipment {
             eq.insert(slot, item_nbt(item));
+            chances.insert(slot, Tag::Float(0.0));
         }
         c.insert("equipment", eq);
+        if e.mob_like() {
+            c.insert("drop_chances", chances);
+        }
+    }
+    mob_traits(&mut c, &e.mob);
+    // Riders: full entity data with their id (no position: riding sets it) [SERVER: a marker
+    // riding a summoned zombie, docs/research/minecraft-tech.md §20].
+    if !e.passengers.is_empty() {
+        let list = e
+            .passengers
+            .iter()
+            .map(|p| {
+                let mut d = Compound::new().with("id", p.id.as_str());
+                for (k, v) in entity_data(p).iter() {
+                    d.insert(k, v.clone());
+                }
+                Tag::Compound(d)
+            })
+            .collect();
+        c.insert("Passengers", Tag::List(list));
     }
     // An item display showing an item as it looks dropped on the ground, turning to face the
     // viewer like a dropped item (`item`, `item_display: "ground"`, `billboard: "vertical"`)
@@ -482,6 +507,70 @@ pub fn entity_data(e: &Entity) -> Compound {
         }
     }
     c
+}
+
+/// A living entity's settings [JAR, 26.3 save keys]: `attributes` (a list of `{id, base}`;
+/// `AttributeInstance.Packed`, where a missing `base` would mean 0, so only absolute values are
+/// written), `Health` (read after the attributes, so it can be the new maximum), `active_effects`
+/// (`MobEffectInstance`: `id`, `amplifier` byte, `duration` (-1: infinite), `show_particles`,
+/// `show_icon`), `Sitting` (`TamableAnimal`: ordered to sit and in the sitting pose), `Age`
+/// (`AgeableMob`; -24000 is a baby for 20 minutes, `AgeLocked` keeps it one) and `IsBaby`
+/// (zombies), `variant` (`VariantUtils`: a registry id) and `DeathLootTable` (`Mob`).
+fn mob_traits(c: &mut Compound, m: &crate::world::MobTraits) {
+    let mut attrs = Vec::new();
+    let mut attr = |id: &str, base: f64| {
+        attrs.push(Tag::Compound(
+            Compound::new()
+                .with("id", id)
+                .with("base", Tag::Double(base)),
+        ));
+    };
+    if let Some(h) = m.health {
+        attr("minecraft:max_health", f64::from(h));
+    }
+    if let Some(s) = m.scale {
+        attr("minecraft:scale", s);
+    }
+    if let Some(k) = m.knockback_resistance {
+        attr("minecraft:knockback_resistance", k);
+    }
+    if !attrs.is_empty() {
+        c.insert("attributes", Tag::List(attrs));
+    }
+    if let Some(h) = m.health {
+        c.insert("Health", Tag::Float(h));
+    }
+    if !m.effects.is_empty() {
+        let list = m
+            .effects
+            .iter()
+            .map(|fx| {
+                Tag::Compound(
+                    Compound::new()
+                        .with("id", fx.id.as_str())
+                        .with("amplifier", Tag::Byte(fx.amplifier.clamp(0, 127) as i8))
+                        .with("duration", fx.ticks.unwrap_or(-1))
+                        .with("show_particles", !fx.hidden)
+                        .with("show_icon", !fx.hidden),
+                )
+            })
+            .collect();
+        c.insert("active_effects", Tag::List(list));
+    }
+    if m.sitting {
+        c.insert("Sitting", true);
+    }
+    if m.baby {
+        c.insert("Age", -24000i32);
+        c.insert("AgeLocked", true);
+        c.insert("IsBaby", true);
+    }
+    if let Some(v) = &m.variant {
+        c.insert("variant", crate::world::block::namespaced(v).as_str());
+    }
+    if let Some(t) = &m.death_loot {
+        c.insert("DeathLootTable", t.as_str());
+    }
 }
 
 /// A villager's experience points (save key) [JAR `Villager`].

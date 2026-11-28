@@ -23,7 +23,10 @@ use std::fmt;
 pub use block::{BlockBox, BlockPos, BlockState, ChunkPos};
 pub use grid::{BiomeId, BlockId, World};
 pub use level::{Difficulty, GameMode, GameRuleValue, LevelSettings};
-pub use things::{BlockEntity, Book, Entity, Hitbox, ItemStack, Offer, SignSide, VillagerLook};
+pub use things::{
+    BlockEntity, Book, Entity, Hitbox, ItemStack, MobEffect, MobTraits, Offer, SignSide,
+    VillagerLook,
+};
 pub use turn::Turn;
 
 use crate::compress;

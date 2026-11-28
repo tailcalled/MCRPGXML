@@ -26,6 +26,7 @@
 
 use std::collections::BTreeMap;
 
+use super::entities::{EntRef, Place};
 use super::frames::{self, UnitFrame};
 use super::ir::{self, Emitter, Ir, Num};
 use super::lower::{Local, Lx, RVal};
@@ -106,10 +107,23 @@ impl<'a> Compiler<'a> {
         };
         let mut scope = self.param_scope(key, &decl);
         let mut fr = UnitFrame::default();
+        let mut elems = key.elems.iter();
         for (name, slot) in &unit.params {
-            if let Slot::Var(h, n) = slot {
-                scope.push((name.clone(), Local::Var(h.clone(), *n)));
-                fr.regs.push(h.clone());
+            match slot {
+                Slot::Var(h, n) => {
+                    scope.push((name.clone(), Local::Var(h.clone(), *n)));
+                    fr.regs.push(h.clone());
+                }
+                Slot::Ent(h) => {
+                    if let Some(e) = elems.next() {
+                        scope.push((name.clone(), Local::Ent(e.clone(), h.clone())));
+                    }
+                    fr.regs.push(h.clone());
+                }
+                Slot::Elem => {
+                    elems.next();
+                }
+                Slot::Other(_) => {}
             }
         }
         let names = self.names.clone();
@@ -818,6 +832,11 @@ impl<'g, 'a> Gen<'g, 'a> {
     }
 
     fn wait(&mut self, d: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
+        if let ExprKind::If(..) = &d.kind
+            && self.ticks(d).is_err()
+        {
+            return self.wait_if(d, rest, f, k);
+        }
         match self.ticks(d) {
             Ok(t) if t <= 0 => false,
             Ok(t) => {
@@ -836,6 +855,63 @@ impl<'g, 'a> Gen<'g, 'a> {
                 false
             }
         }
+    }
+
+    /// `wait if c { 8s } else { 15s };`: the duration chosen at runtime among durations known
+    /// at compile time (an `else if` chain too).
+    fn wait_if(&mut self, d: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
+        let mut arms: Vec<(Option<Ir>, i64)> = Vec::new();
+        let mut cur = d;
+        let r: Result<(), Unsup> = loop {
+            match &cur.kind {
+                ExprKind::If(c, a, b) => {
+                    let c = match self.c.num(&lx!(self), c) {
+                        Ok(c) => c,
+                        Err(u) => break Err(u),
+                    };
+                    match self.ticks(a) {
+                        Ok(t) => arms.push((Some(c), t)),
+                        Err(u) => break Err(u),
+                    }
+                    cur = b;
+                }
+                ExprKind::Paren(x) => cur = x,
+                _ => match self.ticks(cur) {
+                    Ok(t) => {
+                        arms.push((None, t));
+                        break Ok(());
+                    }
+                    Err(u) => break Err(u),
+                },
+            }
+        };
+        if let Err(u) = r {
+            self.skip(f, &u);
+            return false;
+        }
+        let kr = self.rest_cont(rest, k, &format!("after `wait {}`", self.c.src(d.span)));
+        let resume = self.target(&kr);
+        let pc = self.new_pc(&resume);
+        self.fr.sleeps = true;
+        // The last arm first, then each earlier one that holds overrides it (as the chain reads).
+        let ticks = self.names.sys("ticks");
+        let mut em = self.emitter(
+            arms.iter()
+                .any(|(c, _)| c.as_ref().is_some_and(Ir::has_call)),
+        );
+        for (c, t) in arms.iter().rev() {
+            let t = i32::try_from((*t).max(1)).unwrap_or(i32::MAX);
+            let set = cmd::score_set(&ticks.name, &self.names.var_obj, t);
+            match c {
+                None => f.cmd(set),
+                Some(c) => {
+                    let cs = em.cond(f, c);
+                    f.cmd(cmd::when(&cs, &set))
+                }
+            };
+        }
+        self.yield_(f, frames::SLEEP, Some(pc), None);
+        true
     }
 
     fn wait_until(&mut self, c: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
@@ -926,7 +1002,7 @@ impl<'g, 'a> Gen<'g, 'a> {
             let (name, at) = match speaker {
                 Speaker::Ref(id) => {
                     let p = match self.scope.iter().rev().find(|(n, _)| n == &id.name) {
-                        Some((_, Local::Elem(p))) => Some(p.clone()),
+                        Some((_, Local::Elem(p) | Local::Ent(p, _))) => Some(p.clone()),
                         _ => self.c.tree.ref_node(&self.key.inst, &id.name),
                     }
                     .ok_or_else(|| Unsup::new(id.span, format!("the speaker `{}`", id.name)))?;
@@ -956,11 +1032,40 @@ impl<'g, 'a> Gen<'g, 'a> {
             }
         };
         self.last_line = Some((name.clone(), Piece::plain(&pieces)));
-        let pos = self.c.tree.center(&at);
-        let targets = cmd::players_near(pos, SPEECH_RADIUS);
+        // An entity speaks from where it is now; anything else from its place.
+        let ent = match speaker {
+            Speaker::Ref(id) => match self.scope.iter().rev().find(|(n, _)| n == &id.name) {
+                Some((_, Local::Ent(p, h))) => Some(EntRef::Many(p.clone(), h.clone())),
+                _ => self
+                    .c
+                    .entity_of(&at)
+                    .filter(|p| !self.c.is_template(p))
+                    .map(EntRef::One),
+            },
+            Speaker::Id(_) => self
+                .c
+                .entity_of(&at)
+                .filter(|p| !self.c.is_template(p))
+                .map(EntRef::One),
+            Speaker::Name(_) => None,
+        };
+        let (wrap, targets) = match &ent {
+            Some(r) => (
+                Some(format!("execute {} at @s run ", self.c.ent_context(r))),
+                cmd::players_within(SPEECH_RADIUS),
+            ),
+            None => (
+                None,
+                cmd::players_near(self.c.tree.center(&at), SPEECH_RADIUS),
+            ),
+        };
         let mut em = self.emitter(Piece::has_call(&pieces));
         let prefix = [TextPart::colored(&name, "gold"), TextPart::plain(": ")];
-        if !text::emit(&mut em, f, &prefix, &pieces, &|c| cmd::tellraw(&targets, c)) {
+        let tell = |c: &str| match &wrap {
+            Some(w) => format!("{w}{}", cmd::tellraw(&targets, c)),
+            None => cmd::tellraw(&targets, c),
+        };
+        if !text::emit(&mut em, f, &prefix, &pieces, &tell) {
             self.skip(
                 f,
                 &Unsup::new(line.span, "text with this many runtime cases"),
@@ -1013,13 +1118,52 @@ impl<'g, 'a> Gen<'g, 'a> {
         let need = |i: usize, what: &str| {
             arg(i).ok_or_else(|| Unsup::new(span, format!("`{name}` without its {what}")))
         };
+        // `party.near(x, r)` as the receiver: players near a place.
+        let (wrap, party) = match &recv {
+            Some(RVal::Near(place, r)) => self.near_targets(place, *r),
+            _ => (String::new(), cmd::ALL_PLAYERS.to_string()),
+        };
+        let wrapped = |c: String| format!("{wrap}{c}");
+        if matches!(recv, Some(RVal::Near(..)))
+            && !matches!(name, "Party.say" | "Party.title" | "Party.effect")
+        {
+            return Err(Unsup::new(span, format!("`{name}` on `party.near(...)`")));
+        }
+        if let Some(r) = self.entity_method(name, call)? {
+            return self.entity_call(name, &r, args, call, f);
+        }
         match name {
+            "Party.effect" => {
+                let (id, ticks, amp) = self.effect_args(args, span)?;
+                f.cmd(wrapped(cmd::effect_give(&party, &id, ticks, amp, false)));
+                Ok(())
+            }
+            "spawn_near" => {
+                let at = self.c.place_of(&lx!(self), need(0, "place")?)?;
+                let what = need(1, "element")?;
+                let built = self
+                    .c
+                    .tree
+                    .node(&self.key.inst)
+                    .and_then(|n| n.script_items.iter().find(|(id, _)| *id == what.id))
+                    .map(|(_, i)| i)
+                    .ok_or_else(|| {
+                        Unsup::new(
+                            what.span,
+                            "spawning this (write an element: `<murk_shade/>`)",
+                        )
+                    })?;
+                let n = self.counters.entry("spawn").or_insert(0);
+                *n += 1;
+                let base = format!("{}.spawn{n}", self.unit.path);
+                self.c.spawn_near(&base, f, &at, built, span)
+            }
             "Party.say" | "Player.actionbar" => {
                 let pieces = self.c.text(&lx!(self), need(0, "text")?)?;
                 let mut em = self.emitter(Piece::has_call(&pieces));
                 let ok = if name == "Party.say" {
                     text::emit(&mut em, f, &[], &pieces, &|c| {
-                        cmd::tellraw(cmd::ALL_PLAYERS, c)
+                        wrapped(cmd::tellraw(&party, c))
                     })
                 } else {
                     text::emit(&mut em, f, &[], &pieces, &|c| {
@@ -1037,23 +1181,29 @@ impl<'g, 'a> Gen<'g, 'a> {
                 };
                 let mut em = self.emitter(Piece::has_call(&title) || Piece::has_call(&sub));
                 let ok = text::emit(&mut em, f, &[], &sub, &|c| {
-                    cmd::title(cmd::ALL_PLAYERS, TitleKind::Subtitle, c)
+                    wrapped(cmd::title(&party, TitleKind::Subtitle, c))
                 }) && text::emit(&mut em, f, &[], &title, &|c| {
-                    cmd::title(cmd::ALL_PLAYERS, TitleKind::Title, c)
+                    wrapped(cmd::title(&party, TitleKind::Title, c))
                 });
                 ok.then_some(())
                     .ok_or_else(|| Unsup::new(span, "text with this many runtime cases"))
             }
             "sound" => {
-                let at = self.position(need(0, "place")?)?;
+                let at = self.c.place_of(&lx!(self), need(0, "place")?)?;
                 let id = self.registry_id(need(1, "sound")?, RegistryKind::Sound)?;
                 let volume = self.const_real(arg(2), 1.0)?;
                 let pitch = self.const_real(arg(3), 1.0)?;
-                f.cmd(cmd::playsound(&id, cmd::ALL_PLAYERS, at, volume, pitch));
+                f.cmd(match &at {
+                    Place::Fixed(p) => cmd::playsound(&id, cmd::ALL_PLAYERS, *p, volume, pitch),
+                    Place::Ent(r) => self.c.ent_run(
+                        r,
+                        &cmd::playsound_here(&id, cmd::ALL_PLAYERS, volume, pitch),
+                    ),
+                });
                 Ok(())
             }
             "particles" => {
-                let at = self.position(need(0, "place")?)?;
+                let at = self.c.place_of(&lx!(self), need(0, "place")?)?;
                 let pe = need(1, "particle")?;
                 let id = self.registry_id(pe, RegistryKind::Particle)?;
                 if crate::version::commands::particle_needs_options(&id) {
@@ -1067,7 +1217,13 @@ impl<'g, 'a> Gen<'g, 'a> {
                     None => 1,
                 };
                 let spread = self.const_real(arg(3), 0.0)?;
-                f.cmd(cmd::particle(&id, at, spread, 0.0, count));
+                f.cmd(match &at {
+                    Place::Fixed(p) => cmd::particle(&id, *p, spread, 0.0, count),
+                    // Around the middle of the entity.
+                    Place::Ent(r) => self
+                        .c
+                        .ent_run(r, &cmd::particle_here(&id, 1.0, spread, 0.0, count)),
+                });
                 Ok(())
             }
             "command" => {
@@ -1146,9 +1302,131 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
     }
 
-    fn position(&self, e: &'a Expr) -> Result<[f64; 3], Unsup> {
-        let p = self.c.elem_of(&lx!(self), e)?;
-        Ok(self.c.tree.center(&p))
+    /// The `execute` prefix and selector of `party.near(place, r)`.
+    fn near_targets(&self, place: &Place, r: u32) -> (String, String) {
+        match place {
+            Place::Fixed(p) => (String::new(), cmd::players_near(*p, r)),
+            Place::Ent(e) => (
+                format!("execute {} at @s run ", self.c.ent_context(e)),
+                cmd::players_within(r),
+            ),
+        }
+    }
+
+    /// The entity an entity method (`boss.wake()`) is called on, if `name` is one.
+    fn entity_method(&self, name: &str, call: &'a Expr) -> Result<Option<EntRef>, Unsup> {
+        if !name.starts_with("Entity.") {
+            return Ok(None);
+        }
+        let ExprKind::Call(callee, _) = &call.kind else {
+            return Ok(None);
+        };
+        let ExprKind::Member(base, _) = &callee.kind else {
+            return Ok(None);
+        };
+        self.c.ent_ref(&lx!(self), base).map(Some)
+    }
+
+    /// `effect(id, level:, duration:)`'s arguments: the effect id, ticks (`None`: for ever)
+    /// and amplifier.
+    fn effect_args(
+        &mut self,
+        args: &[Option<&'a Expr>],
+        span: crate::syntax::source::Span,
+    ) -> Result<(String, Option<i64>, i32), Unsup> {
+        let id_e = args
+            .first()
+            .copied()
+            .flatten()
+            .ok_or_else(|| Unsup::new(span, "an effect without its id"))?;
+        let id = self.registry_id(id_e, RegistryKind::Effect)?;
+        let amp = match args.get(1).copied().flatten() {
+            Some(e) => self.const_int(e)?,
+            None => 0,
+        };
+        let ticks = match args.get(2).copied().flatten() {
+            Some(e) => match self.c.lower(&lx!(self), e)? {
+                RVal::Const(Value::Duration(t)) => Some(t),
+                RVal::Const(Value::None) => None,
+                _ => return Err(Unsup::new(e.span, "a duration computed at runtime")),
+            },
+            None => None,
+        };
+        Ok((id, ticks, amp))
+    }
+
+    /// An entity method on `r`.
+    fn entity_call(
+        &mut self,
+        name: &str,
+        r: &EntRef,
+        args: &[Option<&'a Expr>],
+        call: &'a Expr,
+        f: &mut Function,
+    ) -> Result<(), Unsup> {
+        let span = call.span;
+        let arg = |i: usize| args.get(i).copied().flatten();
+        let need = |i: usize, what: &str| {
+            arg(i).ok_or_else(|| Unsup::new(span, format!("`{name}` without its {what}")))
+        };
+        match name {
+            "Entity.wake" => {
+                for c in self.c.wake_cmds(r) {
+                    f.cmd(c);
+                }
+                Ok(())
+            }
+            "Entity.effect" => {
+                let (id, ticks, amp) = self.effect_args(args, span)?;
+                f.cmd(
+                    self.c
+                        .ent_run(r, &cmd::effect_give("@s", &id, ticks, amp, false)),
+                );
+                Ok(())
+            }
+            "Entity.show_name" => {
+                let pieces = self.c.text(&lx!(self), need(0, "name")?)?;
+                let t = Piece::plain(&pieces)
+                    .ok_or_else(|| Unsup::new(span, "a name with runtime values in it"))?;
+                f.cmd(self.c.ent_run(r, &cmd::show_name_self(&t)));
+                Ok(())
+            }
+            "Entity.teleport_to" | "Entity.walk_to" => {
+                let to = need(0, "destination")?;
+                let spots = match self.c.lower(&lx!(self), to)? {
+                    RVal::Spots(s) => s,
+                    RVal::Elem(p) => vec![self.c.stand_spot(&p)],
+                    _ => return Err(Unsup::new(to.span, "this destination")),
+                };
+                if name == "Entity.walk_to" {
+                    self.c.warn(
+                        span,
+                        "not yet: `walk_to` moves the entity there at once (like `teleport_to`)"
+                            .into(),
+                        Some("walking along a path isn't built yet".into()),
+                    );
+                }
+                for c in self.c.teleport_cmds(r, &spots) {
+                    f.cmd(c);
+                }
+                Ok(())
+            }
+            "Entity.look_at" => {
+                let to = need(0, "place")?;
+                let p = self.c.elem_of(&lx!(self), to)?;
+                let mut at = self.c.tree.center(&p);
+                at[1] += 1.0;
+                f.cmd(self.c.ent_run(r, &cmd::face(at)));
+                Ok(())
+            }
+            _ => {
+                let shown = match &call.kind {
+                    ExprKind::Call(c, _) => self.c.src(c.span),
+                    _ => name,
+                };
+                Err(Unsup::new(span, format!("`{shown}`")))
+            }
+        }
     }
 
     fn registry_id(&mut self, e: &'a Expr, kind: RegistryKind) -> Result<String, Unsup> {

@@ -12,8 +12,8 @@
 //!   the markup of the component that placed it, running `on:event={f}` bindings on the way;
 //!   that component's `on event` members catch it; with `bubble event;` it goes on from that
 //!   component's own placement (LANGUAGE.md §9). Each receiver becomes a direct call.
-//! - Other built-in events (`enter`, `leave`, `tick`, `spawn`, `hurt`, `death`) aren't
-//!   supported yet: a warning at the binding, and the handler never runs.
+//! - Entity events (`hurt`, `death`, `tick`, `spawn`) and players entering or leaving an
+//!   element (`enter`, `leave`) are polled: [`super::entities`].
 //!
 //! Handlers are started, not called: the event doesn't wait for them. A handler that can wait
 //! runs each start as a call of its own (its policy, if any, decides about overlaps).
@@ -28,9 +28,6 @@ use crate::expand::{Kind, Path};
 use crate::syntax::source::Span;
 use crate::version::commands as cmd;
 use crate::world::Hitbox;
-
-/// Built-in element events the runtime doesn't fire yet.
-const LATER: [&str; 6] = ["enter", "leave", "tick", "spawn", "hurt", "death"];
 
 /// How much bigger than the element its click box is (so the box, not the block, is hit
 /// first: research minecraft-tech.md §15.5).
@@ -151,6 +148,19 @@ impl<'a> Compiler<'a> {
         values: &[Ir],
         span: Span,
     ) -> Result<(UnitKey, Vec<(super::Holder, Ir)>), Unsup> {
+        self.receiver_call_as(r, values, span, false)
+    }
+
+    /// [`Self::receiver_call`]; `entity_event`: the dispatch runs as the entity the event
+    /// happened to (its own `hurt`, `death`, `tick`, `spawn`), so an entity param of a
+    /// spawner's mob gets its id from `@s`.
+    pub fn receiver_call_as(
+        &mut self,
+        r: &Receiver,
+        values: &[Ir],
+        span: Span,
+        entity_event: bool,
+    ) -> Result<(UnitKey, Vec<(super::Holder, Ir)>), Unsup> {
         let (inst, member, firing, at) = match r {
             Receiver::Bound {
                 owner,
@@ -191,6 +201,18 @@ impl<'a> Compiler<'a> {
         for (name, slot) in &unit.params {
             match slot {
                 Slot::Elem => {}
+                // The entity the event happened to runs the dispatch: its id is `@s`'s.
+                Slot::Ent(h) if entity_event => {
+                    args.push((h.clone(), self.eid_of_self()));
+                }
+                Slot::Ent(_) => {
+                    return Err(Unsup::new(
+                        at,
+                        format!(
+                            "a handler param `{name}` naming one of a spawner's mobs, outside that mob's own event"
+                        ),
+                    ));
+                }
                 Slot::Var(h, num) => match vals.next() {
                     Some(v) => args.push((h.clone(), ir::coerce(v.clone(), *num))),
                     None => {
@@ -218,15 +240,9 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let mut clicks = Vec::new();
-            for b in &n.handlers {
-                if LATER.contains(&b.event.as_str()) {
-                    self.warn(
-                        b.span,
-                        format!("the `{}` event isn't supported at runtime yet", b.event),
-                        Some("this handler never runs in the compiled map (docs/SCRIPT.md lists what is supported)".into()),
-                    );
-                } else if b.event == "use" || b.event == "talk" {
-                    clicks.push(b.clone());
+            for b in self.entity_events(n) {
+                if b.event == "use" || b.event == "talk" {
+                    clicks.push(b);
                 }
             }
             if clicks.is_empty() {

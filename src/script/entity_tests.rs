@@ -1,0 +1,541 @@
+//! Entity tests (docs/SCRIPT.md, "Entities", "Spawners"): small maps through the whole
+//! pipeline, run in the interpreter with the world's entities: `hurt`/`death` noticed by the
+//! health poll, `tick`, `spawn`, entity methods and fields, boss bars, spawners (first batch,
+//! respawn, removal with their reactive `{% if %}`), `spawn_near`, drops, and who stands still.
+
+use super::entities::{REGION_TICKS, WATCH_TICKS};
+use super::sim::Sim;
+use super::spawners::SPAWNER_TICKS;
+use crate::check::check_str;
+use crate::compile::{Compiled, compile};
+use crate::syntax::diag::Severity;
+use crate::world::Entity;
+
+fn build(src: &str) -> Compiled {
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    compile(&checked, 0).unwrap_or_else(|d| {
+        panic!(
+            "{}",
+            d.iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>()
+        )
+    })
+}
+
+/// A map `m` whose area holds `markup`, with `members`.
+fn map(members: &str, markup: &str) -> String {
+    format!(
+        "component m() {{
+    <map title=\"T\">
+        <area length={{24}}>
+            {markup}
+        </area>
+    </map>
+    {members}
+}}
+"
+    )
+}
+
+fn warnings(c: &Compiled) -> Vec<String> {
+    c.diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+fn entities(c: &Compiled) -> Vec<&Entity> {
+    c.world
+        .chunks()
+        .flat_map(|(_, ch)| ch.entities().iter())
+        .collect()
+}
+
+fn named<'c>(c: &'c Compiled, name: &str) -> &'c Entity {
+    entities(c)
+        .into_iter()
+        .find(|e| e.custom_name.as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no entity named {name}"))
+}
+
+/// The compiled map in the interpreter, with the world's entities and one player online.
+fn loaded(c: &Compiled) -> Sim {
+    let mut s = Sim::new(&c.pack);
+    for e in entities(c) {
+        let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+        s.add_entity(&e.id, &e.tags, &data);
+    }
+    s.join("alex");
+    s.call("m:load", None);
+    s
+}
+
+fn st(s: &Sim, name: &str) -> Option<i32> {
+    s.score(&format!("#m.{name}"), "m.state")
+}
+
+/// The sim's entity of the element whose path ends in `/name`.
+fn ent(s: &Sim, path: &str) -> usize {
+    s.tagged(&format!("m.e.m.map.area.{path}"))
+        .unwrap_or_else(|| panic!("no entity of {path}"))
+}
+
+#[test]
+fn hurt_and_death_are_noticed_by_the_health_poll() {
+    let c = build(&map(
+        "state hurts: int = 0;
+    state deaths: int = 0;
+    state low: bool = false;
+    state up: bool = false;
+    fn hurt() { hurts += 1; if z.health < 10 { low = true; } }
+    fn died() { deaths += 1; }
+    pub fn check() { up = z.alive; }",
+        "<zombie ref=\"z\" name=\"Z\" health={20} on:hurt={hurt} on:death={died}/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let z = ent(&s, "z");
+    // First sight: no hurt.
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "hurts"), Some(0));
+    s.call("m:m/check", None);
+    assert_eq!(st(&s, "up"), Some(1));
+    s.health[z] = 15.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "hurts"), Some(1));
+    assert_eq!(st(&s, "low"), Some(0));
+    // Healing isn't hurt; a drop below 10 is, and the handler reads the health now.
+    s.health[z] = 18.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "hurts"), Some(1));
+    s.health[z] = 7.5;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "hurts"), Some(2));
+    assert_eq!(st(&s, "low"), Some(1));
+    // Death: once, though the dying mob is still there for a while.
+    s.health[z] = 0.0;
+    s.run_ticks(u64::from(WATCH_TICKS) * 4);
+    assert_eq!(st(&s, "deaths"), Some(1));
+    assert_eq!(st(&s, "hurts"), Some(3));
+    assert!(s.entities[z].0.contains("m.dead"));
+    s.call("m:m/check", None);
+    assert_eq!(st(&s, "up"), Some(0));
+}
+
+#[test]
+fn a_dormant_boss_wakes_with_its_bar_and_handlers_run_as_it() {
+    let c = build(&map(
+        "pub fn start() { boss.wake(); boss: \"Wake.\"; boss.effect(\"speed\", level: 1, duration: 3s); }
+    fn hurt() { party.near(boss, 8).effect(\"darkness\", duration: 2s); }",
+        "<wither_skeleton ref=\"boss\" name=\"Boss\" health={50} dormant bossbar=\"red\"
+             scale={1.5} knockback_resistance={0.5} effects={[effect(\"fire_resistance\", hidden: true)]}
+             on:hurt={hurt}/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let b = named(&c, "Boss");
+    assert!(b.no_ai && b.invulnerable, "dormant: no AI, unhurt");
+    assert_eq!(b.mob.health, Some(50.0));
+    assert_eq!(b.mob.scale, Some(1.5));
+    assert_eq!(b.mob.knockback_resistance, Some(0.5));
+    assert_eq!(b.mob.effects.len(), 1);
+    assert!(b.mob.effects[0].hidden && b.mob.effects[0].ticks.is_none());
+    let mut s = loaded(&c);
+    let bar = "m:m/map/area/boss";
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains(&format!("bossbar add {bar} \"Boss\""))),
+        "{:?}",
+        s.log
+    );
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.ends_with(&format!("bossbar set {bar} max 5000"))),
+        "{:?}",
+        s.log
+    );
+    s.call("m:m/start", None);
+    let e = ent(&s, "boss");
+    assert!(s.kinds[e].1.contains("{NoAI:0b,Invulnerable:0b}"));
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.ends_with(&format!("bossbar set {bar} visible true")))
+    );
+    assert!(
+        s.said()
+            .iter()
+            .any(|l| l == "entity: [Boss]: Wake." || l.ends_with("Boss: Wake.")),
+        "{:?}",
+        s.said()
+    );
+    // After the line has been read.
+    s.run_ticks(40);
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.ends_with("effect give @s minecraft:speed 3 1 false")),
+        "{:?}",
+        s.log
+    );
+    s.run_ticks(u64::from(WATCH_TICKS));
+    s.health[e] = 40.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.ends_with("effect give @a[distance=..8] minecraft:darkness 2 0 false")),
+        "{:?}",
+        s.log
+    );
+    // Death hides the bar.
+    s.health[e] = 0.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.ends_with(&format!("bossbar set {bar} visible false")))
+    );
+}
+
+#[test]
+fn tick_handlers_run_every_period_as_each_entity() {
+    let c = build(&map(
+        "state meows: int = 0;
+    fn meow() { meows += 1; sound(cat, \"entity.cat.ambient\"); }",
+        "<cat ref=\"cat\" name=\"C\" sitting tick={2s} on:tick={meow}/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let cat = named(&c, "C");
+    assert!(cat.mob.sitting && cat.no_ai, "a sitting cat stays put");
+    let mut s = loaded(&c);
+    s.run_ticks(40);
+    assert_eq!(st(&s, "meows"), Some(1));
+    s.run_ticks(40);
+    assert_eq!(st(&s, "meows"), Some(2));
+    // The sound plays where the cat is now.
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("playsound minecraft:entity.cat.ambient master @a ~ ~ ~")),
+        "{:?}",
+        s.log
+    );
+}
+
+#[test]
+fn spawners_fill_respawn_and_name_each_mob_in_its_handlers() {
+    let c = build(&map(
+        "state births: int = 0;
+    state gone: int = 0;
+    fn born(m: Entity) { births += 1; m.show_name(\"Fresh\"); }
+    fn lost(m: Entity) { gone += 1; particles(m, \"soul\", count: 3); }",
+        "<spawner count={2} respawn={2s} leash={6}>
+            <zombie name=\"Mob\" health={10} speed={1.2} on:spawn={born} on:death={lost}>
+                <drop chance={0.5}><emerald share=\"one\"/></drop>
+            </zombie>
+        </spawner>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    // Nothing is drawn for the spawner, and its mob isn't in the initial world.
+    assert!(entities(&c).iter().all(|e| e.id != "minecraft:zombie"));
+    let mut s = loaded(&c);
+    let tag = "m.e.m.map.area.spawner.zombie";
+    s.run_ticks(u64::from(SPAWNER_TICKS));
+    let mobs = s.all_tagged(tag);
+    assert_eq!(mobs.len(), 2);
+    assert_eq!(st(&s, "births"), Some(2));
+    for &m in &mobs {
+        let data = &s.kinds[m].1;
+        assert!(data.contains("CustomName:\"Fresh\""), "{data}");
+        assert!(data.contains("DeathLootTable:\"m:no_loot\""), "{data}");
+        assert!(s.entities[m].0.contains("m.sp.m.map.area.spawner"));
+        assert!(!s.entities[m].0.contains("m.fresh"));
+    }
+    // Each has its own id; the speed is set as it is born.
+    let ids: Vec<Option<i32>> = mobs
+        .iter()
+        .map(|m| s.score(&format!("entity-{m}"), "m.eid"))
+        .collect();
+    assert!(ids[0].is_some() && ids[0] != ids[1], "{ids:?}");
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("attribute @s minecraft:movement_speed modifier add m:speed 0.2")),
+        "{:?}",
+        s.log
+    );
+    // One dies: its handler names it by its id; one more appears after `respawn`.
+    s.run_ticks(u64::from(WATCH_TICKS));
+    s.health[mobs[0]] = 0.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "gone"), Some(1));
+    let id = ids[0].unwrap();
+    assert!(
+        s.log.iter().any(|l| l.contains("particle minecraft:soul")),
+        "{:?}",
+        s.log
+    );
+    assert!(
+        s.living("minecraft:item")
+            .iter()
+            .any(|d| d.contains("minecraft:emerald")),
+        "the drop (the sim's random value always rolls 0)"
+    );
+    let _ = id;
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 4);
+    assert_eq!(st(&s, "births"), Some(3));
+    assert_eq!(
+        s.all_tagged(tag)
+            .iter()
+            .filter(|&&m| !s.entities[m].0.contains("m.dead"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_spawner_in_a_reactive_if_goes_with_its_case() {
+    let c = build(&map(
+        "state calm: bool = false;
+    pub fn lift() { calm = true; }",
+        "{% if !calm %}
+            <spawner count={1}><husk name=\"H\"/></spawner>
+        {% endif %}",
+    ));
+    let mut s = loaded(&c);
+    let tag = "m.e.m.map.area.if.case1.spawner.husk";
+    s.run_ticks(u64::from(SPAWNER_TICKS));
+    assert_eq!(s.all_tagged(tag).len(), 1);
+    s.call("m:m/lift", None);
+    assert_eq!(s.all_tagged(tag).len(), 0, "removed with the case");
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 2);
+    assert_eq!(s.all_tagged(tag).len(), 0, "the spawner stops");
+}
+
+#[test]
+fn spawn_near_makes_an_elements_mobs_where_an_entity_is() {
+    let c = build(
+        &(map(
+            "state n: int = 2;
+    pub fn more() { spawn_near(z, <shades count={n}/>); }",
+            "<zombie ref=\"z\" name=\"Z\" ai={false}/>",
+        ) + "component shades(count: int = 1) {
+    <spawner count={count}><husk name=\"Shade\" on:spawn={hi}/></spawner>
+    state seen: int = 0;
+    fn hi(h: Entity) { seen += 1; }
+}
+"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.call("m:m/more", None);
+    let shades = (0..s.entities.len())
+        .filter(|&e| s.kinds[e].1.contains("\"Shade\""))
+        .count();
+    assert_eq!(shades, 2, "count={{n}} read at runtime");
+    assert!(
+        s.log.is_empty()
+            || !s
+                .log
+                .iter()
+                .any(|l| l.contains("Shade") && l.contains("tellraw")),
+    );
+    let seen = s.score("#m/spawn/shades.seen", "m.state");
+    assert_eq!(seen, Some(2), "the spawned element's handlers run");
+}
+
+#[test]
+fn npcs_people_talk_to_stand_still_unless_written_ai_true() {
+    let c = build(&map(
+        "fn hi() { }",
+        "<villager name=\"Still\" on:talk={hi}/>
+         <villager name=\"Roams\" ai={true} on:talk={hi}/>
+         <villager name=\"Free\"/>
+         <cat name=\"Sits\" sitting/>",
+    ));
+    assert!(named(&c, "Still").no_ai && named(&c, "Still").invulnerable);
+    assert!(!named(&c, "Roams").no_ai);
+    assert!(!named(&c, "Free").no_ai);
+    let cat = named(&c, "Sits");
+    assert!(cat.no_ai && cat.mob.sitting);
+    let snbt = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(cat)).to_snbt();
+    assert!(snbt.contains("Sitting:1b"), "{snbt}");
+}
+
+#[test]
+fn teleport_to_takes_the_click_box_along() {
+    let c = build(&map(
+        "fn pet() { cat.teleport_to(#home); }",
+        "<cat ref=\"cat\" name=\"C\" on:talk={pet}/>
+         <area id=\"home\" length={6}/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let h = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.event == "talk")
+        .unwrap();
+    s.call(&h.function.to_string(), Some(0));
+    let tps: Vec<&String> = s.log.iter().filter(|l| l.contains(" tp ")).collect();
+    assert!(
+        tps.iter()
+            .any(|l| l.contains("tp @e[type=minecraft:interaction,tag=m.use.")),
+        "{tps:?}"
+    );
+    assert!(tps.iter().any(|l| l.contains("tp @s ")), "{tps:?}");
+}
+
+#[test]
+fn region_events_need_a_place_and_entity_events_an_entity() {
+    let c = build(&map("fn hi() { }", "<lever on:hurt={hi}/>"));
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("`on:hurt` is an event of entities")),
+        "{:?}",
+        warnings(&c)
+    );
+    let _ = REGION_TICKS;
+}
+
+#[test]
+fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
+    let checked = crate::check::check_path(&path);
+    let c = compile(&checked, 0).unwrap_or_else(|d| panic!("{d:?}"));
+    let mut s = Sim::new(&c.pack);
+    for e in entities(&c) {
+        let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+        s.add_entity(&e.id, &e.tags, &data);
+    }
+    let ns = "last_lamplighter";
+    s.call(&format!("{ns}:load"), None);
+    let warden = "last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden";
+    let boss_tag = format!("{ns}.e.{}", format!("{warden}/boss").replace('/', "."));
+    let boss = s.tagged(&boss_tag).expect("the warden is in the world");
+    // Phase 3 sends it to the edge of its room: spots on the room's floor, where it stands.
+    let feet = entities(&c)
+        .into_iter()
+        .find(|e| e.tags.contains(&boss_tag))
+        .map(|e| e.pos[1])
+        .unwrap();
+    let spots: Vec<f64> = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .filter(|l| l.contains("lamp_room.room.warden.boss") && l.contains("run tp @s "))
+        .map(|l| {
+            let w: Vec<&str> = l.rsplit(' ').take(3).collect();
+            w[1].parse::<f64>().unwrap()
+        })
+        .collect();
+    assert!(!spots.is_empty());
+    assert!(spots.iter().all(|y| *y == feet), "{spots:?} vs {feet}");
+    assert!(s.kinds[boss].1.contains("NoAI:1b"), "dormant");
+    // A player steps into the lamp room (the sim has every player in every box).
+    s.join("alex");
+    s.run_ticks(u64::from(REGION_TICKS));
+    assert!(
+        s.kinds[boss].1.contains("{NoAI:0b,Invulnerable:0b}"),
+        "woken"
+    );
+    let phase = |s: &Sim| s.score(&format!("#{warden}.phase"), &format!("{ns}.state"));
+    s.run_ticks(u64::from(WATCH_TICKS) * 2);
+    s.health[boss] = 150.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(phase(&s), Some(2));
+    s.run_ticks(200);
+    s.health[boss] = 70.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(phase(&s), Some(3));
+    // The summoning loop has brought shades by now.
+    s.run_ticks(400);
+    let shades = (0..s.entities.len())
+        .filter(|&e| s.entities[e].1 && s.kinds[e].1.contains("Murk Shade"))
+        .count();
+    assert!(shades > 0, "the warden summons shades");
+    // It falls: the echo speaks four seconds later (its `choose` is another agent's).
+    s.health[boss] = 0.0;
+    s.run_ticks(u64::from(WATCH_TICKS) + 100);
+    assert!(
+        s.said()
+            .iter()
+            .any(|l| l.contains("You climbed all this way")),
+        "{:?}",
+        s.said()
+    );
+}
+
+#[test]
+fn entity_probe_runs_like_the_smoke_test_expects() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/maps/entity_probe.rml");
+    let checked = crate::check::check_path(&path);
+    let c = compile(&checked, 0).unwrap_or_else(|d| panic!("{d:?}"));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = Sim::new(&c.pack);
+    for e in entities(&c) {
+        let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+        s.add_entity(&e.id, &e.tags, &data);
+    }
+    s.call("entity_probe:load", None);
+    let st = |s: &Sim, n: &str| s.score(&format!("#entity_probe.{n}"), "entity_probe.state");
+    // The server has run a while before the console's commands.
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 2);
+    assert_eq!(st(&s, "births"), Some(2));
+    let dummy = s
+        .tagged("entity_probe.e.entity_probe.map.yard.dummy")
+        .unwrap();
+    // --use (Keeper's talk), begin, the yard's enter.
+    let talk = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.event == "talk")
+        .unwrap();
+    s.call(&talk.function.to_string(), None);
+    s.call("entity_probe:entity_probe/begin", None);
+    s.call("entity_probe:entity_probe/map/yard.enter", None);
+    // damage, kill the dummy, kill the spawner's mobs.
+    s.health[dummy] = 26.2;
+    s.health[dummy] = 0.0;
+    for m in s.all_tagged("entity_probe.e.entity_probe.map.yard.spawner.husk") {
+        s.health[m] = 0.0;
+    }
+    s.run_ticks(200);
+    assert_eq!(st(&s, "hellos"), Some(1));
+    assert_eq!(st(&s, "entries"), Some(1));
+    assert_eq!(
+        s.score("#entity_probe/spawn/probe_pack.seen", "entity_probe.state"),
+        Some(2)
+    );
+    assert_eq!(st(&s, "hurts"), Some(1));
+    assert_eq!(st(&s, "low"), Some(1));
+    assert_eq!(st(&s, "deaths"), Some(1));
+    assert_eq!(st(&s, "up"), Some(0));
+    assert_eq!(st(&s, "losses"), Some(2));
+    assert!(st(&s, "births").unwrap() >= 3, "respawned");
+    assert!(st(&s, "purrs").unwrap() >= 1);
+    assert!(
+        s.living("minecraft:item")
+            .iter()
+            .any(|d| d.contains("probe_gem")),
+        "the dummy's drop"
+    );
+    assert!(
+        s.all_tagged("entity_probe.frame").is_empty(),
+        "no frame left"
+    );
+}

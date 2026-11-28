@@ -43,6 +43,21 @@ impl<'t> Tree<'t> {
             spawn: layout.spawn,
         };
         t.index(root, None);
+        // Elements scripts spawn (`spawn_near(at, <x/>)`, built under `<instance>/spawn`): their
+        // entities' handlers and functions run like any other's.
+        let spawned: Vec<(&'t Instance, Path)> = t
+            .nodes
+            .values()
+            .flat_map(|n| {
+                n.script_items
+                    .iter()
+                    .filter(|(_, i)| is_spawned(&i.path))
+                    .map(|(_, i)| (i, n.path.clone()))
+            })
+            .collect();
+        for (i, parent) in spawned {
+            t.index(i, Some(&parent));
+        }
         for p in layout.root.walk() {
             t.boxes.entry(p.path.clone()).or_insert((p.min, p.size));
             if !p.road.is_empty() {
@@ -221,6 +236,11 @@ impl<'t> Tree<'t> {
         }
         self.spawn
     }
+}
+
+/// Whether `p` is the root of an element a script spawns (`<instance>/spawn/<element>`).
+pub fn is_spawned(p: &Path) -> bool {
+    p.0.len() >= 2 && p.0[p.0.len() - 2] == "spawn"
 }
 
 /// The middle of a block at feet level.

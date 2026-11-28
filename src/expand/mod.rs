@@ -235,7 +235,9 @@ pub struct Instance {
     /// Items this component instance's scripts give (`player.give(<journal_page n={3}/>)`,
     /// `party.give(lamp_oil)` for an item component), built at compile time in the instance's
     /// scope: the node id of the call's item argument, and the item. Not part of the world
-    /// (layout and realize never see them); `crate::script` makes the stacks.
+    /// (layout and realize never see them); `crate::script` makes the stacks. Elements a
+    /// script spawns (`spawn_near(boss, <murk_shade count={2}/>)`) are here too, under
+    /// `<instance>/spawn`: their entities are made at runtime.
     pub script_items: Vec<(crate::syntax::ast::NodeId, Instance)>,
 }
 

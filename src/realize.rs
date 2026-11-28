@@ -146,6 +146,8 @@ struct Realizer<'c> {
     root_span: crate::syntax::source::Span,
     /// Extra tags on the entities of elements, by path (from the scripts).
     entity_tags: &'c BTreeMap<Path, Vec<String>>,
+    /// Entities riding the entities of elements, by path (from the scripts).
+    riders: &'c BTreeMap<Path, Entity>,
 }
 
 /// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
@@ -169,11 +171,12 @@ pub fn realize(
         seed,
         &[],
         &BTreeMap::new(),
+        &BTreeMap::new(),
     )
 }
 
-/// [`realize`], also placing the scripts' click boxes (interaction entities) and adding the
-/// tags they find elements' entities by (`entity_tags`, by element path).
+/// [`realize`], also placing the scripts' click boxes (interaction entities), adding the tags
+/// they find elements' entities by (`entity_tags`, by element path) and their riders.
 #[allow(clippy::too_many_arguments)]
 pub fn realize_with(
     layout: &Layout<'_>,
@@ -185,6 +188,7 @@ pub fn realize_with(
     seed: u64,
     interactions: &[Interaction],
     entity_tags: &BTreeMap<Path, Vec<String>>,
+    riders: &BTreeMap<Path, Entity>,
 ) -> Realized {
     let map = layout.root.inst;
     let biome = prop_id(map, "biome").unwrap_or_else(|| "plains".into());
@@ -200,6 +204,7 @@ pub fn realize_with(
         diags: Vec::new(),
         root_span: map.span,
         entity_tags,
+        riders,
     };
     let (lo, hi) = layout.ground;
     let roads: Vec<Vec<BlockPos>> = layout
@@ -367,7 +372,11 @@ impl Realizer<'_> {
             Thing::Entity => self.entity(p),
             Thing::Marker { name, lines } => self.marker(p, name, lines),
             Thing::Shell(plan) => self.shell(p, plan),
-            Thing::Reserved { .. } | Thing::Container | Thing::Area | Thing::Paving(_) => {}
+            Thing::Reserved { .. }
+            | Thing::Container
+            | Thing::Area
+            | Thing::Paving(_)
+            | Thing::Zone => {}
         }
     }
 
@@ -615,6 +624,9 @@ impl Realizer<'_> {
         if let Some(tags) = self.entity_tags.get(&p.path) {
             e.tags.extend(tags.iter().cloned());
         }
+        if let Some(rider) = self.riders.get(&p.path) {
+            e.passengers.push(rider.clone());
+        }
         let id = e.id.clone();
         if let Err(err) = self.world.add_entity(e) {
             self.world_error(p.inst, &err);
@@ -702,16 +714,39 @@ pub fn make_entity(
         f64::from(min.y),
         f64::from(min.z) + 0.5,
     ];
-    let mut e = Entity::new(id, pos, uuid).tagged(ns);
+    let mut e = Entity::new(id, pos, uuid)
+        .tagged(ns)
+        .tagged(&crate::script::names::entity_tag(ns, &inst.path));
     e.yaw = turn.yaw();
     if let Some(Value::Text(name)) = attr("name") {
         e = e.named(&name);
     }
-    if let Some(Value::Bool(false)) = attr("ai") {
+    let flag = |n: &str| matches!(attr(n), Some(Value::Bool(true)));
+    // Who stands still (docs/SCRIPT.md, "Entities"): `ai={false}`, a sitting animal, and an
+    // entity players talk to or use (an NPC), unless it is written `ai={true}` (it roams).
+    // Standing still is NoAI, and such an entity can't be hurt (a quest giver must not die).
+    let ai_written = inst
+        .attr("ai")
+        .filter(|a| a.from == crate::expand::Provenance::Written)
+        .map(|a| initial.value(&a.value));
+    let clicked = inst
+        .handlers
+        .iter()
+        .any(|h| h.event == "talk" || h.event == "use");
+    let still = match ai_written {
+        Some(Value::Bool(b)) => !b,
+        _ => matches!(attr("ai"), Some(Value::Bool(false))) || flag("sitting") || clicked,
+    };
+    if still {
         e.no_ai = true;
         e.invulnerable = true;
     }
-    if let Some(Value::Bool(true)) = attr("silent") {
+    // A dormant mob waits without AI, unhurt, until a script wakes it (`wake()`).
+    if flag("dormant") {
+        e.no_ai = true;
+        e.invulnerable = true;
+    }
+    if flag("silent") {
         e.silent = true;
     }
     e.persistent = true;
@@ -733,6 +768,7 @@ pub fn make_entity(
             e.equipment.push((slot.to_string(), stack));
         }
     }
+    mob_traits(&mut e, inst, &attr, ns, diags);
     if !e.offers.is_empty() && e.id == "minecraft:villager" {
         e.villager = Some(villager_look(inst, &attr, diags));
     }
@@ -785,6 +821,105 @@ fn pickup_entity(
     e.display = Some(shown);
     e.persistent = true;
     Some(e)
+}
+
+/// The tag on an entity whose element needs setting up by the runtime when it first appears
+/// (`speed` is a change of the mob's own speed, made with `/attribute`).
+pub fn init_tag(ns: &str) -> String {
+    format!("{ns}.init")
+}
+
+/// The loot table a mob with `<drop>`s drops instead of its own: one the datapack doesn't have,
+/// so nothing (the game gives a missing loot table as the empty one, without a warning [JAR
+/// `ReloadableServerRegistries.Holder.getLootTable`]). The drops are made by the runtime.
+pub fn no_loot(ns: &str) -> String {
+    format!("{ns}:no_loot")
+}
+
+/// Health, size, knockback, effects, pose and look of an entity element (prelude `vanilla
+/// entity` params).
+fn mob_traits(
+    e: &mut Entity,
+    inst: &Instance,
+    attr: &dyn Fn(&str) -> Option<Value>,
+    ns: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let real = |v: Option<Value>| match v {
+        Some(Value::Real(x)) => Some(f64::from(x.0) / 100.0),
+        Some(Value::Int(n)) => Some(f64::from(n)),
+        _ => None,
+    };
+    if let Some(Value::Int(h)) = attr("health")
+        && h > 0
+    {
+        e.mob.health = Some(h as f32);
+    }
+    e.mob.scale = real(attr("scale")).filter(|s| *s > 0.0);
+    e.mob.knockback_resistance = real(attr("knockback_resistance")).map(|k| k.clamp(0.0, 1.0));
+    if let Some(Value::List(fx)) = attr("effects") {
+        for v in fx {
+            if let Some(m) = mob_effect(&v) {
+                e.mob.effects.push(m);
+            }
+        }
+    }
+    e.mob.sitting = matches!(attr("sitting"), Some(Value::Bool(true)));
+    e.mob.baby = matches!(attr("baby"), Some(Value::Bool(true)));
+    if let Some(Value::Text(v) | Value::Id { id: v, .. }) = attr("variant") {
+        e.mob.variant = Some(v);
+    }
+    if inst
+        .children
+        .iter()
+        .any(|c| c.kind == Kind::Native("drop".into()))
+    {
+        e.mob.death_loot = Some(no_loot(ns));
+    }
+    if real(attr("speed")).is_some() {
+        e.tags.push(init_tag(ns));
+    }
+    if matches!(attr("burns_in_daylight"), Some(Value::Bool(false)))
+        && !e.equipment.iter().any(|(s, _)| s == "head")
+    {
+        diags.push(
+            Diagnostic::warning(
+                inst.span,
+                "not yet: `burns_in_daylight={false}` on a mob with nothing on its head",
+            )
+            .note("anything worn on the head keeps an undead mob from burning; give it a `slot=\"head\"` item"),
+        );
+    }
+}
+
+/// An `effect(...)` value as a mob effect (`level` 0 is the game's level I).
+pub fn mob_effect(v: &Value) -> Option<crate::world::MobEffect> {
+    let Value::Native { func, args } = v else {
+        return None;
+    };
+    if func != "effect" {
+        return None;
+    }
+    let arg = |n: &str| args.iter().find(|(k, _)| k == n).map(|(_, v)| v);
+    let id = match arg("id")? {
+        Value::Id { id, .. } | Value::Text(id) => crate::world::block::namespaced(id),
+        _ => return None,
+    };
+    let amplifier = match arg("level") {
+        Some(Value::Int(n)) => *n,
+        _ => 0,
+    };
+    let ticks = match arg("duration") {
+        Some(Value::Duration(t)) => Some(i32::try_from(*t).unwrap_or(i32::MAX)),
+        _ => None,
+    };
+    let hidden = matches!(arg("hidden"), Some(Value::Bool(true)));
+    Some(crate::world::MobEffect {
+        id,
+        amplifier,
+        ticks,
+        hidden,
+    })
 }
 
 /// One `<trade>`: its `slot="cost"`, `slot="cost2"` and `slot="result"` items.

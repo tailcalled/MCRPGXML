@@ -14,7 +14,10 @@
 //!   one such compiled function ([`UnitKey`]).
 //! - **Events**: `use`/`talk` through an interaction entity over the element and a hidden
 //!   advancement whose reward runs as the clicking player ([`events`]); `start` once per
-//!   world; custom events (`emit`, `bubble`, `on:x`, `on x`) resolved statically into calls.
+//!   world; custom events (`emit`, `bubble`, `on:x`, `on x`) resolved statically into calls;
+//!   entity events (`hurt`, `death`, `tick`, `spawn`) and players entering or leaving an
+//!   element (`enter`, `leave`) through polls ([`entities`]).
+//! - **Spawners** ([`spawners`]): zones where the datapack makes mobs, checked once a second.
 //! - **Statements** ([`stmt`]) compile in continuation-passing style: `wait`, dialogue
 //!   lines, `parallel` and calls of waiting functions split a function into pieces chained by
 //!   `return run function`; each call of a function that waits runs on a frame of its own
@@ -29,7 +32,9 @@
 //! never a silent miscompile.
 
 mod calls;
-
+mod entities;
+#[cfg(test)]
+mod entity_tests;
 mod events;
 mod frames;
 mod ir;
@@ -44,6 +49,7 @@ mod reactive_tests;
 mod runtime_tests;
 #[cfg(test)]
 mod sim;
+mod spawners;
 mod stmt;
 #[cfg(test)]
 mod tests;
@@ -117,6 +123,9 @@ pub struct Script {
     /// Tags realize adds to elements' own entities, by path: the reactive `{% if %}`s an
     /// entity is in, the click tag of a trading villager.
     pub entity_tags: BTreeMap<Path, Vec<String>>,
+    /// Entities realize gives a rider (the marker the health poll goes through, see
+    /// [`entities`]), by element path.
+    pub riders: BTreeMap<Path, crate::world::Entity>,
     pub handlers: Vec<HandlerInfo>,
     /// Quest steps: path and the score that says it is done.
     pub steps: Vec<(Path, Holder)>,
@@ -187,6 +196,9 @@ pub struct UnitKey {
 pub enum Slot {
     /// An element, fixed per unit (see [`UnitKey::elems`]).
     Elem,
+    /// An element with many entities (a spawner's mob): fixed per unit, and which of its
+    /// entities is in a score (its `<ns>.eid`), passed like a number.
+    Ent(Holder),
     /// A number in a score.
     Var(Holder, Num),
     /// A type the runtime can't hold yet (text, lists...): using it is a warning.
@@ -296,6 +308,8 @@ pub struct Compiler<'a> {
     pub choices: crate::compile::Choices,
     /// `choose` statements compiled so far (each gets a number for its answers).
     pub chooses: i32,
+    /// Entity events, boss bars and what the entity runtime builds at the end ([`entities`]).
+    pub ents: entities::EntState,
 }
 
 impl<'a> Compiler<'a> {
@@ -346,6 +360,7 @@ impl<'a> Compiler<'a> {
             top_level: Vec::new(),
             choices: crate::compile::Choices::Dialog,
             chooses: 0,
+            ents: entities::EntState::default(),
         }
     }
 
@@ -359,6 +374,7 @@ impl<'a> Compiler<'a> {
         self.reactive_watch();
         self.quests();
         self.states();
+        self.entity_setup();
         self.element_events();
         self.pickups();
         self.start_event();
@@ -366,6 +382,11 @@ impl<'a> Compiler<'a> {
         self.reactive();
         self.poll_quests();
         self.every_function();
+        while let Some(k) = self.queue.pop_front() {
+            self.compile_unit(&k);
+        }
+        self.spawners();
+        self.entity_runtime();
         while let Some(k) = self.queue.pop_front() {
             self.compile_unit(&k);
         }
@@ -390,6 +411,16 @@ impl<'a> Compiler<'a> {
                 ));
             }
         }
+        let riders = self
+            .ents
+            .watched
+            .iter()
+            .filter(|p| !self.is_template(p))
+            .map(|p| {
+                let within = self.switches.within(p);
+                (p.clone(), self.rider(p, &self.switch_tags(&within)))
+            })
+            .collect();
         Script {
             functions: self.out,
             advancements: self.advancements,
@@ -398,6 +429,7 @@ impl<'a> Compiler<'a> {
             place,
             interactions: self.interactions,
             entity_tags: self.entity_tags,
+            riders,
             handlers: self.handlers,
             steps: self.steps,
             state_objective: self.names.state_obj.clone(),
@@ -583,10 +615,16 @@ impl<'a> Compiler<'a> {
         let path = if *n == 1 { base } else { format!("{base}-{n}") };
         let is_async = self.is_async(key);
         let mut params = Vec::new();
+        let mut elems = key.elems.iter();
         for p in decl.params {
             let t = self.ty(decl.file, &p.ty);
             let slot = match (&t, Self::num_of(&t)) {
-                (Ty::Elem(_), _) => Slot::Elem,
+                (Ty::Elem(_), _) => match elems.next() {
+                    Some(e) if self.is_template(e) => {
+                        Slot::Ent(self.names.var(&path, &format!("{}.eid", p.name.name)))
+                    }
+                    _ => Slot::Elem,
+                },
                 (_, Some(num)) => Slot::Var(self.names.var(&path, &p.name.name), num),
                 _ => Slot::Other(self.ck.env.show(&t)),
             };
@@ -622,7 +660,7 @@ impl<'a> Compiler<'a> {
         args.iter()
             .map(|(h, ir)| {
                 let name = unit.params.iter().find_map(|(n, s)| match s {
-                    Slot::Var(p, _) if p == h => Some(n.as_str()),
+                    Slot::Var(p, _) | Slot::Ent(p) if p == h => Some(n.as_str()),
                     _ => None,
                 });
                 match name {

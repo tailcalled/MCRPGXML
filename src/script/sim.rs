@@ -27,8 +27,13 @@ pub struct Sim {
     pub inventories: Vec<Vec<(String, i32)>>,
     /// Entities: their tags, and whether they still exist (`kill` removes them).
     pub entities: Vec<(BTreeSet<String>, bool)>,
-    /// Each entity's type and the data it was summoned with (markers: no data).
+    /// Each entity's type and the data it was summoned with (markers: no data), plus what
+    /// `data merge` added (appended).
     pub kinds: Vec<(String, String)>,
+    /// Each entity's health (from `Health:..f` in its data, else 20); tests hurt them.
+    pub health: Vec<f64>,
+    /// The entity each one rides (from `Passengers` in its vehicle's data).
+    pub vehicles: Vec<Option<usize>>,
     pub log: Vec<String>,
     /// (due tick, function).
     pub scheduled: Vec<(u64, String)>,
@@ -141,15 +146,40 @@ impl Sim {
         self.left.insert(player);
     }
 
-    /// Entities that exist now.
-    pub fn live_entities(&self) -> usize {
-        self.entities.iter().filter(|(_, alive)| *alive).count()
-    }
-
     /// Adds an entity that is in the world from the start (as realize drew it).
     pub fn add_entity(&mut self, ty: &str, tags: &[String], data: &str) {
-        self.entities.push((tags.iter().cloned().collect(), true));
-        self.kinds.push((ty.to_string(), data.to_string()));
+        self.push_entity(ty, tags.iter().cloned().collect(), data);
+    }
+
+    fn push_entity(&mut self, ty: &str, tags: BTreeSet<String>, data: &str) -> usize {
+        let (own, riders) = match data.find("Passengers:[") {
+            Some(i) => (&data[..i], &data[i + "Passengers:[".len()..]),
+            None => (data, ""),
+        };
+        self.entities.push((tags, true));
+        self.kinds.push((ty.to_string(), own.to_string()));
+        self.health.push(health_in(own));
+        self.vehicles.push(None);
+        let v = self.entities.len() - 1;
+        // Each rider: `{id:"<type>",...,Tags:[...]}`.
+        for part in riders.split("{id:\"").skip(1) {
+            let id = &part[..part.find('"').unwrap_or(0)];
+            let r = self.push_entity(id, tags_in(part), part);
+            self.vehicles[r] = Some(v);
+        }
+        v
+    }
+
+    /// The first living entity carrying `tag`.
+    pub fn tagged(&self, tag: &str) -> Option<usize> {
+        (0..self.entities.len()).find(|&e| self.entities[e].1 && self.entities[e].0.contains(tag))
+    }
+
+    /// Every living entity carrying `tag`.
+    pub fn all_tagged(&self, tag: &str) -> Vec<usize> {
+        (0..self.entities.len())
+            .filter(|&e| self.entities[e].1 && self.entities[e].0.contains(tag))
+            .collect()
     }
 
     /// The data of every living entity of type `ty` (namespaced).
@@ -161,21 +191,8 @@ impl Sim {
     }
 
     fn summon(&mut self, ty: &str, data: &str) -> usize {
-        // The tags in the data: `Tags:["a","b"]`.
-        let mut tags = BTreeSet::new();
-        if let Some(i) = data.find("Tags:[") {
-            let rest = &data[i + "Tags:[".len()..];
-            let list = &rest[..rest.find(']').unwrap_or(rest.len())];
-            for t in list.split(',') {
-                let t = t.trim().trim_matches('"');
-                if !t.is_empty() {
-                    tags.insert(t.to_string());
-                }
-            }
-        }
-        self.entities.push((tags, true));
-        self.kinds.push((ty.to_string(), data.to_string()));
-        self.entities.len() - 1
+        let own = data.split("Passengers:[").next().unwrap_or("");
+        self.push_entity(ty, tags_in(own), data)
     }
 
     /// Puts `n` of an item into a player's inventory (the first stack given is held).
@@ -363,7 +380,10 @@ impl Sim {
 
     fn run(&mut self, line: &str, who: Who) -> Flow {
         self.steps += 1;
-        assert!(self.steps < MAX_STEPS, "too many commands (a loop?)");
+        assert!(
+            self.steps < MAX_STEPS,
+            "too many commands (a loop?), at: {line}"
+        );
         let w: Vec<&str> = line.split_whitespace().collect();
         match w.as_slice() {
             ["scoreboard", "objectives", "add", ..]
@@ -467,6 +487,31 @@ impl Sim {
                 Flow::Next(Some(1))
             }
             ["time", "query", "gametime"] => Flow::Next(Some(self.tick as i32)),
+            ["scoreboard", "players", "get", h, o] => Flow::Next(self.get(h, o, who)),
+            ["data", "get", "entity", sel, "Health", scale @ ..] => {
+                let scale: f64 = scale.first().map_or(1.0, |s| s.parse().unwrap());
+                match self.selector(sel, who).first() {
+                    Some(Who::Entity(e)) => {
+                        Flow::Next(Some((self.health[*e] * scale).floor() as i32))
+                    }
+                    _ => Flow::Next(None),
+                }
+            }
+            ["data", "merge", "entity", sel, ..] => {
+                let data = line.splitn(5, ' ').nth(4).unwrap_or("").to_string();
+                let hits = self.selector(sel, who);
+                for x in &hits {
+                    if let Who::Entity(e) = x {
+                        self.kinds[*e].1.push_str(&data);
+                    }
+                }
+                Flow::Next((!hits.is_empty()).then_some(1))
+            }
+            ["bossbar" | "effect" | "attribute" | "data" | "damage", ..] => {
+                let who_name = self.name(who);
+                self.log.push(format!("{who_name}: {line}"));
+                Flow::Next(Some(1))
+            }
             ["forceload", "add", _, _] => Flow::Next(Some(1)),
             ["kill", sel] if sel.starts_with("@e[") => {
                 let n = self.selector(sel, who).len();
@@ -600,14 +645,51 @@ impl Sim {
                 }
                 "store" => {
                     let what = toks.next().unwrap();
-                    assert_eq!(toks.next(), Some("score"));
-                    let (h, o) = (toks.next().unwrap(), toks.next().unwrap());
-                    store = Some((what == "success", h.to_string(), o.to_string()));
+                    match toks.next() {
+                        Some("score") => {
+                            let (h, o) = (toks.next().unwrap(), toks.next().unwrap());
+                            store = Some((what == "success", h.to_string(), o.to_string()));
+                        }
+                        // A boss bar's value: not modelled.
+                        Some("bossbar") => {
+                            toks.next();
+                            toks.next();
+                        }
+                        other => panic!("execute store {what} {other:?}"),
+                    }
                 }
                 "as" => {
                     let sel = toks.next().unwrap();
                     whos = whos.iter().flat_map(|w| self.selector(sel, *w)).collect();
                 }
+                "on" => match toks.next() {
+                    Some("vehicle") => {
+                        whos = whos
+                            .iter()
+                            .filter_map(|w| match w {
+                                Who::Entity(e) => self.vehicles[*e]
+                                    .filter(|&v| self.entities[v].1)
+                                    .map(Who::Entity),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    Some("passengers") => {
+                        whos = whos
+                            .iter()
+                            .flat_map(|w| {
+                                (0..self.entities.len())
+                                    .filter(|&r| {
+                                        self.entities[r].1
+                                            && matches!(w, Who::Entity(e) if self.vehicles[r] == Some(*e))
+                                    })
+                                    .map(Who::Entity)
+                                    .collect::<Vec<_>>()
+                            })
+                            .collect();
+                    }
+                    other => panic!("execute on {other:?}"),
+                },
                 "at" | "in" => {
                     toks.next();
                 }
@@ -684,6 +766,33 @@ impl Sim {
             k => panic!("execute if {k}"),
         }
     }
+}
+
+/// The tags in entity data: `Tags:["a","b"]` (the first list).
+fn tags_in(data: &str) -> BTreeSet<String> {
+    let mut tags = BTreeSet::new();
+    if let Some(i) = data.find("Tags:[") {
+        let rest = &data[i + "Tags:[".len()..];
+        let list = &rest[..rest.find(']').unwrap_or(rest.len())];
+        for t in list.split(',') {
+            let t = t.trim().trim_matches('"');
+            if !t.is_empty() {
+                tags.insert(t.to_string());
+            }
+        }
+    }
+    tags
+}
+
+/// `Health:<n>f` in entity data (20, a player's, if none).
+fn health_in(data: &str) -> f64 {
+    data.find("Health:")
+        .and_then(|i| {
+            let rest = &data[i + "Health:".len()..];
+            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))?;
+            rest[..end].parse().ok()
+        })
+        .unwrap_or(20.0)
 }
 
 /// The item an item predicate or item argument means: the component name in its

@@ -9,7 +9,8 @@
 //! realize as before, carrying the same tags.
 //!
 //! Switches nest: an entity exists while every switch around it shows the case it is in
-//! ([`CaseEntity::within`]). Blocks in reactive cases don't change yet (that needs
+//! ([`CaseEntity::within`]). A `<spawner>` in a case runs only while its case shows, and its
+//! mobs carry the switch's tag, so they go with it ([`Switches::spawners`]). Blocks in reactive cases don't change yet (that needs
 //! structure-template diffs): they keep their initial look, with a warning per switch.
 //!
 //! Pure: the order is the tree's, positions come from the layout.
@@ -63,6 +64,9 @@ pub struct Switches<'t> {
     /// Where every node in a case was placed (min corner, size): the initial case's as in the
     /// layout, the others' where they will appear.
     pub boxes: BTreeMap<Path, (BlockPos, Size3)>,
+    /// Every `<spawner>` in a case, with the switches it is in (outermost first): it runs only
+    /// while each shows its case, and its mobs go when one stops.
+    pub spawners: BTreeMap<Path, (BlockPos, Vec<(usize, usize)>)>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -145,6 +149,10 @@ impl<'t> Switches<'t> {
             }
             return;
         }
+        if !within.is_empty() && p.inst.kind == Kind::Native("spawner".into()) {
+            self.spawners
+                .insert(p.path.clone(), (p.min, within.to_vec()));
+        }
         if let Some(&(outer, _)) = within.last() {
             match p.thing {
                 Thing::Entity => {
@@ -169,7 +177,7 @@ impl<'t> Switches<'t> {
                 | Thing::Paving(_) => {
                     cx.blocks.insert(outer);
                 }
-                Thing::Container | Thing::Area => {}
+                Thing::Container | Thing::Area | Thing::Zone => {}
             }
         }
         for c in &p.children {
@@ -181,11 +189,16 @@ impl<'t> Switches<'t> {
     fn anchor(&mut self) {
         for (i, sw) in self.list.iter_mut().enumerate() {
             let mut chunks: BTreeMap<(i32, i32), BlockPos> = BTreeMap::new();
-            for e in self.entities.values() {
-                if e.within.iter().any(|&(s, _)| s == i) {
+            let spots = self
+                .entities
+                .values()
+                .map(|e| (e.min, &e.within))
+                .chain(self.spawners.values().map(|(min, w)| (*min, w)));
+            for (min, within) in spots {
+                if within.iter().any(|&(s, _)| s == i) {
                     chunks
-                        .entry((e.min.x.div_euclid(16), e.min.z.div_euclid(16)))
-                        .or_insert(e.min);
+                        .entry((min.x.div_euclid(16), min.z.div_euclid(16)))
+                        .or_insert(min);
                 }
             }
             sw.anchors = chunks.into_values().collect();

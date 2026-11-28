@@ -71,6 +71,10 @@ pub struct Size3 {
     pub d: i32,
 }
 
+/// The floor a `<spawner>` reserves: its mobs appear on these cells (one, like an entity's:
+/// a spawner fits wherever a mob does, and its mobs spread out by themselves).
+pub const SPAWNER_ZONE: Size3 = Size3 { w: 1, h: 2, d: 1 };
+
 /// What a placed node is, for realize.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Thing {
@@ -97,13 +101,21 @@ pub enum Thing {
     /// A cluster's streets and enclosure, drawn on the ground (`structure::paving`). Not a
     /// leaf: things stand on it.
     Paving(std::rc::Rc<crate::structure::paving::Paving>),
+    /// Room kept free where the runtime makes things (a `<spawner>`'s mobs appear on its
+    /// cells). A leaf that draws nothing.
+    Zone,
 }
 
 impl Thing {
     pub fn is_leaf(&self) -> bool {
         matches!(
             self,
-            Thing::Block | Thing::Built | Thing::Entity | Thing::Marker { .. } | Thing::Shell(_)
+            Thing::Block
+                | Thing::Built
+                | Thing::Entity
+                | Thing::Marker { .. }
+                | Thing::Shell(_)
+                | Thing::Zone
         )
     }
 }
@@ -454,7 +466,17 @@ impl<'c> Measurer<'c> {
                 Size3 { w: 1, h: 1, d: 1 },
                 0,
             )],
-            Kind::Native(n) if n == "spawner" => {
+            // A spawner is a zone where its mobs appear at runtime (`crate::script`, "Spawners"
+            // in docs/SCRIPT.md): it reserves a little floor and draws nothing; its entity
+            // children are templates, not placed.
+            Kind::Native(n) if n == "spawner" => vec![Item::leaf(
+                inst,
+                inst.path.clone(),
+                Thing::Zone,
+                SPAWNER_ZONE,
+                0,
+            )],
+            Kind::Native(n) if n == "spawner" || n == "pickup" => {
                 let lines = inst
                     .children
                     .iter()

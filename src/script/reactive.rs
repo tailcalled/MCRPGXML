@@ -185,7 +185,15 @@ impl<'a> Compiler<'a> {
                 &want.name,
                 &want.obj,
             ));
+            // Marked dead first, so the entity polls don't take the removal for a death.
+            f.cmd(cmd::tag_add(
+                &format!("@e[tag={}]", names.switch_tag(&sp)),
+                &names.frame_tag("dead"),
+            ));
             for line in cmd::remove_tagged(&names.switch_tag(&sp)) {
+                f.cmd(line);
+            }
+            for line in self.spawner_resets(i) {
                 f.cmd(line);
             }
             for line in self.summons(i) {
@@ -256,8 +264,19 @@ impl<'a> Compiler<'a> {
             if let Some(t) = self.self_clicks.get(&p) {
                 ent.tags.push(t.clone());
             }
+            // Pickups already taken aren't summoned again (`not_taken`); watched entities get
+            // their rider back and count as alive again.
             let g = format!("{}{}", guard(self, &e.within), self.not_taken(&p));
+            if self.ents.watched.contains(&p) {
+                let tags = self.switch_tags(&e.within);
+                ent.passengers.push(self.rider(&p, &tags));
+            }
             out.push(cmd::when(&g, &cmd::summon(&ent)));
+            if self.ents.watched.contains(&p) {
+                // Back again: alive.
+                let dead = names.progress(&p, "dead");
+                out.push(cmd::when(&g, &cmd::score_reset(&dead.name, &dead.obj)));
+            }
         }
         let boxes: Vec<_> = self
             .reactive_clicks
