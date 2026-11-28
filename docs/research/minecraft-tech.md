@@ -1019,3 +1019,27 @@ as an unknown argument. The jar's `GameRules` list also includes `fire_spread_ra
   new marker one block along the rotation (read its `Pos` before and after).
 - `damage <t> 6 minecraft:fireball by <bolt> from <owner>` works; a second hit inside the
   target's invulnerability frames is refused ("Target is invulnerable").
+
+## 16. Scoreboard arithmetic (2026-11-29) [JAR]
+
+What `scoreboard players operation <a> <obj> <op> <b> <obj>` computes, which the compiler's
+compile-time evaluator must match exactly (docs/EXPANSION.md, "Numbers").
+
+**How it was verified.** Read-only disassembly of the 26.3 server classes (the jar is not
+obfuscated), with the Java 25 runtime bundled with the launcher:
+`javap -c -p -cp server/versions/26.3/server-26.3.jar net.minecraft.commands.arguments.OperationArgument`
+(and `javap -v` for the bootstrap table mapping each operator to its lambda), plus
+`javap -c -p ... net.minecraft.util.Mth` for the helpers. Not yet run on the server.
+
+- Scores are Java `int`s: `+=`, `-=`, `*=` are `iadd`/`isub`/`imul`, so they **wrap** at 32 bits
+  (`+=` is a method reference to `Integer::sum`; `-=`, `*=` are lambdas doing `isub`, `imul`).
+- `/=` calls `Mth.floorDiv(a, b)`, which is `Math.floorDiv`: rounds toward negative infinity
+  (`-7 / 2 = -4`, `7 / -2 = -4`; `MIN_VALUE / -1 = MIN_VALUE`).
+- `%=` calls `Mth.positiveModulo(a, b)`, which for ints is `Math.floorMod`: the result has the
+  sign of the divisor (`-7 % 2 = 1`, `7 % -2 = -1`, `-7 % -2 = -1`). "positive" is a misnomer for
+  negative divisors.
+- **Division or modulo by zero** (`b == 0`) throws `ERROR_DIVIDE_BY_ZERO`
+  (`arguments.operation.div0`) before anything is stored: the command fails and the left score
+  keeps its value. (Older versions silently skipped the operation; same end result for the score,
+  but now it is a command failure, so `execute store success` would see 0.)
+- `=` copies, `<` and `>` are `Math::min` / `Math::max`, `><` swaps.

@@ -14,9 +14,11 @@ component underdelve() {
 
         <tunnel_mouth style={abandoned}>
             <carved_face/>
-            <journal_page n={3} at="floor">"The dwarves dammed the sea out of the valley once.
-                Then the dam broke, and the old town drowned. They built the beacon on Gull's Tooth
-                to watch over the graves. I never knew that."</journal_page>
+            <journal_page n={3} at="floor">
+                "The dwarves dammed the sea out of the valley once. "
+                "Then the dam broke, and the old town drowned. "
+                "They built the beacon on Gull's Tooth to watch over the graves. I never knew that."
+            </journal_page>
         </tunnel_mouth>
 
         <tunnel length={20~30} supports="timber">

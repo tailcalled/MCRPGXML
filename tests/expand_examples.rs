@@ -30,7 +30,12 @@ fn explain_tiny(seed: u64) -> String {
     let exp = expand_map(&checked, seed);
     assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
     assert!(exp.placeholders.is_empty(), "{:?}", exp.placeholders);
-    explain::explain(&exp, &checked.program.sources, None).expect("explain")
+    explain::explain(
+        &exp,
+        &checked.program.sources,
+        &explain::Options::all("map.rml"),
+    )
+    .expect("explain")
 }
 
 #[test]
@@ -45,6 +50,47 @@ fn tiny_explain_matches_golden() {
         out == want,
         "explain output changed; if intended, run with UPDATE_GOLDEN=1\n--- got ---\n{out}"
     );
+}
+
+#[test]
+fn default_explain_is_small_and_its_hints_work() {
+    // A small map prints whole by default.
+    let checked = check_path(&example("examples/tiny/map.rml"));
+    let exp = expand_map(&checked, 0);
+    let opts = |q| explain::Options {
+        query: q,
+        depth: Some(explain::DEFAULT_DEPTH),
+        file: "map.rml",
+    };
+    let out = explain::explain(&exp, &checked.program.sources, &opts(None)).expect("explain");
+    assert_eq!(out, explain_tiny(0));
+
+    // A big one is cut to a few levels, and each cut names a path that explains it.
+    let checked = check_path(&example("examples/lamplighter/map.rml"));
+    let exp = expand_map(&checked, 0);
+    let out = explain::explain(&exp, &checked.program.sources, &opts(None)).expect("explain");
+    let all = explain::explain(
+        &exp,
+        &checked.program.sources,
+        &explain::Options::all("map.rml"),
+    )
+    .expect("explain");
+    assert!(
+        out.lines().count() < 300 && all.lines().count() > 2 * out.lines().count(),
+        "{} of {} lines",
+        out.lines().count(),
+        all.lines().count()
+    );
+    let hints: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.split_once("rmlc explain map.rml ").map(|(_, p)| p))
+        .collect();
+    assert!(hints.len() > 10, "{out}");
+    for p in hints {
+        let more = explain::explain(&exp, &checked.program.sources, &opts(Some(p)))
+            .unwrap_or_else(|e| panic!("{p}: {e}"));
+        assert!(more.starts_with('<'), "{p}: {more}");
+    }
 }
 
 #[test]

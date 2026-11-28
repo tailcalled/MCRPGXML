@@ -19,7 +19,8 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
   locals, loop variables, member names after `.`, named arguments, event names, speakers, types.
   The error says so and suggests a rename; the parser then goes on as if it were a name.
   **Markup names are not affected**: tag names and attribute names may be any word
-  (`<area style={...} for="x">`). `{% %}` template words are only special inside `{% %}`.
+  (`<area style={...} for="x">`). The template words (`for in if elif else endif endfor pick
+  or endpick`, and `weight` after `pick`/`or`) are only special inside `{% %}`.
   The fixed-meaning attributes (`ref id slot style layout`, `on:`) are a checker rule: no
   component may declare a param with those names.
 - Numbers: `int = [0-9]+`, `real = [0-9]+ "." [0-9]+` (kept as text: `real` is fixed-point and
@@ -33,10 +34,14 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
 - `size = int "x" int` with no space: `7x7`. Any other letters straight after a number are an
   error ("unknown suffix").
 - `#id = "#" word` with no space.
-- `string = '"' (char | escape | "{" expr "}")* '"'`. Strings may span lines. Escapes:
-  `\{ \} \" \\`. The text is kept as written (whitespace collapsing for `text` is semantic, not
-  done here); each `{expr}` is parsed as an expression and kept as a separate part.
-- `raw = 'r"' char* '"'`: no escapes, no interpolation, can't contain `"`.
+- `string = '"' (char | escape | "{" expr "}")* '"'`. Escapes: `\n \{ \} \" \\`. A string is
+  verbatim: exactly what is between the quotes, no whitespace collapsing anywhere (user
+  decision 2026-11-29). It **can't contain a raw line break**: that is an error (one per
+  string, scanning on to the closing quote) suggesting adjacent strings or `\n`. Long text is
+  written as adjacent strings, which, as text children, join with nothing in between:
+  `<page>"first half, " "second half"</page>`. Each `{expr}` is parsed as an expression and
+  kept as a separate part.
+- `raw = 'r"' char* '"'`: no escapes, no interpolation, can't contain `"`, may span lines.
 - Multi-character punctuation: `{% %} .. ..= == != <= >= += -= -> => || &&`. `</` and `/>` are
   two tokens each (`<` `/`, `/` `>`).
 
@@ -87,13 +92,22 @@ atom      = "[" type "]" | dotted                       // list, or a name (lamp
 element   = "<" tagname attr* ("/>" | ">" child* "<" "/" tagname ">")
 attr      = attrname ("=" (string | "{" expr "}"))?    // no value = a flag (true)
 attrname  = word (":" word)? ("." word)*                // on:use, palette.roof
-child     = element | string | "{" expr "}" | tmpl_for | tmpl_if
+child     = element | string | "{" expr "}" | tmpl_for | tmpl_if | tmpl_pick
 tmpl_for  = "{%" "for" word "in" expr "%}" child* "{%" "endfor" "%}"
 tmpl_if   = "{%" "if" expr "%}" child*
             ("{%" "elif" expr "%}" child*)*
             ("{%" "else" "%}" child*)?
             "{%" "endif" "%}"
+tmpl_pick = "{%" "pick" weight? "%}" child*
+            ("{%" "or" weight? "%}" child*)*
+            "{%" "endpick" "%}"
+weight    = "weight" int                                // a positive int literal, default 1
 ```
+
+`{% pick %}` keeps one branch, chosen at compile time by weight (user decision 2026-11-29; it
+replaced a `<pick>` element). A `<pick>` tag is a parse error whose note shows the block form.
+A weight is an integer literal from 1 to 1 000 000; anything else is an error and counts as 1.
+Like `{% for %}`, a `{% pick %}` can't be a markup root.
 
 A colon in a tag name is only ever a Minecraft registry prefix (`<item:armor_stand/>`,
 `<block:chest/>`, `<entity:armor_stand/>`), spaces or not, followed by one word. Any other
@@ -172,7 +186,8 @@ a broken declaration skips to the next declaration (`component name`, `style nam
 ...), even inside unbalanced braces, so a missing `}` doesn't hide the rest of the file. A
 missing `}` is reported where the next member or declaration starts. In markup, bad attributes
 skip to the tag's end, unquoted text is one error per run of words, mismatched closing tags and
-the wrong `{% endif %}`/`{% endfor %}` are reported and still close the element or block.
+the wrong `{% endif %}`/`{% endfor %}`/`{% endpick %}` are reported and still close the element
+or block.
 
 ## Choices where the design was ambiguous
 
@@ -196,12 +211,13 @@ the wrong `{% endif %}`/`{% endfor %}` are reported and still close the element 
 6. **`choose` bodies** are a block or one statement whose `;` is optional; options are
    separated by `,` (trailing allowed). The option text must be a string literal.
 7. **Markup roots.** A component or test has at most one root: an element or `{% if %}` (a
-   `{% for %}` root is an error). It must come right after `{`, before any member. Whether the
+   `{% for %}` or `{% pick %}` root is an error). It must come right after `{`, before any member. Whether the
    `{% if %}` holds exactly one element is left to the checker.
 8. **`if` as a value** must have an `else` (each branch holds one expression).
 9. **`wait until cond;`** comes from LANGUAGE.md §10; the examples don't use it.
 10. **Escapes**: LANGUAGE.md lists `\{ \" \\`; I also accept `\}` for symmetry (an unescaped
-    `}` in a string is already literal). No `\n`.
+    `}` in a string is already literal). `\n` was added with verbatim strings,
+    since a string can no longer hold a raw line break.
 11. **Empty statements**: a stray `;` in a block is ignored; a `;` after a top-level
     declaration is an error.
 12. **Durations** may have a decimal part (`1.5s`); units are only `s` and `t`.

@@ -11,7 +11,7 @@ where this file and the design disagree, the design wins and this file lists the
 - **Prelude** (`src/check/prelude.rml`, parsed like any file): element kinds, opaque built-in
   types (`Party`, `Box`...), the prelude enums (`Side`, `Layout`, `Share`, `Difficulty`, `Rarity`,
   `SpawnTrigger`), placement properties, a few standard inherited properties, the native elements
-  (`map area group pick floor room spawner quest step reward drop trade pickup lore page`), one
+  (`map area group floor room spawner quest step reward drop trade pickup lore page`), one
   shared signature per vanilla registry (`native vanilla block/item/entity`), and the script API
   the examples use. It uses `native ...;` declarations, which only the prelude may contain.
 - **Scopes**: a file sees its own declarations, then those of files it imports without `as` (their
@@ -22,11 +22,15 @@ where this file and the design disagree, the design wins and this file lists the
   fits the slot (block = `Prop`, item = `Item`, entity = `Entity`). `item:`/`block:`/`entity:`
   force a registry. A component's declared kind (`-> Item`, `-> Prop`) is its root's expected
   type, so it decides too. Several registries fitting and nothing deciding (a component root
-  without `-> Kind`) is an error suggesting the prefixed forms; attributes never decide. `<group>` and `<pick>` are transparent: their children are
+  without `-> Kind`) is an error suggesting the prefixed forms; attributes never decide. `<group>` is transparent: its children are
   checked against what the group's parent expects.
 - **Content model**: children go to `children` or to the param named by `slot=`, and must fit
   its type; text children only where `children: text`; required params must be given (as an
-  attribute or a slot child); a component's kind is its root's kind, or `-> Kind`.
+  attribute or a slot child); a component's kind is its root's kind, or `-> Kind`. Only a
+  direct child fills a slot: `slot=` on an element inside a `{% for %}`, `{% if %}` or
+  `{% pick %}` among an element's children is an error suggesting `<group slot="x">` around
+  the block (the group takes the slot's type, and its contents are checked against it).
+  `{% pick %}` branches are checked like the children around them.
 - **Attributes**: fixed (`ref id slot style layout`, `on:`), then a param, then a placement
   property, then a declared inherited property. No component may declare a param named like a
   fixed attribute; a `ref` script must name can't be a script keyword.

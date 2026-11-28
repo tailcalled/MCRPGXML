@@ -15,6 +15,34 @@ struct Cli {
     command: Command,
 }
 
+/// `--depth N` or `--depth all`.
+#[derive(Clone, Copy, Debug)]
+enum Depth {
+    Levels(usize),
+    All,
+}
+
+impl std::fmt::Display for Depth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Depth::Levels(n) => write!(f, "{n}"),
+            Depth::All => write!(f, "all"),
+        }
+    }
+}
+
+impl std::str::FromStr for Depth {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Depth, String> {
+        if s == "all" {
+            return Ok(Depth::All);
+        }
+        s.parse()
+            .map(Depth::Levels)
+            .map_err(|_| format!("`{s}` is not a depth: give a number of levels, or `all`"))
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Parse RML files (and everything they import) and report syntax errors.
@@ -32,7 +60,8 @@ enum Command {
         file: PathBuf,
     },
     /// Expand the map (components, params, properties, styles, templating) and print the
-    /// instance tree, or the subtree at PATH, with where every value came from.
+    /// instance tree, or the subtree at PATH, with where every value came from. Shows a few
+    /// levels by default; on a big map start with --summary, then --find, then one path.
     Explain {
         /// The root file, e.g. examples/tiny/map.rml
         file: PathBuf,
@@ -40,6 +69,15 @@ enum Command {
         path: Option<String>,
         #[arg(long, default_value_t = 0)]
         seed: u64,
+        /// Levels shown below the printed element: a number, or `all` (no limits at all).
+        #[arg(long, default_value_t = Depth::Levels(rml::expand::explain::DEFAULT_DEPTH))]
+        depth: Depth,
+        /// List the paths of elements with this name (tag, component, ref or id), one per line.
+        #[arg(long, conflicts_with = "summary")]
+        find: Option<String>,
+        /// Count the nodes: in total, per kind, per component and per placeholder.
+        #[arg(long)]
+        summary: bool,
     },
     /// Compile the map into a world folder (with its datapack): expand, run `build` scripts,
     /// lay out, realize. Prints where things went as KEY=value lines on stdout (used by
@@ -111,7 +149,14 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Command::Explain { file, path, seed } => {
+        Command::Explain {
+            file,
+            path,
+            seed,
+            depth,
+            find,
+            summary,
+        } => {
             let checked = rml::check::check_path(&file);
             if checked.errors() > 0 {
                 eprint!("{}", checked.program.render_diagnostics());
@@ -125,7 +170,24 @@ fn main() -> ExitCode {
             for d in &exp.diagnostics {
                 eprint!("{}", d.render(&checked.program.sources));
             }
-            match rml::expand::explain::explain(&exp, &checked.program.sources, path.as_deref()) {
+            use rml::expand::explain;
+            let file_text = file.display().to_string();
+            let opts = explain::Options {
+                query: path.as_deref(),
+                depth: match depth {
+                    Depth::Levels(n) => Some(n),
+                    Depth::All => None,
+                },
+                file: &file_text,
+            };
+            let result = if summary {
+                explain::summary(&exp, opts.query)
+            } else if let Some(name) = &find {
+                explain::find(&exp, opts.query, name)
+            } else {
+                explain::explain(&exp, &checked.program.sources, &opts)
+            };
+            match result {
                 Ok(text) => print!("{text}"),
                 Err(e) => {
                     eprintln!("explain: {e}");

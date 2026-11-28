@@ -780,13 +780,18 @@ impl<'t, 'd> Parser<'t, 'd> {
         }
         let start = self.span();
         let node = self.markup_node()?;
-        if let Some(Node::For(_)) = &node {
+        if let Some(n @ (Node::For(_) | Node::Pick(_))) = &node {
+            let what = if matches!(n, Node::For(_)) {
+                "for"
+            } else {
+                "pick"
+            };
             self.error(
                 Diagnostic::error(
                     start,
-                    format!("a {owner}'s markup root can't be a `{{% for %}}`"),
+                    format!("a {owner}'s markup root can't be a `{{% {what} %}}`"),
                 )
-                .note("the root is one element, or an `{% if %}` around one; put the loop inside an element"),
+                .note(format!("the root is one element, or an `{{% if %}}` around one; put the `{{% {what} %}}` inside an element")),
             );
         }
         // A second root right after the first.

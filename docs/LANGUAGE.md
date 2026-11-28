@@ -61,11 +61,15 @@ element values inside expressions (`spawn_near(boss, <murk_shade count={2}/>)`).
     property choose true false none`. (`native` too, if the prelude uses it.)
   - **Markup names** (tags and attributes) are not affected by script keywords: `<area style={...}>`,
     `<test_dummy for="x">` are fine. Markup's own reserved words are the template keywords inside
-    `{% %}` (`for in if elif else endif endfor`) and the attribute names the compiler gives a fixed
+    `{% %}` (`for in if elif else endif endfor pick or endpick`, and `weight` in a pick) and the attribute names the compiler gives a fixed
     meaning to (`ref id slot style layout` and the `on:` prefix), which no component may declare as params.
   - A ref or param that script must name can't be a script keyword; the error says so and suggests a rename.
-- Strings are `"..."`. They may span lines; in `text` values, runs of whitespace collapse to one
-  space. `{expr}` inside a string interpolates; `\{`, `\"`, `\\` escape. `r"..."` is a raw string.
+- Strings are `"..."`, and **verbatim**: a string is exactly what is between its quotes (no
+  whitespace collapsing). A string can't contain a line break; long text is written as
+  adjacent strings, which join with nothing in between:
+  `<journal_page n={1}> "The fog came in. " "Forty years I've tended that beacon." </journal_page>`.
+  `{expr}` inside a string interpolates; `\n` (a line break), `\{`, `\"`, `\\` escape.
+  `r"..."` is a raw string (no escapes or interpolation; it may span lines).
 
 ## 3. Types
 
@@ -139,7 +143,11 @@ A component may also state it when its root is a vanilla name that is both a blo
   layout as if the group weren't there. With another layout (`<group layout="scatter">`) it
   arranges them itself.
 - Templating is Jinja-style: `{% for i in 2..=floors %} ... {% endfor %}`,
-  `{% if c %} ... {% elif d %} ... {% else %} ... {% endif %}`. `<pick>` places one of its children.
+  `{% if c %} ... {% elif d %} ... {% else %} ... {% endif %}`, and
+  `{% pick %} <storeroom/> {% or weight 3 %} <bedroom/> <chest/> {% or %} <study/> {% endpick %}`,
+  which keeps one branch (any number of children each), chosen at compile time, seeded by tree
+  path like every random pick. `weight N` (a positive whole number, default 1) makes a branch N
+  times as likely as a weight-1 one. The pick leaves nothing in the tree but the chosen branch.
   `for` runs at compile time. An `if` whose condition reads runtime state is **reactive** (§9):
   `{% if #biscuit.started %}<cat .../>{% endif %}` makes the cat appear when the quest starts.
   That replaces a separate `when` attribute.
@@ -185,6 +193,13 @@ An attribute on an element is one of three things:
 
 `style={ruined}` / `style={[ruined, coastal]}` applies a bundle where it is written; attributes on
 the element win, and later styles win over earlier ones. `extends` copies another style first.
+
+**Reading a property is lexical per component** (user decision 2026-11-29): inside a component's
+markup (attributes, `{% %}` conditions and loops, style entries applied there, state initial
+values, `build` and compile-time functions), a property name means the component's *own* value,
+as it is where the component was placed. Elements inside the component, and their styles, don't
+change what it reads; they only change what flows down to their children. Param defaults see
+the instance's properties, including ones set on the use (`<lamp wear={0.9}/>`).
 
 **Properties can be namespaced**, and any library can add to a namespace: the standard library
 declares the block roles `palette.wall`, `palette.roof`, `palette.post`..., and the lamplighter
@@ -473,12 +488,13 @@ Still open:
 4. **Scale**: about 600 to 800 blocks of route for 60 to 90 minutes of play.
 5. **The in-game test list** at the end of `docs/research/rpg-runtime.md` (camera smoothness first).
 
-2026-11-29, expansion questions (user; details in `docs/EXPANSION.md`, not all applied yet):
+2026-11-29, expansion questions (user; details in `docs/EXPANSION.md`; all applied):
 - Inside a component's markup, a property name means the component's own value where it was
   placed (lexical per component), not the value at the inner element.
 - Random picks are keyed by `ref`/`id` when present, and `{% for %}` iterations are their own path level.
-- `<pick>` candidates take `pick:weight={n}`; `<pick>` vanishes from the expanded tree. A `:` in
-  an attribute name means "read by the enclosing element" (like `on:`).
+- `<pick>` becomes a template block: `{% pick %} ... {% or weight 3 %} ... {% endpick %}`, each
+  branch any number of children; it leaves no node in the expanded tree. (Replaced an earlier
+  `pick:weight={n}` attribute idea the same day.)
 - Strings are verbatim: no whitespace collapsing, no raw line breaks (use adjacent strings, which
   join with no separator, or `\n`).
 - Pure user functions called from markup run at compile time.

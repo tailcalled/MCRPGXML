@@ -11,25 +11,77 @@
 //!
 //! The subtree's root also lists the properties it inherits (set above it), like devtools'
 //! computed styles; below the root only what is set at each node is shown.
+//!
+//! The output stays small by default, because tools paste it straight into an LLM's context:
+//! [`DEFAULT_DEPTH`] levels below the printed root, and at most [`MAX_CHILDREN`] children per
+//! node. Whatever is cut is replaced by one line saying how many nodes it holds and the
+//! command that shows them. [`find`] lists matching paths and [`summary`] counts nodes, for
+//! finding one's way around a big map first.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::value::{Value, quote};
 use super::{Attr, Expansion, Instance, Kind, Path, Pick, Provenance};
 use crate::syntax::source::{SourceMap, Span};
 
-/// The subtrees at `query` (a full path, or its last segments: `wayshrine`,
-/// `mirefen/area`), or the whole tree.
-pub fn explain(
-    exp: &Expansion,
-    sources: &SourceMap,
-    query: Option<&str>,
-) -> Result<String, String> {
+/// Levels shown below the printed root unless `--depth` says otherwise.
+pub const DEFAULT_DEPTH: usize = 4;
+/// Children shown per node when the depth is limited; the rest become one summary line.
+pub const MAX_CHILDREN: usize = 25;
+/// Most lines `--find` prints.
+pub const MAX_FOUND: usize = 100;
+/// Most rows per section of `--summary`.
+pub const MAX_SUMMARY_ROWS: usize = 30;
+
+/// What to print.
+#[derive(Clone, Debug)]
+pub struct Options<'o> {
+    /// A full path, or its last segments (`wayshrine`, `mirefen/area`); `None`: the whole tree.
+    pub query: Option<&'o str>,
+    /// Levels below each printed root (`None`: everything, with no limit on children either).
+    pub depth: Option<usize>,
+    /// The root file as the user gave it, for the `rmlc explain <file> <path>` hints.
+    pub file: &'o str,
+}
+
+impl Options<'_> {
+    /// Everything, no limits (the golden test, and tools that want the whole tree).
+    pub fn all(file: &str) -> Options<'_> {
+        Options {
+            query: None,
+            depth: None,
+            file,
+        }
+    }
+}
+
+/// The subtrees at `opts.query`, or the whole tree, within the limits.
+pub fn explain(exp: &Expansion, sources: &SourceMap, opts: &Options) -> Result<String, String> {
+    let found = select(exp, opts.query)?;
+    let r = Renderer {
+        sources,
+        depth: opts.depth,
+        file: opts.file,
+    };
+    Ok(found
+        .iter()
+        .map(|n| {
+            let mut out = String::new();
+            r.node(&mut out, n, 0, true);
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// The roots `query` selects (or the whole tree), or an error naming close paths.
+fn select<'e>(exp: &'e Expansion, query: Option<&str>) -> Result<Vec<&'e Instance>, String> {
     let Some(root) = &exp.root else {
         return Err("nothing was expanded".into());
     };
     let Some(q) = query else {
-        return Ok(render(root, sources));
+        return Ok(vec![root]);
     };
     let want: Vec<&str> = q.split('/').filter(|s| !s.is_empty()).collect();
     let mut found: Vec<&Instance> = Vec::new();
@@ -45,21 +97,20 @@ pub fn explain(
                     .0
                     .last()
                     .is_some_and(|s| s.split('#').next() == Some(base))
+                    || n.tag == base
             })
             .take(10)
             .map(|n| format!("  {}", n.path))
             .collect();
         let mut msg = format!("no element at path `{q}`");
         if !near.is_empty() {
-            msg.push_str(&format!("; paths ending in `{base}`:\n{}", near.join("\n")));
+            msg.push_str(&format!("; elements named `{base}`:\n{}", near.join("\n")));
+        } else {
+            msg.push_str("; `--find <name>` lists the paths of elements with a name");
         }
         return Err(msg);
     }
-    Ok(found
-        .iter()
-        .map(|n| render(n, sources))
-        .collect::<Vec<_>>()
-        .join("\n"))
+    Ok(found)
 }
 
 /// Nodes whose path ends with `want` (not descending into a match).
@@ -73,20 +124,142 @@ fn collect_matches<'t>(n: &'t Instance, want: &[&str], out: &mut Vec<&'t Instanc
     }
 }
 
-/// The subtree at `root`, with the properties it inherits.
+/// The subtree at `root` in full, with the properties it inherits.
 pub fn render(root: &Instance, sources: &SourceMap) -> String {
     let mut out = String::new();
-    node(&mut out, root, sources, 0, true);
+    Renderer {
+        sources,
+        depth: None,
+        file: "",
+    }
+    .node(&mut out, root, 0, true);
     out
 }
 
-fn indent(out: &mut String, depth: usize) {
-    for _ in 0..depth {
-        out.push_str("  ");
+/// What a node is, in a word or two (`component`, `vanilla block`, `placeholder`).
+fn kind_text(n: &Instance) -> String {
+    match &n.kind {
+        Kind::Component { build: true, .. } => "component (build)".into(),
+        Kind::Component { .. } => "component".into(),
+        Kind::Native(_) => "native".into(),
+        Kind::Vanilla { registry, .. } => format!("vanilla {}", registry.prefix()),
+        Kind::Placeholder(_) => "placeholder".into(),
+        Kind::Text(_) => "text".into(),
+        Kind::Switch => "reactive if".into(),
+        Kind::Case { .. } => "case".into(),
+        Kind::Test(_) => "test".into(),
     }
 }
 
-fn location(sources: &SourceMap, span: Span) -> String {
+/// `--find <name>`: every node (below the query's roots) whose name, tag, component, `ref` or
+/// `id` is `name`, one per line with what it is. At most [`MAX_FOUND`] lines.
+pub fn find(exp: &Expansion, query: Option<&str>, name: &str) -> Result<String, String> {
+    let roots = select(exp, query)?;
+    let mut hits: Vec<&Instance> = Vec::new();
+    for r in roots {
+        for n in r.walk() {
+            let seg = n.path.0.last().map(|s| s.split('#').next().unwrap_or(s));
+            let comp = match &n.kind {
+                Kind::Component { name, .. } | Kind::Placeholder(name) | Kind::Native(name) => {
+                    Some(name.as_str())
+                }
+                Kind::Vanilla { id, .. } => Some(id.as_str()),
+                _ => None,
+            };
+            if seg == Some(name)
+                || n.tag == name
+                || comp == Some(name)
+                || n.ref_name.as_deref() == Some(name)
+                || n.id.as_deref() == Some(name)
+            {
+                hits.push(n);
+            }
+        }
+    }
+    if hits.is_empty() {
+        return Err(format!(
+            "nothing named `{name}`; `--summary` lists the components in the map"
+        ));
+    }
+    let mut out = String::new();
+    for n in hits.iter().take(MAX_FOUND) {
+        let _ = writeln!(out, "{}  // <{}> · {}", n.path, n.tag, kind_text(n));
+    }
+    if hits.len() > MAX_FOUND {
+        let _ = writeln!(
+            out,
+            "… {} more; narrow the search to a subtree: rmlc explain <file> <path> --find {name}",
+            hits.len() - MAX_FOUND
+        );
+    }
+    Ok(out)
+}
+
+/// `--summary`: how many nodes there are, per kind, per component and per placeholder.
+pub fn summary(exp: &Expansion, query: Option<&str>) -> Result<String, String> {
+    let roots = select(exp, query)?;
+    let mut total = 0usize;
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let mut comps: BTreeMap<String, usize> = BTreeMap::new();
+    let mut holes: BTreeMap<String, usize> = BTreeMap::new();
+    for r in &roots {
+        for n in r.walk() {
+            total += 1;
+            let k = match &n.kind {
+                Kind::Component { .. } => "component",
+                Kind::Native(_) => "native",
+                Kind::Vanilla { .. } => "vanilla",
+                Kind::Placeholder(_) => "placeholder",
+                Kind::Text(_) => "text",
+                Kind::Switch => "reactive if",
+                Kind::Case { .. } => "case",
+                Kind::Test(_) => "test",
+            };
+            *kinds.entry(k.into()).or_default() += 1;
+            match &n.kind {
+                Kind::Component { name, .. } => *comps.entry(name.clone()).or_default() += 1,
+                Kind::Placeholder(name) => *holes.entry(name.clone()).or_default() += 1,
+                _ => {}
+            }
+        }
+    }
+    let mut out = String::new();
+    let what = match query {
+        Some(q) => format!(" under `{q}`"),
+        None => String::new(),
+    };
+    let _ = writeln!(out, "{total} nodes{what}");
+    for (title, map) in [
+        ("kinds", &kinds),
+        ("components", &comps),
+        ("placeholders (not defined yet)", &holes),
+    ] {
+        if map.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "{title}:");
+        // Most first, then by name (deterministic).
+        let mut rows: Vec<(&String, &usize)> = map.iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        for (name, n) in rows.iter().take(MAX_SUMMARY_ROWS) {
+            let _ = writeln!(out, "  {name}  {n}");
+        }
+        if rows.len() > MAX_SUMMARY_ROWS {
+            let rest = &rows[MAX_SUMMARY_ROWS..];
+            let n: usize = rest.iter().map(|(_, n)| **n).sum();
+            let _ = writeln!(
+                out,
+                "  … {} more, {n} nodes in all (at most {} each)",
+                rest.len(),
+                rest[0].1
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// `file.rml:12`.
+pub fn location(sources: &SourceMap, span: Span) -> String {
     let f = sources.get(span.file);
     let (line, _) = f.line_col(span.start as usize);
     let name = f
@@ -97,115 +270,183 @@ fn location(sources: &SourceMap, span: Span) -> String {
     format!("{name}:{line}")
 }
 
-fn node(out: &mut String, n: &Instance, sources: &SourceMap, depth: usize, is_root: bool) {
-    match &n.kind {
-        Kind::Text(v) => {
-            indent(out, depth);
-            match v {
-                Value::Text(t) => {
-                    let _ = writeln!(out, "{}", quote(t));
-                }
-                v => {
-                    let _ = writeln!(out, "{{{v}}}{}", comment(&[reactive(v)]));
-                }
-            }
+fn indent(out: &mut String, depth: usize) {
+    for _ in 0..depth {
+        out.push_str("  ");
+    }
+}
+
+/// Nodes in a subtree (the node itself included).
+fn count(n: &Instance) -> usize {
+    1 + n.children.iter().map(count).sum::<usize>()
+}
+
+fn nodes_text(n: usize) -> String {
+    if n == 1 {
+        "1 more node".into()
+    } else {
+        format!("{n} more nodes")
+    }
+}
+
+struct Renderer<'r> {
+    sources: &'r SourceMap,
+    depth: Option<usize>,
+    file: &'r str,
+}
+
+impl Renderer<'_> {
+    fn hint(&self, path: &Path) -> String {
+        format!("rmlc explain {} {path}", self.file)
+    }
+
+    /// The children of `n` at `level` (relative to the printed root): all of them, or a
+    /// summary line when the depth limit is reached, and at most [`MAX_CHILDREN`].
+    fn children(&self, out: &mut String, n: &Instance, kids: &[Instance], level: usize) {
+        if kids.is_empty() {
             return;
         }
-        Kind::Switch => {
-            let mut first = true;
-            for case in &n.children {
+        if let Some(max) = self.depth {
+            // Past the limit, a summary line; but a few leaves are shown as they are (a line
+            // each, no longer than the summary would be).
+            let few_leaves = kids.len() <= 2 && kids.iter().all(|c| c.children.is_empty());
+            if level > max && !few_leaves {
+                let k: usize = kids.iter().map(count).sum();
+                indent(out, level);
+                let _ = writeln!(out, "… {}: {}", nodes_text(k), self.hint(&n.path));
+                return;
+            }
+            if kids.len() > MAX_CHILDREN {
+                for c in &kids[..MAX_CHILDREN] {
+                    self.node(out, c, level, false);
+                }
+                let rest = &kids[MAX_CHILDREN..];
+                let k: usize = rest.iter().map(count).sum();
+                indent(out, level);
+                let _ = writeln!(
+                    out,
+                    "… {} more children ({k} node{}), from {} on: list them with {} --find <name>, then show one with rmlc explain {} <path>",
+                    rest.len(),
+                    if k == 1 { "" } else { "s" },
+                    rest[0].path,
+                    self.hint(&n.path),
+                    self.file,
+                );
+                return;
+            }
+        }
+        for c in kids {
+            self.node(out, c, level, false);
+        }
+    }
+
+    fn node(&self, out: &mut String, n: &Instance, depth: usize, is_root: bool) {
+        let sources = self.sources;
+        match &n.kind {
+            Kind::Text(v) => {
                 indent(out, depth);
-                match &case.kind {
-                    Kind::Case { cond: Some(c) } => {
-                        let kw = if first { "if" } else { "elif" };
-                        let mut notes = vec![reactive(c)];
-                        if first {
-                            notes.push(n.path.to_string());
-                            notes.push(location(sources, n.span));
-                        }
-                        let _ = writeln!(out, "{{% {kw} {c} %}}{}", comment(&notes));
+                match v {
+                    Value::Text(t) => {
+                        let _ = writeln!(out, "{}", quote(t));
                     }
-                    _ => {
-                        let _ = writeln!(out, "{{% else %}}");
+                    v => {
+                        let _ = writeln!(out, "{{{v}}}{}", comment(&[reactive(v)]));
                     }
                 }
-                first = false;
-                for c in &case.children {
-                    node(out, c, sources, depth + 1, false);
-                }
+                return;
             }
-            indent(out, depth);
-            out.push_str("{% endif %}\n");
-            return;
+            Kind::Switch => {
+                let mut first = true;
+                for case in &n.children {
+                    indent(out, depth);
+                    match &case.kind {
+                        Kind::Case { cond: Some(c) } => {
+                            let kw = if first { "if" } else { "elif" };
+                            let mut notes = vec![reactive(c)];
+                            if first {
+                                notes.push(n.path.to_string());
+                                notes.push(location(sources, n.span));
+                            }
+                            let _ = writeln!(out, "{{% {kw} {c} %}}{}", comment(&notes));
+                        }
+                        _ => {
+                            let _ = writeln!(out, "{{% else %}}");
+                        }
+                    }
+                    first = false;
+                    self.children(out, case, &case.children, depth + 1);
+                }
+                indent(out, depth);
+                out.push_str("{% endif %}\n");
+                return;
+            }
+            _ => {}
         }
-        _ => {}
-    }
 
-    // <tag ref=".." id=".." slot="..">  // path · file:line · kind
-    indent(out, depth);
-    let mut head = format!("<{}", n.tag);
-    for (k, v) in [("ref", &n.ref_name), ("id", &n.id), ("slot", &n.slot)] {
-        if let Some(v) = v {
-            let _ = write!(head, " {k}=\"{v}\"");
+        // <tag ref=".." id=".." slot="..">  // path · file:line · kind
+        indent(out, depth);
+        let mut head = format!("<{}", n.tag);
+        for (k, v) in [("ref", &n.ref_name), ("id", &n.id), ("slot", &n.slot)] {
+            if let Some(v) = v {
+                let _ = write!(head, " {k}=\"{v}\"");
+            }
         }
-    }
-    head.push('>');
-    let mut notes = vec![n.path.to_string(), location(sources, n.span)];
-    match &n.kind {
-        Kind::Component { build: true, .. } => {
-            notes.push("component; `fn build` runs in the build stage".into())
+        head.push('>');
+        let mut notes = vec![n.path.to_string(), location(sources, n.span)];
+        match &n.kind {
+            Kind::Component { build: true, .. } => {
+                notes.push("component; `fn build` runs in the build stage".into())
+            }
+            Kind::Component { .. } => notes.push("component".into()),
+            Kind::Vanilla { registry, .. } => notes.push(format!("vanilla {}", registry.prefix())),
+            Kind::Placeholder(_) => {
+                notes.push("placeholder: not defined yet, children expanded in place".into())
+            }
+            Kind::Test(name) => notes.push(format!("test {}", quote(name))),
+            _ => {}
         }
-        Kind::Component { .. } => notes.push("component".into()),
-        Kind::Vanilla { registry, .. } => notes.push(format!("vanilla {}", registry.prefix())),
-        Kind::Placeholder(_) => {
-            notes.push("placeholder: not defined yet, children expanded in place".into())
+        if let Some(note) = &n.note {
+            notes.push(note.clone());
         }
-        Kind::Test(name) => notes.push(format!("test {}", quote(name))),
-        _ => {}
-    }
-    if let Some(note) = &n.note {
-        notes.push(note.clone());
-    }
-    let _ = writeln!(out, "{head}{}", comment(&notes));
+        let _ = writeln!(out, "{head}{}", comment(&notes));
 
-    let inner = depth + 1;
-    for a in &n.attrs {
-        attr(out, a, inner);
-    }
-    if is_root {
-        let mut inherited: Vec<(String, String)> = n
-            .props
-            .values()
-            .filter(|p| p.set_at.as_ref().is_some_and(|s| *s != n.path))
-            .map(|p| {
-                let mut notes = vec![provenance(&p.provenance_at(&n.path))];
-                notes.extend(picks(&p.picks));
-                notes.push(reactive(&p.value));
-                (
-                    p.name.clone(),
-                    format!("{} = {}{}", p.name, p.value, comment(&notes)),
-                )
-            })
-            .collect();
-        inherited.sort();
-        for (_, line) in inherited {
+        let inner = depth + 1;
+        for a in &n.attrs {
+            attr(out, a, inner);
+        }
+        if is_root {
+            let mut inherited: Vec<(String, String)> = n
+                .props
+                .values()
+                .filter(|p| p.set_at.as_ref().is_some_and(|s| *s != n.path))
+                .map(|p| {
+                    let mut notes = vec![provenance(&p.provenance_at(&n.path))];
+                    notes.extend(picks(&p.picks));
+                    notes.push(reactive(&p.value));
+                    (
+                        p.name.clone(),
+                        format!("{} = {}{}", p.name, p.value, comment(&notes)),
+                    )
+                })
+                .collect();
+            inherited.sort();
+            for (_, line) in inherited {
+                indent(out, inner);
+                let _ = writeln!(out, "{line}");
+            }
+        }
+        for h in &n.handlers {
             indent(out, inner);
-            let _ = writeln!(out, "{line}");
+            let _ = writeln!(out, "on:{} = {}  // fn of {}", h.event, h.func, h.owner);
         }
-    }
-    for h in &n.handlers {
-        indent(out, inner);
-        let _ = writeln!(out, "on:{} = {}  // fn of {}", h.event, h.func, h.owner);
-    }
-    for s in &n.states {
-        indent(out, inner);
-        let mut notes = vec!["initial value".to_string()];
-        notes.extend(picks(&s.picks));
-        notes.push(reactive(&s.init));
-        let _ = writeln!(out, "state {} = {}{}", s.name, s.init, comment(&notes));
-    }
-    for c in &n.children {
-        node(out, c, sources, inner, false);
+        for s in &n.states {
+            indent(out, inner);
+            let mut notes = vec!["initial value".to_string()];
+            notes.extend(picks(&s.picks));
+            notes.push(reactive(&s.init));
+            let _ = writeln!(out, "state {} = {}{}", s.name, s.init, comment(&notes));
+        }
+        self.children(out, n, &n.children, inner);
     }
 }
 
@@ -260,11 +501,7 @@ pub fn provenance(p: &Provenance) -> String {
         }
         Provenance::PropertyDefault => "property default".into(),
         Provenance::Inherited { from, how } => {
-            format!("inherited from {} ({})", show_path(from), provenance(how))
+            format!("inherited from {from} ({})", provenance(how))
         }
     }
-}
-
-fn show_path(p: &Path) -> String {
-    p.to_string()
 }

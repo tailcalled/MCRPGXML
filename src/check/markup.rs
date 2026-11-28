@@ -9,8 +9,8 @@
 //! entities over items, silently: nothing better is known yet.
 //!
 //! Children go to the `children` param, or to the param named by `slot=`, and must fit its
-//! type. `<group>` and `<pick>` are transparent: their children are checked against what their
-//! parent expects, and they take that type themselves.
+//! type. `<group>` is transparent: its children are checked against what its
+//! parent expects, and it takes that type itself.
 
 use std::collections::BTreeSet;
 
@@ -122,7 +122,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn is_transparent(&self, c: CompId) -> bool {
         let comp = self.env.comp(c);
-        comp.origin == Origin::Native && (comp.name == "group" || comp.name == "pick")
+        comp.origin == Origin::Native && comp.name == "group"
     }
 
     // ===================== tag resolution =====================
@@ -458,6 +458,13 @@ impl<'a> Checker<'a> {
                     self.resolve_node(owner, file, n, expected, parent);
                 }
             }
+            Node::Pick(p) => {
+                for b in &p.branches {
+                    for n in &b.body {
+                        self.resolve_node(owner, file, n, expected, parent);
+                    }
+                }
+            }
             Node::Text(_) | Node::Expr(_) => {}
         }
     }
@@ -675,6 +682,13 @@ impl<'a> Checker<'a> {
                     self.check_node(sc, n, parent);
                 }
             }
+            Node::Pick(p) => {
+                for b in &p.branches {
+                    for n in &b.body {
+                        self.check_node(sc, n, parent);
+                    }
+                }
+            }
         }
     }
 
@@ -769,6 +783,11 @@ impl<'a> Checker<'a> {
         if let Some(sig) = sig
             && !self.is_transparent(sig)
         {
+            for child in &el.children {
+                if !matches!(child, Node::Element(_)) {
+                    self.slots_in_template(file, el, child, false);
+                }
+            }
             let comp = self.env.comp(sig).clone();
             let has_children = el
                 .children
@@ -832,6 +851,48 @@ impl<'a> Checker<'a> {
         }
         for child in &el.children {
             self.check_node(sc, child, Some(el));
+        }
+    }
+
+    /// `slot=` on an element inside a `{% for %}`, `{% if %}` or `{% pick %}` among `parent`'s
+    /// children: only direct children fill a slot (docs/EXPANSION.md, Q10). `inside`: `n` is
+    /// already within a template.
+    fn slots_in_template(&mut self, file: FileId, parent: &ast::Element, n: &Node, inside: bool) {
+        let bodies: Vec<&[Node]> = match n {
+            Node::Element(ce) => {
+                if inside
+                    && let Some(s) = self.tables[file.0 as usize]
+                        .child_slots
+                        .get(&ce.id)
+                        .cloned()
+                    && s != "children"
+                    && let Some(a) = ce.attrs.iter().find(|a| a.name.text() == "slot")
+                {
+                    self.error(
+                        Diagnostic::error(
+                            a.span,
+                            format!("`slot=\"{s}\"` can't be inside a template block: only a direct child of `<{}>` fills a slot", parent.name.text()),
+                        )
+                        .note(format!("wrap the whole block in a group that fills the slot: `<group slot=\"{s}\">{{% if ... %}}...{{% endif %}}</group>`")),
+                    );
+                }
+                return;
+            }
+            Node::For(f) => vec![&f.body],
+            Node::If(i) => {
+                let mut v: Vec<&[Node]> = i.branches.iter().map(|(_, b)| b.as_slice()).collect();
+                if let Some(e) = &i.else_body {
+                    v.push(e);
+                }
+                v
+            }
+            Node::Pick(p) => p.branches.iter().map(|b| b.body.as_slice()).collect(),
+            Node::Text(_) | Node::Expr(_) => return,
+        };
+        for b in bodies {
+            for c in b {
+                self.slots_in_template(file, parent, c, true);
+            }
         }
     }
 
@@ -1084,7 +1145,7 @@ impl<'a> Checker<'a> {
 /// Where the children of one element go: what each child is expected to be.
 pub(super) struct ParentSlots {
     target: TagTarget,
-    /// For transparent parents (`<group>`, `<pick>`): what *their* parent expects.
+    /// For transparent parents (`<group>`): what *their* parent expects.
     transparent_expected: Option<Ty>,
     tag: String,
 }

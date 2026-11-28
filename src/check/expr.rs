@@ -1609,6 +1609,11 @@ impl<'a> Checker<'a> {
                     }
                     stack.extend(i.else_body.iter().flatten());
                 }
+                Node::Pick(p) => {
+                    for b in &p.branches {
+                        stack.extend(b.body.iter());
+                    }
+                }
                 _ => {}
             }
         }

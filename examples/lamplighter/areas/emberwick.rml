@@ -89,9 +89,11 @@ component chandlery() {
             <workshop>
                 <chest id="oswins_chest" at="corner" locked>
                     <oswins_lantern share="one"/>
-                    <journal_page n={1}>"The fog came in off the sea tonight and the Gull's Tooth light
-                        was dark. Forty years I've tended that beacon. I'm going up. Mira, if I'm not back
-                        in three days, don't come after me."</journal_page>
+                    <journal_page n={1}>
+                        "The fog came in off the sea tonight and the Gull's Tooth light was dark. "
+                        "Forty years I've tended that beacon. I'm going up. "
+                        "Mira, if I'm not back in three days, don't come after me."
+                    </journal_page>
                 </chest>
             </workshop>
         </floor>
