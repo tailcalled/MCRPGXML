@@ -1,5 +1,6 @@
 // A small map for the play-test runtime fixes on the real server: sequential quest steps and
-// `advance()`, the quest log's sidebar, `choose` (its dialog and chat lines must load),
+// `advance()`, the quest journal (its functions and advancement must load; a dropped one vanishes),
+// `choose` (its chat lines, and with CHOICES=dialog its dialog, must load),
 // pickups, written books and items that lost their base item's use:
 //     scripts/smoke-test.sh --map tests/maps/runtime_probe.rml --call runtime_probe:runtime_probe/ask ...
 // (the full command is in docs/SCRIPT.md, "Testing"). The interpreter test

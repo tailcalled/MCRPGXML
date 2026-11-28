@@ -99,9 +99,9 @@ enum Command {
         out: PathBuf,
         #[arg(long, default_value_t = 0)]
         seed: u64,
-        /// How `choose` offers its options: `dialog` (a screen for the chooser; the default)
-        /// or `chat` (clickable lines in the chooser's chat).
-        #[arg(long, default_value = "dialog")]
+        /// How `choose` offers its options: `chat` (clickable lines in the chooser's chat;
+        /// the default) or `dialog` (a screen for the chooser).
+        #[arg(long, default_value = "chat")]
         choices: String,
     },
     /// Write a small hand-built demo world (tests the world/datapack back end). Prints where
@@ -252,7 +252,7 @@ fn main() -> ExitCode {
                 "chat" => rml::compile::Choices::Chat,
                 other => {
                     eprintln!(
-                        "build: `--choices {other}`: the choices are `dialog` (the default) and `chat`"
+                        "build: `--choices {other}`: the choices are `chat` (the default) and `dialog`"
                     );
                     return ExitCode::FAILURE;
                 }

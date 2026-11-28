@@ -149,7 +149,8 @@ native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.
                     children: [Lore | Page] = []) -> Item;
 native vanilla entity(count: int = 1, name: text? = none, health: int? = none,
                       speed: real? = none, scale: real? = none, silent: bool = false,
-                      ai: bool = true, baby: bool = false, dormant: bool = false,
+                      ai: bool = true, invulnerable: bool = false,
+                      baby: bool = false, dormant: bool = false,
                       burns_in_daylight: bool = true, knockback_resistance: real? = none,
                       effects: [Effect] = [], tick: duration? = none,
                       profession: text? = none, variant: text? = none, sitting: bool = false,

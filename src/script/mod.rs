@@ -38,6 +38,7 @@ mod entity_tests;
 mod events;
 mod frames;
 mod ir;
+pub(crate) mod journal;
 mod lower;
 pub mod names;
 mod pickup;
@@ -196,6 +197,9 @@ pub struct UnitKey {
 pub enum Slot {
     /// An element, fixed per unit (see [`UnitKey::elems`]).
     Elem,
+    /// Any entity, or none (`by: Entity?`, a value of `hurt` and `death`): its `<ns>.eid` in a
+    /// score, 0 for none.
+    AnyEnt(Holder),
     /// An element with many entities (a spawner's mob): fixed per unit, and which of its
     /// entities is in a score (its `<ns>.eid`), passed like a number.
     Ent(Holder),
@@ -282,6 +286,8 @@ pub struct Compiler<'a> {
     pub checkpoints: Vec<[i32; 3]>,
     pub load: Function,
     pub tick: Function,
+    /// Run as a newly joined player once they are placed (before the checkpoint).
+    pub place: Function,
     pub interactions: Vec<Interaction>,
     pub entity_tags: BTreeMap<Path, Vec<String>>,
     pub handlers: Vec<HandlerInfo>,
@@ -343,6 +349,7 @@ impl<'a> Compiler<'a> {
             initial: crate::reactive::Initial::new(root),
             load: Function::new(),
             tick: Function::new(),
+            place: Function::new(),
             interactions: Vec::new(),
             entity_tags: BTreeMap::new(),
             handlers: Vec::new(),
@@ -358,7 +365,7 @@ impl<'a> Compiler<'a> {
                 f64::from(layout.spawn.z) + 0.5,
             ],
             top_level: Vec::new(),
-            choices: crate::compile::Choices::Dialog,
+            choices: crate::compile::Choices::Chat,
             chooses: 0,
             ents: entities::EntState::default(),
         }
@@ -393,8 +400,8 @@ impl<'a> Compiler<'a> {
         self.frames();
     }
 
-    fn finish(self) -> Script {
-        let mut place = Function::new();
+    fn finish(mut self) -> Script {
+        let mut place = std::mem::take(&mut self.place);
         if !self.checkpoints.is_empty() {
             place.comment("The party's last checkpoint (party.checkpoint), if one was reached.");
             let cp = self.names.global("checkpoint");
@@ -626,6 +633,9 @@ impl<'a> Compiler<'a> {
                     _ => Slot::Elem,
                 },
                 (_, Some(num)) => Slot::Var(self.names.var(&path, &p.name.name), num),
+                (Ty::Opt(inner), _) if matches!(**inner, Ty::Elem(_)) => {
+                    Slot::AnyEnt(self.names.var(&path, &format!("{}.eid", p.name.name)))
+                }
                 _ => Slot::Other(self.ck.env.show(&t)),
             };
             params.push((p.name.name.clone(), slot));
@@ -660,7 +670,7 @@ impl<'a> Compiler<'a> {
         args.iter()
             .map(|(h, ir)| {
                 let name = unit.params.iter().find_map(|(n, s)| match s {
-                    Slot::Var(p, _) | Slot::Ent(p) if p == h => Some(n.as_str()),
+                    Slot::Var(p, _) | Slot::Ent(p) | Slot::AnyEnt(p) if p == h => Some(n.as_str()),
                     _ => None,
                 });
                 match name {

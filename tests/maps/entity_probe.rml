@@ -35,14 +35,14 @@ component entity_probe() {
             // Settings as written: health, size, knockback, an effect; it stays dormant.
             <skeleton name="Statue" health={30} scale={1.5} knockback_resistance={0.5}
                       effects={[effect("glowing", hidden: true)]} dormant/>
-            // An NPC people talk to stands still; a sitting cat too.
-            <villager name="Keeper" on:talk={hello}/>
-            <cat name="Sitter" variant="calico" sitting tick={1s} on:tick={purr}/>
+            // An NPC people talk to: still and unhurtable, as written; the sitting cat is still too.
+            <villager name="Keeper" ai={false} invulnerable on:talk={hello}/>
+            <cat name="Sitter" variant="calico" sitting ai={false} tick={1s} on:tick={purr}/>
             // A spawner: two mobs at once, one more 2 seconds after one goes missing.
             <spawner count={2} respawn={2s} leash={12}>
                 <husk name="Probe Mob" health={10} speed={1.2}
                       on:spawn={born} on:death={lost}>
-                    <drop chance={0.5}><emerald/></drop>
+                    <drop chance={0.5}><emerald share="each"/></drop>
                 </husk>
             </spawner>
         </area>

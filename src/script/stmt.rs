@@ -120,6 +120,10 @@ impl<'a> Compiler<'a> {
                     }
                     fr.regs.push(h.clone());
                 }
+                Slot::AnyEnt(h) => {
+                    scope.push((name.clone(), Local::AnyEnt(h.clone())));
+                    fr.regs.push(h.clone());
+                }
                 Slot::Elem => {
                     elems.next();
                 }

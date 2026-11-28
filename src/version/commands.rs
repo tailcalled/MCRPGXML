@@ -76,30 +76,6 @@ pub fn objective_add_named(name: &str, criteria: &str, display: &str) -> String 
     format!("scoreboard objectives add {name} {criteria} {display}")
 }
 
-/// Hides the numbers of an objective's scores (in the sidebar) [JAR `ScoreboardCommand`:
-/// `objectives modify <objective> numberformat blank`, since 1.20.3].
-pub fn numberformat_blank(obj: &str) -> String {
-    format!("scoreboard objectives modify {obj} numberformat blank")
-}
-
-/// Shows an objective in everyone's sidebar.
-pub fn sidebar(obj: &str) -> String {
-    format!("scoreboard objectives setdisplay sidebar {obj}")
-}
-
-/// What the sidebar shows for `holder` instead of its name [JAR `ScoreboardCommand`:
-/// `players display name <targets> <objective> <text>`, since 1.20.3]. Resetting the score
-/// removes it again.
-pub fn display_name(holder: &str, obj: &str, text: &str) -> String {
-    format!("scoreboard players display name {holder} {obj} {text}")
-}
-
-/// Removes every score of `obj` (`*`: every holder) [JAR `ScoreHolderArgument`: `*` names
-/// every tracked holder].
-pub fn reset_objective(obj: &str) -> String {
-    format!("scoreboard players reset * {obj}")
-}
-
 /// Lets `targets` run `/trigger <obj>` once more [JAR `TriggerCommand`: an unprimed trigger
 /// fails with `commands.trigger.failed.unprimed`; using it disables it again].
 pub fn trigger_enable(targets: &str, obj: &str) -> String {
@@ -420,9 +396,14 @@ pub fn health() -> String {
     "data get entity @s Health".into()
 }
 
-/// Wakes the executor (a dormant mob): AI on, and it can be hurt.
-pub fn wake_self() -> String {
-    "data merge entity @s {NoAI:0b,Invulnerable:0b}".into()
+/// Wakes the executor (a dormant mob): AI on unless `no_ai`, hurtable unless `invulnerable`
+/// (what the element is written with).
+pub fn wake_self(no_ai: bool, invulnerable: bool) -> String {
+    format!(
+        "data merge entity @s {{NoAI:{}b,Invulnerable:{}b}}",
+        u8::from(no_ai),
+        u8::from(invulnerable)
+    )
 }
 
 /// Gives the executor a name shown above it.
@@ -744,7 +725,12 @@ pub fn item_argument(item: &ItemStack) -> String {
 
 /// Gives each of `targets` `count` of `item` (a full inventory drops the rest at their feet).
 pub fn give(targets: &str, item: &ItemStack, count: u32) -> String {
-    format!("give {targets} {} {count}", item_argument(item))
+    give_argument(targets, &item_argument(item), count)
+}
+
+/// [`give`] with the item already an item argument.
+pub fn give_argument(targets: &str, item: &str, count: u32) -> String {
+    format!("give {targets} {item} {count}")
 }
 
 /// Runs `function` in `ticks` ticks, replacing an earlier schedule of it (so a self-renewing
@@ -752,6 +738,106 @@ pub fn give(targets: &str, item: &ItemStack, count: u32) -> String {
 pub fn schedule_replace(function: &str, ticks: u32) -> String {
     format!("schedule function {function} {ticks}t replace")
 }
+
+// --- The quest journal -------------------------------------------------------------------------
+//
+// minecraft-tech.md §22 has the sources. A book with an instant `consumable`: right-clicking
+// it consumes it at once (no animation, sound or particles), which fires the
+// `minecraft:consume_item` advancement trigger for the player; `use_remainder` then leaves a
+// *spent* copy in the hand (it has no `consumable`, so it can't be used), which the tick
+// function swaps back for a full journal [JAR `Item.use` starts from `consumable`;
+// `Items.BOOK` is a plain `Item` with `enchantable(1)`; `UseRemainder` holds an
+// `ItemStackTemplate` `{id, count, components}`; `Consumable` fields `consume_seconds`,
+// `animation`, `sound`, `has_consume_particles`, `on_consume_effects`; `UseCooldown`
+// `seconds`, `cooldown_group`].
+
+/// The journal's `custom_data`, `{rml:{journal:1b}}`; the spent copy's adds `spent:1b`.
+fn journal_data(spent: bool) -> String {
+    use super::chunk::DATA_KEY;
+    if spent {
+        format!("{{{DATA_KEY}:{{journal:1b,spent:1b}}}}")
+    } else {
+        format!("{{{DATA_KEY}:{{journal:1b}}}}")
+    }
+}
+
+/// The `custom_data` (SNBT) every journal, ready or spent, contains.
+pub fn journal_data_snbt() -> String {
+    journal_data(false)
+}
+
+/// The item predicate matching quest journals: every one (ready or spent), or only spent
+/// copies.
+pub fn journal_predicate(spent_only: bool) -> String {
+    format!("*[minecraft:custom_data~{}]", journal_data(spent_only))
+}
+
+/// The name players see on the journal.
+pub const JOURNAL_NAME: &str = "Quest Journal";
+
+/// The quest journal as an item argument (`give`, `item replace`). `cooldown_group` (a
+/// resource id, the journal's own) keeps a right-click from running more than once a second
+/// (the server ignores a use while the group cools down). Unstackable, shimmering, and not
+/// enchantable (an enchanting table would make it an enchanted book).
+pub fn journal_item(cooldown_group: &str) -> String {
+    let name = snbt_quote(JOURNAL_NAME);
+    let consumable = "{consume_seconds:0.0f,animation:\"none\",\
+                      sound:\"minecraft:intentionally_empty\",has_consume_particles:false}";
+    let spent = [
+        format!("\"minecraft:custom_data\":{}", journal_data(true)),
+        format!("\"minecraft:item_name\":{name}"),
+        "\"minecraft:max_stack_size\":1".to_string(),
+        "\"!minecraft:enchantable\":{}".to_string(),
+        "\"minecraft:enchantment_glint_override\":true".to_string(),
+    ];
+    let parts = [
+        format!("minecraft:custom_data={}", journal_data(false)),
+        format!("minecraft:item_name={name}"),
+        format!(
+            "minecraft:lore=[{}]",
+            snbt_quote("Right-click: your quests")
+        ),
+        "minecraft:max_stack_size=1".to_string(),
+        "!minecraft:enchantable".to_string(),
+        "minecraft:enchantment_glint_override=true".to_string(),
+        format!("minecraft:consumable={consumable}"),
+        format!(
+            "minecraft:use_cooldown={{seconds:1.0f,cooldown_group:{}}}",
+            snbt_quote(cooldown_group)
+        ),
+        format!(
+            "minecraft:use_remainder={{id:\"minecraft:book\",components:{{{}}}}}",
+            spent.join(",")
+        ),
+    ];
+    format!("minecraft:book[{}]", parts.join(","))
+}
+
+/// Puts one `item` (an item argument) into `slot` of `targets`, replacing what is there.
+pub fn item_replace(targets: &str, slot: &str, item: &str) -> String {
+    format!("item replace entity {targets} {slot} with {item} 1")
+}
+
+/// The `execute` condition "the executor's `slot` holds an item matching `predicate`" (an
+/// empty slot fails: the count is the sum of the matching stacks' counts) [JAR
+/// `ExecuteCommand.countItems`].
+pub fn slot_holds(slot: &str, predicate: &str) -> String {
+    format!("if items entity @s {slot} {predicate}")
+}
+
+/// The `execute` condition "the executor's `slot` is empty".
+pub fn slot_empty(slot: &str) -> String {
+    format!("unless items entity @s {slot} *")
+}
+
+/// The hotbar slot the journal goes to when it is free (the last one).
+pub const JOURNAL_SLOT: &str = "hotbar.8";
+
+/// Every dropped item entity (no position: every loaded one).
+pub const ITEM_ENTITIES: &str = "@e[type=minecraft:item]";
+
+/// The slot of an item entity's stack [JAR `SlotRanges` `contents`, `ItemEntity.getSlot`].
+pub const ITEM_ENTITY_SLOT: &str = "contents";
 
 // --- Advancements ------------------------------------------------------------------------------
 
@@ -772,9 +858,61 @@ pub fn advancement_on_interact(tag: &str, function: &str) -> String {
     )
 }
 
+/// A hidden advancement whose reward runs `function` as a player who consumed an item whose
+/// `custom_data` contains `data` (SNBT, a partial match). The value is written as a string,
+/// which the predicate parses as SNBT, so `1b` stays a byte [JAR
+/// `ConsumeItemTrigger$TriggerInstance` (`player`, `item`), `ItemPredicate` (`items`, `count`,
+/// `components`, `predicates`), `NbtPredicate.CODEC` (`TagParser.LENIENT_CODEC`)]. The
+/// trigger fires only for a real player. The function must revoke the advancement.
+pub fn advancement_on_consume(data: &str, function: &str) -> String {
+    format!(
+        "{{\n  \"criteria\": {{\n    \"used\": {{\n      \"trigger\": \"minecraft:consume_item\",\n      \"conditions\": {{\n        \"item\": {{\n          \"predicates\": {{\"minecraft:custom_data\": {}}}\n        }}\n      }}\n    }}\n  }},\n  \"requirements\": [[\"used\"]],\n  \"rewards\": {{\"function\": {}}}\n}}\n",
+        json_string(data),
+        json_string(function)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_journal_is_an_instantly_consumed_book_that_leaves_a_spent_copy() {
+        let j = journal_item("ns:quest_journal");
+        assert_eq!(
+            j,
+            "minecraft:book[minecraft:custom_data={rml:{journal:1b}},\
+             minecraft:item_name=\"Quest Journal\",\
+             minecraft:lore=[\"Right-click: your quests\"],minecraft:max_stack_size=1,\
+             !minecraft:enchantable,minecraft:enchantment_glint_override=true,\
+             minecraft:consumable={consume_seconds:0.0f,animation:\"none\",\
+             sound:\"minecraft:intentionally_empty\",has_consume_particles:false},\
+             minecraft:use_cooldown={seconds:1.0f,cooldown_group:\"ns:quest_journal\"},\
+             minecraft:use_remainder={id:\"minecraft:book\",components:{\
+             \"minecraft:custom_data\":{rml:{journal:1b,spent:1b}},\
+             \"minecraft:item_name\":\"Quest Journal\",\"minecraft:max_stack_size\":1,\
+             \"!minecraft:enchantable\":{},\"minecraft:enchantment_glint_override\":true}}]"
+        );
+        assert_eq!(
+            journal_predicate(false),
+            "*[minecraft:custom_data~{rml:{journal:1b}}]"
+        );
+        assert_eq!(
+            journal_predicate(true),
+            "*[minecraft:custom_data~{rml:{journal:1b,spent:1b}}]"
+        );
+    }
+
+    #[test]
+    fn consume_advancement_matches_the_journal_by_its_data() {
+        let j = advancement_on_consume(&journal_data_snbt(), "ns:quests/journal/used");
+        assert!(j.contains("\"trigger\": \"minecraft:consume_item\""));
+        assert!(
+            j.contains("\"predicates\": {\"minecraft:custom_data\": \"{rml:{journal:1b}}\"}"),
+            "{j}"
+        );
+        assert!(j.contains("\"rewards\": {\"function\": \"ns:quests/journal/used\"}"));
+    }
 
     #[test]
     fn numbers_and_positions_print_minimally() {

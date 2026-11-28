@@ -16,8 +16,8 @@ fn build_with(src: &str, choices: Choices) -> Compiled {
         checked.program.render_diagnostics()
     );
     let r = match choices {
-        Choices::Dialog => compile(&checked, 0),
-        Choices::Chat => compile_opts(&checked, 0, &Options { choices }),
+        Choices::Chat => compile(&checked, 0),
+        Choices::Dialog => compile_opts(&checked, 0, &Options { choices }),
     };
     match r {
         Ok(c) => c,
@@ -31,7 +31,7 @@ fn build_with(src: &str, choices: Choices) -> Compiled {
 }
 
 fn build(src: &str) -> Compiled {
-    build_with(src, Choices::Dialog)
+    build_with(src, Choices::Chat)
 }
 
 /// A map `m` with one lever (`on:use={go}`), plus `members` and extra `markup` in its area.
@@ -180,21 +180,34 @@ fn the_quest_log_shows_running_quests_and_their_active_step() {
             <step key=\"go\">\"Walk.\"</step>
         </quest>",
     ));
+    // No sidebar (user, second play-test): the journal and chat are the quest UI.
+    for (id, f) in c.pack.functions() {
+        for l in f.lines() {
+            assert!(
+                !l.contains("setdisplay") && !l.contains("display name"),
+                "{id}: {l}"
+            );
+        }
+    }
     let mut s = loaded(&c);
-    let log = "m.log";
-    assert_eq!(s.sidebar(log), vec!["Main", " - Walk."]);
     s.call("m:m/begin", Some(0));
-    assert_eq!(
-        s.sidebar(log),
-        vec!["Find the Cat", " - Look past the gate.", "Main", " - Walk."]
+    let said = s.said();
+    assert!(
+        said.iter()
+            .any(|l| l == "alex: New quest: Find the Cat  (right-click your Quest Journal)"),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|l| l == "alex: [Find the Cat] Next: Look past the gate.")
     );
     fire(&c, &mut s, "use", 0);
-    assert_eq!(
-        s.sidebar(log),
-        vec!["Find the Cat", " - Tell Pip.", "Main", " - Walk."]
-    );
     fire(&c, &mut s, "use", 0);
-    assert_eq!(s.sidebar(log), vec!["Main", " - Walk."]);
+    assert!(
+        s.said()
+            .iter()
+            .any(|l| l == "alex: Quest complete: Find the Cat")
+    );
     // `/trigger quests`: every quest started, in chat, for that player only.
     s.join("sam");
     s.call("m:tick", None);
@@ -216,6 +229,71 @@ fn the_quest_log_shows_running_quests_and_their_active_step() {
     // It can be run again.
     s.call("m:tick", None);
     assert!(s.trigger(0, "quests", 1));
+}
+
+const JOURNAL_QUEST: &str = "<quest id=\"q\" title=\"Errand\" active>
+            <step key=\"a\">\"Go.\"</step>
+        </quest>";
+
+#[test]
+fn every_player_keeps_one_quest_journal_and_using_it_shows_the_log() {
+    use super::sim::{JOURNAL, JOURNAL_SPENT};
+    let c = build(&map("fn go() { }", JOURNAL_QUEST));
+    let adv = c
+        .pack
+        .advancements()
+        .find(|(id, _)| id.path == "quests/journal")
+        .map(|(_, a)| a.to_string())
+        .expect("the journal's advancement");
+    assert!(adv.contains("minecraft:consume_item"), "{adv}");
+    let mut s = loaded(&c);
+    // Placing a new player gives them one at once.
+    s.call("m:player/place", Some(0));
+    assert_eq!(s.count(0, JOURNAL), 1);
+    // Using it: the advancement's reward shows the log; the hand holds the spent copy
+    // (`use_remainder`), which the next tick makes a full journal again.
+    s.inventories[0].insert(0, (JOURNAL_SPENT.into(), 1));
+    s.inventories[0].retain(|(k, _)| k != JOURNAL);
+    s.call("m:quests/journal/used", Some(0));
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l == "alex: advancement revoke @s only m:quests/journal"),
+        "{:?}",
+        s.log
+    );
+    assert!(s.said().iter().any(|l| l == "alex:   [ ] Go."));
+    s.call("m:tick", None);
+    assert_eq!(s.inventories[0][0], (JOURNAL.to_string(), 1));
+    assert_eq!(s.count(0, JOURNAL_SPENT), 0);
+    // Lost (dropped, died, left in a chest): back within a second; a second one is taken.
+    s.join("sam");
+    s.inventories[0].clear();
+    s.run_ticks(u64::from(super::journal::KEEP_TICKS));
+    assert_eq!(s.count(0, JOURNAL), 1);
+    assert_eq!(
+        s.count(1, JOURNAL),
+        1,
+        "a player who joined later has one too"
+    );
+    s.give(1, JOURNAL, 1);
+    s.run_ticks(u64::from(super::journal::KEEP_TICKS));
+    assert_eq!(s.count(1, JOURNAL), 1);
+}
+
+#[test]
+fn a_map_without_quests_has_no_journal() {
+    let c = build(&map("fn go() { }", ""));
+    assert!(
+        !c.pack
+            .functions()
+            .any(|(id, _)| id.path.contains("journal"))
+    );
+    assert!(
+        !c.pack
+            .advancements()
+            .any(|(id, _)| id.path.contains("journal"))
+    );
 }
 
 #[test]
@@ -316,7 +394,7 @@ fn dialogs<'s>(s: &'s Sim, name: &str) -> Vec<&'s String> {
 
 #[test]
 fn choose_shows_a_dialog_to_the_chooser_and_waits_for_the_answer() {
-    let c = build(&map(CHOOSER, MIRA));
+    let c = build_with(&map(CHOOSER, MIRA), Choices::Dialog);
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let mut s = loaded(&c);
     s.join("sam");
@@ -350,7 +428,7 @@ fn choose_shows_a_dialog_to_the_chooser_and_waits_for_the_answer() {
 
 #[test]
 fn choose_honours_conditions_when_shown_and_when_answered() {
-    let c = build(&map(CHOOSER, MIRA));
+    let c = build_with(&map(CHOOSER, MIRA), Choices::Dialog);
     let mut s = loaded(&c);
     s.call("m:m/unlock", None);
     fire(&c, &mut s, "use", 0);
@@ -372,7 +450,7 @@ fn choose_honours_conditions_when_shown_and_when_answered() {
 
 #[test]
 fn choose_goes_on_without_a_choice_when_the_chooser_leaves() {
-    let c = build(&map(CHOOSER, MIRA));
+    let c = build_with(&map(CHOOSER, MIRA), Choices::Dialog);
     let mut s = loaded(&c);
     fire(&c, &mut s, "use", 0);
     s.run_ticks(40);
@@ -407,7 +485,7 @@ fn a_newer_choose_takes_the_chooser_over() {
 
 #[test]
 fn later_puts_the_options_in_chat_and_they_still_work() {
-    let c = build(&map(CHOOSER, MIRA));
+    let c = build_with(&map(CHOOSER, MIRA), Choices::Dialog);
     let mut s = loaded(&c);
     fire(&c, &mut s, "use", 0);
     s.run_ticks(40);
@@ -423,8 +501,9 @@ fn later_puts_the_options_in_chat_and_they_still_work() {
 }
 
 #[test]
-fn choose_in_chat_mode_offers_clickable_lines() {
-    let c = build_with(&map(CHOOSER, MIRA), Choices::Chat);
+fn choose_offers_clickable_chat_lines_by_default() {
+    assert_eq!(Choices::default(), Choices::Chat);
+    let c = build(&map(CHOOSER, MIRA));
     let mut s = loaded(&c);
     fire(&c, &mut s, "use", 0);
     s.run_ticks(40);
@@ -634,13 +713,9 @@ fn runtime_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(state(&s, "#runtime_probe/map/errand/step#2.done"), Some(0));
     assert_eq!(state(&s, "#runtime_probe/map/chores/step.done"), Some(1));
     assert_eq!(state(&s, "#runtime_probe/map/chores/step#2.done"), Some(0));
-    let log = |s: &Sim, h: &str| s.score(h, "runtime_probe.log");
-    assert_eq!(log(&s, "runtime_probe/map/errand/step"), Some(4));
-    assert_eq!(log(&s, "runtime_probe/map/chores/step"), Some(2));
-    assert_eq!(
-        s.sidebar("runtime_probe.log"),
-        vec!["Errand", " - Do the first thing.", "Chores", " - Mop."]
-    );
+    // The journal's keeper runs (and finds nobody) as on the server: `execute if function`
+    // succeeds.
+    assert_eq!(s.call(&format!("{ns}:quests/journal/keep"), None), Some(1));
     assert_eq!(state(&s, "#runtime_probe.got"), Some(1));
     assert_eq!(
         state(&s, "#runtime_probe/map/area/group/pickup.taken"),

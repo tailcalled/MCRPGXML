@@ -89,6 +89,65 @@ fn ent(s: &Sim, path: &str) -> usize {
 }
 
 #[test]
+fn hurt_and_death_say_who_did_it_and_run_as_an_attacking_player() {
+    use super::sim::Who;
+    let c = build(&map(
+        "state lost: real = 0.0;
+    state hits: int = 0;
+    state by_mob: int = 0;
+    state unknown: int = 0;
+    state burnt: int = 0;
+    fn hit(z: Entity, by: Entity?, amount: real) {
+        lost = amount;
+        hits += 1;
+        if by == none { unknown += 1; }
+        player.give(emerald);
+    }
+    fn died(by: Entity?) { if by != none { burnt += 1; } }",
+        "<zombie ref=\"z\" name=\"Z\" health={20} on:hurt={hit} on:death={died}/>
+         <wolf ref=\"w\" name=\"W\"/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let z = ent(&s, "z");
+    let w = ent(&s, "w");
+    s.run_ticks(u64::from(WATCH_TICKS));
+    // Hurt by the player: `player` is them (the emerald), `by` is them, `amount` the loss.
+    s.attackers.insert(z, Who::Player(0));
+    s.health[z] = 16.5;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "hits"), Some(1));
+    assert_eq!(
+        st(&s, "lost"),
+        Some(350),
+        "3.5 hearts' worth, in hundredths"
+    );
+    assert_eq!(st(&s, "unknown"), Some(0));
+    assert_eq!(s.count(0, "minecraft:emerald"), 1);
+    assert!(
+        s.players[0].1.contains("m.known"),
+        "the attacker gets an id"
+    );
+    // Hurt by a wolf: `by` is the wolf, `player` is nobody.
+    s.attackers.insert(z, Who::Entity(w));
+    s.health[z] = 10.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "hits"), Some(2));
+    assert_eq!(s.count(0, "minecraft:emerald"), 1, "no player to give to");
+    assert!(s.entities[w].0.contains("m.known"));
+    assert_eq!(st(&s, "unknown"), Some(0));
+    // Nobody: `by == none`.
+    s.attackers.remove(&z);
+    s.health[z] = 5.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "unknown"), Some(1));
+    s.attackers.insert(z, Who::Entity(w));
+    s.health[z] = 0.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "burnt"), Some(1), "death says who did it too");
+}
+
+#[test]
 fn hurt_and_death_are_noticed_by_the_health_poll() {
     let c = build(&map(
         "state hurts: int = 0;
@@ -216,7 +275,10 @@ fn tick_handlers_run_every_period_as_each_entity() {
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let cat = named(&c, "C");
-    assert!(cat.mob.sitting && cat.no_ai, "a sitting cat stays put");
+    assert!(
+        cat.mob.sitting && !cat.no_ai,
+        "sitting doesn't switch the AI off"
+    );
     let mut s = loaded(&c);
     s.run_ticks(40);
     assert_eq!(st(&s, "meows"), Some(1));
@@ -355,19 +417,35 @@ fn spawn_near_makes_an_elements_mobs_where_an_entity_is() {
 }
 
 #[test]
-fn npcs_people_talk_to_stand_still_unless_written_ai_true() {
+fn ai_and_invulnerable_are_only_what_is_written_and_npcs_get_a_lint() {
     let c = build(&map(
         "fn hi() { }",
-        "<villager name=\"Still\" on:talk={hi}/>
-         <villager name=\"Roams\" ai={true} on:talk={hi}/>
+        "<villager name=\"Bare\" on:talk={hi}/>
+         <villager name=\"Half\" ai={false} on:talk={hi}/>
+         <villager name=\"Still\" ai={false} invulnerable on:talk={hi}/>
+         <villager name=\"Roams\" ai={true} invulnerable={false} on:talk={hi}/>
          <villager name=\"Free\"/>
          <cat name=\"Sits\" sitting/>",
     ));
+    // A handler changes nothing (user, 2026-11-29).
+    let bare = named(&c, "Bare");
+    assert!(!bare.no_ai && !bare.invulnerable);
     assert!(named(&c, "Still").no_ai && named(&c, "Still").invulnerable);
-    assert!(!named(&c, "Roams").no_ai);
+    assert!(named(&c, "Half").no_ai && !named(&c, "Half").invulnerable);
+    assert!(!named(&c, "Roams").no_ai && !named(&c, "Roams").invulnerable);
     assert!(!named(&c, "Free").no_ai);
+    let w = warnings(&c);
+    assert_eq!(
+        w,
+        vec![
+            "`<villager>` has an `on:talk` handler but doesn't set `invulnerable` or `ai`"
+                .to_string(),
+            "`<villager>` has an `on:talk` handler but doesn't set `invulnerable`".to_string(),
+        ],
+        "only the NPCs that don't write both"
+    );
     let cat = named(&c, "Sits");
-    assert!(cat.no_ai && cat.mob.sitting);
+    assert!(!cat.no_ai && cat.mob.sitting);
     let snbt = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(cat)).to_snbt();
     assert!(snbt.contains("Sitting:1b"), "{snbt}");
 }
@@ -376,7 +454,7 @@ fn npcs_people_talk_to_stand_still_unless_written_ai_true() {
 fn teleport_to_takes_the_click_box_along() {
     let c = build(&map(
         "fn pet() { cat.teleport_to(#home); }",
-        "<cat ref=\"cat\" name=\"C\" on:talk={pet}/>
+        "<cat ref=\"cat\" name=\"C\" ai={false} invulnerable on:talk={pet}/>
          <area id=\"home\" length={6}/>",
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));

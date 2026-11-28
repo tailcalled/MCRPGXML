@@ -70,10 +70,17 @@ where this file and the design disagree, the design wins and this file lists the
 - **Expressions and statements**: bidirectional checking. See "Numbers" and "String literals".
 - **Events**: the custom events that can arrive at a component's markup are, for each component
   placed in it, that component's `emit`s plus what it `bubble`s (if that can arrive inside it).
-  `on x(params)` must match every `emit x(...)` that can arrive; `bubble x` must name one that can.
-  `on:x={f}` must name an event the element fires (built-ins on any element, plus the placed
-  component's outgoing events) and `f` must take: nothing, the firing element, the event's values,
-  or the element and then the values.
+  `on x(params)` must take a prefix of every `emit x(...)` that can arrive; `bubble x` must name
+  one that can. `on:x={f}` must name an event the element fires (built-ins on any element, plus
+  the placed component's outgoing events) and `f` must take: optionally the firing element (a
+  first param it fits, never optional), then any prefix of the event's values, in order (user,
+  2026-11-29). Built-in events send values too (`check::events::builtin_values`):
+  `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`; the others none. An `on hurt` member
+  takes an element param, then the same values. A mismatch says what the event sends
+  ("then any of `death`'s values from the start, in order: (by: Entity?)").
+- **`share` is required** (user, 2026-11-29) on every item in a `<reward>` or `<drop>` (looking
+  through `{% for %}`/`{% if %}`/`{% pick %}` and `<group>`): an error naming the two choices and
+  what each means there.
 - **`#id`s**: unique in the whole program; unknown ones are errors with a suggestion. An id is
   visible in the file that declares it and in files that import that file directly (with or
   without `as`: ids aren't qualified); using one from elsewhere is an error naming the declaring
@@ -134,6 +141,9 @@ are accepted and only the id before `[` is checked. The id lists are the real 26
 - Block state property names and values.
 - Whether a built-in event can actually fire on that kind of element (any element may bind any
   built-in event for now).
+- The NPC lint (an entity with a `talk`/`use` handler that doesn't write both `ai` and
+  `invulnerable`) is a build warning (`src/script/events.rs`), since only expansion knows which
+  entity a component placement ends up as.
 
 ## Open questions from the checker
 
@@ -190,9 +200,10 @@ Each lists the options seen and what is implemented now (the narrowest reading).
 12. **Ambiguous tags under placeholders.** Inside an undefined component nothing says what a slot
     takes, so `<chest/>` there picks block, then entity, then item, silently. Revisit when those
     components exist (then the slot decides).
-13. **Handler shapes for events with values.** `emit ending(Ending.bell)` bound with
-    `on:ending={f}`: `f` may take nothing, the element, the values, or the element then the values.
-    LANGUAGE.md only describes the element form.
+13. **Handler shapes for events with values.** *Decided (user, 2026-11-29)*: the element, then
+    the values; built-in events send values the same way. Decided here: any prefix of the values
+    (custom events too). `Entity?` values (`by`) can only be compared with `none` so far: the
+    checker doesn't narrow an optional after `if by != none`, so `by.health` is an error.
 14. **New id types.** LANGUAGE.md lists `Block`, `ItemType`, `EntityType`, `Sound`, `Particle`.
     The examples also need mob effects (`effect("speed")`) and biomes (`biome="meadow"`), so the
     checker adds `EffectType` and `Biome` (and `Event`, item 5).

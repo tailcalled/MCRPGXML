@@ -15,7 +15,7 @@ component reactive_probe() {
             <lever on:use={toggle}/>
             // Starting the quest swaps the wolf for the cat (and the cat's click box).
             {% if #lost.started %}
-            <cat name="Probe Cat" ai={false} on:talk={pet}/>
+            <cat name="Probe Cat" ai={false} invulnerable on:talk={pet}/>
             {% else %}
             <wolf name="Probe Wolf" ai={false}/>
             {% endif %}
@@ -24,7 +24,7 @@ component reactive_probe() {
             <fox name="Probe Fox" ai={false}/>
             {% endif %}
             // A trader: clicked on directly (no click box), so the trade screen opens.
-            <villager name="Trader" profession="toolsmith" ai={false} on:talk={hello}>
+            <villager name="Trader" profession="toolsmith" ai={false} invulnerable on:talk={hello}>
                 <trade><emerald count={2} slot="cost"/><probe_oil slot="result"/></trade>
                 <trade><probe_oil count={3} slot="cost"/><emerald slot="result"/></trade>
             </villager>

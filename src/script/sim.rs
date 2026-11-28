@@ -41,10 +41,10 @@ pub struct Sim {
     pub tick_fns: Vec<String>,
     pub tick: u64,
     steps: usize,
-    /// `scoreboard players display name`: (holder, objective) -> text component.
-    pub display_names: BTreeMap<(String, String), String>,
     /// Triggers a player may run (`scoreboard players enable`): (player, objective).
     pub enabled: BTreeSet<(String, String)>,
+    /// Who last hurt each entity (`execute on attacker`), by entity index; tests set it.
+    pub attackers: BTreeMap<usize, Who>,
 }
 
 /// Who runs a command.
@@ -120,25 +120,6 @@ impl Sim {
             Some((obj, v)) => self.trigger(player, &obj, v),
             None => false,
         }
-    }
-
-    /// The sidebar of objective `obj`: each holder's display name (or name) as plain text,
-    /// highest score first.
-    pub fn sidebar(&self, obj: &str) -> Vec<String> {
-        let mut rows: Vec<(i32, String)> = self
-            .scores
-            .iter()
-            .filter(|((h, o), _)| o == obj && !h.starts_with('#'))
-            .map(|((h, o), v)| {
-                let shown = match self.display_names.get(&(h.clone(), o.clone())) {
-                    Some(t) => self.render(t),
-                    None => h.clone(),
-                };
-                (*v, shown)
-            })
-            .collect();
-        rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        rows.into_iter().map(|(_, t)| t).collect()
     }
 
     /// A player leaves (their scores stay, as in the game).
@@ -386,19 +367,7 @@ impl Sim {
         );
         let w: Vec<&str> = line.split_whitespace().collect();
         match w.as_slice() {
-            ["scoreboard", "objectives", "add", ..]
-            | ["scoreboard", "objectives", "modify" | "setdisplay", ..] => Flow::Next(Some(1)),
-            ["scoreboard", "players", "display", "name", h, o, ..] => {
-                let text = line.splitn(7, ' ').nth(6).unwrap_or("").to_string();
-                let h = self.holder(h, who).unwrap();
-                self.display_names.insert((h, o.to_string()), text);
-                Flow::Next(Some(1))
-            }
-            ["scoreboard", "players", "reset", "*", o] => {
-                self.scores.retain(|(_, x), _| x != o);
-                self.display_names.retain(|(_, x), _| x != o);
-                Flow::Next(Some(1))
-            }
+            ["scoreboard", "objectives", "add", ..] => Flow::Next(Some(1)),
             ["scoreboard", "players", "enable", sel, o] => {
                 for x in self.selector(sel, who) {
                     if let Some(h) = self.holder_of(x) {
@@ -553,6 +522,22 @@ impl Sim {
                 }
                 Flow::Next(any.then_some(1))
             }
+            ["item", "replace", "entity", sel, slot, "with", .., count] => {
+                let item = w[6..w.len() - 1].join(" ");
+                let key = item_key(&item);
+                let n: i32 = count.parse().unwrap();
+                let i = slot_index(slot).unwrap_or_else(|| panic!("slot {slot}"));
+                let ps = self.players_of(sel, who);
+                let any = !ps.is_empty();
+                for p in ps {
+                    let inv = &mut self.inventories[p];
+                    match inv.get_mut(i) {
+                        Some(st) => *st = (key.clone(), n),
+                        None => inv.push((key.clone(), n)),
+                    }
+                }
+                Flow::Next(any.then_some(1))
+            }
             ["random", "value", r] => {
                 let (lo, _) = r.split_once("..").unwrap();
                 Flow::Next(Some(lo.parse().unwrap()))
@@ -636,7 +621,7 @@ impl Sim {
                         "items" => {
                             assert_eq!(toks.next(), Some("entity"));
                             args.push(toks.next().unwrap());
-                            assert_eq!(toks.next(), Some("weapon.*"), "only hands are modelled");
+                            args.push(toks.next().unwrap());
                             args.push(toks.next().unwrap());
                         }
                         k => panic!("execute if {k}"),
@@ -663,6 +648,20 @@ impl Sim {
                     whos = whos.iter().flat_map(|w| self.selector(sel, *w)).collect();
                 }
                 "on" => match toks.next() {
+                    Some("attacker") => {
+                        whos = whos
+                            .iter()
+                            .filter_map(|w| match w {
+                                Who::Entity(e) => self.attackers.get(e).copied(),
+                                _ => None,
+                            })
+                            .filter(|w| match w {
+                                Who::Player(p) => !self.left.contains(p),
+                                Who::Entity(e) => self.entities[*e].1,
+                                Who::Server => false,
+                            })
+                            .collect();
+                    }
                     Some("vehicle") => {
                         whos = whos
                             .iter()
@@ -758,10 +757,15 @@ impl Sim {
             // Every chunk is loaded in tests.
             "loaded" => true,
             "items" => {
-                let key = item_key(args[1]);
-                self.players_of(args[0], who)
-                    .into_iter()
-                    .any(|p| self.inventories[p].first().is_some_and(|(k, _)| *k == key))
+                let key = item_key(args[2]);
+                let Some(i) = slot_index(args[1]) else {
+                    return false;
+                };
+                self.players_of(args[0], who).into_iter().any(|p| {
+                    self.inventories[p]
+                        .get(i)
+                        .is_some_and(|(k, _)| key == "*" || *k == key)
+                })
             }
             k => panic!("execute if {k}"),
         }
@@ -799,11 +803,38 @@ fn health_in(data: &str) -> f64 {
 /// `custom_data` (`*[minecraft:custom_data~{rml:{item:"x"}}]`, `id[...custom_data={rml:{item:
 /// "x"}}]`), else the id before `[` (a vanilla item).
 pub fn item_key(s: &str) -> String {
+    // The quest journal (its first `custom_data` says which copy it is).
+    if let Some(i) = s.find("rml:{journal:1b") {
+        return if s[i..].starts_with("rml:{journal:1b,spent:1b") {
+            JOURNAL_SPENT.into()
+        } else {
+            JOURNAL.into()
+        };
+    }
     if let Some(i) = s.find("item:\"") {
         let rest = &s[i + 6..];
         return rest[..rest.find('"').unwrap()].to_string();
     }
     s.split('[').next().unwrap().to_string()
+}
+
+/// The inventory key of a ready quest journal, and of a spent copy.
+pub const JOURNAL: &str = "rml:journal";
+pub const JOURNAL_SPENT: &str = "rml:journal(spent)";
+
+/// Which stack of the modelled inventory a slot is: the first is in the main hand
+/// (`weapon.*` means it too), `hotbar.<n>` the n-th. The off hand and an item entity's
+/// `contents` hold nothing here.
+fn slot_index(slot: &str) -> Option<usize> {
+    match slot {
+        "weapon.*" | "weapon.mainhand" => Some(0),
+        "weapon.offhand" | "contents" => None,
+        s => Some(
+            s.strip_prefix("hotbar.")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("slot {s} isn't modelled")),
+        ),
+    }
 }
 
 fn in_range(x: i32, r: &str) -> bool {

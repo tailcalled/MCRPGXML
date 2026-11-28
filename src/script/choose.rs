@@ -2,11 +2,11 @@
 //! options go to the player who started the call (the chooser) only, and the call waits
 //! until they pick one.
 //!
-//! - **How they are shown**: a dialog screen (`dialog show`, inline, so no registry content;
-//!   research rpg-runtime.md §2), or with `rmlc build --choices chat` clickable chat lines.
-//!   A dialog has one button per option and a "Later" footer button (also run by Escape)
-//!   that closes the screen and puts the options in the chooser's chat instead, where they
-//!   stay clickable. Options whose `if` doesn't hold aren't shown: a dialog is emitted per
+//! - **How they are shown**: clickable chat lines (the default since the second play-test),
+//!   or with `rmlc build --choices dialog` a dialog screen (`dialog show`, inline, so no
+//!   registry content; research rpg-runtime.md §2). A dialog has one button per option and
+//!   a "Later" footer button (also run by Escape) that closes the screen and puts the options
+//!   in the chooser's chat instead, where they stay clickable. Options whose `if` doesn't hold aren't shown: a dialog is emitted per
 //!   combination of conditional options (at most [`MAX_CONDITIONAL`] of them; with more, the
 //!   options go to chat).
 //! - **How a choice comes back**: every button and link runs `/trigger <ns>.choice set V`,
