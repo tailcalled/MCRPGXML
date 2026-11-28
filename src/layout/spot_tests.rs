@@ -33,7 +33,14 @@ fn road_entry_and_road_exit_are_the_ends_of_an_areas_road() {
         with_world(&src, 0, |l, _, _| {
             assert!(errors(l).is_empty(), "{:?}", errors(l));
             let area = l.route_areas()[0];
-            let road_z = area.road[0].z;
+            // The road bends: its z where each thing stands.
+            let road_z_at = |k: &crate::layout::Placed<'_>| {
+                let mid = k.min.x + k.size.w / 2;
+                area.road
+                    .iter()
+                    .find(|p| p.x == mid)
+                    .map_or(area.road[0].z, |p| p.z)
+            };
             let (entry, exit, exit_right) = (
                 node(l, "area/kiosk#4"),
                 node(l, "area/kiosk#2"),
@@ -43,9 +50,12 @@ fn road_entry_and_road_exit_are_the_ends_of_an_areas_road() {
             // Across the road (it spans it, turned to face whoever arrives), unless `side`.
             for k in [entry, exit] {
                 assert_eq!(k.turn, Turn::CCW, "{}", k.path);
-                assert!((k.min.z..=k.max().z).contains(&road_z), "{}", k.path);
+                assert!((k.min.z..=k.max().z).contains(&road_z_at(k)), "{}", k.path);
             }
-            assert!(exit_right.min.z > road_z, "`side` still picks the lane");
+            assert!(
+                exit_right.min.z > road_z_at(exit_right),
+                "`side` still picks the lane"
+            );
             // The entry comes first, the exits last, at the very end of the area.
             for o in others {
                 assert!(entry.max().x < o.min.x, "entry before {}", o.path);

@@ -43,7 +43,7 @@ enum Share { each, one }
 enum Difficulty { peaceful, easy, normal, hard }
 enum Rarity { common, uncommon, rare, epic }
 enum SpawnTrigger { always, near }
-enum Edge { forest, cliffs }   // what keeps players near the route: dense forest or natural cliffs
+enum Edge { forest, cliffs, sea }   // what keeps players near the route: dense forest, mountains, or open sea
 // Buildings (docs/STRUCTURES.md).
 enum Roof { gable, hip, shed, flat, cone, open }
 enum Outline { rect, round }

@@ -48,9 +48,10 @@ const SIDE_MARGIN: i32 = 2;
 const MIN_HALF: i32 = 6;
 const MIN_LEN: i32 = 8;
 /// Connecting road between two areas of the map: a random length in this range.
-const CONNECT: (i32, i32) = (6, 12);
-/// Largest sideways jog of the road from one area to the next.
-const JOG: i32 = 10;
+const CONNECT: (i32, i32) = (12, 24);
+/// Largest sideways jog of the road from one area to the next (and at most `MAX_TURN` /
+/// 1.5 of the connector's length, so it turns no sharper than the roads in areas).
+const JOG: i32 = 14;
 
 /// An `<area>` (or a nested map) with its children.
 pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'t>>) -> Item<'t> {
@@ -126,7 +127,14 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         along
             .iter()
             .filter(|(side, _)| s.contains(side))
-            .map(|(_, i)| i.size.d)
+            .map(|(_, i)| {
+                i.size.d
+                    + if is_native(i, "pillar") {
+                        crate::terrain::shape::STACK_GAP
+                    } else {
+                        0
+                    }
+            })
             .max()
             .unwrap_or(0)
     };
@@ -209,14 +217,16 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         .chain(loose.into_iter().map(|i| (None, i)))
         .collect();
     let mut spots: Vec<(i32, i32)> = Vec::new();
+    let mut geo = geometry(m, inst, &along, &lane_x, first_exit, needed, len, half);
     for round in 0..=MAX_GROW {
-        let width = 2 * half + 1;
+        geo = geometry(m, inst, &along, &lane_x, first_exit, needed, len, half);
+        let width = geo.width;
         let mut occ = Occupancy::new(len, width);
-        occ.mark(0, half - ROAD_HALF, len, 2 * ROAD_HALF + 1);
-        for (i, ((side, item), &x)) in along.iter().zip(&lane_x).enumerate() {
-            let z = lane_z(*side, half, item.size.d);
-            let x = x + if i >= first_exit { len - needed } else { 0 };
-            occ.mark(x, z, item.size.w, item.size.d);
+        for (x, &z) in geo.road.iter().enumerate() {
+            occ.mark(x as i32, z - ROAD_HALF, 1, 2 * ROAD_HALF + 1);
+        }
+        for (i, (_, item)) in along.iter().enumerate() {
+            occ.mark(geo.xs[i], geo.zs[i], item.size.w, item.size.d);
         }
         spots.clear();
         for (at, item) in &free_items {
@@ -227,7 +237,8 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             let (w, d) = (item.size.w, item.size.d);
             let spot = match at.as_deref() {
                 Some("center") => {
-                    occ.nearest_spot(len / 2 - w / 2, half + ROAD_HALF + 2, w, d, GAP)
+                    let rz = geo.road[(len / 2) as usize];
+                    occ.nearest_spot(len / 2 - w / 2, rz + ROAD_HALF + 2, w, d, GAP)
                 }
                 Some("edge") => {
                     let x = r.range_i32(0, (len - w).max(0));
@@ -286,12 +297,11 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         }
     }
 
-    let width = 2 * half + 1;
+    let width = geo.width;
+    let road_at = |x: i32| geo.road[x.clamp(0, len - 1) as usize];
     let mut kids: Vec<Kid<'t>> = Vec::new();
-    for (i, ((side, item), x)) in along.into_iter().zip(lane_x).enumerate() {
-        let z = lane_z(side, half, item.size.d);
-        // The things at `road_exit` move to the very end of the area.
-        let x = x + if i >= first_exit { len - needed } else { 0 };
+    for (i, (_, item)) in along.into_iter().enumerate() {
+        let (x, z) = (geo.xs[i], geo.zs[i]);
         kids.push(Kid {
             dx: x,
             dy: 0,
@@ -304,7 +314,7 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             item
         } else {
             // Face the road: things north of it turn round.
-            let auto = if z + item.size.d / 2 < half {
+            let auto = if z + item.size.d / 2 < road_at(x + item.size.w / 2) {
                 Turn::HALF
             } else {
                 Turn::NONE
@@ -333,8 +343,8 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             x2: len,
             z2: width,
         },
-        Point::cell("road_entry", 0, half),
-        Point::cell("road_exit", len - 1, half),
+        Point::cell("road_entry", 0, road_at(0)),
+        Point::cell("road_exit", len - 1, road_at(len - 1)),
     ];
     let points = spots::points(m, &kids, builtin);
     spots::face(m, inst, &mut kids, &spots::ROUTE, &points, None);
@@ -351,8 +361,13 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         y0: if kids.is_empty() { 0 } else { y0 },
         stand_in: kids.iter().any(|k| k.item.stand_in),
         kids,
-        road_z: Some(half),
-        road: (0..len).map(|x| (x, half)).collect(),
+        road_z: Some(road_at(0)),
+        road: geo
+            .road
+            .iter()
+            .enumerate()
+            .map(|(x, &z)| (x as i32, z))
+            .collect(),
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
@@ -361,9 +376,14 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
 
 /// A `<channel>` (a river, through a component wrapper or not): it lies across the road.
 fn is_crossing(item: &Item<'_>) -> bool {
+    is_native(item, "channel")
+}
+
+/// Whether an item is the native element `name`, through single-child component wrappers.
+fn is_native(item: &Item<'_>, name: &str) -> bool {
     let mut it = item;
     for _ in 0..64 {
-        if it.inst.kind == crate::expand::Kind::Native("channel".into()) {
+        if matches!(&it.inst.kind, crate::expand::Kind::Native(n) if n == name) {
             return true;
         }
         match it.kids.as_slice() {
@@ -382,13 +402,182 @@ fn fixed_facing(m: &Measurer<'_>, item: &Item<'_>) -> Option<Turn> {
     Turn::facing(&m.placement(item, "facing")?)
 }
 
-/// The z of a thing `d` deep in a lane, in an area whose road centre is at `half`.
-fn lane_z(side: Side, half: i32, d: i32) -> i32 {
-    match side {
-        Side::Left => half - ROAD_HALF - 1 - d,
-        Side::Right => half + ROAD_HALF + 2,
-        Side::Center | Side::Across => half - d / 2,
+/// Where an area's road and the things along it go, once its length is known.
+struct Geo {
+    /// The road's centre z per x.
+    road: Vec<i32>,
+    /// Position of each thing along the road.
+    xs: Vec<i32>,
+    zs: Vec<i32>,
+    width: i32,
+}
+
+/// Lays out an area's winding road and the lanes beside it. The road bends (see [`bend`]);
+/// a thing beside it keeps clear of it over its whole length, and a big one gets more room
+/// where the road swings away from it. `half` is the room either side of the road.
+#[allow(clippy::too_many_arguments)]
+fn geometry(
+    m: &Measurer<'_>,
+    inst: &Instance,
+    along: &[(Side, Item<'_>)],
+    lane_x: &[i32],
+    first_exit: usize,
+    needed: i32,
+    len: i32,
+    half: i32,
+) -> Geo {
+    // The things at `road_exit` move to the very end of the area.
+    let xs: Vec<i32> = lane_x
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| x + if i >= first_exit { len - needed } else { 0 })
+        .collect();
+    let (base, road) = bend(m, inst, along, &xs, len);
+    let lo = base.iter().chain(&road).copied().min().unwrap_or(0);
+    let hi = base.iter().chain(&road).copied().max().unwrap_or(0);
+    let shift = half - lo;
+    let span = |c: &[i32], x: i32, w: i32| -> (i32, i32) {
+        let a = x.clamp(0, len - 1) as usize;
+        let b = (x + w - 1).clamp(0, len - 1) as usize;
+        let s = &c[a.min(b)..=b];
+        (
+            s.iter().copied().min().unwrap_or(0),
+            s.iter().copied().max().unwrap_or(0),
+        )
+    };
+    let zs = along
+        .iter()
+        .zip(&xs)
+        .map(|((side, item), &x)| {
+            let (w, d) = (item.size.w, item.size.d);
+            // Clear of both the lane line and the road itself.
+            let (bl, bh) = span(&base, x, w);
+            let (rl, rh) = span(&road, x, w);
+            // A pillar (a sea stack) stands apart, across a gap its bridge spans.
+            let gap = if is_native(item, "pillar") {
+                crate::terrain::shape::STACK_GAP
+            } else {
+                0
+            };
+            shift
+                + match side {
+                    Side::Left => bl.min(rl) - ROAD_HALF - 1 - d - gap,
+                    Side::Right => bh.max(rh) + ROAD_HALF + 2 + gap,
+                    Side::Center | Side::Across => {
+                        road[(x + w / 2).clamp(0, len - 1) as usize] - d / 2
+                    }
+                }
+        })
+        .collect();
+    Geo {
+        road: road.iter().map(|z| z + shift).collect(),
+        xs,
+        zs,
+        width: 2 * half + 1 + hi - lo,
     }
+}
+
+/// Largest change of the road's z per block along it (a bit over 30 degrees).
+const MAX_TURN: f64 = 0.6;
+/// The largest sideways swing of a road inside an area.
+const SWING: f64 = 13.0;
+
+/// An area's road, bending: an S-curve through control points on alternating sides (keyed by
+/// the area's path), a slight drift in heading, and wider swings away from big things beside
+/// it (the road bends around a hill or a village). Under things on the road (`center`,
+/// `across`: a gate, a bridge) it runs straight. Returns the lane line the things beside it
+/// follow and the road itself, as z offsets per x.
+fn bend(
+    m: &Measurer<'_>,
+    inst: &Instance,
+    along: &[(Side, Item<'_>)],
+    xs: &[i32],
+    len: i32,
+) -> (Vec<i32>, Vec<i32>) {
+    let n = len.max(1) as usize;
+    let mut r = m.rng.fork_path(inst.path.segments()).fork("bend");
+    let amp = (f64::from(len) / 8.0).min(SWING) * r.range_f64(0.6, 1.0);
+    let spacing = r.range_f64(28.0, 46.0);
+    let trend = r.range_f64(-0.12, 0.12);
+    let mut sign = if r.chance(0.5) { 1.0 } else { -1.0 };
+    let ctrl: Vec<f64> = (0..n / 20 + 3)
+        .map(|_| {
+            sign = -sign;
+            sign * amp * r.range_f64(0.35, 1.0)
+        })
+        .collect();
+    let phase = r.range_f64(0.0, 1.0);
+    let mut base: Vec<f64> = (0..n)
+        .map(|x| {
+            let t = x as f64 / spacing + phase;
+            let k = (t.floor() as usize).min(ctrl.len() - 2);
+            let f = (t - k as f64).clamp(0.0, 1.0);
+            let s = f * f * (3.0 - 2.0 * f);
+            ctrl[k] + (ctrl[k + 1] - ctrl[k]) * s + trend * (x as f64 - n as f64 / 2.0)
+        })
+        .collect();
+    // Swings away from big things beside the road, unless something on the other side is
+    // in the way.
+    let mut road = base.clone();
+    const RAMP: f64 = 14.0;
+    for (i, ((side, item), &x)) in along.iter().zip(xs).enumerate() {
+        let push = match side {
+            Side::Left => 1.0,
+            Side::Right => -1.0,
+            _ => continue,
+        };
+        let a = (f64::from(item.size.d) / 5.0).min(6.0);
+        if a < 1.5 {
+            continue;
+        }
+        let (x0, x1) = (f64::from(x), f64::from(x + item.size.w - 1));
+        let blocked = along.iter().zip(xs).enumerate().any(|(j, ((s, o), &ox))| {
+            j != i
+                && *s != *side
+                && f64::from(ox) <= x1 + RAMP
+                && f64::from(ox + o.size.w - 1) >= x0 - RAMP
+        });
+        if blocked {
+            continue;
+        }
+        for (xx, v) in road.iter_mut().enumerate() {
+            let xf = xx as f64;
+            let out = (x0 - xf).max(xf - x1).max(0.0);
+            let f = 1.0 - (out / RAMP).min(1.0);
+            *v += push * a * f * f * (3.0 - 2.0 * f);
+        }
+    }
+    // Straight under things on the road.
+    let mut pinned = vec![false; n];
+    for ((side, item), &x) in along.iter().zip(xs) {
+        if !matches!(side, Side::Center | Side::Across) {
+            continue;
+        }
+        let mid = (x + item.size.w / 2).clamp(0, len - 1) as usize;
+        let (vb, vr) = (base[mid], road[mid]);
+        for xx in (x - 3).max(0)..=(x + item.size.w + 2).min(len - 1) {
+            let k = xx as usize;
+            base[k] = vb;
+            road[k] = vr;
+            pinned[k] = true;
+        }
+    }
+    let limit = |v: &mut Vec<f64>| {
+        for i in 1..n {
+            if !pinned[i] {
+                v[i] = v[i].clamp(v[i - 1] - MAX_TURN, v[i - 1] + MAX_TURN);
+            }
+        }
+        for i in (0..n.saturating_sub(1)).rev() {
+            if !pinned[i] {
+                v[i] = v[i].clamp(v[i + 1] - MAX_TURN, v[i + 1] + MAX_TURN);
+            }
+        }
+    };
+    limit(&mut base);
+    limit(&mut road);
+    let round = |v: Vec<f64>| -> Vec<i32> { v.into_iter().map(|z| z.round() as i32).collect() };
+    (round(base), round(road))
 }
 
 /// The `<map>`: its children along one road, eastwards.
@@ -398,12 +587,21 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'
     let mut prev: Option<(i32, i32)> = None; // (last x, road z)
     for item in kids {
         let mut r = m.rng.fork_path(item.path.segments()).fork("route");
-        let rz = item.road_z.unwrap_or(item.size.d / 2);
+        let own = item_road(&item);
+        let rz = own
+            .first()
+            .map(|p| p.1)
+            .or(item.road_z)
+            .unwrap_or(item.size.d / 2);
         let (x, zc) = match prev {
             None => (0, 0),
             Some((end, z)) => {
                 let conn = r.range_i32(CONNECT.0, CONNECT.1);
-                let zc = z + r.range_i32(-JOG, JOG);
+                // A random jog, leaning back toward where the route started so it doesn't
+                // drift ever further one way.
+                let most = JOG.min((f64::from(conn) * MAX_TURN / 1.5) as i32);
+                let jog = (r.range_i32(-JOG, JOG) - z / 3).clamp(-most, most);
+                let zc = z + jog;
                 // The connector eases from one road to the next (smoothstep).
                 for k in 1..=conn {
                     let t = f64::from(k) / f64::from(conn + 1);
@@ -415,13 +613,13 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'
             }
         };
         let dz = zc - rz;
-        let own = item_road(&item);
+        let last = own.last().map_or(zc, |p| dz + p.1);
         if own.is_empty() {
             road.extend((0..item.size.w).map(|i| (x + i, zc)));
         } else {
             road.extend(own.into_iter().map(|(a, b)| (x + a, dz + b)));
         }
-        prev = Some((x + item.size.w - 1, zc));
+        prev = Some((x + item.size.w - 1, last));
         placed.push(Kid {
             dx: x,
             dy: 0,

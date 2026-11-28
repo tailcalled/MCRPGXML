@@ -126,6 +126,10 @@ enum Command {
         /// `flat` (the stand-in), or `hills` (rolling test ground, to check how buildings meet slopes).
         #[arg(long, default_value = "terrain")]
         ground: String,
+        /// Extra close-ups: `X,Z,R` looks at the square of radius R around block column (X, Z)
+        /// from all four corners (`look<N>_<facing>.png`). Repeatable.
+        #[arg(long)]
+        look: Vec<String>,
     },
 }
 
@@ -283,7 +287,19 @@ fn main() -> ExitCode {
             out,
             seed,
             ground,
+            look,
         } => {
+            let mut looks: Vec<(i32, i32, i32)> = Vec::new();
+            for l in &look {
+                let v: Vec<i32> = l.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+                match v.as_slice() {
+                    [x, z, r] => looks.push((*x, *z, (*r).clamp(4, 400))),
+                    _ => {
+                        eprintln!("render: `--look {l}`: expected X,Z,R (three integers)");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             let views = match (demo, file) {
                 (true, _) => rml::render::demo_views(seed),
                 (false, Some(f)) => {
@@ -322,6 +338,9 @@ fn main() -> ExitCode {
                                 .collect();
                             c.views().and_then(|mut v| {
                                 v.extend(rml::render::site_views(&c.world, &sites, 24)?);
+                                for (k, &(x, z, r)) in looks.iter().enumerate() {
+                                    v.extend(rml::render::look_views(&c.world, k, x, z, r)?);
+                                }
                                 Ok(v)
                             })
                         }

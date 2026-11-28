@@ -245,8 +245,18 @@ fn no_way_out(o: &Out) {
                 let i = s.surface.idx(xx, zz).unwrap();
                 let f = walk::feet_at(&o.terrain, &o.world, xx, zz).unwrap_or(0);
                 let band = s.strip.v[i] - s.band_start.v[i];
+                // What stands there: a barrier, a forest wall, water.
+                let what = if s.barrier.v[i] != shape::NO_WATER {
+                    'B'
+                } else if s.wall.v[i] != shape::NO_WATER {
+                    'W'
+                } else if s.water.v[i] != shape::NO_WATER {
+                    '~'
+                } else {
+                    ' '
+                };
                 map.push_str(&format!(
-                    "{f:4}{}",
+                    "{f:4}{}{what}",
                     if band > 0.0 {
                         if band > shape::BAND_WIDTH { '#' } else { '+' }
                     } else {

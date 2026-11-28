@@ -177,7 +177,13 @@ impl Terrain {
     /// The water check of docs/research/minecraft-tech.md §11: every water column is held by
     /// water or ground at least as high on all four sides.
     pub fn water_is_stable(&self) -> Result<(), String> {
-        water::is_stable(&self.shaped.surface, &self.shaped.water)
+        // Barrier columns and bridge supports stand from the ground up: they hold water too.
+        let s = &self.shaped;
+        let mut ground = s.surface.clone();
+        for (i, g) in ground.v.iter_mut().enumerate() {
+            *g = (*g).max(s.barrier.v[i]).max(s.posts.v[i]);
+        }
+        water::is_stable(&ground, &s.water)
     }
 
     /// The shaped fields (for tests and renders).

@@ -8,8 +8,13 @@
 //! road eases between them.
 //!
 //! The road never climbs more than one block per [`RUN`] blocks: two hard requirements too close
-//! for their difference in height are an error saying how much road is missing. The result is
-//! in half blocks, so the road can be graded with slabs and never needs a jump.
+//! for their difference in height are an error saying how much road is missing.
+//!
+//! The profile is computed twice: first from the landforms alone (it shapes the valley the
+//! road runs along), then again with the shaped land as the wish everywhere nothing else is
+//! asked for, so the road follows the ground instead of cutting through it. The result is in
+//! whole blocks plus a **slab row** at each step: the one row of road just below a one-block
+//! step gets a bottom slab, so the road never needs a jump and slabs never run along it.
 
 use crate::syntax::diag::Diagnostic;
 
@@ -32,8 +37,13 @@ struct Need {
 }
 
 /// The road's surface, per route point, in half blocks (`2 * y`; odd values have a bottom slab
-/// on the block below). `Err` holds gradient errors.
-pub fn profile(route: &[(i32, i32)], landforms: &[Landform]) -> Result<Vec<i32>, Vec<Diagnostic>> {
+/// on the block below). `ground`, if given, is the land's height along the road, wished for
+/// wherever no landform asks for a level. `Err` holds gradient errors.
+pub fn profile(
+    route: &[(i32, i32)],
+    landforms: &[Landform],
+    ground: Option<&[f32]>,
+) -> Result<Vec<i32>, Vec<Diagnostic>> {
     let n = route.len();
     if n == 0 {
         return Ok(Vec::new());
@@ -121,7 +131,15 @@ pub fn profile(route: &[(i32, i32)], landforms: &[Landform]) -> Result<Vec<i32>,
             fixed[i] = true;
         }
     }
-    let filled = fill_gaps(&want, LAND as f32);
+    let filled = match ground {
+        // Soft levels hold over their stretch; elsewhere the land's own height.
+        Some(g) => want
+            .iter()
+            .enumerate()
+            .map(|(i, w)| w.unwrap_or(g[i.min(g.len().saturating_sub(1))]))
+            .collect(),
+        None => fill_gaps(&want, LAND as f32),
+    };
 
     // Keep within reach of every hard point (an envelope of slope g around them), then take
     // the largest function of slope at most g below that: hard points stay exact (the
@@ -132,7 +150,19 @@ pub fn profile(route: &[(i32, i32)], landforms: &[Landform]) -> Result<Vec<i32>,
         .enumerate()
         .map(|(i, &v)| v.clamp(lower[i], upper[i]))
         .collect();
-    let limited = lipschitz_below(&clamped, g);
+    // Following the ground, cut bumps and fill dips by halves (the road neither digs in nor
+    // rides on a dyke); from the landforms alone, keep below (the valley floor).
+    let limited = if ground.is_some() {
+        let below = lipschitz_below(&clamped, g);
+        let above = lipschitz_above(&clamped, g);
+        below
+            .iter()
+            .zip(&above)
+            .map(|(a, b)| (a + b) / 2.0)
+            .collect()
+    } else {
+        lipschitz_below(&clamped, g)
+    };
     // Round the corners (an average of a slope-limited function keeps the limit), then put
     // the hard stretches back exactly.
     let mut smooth = moving_average(&limited, SMOOTH);
@@ -141,21 +171,26 @@ pub fn profile(route: &[(i32, i32)], landforms: &[Landform]) -> Result<Vec<i32>,
             smooth[i] = filled[i];
         }
     }
-    // Half blocks; neighbours differ by at most one half block.
-    let mut half: Vec<i32> = smooth.iter().map(|v| (v * 2.0).round() as i32).collect();
+    // Whole blocks; neighbours differ by at most one block.
+    let mut y: Vec<i32> = smooth
+        .iter()
+        .map(|v| (v.round() as i32).max(SEA_LEVEL + 1))
+        .collect();
     for i in 1..n {
-        half[i] = half[i].clamp(half[i - 1] - 1, half[i - 1] + 1);
+        y[i] = y[i].clamp(y[i - 1] - 1, y[i - 1] + 1);
     }
     for i in (0..n - 1).rev() {
         if !fixed[i] {
-            half[i] = half[i].clamp(half[i + 1] - 1, half[i + 1] + 1);
+            y[i] = y[i].clamp(y[i + 1] - 1, y[i + 1] + 1);
         }
     }
-    // Never below the sea.
-    for h in &mut half {
-        *h = (*h).max(2 * (SEA_LEVEL + 1));
-    }
-    Ok(half)
+    // A slab on the row just below each step, uphill or down.
+    Ok((0..n)
+        .map(|i| {
+            let step = (i + 1 < n && y[i + 1] > y[i]) || (i > 0 && y[i - 1] > y[i]);
+            2 * y[i] + i32::from(step)
+        })
+        .collect())
 }
 
 fn describe(f: Form) -> &'static str {
@@ -236,6 +271,18 @@ fn lipschitz_below(v: &[f32], g: f32) -> Vec<f32> {
     out
 }
 
+/// The smallest function with slope at most `g` that stays at or above `v`.
+fn lipschitz_above(v: &[f32], g: f32) -> Vec<f32> {
+    let mut out = v.to_vec();
+    for i in 1..out.len() {
+        out[i] = out[i].max(out[i - 1] - g);
+    }
+    for i in (0..out.len().saturating_sub(1)).rev() {
+        out[i] = out[i].max(out[i + 1] - g);
+    }
+    out
+}
+
 fn moving_average(v: &[f32], r: usize) -> Vec<f32> {
     let n = v.len();
     (0..n)
@@ -301,7 +348,7 @@ mod tests {
     #[test]
     fn the_road_runs_at_the_top_of_a_hill_beside_it() {
         let r = route(200);
-        let p = profile(&r, &[lf(Form::Plateau, 100, 130, 75)]).unwrap();
+        let p = profile(&r, &[lf(Form::Plateau, 100, 130, 75)], None).unwrap();
         assert_eq!(p[110], 150);
         assert_eq!(p[100], 150);
         assert_eq!(p[130], 150);
@@ -316,7 +363,7 @@ mod tests {
         let r = route(300);
         let hill = lf(Form::Plateau, 200, 220, 85);
         let marsh = lf(Form::Wetland, 0, 220, SEA_LEVEL + 1);
-        let p = profile(&r, &[hill, marsh]).unwrap();
+        let p = profile(&r, &[hill, marsh], None).unwrap();
         assert_eq!(
             p[10],
             2 * (SEA_LEVEL + 1),
@@ -331,7 +378,7 @@ mod tests {
         let r = route(200);
         let a = lf(Form::Plateau, 10, 20, 70);
         let b = lf(Form::Pillar, 30, 40, 90);
-        let e = profile(&r, &[a, b]).unwrap_err();
+        let e = profile(&r, &[a, b], None).unwrap_err();
         assert_eq!(e.len(), 1);
         assert!(e[0].message.contains("too steep"), "{}", e[0].message);
         assert!(e[0].message.contains("climb 20 blocks"), "{}", e[0].message);
@@ -345,7 +392,7 @@ mod tests {
 
     #[test]
     fn nothing_beside_the_road_is_ordinary_land() {
-        let p = profile(&route(50), &[]).unwrap();
+        let p = profile(&route(50), &[], None).unwrap();
         assert!(p.iter().all(|&h| h == 2 * LAND));
     }
 }
