@@ -108,6 +108,14 @@ pub fn is_reserved(name: &str) -> bool {
     reserved().contains(&name)
 }
 
+/// The names a `box.mark` can't use: every built-in spot, and the [`DIRECTIONS`] `facing`
+/// reads before spots (`facing="north"` could never reach a mark called `north`).
+pub fn reserved_mark_names() -> Vec<&'static str> {
+    let mut out = reserved();
+    out.extend(DIRECTIONS);
+    out
+}
+
 /// Which layouts offer the built-in spot `name` to `at`, for messages ("an `<area>`, the
 /// `anchor` layout").
 pub fn offered_by_layouts(name: &str) -> String {

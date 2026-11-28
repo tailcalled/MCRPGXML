@@ -284,7 +284,7 @@ pub fn compile_with(
         return Err(diags);
     }
     let initial = crate::reactive::Initial::new(&root);
-    let builds = crate::build::run(checked, seed, &root, &initial);
+    let builds = crate::build::run(checked, exp.bags, &root, &initial);
     diags.extend(builds.diagnostics.iter().cloned());
     if errors(&diags) {
         return Err(diags);

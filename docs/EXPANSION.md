@@ -56,7 +56,7 @@ Each `Instance` has:
   component writes `{children}` / `{sign}`. A `children: text` param is evaluated eagerly to
   text. Item components accept `count` without declaring it (CHECKER.md item 7).
 - **Forwarding** (`..rest`). Attributes the checker marked `Forwarded` are evaluated at the
-  use, in the author's environment and keyed by the use's path and `@name` (so their random
+  use, in the author's environment, once per use (so their random
   picks belong to the use), and carried in the new instance's `Frame::rest`. The element
   with `{..rest}` in the component's markup gets them as params, with
   `Provenance::Forwarded { from: "<component>", at: "file:line" }` (`explain` prints
@@ -102,22 +102,9 @@ Each `Instance` has:
     the sign of `y` and `|r| < |y|`), then `100·q + floor(100·r / y)`; `100·r` fits in 32 bits
     while `|y| ≤ 21 474 836` hundredths (214 748.36). Beyond that the script compiler needs two
     `×10` steps; not needed by anything yet.
-- **Randomness.** `a~b` (ints, reals in 0.01 steps, durations in ticks), `x | y` (uniform; only
-  the picked alternative is evaluated) and `chance(p)` draw from `rng`, forked from the seed by
-  the element's path segments, then a label for the expression, then the operator's byte offset
-  inside the expression. Labels: `@attr` for an attribute, `param:name` for a default,
-  `state:name`, `style:<style>:<key>` for a style entry, `for <var>#k` / `if#k/<branch>` for
-  template conditions (k = occurrence among the parent's children), `{}#k` for `{expr}`
-  children, `pick` for `{% pick %}` (at its `pick` path level), plus the enclosing
-  `{% for %}` indices. A compile-time function call draws from its call site's stream (forked by
-  `call@<offset>`, then `fn@<offset in the body>`). So:
-  - the same sources and seed give the same tree (tested: two runs are equal; seeds differ);
-  - editing one element doesn't reroll another: its siblings' paths and labels don't change
-    (tested: change one rock's attributes, the others keep their picks; and each param of the
-    edited rock keeps its own pick);
-  - elements with a `ref` or `id` keep their picks when siblings move (tested: reordering);
-  - adding a loop iteration, or a sibling after the loop, rerolls nothing else (tested);
-  - a random default is picked once per placed instance, and loop iterations draw separately.
+- **Randomness.** `a~b` (ints, reals in 0.01 steps, durations in ticks), `x | y` (only the
+  picked alternative is evaluated), `chance(p)` and `{% pick %}` draw from **shuffle bags**, one
+  per expression for the whole map. See "Randomness" below.
 - **Properties.** An element's properties are: the inherited ones, then each style in
   `style={[a, b]}` order (a style's `extends` chain first, base before derived), then the
   properties written on the element. So attributes win over styles, later styles over earlier
@@ -137,7 +124,7 @@ Each `Instance` has:
   unknown attribute stays one of its attributes (it may turn out to be a param).
 - **Templating.** `{% for %}` runs over a range or a list (at most 10 000 iterations). `{% if %}`
   with compile-time conditions picks its branch inline. `{% pick %}` chooses one branch by
-  weight (a draw below the total weight, keyed by its path) and expands only that one; the pick
+  weight (a ticket below the total weight, from its bag) and expands only that one; the pick
   leaves no node, and every node of the chosen branch gets the note "from `{% pick %}` at
   file:line: branch i of n" (plus ", weight w of total" when weights differ). Adjacent text
   children of an element join into one text node with nothing in between, as do the pieces of a
@@ -170,6 +157,83 @@ Each `Instance` has:
 
 The checker gained two table entries for this (`FileTables::names`): a style entry's `NodeId`
 maps to the property it sets, and a style declaration's to the style it `extends`.
+
+## Randomness
+
+User decision (LANGUAGE.md decision log, "shuffle bags"): compile-time draws shouldn't clump.
+Ten independent `"oak" | "birch"` coin flips come out all oak about once in 500 maps; a shuffle
+bag can't do that. Implemented in `src/expand/bags.rs`.
+
+**One bag per expression, for the whole map.** Every compile-time random expression (`x | y`,
+`a~b`, `chance(p)`, `{% pick %}`) has one bag, shared by every evaluation of it: each loop
+iteration, every instance of a component, every area, every `build` run. Hand-written copies of
+an expression are separate bags; to share one, use a loop or a component.
+
+| expression | draw |
+|---|---|
+| `x \| y \| z` | without replacement: every alternative once per round, then the bag refills, reshuffled |
+| `a~b`, ints or durations, at most 32 values (`SMALL_RANGE`) | the values, bagged like alternatives |
+| `a~b`, more than 32 values, or any `real` range | stratified: the range is cut into `min(values, 16)` equal bands (`BANDS`); the bands are bagged, and each draw is uniform inside the band it drew |
+| `chance(p)` | error diffusion: an accumulator (hundredths) starts at a random phase in `0..100`; each draw adds `p` and hits when it reaches 100, then drops by 100. `n` draws hit `floor((phase + n·p) / 100)` times, each draw still with probability `p`; `p <= 0` never, `p >= 1` always |
+| `{% pick %}` | a ticket in `0..total weight`, drawn like an integer range (bagged up to 32 tickets, banded above) |
+
+A range whose bounds differ between evaluations (`1~n`) keeps one bag per pair of bounds. The
+thresholds are a judgment call: 32 values is where a bag's rounds get long enough that the
+"no repeats" guarantee stops being visible, and 16 bands keeps big ranges (`1~1000`, `0.0~1.0`)
+evenly spread over the first 16 draws without making a round longer than a typical map
+evaluates one expression.
+
+**Identity and seeds.** An expression is identified by its **place in the source**, not by its
+byte offset: the file (relative to the root file's folder, with `/`), the top-level declaration
+(`component garden`, `style stony`, `property gloom`, `test "..."`), the structural path inside
+it (`markup`, then one segment per element: its `id`, else its `ref`, else its tag, `#n` for the
+n-th of that segment among its siblings; `for <var>`, `if`/`<branch>`, `pick`/`<branch>`,
+`{}`, `text` levels), the root expression (`@attr`, `param:x`, `state:x`, a style key, `iter`,
+`cond`, or a `fn`/`on` body), and finally the operator and its byte offset inside that root
+(`|~@0`). So editing an unrelated element, even one earlier in the same file, keeps every
+bag's seed; inside a function body, offsets count from the body's start, so editing an earlier
+statement of the same function reseeds the later ones. A bag's stream is
+`Rng::new(seed).fork("bag").fork(<identity>)`, then `|n` or `~lo:hi:real` per bag (and
+`chance` for the phase).
+
+**Traversal order** (the order of draws; deterministic):
+1. Property defaults, in declaration order (files in load order).
+2. The map component, then depth-first in source order. At an element: its attributes in the
+   order written (a forwarded `..rest` value was drawn once, at the use), then each applied
+   style's entries (the `extends` base first), then its children in order. At a component
+   use: the use's attributes and styles as above, then a `children: text` param, then the
+   missing params' defaults in declaration order, then its state initial values, then its
+   markup. Slot and `children` markup is drawn where the component places it, each time it is
+   placed.
+3. `{% for %}`: the iteration expression, then the iterations in order. `{% if %}`: conditions
+   in order until one is true (later ones aren't evaluated); only the chosen branch is
+   expanded, or, for a runtime condition, every remaining branch in order. `{% pick %}`: one
+   draw, then only the chosen branch. `x | y`: the draw, then only the chosen alternative.
+   `&&`, `||` and an `if` expression with a known condition evaluate only the side they need.
+4. Compile-time function calls draw when they are called, in their statement order.
+5. After expansion, the **build stage** continues the same bags (`Expansion::bags`): builds run
+   in pre-order of the instance tree (every case of a runtime `{% if %}` included), each in
+   statement order. A reactive build's variants (docs/LAYOUT.md, "Reactive footprints") are
+   measured from the bags as they were before its initial run and then restored, so they
+   replay its draws and move nothing else.
+
+Consequences (all tested in `src/expand/tests.rs`, `src/expand/bags.rs`, `src/build.rs`):
+- the same sources and seed give the same tree; another seed gives other picks;
+- per bag, no value repeats before every value has come up once (alternatives, small ranges,
+  pick tickets), every band is hit once per round, and `chance` hits exactly
+  `floor((phase + n·p) / 100)` times;
+- editing an unrelated element (another expression, an element added elsewhere, a declaration
+  added above that moves every byte offset) leaves every draw unchanged;
+- editing an element that evaluates the same expression changes only that expression's later
+  draws: a rock given an explicit `size` no longer draws the default, so the later rocks' sizes
+  move up by one, and their `kind`s (another bag) stay; adding a loop iteration keeps the
+  earlier iterations' draws;
+- reordering elements reorders the draws: the n-th placed instance gets the n-th draw.
+
+The trade-off (accepted by the user): an edit can reshuffle later draws of the *same*
+expression anywhere in the map. Layout's own choices (scatter spots, grid jitter, the route)
+are not expressions: they stay keyed by tree path (`docs/LAYOUT.md`). Runtime randomness
+(`/random` from residual `~`, `|`, `chance`) is unchanged.
 
 ## `rmlc explain`
 
@@ -259,7 +323,9 @@ Each lists the options and what is implemented now (the narrowest reading).
    iterations are their own level.
    **Implemented:** `id` (else `ref`) is the segment; iterations are `i=2` levels (see `path`
    above). They share the sibling counter with names, so a ref equal to a sibling's tag name
-   becomes `name#2` rather than giving two nodes one path.
+   becomes `name#2` rather than giving two nodes one path. (Random draws no longer follow paths:
+   they come from shuffle bags in traversal order, see "Randomness"; paths still name nodes and
+   key layout's choices.)
 
 4. **`<pick>` weights and candidates.** `<pick>` chooses uniformly among its *expanded*
    children (so a `{% for %}` inside a pick yields several candidates). Should it honour
@@ -278,7 +344,7 @@ Each lists the options and what is implemented now (the narrowest reading).
    {% endpick %}
    ```
    Each branch holds any number of children; any opener may say `weight N` (a positive int,
-   default 1). One branch is chosen, seeded by tree path. `<pick>` as an element is a parse
+   default 1). One branch is chosen, from the pick's shuffle bag. `<pick>` as an element is a parse
    error suggesting this form. `explain` notes on the chosen branch's nodes that they came from
    a `{% pick %}`, and where. `pick`, `or` and `endpick` join the markup template keywords.
    **Implemented** as decided; see "Templating" above.

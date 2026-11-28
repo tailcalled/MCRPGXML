@@ -10,7 +10,8 @@ expand ─► initial state (reactive.rs) ─► build scripts (build.rs, expand
        ─► layout (layout/) ─► realize (realize.rs) ─► world folder + datapack (compile.rs)
 ```
 
-Every stage is pure and seeded by tree path; `compile::write` is the only step that touches the
+Every stage is pure and seeded (layout by tree path, random expressions by shuffle bags in
+traversal order: docs/EXPANSION.md, "Randomness"); `compile::write` is the only step that touches the
 disk. A stage with errors stops the pipeline and reports all of them.
 
 ## The initial state (the reactive seam)
@@ -48,10 +49,11 @@ attributes.
   component's own functions, assigning to params or state, values that can't be known at compile
   time, coordinates outside ±256.
 - Caps: 10 000 iterations per loop, 1 000 000 statements and 200 000 blocks per build.
-- Randomness: keyed by the instance's path, then `build@<offset of the expression in the body>`,
-  then the loop indices (`/y=3`, `/while@40=2`), then the operator's offset. Every placed lamp
-  builds its own way, each loop iteration draws separately, and editing another element never
-  changes this one.
+- Randomness: shuffle bags, like markup (docs/EXPANSION.md, "Randomness"). Each random
+  expression in a `build` body has one bag for the whole map, shared by every placed instance
+  and loop iteration, so ten lamps of `3~5` come out 3, 4 and 5 in shuffled rounds. Builds run
+  in tree order after expansion, continuing its bags; a reactive build's variants replay the
+  initial run's draws.
 
 The footprint is the bounding box of the placed blocks; the marks are kept (in world
 coordinates after realize, turned with the build: `Realized::marks`, and in the build report).
@@ -164,7 +166,11 @@ area's footprint.
 
 The `anchor` layout isn't implemented, so its spots are accepted and ignored (its own warning
 says it packs instead). Every built-in name is **reserved**: `box.mark("center", ...)` is an
-error that lists the reserved names, since `at="center"` would never reach the mark.
+error that lists the reserved names, since `at="center"` would never reach the mark. The
+`facing` directions `road`, `away`, `north`, `east`, `south` and `west` are reserved too
+(**implemented**): `facing` reads them as directions before spots, so `facing="north"` could
+never face a mark called `north`; `box.mark("north", ...)` is an error ("`north` is a `facing`
+direction: a mark can't use it") listing both sets of names (`spots::reserved_mark_names`).
 
 **`facing` a spot** turns the thing, once its parent has placed it, to look at a point: the
 quarter turn whose front points most toward it. It turns in place, so a thing that isn't
@@ -241,9 +247,9 @@ id and its full turned state) for
 
 ## What `examples/tiny` becomes (seed 0)
 
-Two areas on one road, 10 blocks apart: the garden (24 × 13, its `length` 24 picked from
-`20~30`) with two hay bales, the cobweb, the chest the `{% pick %}` chose and the unlit lamp post
-(5 tall) scattered off the road, and the crossroads (11 × 13) with its sign and the 7-tall lamp
+Two areas on one road, 10 blocks apart: the garden (22 × 13, its `length` 22 picked from
+`20~30`) with three hay bales, the cobweb, the chest the `{% pick %}` chose and the unlit lamp post
+(5 tall) scattered off the road, and the crossroads (10 × 13) with its sign and the 7-tall lamp
 post. Turning: the chest landed north of the road, so it faces south (`chest[facing=south]`),
 and the crossroads sign, also north of it, reads towards the road (`oak_sign[rotation=0]`); the
 garden's lamp post and the things north of the road are turned half round too (symmetric, so
@@ -253,7 +259,8 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 ## Tests
 
 - `build.rs`: the interpreter (loops, `while` with assignment, `if` chains, `clear`, `mark`,
-  fixed-point arithmetic matching the evaluator, per-iteration seeded draws, the loop cap, the
+  fixed-point arithmetic matching the evaluator, shuffle-bag draws shared across iterations and
+  instances (and replayed by reactive variants), the loop cap, the
   box limit, runtime params at their initial value).
 - `world/turn.rs`: quarter turns of directions, cells and rectangles; four turns are the
   identity; yaw.
@@ -270,7 +277,8 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
   area's road (across it, or in their `side`'s lane; with and without `length`); `facing` the
   road's ends, a sibling's mark and a group's middle (entity yaw and chest state included);
   hand-worked turns toward a point (square and not); unknown and unusable spots list what is
-  offered; one warning per placeholder; `box.mark` with a reserved name is an error.
+  offered; one warning per placeholder; `box.mark` with a reserved name or a `facing` direction
+  is an error.
 - `layout/tests.rs`: no overlaps and every leaf inside its area (several seeds); areas in route
   order and a road that only advances east; sided children keep order and sides; scattered props
   stay off the road; build props measured from their blocks; determinism and seeding; editing one
@@ -333,4 +341,5 @@ Each with the narrowest reading implemented now.
    **Implemented** ("Named spots": an area's `road_entry`/`road_exit`, `center` to face in any
    container; the `anchor` layout's spots wait for that layout).
 10. **Marks and anchors share `at`.** **Decided (user, 2026-11-29):** the built-in spot names
-    are reserved. **Implemented**: `box.mark` with one is an error listing them.
+    are reserved, and so are the `facing` directions. **Implemented**: `box.mark` with one is an
+    error listing them.

@@ -25,7 +25,9 @@ File extension: `.rml`.
   References are local (`ref`) by default; global ones are explicit (`#id`).
 - **The generator fills in the details**: seeded procedural code does the blocks.
 - **One expression language** in markup and script alike (`3~5`, `"oak" | "birch"`).
-- **Deterministic**: sources + seed => identical world. Random choices are keyed by tree path.
+- **Deterministic**: sources + seed => identical world. Compile-time random expressions draw from
+  map-wide shuffle bags (one per expression, in traversal order); layout's choices are keyed by
+  tree path.
 
 ### Kept from HTML/CSS/Vue/Jinja, and dropped
 
@@ -106,8 +108,10 @@ A component may also state it when its root is a vanilla name that is both a blo
 - `a~b` is a random value in the range (inclusive): `height={3~5}`, `0..4~6`. It binds tighter
   than arithmetic, so `(8~15) * 1s` needs its parentheses and `0..4~6` doesn't.
 - `x | y | z` picks one alternative: `species={"oak" | "birch"}`. It binds loosest of all.
-- At compile time both are seeded by tree path (and loop index), so each placed instance gets
-  its own stable pick. At runtime they compile to `/random`. `chance(p)` is true with probability `p`.
+- At compile time each random expression has one **shuffle bag** for the whole map, shared by
+  every loop iteration, component instance and area that evaluates it, so its draws don't clump
+  (`"oak" | "birch"` alternates in shuffled rounds). At runtime they compile to `/random`.
+  `chance(p)` is true with probability `p` (at compile time its hits are spread evenly).
 
 ## 4. Markup
 
@@ -560,6 +564,7 @@ Still open:
 - Inside a component's markup, a property name means the component's own value where it was
   placed (lexical per component), not the value at the inner element.
 - Random picks are keyed by `ref`/`id` when present, and `{% for %}` iterations are their own path level.
+  (Paths still work this way; random expressions now draw from shuffle bags instead, below.)
 - `<pick>` becomes a template block: `{% pick %} ... {% or weight 3 %} ... {% endpick %}`, each
   branch any number of children; it leaves no node in the expanded tree. (Replaced an earlier
   `pick:weight={n}` attribute idea the same day.)
@@ -599,8 +604,10 @@ see §8):
   element offers itself (`at="road_exit"` on a village, a door to face). `facing` accepts a spot
   (face toward it) as well as a direction.
 - The anchor names (`center`, `edge`, `corner`...) are reserved: naming a mark after one is an error.
+  So are the `facing` directions (`road`, `away`, `north`, `east`, `south`, `west`), which
+  `facing` reads before spots (applied with the shuffle bags).
 
-2026-11-29, shuffle bags (user; **not yet applied**):
+2026-11-29, shuffle bags (user; **applied**: `src/expand/bags.rs`, docs/EXPANSION.md "Randomness"):
 - Compile-time random draws avoid clumping, in the manner of a shuffle bag: each random
   *expression* (its place in the source) has one bag for the **whole map**, shared by every
   evaluation of it (loop iterations, every instance of a component, every area). `x | y | z` draws

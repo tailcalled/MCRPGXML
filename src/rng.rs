@@ -1,6 +1,7 @@
-//! Seeded, path-keyed pseudo-random numbers.
+//! Seeded, path-keyed pseudo-random numbers (layout draws from these directly; compile-time
+//! random expressions draw from shuffle bags seeded through them, `crate::expand::bags`).
 //!
-//! Every random choice the compiler makes is keyed by the *path* of the element that makes it:
+//! A stream is keyed by the *path* of the element that draws from it:
 //!
 //! ```
 //! # use rml::rng::Rng;

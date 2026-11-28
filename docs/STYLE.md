@@ -4,8 +4,9 @@
 - Edition 2024, `cargo fmt`, `cargo clippy --all-targets` clean.
 - Zero external dependencies unless approved (see `docs/DEPENDENCIES.md`).
 - Determinism: no `HashMap` iteration in output paths (use `BTreeMap`/`Vec`), no wall-clock
-  time, no `rand`. Randomness is forked from the element's tree path, never from a shared stream
-  that earlier elements advance.
+  time, no `rand`. Layout randomness is forked from the element's tree path, never from a shared stream
+  that earlier elements advance; compile-time random expressions draw from their shuffle bag
+  (`expand::bags`), the one deliberate shared stream, in documented traversal order.
 - Pure passes return data; one thin layer writes files. Every compiler pass is testable on its own.
 - Module doc comment (`//!`) on every file explaining what it is and why.
 - Errors: no `unwrap()` outside tests and proven invariants. User-facing (source) errors are

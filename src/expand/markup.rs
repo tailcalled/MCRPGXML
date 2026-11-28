@@ -20,6 +20,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use super::bags::Bags;
 use super::eval::{Cx, Env, Forwarded, Frame, Piece, Thunk, Val};
 use super::value::{Residual, Value};
 use super::{
@@ -28,7 +29,6 @@ use super::{
 };
 use crate::check::types::{CompId, FnRef, PropId, StyleId, Ty};
 use crate::check::{AttrTarget, Checked, NameRef, TagTarget};
-use crate::rng::Rng;
 use crate::syntax::ast::{self, AttrValue, Item, Member, Node};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
@@ -73,7 +73,8 @@ struct Given<'a> {
 
 pub(super) struct Expander<'a> {
     pub ck: &'a Checked,
-    seed: Rng,
+    /// The map's shuffle bags (every random draw goes through them).
+    pub(super) bags: Bags,
     pub diags: Vec<Diagnostic>,
     /// Random draws of the expression being evaluated (taken by whoever records the value).
     pub picks: Vec<Pick>,
@@ -89,9 +90,14 @@ pub(super) struct Expander<'a> {
 
 impl<'a> Expander<'a> {
     pub fn new(ck: &'a Checked, seed: u64) -> Expander<'a> {
+        Self::with_bags(ck, Bags::new(ck, seed))
+    }
+
+    /// An expander drawing from `bags` (the `build` stage continues expansion's bags).
+    pub fn with_bags(ck: &'a Checked, bags: Bags) -> Expander<'a> {
         let mut ex = Expander {
             ck,
-            seed: Rng::new(seed),
+            bags,
             diags: Vec::new(),
             picks: Vec::new(),
             count: 0,
@@ -114,19 +120,12 @@ impl<'a> Expander<'a> {
         self.diags.push(Diagnostic::error(span, msg));
     }
 
-    /// The stream for `label` at `path`.
-    pub(super) fn key(&self, path: &Path, label: &str) -> Rng {
-        self.seed.fork_path(path.segments()).fork(label)
-    }
-
     /// The context of one expression written in `env`'s markup: property names read the
     /// enclosing component instance's properties (`env.frame.props`).
-    fn cx<'c>(&self, env: &'c Env<'a>, path: &Path, label: &str, root: Span) -> Cx<'c, 'a> {
+    fn cx<'c>(&self, env: &'c Env<'a>) -> Cx<'c, 'a> {
         Cx {
             env,
             props: &env.frame.props,
-            rng: self.key(path, &format!("{label}{}", env.loop_key)),
-            root: root.start,
         }
     }
 
@@ -168,8 +167,6 @@ impl<'a> Expander<'a> {
             let cx = Cx {
                 env: &env,
                 props: &props,
-                rng: self.seed.fork(&format!("property:{name}")),
-                root: d.default.span.start,
             };
             let value = self.value(&cx, &d.default);
             let picks = self.take_picks();
@@ -330,14 +327,13 @@ impl<'a> Expander<'a> {
             }
             Node::Text(s) => {
                 let path = parent.child(sibs.next("text"));
-                let cx = self.cx(env, &path, "text", s.span);
+                let cx = self.cx(env);
                 let v = self.eval_str(&cx, s, ast::NodeId(u32::MAX));
                 self.take_picks();
                 out.push(self.leaf(path, Kind::Text(v), "text", s.span, env, props));
             }
             Node::Expr(x) => {
-                let label = sibs.next("{}");
-                let cx = self.cx(env, parent, &label, x.span);
+                let cx = self.cx(env);
                 match self.eval(&cx, x) {
                     Val::Markup(thunks) => {
                         for t in thunks {
@@ -408,8 +404,7 @@ impl<'a> Expander<'a> {
         sibs: &mut Siblings,
         out: &mut Vec<Instance>,
     ) {
-        let label = format!("for {}#{}", f.var.name, sibs.next("%for"));
-        let cx = self.cx(env, parent, &label, f.iter.span);
+        let cx = self.cx(env);
         let iter = self.value(&cx, &f.iter);
         self.take_picks();
         let is_range = matches!(iter, Value::Range { .. });
@@ -470,7 +465,7 @@ impl<'a> Expander<'a> {
                 _ => i.to_string(),
             };
             let ipath = parent.child(format!("{seg}={key}"));
-            let env2 = env.with_local(var, Val::V(item), i);
+            let env2 = env.with_local(var, Val::V(item));
             let mut isibs = Siblings::default();
             for n in &f.body {
                 self.node(n, &env2, &ipath, props, &mut isibs, out);
@@ -496,7 +491,9 @@ impl<'a> Expander<'a> {
         if total == 0 {
             return;
         }
-        let mut roll = self.key(&ppath, "pick").below(total);
+        let mut roll = self
+            .bags
+            .range(p.span.file, p.id, 0, total as i64 - 1, false) as u64;
         let mut chosen = 0;
         for (i, b) in p.branches.iter().enumerate() {
             if roll < u64::from(b.weight) {
@@ -544,8 +541,8 @@ impl<'a> Expander<'a> {
         let seg = sibs.next("if");
         let mut cases: Vec<(Option<Value>, &'a [Node])> = Vec::new();
         let mut decided: Option<&'a [Node]> = None;
-        for (bi, (cond, body)) in node.branches.iter().enumerate() {
-            let cx = self.cx(env, parent, &format!("{seg}/{bi}"), cond.span);
+        for (cond, body) in &node.branches {
+            let cx = self.cx(env);
             let v = self.value(&cx, cond);
             self.take_picks();
             match v {
@@ -680,7 +677,7 @@ impl<'a> Expander<'a> {
                     });
                 }
                 AttrTarget::Style => {
-                    let (v, _) = self.attr_val(a, env, &path, &aname);
+                    let (v, _) = self.attr_val(a, env);
                     match v {
                         Val::Styles(s) => {
                             styles.extend(s.iter().copied());
@@ -703,7 +700,7 @@ impl<'a> Expander<'a> {
                     }
                 }
                 AttrTarget::Layout | AttrTarget::Param(_) | AttrTarget::Placement(_) => {
-                    let (v, span) = self.attr_val(a, env, &path, &aname);
+                    let (v, span) = self.attr_val(a, env);
                     let picks = self.take_picks();
                     let role = match target {
                         AttrTarget::Layout => Role::Layout,
@@ -738,7 +735,7 @@ impl<'a> Expander<'a> {
                     }
                 }
                 AttrTarget::Forwarded(_) => {
-                    let (val, span) = self.attr_val(a, env, &path, &aname);
+                    let (val, span) = self.attr_val(a, env);
                     let picks = self.take_picks();
                     fwd.push(Forwarded {
                         name: aname,
@@ -752,13 +749,13 @@ impl<'a> Expander<'a> {
                     });
                 }
                 AttrTarget::Property(p) => {
-                    let (v, span) = self.attr_val(a, env, &path, &aname);
+                    let (v, span) = self.attr_val(a, env);
                     let picks = self.take_picks();
                     let pname = self.ck.env.props[p.0 as usize].name.clone();
                     set.push((PropKey::Decl(p), pname, self.val_to_value(&v), picks, span));
                 }
                 AttrTarget::Placeholder(n) => {
-                    let (v, span) = self.attr_val(a, env, &path, &aname);
+                    let (v, span) = self.attr_val(a, env);
                     let picks = self.take_picks();
                     let value = self.val_to_value(&v);
                     if placeholder {
@@ -821,7 +818,7 @@ impl<'a> Expander<'a> {
         let mut map: Option<BTreeMap<PropKey, PropValue>> = None;
         let mut prop_attrs: BTreeMap<String, Attr> = BTreeMap::new();
         for s in &styles {
-            let entries = self.style_entries(*s, env, &path);
+            let entries = self.style_entries(*s, env);
             let style = self.ck.env.styles[s.0 as usize].name.clone();
             for (key, pname, value, declared_in, picks, span) in entries {
                 let how = Provenance::Style {
@@ -924,20 +921,14 @@ impl<'a> Expander<'a> {
 
     /// An attribute's value: `"text"` (adapted as the checker decided), `{expr}`, or a bare
     /// flag (`true`). Returns the value and its span.
-    fn attr_val(
-        &mut self,
-        a: &'a ast::Attr,
-        env: &Env<'a>,
-        path: &Path,
-        name: &str,
-    ) -> (Val<'a>, Span) {
+    fn attr_val(&mut self, a: &'a ast::Attr, env: &Env<'a>) -> (Val<'a>, Span) {
         match &a.value {
             AttrValue::Str(s) => {
-                let cx = self.cx(env, path, &format!("@{name}"), s.span);
+                let cx = self.cx(env);
                 (Val::V(self.eval_str(&cx, s, a.id)), s.span)
             }
             AttrValue::Expr(e) => {
-                let cx = self.cx(env, path, &format!("@{name}"), e.span);
+                let cx = self.cx(env);
                 (self.eval(&cx, e), e.span)
             }
             AttrValue::Flag => (Val::V(Value::Bool(true)), a.span),
@@ -962,7 +953,6 @@ impl<'a> Expander<'a> {
         &mut self,
         s: StyleId,
         env: &Env<'a>,
-        path: &Path,
     ) -> Vec<(PropKey, String, Value, String, Vec<Pick>, Span)> {
         // The chain, base first.
         let mut chain: Vec<StyleId> = vec![s];
@@ -998,12 +988,7 @@ impl<'a> Expander<'a> {
                     Some(NameRef::Property(p)) => PropKey::Decl(*p),
                     _ => PropKey::Placeholder(key_text.clone()),
                 };
-                let cx = self.cx(
-                    &senv,
-                    path,
-                    &format!("style:{sname}:{key_text}"),
-                    e.value.span,
-                );
+                let cx = self.cx(&senv);
                 let v = self.value(&cx, &e.value);
                 let picks = self.take_picks();
                 out.push((key, key_text, v, sname.clone(), picks, e.value.span));
@@ -1090,7 +1075,7 @@ impl<'a> Expander<'a> {
                 let text = matches!(&comp.param("children").map(|p| &p.ty), Some(Ty::Text))
                     || matches!(&comp.param("children").map(|p| &p.ty), Some(Ty::Opt(t)) if **t == Ty::Text);
                 let val = if text {
-                    Val::V(self.text_children(&rest, env, &path))
+                    Val::V(self.text_children(&rest, env))
                 } else {
                     Val::Markup(vec![Rc::new(Thunk {
                         pieces: rest,
@@ -1126,7 +1111,7 @@ impl<'a> Expander<'a> {
                             comp: Some(c),
                             rest: Vec::new(),
                         });
-                        let cx = self.cx(&fenv, &path, &format!("param:{}", p.name), d.span);
+                        let cx = self.cx(&fenv);
                         let val = self.eval(&cx, d);
                         Given {
                             val,
@@ -1183,7 +1168,7 @@ impl<'a> Expander<'a> {
         });
         for m in &decl.members {
             if let Member::State(s) = m {
-                let cx = self.cx(&cenv, &path, &format!("state:{}", s.name.name), s.init.span);
+                let cx = self.cx(&cenv);
                 let init = self.value(&cx, &s.init);
                 inst.states.push(StateInit {
                     name: s.name.name.clone(),
@@ -1220,11 +1205,11 @@ impl<'a> Expander<'a> {
     }
 
     /// `children: text`: the text and `{value}` children joined, evaluated where written.
-    fn text_children(&mut self, pieces: &[Piece<'a>], env: &Env<'a>, path: &Path) -> Value {
+    fn text_children(&mut self, pieces: &[Piece<'a>], env: &Env<'a>) -> Value {
         let mut out = String::new();
-        for (i, p) in pieces.iter().enumerate() {
+        for p in pieces {
             let Piece::Node(n) = p else { continue };
-            let cx = self.cx(env, path, &format!("children#{i}"), n.span());
+            let cx = self.cx(env);
             let v = match n {
                 Node::Text(s) => self.eval_str(&cx, s, ast::NodeId(u32::MAX)),
                 Node::Expr(x) => self.value(&cx, x),

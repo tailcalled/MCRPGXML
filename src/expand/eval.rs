@@ -7,10 +7,8 @@
 //! function) make the result a [`Value::Runtime`] residual instead of a value; everything known
 //! around them is still folded.
 //!
-//! Randomness: an evaluation context ([`Cx`]) carries one keyed stream for its root expression
-//! (from the element's path and a label). Each random operator forks it by its byte offset
-//! inside that root expression, so two operators never share a draw, and editing other
-//! expressions never moves them.
+//! Randomness: every random operator draws from its own shuffle bag, one per expression for
+//! the whole map ([`super::bags`]), in evaluation order.
 
 use std::rc::Rc;
 
@@ -19,7 +17,6 @@ use super::value::{self, Fixed, Residual, Target, Value};
 use super::{Path, Pick, PropKey, Props, Provenance};
 use crate::check::types::{CompId, FnRef, StyleId};
 use crate::check::{Conversion, NameRef};
-use crate::rng::Rng;
 use crate::syntax::ast::{self, BinOp, Element, Expr, ExprKind, Node, StrLit, StrPart};
 use crate::syntax::source::Span;
 
@@ -50,13 +47,12 @@ pub(super) struct Forwarded<'a> {
     pub span: Span,
 }
 
-/// Where an expression is evaluated: the enclosing component instance, the `{% for %}`
-/// variables in scope, and the loop indices (part of random keys).
+/// Where an expression is evaluated: the enclosing component instance and the `{% for %}`
+/// variables in scope.
 #[derive(Clone)]
 pub(super) struct Env<'a> {
     pub frame: Rc<Frame<'a>>,
     pub locals: Rc<Vec<(String, Val<'a>)>>,
-    pub loop_key: String,
 }
 
 impl<'a> Env<'a> {
@@ -64,18 +60,16 @@ impl<'a> Env<'a> {
         Env {
             frame: Rc::new(frame),
             locals: Rc::new(Vec::new()),
-            loop_key: String::new(),
         }
     }
 
-    /// With one more `{% for %}` variable, at iteration `index`.
-    pub fn with_local(&self, name: &str, v: Val<'a>, index: usize) -> Env<'a> {
+    /// With one more `{% for %}` variable.
+    pub fn with_local(&self, name: &str, v: Val<'a>) -> Env<'a> {
         let mut locals = (*self.locals).clone();
         locals.push((name.to_string(), v));
         Env {
             frame: self.frame.clone(),
             locals: Rc::new(locals),
-            loop_key: format!("{}/{name}={index}", self.loop_key),
         }
     }
 
@@ -127,10 +121,6 @@ pub(super) struct Cx<'c, 'a> {
     /// The properties property names read: the enclosing component instance's (where it was
     /// placed), or a build's with runtime values resolved.
     pub props: &'c Props,
-    /// The keyed stream for this expression.
-    pub rng: Rng,
-    /// Byte offset of the root expression (random operators fork by their offset from it).
-    pub root: u32,
 }
 
 impl<'a> Expander<'a> {
@@ -166,12 +156,6 @@ impl<'a> Expander<'a> {
 
     fn unknown(&self, span: Span) -> Val<'a> {
         Val::V(Value::Unknown(self.src(span).to_string()))
-    }
-
-    /// The stream for one random operator inside the root expression.
-    fn draw_rng(&self, cx: &Cx<'_, 'a>, what: &str, span: Span) -> Rng {
-        cx.rng
-            .fork(&format!("{what}@{}", span.start.saturating_sub(cx.root)))
     }
 
     fn pick(&mut self, span: Span, result: &Value) {
@@ -307,7 +291,7 @@ impl<'a> Expander<'a> {
                 }
             }
             ExprKind::Choice(xs) => {
-                let i = self.draw_rng(cx, "|", e.span).below(xs.len() as u64) as usize;
+                let i = self.bags.choice(e.span.file, e.id, xs.len());
                 let v = self.eval(cx, &xs[i]);
                 let shown = self.val_to_value(&v);
                 self.pick(e.span, &shown);
@@ -349,7 +333,7 @@ impl<'a> Expander<'a> {
             );
             std::mem::swap(&mut lo, &mut hi);
         }
-        let n = self.draw_rng(cx, "~", e.span).below((hi - lo + 1) as u64) as i64 + lo;
+        let n = self.bags.range(e.span.file, e.id, lo, hi, unit == 2);
         let v = match unit {
             0 => Value::Int(n as i32),
             1 => Value::Duration(n),
@@ -552,7 +536,7 @@ impl<'a> Expander<'a> {
         let is_native = matches!(info.target, FnRef::Native(_));
         if is_native && recv.is_none() {
             match func.as_str() {
-                // `chance(p)`: a seeded draw at compile time, /random at runtime.
+                // `chance(p)`: its bag's next draw at compile time, /random at runtime.
                 "chance" => {
                     let p = match vals.first().map(|(_, v)| v) {
                         Some(Value::Real(p)) => Some(p.0),
@@ -560,8 +544,7 @@ impl<'a> Expander<'a> {
                         _ => None,
                     };
                     if let Some(p) = p {
-                        let roll = self.draw_rng(cx, "chance", e.span).below(100) as i32;
-                        let v = Value::Bool(roll < p);
+                        let v = Value::Bool(self.bags.chance(e.span.file, e.id, p));
                         self.pick(e.span, &v);
                         return Val::V(v);
                     }
@@ -603,11 +586,9 @@ impl<'a> Expander<'a> {
                 .iter()
                 .all(|(_, v)| !v.is_runtime() && !matches!(v, Value::Unknown(_)))
             && self.fn_is_compile_time(*c, n)
+            && let Some(v) = self.run_fn(cx, *c, n, &vals, e.span)
         {
-            let rng = self.draw_rng(cx, "call", e.span);
-            if let Some(v) = self.run_fn(cx, *c, n, &vals, rng, e.span) {
-                return Val::V(v);
-            }
+            return Val::V(v);
         }
         // Everything else runs at runtime: reading inventories, quests, a component's script.
         runtime(Residual::Call {

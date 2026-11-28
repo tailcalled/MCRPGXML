@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 
 use crate::check::Checked;
+use crate::expand::Bags;
 use crate::expand::interp::{BoxPos, BuildBox, Builder};
 use crate::expand::value::{Read, Value};
 use crate::expand::{Instance, Kind, Path};
@@ -54,17 +55,30 @@ impl Builds {
 
 /// Runs the build of every `build` component under `root` (in every case of a reactive
 /// `{% if %}`), in the initial state, and measures reactive builds in every variant.
-pub fn run(checked: &Checked, seed: u64, root: &Instance, initial: &Initial) -> Builds {
-    let mut builder = Builder::new(checked, seed);
+///
+/// Builds run in tree order (pre-order), drawing on from expansion's shuffle `bags`
+/// ([`crate::expand::Expansion::bags`]). A reactive build's variants are measured from the
+/// same draws as its initial run (the bags are restored around them), so they don't move
+/// anything else's draws.
+pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) -> Builds {
+    let mut builder = Builder::with_bags(checked, bags);
     let mut out = Builds::default();
     let lookup = |r: &Read| initial.lookup(r);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if let Kind::Component { build: true, .. } = n.kind {
+            // Only a reactive build runs again, so only it needs the bags kept.
+            let before = (!bool_reads(n, initial).is_empty()).then(|| builder.snapshot());
             let (bx, diags) = builder.run(n, &lookup);
             out.diagnostics.extend(diags);
-            if let Some(ext) = variant_extent(&mut builder, n, initial, &bx, &mut out.diagnostics) {
-                out.reserved.insert(n.path.clone(), ext);
+            if let Some(before) = before {
+                let after = builder.snapshot();
+                let ext =
+                    variant_extent(&mut builder, n, initial, &bx, &before, &mut out.diagnostics);
+                builder.restore(after);
+                if let Some(ext) = ext {
+                    out.reserved.insert(n.path.clone(), ext);
+                }
             }
             out.boxes.insert(n.path.clone(), bx);
         }
@@ -92,11 +106,14 @@ fn bool_reads(inst: &Instance, initial: &Initial) -> Vec<Read> {
 
 /// Runs the other variants of a reactive build: the union of all bounds, if it is larger
 /// than the initial box's. Only the initial run reports errors (the variants only measure).
+/// Each variant starts from `before`, the bags the initial run started from, so it makes the
+/// same random draws (the caller restores the bags afterwards).
 fn variant_extent(
     builder: &mut Builder<'_>,
     inst: &Instance,
     initial: &Initial,
     first: &BuildBox,
+    before: &Bags,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(BoxPos, BoxPos)> {
     let mut reads = bool_reads(inst, initial);
@@ -125,6 +142,7 @@ fn variant_extent(
                 .map(|i| Value::Bool(combo & (1 << i) != 0))
                 .or_else(|| initial.lookup(r))
         };
+        builder.restore(before.clone());
         let (bx, _) = builder.run(inst, &set);
         ext = match (ext, bx.bounds()) {
             (Some((a0, a1)), Some((b0, b1))) => Some((
@@ -154,7 +172,7 @@ mod tests {
         assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
         let root = exp.root.expect("a map");
         let initial = Initial::new(&root);
-        let b = run(&checked, seed, &root, &initial);
+        let b = run(&checked, exp.bags, &root, &initial);
         (b, root)
     }
 
@@ -231,18 +249,68 @@ mod tests {
     }
 
     #[test]
-    fn random_draws_are_keyed_per_iteration_and_seeded() {
-        let body = "for x in 0..64 { if chance(0.5) { box.set(x, 0, 0, \"stone\"); } }";
+    fn random_draws_share_one_bag_and_are_seeded() {
+        let body = "for x in 0..60 { if chance(0.3) { box.set(x, 0, 0, \"stone\"); } }";
         let (a, _) = one_box(body, "", 1);
         let (b, _) = one_box(body, "", 1);
         assert_eq!(a, b, "same seed, same box");
-        let n = a.blocks.len();
+        // One `chance` for every iteration: its hits are spread evenly, so exactly 30%,
+        // every third or fourth iteration.
+        assert_eq!(a.blocks.len(), 18);
         assert!(
-            n > 10 && n < 54,
-            "each iteration draws separately: {n} of 64"
+            a.blocks
+                .keys()
+                .zip(a.blocks.keys().skip(1))
+                .all(|(p, q)| (3..=4).contains(&(q.0 - p.0))),
+            "{:?}",
+            a.blocks.keys()
         );
         let differs = (2..6).any(|s| one_box(body, "", s).0 != a);
         assert!(differs, "the seed changes the draws");
+    }
+
+    #[test]
+    fn a_build_shares_its_bags_across_instances_and_with_expansion() {
+        // `tall` is drawn in markup (the param) and `pick` in `build`: three instances, each
+        // bag a round of three.
+        let src = "component post(tall: int = 1~3) -> Prop { \
+                   fn build(box: Box) { box.set(0, tall, 0, \"stone\" | \"dirt\" | \"sand\"); } }\n\
+                   component m() { <map title=\"t\"><area><post/><post/><post/></area></map> }";
+        let (b, _) = builds_of(src, 4);
+        assert!(b.diagnostics.is_empty(), "{:?}", b.diagnostics);
+        let mut heights = Vec::new();
+        let mut kinds = Vec::new();
+        for bx in b.boxes.values() {
+            for ((_, y, _), blk) in &bx.blocks {
+                heights.push(*y);
+                kinds.push(blk.block.clone());
+            }
+        }
+        heights.sort();
+        kinds.sort();
+        assert_eq!(heights, [1, 2, 3]);
+        assert_eq!(kinds, ["dirt", "sand", "stone"]);
+    }
+
+    #[test]
+    fn reactive_variants_replay_the_same_draws() {
+        // The variant run (lit = false) must not advance the bag the next build draws from.
+        let lamp = "component lamp(lit: bool = false) -> Prop { fn build(box: Box) { \
+                    let h = 1~4; if lit { box.set(0, h, 0, \"lantern\"); } else { box.set(0, h, 0, \"stone\"); } } }";
+        let reactive = format!(
+            "{lamp}\ncomponent m() {{ <map title=\"t\"><area><lamp lit={{glow}}/><lamp/><lamp/></area></map> state glow: bool = true; }}"
+        );
+        let plain = format!(
+            "{lamp}\ncomponent m() {{ <map title=\"t\"><area><lamp lit={{true}}/><lamp/><lamp/></area></map> state glow: bool = true; }}"
+        );
+        let ys = |src: &str| -> Vec<i32> {
+            let (b, _) = builds_of(src, 2);
+            b.boxes
+                .values()
+                .flat_map(|bx| bx.blocks.keys().map(|p| p.1))
+                .collect()
+        };
+        assert_eq!(ys(&reactive), ys(&plain));
     }
 
     #[test]
