@@ -437,6 +437,19 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
 - Open: structured terrain like `relief="sea_stack"` or `biome="stony_shore"` may deserve its own
   element(s) rather than an `<area>` attribute (and that would settle `water={0.45}` vs `water="sea"`).
 
+2026-11-29, later (user):
+- Bare names are for **kinds that components can extend**: items (item components, recognised by
+  their tag) and probably entity types (entity components like `murk_shade`). Kinds with a fixed
+  vanilla registry (blocks, sounds, particles, biomes, effects) stay string literals. A component
+  name doubling as a type is like a class name in OOP, which is both a constructor and a type.
+  Entity types aren't decided yet.
+- Event names as values are bare names, consistently: `sim.emitted(shrine, lit)`. (Not yet applied.)
+- Terrain: needs a "big think" about what RPGs need versus what generators are realistic; see
+  `docs/proposals/terrain.md`. `<sea_stack><lighthouse/></sea_stack>` reads right; a general
+  `<terrain>` element seems inflexible.
+- Tests: worry that a position-free simulator is too weak for scripts that deal with player
+  positions, while real-server tests need a simulated client. Trade-off open.
+
 2026-11-28, follow-ups (user):
 - `layout="contents"` flattens an element's children into the parent's layout; `<group>`'s default.
 - No separate palettes: properties have namespaces (`palette.wall`) that any library can add to,
