@@ -11,7 +11,8 @@ the code around it (see CLAUDE.md, "Status").
            ─► check: resolve + type-check (imports per file, namespaces, #ids, refs; types drive
               resolution of vanilla element names, enum/id string literals, handler binding)
                                                                  [done: rmlc check]
-           ─► expand (components, params, inherited props, styles, {% %}, seeded ~ and |)
+           ─► expand (components, params, inherited props, styles, {% %}, <pick>, seeded ~ and |;
+              runtime-dependent values and {% if %}s kept as residuals)   [done: rmlc explain]
            ─► build + measure (run `build` scripts in local boxes)
            ─► layout (route / cluster / stack / split / anchor / grid / scatter / overlay / contents)
            ─► realize (blocks, entities, reactive variants and their diffs)
@@ -36,6 +37,7 @@ reroll the rest.
 | `compress` | gzip/zlib helpers (`flate2`). |
 | `rng` | Seeded SplitMix64 PRNG; `fork(label)` derives child streams from the *key* (not the draw count), so each element's randomness is keyed by its tree path. |
 | `check` | Name resolution and type checking (`rmlc check`), one pass because types drive resolution. `prelude.rml` declares the built-ins (element kinds, native elements, vanilla signatures, script API); `env` collects declarations and per-file scopes; `markup` computes component kinds, resolves tags by expected type, `ref`/`#id`/`slot`, attributes and children; `expr` checks expressions and statements bidirectionally (string literals adapt to enums and registry ids); `events` checks `on`/`bubble`/handler signatures and `#id` placement. Output: `Checked`, with per-file tables keyed by `NodeId` (types, tag targets, attribute targets, slots, name refs, calls, handlers, conversions) for expansion. Undefined standard components and properties are placeholder warnings. Details and open language questions: `docs/CHECKER.md`. |
+| `expand` | Component expansion (`rmlc explain`): the checked program plus a seed becomes an instance tree (`Instance`: path, kind, attributes with provenance, effective properties, handlers, state initial values, children). `value` holds compile-time values (two-decimal fixed `real`, scoreboard rounding) and `Residual`s for values that read runtime state; `eval` is the expression evaluator (names, calls and conversions come from the checker's tables); `markup` instantiates components, binds params/slots/children, applies styles and inherited properties, expands `{% for %}`/`{% if %}`/`<pick>`, and turns runtime `{% if %}`s into `Switch` nodes; `explain` renders the tree. Randomness is keyed by tree path + expression label + operator offset. Details and open questions: `docs/EXPANSION.md`. |
 | `version` | **All** Minecraft-version-specific constants and schemas (26.3): DataVersion, pack format, folder names, game rule names (`mod.rs`); chunk/entity NBT (`chunk.rs`); `level.dat`, `world_gen_settings.dat` (void overworld), `game_rules.dat` (`level.rs`); the recommended `server.properties` for hosts, written as `server.properties.example` in the world folder (`server.rs`); the vanilla registry ids (blocks, items, entity types, sounds, particles, effects, biomes) compiled in from `data/26.3/*.txt` (`registries.rs`, regenerated from the server jar by `scripts/gen-registries.sh`). |
 | `demo` | Hand-built demo world (`rmlc demo-world`) exercising the back end; used by the smoke test until the layout stage exists. |
 
@@ -44,7 +46,9 @@ reroll the rest.
 - Unit tests in each module; reference bytes for NBT, region headers and the PRNG.
 - `tests/`: every file under `examples/` must parse; the lamplighter map and each of its test
   files check with zero errors and exactly the expected placeholder warnings (`check_examples.rs`);
-  golden output for small examples later.
+  `examples/tiny` expands to a golden `rmlc explain` output (`tests/golden/tiny_explain.txt`,
+  `UPDATE_GOLDEN=1` rewrites it), and the lamplighter map and its test worlds expand without
+  errors (`expand_examples.rs`).
 - `scripts/gen-registries.sh`: regenerates `data/26.3/*.txt` with the data generator of the local
   server jar (no download; same one-JVM-at-a-time lock and free-RAM check as the smoke test).
 - `scripts/smoke-test.sh`: generate the demo world (twice, checking the bytes match), load it on

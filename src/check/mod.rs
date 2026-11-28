@@ -93,7 +93,9 @@ pub struct FileTables {
     pub attrs: BTreeMap<NodeId, AttrTarget>,
     /// For each child element: the param it fills (`children`, or the one named by `slot=`).
     pub child_slots: BTreeMap<NodeId, String>,
-    /// What each name, member access, `#id` or dotted path in an expression refers to.
+    /// What each name, member access, `#id` or dotted path in an expression refers to. Also:
+    /// a style entry's id maps to the property it sets, and a style declaration's id to the
+    /// style it `extends` (both `NameRef`s, for expansion).
     pub names: BTreeMap<NodeId, NameRef>,
     /// The implicit conversions applied (string literals to enums/ids, int to real).
     pub conversions: BTreeMap<NodeId, Conversion>,

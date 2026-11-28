@@ -1,0 +1,78 @@
+// Tiny Hollow: the smallest map that exercises component expansion. Try
+//     cargo run -- explain examples/tiny/map.rml
+//     cargo run -- explain examples/tiny/map.rml garden
+// to see the expanded tree and where every value came from.
+
+// An inherited property: set on any element, it flows into everything inside it.
+inherit property gloom: real = 0.0;
+
+// Styles are property bundles. `stony` copies `weathered` first, then overrides `wear`.
+style weathered { wear: 0.4, moss: 0.2 }
+style stony extends weathered { wear: 0.6, palette.stone: "mossy_cobblestone" }
+
+// Built by `fn build` (a later stage); expansion only binds its params. `height` is random:
+// each placed lamp post gets its own pick, keyed by where it sits in the tree.
+component lamp_post(height: int = 3~5, lit: bool = false) -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, palette.stone);
+        for y in 1..height {
+            box.set(0, y, 0, palette.post);
+        }
+        box.set(0, height, 0, if lit { "lantern" } else { "soul_lantern" });
+    }
+}
+
+// A garden: a random number of hay bales, cobwebs where it's gloomy, then whatever the user
+// of the component passes in (its children).
+component garden(beds: int = 2~4, children: [Prop | Entity] = []) {
+    <area length={20~30}>
+        {% for i in 0..beds %}
+            <hay_block/>
+        {% endfor %}
+        {% if gloom > 0.5 %}
+            <cobweb/>
+        {% endif %}
+        {children}
+    </area>
+}
+
+// A crossroads with a named slot for its sign.
+component crossroads(sign: Prop, children: [Prop | Entity] = []) {
+    <area length={10~15}>
+        {sign}
+        <group gloom={0.3}>
+            {children}
+        </group>
+    </area>
+}
+
+component tiny_hollow() {
+    <map title="Tiny Hollow" style={weathered}>
+        <quest id="first_light" title="First Light" main active>
+            <step key="lamp" done={lamp_lit}>"Light the lamp in the garden."</step>
+        </quest>
+
+        // Reactive: the garden's gloom follows the map's `lamp_lit` state, so its
+        // `{% if gloom > 0.5 %}` is built both ways.
+        <garden gloom={if lamp_lit { 0.0 } else { 0.8 }}>
+            <lamp_post lit={lamp_lit} on:use={light}/>
+            <pick>
+                <barrel/>
+                <composter/>
+                <chest/>
+            </pick>
+        </garden>
+
+        <crossroads style={stony}>
+            <oak_sign slot="sign"/>
+            <lamp_post height={6}/>
+        </crossroads>
+    </map>
+
+    state lamp_lit: bool = false;
+
+    fn light() {
+        lamp_lit = true;
+        party.say("The lamp catches.");
+    }
+}

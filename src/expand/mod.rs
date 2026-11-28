@@ -1,0 +1,306 @@
+//! Component expansion: the checked program, plus a seed, becomes an instance tree.
+//!
+//! Starting from the map component (or a test's world markup), every component use is
+//! instantiated: params are bound from attributes, slot children and defaults; `children` and
+//! slot params are placed where the component writes `{children}` / `{name}`. `{% for %}`,
+//! compile-time `{% if %}` and `<pick>` are expanded; inherited properties flow down the
+//! *placed* tree (dynamic scope through components); `style={...}` bundles apply where they are
+//! written. What's left is a tree of native elements, vanilla ids, placeholder components (not
+//! defined yet; their children are expanded in place) and component instance nodes (kept, so
+//! `rmlc explain` can show params, and so build-only components keep a node for the `build`
+//! stage).
+//!
+//! Every value records where it came from ([`Provenance`]) and every random draw that made it
+//! ([`Pick`]). Values reading runtime state are kept as residual expressions
+//! ([`value::Residual`]); an `{% if %}` reading runtime state becomes a [`Kind::Switch`] node
+//! with every branch expanded, for the reactive stage to build per state value.
+//!
+//! Randomness: each expression draws from `rng`, forked from the seed by the element's tree
+//! path, then a label for the expression (attribute name, `param:name`, `style:name:key`,
+//! `for`/`if` occurrence, loop indices), then the random operator's byte offset inside the
+//! expression. Editing one element therefore never rerolls another (docs/EXPANSION.md).
+//!
+//! Not here: running `build(box)` (the build stage, which needs the statement interpreter),
+//! layout, and runtime scripts. Design notes and open questions: `docs/EXPANSION.md`.
+
+mod eval;
+pub mod explain;
+mod markup;
+pub mod value;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+
+use crate::check::Checked;
+use crate::check::types::{CompId, PropId};
+use crate::syntax::ast::Registry;
+use crate::syntax::diag::Diagnostic;
+use crate::syntax::source::Span;
+
+pub use value::Value;
+
+/// A node's position in the placed tree: one segment per level, `name` for the first sibling
+/// with that name and `name#n` for the n-th (from 2). Printed with `/`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub struct Path(pub Vec<String>);
+
+impl Path {
+    pub fn child(&self, seg: impl Into<String>) -> Path {
+        let mut v = self.0.clone();
+        v.push(seg.into());
+        Path(v)
+    }
+
+    pub fn segments(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+}
+
+impl fmt::Display for Path {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0.join("/"))
+    }
+}
+
+/// What a node is.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Kind {
+    /// A user component instance; its expansion is its child. `build`: the component has a
+    /// `fn build(box)`, which the build stage runs (it has no markup child then).
+    Component {
+        comp: CompId,
+        name: String,
+        build: bool,
+    },
+    /// A native element (`map`, `area`, `room`, `group`, `pick`, `quest`...).
+    Native(String),
+    /// A vanilla block, item or entity.
+    Vanilla { registry: Registry, id: String },
+    /// A component nobody has defined yet: attributes kept as written, children expanded
+    /// in place.
+    Placeholder(String),
+    /// Quoted text (a text child, or a text param placed with `{children}`). May be runtime.
+    Text(Value),
+    /// A reactive `{% if %}`: the children are [`Kind::Case`]s, one per branch.
+    Switch,
+    /// One branch of a switch: its condition (runtime, or `None` for `else`), its subtree as
+    /// children.
+    Case { cond: Option<Value> },
+    /// The root of a test world.
+    Test(String),
+}
+
+/// Where a value came from (for `rmlc explain`).
+#[derive(Clone, PartialEq, Debug)]
+pub enum Provenance {
+    /// An attribute written on this element.
+    Written,
+    /// A child element with `slot="..."`.
+    Slot,
+    /// The children written between the tags.
+    Children,
+    /// The param's default in the component's signature.
+    Default,
+    /// Set by `style={...}` on this element. `declared_in` is the style whose entry it is
+    /// (differs from `style` when it comes through `extends`).
+    Style { style: String, declared_in: String },
+    /// The property's declared default (nothing set it).
+    PropertyDefault,
+    /// Set on an ancestor (at `from`), as `how` says.
+    Inherited { from: Path, how: Box<Provenance> },
+}
+
+/// One random draw made while computing a value: the expression and what it gave.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pick {
+    pub expr: String,
+    pub result: String,
+}
+
+/// What an attribute is to its element.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    Param,
+    Placement,
+    Property,
+    Layout,
+    Style,
+    /// Undefined (a placeholder property, or an attribute of a placeholder component).
+    Placeholder,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Attr {
+    pub name: String,
+    pub role: Role,
+    pub value: Value,
+    pub from: Provenance,
+    pub picks: Vec<Pick>,
+    /// The source of the value (attribute, default or style entry), if there is one.
+    pub span: Option<Span>,
+}
+
+/// Identifies a property: a declared one, or an undefined one by name.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum PropKey {
+    Decl(PropId),
+    Placeholder(String),
+}
+
+/// A property's value at some node, and where it was set.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PropValue {
+    pub name: String,
+    pub value: Value,
+    /// The node that set it (`None`: the declared default).
+    pub set_at: Option<Path>,
+    /// How it was set there (`Written`, `Style`, or `PropertyDefault`).
+    pub how: Provenance,
+    pub picks: Vec<Pick>,
+}
+
+impl PropValue {
+    /// Its provenance as seen from the node at `here`.
+    pub fn provenance_at(&self, here: &Path) -> Provenance {
+        match &self.set_at {
+            None => Provenance::PropertyDefault,
+            Some(p) if p == here => self.how.clone(),
+            Some(p) => Provenance::Inherited {
+                from: p.clone(),
+                how: Box::new(self.how.clone()),
+            },
+        }
+    }
+}
+
+/// The properties in effect at a node (inherited plus set there), shared between nodes.
+pub type Props = Rc<BTreeMap<PropKey, PropValue>>;
+
+/// `on:event={f}`: `f` is a function of the component instance at `owner`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct HandlerBinding {
+    pub event: String,
+    pub func: String,
+    pub owner: Path,
+}
+
+/// A component instance's `state` and its initial value.
+#[derive(Clone, PartialEq, Debug)]
+pub struct StateInit {
+    pub name: String,
+    pub init: Value,
+    pub picks: Vec<Pick>,
+}
+
+/// One node of the expanded tree.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Instance {
+    pub path: Path,
+    pub kind: Kind,
+    /// The tag as written (`lamp.wayshrine`, `item:lantern`), for display.
+    pub tag: String,
+    /// The element (or text, or `{% if %}`) in the source.
+    pub span: Span,
+    /// The component instance (or map/test root) whose markup wrote this node: its `ref`s
+    /// and handlers belong there, and its events bubble through there.
+    pub owner: Path,
+    pub ref_name: Option<String>,
+    pub id: Option<String>,
+    /// The param of the parent this child fills (`slot="head"`), for native and vanilla
+    /// parents. Children of components are placed by the component instead.
+    pub slot: Option<String>,
+    /// Params (in declaration order), placements, layout, style and the properties set here.
+    pub attrs: Vec<Attr>,
+    /// Every property in effect here (including inherited ones and declared defaults).
+    pub props: Props,
+    pub handlers: Vec<HandlerBinding>,
+    pub states: Vec<StateInit>,
+    /// What expansion did here, in words (e.g. which child a `<pick>` chose).
+    pub note: Option<String>,
+    pub children: Vec<Instance>,
+}
+
+impl Instance {
+    pub fn attr(&self, name: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|a| a.name == name)
+    }
+
+    /// A property in effect here, by name (`gloom`, `palette.wall`).
+    pub fn prop(&self, name: &str) -> Option<&PropValue> {
+        self.props.values().find(|p| p.name == name)
+    }
+
+    /// This node and everything below it, depth first.
+    pub fn walk(&self) -> Vec<&Instance> {
+        let mut out = vec![self];
+        for c in &self.children {
+            out.extend(c.walk());
+        }
+        out
+    }
+
+    /// The node at `path` below (or at) this one.
+    pub fn find(&self, path: &Path) -> Option<&Instance> {
+        if &self.path == path {
+            return Some(self);
+        }
+        if !path.0.starts_with(&self.path.0) {
+            return None;
+        }
+        self.children.iter().find_map(|c| c.find(path))
+    }
+}
+
+/// The result of expansion.
+#[derive(Debug)]
+pub struct Expansion {
+    pub root: Option<Instance>,
+    /// Expansion errors (a `{% for %}` over runtime state, division by zero, caps...).
+    pub diagnostics: Vec<Diagnostic>,
+    /// Placeholder components left unexpanded, by name, with every path they occur at.
+    pub placeholders: BTreeMap<String, Vec<Path>>,
+}
+
+impl Expansion {
+    pub fn errors(&self) -> usize {
+        self.diagnostics.iter().filter(|d| d.is_error()).count()
+    }
+
+    fn finish(root: Option<Instance>, diagnostics: Vec<Diagnostic>) -> Expansion {
+        let mut placeholders: BTreeMap<String, Vec<Path>> = BTreeMap::new();
+        if let Some(r) = &root {
+            for n in r.walk() {
+                if let Kind::Placeholder(name) = &n.kind {
+                    placeholders
+                        .entry(name.clone())
+                        .or_default()
+                        .push(n.path.clone());
+                }
+            }
+        }
+        Expansion {
+            root,
+            diagnostics,
+            placeholders,
+        }
+    }
+}
+
+/// Expands the map: the one component in the root file whose kind is `Map`. Assumes the
+/// program checked without errors (elements the checker rejected are skipped).
+pub fn expand_map(checked: &Checked, seed: u64) -> Expansion {
+    let mut ex = markup::Expander::new(checked, seed);
+    let root = ex.map_root();
+    Expansion::finish(root, ex.diags)
+}
+
+/// Expands the world markup of the test named `name` (in any loaded file).
+pub fn expand_test(checked: &Checked, name: &str, seed: u64) -> Expansion {
+    let mut ex = markup::Expander::new(checked, seed);
+    let root = ex.test_root(name);
+    Expansion::finish(root, ex.diags)
+}

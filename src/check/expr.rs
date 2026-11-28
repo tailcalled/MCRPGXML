@@ -165,6 +165,10 @@ impl<'a> Checker<'a> {
                         self.lookup_own(t, &parts[1].name, |d| matches!(d, DeclRef::Style(_)))
                     })
             };
+            // For expansion: the base style, keyed by the style declaration's id.
+            if let Some(DeclRef::Style(b)) = found {
+                self.tab(file).names.insert(s.id, NameRef::Style(b));
+            }
             if found.is_none() {
                 let names = self.visible_names(file, |d| matches!(d, DeclRef::Style(_)));
                 let mut d =
@@ -192,6 +196,12 @@ impl<'a> Checker<'a> {
             }
             seen.insert(key.clone(), e.key.span);
             let mut sc = Scope::new(None, file, false);
+            // For expansion: the property each entry sets, keyed by the entry's id.
+            if let Ok(Some(DeclRef::Prop(p))) =
+                self.lookup_decl(file, &key, |d| matches!(d, DeclRef::Prop(_)))
+            {
+                self.tab(file).names.insert(e.id, NameRef::Property(p));
+            }
             let ty = self.property_by_name(file, &key, e.key.span);
             self.check_expr(&mut sc, &e.value, Some(&ty));
         }
