@@ -32,7 +32,7 @@ File extension: `.rml`.
 | Kept | Dropped / changed |
 |---|---|
 | Nested tags, checked like content models | DTDs, CDATA, entities, free text between tags |
-| XML namespaces, as import aliases (`lamp:wayshrine`) and registry prefixes (`item:armor_stand`) | URI-based namespace declarations |
+| XML namespaces, but only for Minecraft registries in tag names (`<item:armor_stand/>`) | URI-based namespace declarations; colons anywhere else |
 | Inherited properties (like CSS `color`) | Selectors, specificity, cascade order |
 | Classes, as `style={...}` bundles applied explicitly | Rules that match elements from elsewhere |
 | CSS `display`, as a `layout` attribute on containers | Absolute positioning |
@@ -52,7 +52,7 @@ element values inside expressions (`spawn_near(boss, <murk_shade count={2}/>)`).
 - **Imports are per file and static.** `import "../lib/lamplight.rml";` makes that file's
   declarations visible *in this file only*. Imports aren't re-exported, so every area file
   imports the library itself. Paths are relative to the importing file.
-  `import "x.rml" as lamp;` makes the names reachable only as `lamp:wayshrine` (§7).
+  `import "x.rml" as lamp;` makes the names reachable only as `lamp.wayshrine` (§7).
 - Identifiers are `snake_case`, and declared types are `PascalCase`.
 - Strings are `"..."`. They may span lines; in `text` values, runs of whitespace collapse to one
   space. `{expr}` inside a string interpolates; `\{`, `\"`, `\\` escape. `r"..."` is a raw string.
@@ -181,8 +181,16 @@ everything below it. (`.` separates property namespaces; `:` separates import na
 - **Declarations** (components, styles, properties, enums) are visible in their own file
   and in files that import it. Two imports declaring the same name is fine until you use the name;
   then the error asks you to import one of them with `as`. Qualified names look like XML
-  namespaces: `import "lib/lamplight.rml" as lamp;` → `<lamp:wayshrine/>`, `style={lamp:hollowmere}`.
-- Registry namespaces `item:`, `block:`, `entity:` disambiguate vanilla ids.
+  qualified with a dot, in markup and expressions alike: `import "lib/lamplight.rml" as lamp;` →
+  `<lamp.wayshrine/>`, `style={lamp.hollowmere}`.
+- **A colon only ever means a Minecraft registry**, and only in tag names: `<item:armor_stand/>`,
+  `<block:chest/>`, `<entity:armor_stand/>` disambiguate vanilla ids. There are no colons in
+  expressions (so `volume: 6.0` is always a named argument). `on:` in event-binding attributes is
+  the one other use, and it isn't a namespace.
+- **Dots are resolved by the checker**, like everything else that depends on what a name is:
+  `lamp.hollowmere` (an import alias), `palette.wall` (a property namespace), `shrine.lamp` (a
+  member), `Ending.bell` (an enum value). The first segment decides. A name that could mean two of
+  these (an import alias called `palette`) is an error asking you to rename the alias.
 - **`ref` names are lexical**: visible only to the script of the component whose markup they're in.
 - **`#id` names are global and unique**: `id="pips_house"` anywhere, `#pips_house` from any
   script. A component that sets an `id` inside itself can be placed only once. Quests that other
@@ -370,10 +378,17 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
 - `layout` is an attribute on any container; `<area>` stays generic. `<group>` replaces `<template>`, since it can also lay things out.
 - Quests are markup (world content). Reward sharing is per item (`share=`).
 - Generated props must give layout information: they are measured from their blocks and can `mark` spots.
-- Imports are per file and static; XML-style namespaces (`lamp:x`, `item:x`) handle ambiguity.
+- Imports are per file and static; `import ... as lamp` qualifies names with a dot (`lamp.x`).
 - `real` is two-decimal fixed-point, with the same semantics at compile time and runtime.
 - `choose` goes to the player who started the conversation. Keep `.rml`.
 - Don't make parsing and checks rigid yet: semantics will follow what is natural to implement.
+  Clarified: the compiler does type-check (types drive resolution); leniency is for unfinished features.
+
+2026-11-29 (user):
+- Colons only for registry namespaces in tag names (`<item:armor_stand/>`); import aliases and
+  everything in expressions use dots (`lamp.hollowmere`, `<lamp.wayshrine/>`).
+- The compiler writes a recommended `server.properties` (e.g. `gamemode=adventure`) for multiplayer hosts.
+- Villager trades and job sites wait until NPCs are implemented properly.
 
 2026-11-28, follow-ups (user):
 - `layout="contents"` flattens an element's children into the parent's layout; `<group>`'s default.
