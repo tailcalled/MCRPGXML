@@ -1,0 +1,397 @@
+//! Markup: elements, attributes, children, and `{% for %}` / `{% if %}` template blocks.
+//!
+//! Children are elements, quoted strings (the only text), `{expr}`, and template blocks. There
+//! is no free text, so a bare word between tags is an error that says to quote it.
+
+use super::super::ast::*;
+use super::super::diag::Diagnostic;
+use super::super::lexer::{Punct, Tok};
+use super::super::source::Span;
+use super::{PResult, Parser, Reported};
+
+const CHILD_HELP: &str = "children are elements (`<x/>`), quoted text (`\"...\"`), `{expression}`, `{% for %}` and `{% if %}` blocks";
+
+impl Parser<'_, '_> {
+    /// At `{%` followed by `elif`, `else`, `endif` or `endfor`.
+    pub(crate) fn at_tmpl_closer(&self) -> bool {
+        self.at(Punct::LTmpl)
+            && ["elif", "else", "endif", "endfor"]
+                .iter()
+                .any(|w| self.word_at(1, w))
+    }
+
+    fn at_closing_tag(&self) -> bool {
+        self.at(Punct::Lt) && self.at_p(1, Punct::Slash)
+    }
+
+    /// One markup node starting at `<` or `{%`. Returns `None` only for a stray template closer.
+    pub(crate) fn markup_node(&mut self) -> PResult<Option<Node>> {
+        if self.at(Punct::Lt) {
+            return Ok(Some(Node::Element(self.element()?)));
+        }
+        self.template()
+    }
+
+    /// `<name attrs.../>` or `<name attrs...> children </name>`.
+    pub(crate) fn element(&mut self) -> PResult<Element> {
+        let start = self.expect(Punct::Lt, "to start an element")?;
+        let name = self.qual_name("a tag name after `<`", true)?;
+        let tag = name.text();
+        let mut attrs = Vec::new();
+        // Attributes, up to `>` or `/>`.
+        let self_closing = loop {
+            if self.at(Punct::Slash) && self.at_p(1, Punct::Gt) {
+                self.bump();
+                self.bump();
+                break true;
+            }
+            if self.eat(Punct::Gt) {
+                break false;
+            }
+            if self.is_ident_at(0) {
+                match self.attr(&tag) {
+                    Ok(a) => attrs.push(a),
+                    Err(Reported) => {
+                        if let Some(done) = self.skip_to_tag_end() {
+                            break done;
+                        }
+                        return Err(Reported);
+                    }
+                }
+                continue;
+            }
+            self.expected_with(
+                &format!("an attribute, `>` or `/>` in <{tag}>"),
+                &["attributes are written `name=\"text\"`, `name={expression}`, or a bare `name` (true)"],
+            );
+            match self.skip_to_tag_end() {
+                Some(done) => break done,
+                None => return Err(Reported),
+            }
+        };
+        let mut children = Vec::new();
+        if !self_closing {
+            children = self.children();
+            if self.at_closing_tag() {
+                let close_start = self.bump().span;
+                self.bump(); // `/`
+                let close = self.qual_name(&format!("`{tag}` in the closing tag"), true);
+                if let Ok(close) = &close
+                    && close.text() != tag
+                {
+                    self.error(
+                        Diagnostic::error(
+                            close.span,
+                            format!("closing tag </{}> doesn't match <{tag}>", close.text()),
+                        )
+                        .label(name.span, format!("<{tag}> is opened here")),
+                    );
+                }
+                if !self.eat(Punct::Gt) {
+                    self.expected("`>` to end the closing tag");
+                    self.skip_until(|p| p.at(Punct::Gt) || p.at(Punct::Lt));
+                    self.eat(Punct::Gt);
+                }
+                let _ = close_start;
+            } else {
+                self.error(
+                    Diagnostic::error(
+                        self.span(),
+                        format!("expected </{tag}>, found {}", self.found()),
+                    )
+                    .label(name.span, format!("<{tag}> is opened here"))
+                    .note(format!(
+                        "close it with </{tag}>, or write <{tag} .../> if it has no children"
+                    )),
+                );
+            }
+        }
+        Ok(Element {
+            id: self.id(),
+            name,
+            attrs,
+            children,
+            self_closing,
+            span: start.to(self.prev_span()),
+        })
+    }
+
+    /// After a broken attribute: skips to the tag's `>` or `/>`. Returns whether the element
+    /// was self-closing, or `None` if no tag end was found before the next element or block.
+    fn skip_to_tag_end(&mut self) -> Option<bool> {
+        self.skip_until(|p| {
+            p.at(Punct::Gt) || (p.at(Punct::Slash) && p.at_p(1, Punct::Gt)) || p.at(Punct::Lt)
+        });
+        if self.eat(Punct::Gt) {
+            return Some(false);
+        }
+        if self.at(Punct::Slash) {
+            self.bump();
+            self.bump();
+            return Some(true);
+        }
+        None
+    }
+
+    /// `name`, `palette.roof` or `on:use`, then `="text"`, `={expr}` or nothing (a flag).
+    fn attr(&mut self, tag: &str) -> PResult<Attr> {
+        let first = self.ident("an attribute name")?;
+        let mut prefix = None;
+        let mut path = vec![first];
+        loop {
+            if self.at(Punct::Colon) && prefix.is_none() && path.len() == 1 && self.is_ident_at(1) {
+                self.bump();
+                prefix = path.pop();
+                path.push(self.ident("an attribute name after `:`")?);
+            } else if self.at(Punct::Dot) && self.is_ident_at(1) {
+                self.bump();
+                path.push(self.ident("an attribute name after `.`")?);
+            } else {
+                break;
+            }
+        }
+        let first_span = prefix.as_ref().map(|p| p.span).unwrap_or(path[0].span);
+        let name = AttrName {
+            span: first_span.to(path[path.len() - 1].span),
+            prefix,
+            path,
+        };
+        let value = if self.eat(Punct::Eq) {
+            match self.peek() {
+                Tok::Str(_) => AttrValue::Str(self.string("an attribute value")?),
+                Tok::P(Punct::LBrace) => {
+                    self.bump();
+                    let e = self.expr()?;
+                    if !self.eat(Punct::RBrace) {
+                        return Err(self.expected("`}` to end the attribute expression"));
+                    }
+                    AttrValue::Expr(e)
+                }
+                Tok::Int(_)
+                | Tok::Real(_)
+                | Tok::Duration(..)
+                | Tok::Size(..)
+                | Tok::Ident(_)
+                | Tok::HashId(_) => {
+                    let n = name.text();
+                    let found = self.found();
+                    let span = self.bump().span;
+                    self.error(
+                        Diagnostic::error(
+                            span,
+                            format!("unquoted value for attribute `{n}` on <{tag}>: found {found}"),
+                        )
+                        .note(format!(
+                            "attribute values are \"text\" or {{expression}}: write `{n}={{...}}` or `{n}=\"...\"`"
+                        )),
+                    );
+                    AttrValue::Flag
+                }
+                _ => {
+                    return Err(self.expected_with(
+                        &format!("a value for attribute `{}`", name.text()),
+                        &["attribute values are \"text\" or {expression}"],
+                    ));
+                }
+            }
+        } else {
+            AttrValue::Flag
+        };
+        Ok(Attr {
+            id: self.id(),
+            span: name.span.to(self.prev_span()),
+            name,
+            value,
+        })
+    }
+
+    /// Children up to (not including) a closing tag, a template closer, an unmatched `}` or the
+    /// end of the file.
+    fn children(&mut self) -> Vec<Node> {
+        let mut out = Vec::new();
+        loop {
+            if self.at_closing_tag() || self.at_tmpl_closer() || self.at_eof() {
+                return out;
+            }
+            match self.peek() {
+                Tok::P(Punct::Lt) | Tok::P(Punct::LTmpl) => {
+                    let before = self.pos;
+                    match self.markup_node() {
+                        Ok(Some(n)) => out.push(n),
+                        Ok(None) => {}
+                        Err(Reported) => {
+                            // Resume at the next child.
+                            self.skip_until(|p| {
+                                p.at(Punct::Lt)
+                                    || p.at(Punct::LTmpl)
+                                    || matches!(p.peek(), Tok::Str(_))
+                            });
+                        }
+                    }
+                    if self.pos == before {
+                        self.bump();
+                    }
+                }
+                Tok::Str(s) => {
+                    let span = self.bump().span;
+                    out.push(Node::Text(self.str_lit(s, span)));
+                }
+                Tok::P(Punct::LBrace) => {
+                    self.bump();
+                    match self.expr() {
+                        Ok(e) => {
+                            if self.eat(Punct::RBrace) {
+                                out.push(Node::Expr(e));
+                            } else {
+                                self.expected("`}` to end the `{expression}` child");
+                                self.skip_until(|_| false);
+                                self.eat(Punct::RBrace);
+                            }
+                        }
+                        Err(Reported) => {
+                            self.skip_until(|_| false);
+                            self.eat(Punct::RBrace);
+                        }
+                    }
+                }
+                Tok::P(Punct::RBrace) => return out,
+                _ => {
+                    let span = self.span();
+                    let msg = if self.is_ident_at(0) {
+                        format!(
+                            "unquoted text in markup: found {}; text must be a quoted string (\"...\")",
+                            self.found()
+                        )
+                    } else {
+                        format!("unexpected {} in markup", self.found())
+                    };
+                    if !matches!(self.peek(), Tok::Error) {
+                        self.error(Diagnostic::error(span, msg).note(CHILD_HELP));
+                    }
+                    // Skip the whole run of junk with one error.
+                    while !self.at_eof()
+                        && !matches!(
+                            self.peek(),
+                            Tok::P(Punct::Lt | Punct::LTmpl | Punct::LBrace | Punct::RBrace)
+                                | Tok::Str(_)
+                        )
+                    {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    /// `{% for %}` or `{% if %}` (at `{%`). A stray closer is reported and consumed.
+    fn template(&mut self) -> PResult<Option<Node>> {
+        let open = self.expect(Punct::LTmpl, "to start a template block")?;
+        let word = match self.peek() {
+            Tok::Ident(w) => w.clone(),
+            _ => {
+                return Err(self.expected_with(
+                    "`for` or `if` after `{%`",
+                    &["template blocks are `{% for x in e %}...{% endfor %}` and `{% if c %}...{% endif %}`"],
+                ));
+            }
+        };
+        match word.as_str() {
+            "for" => {
+                self.bump();
+                let var = self.ident("a loop variable after `{% for`")?;
+                if !self.eat_word("in") {
+                    return Err(self.expected("`in` after the loop variable"));
+                }
+                let iter = self.expr()?;
+                self.expect(Punct::RTmpl, "to end `{% for ... %}`")?;
+                let body = self.children();
+                self.tmpl_close(open, "endfor", "{% for %}");
+                Ok(Some(Node::For(ForNode {
+                    id: self.id(),
+                    var,
+                    iter,
+                    body,
+                    span: open.to(self.prev_span()),
+                })))
+            }
+            "if" => {
+                self.bump();
+                let cond = self.expr()?;
+                self.expect(Punct::RTmpl, "to end `{% if ... %}`")?;
+                let mut branches = vec![(cond, self.children())];
+                let mut else_body = None;
+                loop {
+                    if self.at(Punct::LTmpl) && self.word_at(1, "elif") && else_body.is_none() {
+                        self.bump();
+                        self.bump();
+                        let cond = self.expr()?;
+                        self.expect(Punct::RTmpl, "to end `{% elif ... %}`")?;
+                        branches.push((cond, self.children()));
+                    } else if self.at(Punct::LTmpl) && self.word_at(1, "else") && else_body.is_none()
+                    {
+                        self.bump();
+                        self.bump();
+                        self.expect(Punct::RTmpl, "after `{% else`")?;
+                        else_body = Some(self.children());
+                    } else {
+                        break;
+                    }
+                }
+                self.tmpl_close(open, "endif", "{% if %}");
+                Ok(Some(Node::If(IfNode {
+                    id: self.id(),
+                    branches,
+                    else_body,
+                    span: open.to(self.prev_span()),
+                })))
+            }
+            "elif" | "else" | "endif" | "endfor" => {
+                self.error(Diagnostic::error(
+                    open.to(self.span()),
+                    format!("`{{% {word} %}}` without a matching opening block"),
+                ));
+                self.bump();
+                self.eat(Punct::RTmpl);
+                Ok(None)
+            }
+            _ => Err(self.expected_with(
+                "`for` or `if` after `{%`",
+                &["template blocks are `{% for x in e %}...{% endfor %}` and `{% if c %}...{% endif %}`"],
+            )),
+        }
+    }
+
+    /// Expects `{% word %}`; if something else is there, reports it and leaves it for the parent.
+    fn tmpl_close(&mut self, open: Span, word: &str, block: &str) {
+        if self.at(Punct::LTmpl) && self.word_at(1, word) {
+            self.bump();
+            self.bump();
+            if !self.eat(Punct::RTmpl) {
+                self.expected(&format!("`%}}` after `{{% {word}`"));
+            }
+            return;
+        }
+        let other = if word == "endif" { "endfor" } else { "endif" };
+        if self.at(Punct::LTmpl) && self.word_at(1, other) {
+            // The wrong closer: report it, and let it close this block anyway.
+            self.error(
+                Diagnostic::error(
+                    self.span().to(self.token(1).span),
+                    format!("expected `{{% {word} %}}`, found `{{% {other} %}}`"),
+                )
+                .label(open, format!("the {block} starts here")),
+            );
+            self.bump();
+            self.bump();
+            self.eat(Punct::RTmpl);
+            return;
+        }
+        self.error(
+            Diagnostic::error(
+                self.span(),
+                format!("expected `{{% {word} %}}`, found {}", self.found()),
+            )
+            .label(open, format!("the {block} starts here")),
+        );
+    }
+}
