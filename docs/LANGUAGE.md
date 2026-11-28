@@ -710,8 +710,9 @@ see §8):
   is fine). The outer rim and partial locality are fine.
 - Quests: steps are **sequential by default**; `advance()` completes the active step. The quest
   log must be visible (players should see their quests and current steps).
-- Runtime: dialogue a little faster; natural mob spawning off; custom items don't keep their base
-  item's use (you can drink "Lamp Oil"); written books readable; `<pickup>` implemented; NPCs that
+- Runtime: dialogue a little faster; natural mob spawning off; custom items keep their base item's
+  use **unless they opt out** (user correction: `<honey_bottle name="Lamp Oil" consumable={false}>`;
+  "Lamp Oil" was drinkable); written books readable; `<pickup>` implemented; NPCs that
   shouldn't wander don't (Biscuit), and entity methods (`teleport_to`...) work; the finale works
   (needs `choose`, entity events, entity methods).
 - Structures: finish the remaining placeholders (`thicket`...); fix stairs (no turning steps that
