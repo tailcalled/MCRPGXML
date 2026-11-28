@@ -170,24 +170,6 @@ component wayshrine(lit: bool = false) {
         party.checkpoint(here);   // every player respawns here from now on
         emit lit;                 // an explicit emit always leaves the component
     }
-
-    // Tests run in the compiler's simulator, without Minecraft (`rmlc test`). A test inside a
-    // component places one instance of it on its own and can use its refs and state.
-    test "the lantern lights a cold shrine" {
-        let p = sim.join();
-        p.give(<oswins_lantern/>);
-        p.use(lamp);
-        sim.run(2s);
-        assert(burning);
-        assert(sim.emitted(lit));
-    }
-
-    test "a cold wick needs the lantern" {
-        let p = sim.join();
-        p.use(lamp);
-        assert(!burning);
-        assert(p.saw_actionbar("The wick is cold."));
-    }
 }
 
 // A Murk shade: a zombie in disguise. There is no NPC/mob split; entities are entities.

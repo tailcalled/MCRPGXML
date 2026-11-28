@@ -136,6 +136,7 @@ fits anywhere a room does. A component without markup (only `build`) states its 
 | `inherit property palette.lamp: Block = "lantern";` | a property in a namespace (§6) |
 | `style name extends other { prop: value, ... }` | a property bundle (also how palettes are made) |
 | `enum Name { a, b }` | an enum type |
+| `test "name" { <markup/> statements }` | a test: a small test world, then a script that plays it (§13) |
 
 Component members, after the markup:
 
@@ -147,7 +148,6 @@ Component members, after the markup:
 | `on event { }` | handles an event arriving at this component's markup from inside (§9) |
 | `bubble event;` | lets an event from inside pass out of this component (§9) |
 | `fn build(box: Box) { }` | compile-time block generation (§10) |
-| `test "name" { }` | a test of this component, placed on its own (§13) |
 
 Params with defaults are optional. Defaults may be random (`height: int = 3~5`): one pick per placed instance.
 
@@ -320,15 +320,22 @@ LLM-facing commands:
 ### Tests
 
 Tests are part of the language, so an LLM can check its own map before anyone plays it.
-- `test "name" { ... }` inside a component places one instance of that component on its own and
-  runs the body. It can use the component's refs and state (see the wayshrine tests).
-- A test in the map component is a **walkthrough**: the whole map is compiled and played event
-  by event (see "Mira hands over the lantern" in `map.rml`).
+- **By convention they live in a `tests/` folder** next to the map (`examples/lamplighter/tests/`),
+  and `rmlc test <map dir>` runs them all. Test files import what they test.
+- A test is a top-level declaration shaped like a component: **markup first, which builds a small
+  test world**, then a script body that plays it. The world can be one component
+  (`<wayshrine ref="shrine"/>`), a hand-built scene (an `<area>` with shades and a shrine), one
+  area of the real map (`<emberwick/>`), or the whole map (`<last_lamplighter/>`, a walkthrough).
+  A root that isn't a `<map>` is placed on a small flat default area.
+- Tests may reach refs and state inside the components they place (`shrine.lamp`,
+  `shrine.burning`), which ordinary code can't. That's what makes small-world tests useful.
 - Tests run in the compiler's **simulator**: the same interpreter that runs compile-time script,
   plus a model of players, inventories, entities, quests and time. Movement isn't simulated:
   `p.talk(#mira)` fires the event as if the player had walked over. That keeps tests fast and
-  free of Minecraft. Test API sketch: `sim.join()`, `sim.run(2s)`, `sim.emitted(e)`,
-  `p.give/use/talk/choose/take_all/has`, `p.saw_actionbar(text)`, `assert(c)`.
+  free of Minecraft. Several `sim.join()`s test multiplayer (shared quests, separate inventories).
+  API sketch: `sim.join()`, `sim.run(2s)`, `sim.skip_cutscene()`, `sim.emitted(x, event)`,
+  `sim.exists(x)`, `sim.entities(name: ...)`, `p.give/use/talk/choose/take_all/has/count`,
+  `p.saw_actionbar(text)`, `assert(c)`.
 - Static checks double as tests: `rmlc check` should fail on a quest step nothing can complete,
   or a `#id` nobody declares.
 - In-game tests on the real server come later, for things the simulator can't know (does the
@@ -373,7 +380,9 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
 - No separate palettes: properties have namespaces (`palette.wall`) that any library can add to,
   and a palette is a style setting `palette.*`.
 - No `<branch>`: an `<area>` inside a site is a side path. No `when`: reactive `{% if %}`.
-- Unit and walkthrough tests in the language, run in a simulator.
+- Unit and walkthrough tests in the language, run in a simulator. Tests go in a `tests/` folder
+  by convention, and each builds its own small test world in markup rather than being bound to
+  one component.
 - Ready to build. Dependencies `flate2` and `clap` approved.
 
 Still open:

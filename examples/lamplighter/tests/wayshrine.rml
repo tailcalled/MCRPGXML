@@ -1,0 +1,46 @@
+// Tests live in tests/ by convention: `rmlc test examples/lamplighter` runs every test there.
+// A test is a top-level declaration. Like a component, it starts with markup: here that markup
+// builds a small test world. The script body after it then plays that world in the compiler's
+// simulator (no Minecraft). Movement isn't simulated: `p.use(x)` acts as if the player walked up.
+//
+// A test world whose root isn't a <map> is placed on a small flat default area.
+// Tests may reach refs and state inside the components they place (`shrine.lamp`,
+// `shrine.burning`); ordinary code can't.
+
+import "../lib/lamplight.rml";
+
+test "the lantern lights a cold shrine" {
+    <wayshrine ref="shrine"/>
+
+    let p = sim.join();
+    p.give(<oswins_lantern/>);
+    p.use(shrine.lamp);
+    sim.run(2s);
+    assert(shrine.burning);
+    assert(sim.emitted(shrine, lit));
+}
+
+test "a cold wick needs the lantern" {
+    <wayshrine ref="shrine"/>
+
+    let p = sim.join();
+    p.use(shrine.lamp);
+    assert(!shrine.burning);
+    assert(p.saw_actionbar("The wick is cold."));
+}
+
+test "shades dissolve when the gloom lifts" {
+    // A slightly bigger world: an area whose gloom follows the shrine, with shades in it.
+    <area length={30} gloom={if shrine.burning { 0.0 } else { 1.0 }}>
+        <murk_shade count={3}/>
+        <wayshrine ref="shrine"/>
+    </area>
+
+    let p = sim.join();
+    sim.run(5s);
+    assert(sim.entities(name: "Murk Shade").len() == 3);
+    p.give(<oswins_lantern/>);
+    p.use(shrine.lamp);
+    sim.run(5s);
+    assert(sim.entities(name: "Murk Shade").len() == 0);
+}

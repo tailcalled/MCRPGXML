@@ -1,0 +1,18 @@
+// Walkthroughs: the test world is the real map, played event by event.
+// These are slow (they compile everything), so keep them few and let the area tests cover details.
+
+import "../map.rml";
+import "../lib/lamplight.rml";
+
+test "Mira hands over the lantern and the road opens" {
+    <last_lamplighter/>
+
+    let p = sim.join();
+    sim.skip_cutscene();
+    p.talk(#mira);
+    p.choose("We're going after him.");
+    p.take_all(#oswins_chest);
+    assert(p.has(oswins_lantern));
+    assert(#the_road_dark.lantern.done);
+    assert(#the_road_dark.fen.active);
+}

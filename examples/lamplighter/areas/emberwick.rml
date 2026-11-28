@@ -35,7 +35,7 @@ component emberwick() {
             </smithy>
 
             <cottage id="pips_house">
-                <pip/>
+                <pip id="pip"/>
             </cottage>
 
             // Filler: the standard cottage furnishes itself from the inherited style.
@@ -54,7 +54,7 @@ component emberwick() {
         // the parent's layout as if the group weren't there.
         <group gloom={0.7}>
             <thicket side="left" size={12x10}>
-                <lost_cat/>
+                <lost_cat id="lost_cat"/>
             </thicket>
         </group>
     </area>

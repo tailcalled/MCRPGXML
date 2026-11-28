@@ -1,0 +1,34 @@
+// Tests for Emberwick: the test world is the area itself, on its own.
+
+import "../lib/lamplight.rml";
+import "../areas/emberwick.rml";
+
+test "Biscuit's reward: emeralds for everyone, cookies for the finder" {
+    <emberwick/>
+
+    // Two players: quest state is shared, inventories are not.
+    let a = sim.join();
+    let b = sim.join();
+    sim.skip_cutscene();
+
+    a.talk(#pip);
+    assert(#biscuit.find.active);
+    b.talk(#lost_cat);
+    sim.run(2s);
+    assert(#biscuit.return_home.active);
+    b.talk(#pip);
+
+    assert(#biscuit.done);
+    assert(a.count(emerald) == 3 && b.count(emerald) == 3);   // share="each"
+    assert(b.count(cookie) == 6 && a.count(cookie) == 0);     // share="one": the finisher
+}
+
+test "the cat stays hidden until Pip asks" {
+    <emberwick/>
+
+    let p = sim.join();
+    sim.skip_cutscene();
+    assert(!sim.exists(#lost_cat));
+    p.talk(#pip);
+    assert(sim.exists(#lost_cat));
+}
