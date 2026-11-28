@@ -214,6 +214,9 @@ No example or LANGUAGE.md typos were fixed.
 
 ## Notes for the type checker
 
+(The checker exists now: `src/check/`, described in `docs/CHECKER.md`, which also lists the
+language questions it raised.)
+
 Every expression, type, element, attribute, statement, param and declaration has a `NodeId`,
 dense per file (`0..File::node_count`), so the checker can store types in side tables. Places
 where the grammar leaves work for type-directed resolution, or makes it awkward:
