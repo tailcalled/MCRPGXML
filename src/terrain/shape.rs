@@ -409,7 +409,17 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             s / 5.0
         })
         .collect();
-    let along = smooth_line(&along, 5);
+    let mut along = smooth_line(&along, 5);
+    // Where it crosses a river, the road keeps high enough for a block of air between the
+    // deck and water at the sea's level (a river meeting the sea can't run lower).
+    for (lf, _) in &courses {
+        let (a, b) = (lf.min.0 - 8, lf.max.0 + 8);
+        for (k, r) in route.iter().enumerate() {
+            if (a..=b).contains(&r.0) {
+                along[k] = along[k].max(SEA_LEVEL as f32 + 2.0);
+            }
+        }
+    }
     let half2 = super::profile::profile(&sk.route, &sk.landforms, Some(&along))?;
     for (r, &hh) in route.iter_mut().zip(&half2) {
         r.2 = hh;

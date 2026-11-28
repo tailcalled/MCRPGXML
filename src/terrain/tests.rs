@@ -806,3 +806,76 @@ component tmap() {
     nothing_freezes(&o);
     nothing_freezes(&sample());
 }
+
+#[test]
+fn water_runs_under_every_river_bridge_and_every_stretch_has_a_way_out() {
+    for seed in 0..3 {
+        let o = run(&source(18, 12), seed).unwrap();
+        let s = o.terrain.shaped();
+        let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("channel")).unwrap();
+        // Every deck column over the river has water under it, a block of air between, and
+        // the river goes on beyond the bridge on both sides.
+        let mut decks = 0;
+        for i in 0..s.deck.v.len() {
+            let (x, z) = s.deck.xz(i);
+            if s.deck.v[i] == NO_WATER || x < lo.0 - 8 || x > hi.0 + 8 {
+                continue;
+            }
+            decks += 1;
+            assert!(
+                s.water.v[i] != NO_WATER && s.water.v[i] <= s.deck.v[i] - 2,
+                "seed {seed}: deck at ({x}, {z}) y {} over water {} (ground {})",
+                s.deck.v[i],
+                s.water.v[i],
+                s.surface.v[i]
+            );
+        }
+        assert!(decks >= 6, "seed {seed}: a bridge of {decks} columns");
+        let rz = s.route.iter().find(|r| r.0 == (lo.0 + hi.0) / 2).unwrap().1;
+        for dz in [-5, 5] {
+            let wet = (lo.0 - 10..=hi.0 + 10)
+                .any(|x| s.water.get(x, rz + dz).is_some_and(|w| w != NO_WATER));
+            assert!(wet, "seed {seed}: no river {dz} from the road");
+        }
+        // Every stretch of river a player can get to (connected water at one level, some of
+        // it in the playable strip) has a bank to step out onto: dry ground at most one block
+        // above the water's surface.
+        let g = &s.surface;
+        let mut seen = vec![false; g.v.len()];
+        let mut stretches = 0;
+        for i0 in 0..g.v.len() {
+            if seen[i0] || s.water_kind.v[i0] != WaterKind::River || s.deck.v[i0] != NO_WATER {
+                continue;
+            }
+            let l = s.water.v[i0];
+            let (mut out, mut size, mut playable) = (false, 0, false);
+            let mut stack = vec![i0];
+            seen[i0] = true;
+            while let Some(i) = stack.pop() {
+                size += 1;
+                playable |= s.strip.v[i] < s.band_start.v[i];
+                for j in g.neighbours(i) {
+                    if s.water.v[j] == l && s.water_kind.v[j] == WaterKind::River {
+                        if !seen[j] {
+                            seen[j] = true;
+                            stack.push(j);
+                        }
+                    } else if s.water.v[j] == NO_WATER
+                        && s.deck.v[j] == NO_WATER
+                        && s.barrier.v[j] == NO_WATER
+                        && g.v[j] <= l + 1
+                    {
+                        out = true;
+                    }
+                }
+            }
+            if !playable {
+                continue;
+            }
+            stretches += 1;
+            let (x, z) = g.xz(i0);
+            assert!(out, "seed {seed}: no way out of the stretch at ({x}, {z}), {size} columns, level {l}");
+        }
+        assert!(stretches >= 1, "seed {seed}: {stretches} stretches");
+    }
+}
