@@ -30,3 +30,8 @@ it came from. Remove items when they're done (the commit message says so).
   bread, a little food in chests along the road, maybe a starting kit.
 - **The Foreman is too fast** (play-test: "I can't flee from him when I'm low"): lower his speed;
   keep him a boss otherwise (checkpoints soften deaths).
+- **The Murk Warden is far too hard solo** (play-test: "absolutely wrecked me", the user switched
+  to creative to finish testing). Tune for one player (less health and damage, fewer and slower
+  summons), and **scale with party size**: on `wake()`, set health and summon counts from the
+  number of players online, so 1–4 players all get a fair fight. Same for the Foreman. If scaling
+  needs a language feature (setting a mob's health or max health at runtime), add it and use it.
