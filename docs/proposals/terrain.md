@@ -123,9 +123,10 @@ and one engine turns all of them into a single landscape.
 ## Answers so far (user, 2026-11-29)
 
 1. The core ("features anchored by layout, solved into a heightfield") is accepted for now.
-2. Route height: discussed with an example. Claude's recommendation is (b), where landforms carry
-   heights (`<hill rise={12}>`, `<sea_stack height={35}>`), the route profile is derived from them
-   with a gradient check, and `climb` is only an optional override. Waiting for the user.
+2. Route height: **(b)**. Landforms carry heights (`<hill rise={12}>`, `<sea_stack height={35}>`),
+   the route's height profile is derived from them with a gradient check (too steep is an error
+   suggesting a longer road or explicit stairs), and `climb` is only an optional override. Order:
+   2D layout, then the route profile from features, then the terrain solve.
 3. Scenery: a margin outside the route (about 64 to 128 blocks), then the `edge` barrier.
 4. Erosion: the user prefers something cheap, since terrain cost interferes with iterating on a
    map. Plan: start with noise tricks that look eroded, add simulated erosion later as an
