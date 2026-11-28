@@ -34,6 +34,28 @@ composition only where it is *structural* (more or other volumes), not cosmetic.
    `ruined_chapel`) move into the example; `std/landforms.rml` keeps only real compositions, and
    the natives get plain names.
 
+9. **Attachments: exterior details as small components at shell marks** (more ambitious, still not
+   transformers). The shell generator exposes its meaningful outside spots as marks: each window,
+   each door, each wall run (`front_wall`, `side_wall`...), the eaves, the ridge, each floor's edge.
+   Exterior details are ordinary components placed `at=` those marks, adding blocks only in their own
+   box beside the shell, so they can't disturb its integrated look:
+
+   ```
+   <building>
+       <floor>...</floor>
+       <roof kind="gable"/>
+       <planter at="window" each chance={0.5}/>   // inverted stairs + pots under some windows
+       <woodshed at="side_wall"/>                 // today's `lean_to`
+       <gallery at="floor_edge"/>                 // the lighthouse balcony, on any floor
+       <chimney at="ridge"/>
+   </building>
+   ```
+
+   `each` places one at every matching mark. What the generator hard-codes today (planters,
+   woodshed, gallery, chimney, door hood) moves into `std/` as attachment components, and the
+   templates include them with today's odds, so the default look is unchanged. New details
+   (shutters, a porch, a hanging sign, a dormer) are a few lines of RML.
+
 A chapel is then `<building walls="stone" windows="arched">` with one tall floor, `<roof kind="steep"/>`
 and a tower `<wing>`: still one coherent shell, with different structure.
 
@@ -42,9 +64,26 @@ and a tower `<wing>`: still one coherent shell, with different structure.
 Renders in `out/` comparing v1 and v2 houses side by side: v2 must look at least as good. If a
 change makes buildings worse, it doesn't ship.
 
+## Wings: how they attach (brainstorm, 2026-11-29)
+
+| Building | Wing | Needs |
+|---|---|---|
+| Village church | bell tower at the front | `side="front" align="center"` |
+| L-shaped farmhouse | kitchen wing at the back | `side="back" align="end"` |
+| Inn with stable | single-story stable beside it | `side="left" align="end"` |
+| Manor | two side wings | `side="left"` + `side="right"`, `align="center"` |
+| Cathedral | transepts, apse, two front towers | centered sides, `side="back"`, and **corners** |
+| Castle keep | four corner towers | **corners**: `corner="front_left"`... |
+| Lighthouse | keeper's cottage | `side="left" align="start"` |
+| Mill | storehouse opening into the miller's room | **connect to a room**: `to="miller_room"` |
+
+So: `side` + `align="start|center|end"` (default center), `corner="..."` for towers, and
+`to="<room>"` when a wing must open into a particular room. No numeric offsets.
+
 ## Open questions
 
-1. `<roof>` as the top story: does it make sense for every roof kind (a flat roof with a parapet
-   is then a walkable story, which is nice for towers)?
-2. Wings: is `side="front|back|left|right"` plus an offset along the wall enough, or do wings
-   need to attach to a specific room's wall?
+1. ~~`<roof>` as the top story for every roof kind?~~ Yes (user).
+2. ~~Wings: side plus an offset?~~ Answered by the brainstorm above: `side` + `align`, `corner`,
+   `to="<room>"`; no offsets.
+3. Attachments that need more room than a small box (a porch spanning the front, a wraparound
+   gallery): measured by layout like a wing, or limited to what fits beside the shell?
