@@ -698,3 +698,32 @@ see §8):
   (`std/` is a reserved prefix resolved to the compiler's bundled folder).
 - Priority after the current batch: terrain and structures (the core hard part).
 
+2026-11-29, first full play-test of terrain + structures (user; **not yet applied** unless noted):
+- Terrain: edge barriers must look like part of the mountains, not walls; keep players in with
+  invisible barrier blocks where needed rather than sheer faces. `edge` also takes `"sea"`, and can
+  differ per area (a marsh wants `forest`, not cliffs). Sites must not demand absolute flatness,
+  and the map should leave more room so slopes up to mountains stay gentle (Emberwick cut away
+  a huge part of its hill). The route should wind naturally, not run straight. Slabs on sloped
+  roads only where the step is (not half the road). The road never digs into terrain.
+  Heights may be absolute or relative. The sea stack is reached by a bridge from a headland (not
+  a road climbing onto it), and should look less geometric (rule of cool: a lighthouse on a stack
+  is fine). The outer rim and partial locality are fine.
+- Quests: steps are **sequential by default**; `advance()` completes the active step. The quest
+  log must be visible (players should see their quests and current steps).
+- Runtime: dialogue a little faster; natural mob spawning off; custom items don't keep their base
+  item's use (you can drink "Lamp Oil"); written books readable; `<pickup>` implemented; NPCs that
+  shouldn't wander don't (Biscuit), and entity methods (`teleport_to`...) work; the finale works
+  (needs `choose`, entity events, entity methods).
+- Structures: finish the remaining placeholders (`thicket`...); fix stairs (no turning steps that
+  need a jump, never an entry facing a wall); notice text wraps instead of overflowing; the
+  chandler's counter must read the right way round (candles merged into it). `plaza` shape and
+  colours as enums. A function gives stair/slab variants of palette blocks (`stairs(palette.wall)`)
+  instead of a `form:` parameter. Lamplighter-specific parts (`valve_wheel`, `pipe_run`,
+  `ruined_chapel`) move out of std into the example. `walls=` stays an attribute (a wrapper risks
+  rigid rectangles). No "streets first". `<counter>` handles `at="behind"` for its children itself
+  if layout allows. Open design: compositional exteriors (`<building>` has too many exterior
+  specifics built in; `foundation=stilts` should be composable; the chapel doesn't read as one),
+  `<house>` children as extra contents of its rooms (default slot = living room, named slots for
+  the others), and whether `std/landforms.rml` earns its keep. See `docs/proposals/structures.md`.
+- Process: the user doesn't run `rmlc render`; renders meant for the user go in `out/`.
+
