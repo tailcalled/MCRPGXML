@@ -79,6 +79,8 @@ pub struct Shaped {
     pub slab: Grid<bool>,
     /// Bridge deck y (on road columns over a river), or [`NO_WATER`].
     pub deck: Grid<i32>,
+    /// The top of the forest barrier on a column of the band, or [`NO_WATER`].
+    pub wall: Grid<i32>,
     /// Distance from the playable strip (0 inside).
     pub strip: Grid<f32>,
     /// Where the barrier band starts for this column.
@@ -86,6 +88,9 @@ pub struct Shaped {
     /// Index into `areas` of the nearest area along the route, and the next one with a blend
     /// weight toward it (0..1).
     pub area_blend: Grid<(u8, u8, f32)>,
+    /// How much a column's surroundings are cliff-edged (0: forest, 1: cliffs); the barrier is
+    /// cliffs where this is at least a half.
+    pub cliffness: Grid<f32>,
     /// Site footprints (vegetation keeps off them).
     pub occupied: Grid<bool>,
     pub areas: Vec<AreaInfo>,
@@ -153,7 +158,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
 
     // --- The playable strip: room either side of the road, about as wide as the area but
     // opening into bays and narrowing between them, plus whatever stands beside the road.
-    let area_blend = blend_by_x(&base, &sk.areas);
+    let (area_blend, cliffness) = blend_by_x(&base, &sk.areas, &dr, noise::sub(seed, "borders"));
     let k_reach = noise::sub(seed, "reach");
     let mut inside = base.like(false);
     for (i, v) in inside.v.iter_mut().enumerate() {
@@ -196,9 +201,11 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         )
     };
     let edge_at = |i: usize| -> Edge {
-        let (a, b, t) = area_blend.v[i];
-        let pick = if t < 0.5 { a } else { b };
-        sk.areas.get(pick as usize).map_or(Edge::Forest, |a| a.edge)
+        if cliffness.v[i] >= 0.5 {
+            Edge::Cliffs
+        } else {
+            Edge::Forest
+        }
     };
 
     // --- Background targets, alpha-composited (later wins where it is strong).
@@ -222,28 +229,24 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let (fx, fz) = (x as f32, z as f32);
         let ds = strip.v[i];
         let d0 = band_start.v[i];
-        match edge_at(i) {
-            Edge::Cliffs => {
-                let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
-                let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
-                // Mountains rising at once behind the cliffs, gentler further up.
-                let t = ((ds - d0) / 70.0).clamp(0.0, 1.0);
-                let rise = 1.0 - (1.0 - t) * (1.0 - t);
-                let t = r + 3.0 + 5.0 * body + rise * (16.0 + 44.0 * crest);
-                over(&mut tgt, &mut wgt, i, t, smoothstep(d0 - 3.0, d0 + 1.0, ds));
-            }
-            Edge::Forest => {
-                let body = noise::eroded(k_hill, fx, fz, 70.0, 4) * 0.5 + 0.5;
-                let t = r + 1.0 + smoothstep(d0 + 4.0, d0 + 60.0, ds) * (6.0 + 16.0 * body);
-                over(
-                    &mut tgt,
-                    &mut wgt,
-                    i,
-                    t,
-                    0.7 * smoothstep(d0, d0 + 25.0, ds),
-                );
-            }
+        // Behind cliffs, mountains rising at once, gentler further up; behind a forest, wooded
+        // hills. The two blend where areas with different edges meet.
+        let c = cliffness.v[i];
+        let (mut t, mut a) = (0.0, 0.0);
+        if c > 0.0 {
+            let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
+            let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
+            let u = ((ds - d0) / 70.0).clamp(0.0, 1.0);
+            let rise = 1.0 - (1.0 - u) * (1.0 - u);
+            t += c * (r + 3.0 + 5.0 * body + rise * (16.0 + 44.0 * crest));
+            a += c * smoothstep(d0 - 3.0, d0 + 1.0, ds);
         }
+        if c < 1.0 {
+            let body = noise::eroded(k_hill, fx, fz, 70.0, 4) * 0.5 + 0.5;
+            t += (1.0 - c) * (r + 1.0 + smoothstep(d0 + 4.0, d0 + 60.0, ds) * (6.0 + 16.0 * body));
+            a += (1.0 - c) * 0.7 * smoothstep(d0, d0 + 25.0, ds);
+        }
+        over(&mut tgt, &mut wgt, i, t, a);
     }
     let seas: Vec<&Landform> = sk
         .landforms
@@ -430,6 +433,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     }
     let behind = grid::max_filter(&inner, 5);
     let k_cliff = noise::sub(seed, "cliff");
+    let mut wall = base.like(NO_WATER);
     for i in 0..w * d {
         let (ds, d0) = (strip.v[i], band_start.v[i]);
         if ds < d0 || ds > d0 + BAND_WIDTH || behind.v[i] == f32::MIN {
@@ -442,6 +446,13 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             let n = noise::fbm(k_cliff, x as f32, z as f32, 16.0, 2) * 0.5 + 0.5;
             let top = (behind.v[i] + CLIFF_RISE + CLIFF_CRAG * n * n).round() as i32;
             hi.v[i] = hi.v[i].max(top);
+        } else if !wet {
+            // Forest: undergrowth and trunks from the ground to well above anything walkable
+            // behind it (at least 4 blocks, and 3 above the land within reach).
+            let (x, z) = base.xz(i);
+            let n = noise::fbm(k_cliff ^ 1, x as f32, z as f32, 6.0, 2) * 0.5 + 0.5;
+            let top = (hi.v[i] + 4).max(behind.v[i].round() as i32 + 3) + (n * 3.5) as i32;
+            wall.v[i] = top;
         }
     }
 
@@ -457,9 +468,11 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         road,
         slab,
         deck,
+        wall,
         strip,
         band_start,
         area_blend,
+        cliffness,
         occupied,
         areas: sk.areas.clone(),
         sites: site_grounds,
@@ -494,10 +507,16 @@ fn ambient_levels(route: &[(i32, i32, i32)]) -> Vec<f32> {
 
 /// For each column: the area it belongs to along the route (by x), the next one, and how far
 /// it is toward the next (0 inside an area, ramping across the road between two).
-fn blend_by_x(base: &Grid<f32>, areas: &[AreaInfo]) -> Grid<(u8, u8, f32)> {
+fn blend_by_x(
+    base: &Grid<f32>,
+    areas: &[AreaInfo],
+    dr: &Grid<f32>,
+    key: u64,
+) -> (Grid<(u8, u8, f32)>, Grid<f32>) {
     let mut out = base.like((0u8, 0u8, 0.0f32));
     if areas.is_empty() {
-        return out;
+        let cliff = base.like(0.0f32);
+        return (out, cliff);
     }
     let mut order: Vec<usize> = (0..areas.len()).collect();
     order.sort_by_key(|&i| areas[i].min.0);
@@ -521,10 +540,36 @@ fn blend_by_x(base: &Grid<f32>, areas: &[AreaInfo]) -> Grid<(u8, u8, f32)> {
             res
         })
         .collect();
+    // How much each x is in a cliff-edged area, eased over the borders (for the scenery's
+    // shape, which may blend; the barrier itself is one or the other).
+    let cliff_x: Vec<f32> = per_x
+        .iter()
+        .map(|&(a, b, t)| {
+            let c = |k: u8| f32::from(u8::from(areas[k as usize].edge == Edge::Cliffs));
+            lerp(c(a), c(b), t)
+        })
+        .collect();
+    const EASE: usize = 24;
+    let n = cliff_x.len();
+    let cliff_x: Vec<f32> = (0..n)
+        .map(|k| {
+            let (lo, hi) = (k.saturating_sub(EASE), (k + EASE).min(n - 1));
+            cliff_x[lo..=hi].iter().sum::<f32>() / (hi - lo + 1) as f32
+        })
+        .collect();
+    // Away from the road the borders between areas wander (by up to `WANDER` blocks), so
+    // biomes and edges don't change along straight north-south lines.
+    const WANDER: f32 = 44.0;
+    let mut cliff = base.like(0.0f32);
     for (i, v) in out.v.iter_mut().enumerate() {
-        *v = per_x[i % base.w];
+        let (x, z) = base.xz(i);
+        let away = smoothstep(8.0, 40.0, dr.v[i]);
+        let shift = WANDER * away * noise::fbm(key, x as f32, z as f32, 56.0, 3);
+        let k = ((i % base.w) as i32 + shift.round() as i32).clamp(0, base.w as i32 - 1) as usize;
+        *v = per_x[k];
+        cliff.v[i] = cliff_x[k];
     }
-    out
+    (out, cliff)
 }
 
 /// Calls `f(index, x, z)` for every column within `reach` of a landform's footprint.
@@ -653,7 +698,8 @@ fn sea_distance(lf: &Landform, route: &[(i32, i32)], x: i32, z: i32, first: i32,
     };
     let (a, b) = (lf.min.0, lf.max.0);
     // Coves and points along the coast.
-    let wiggle = 12.0 * noise::fbm(lf.key ^ 1, x as f32, z as f32, 40.0, 3);
+    let far = (z - route_z(route, x)).abs() as f32;
+    let wiggle = (12.0 + 0.4 * far.min(60.0)) * noise::fbm(lf.key ^ 1, x as f32, z as f32, 40.0, 3);
     let s = if x < a && a > first {
         // Before the area: the shore curves away into the sea.
         let dx = (a - x) as f32;
@@ -679,8 +725,14 @@ fn wetland(
     k_pool: u64,
 ) {
     let level = lf.top as f32;
-    for_near(base, lf, 8, |i, x, z| {
-        let sd = rect_sd(lf, x, z) + wobble(lf, x, z, 5.0);
+    // Around a whole area the marsh spreads well beyond it, into the land on either side.
+    let (spread, wob) = if lf.wraps_area {
+        (22.0, 10.0)
+    } else {
+        (0.0, 4.0)
+    };
+    for_near(base, lf, 8 + spread as i32 + wob as i32, |i, x, z| {
+        let sd = rect_sd(lf, x, z) - spread + wobble(lf, x, z, wob);
         let f = 1.0 - smoothstep(-4.0, 6.0, sd);
         if f <= 0.0 {
             return;
@@ -703,19 +755,27 @@ fn basin(
     route: &[(i32, i32, i32)],
     base: &Grid<f32>,
 ) {
-    let (cx, _) = lf.centre();
+    let road_x = lf.centre().0;
     let road = route
         .first()
         .map(|&(x0, _, _)| {
-            let k = (cx as i32 - x0).clamp(0, route.len() as i32 - 1) as usize;
+            let k = (road_x as i32 - x0).clamp(0, route.len() as i32 - 1) as usize;
             route[k].2 / 2
         })
         .unwrap_or(LAND);
     let level = road - 2;
     let depth = lf.depth as f32;
     let half = ((lf.max.0 - lf.min.0).min(lf.max.1 - lf.min.1) as f32 / 2.0).max(2.0);
+    // An oval with a wandering shore, not the footprint's rectangle.
+    let (cx, cz) = lf.centre();
+    let (ax, az) = (
+        (lf.max.0 - lf.min.0) as f32 / 2.0 + 0.5,
+        (lf.max.1 - lf.min.1) as f32 / 2.0 + 0.5,
+    );
+    let small = ax.min(az);
     for_near(base, lf, 9, |i, x, z| {
-        let sd = rect_sd(lf, x, z) + wobble(lf, x, z, 2.0);
+        let (ex, ez) = ((x as f32 - cx) / ax, (z as f32 - cz) / az);
+        let sd = ((ex * ex + ez * ez).sqrt() - 1.0) * small + wobble(lf, x, z, 0.3 * small);
         if sd <= 0.0 {
             let bowl = smoothstep(0.0, half.min(2.0 + 2.0 * depth), -sd);
             h.v[i] = level as f32 - 1.0 - (depth - 1.0) * bowl;

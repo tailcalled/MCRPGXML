@@ -15,27 +15,32 @@
 //     <river/>                                    a river across the road, under a bridge
 
 // A broad, rounded hill whose top is `rise` blocks above the ordinary land.
-component hill(rise: int = 10, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) {
+component hill(rise: int = 10, size: Size? = none,
+          children: [Area | Site | Building | Prop | Entity] = []) {
     <plateau height={rise + 3} size={size}>{children}</plateau>
 }
 
 // A mountain: a summit `height` blocks above the sea, with long steep slopes.
-component mountain(height: int = 40, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) {
+component mountain(height: int = 40, size: Size? = none,
+          children: [Area | Site | Building | Prop | Entity] = []) {
     <peak height={height} size={size}>{children}</peak>
 }
 
 // A sea stack: a sheer rock column standing out of the shallows, `height` above the sea.
-component sea_stack(height: int = 20, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) {
+component sea_stack(height: int = 20, size: Size? = none,
+          children: [Area | Site | Building | Prop | Entity] = []) {
     <pillar height={height} size={size}>{children}</pillar>
 }
 
 // Marsh: low wet ground at the water's level, full of pools. Around an area it fills the area.
-component marsh(level: int = 1, children: [Area | Site | Building | Prop | Entity] = []) {
+component marsh(level: int = 1,
+          children: [Area | Site | Building | Prop | Entity] = []) {
     <wetland level={level}>{children}</wetland>
 }
 
 // A coast: the sea on one side of the road (`sea`), behind a wavering shoreline.
-component shore(sea: Side = Side.right, children: [Area | Site | Building | Prop | Entity] = []) {
+component shore(sea: Side = Side.right,
+          children: [Area | Site | Building | Prop | Entity] = []) {
     <sea toward={sea}>{children}</sea>
 }
 

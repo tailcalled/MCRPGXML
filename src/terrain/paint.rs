@@ -135,9 +135,11 @@ pub fn biome_at(s: &Shaped, i: usize) -> &str {
 }
 
 fn edge_of(s: &Shaped, i: usize) -> Edge {
-    let (a, b, t) = s.area_blend.v[i];
-    let pick = if t < 0.5 { a } else { b };
-    s.areas.get(pick as usize).map_or(Edge::Forest, |a| a.edge)
+    if s.cliffness.v[i] >= 0.5 {
+        Edge::Cliffs
+    } else {
+        Edge::Forest
+    }
 }
 
 /// How steep the land is around a column, smoothed over a 5x5 square: the height range
@@ -433,10 +435,19 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         if !land || s.occupied.v[i] {
             continue;
         }
-        let in_band = ds >= d0 && ds <= d0 + BAND_WIDTH;
         let forest_edge = edge_of(s, i) == Edge::Forest;
-        if in_band && forest_edge {
-            forest_wall(world, &b, x, top, z, s.seed)?;
+        if s.wall.v[i] != NO_WATER {
+            forest_wall(world, &b, x, top, s.wall.v[i], z, s.seed)?;
+            continue;
+        }
+        // In front of a forest wall, a fringe of low bushes (two blocks at most, so they never
+        // make a stair up the wall, which is at least four).
+        if forest_edge && ds >= d0 - 2.5 && ds < d0 && noise::unit(k_plant ^ 8, x, z) < 0.45 {
+            let h = 1 + (noise::hash(k_plant ^ 9, x, z) % 2) as i32;
+            world.fill(
+                BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, top + h, z)),
+                b.leaves[(noise::hash(k_plant ^ 10, x, z) % 2) as usize * 3],
+            )?;
             continue;
         }
         // Trees: one candidate per 4x4 cell, jittered.
@@ -617,18 +628,25 @@ fn forest_wall(
     b: &Blocks,
     x: i32,
     ground: i32,
+    top: i32,
     z: i32,
     seed: u64,
 ) -> Result<(), WorldError> {
     let k = noise::sub(seed, "forest_wall");
-    let n = noise::fbm(k, x as f32, z as f32, 6.0, 2) * 0.5 + 0.5;
-    let height = 4 + (n * 3.5) as i32;
+    let height = top - ground;
     let kind = if noise::unit(k ^ 7, x, z) < 0.35 {
         3
     } else {
         0
     };
-    let trunk = noise::unit(k ^ 9, x, z) < 0.18;
+    // Every so often a tree: its trunk rises through the thicket into a crown above it.
+    let trunk = noise::unit(k ^ 9, x, z) < 0.12;
+    let height = height
+        + if trunk {
+            2 + (noise::hash(k ^ 11, x, z) % 3) as i32
+        } else {
+            0
+        };
     let fill = if trunk { b.logs[kind] } else { b.leaves[kind] };
     world.fill(
         BlockBox::new(
@@ -638,7 +656,20 @@ fn forest_wall(
         fill,
     )?;
     if trunk {
-        world.set_block(BlockPos::new(x, ground + height + 1, z), b.leaves[kind])?;
+        let crown = ground + height;
+        for (dy, r) in [(-1i32, 2i32), (0, 2), (1, 1), (2, 1)] {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() == r && dz.abs() == r {
+                        continue;
+                    }
+                    let p = BlockPos::new(x + dx, crown + dy, z + dz);
+                    if world.get_block(p) == BlockId::AIR {
+                        world.set_block(p, b.leaves[kind])?;
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

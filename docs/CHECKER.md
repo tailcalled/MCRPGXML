@@ -23,7 +23,11 @@ where this file and the design disagree, the design wins and this file lists the
   force a registry. A component's declared kind (`-> Item`, `-> Prop`) is its root's expected
   type, so it decides too. Several registries fitting and nothing deciding (a component root
   without `-> Kind`) is an error suggesting the prefixed forms; attributes never decide. `<group>` is transparent: its children are
-  checked against what the group's parent expects.
+  checked against what the group's parent expects. Landforms (native elements of kind
+  `Landform`: `<pillar>`, `<wetland>`..., docs/TERRAIN.md) are transparent for kinds only: a
+  landform (and a component whose root is one, like `hill`) goes wherever what it holds may go,
+  while its own params and children (`[Area | Site | Building | Prop | Entity]`) are checked as
+  usual.
 - **Content model**: children go to `children` or to the param named by `slot=`, and must fit
   its type; text children only where `children: text`; required params must be given (as an
   attribute or a slot child); a component's kind is its root's kind, or `-> Kind`. Only a

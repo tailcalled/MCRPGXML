@@ -1,0 +1,47 @@
+// Landforms: a short walk past every standard landform (std/landforms.rml), for looking at
+// the terrain engine. `cargo run -- render examples/landforms/map.rml --out out/landforms`.
+//
+// The road climbs a hill to a hamlet, drops to a lake, crosses a marsh and a river, runs
+// through a forest-edged valley under a mountain, and ends on a coast at a sea stack.
+
+import "std/landforms.rml";
+
+component landforms() {
+    <map title="Landforms" edge="cliffs">
+        <area length={70} biome="meadow">
+            <hill rise={9}>
+                <chest/>
+                <villager name="Hamlet"/>
+                <hay_block/>
+            </hill>
+            <lake size={18x12}/>
+        </area>
+
+        <marsh>
+            <area length={60} biome="swamp" roughness={0.1}>
+                <chest side="left"/>
+                <oak_log side="right"/>
+            </area>
+        </marsh>
+
+        <area length={60} biome="forest" edge="forest">
+            <river width={5}/>
+            <chest side="left"/>
+        </area>
+
+        <area length={70} biome="taiga" roughness={0.6}>
+            <mountain height={30} side="left">
+                <lantern/>
+            </mountain>
+        </area>
+
+        <shore sea="right">
+            <area length={80} biome="stony_shore" roughness={0.5}>
+                <chest side="left"/>
+                <sea_stack height={18} side="right">
+                    <lantern/>
+                </sea_stack>
+            </area>
+        </shore>
+    </map>
+}

@@ -306,7 +306,7 @@ Different arrangements in one space are nested groups: in `dead_orchard`, a `<fe
 a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales.
 
 - **The map's route** never crosses itself, and everything off it is filled with the inherited
-  `edge` terrain (`mountains`, `sea_cliffs`). That keeps the map linear without invisible walls.
+  `edge` terrain (`forest` or `cliffs`, never mixed in one place). That keeps the map linear without invisible walls.
   Roads between areas are implied; `approach="boardwalk"` styles the road into an area.
 - **An `<area>` inside a site is a side path off it**: a corridor or path joins it to its parent,
   on its `side`. That's how dungeons get side rooms and how optional areas exist without breaking
@@ -343,6 +343,13 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   runtime state takes the union of its footprints in every state, so swapping variants later
   never overlaps a neighbour.
 - **No spatial constraints between distant elements** (user, 2026-11-27).
+- **Terrain comes from landforms** (docs/TERRAIN.md; design in docs/proposals/terrain.md). A
+  landform is a container whose children stand on its top, and its shape blends beyond its
+  footprint: `<hill rise={8}><village/></hill>`, `<sea_stack><lighthouse/></sea_stack>`,
+  `<marsh><area>...</area></marsh>` (std/landforms.rml, on native `plateau`, `peak`, `pillar`,
+  `basin`, `wetland`, `sea`, `ridge`, `channel`). The road's height follows the landforms beside
+  it (at most 1 block of climb per 3 of road). Areas set the ambience: `biome`, `roughness`, and
+  `edge` (`forest` or `cliffs`: what walls in the route beyond the playable strip).
 
 ## 9. State, events, reactivity
 
