@@ -61,7 +61,8 @@ enum Command {
     },
     /// Expand the map (components, params, properties, styles, templating) and print the
     /// instance tree, or the subtree at PATH, with where every value came from. Shows a few
-    /// levels by default; on a big map start with --summary, then --find, then one path.
+    /// levels by default; on a big map write it all to a file (--out) and search that, or
+    /// start with --summary, then --find, then one path.
     Explain {
         /// The root file, e.g. examples/tiny/map.rml
         file: PathBuf,
@@ -70,11 +71,19 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         seed: u64,
         /// Levels shown below the printed element: a number, or `all` (no limits at all).
-        #[arg(long, default_value_t = Depth::Levels(rml::expand::explain::DEFAULT_DEPTH))]
-        depth: Depth,
+        /// Default: 4, or `all` with --out.
+        #[arg(long)]
+        depth: Option<Depth>,
         /// List the paths of elements with this name (tag, component, ref or id), one per line.
         #[arg(long, conflicts_with = "summary")]
         find: Option<String>,
+        /// Structure only: one line per node with its tag, path, source line and kind.
+        #[arg(long, conflicts_with_all = ["summary", "find"])]
+        outline: bool,
+        /// Write the whole tree (or outline) to FILE, with no limits, and print only its size
+        /// and how to search it (Grep FILE for a name or path, then Read around the line).
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["summary", "find"])]
+        out: Option<PathBuf>,
         /// Count the nodes: in total, per kind, per component and per placeholder.
         #[arg(long)]
         summary: bool,
@@ -156,6 +165,8 @@ fn main() -> ExitCode {
             depth,
             find,
             summary,
+            outline,
+            out,
         } => {
             let checked = rml::check::check_path(&file);
             if checked.errors() > 0 {
@@ -175,15 +186,24 @@ fn main() -> ExitCode {
             let opts = explain::Options {
                 query: path.as_deref(),
                 depth: match depth {
-                    Depth::Levels(n) => Some(n),
-                    Depth::All => None,
+                    Some(Depth::Levels(n)) => Some(n),
+                    Some(Depth::All) => None,
+                    None if out.is_some() => None,
+                    None => Some(explain::DEFAULT_DEPTH),
                 },
                 file: &file_text,
+                outline,
             };
             let result = if summary {
                 explain::summary(&exp, opts.query)
             } else if let Some(name) = &find {
                 explain::find(&exp, opts.query, name)
+            } else if let Some(out) = &out {
+                explain::explain(&exp, &checked.program.sources, &opts).and_then(|text| {
+                    let shown = out.display().to_string();
+                    std::fs::write(out, &text).map_err(|e| format!("cannot write {shown}: {e}"))?;
+                    explain::out_summary(&exp, &opts, &text, &shown)
+                })
             } else {
                 explain::explain(&exp, &checked.program.sources, &opts)
             };

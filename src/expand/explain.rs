@@ -17,6 +17,11 @@
 //! node. Whatever is cut is replaced by one line saying how many nodes it holds and the
 //! command that shows them. [`find`] lists matching paths and [`summary`] counts nodes, for
 //! finding one's way around a big map first.
+//!
+//! For more than a small subtree, `--out FILE` writes everything (no limits) to a file and
+//! prints only [`out_summary`]: an agent Greps the file for a name or path and Reads around
+//! the hit. [`Options::outline`] prints the structure only: one line per node with its tag,
+//! path, source line and kind, no attributes.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -29,6 +34,8 @@ use crate::syntax::source::{SourceMap, Span};
 pub const DEFAULT_DEPTH: usize = 4;
 /// Children shown per node when the depth is limited; the rest become one summary line.
 pub const MAX_CHILDREN: usize = 25;
+/// Characters of a text node `--outline` shows.
+pub const OUTLINE_TEXT: usize = 40;
 /// Most lines `--find` prints.
 pub const MAX_FOUND: usize = 100;
 /// Most rows per section of `--summary`.
@@ -43,6 +50,8 @@ pub struct Options<'o> {
     pub depth: Option<usize>,
     /// The root file as the user gave it, for the `rmlc explain <file> <path>` hints.
     pub file: &'o str,
+    /// Structure only: a line per node (tag, path, source line, kind), no attributes.
+    pub outline: bool,
 }
 
 impl Options<'_> {
@@ -52,6 +61,7 @@ impl Options<'_> {
             query: None,
             depth: None,
             file,
+            outline: false,
         }
     }
 }
@@ -63,6 +73,7 @@ pub fn explain(exp: &Expansion, sources: &SourceMap, opts: &Options) -> Result<S
         sources,
         depth: opts.depth,
         file: opts.file,
+        outline: opts.outline,
     };
     Ok(found
         .iter()
@@ -73,6 +84,32 @@ pub fn explain(exp: &Expansion, sources: &SourceMap, opts: &Options) -> Result<S
         })
         .collect::<Vec<_>>()
         .join("\n"))
+}
+
+/// What `--out FILE` prints instead of the tree: how big the file is and how to search it.
+/// `text` is what was written to `out` (from [`explain`] with the same options).
+pub fn out_summary(
+    exp: &Expansion,
+    opts: &Options,
+    text: &str,
+    out: &str,
+) -> Result<String, String> {
+    let nodes: usize = select(exp, opts.query)?.into_iter().map(count).sum();
+    let what = if opts.outline { "outline" } else { "tree" };
+    let lines = text.lines().count();
+    let mut s = format!("wrote the {what} to {out}: {lines} lines, {nodes} nodes\n");
+    let _ = writeln!(
+        s,
+        "Grep {out} for a component or tag (`<wayshrine`) or a path segment (`/wayshrine`), then \
+         Read around the matching line (offset = line number, limit = a few dozen)."
+    );
+    let _ = writeln!(
+        s,
+        "Each element line ends in `// <full path> · file:line · kind`; `rmlc explain {} <path>` \
+         shows that subtree alone.",
+        opts.file
+    );
+    Ok(s)
 }
 
 /// The roots `query` selects (or the whole tree), or an error naming close paths.
@@ -131,6 +168,7 @@ pub fn render(root: &Instance, sources: &SourceMap) -> String {
         sources,
         depth: None,
         file: "",
+        outline: false,
     }
     .node(&mut out, root, 0, true);
     out
@@ -293,11 +331,36 @@ struct Renderer<'r> {
     sources: &'r SourceMap,
     depth: Option<usize>,
     file: &'r str,
+    outline: bool,
 }
 
 impl Renderer<'_> {
     fn hint(&self, path: &Path) -> String {
-        format!("rmlc explain {} {path}", self.file)
+        let flag = if self.outline { " --outline" } else { "" };
+        format!("rmlc explain {} {path}{flag}", self.file)
+    }
+
+    /// `--outline`: `<tag ref=.. id=.. slot=..>  // path · file:line · kind`, then the children.
+    fn outline_node(&self, out: &mut String, n: &Instance, depth: usize) {
+        indent(out, depth);
+        let notes = vec![
+            n.path.to_string(),
+            location(self.sources, n.span),
+            kind_text(n),
+        ];
+        let head = match &n.kind {
+            // Text is no element: a short preview instead of `<text>` (so a Grep for a tag
+            // does not hit it, and one for a line of dialogue does).
+            Kind::Text(Value::Text(t)) => {
+                let short: String = t.chars().take(OUTLINE_TEXT).collect();
+                let more = if short.len() < t.len() { "…" } else { "" };
+                format!("{}{more}", quote(&short))
+            }
+            Kind::Text(v) => format!("{{{v}}}"),
+            _ => head(n),
+        };
+        let _ = writeln!(out, "{head}{}", comment(&notes));
+        self.children(out, n, &n.children, depth + 1);
     }
 
     /// The children of `n` at `level` (relative to the printed root): all of them, or a
@@ -341,6 +404,9 @@ impl Renderer<'_> {
     }
 
     fn node(&self, out: &mut String, n: &Instance, depth: usize, is_root: bool) {
+        if self.outline {
+            return self.outline_node(out, n, depth);
+        }
         let sources = self.sources;
         match &n.kind {
             Kind::Text(v) => {
@@ -385,13 +451,7 @@ impl Renderer<'_> {
 
         // <tag ref=".." id=".." slot="..">  // path · file:line · kind
         indent(out, depth);
-        let mut head = format!("<{}", n.tag);
-        for (k, v) in [("ref", &n.ref_name), ("id", &n.id), ("slot", &n.slot)] {
-            if let Some(v) = v {
-                let _ = write!(head, " {k}=\"{v}\"");
-            }
-        }
-        head.push('>');
+        let head = head(n);
         let mut notes = vec![n.path.to_string(), location(sources, n.span)];
         match &n.kind {
             Kind::Component { build: true, .. } => {
@@ -448,6 +508,18 @@ impl Renderer<'_> {
         }
         self.children(out, n, &n.children, inner);
     }
+}
+
+/// `<tag ref=".." id=".." slot="..">`.
+fn head(n: &Instance) -> String {
+    let mut head = format!("<{}", n.tag);
+    for (k, v) in [("ref", &n.ref_name), ("id", &n.id), ("slot", &n.slot)] {
+        if let Some(v) = v {
+            let _ = write!(head, " {k}=\"{v}\"");
+        }
+    }
+    head.push('>');
+    head
 }
 
 fn attr(out: &mut String, a: &Attr, depth: usize) {
