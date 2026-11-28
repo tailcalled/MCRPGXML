@@ -832,6 +832,21 @@ impl<'a> Expander<'a> {
                             Some(v) => v.to_text(),
                             None => return Flow::Abort,
                         };
+                        if crate::layout::spots::is_reserved(&name) {
+                            // `at="center"` means the layout's own spot, so a mark of that
+                            // name could never be reached.
+                            self.diags.push(
+                                Diagnostic::error(
+                                    a.span,
+                                    format!("`{name}` is a reserved spot name: a mark can't use it"),
+                                )
+                                .note(format!(
+                                    "layouts offer these spots themselves: {}; give the mark another name",
+                                    crate::layout::spots::list(crate::layout::spots::reserved())
+                                )),
+                            );
+                            return Flow::Abort;
+                        }
                         run.out.marks.insert(name, pos);
                     }
                 }

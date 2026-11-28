@@ -9,7 +9,7 @@ use crate::realize::Realized;
 use crate::syntax::diag::Severity;
 
 /// Runs the whole pipeline on a one-file program and hands the layout and world to `f`.
-fn with_world(src: &str, seed: u64, f: impl FnOnce(&Layout<'_>, &Realized, &Builds)) {
+pub(super) fn with_world(src: &str, seed: u64, f: impl FnOnce(&Layout<'_>, &Realized, &Builds)) {
     let checked = check_str(src);
     assert_eq!(
         checked.errors(),
@@ -28,7 +28,7 @@ fn with_world(src: &str, seed: u64, f: impl FnOnce(&Layout<'_>, &Realized, &Buil
     f(&l, &r, &builds)
 }
 
-fn node<'a, 't>(l: &'a Layout<'t>, suffix: &str) -> &'a Placed<'t> {
+pub(super) fn node<'a, 't>(l: &'a Layout<'t>, suffix: &str) -> &'a Placed<'t> {
     l.root
         .walk()
         .into_iter()
@@ -36,11 +36,11 @@ fn node<'a, 't>(l: &'a Layout<'t>, suffix: &str) -> &'a Placed<'t> {
         .unwrap_or_else(|| panic!("no node ending in {suffix}"))
 }
 
-fn block_at(r: &Realized, p: BlockPos) -> String {
+pub(super) fn block_at(r: &Realized, p: BlockPos) -> String {
     r.world.block_state(r.world.get_block(p)).to_string()
 }
 
-fn errors(l: &Layout<'_>) -> Vec<String> {
+pub(super) fn errors(l: &Layout<'_>) -> Vec<String> {
     l.diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -209,6 +209,7 @@ fn four_quarter_turns_are_the_identity_for_a_laid_out_tree() {
         rng: Rng::new(0),
         diags: Vec::new(),
         fallbacks: BTreeMap::new(),
+        placeholder_spots: BTreeMap::new(),
         warned: Default::default(),
     };
     let group = root
@@ -229,7 +230,7 @@ fn four_quarter_turns_are_the_identity_for_a_laid_out_tree() {
     assert_eq!(before, after);
 }
 
-const HUT: &str = "component hut(children: [Prop | Entity] = []) {\n\
+pub(super) const HUT: &str = "component hut(children: [Prop | Entity] = []) {\n\
     <group>{children}</group>\n\
     fn build(box: Box) {\n\
         for x in 0..5 { for z in 0..4 { box.set(x, 0, z, \"oak_planks\"); } }\n\

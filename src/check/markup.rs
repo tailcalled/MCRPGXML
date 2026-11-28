@@ -509,7 +509,7 @@ impl<'a> Checker<'a> {
                     sp.span,
                     "an element written as a value can't spread `..rest`",
                 )
-                .note("a component forwards its attributes to one element of its markup"),
+                .note("a component forwards its attributes to elements of its own markup, not to values"),
             );
         }
         for a in &el.attrs {
@@ -806,14 +806,9 @@ impl<'a> Checker<'a> {
                 .children
                 .iter()
                 .any(|c| !matches!(c, Node::Element(e) if self.tables[file.0 as usize].child_slots.get(&e.id).is_some_and(|s| s != "children")));
-            // On the element a component spreads its `..rest` onto, the forwarded params come
+            // On an element a component spreads its `..rest` onto, the forwarded params come
             // from the component's use (and are required there instead).
-            let spread_here = self
-                .env
-                .comp(info.owner)
-                .rest
-                .as_ref()
-                .is_some_and(|r| r.spread == Some(ElementRef { file, node: el.id }));
+            let spread_here = self.spreads_onto(info.owner, ElementRef { file, node: el.id });
             let from_use: Vec<String> = if spread_here {
                 self.forwarded_names(info.owner)
             } else {
@@ -838,7 +833,7 @@ impl<'a> Checker<'a> {
                         Diagnostic::error(
                             el.name.span,
                             format!(
-                                "`<{}>` is missing `{}` (`{shown}`), which it forwards to its `{}` and has no default",
+                                "`<{}>` is missing `{}` (`{shown}`), which it forwards to its {} and has no default",
                                 el.name.text(),
                                 p.name,
                                 fwd.target
@@ -1128,16 +1123,13 @@ impl<'a> Checker<'a> {
                 self.check_attr_value(sc, a, &p.ty);
                 return;
             }
-            if let Some((_, tag)) = fwd.blocked.iter().find(|(n, _)| n == name) {
-                let tag = tag.clone();
+            if let Some((_, why)) = fwd.refused.iter().find(|(n, _)| n == name) {
+                let why = why.clone();
                 let note = self.params_note(sig);
                 self.error(
                     Diagnostic::error(
                         a.name.span,
-                        format!(
-                            "`<{}>` can't take `{name}`: it sets `{name}` on its `<{tag}>` itself",
-                            el.name.text()
-                        ),
+                        format!("`<{}>` can't take `{name}`: {why}", el.name.text()),
                     )
                     .note(note),
                 );

@@ -12,6 +12,8 @@
 //!   heads east; `right` south; `center` and `across` on it), and unsided children that
 //!   are containers (sites, placeholders, nested areas), alternating left and right. Each
 //!   starts no earlier than the one before, so source order is route order;
+//!   Things `at="road_entry"` come first and things `at="road_exit"` last, at the very end
+//!   of the area (both across the road, unless they say `side`);
 //! - **anchored**: loose props (blocks, `build` props, entities) with `at="center"`,
 //!   `"edge"` or `"corner"`, at the free spot nearest that place;
 //! - **scattered**: the other loose props, at random free spots off the road.
@@ -23,10 +25,12 @@
 //! the left side (north) a half turn, the right side (south) not at all, `center` and
 //! `across` a quarter turn anticlockwise (front west, towards whoever arrives along the road,
 //! so an `across` gate spans the road). Loose props face the road from whichever side they
-//! landed on. `facing` overrides it; children at a mark (`at="hearth"`) face the way the
+//! landed on. `facing` overrides it (a direction, or a spot to look at: `center`,
+//! `road_entry`, `road_exit`, a mark); children at a mark (`at="hearth"`) face the way the
 //! marking prop does.
 
 use super::pack::{GAP, MAX_GROW, Occupancy, bounds_of};
+use super::spots::{self, Point};
 use super::{Item, Kid, Measurer, Side, Size3, Thing, marks};
 use crate::expand::Instance;
 use crate::syntax::diag::Diagnostic;
@@ -51,16 +55,25 @@ const JOG: i32 = 10;
 /// An `<area>` (or a nested map) with its children.
 pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'t>>) -> Item<'t> {
     let fixed_len = m.attrs.int(inst, "length").filter(|n| *n > 0);
-    let (kids, at_marks) = marks::split(m, kids, None);
-    // Sort the children into lanes, anchors and scatter, keeping their order.
+    let (kids, at_marks) = marks::split(m, inst, kids, &spots::ROUTE, None);
+    // Sort the children into lanes, anchors and scatter, keeping their order. Things at the
+    // road's ends go along it too, first (`road_entry`) or last (`road_exit`).
     let mut along: Vec<(Side, Item<'t>)> = Vec::new();
+    let mut entry: Vec<(Side, Item<'t>)> = Vec::new();
+    let mut exit: Vec<(Side, Item<'t>)> = Vec::new();
     let mut anchored: Vec<(String, Item<'t>)> = Vec::new();
     let mut loose: Vec<Item<'t>> = Vec::new();
     let mut alternate = 0;
     for k in kids {
+        let at = m.placement(&k, "at");
+        let end = at
+            .as_deref()
+            .filter(|a| ["road_entry", "road_exit"].contains(a))
+            .map(str::to_string);
         let side = m.placement(&k, "side").and_then(|s| Side::parse(&s));
         let side = match side {
             Some(s) => Some(s),
+            None if end.is_some() => Some(Side::Across),
             None if !k.loose => {
                 let s = if alternate % 2 == 0 {
                     Side::Left
@@ -88,8 +101,12 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             (None, None) => k,
         };
         match side {
-            Some(s) => along.push((s, k)),
-            None => match m.placement(&k, "at") {
+            Some(s) => match end.as_deref() {
+                Some("road_entry") => entry.push((s, k)),
+                Some(_) => exit.push((s, k)),
+                None => along.push((s, k)),
+            },
+            None => match at {
                 Some(at) if ["center", "edge", "corner"].contains(&at.as_str()) => {
                     anchored.push((at, k))
                 }
@@ -97,6 +114,10 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             },
         }
     }
+
+    let n_exit = exit.len();
+    let along: Vec<(Side, Item<'t>)> = entry.into_iter().chain(along).chain(exit).collect();
+    let first_exit = along.len() - n_exit;
 
     // Width: the deepest side lane decides.
     let depth = |s: &[Side]| {
@@ -190,8 +211,9 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         let width = 2 * half + 1;
         let mut occ = Occupancy::new(len, width);
         occ.mark(0, half - ROAD_HALF, len, 2 * ROAD_HALF + 1);
-        for ((side, item), &x) in along.iter().zip(&lane_x) {
+        for (i, ((side, item), &x)) in along.iter().zip(&lane_x).enumerate() {
             let z = lane_z(*side, half, item.size.d);
+            let x = x + if i >= first_exit { len - needed } else { 0 };
             occ.mark(x, z, item.size.w, item.size.d);
         }
         spots.clear();
@@ -264,8 +286,10 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
 
     let width = 2 * half + 1;
     let mut kids: Vec<Kid<'t>> = Vec::new();
-    for ((side, item), x) in along.into_iter().zip(lane_x) {
+    for (i, ((side, item), x)) in along.into_iter().zip(lane_x).enumerate() {
         let z = lane_z(side, half, item.size.d);
+        // The things at `road_exit` move to the very end of the area.
+        let x = x + if i >= first_exit { len - needed } else { 0 };
         kids.push(Kid {
             dx: x,
             dy: 0,
@@ -293,7 +317,25 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             item,
         });
     }
-    marks::place(m, inst, &mut kids, at_marks, Some((len, width)));
+    marks::place(
+        m,
+        inst,
+        &mut kids,
+        at_marks,
+        &spots::ROUTE,
+        Some((len, width)),
+    );
+    let builtin = vec![
+        Point {
+            name: "center".into(),
+            x2: len,
+            z2: width,
+        },
+        Point::cell("road_entry", 0, half),
+        Point::cell("road_exit", len - 1, half),
+    ];
+    let points = spots::points(m, &kids, builtin);
+    spots::face(m, inst, &mut kids, &spots::ROUTE, &points, None);
     let (s, y0) = bounds_of(&kids);
     Item {
         inst,

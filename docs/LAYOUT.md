@@ -95,7 +95,9 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
   north, `right` south, `center` and `across` on the road), and unsided children that are
   containers (sites, placeholders, nested areas), alternating left and right. Each starts no
   earlier than the one before it; consecutive things on one side keep 2 blocks apart, and
-  `center`/`across` take the whole width;
+  `center`/`across` take the whole width. Things `at="road_entry"` go first and things
+  `at="road_exit"` last, moved to the very end of the area (2 blocks from its east edge, even
+  with a fixed `length`); both stand across the road (`side="across"`) unless they say `side`;
 - **anchored**: loose props (blocks, `build` props, entities) with `at="center"` (beside the road
   at mid-length), `"edge"` or `"corner"`, at the free spot nearest that place;
 - **scattered**: other loose props, at random free spots off the road, a block apart.
@@ -124,9 +126,9 @@ west, Minecraft's `CLOCKWISE_90` sense); a thing turned by `t` faces `t.dir("nor
   mark faces the way the marking build faces.
 - **In other containers** (groups with a layout, placeholders, components with several
   children): children face the parent's front (no turn of their own), and turn with the parent.
-- **`facing`** overrides it: `road` (the default), `away` (half round from the default), or
-  `north`/`east`/`south`/`west` in the parent's frame (for an area's children, the world).
-  Other values are a warning and the automatic choice is used.
+- **`facing`** overrides it: `road` (the default), `away` (half round from the default),
+  `north`/`east`/`south`/`west` in the parent's frame (for an area's children, the world), or
+  a spot to look at (below, "Named spots").
 - **Realize** turns what it draws: block states through `version::block_states::rotate`
   (`facing`, `axis`, the 16-step `rotation` of signs, banners and skulls, the four side
   properties of fences, walls, panes, vines and redstone, jigsaw/crafter `orientation`, rail
@@ -138,33 +140,56 @@ west, Minecraft's `CLOCKWISE_90` sense); a thing turned by `t` faces `t.dir("nor
   checked against the block's own list. Build blocks and marks move by `Turn::cell` inside the
   footprint, entities get the yaw of their front, and marker signs turn too.
 
-### `at`: named spots
+### Named spots
 
-`at="hearth"` stands an element on the `box.mark("hearth", ...)` of a `build` in its parent:
-the parent's own build (a component with both markup and `fn build`), or any build laid out
-among the parent's children (a sibling: `<hut/><villager at="porch"/>`). The element's
+`at=` and `facing=` name spots of the parent (user decision 2026-11-29). There are two kinds.
+
+**Marks.** `at="hearth"` stands an element on the `box.mark("hearth", ...)` of a `build` in its
+parent: the parent's own build (a component with both markup and `fn build`), or any build laid
+out among the parent's children (a sibling: `<hut/><villager at="porch"/>`). The element's
 footprint is centred on the mark, at the mark's height, after the build is turned, and it faces
 the way the build faces. It may stand inside the build's footprint (the overlap check allows
-it); two things at one mark are an error.
+it); two things at one mark are an error. In an area, a child at a mark is kept inside the
+area's footprint.
 
-- `center`, `edge` and `corner` are the area's anchors; `wall`, `behind`, `door`, `floor` are
-  `anchor`-layout anchors (not implemented: ignored). They are never marks.
-- An unknown mark is an error listing the marks the parent offers (and the anchors). Inside a
-  placeholder, which marks nothing until it is defined, it's a warning and the element is
-  packed loosely with the placeholder's other children.
-- In an area, a child at a mark is kept inside the area's footprint.
+**Built-in spots** are offered by the parent's layout itself. They are declared per layout in
+`layout/spots.rs`, which every message about spots reads:
 
-**How it worked out** (the user asked for an honest account). It is simple (one module,
-`layout/marks.rs`) and works where the spot is a real point of a generated prop (tested: a villager at a
-hut's hearth, turned with the hut; it would equally put a page on a chapel's altar). In the lamplighter draft, though, *none* of the
-mark-style `at`s resolve yet: `hearth` (stilt_hut), `altar` (ruined_chapel), `anvil` (smithy),
-`bed` (cottage) and `road_exit` (village) all sit in placeholders, so they're warnings. Of
-those, `road_exit` doesn't fit the model: it is a spot of the village's road, not of any build,
-so it would need layouts to offer marks too (open question 9). `behind` (Mira behind her
-counter) is relative to a sibling, which neither marks nor anchors express. And anchors and
-marks share one namespace, so a mark named `door` or `center` can never be reached by `at`.
-The examples don't yet have a component that is both markup and `build`, the main case marks
-are for.
+| parent | `at` | `facing` (points) |
+|---|---|---|
+| `<area>` (`route`) | `center`, `edge`, `corner`, `road_entry`, `road_exit` | `center` (the area's middle), `road_entry`, `road_exit` (the ends of its road) |
+| `anchor` layout (`<room>`) | `center`, `edge`, `corner`, `wall`, `floor`, `door`, `behind` | `center`, `door` |
+| any other container (`pack`, `grid`, `stack`, `scatter`, a component's children) | none | `center` (the middle of its children) |
+| `<map>`, a placeholder | none | none |
+
+The `anchor` layout isn't implemented, so its spots are accepted and ignored (its own warning
+says it packs instead). Every built-in name is **reserved**: `box.mark("center", ...)` is an
+error that lists the reserved names, since `at="center"` would never reach the mark.
+
+**`facing` a spot** turns the thing, once its parent has placed it, to look at a point: the
+quarter turn whose front points most toward it. It turns in place, so a thing that isn't
+square only turns half round (a quarter turn would change its footprint and could overlap a
+neighbour); ties keep the automatic direction. The words `road`, `away` and the compass
+directions are read as directions first.
+
+**Messages.** An unknown mark for `at` is an error listing the marks the parent offers and its
+built-in spots; an unknown spot for `facing` is an error listing the directions and the point
+spots; a built-in name the parent doesn't offer (`at="wall"` in an area) and `facing` a
+stretch (`facing="edge"`) are warnings, and the automatic place or direction is used. Inside a
+**placeholder**, which offers nothing until it is defined, a mark is a warning per element and
+the built-in spots named inside it are one warning per placeholder ("`plaza` is a placeholder
+..., so it offers no spots: its children at (or facing) `center`, `edge` use the automatic
+place and direction"); the element is packed loosely with the placeholder's other children.
+
+**How it worked out** (the user asked for an honest account). Marks are simple (one module,
+`layout/marks.rs`) and work where the spot is a real point of a generated prop (tested: a
+villager at a hut's hearth, turned with the hut; it would equally put a page on a chapel's
+altar). Built-in spots fix the cases marks couldn't express: `road_exit` (a spot of the
+village's road, not of any build) and `facing="center"`. In the lamplighter draft, though,
+nearly all of them still sit in placeholders (`village`, `plaza`, `chamber`, `counter`), so
+they're warnings; `behind` (Mira behind her counter) is relative to a sibling, which the
+`anchor` layout will have to define. The examples don't yet have a component that is both
+markup and `build`, the main case marks are for.
 
 ### Reactive footprints
 
@@ -241,6 +266,11 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
   turns of a laid-out tree are the identity; `at` at a parent's mark and at a sibling's mark
   (after rotation, facing the way the build faces); unknown marks list the offered ones, and
   placeholders warn; a reactive `{% if %}` and a reactive build reserve their largest variant.
+- `layout/spot_tests.rs` and `layout/spots.rs`: `road_entry`/`road_exit` at the ends of an
+  area's road (across it, or in their `side`'s lane; with and without `length`); `facing` the
+  road's ends, a sibling's mark and a group's middle (entity yaw and chest state included);
+  hand-worked turns toward a point (square and not); unknown and unusable spots list what is
+  offered; one warning per placeholder; `box.mark` with a reserved name is an error.
 - `layout/tests.rs`: no overlaps and every leaf inside its area (several seeds); areas in route
   order and a road that only advances east; sided children keep order and sides; scattered props
   stay off the road; build props measured from their blocks; determinism and seeding; editing one
@@ -255,14 +285,14 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 ## Limits (v0)
 
 - Flat ground; `edge`, `relief`, `water`, `underground`, `approach` and `path` are ignored.
-- Turns only in quarter steps, and areas never turn. `facing` doesn't take targets (`center`,
-  `door`, a mark).
+- Turns only in quarter steps, and areas never turn. `facing` a spot turns a non-square thing
+  only half round.
 - Nested areas sit beside the road like any other child; nothing connects them (no side path).
 - Only the initial state is drawn; reactive things reserve room for their other variants, but a
   reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
   `side`s), and only boolean reads of a build are tried both ways.
-- `at` knows the area anchors `center`, `edge`, `corner` and the marks of builds; the `anchor`
-  layout's `wall`, `behind`, `door`, `floor` are ignored.
+- `at` knows an area's `center`, `edge`, `corner`, `road_entry`, `road_exit` and the marks of
+  builds; the `anchor` layout's spots are ignored.
 - A `build` component without markup drops the children it is given (nowhere to put them).
 - Written books get no pages; villagers no profession; spawners and pickups are markers.
 
@@ -276,7 +306,7 @@ Each with the narrowest reading implemented now.
    one side, alternating for everything, or scatter for everything?
 2. **`at` names things that don't exist yet.** **Decided (user, 2026-11-29):** `at="hearth"`
    names a `box.mark` of the parent; keep it only if it works out cleanly. **Implemented**
-   ("`at`: named spots", with an honest account of where it worked).
+   ("Named spots", with an honest account of where it worked).
 3. **Orientation.** **Decided (user, 2026-11-29):** layout turns `build` boxes and components
    automatically to face the road; they're written facing forward. **Implemented** ("Facing":
    forward is the -z side; block states, marks, entity yaw and footprints turn; `facing`
@@ -298,11 +328,9 @@ Each with the narrowest reading implemented now.
 8. **`box.clear`** removes a block the build placed. Once terrain exists, a build may want to
    carve (a tunnel mouth, a cellar): should `clear` place air over the terrain instead, or should
    carving be its own call?
-9. **Spots that aren't marks.** `<gate at="road_exit">` in a village names a spot of the
-   village's *road*, which no `build` marks; `<villager at="behind">` (behind the counter) is
-   relative to a sibling; `facing="door"` and `facing="center"` name targets to look at. Should
-   layouts offer named spots too (a route's `road_exit`, a room's `door`), and should `facing`
-   accept a spot to face? Implemented: none of these (warnings, automatic choice).
-10. **Marks and anchors share `at`.** A mark called `door` or `center` can't be reached, because
-    `at` reads those as anchors. Reserve the anchor names (an error in `box.mark`), or spell
-    anchors differently?
+9. **Spots that aren't marks.** **Decided (user, 2026-11-29):** layouts and native elements
+   offer named spots of their own beside marks, and `facing` accepts a spot to face.
+   **Implemented** ("Named spots": an area's `road_entry`/`road_exit`, `center` to face in any
+   container; the `anchor` layout's spots wait for that layout).
+10. **Marks and anchors share `at`.** **Decided (user, 2026-11-29):** the built-in spot names
+    are reserved. **Implemented**: `box.mark` with one is an error listing them.

@@ -173,7 +173,7 @@ pub struct Component {
     pub id: NodeId,
     pub name: Ident,
     pub params: Vec<Param>,
-    /// `..rest` after the params: attributes forwarded to one element of the markup.
+    /// `..rest` after the params: attributes forwarded to elements of the markup.
     pub rest: Option<RestParam>,
     /// The declared kind (`-> Prop`), for components without markup.
     pub kind: Option<Type>,
@@ -194,7 +194,7 @@ pub struct Param {
 }
 
 /// `..name`, the last param of a component: the attributes of a use that the component
-/// forwards, unopened, to the one element of its markup that spreads them (`{..name}`).
+/// forwards, unopened, to each element of its markup that spreads them (`{..name}`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct RestParam {
     pub id: NodeId,

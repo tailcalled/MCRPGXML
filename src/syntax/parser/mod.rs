@@ -417,7 +417,7 @@ impl<'t, 'd> Parser<'t, 'd> {
         if let Some(r) = rest {
             self.error(
                 Diagnostic::error(r.span, format!("only a component can take `..{}`", r.name.name))
-                    .note("`..rest` forwards a component's extra attributes to one element of its markup; functions, handlers and natives take named params only"),
+                    .note("`..rest` forwards a component's extra attributes to elements of its markup; functions, handlers and natives take named params only"),
             );
         }
         Ok(params)

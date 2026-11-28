@@ -178,7 +178,7 @@ Component members, after the markup:
 Params with defaults are optional. Defaults may be random (`height: int = 3~5`): one pick per placed instance.
 
 **Forwarding attributes** (user decision 2026-11-29). A component may end its params with
-`..rest` and spread it onto **one** element of its markup:
+`..rest` and spread it onto elements of its markup (any number of them):
 
 ```
 component workshop(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
@@ -191,19 +191,22 @@ component workshop(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
 ```
 
 - `rest` is opaque: it can only be spread (`{..rest}` among an element's attributes), never
-  read, passed or changed. It must be spread exactly once, outside any `{% for %}`. Forwarding
-  is opt-in, so a component is encapsulated unless it says otherwise.
-- Its type is the target element's own params minus the component's (the target may be a
-  native element, a vanilla element or another component, whose own `..rest` chains through).
+  read, passed or changed. It may be spread any number of times, inside `{% for %}` too; each
+  target gets a copy of every forwarded value. Forwarding is opt-in, so a component is
+  encapsulated unless it says otherwise.
+- Its type is the params **every** target accepts (with the same type), minus the component's
+  own (a target may be a native element, a vanilla element or another component, whose own
+  `..rest` chains through).
   It never carries `children` (children go to the component's `children`), `style`, the
   fixed and placement attributes (`ref id slot layout side at weight...`) or inherited
   properties: those already apply where the component is placed. Slot children aren't
   forwarded either: only attributes.
 - At a use, an attribute that is neither a param, a placement nor an inherited property must
   be a forwarded param; a misspelt one is an error suggesting the target's params. A forwarded
-  param without a default is required at the use.
-- An attribute the component writes on the target itself can't also be forwarded: giving it at
-  the use is an error (the component decided it).
+  param is required at the use if any target requires it (has no default).
+- An attribute the component writes on one of its targets itself can't also be forwarded:
+  giving it at the use is an error (the component decided it). So is one that only some
+  targets take.
 - `explain` shows a forwarded value on the target: `door = "yard"  // forwarded from <workshop>
   at emberwick.rml:89`.
 
@@ -314,15 +317,20 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   from either side; `side="center"`/`"across"` face whoever arrives along the road), or, inside
   other containers, the way its parent faces. Block states (`facing`, `axis`, `rotation` of signs
   and banners, fence and wall sides, rail shapes...), marks, entity heads and footprints all turn
-  with it. `facing="..."` overrides the choice: `road` (the default), `away`, or a compass
+  with it. `facing="..."` overrides the choice: `road` (the default), `away`, a compass
   direction (`north`, `east`, `south`, `west`) in the parent's frame (for an area's children
-  that is the world: areas never turn, their road runs east).
-- **`at` names a spot** (user, 2026-11-29): `at="hearth"` stands the element on the
-  `box.mark("hearth", ...)` of a `build` in its parent (the parent's own build, for a component
-  with both markup and `fn build`, or a build among its children), after turning, facing the way
-  that build faces. The layout anchors `center`, `edge`, `corner` (and `wall`, `behind`, `door`,
-  `floor` for `anchor` layouts) are not marks. An unknown mark is an error listing the marks the
-  parent offers.
+  that is the world: areas never turn, their road runs east), or a **spot** to look at
+  (`facing="center"`, `facing="road_exit"`, a mark: the thing turns, once placed, to face it).
+- **`at` names a spot** (user, 2026-11-29). Spots are of two kinds. A **mark**: `at="hearth"`
+  stands the element on the `box.mark("hearth", ...)` of a `build` in its parent (the parent's
+  own build, for a component with both markup and `fn build`, or a build among its children),
+  after turning, facing the way that build faces. A **built-in spot** the parent's layout offers
+  itself: an area has `center`, `edge`, `corner`, `road_entry` and `road_exit` (where its road
+  comes in and goes out: things there stand across the road unless they say `side`); the
+  `anchor` layout will have `wall`, `floor`, `door`, `behind`...; any container has a `center`
+  to face. The built-in names are reserved: `box.mark` can't use them. An unknown spot is an
+  error listing what the parent offers; inside a placeholder, which offers nothing until it is
+  defined, it's a warning (docs/LAYOUT.md, "Named spots").
 - **Reactive things reserve their largest variant** (user, 2026-11-29): a reactive `{% if %}`
   takes the largest footprint of its cases, and a `build` whose params or properties read
   runtime state takes the union of its footprints in every state, so swapping variants later
@@ -577,12 +585,12 @@ see §8):
   side at...`), nor inherited properties: those already apply where the component is placed.
 - `style=` is accepted on **every** element, and is never a param (it's dynamic scoping, not data).
 
-2026-11-29, forwarding follow-up (user; **not yet applied**, fold into the next checker/expansion task):
+2026-11-29, forwarding follow-up (user; applied 2026-11-29, see §5 and CHECKER.md "Forwarding"):
 - `{..rest}` may be spread any number of times, including inside `{% for %}`. Its type is the
   params that **every** spread target accepts (minus the component's own); each target gets a copy
   of each value. A forwarded param with no default is required at the use if any target requires it.
 
-2026-11-29, named spots (user; **not yet applied**; see `docs/LAYOUT.md` questions 9 and 10):
+2026-11-29, named spots (user; applied 2026-11-29, see §8 and `docs/LAYOUT.md` "Named spots"):
 - `at=` and `facing=` can name spots of two kinds: `box.mark`s, and spots a layout or native
   element offers itself (`at="road_exit"` on a village, a door to face). `facing` accepts a spot
   (face toward it) as well as a direction.

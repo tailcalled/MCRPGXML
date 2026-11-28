@@ -993,24 +993,13 @@ fn rest_attribute_written_on_the_target_is_not_forwarded() {
 }
 
 #[test]
-fn rest_must_be_spread_exactly_once_outside_loops() {
+fn rest_must_be_spread_and_only_by_its_component() {
     one_error(
         "component c(..rest) { <area/> }",
         &[
             "`..rest` is never spread",
             "write `{..rest}` among the attributes",
         ],
-    );
-    one_error(
-        "component c(..rest) { <area><chest {..rest}/><barrel {..rest}/></area> }",
-        &[
-            "`..rest` is spread twice: it forwards to exactly one element",
-            "first spread here",
-        ],
-    );
-    one_error(
-        "component c(..rest) { <area>{% for i in 0..2 %}<chest {..rest}/>{% endfor %}</area> }",
-        &["`{..rest}` can't be inside a `{% for %}`"],
     );
     one_error(
         "component c(..rest) { <area {..other}><chest {..rest}/></area> }",
@@ -1033,6 +1022,61 @@ fn rest_must_be_spread_exactly_once_outside_loops() {
     one_error(
         "component c(x: int = 1, ..x) { <area {..x}/> }",
         &["`x` is already declared in this component"],
+    );
+}
+
+#[test]
+fn rest_spread_many_times_forwards_what_every_target_takes() {
+    // Twice, and inside a loop: both chests take `loot` and `count`.
+    let decls = "component pair(..rest) -> Prop { <group><chest {..rest}/>{% for i in 0..2 %}<barrel {..rest}/>{% endfor %}</group> }";
+    let c = no_errors(&format!(
+        "{decls}\ncomponent c() {{ <area><pair loot=\"x\" count={{2}}/></area> }}"
+    ));
+    let n = c
+        .table(FileId(0))
+        .attrs
+        .values()
+        .filter(|t| matches!(t, AttrTarget::Forwarded(_)))
+        .count();
+    assert_eq!(n, 2);
+    // A param only one target takes isn't forwarded, and the error says which target lacks it.
+    one_error(
+        "component job(..rest) { <group><quest title=\"Errand\" {..rest}/><chest {..rest}/></group> }\ncomponent c() { <area><job main/></area> }",
+        &[
+            "`<job>` can't take `main`: it forwards its attributes to `<chest>` too, which takes no `main`",
+        ],
+    );
+}
+
+#[test]
+fn rest_spread_many_times_requires_what_any_target_requires() {
+    let decls = "component a(x: int) -> Prop { <chest/> }\ncomponent b(x: int = 1) -> Prop { <chest/> }\ncomponent ab(..rest) { <group><a {..rest}/><b {..rest}/></group> }";
+    no_errors(&format!(
+        "{decls}\ncomponent c() {{ <area><ab x={{3}}/></area> }}"
+    ));
+    one_error(
+        &format!("{decls}\ncomponent c() {{ <area><ab/></area> }}"),
+        &[
+            "`<ab>` is missing `x` (`int`), which it forwards to its `<a>` and `<b>` and has no default",
+        ],
+    );
+    // The same name with different types can't be forwarded.
+    one_error(
+        "component a(x: int = 1) -> Prop { <chest/> }\ncomponent b(x: text = \"\") -> Prop { <chest/> }\ncomponent ab(..rest) { <group><a {..rest}/><b {..rest}/></group> }\ncomponent c() { <area><ab x={3}/></area> }",
+        &["`<ab>` can't take `x`: its targets take `x` as different types (`int`, `text`)"],
+    );
+}
+
+#[test]
+fn rest_conflicts_apply_per_target() {
+    // The component sets `locked` on one of its targets: `locked` can't come from the use,
+    // though the other target would take it.
+    one_error(
+        "component two(..rest) -> Prop { <group><chest locked {..rest}/><barrel {..rest}/></group> }\ncomponent c() { <area><two locked/></area> }",
+        &["`<two>` can't take `locked`: it sets `locked` on its `<chest>` itself"],
+    );
+    no_errors(
+        "component two(..rest) -> Prop { <group><chest locked {..rest}/><barrel {..rest}/></group> }\ncomponent c() { <area><two loot=\"x\"/></area> }",
     );
 }
 

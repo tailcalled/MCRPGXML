@@ -918,6 +918,32 @@ style s { wear: 0.5 }
 }
 
 #[test]
+fn rest_spread_many_times_gives_every_target_a_copy() {
+    let decls = "component pair(..rest) -> Prop { <group><chest {..rest}/>{% for i in 0..3 %}<barrel {..rest}/>{% endfor %}</group> }";
+    let body = r#"<pair loot={"a" | "b" | "c"} count={2}/>"#;
+    let root = expand(&map_with(decls, body));
+    fn walk<'t>(n: &'t Instance, out: &mut Vec<&'t Instance>) {
+        if n.attr("loot").is_some() {
+            out.push(n);
+        }
+        for c in &n.children {
+            walk(c, out);
+        }
+    }
+    let mut got = Vec::new();
+    walk(&root, &mut got);
+    let tags: Vec<&str> = got.iter().map(|n| n.tag.as_str()).collect();
+    assert_eq!(tags, ["chest", "barrel", "barrel", "barrel"]);
+    // One draw at the use, copied to each target.
+    let loot = attr(got[0], "loot");
+    for n in &got {
+        assert_eq!(attr(n, "loot"), loot);
+        assert_eq!(attr(n, "count"), Value::Int(2));
+        assert_eq!(n.attr("loot").map(|a| a.picks.len()), Some(1));
+    }
+}
+
+#[test]
 fn rest_forwarding_is_deterministic_and_keyed_by_the_use() {
     let decls = "component locker(..rest) -> Prop { <chest {..rest}/> }";
     let body = r#"<locker loot={"a" | "b" | "c" | "d"}/><locker loot={"a" | "b" | "c" | "d"}/>"#;
