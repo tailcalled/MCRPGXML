@@ -18,11 +18,19 @@
 //!
 //! Without `length`, the area grows until everything fits; with it, the width grows instead,
 //! and things along the road that need more length are an error saying how much is missing.
+//!
+//! **Facing**: everything is written facing forward (front at -z) and turned to face the road:
+//! the left side (north) a half turn, the right side (south) not at all, `center` and
+//! `across` a quarter turn anticlockwise (front west, towards whoever arrives along the road,
+//! so an `across` gate spans the road). Loose props face the road from whichever side they
+//! landed on. `facing` overrides it; children at a mark (`at="hearth"`) face the way the
+//! marking prop does.
 
 use super::pack::{GAP, MAX_GROW, Occupancy, bounds_of};
-use super::{Item, Kid, Measurer, Side, Size3, Thing};
+use super::{Item, Kid, Measurer, Side, Size3, Thing, marks};
 use crate::expand::Instance;
 use crate::syntax::diag::Diagnostic;
+use crate::world::Turn;
 
 /// Blocks of road on each side of its centre line (the road is 3 wide).
 pub const ROAD_HALF: i32 = 1;
@@ -43,26 +51,45 @@ const JOG: i32 = 10;
 /// An `<area>` (or a nested map) with its children.
 pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'t>>) -> Item<'t> {
     let fixed_len = m.attrs.int(inst, "length").filter(|n| *n > 0);
+    let (kids, at_marks) = marks::split(m, kids, None);
     // Sort the children into lanes, anchors and scatter, keeping their order.
     let mut along: Vec<(Side, Item<'t>)> = Vec::new();
     let mut anchored: Vec<(String, Item<'t>)> = Vec::new();
     let mut loose: Vec<Item<'t>> = Vec::new();
     let mut alternate = 0;
     for k in kids {
-        let side = m.attrs.side(k.inst);
-        let is_loose = matches!(k.thing, Thing::Block | Thing::Built | Thing::Entity);
-        match side {
-            Some(s) => along.push((s, k)),
-            None if !is_loose => {
+        let side = m.placement(&k, "side").and_then(|s| Side::parse(&s));
+        let side = match side {
+            Some(s) => Some(s),
+            None if !k.loose => {
                 let s = if alternate % 2 == 0 {
                     Side::Left
                 } else {
                     Side::Right
                 };
                 alternate += 1;
-                along.push((s, k));
+                Some(s)
             }
-            None => match m.attrs.text(k.inst, "at") {
+            None => None,
+        };
+        // Loose props with a compass `facing` turn now (it may change their footprint);
+        // the others once they know which side of the road they landed on.
+        let k = match (side, fixed_facing(m, &k)) {
+            (Some(s), _) => {
+                let auto = match s {
+                    Side::Left => Turn::HALF,
+                    Side::Right => Turn::NONE,
+                    Side::Center | Side::Across => Turn::CCW,
+                };
+                let t = m.facing(&k, auto);
+                k.turned(t)
+            }
+            (None, Some(t)) => k.turned(t),
+            (None, None) => k,
+        };
+        match side {
+            Some(s) => along.push((s, k)),
+            None => match m.placement(&k, "at") {
                 Some(at) if ["center", "edge", "corner"].contains(&at.as_str()) => {
                     anchored.push((at, k))
                 }
@@ -247,6 +274,18 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         });
     }
     for ((_, item), (x, z)) in free_items.into_iter().zip(spots) {
+        let item = if fixed_facing(m, &item).is_some() {
+            item
+        } else {
+            // Face the road: things north of it turn round.
+            let auto = if z + item.size.d / 2 < half {
+                Turn::HALF
+            } else {
+                Turn::NONE
+            };
+            let t = m.facing(&item, auto);
+            item.turned(t)
+        };
         kids.push(Kid {
             dx: x,
             dy: 0,
@@ -254,6 +293,7 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             item,
         });
     }
+    marks::place(m, inst, &mut kids, at_marks, Some((len, width)));
     let (s, y0) = bounds_of(&kids);
     Item {
         inst,
@@ -269,7 +309,18 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         kids,
         road_z: Some(half),
         road: (0..len).map(|x| (x, half)).collect(),
+        turn: Turn::NONE,
+        loose: false,
+        at_owner: None,
     }
+}
+
+/// A compass `facing` (fixed whatever side the item lands on), if it has one it can use.
+fn fixed_facing(m: &Measurer<'_>, item: &Item<'_>) -> Option<Turn> {
+    if !item.can_turn() {
+        return None;
+    }
+    Turn::facing(&m.placement(item, "facing")?)
 }
 
 /// The z of a thing `d` deep in a lane, in an area whose road centre is at `half`.
@@ -344,11 +395,14 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'
         kids: placed,
         road_z: None,
         road,
+        turn: Turn::NONE,
+        loose: false,
+        at_owner: None,
     }
 }
 
 /// The road of an item, looking through wrappers (a component around an area).
-fn item_road(item: &Item<'_>) -> Vec<(i32, i32)> {
+pub(super) fn item_road(item: &Item<'_>) -> Vec<(i32, i32)> {
     if !item.road.is_empty() {
         return item.road.clone();
     }

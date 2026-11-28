@@ -5,7 +5,8 @@
 //! - [`grid`]: the [`World`] (sections of interned block/biome ids, block entities, entities);
 //! - [`things`]: block entity, item and entity descriptions;
 //! - [`level`]: world-wide settings (spawn, game mode, game rules);
-//! - [`region`]: the Anvil region container.
+//! - [`region`]: the Anvil region container;
+//! - [`turn`]: quarter turns (layout's rotations) and the "forward" convention.
 //!
 //! The NBT schemas of the target version live in `crate::version`.
 
@@ -14,6 +15,7 @@ pub mod grid;
 pub mod level;
 pub mod region;
 pub mod things;
+pub mod turn;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,6 +24,7 @@ pub use block::{BlockBox, BlockPos, BlockState, ChunkPos};
 pub use grid::{BiomeId, BlockId, World};
 pub use level::{Difficulty, GameMode, GameRuleValue, LevelSettings};
 pub use things::{BlockEntity, Entity, ItemStack, SignSide};
+pub use turn::Turn;
 
 use crate::compress;
 use crate::datapack::{Datapack, DatapackError};

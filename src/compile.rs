@@ -139,6 +139,7 @@ impl BuildReport {
             if let Some(d) = self.drawn.iter().find(|d| d.kind == kind) {
                 pos(&mut s, key, d.pos);
                 text(&mut s, &format!("{key}_ID"), &d.id);
+                text(&mut s, &format!("{key}_STATE"), &d.state);
                 text(&mut s, &format!("{key}_PATH"), &d.path.to_string());
                 if let Some(line) = &d.line {
                     text(&mut s, &format!("{key}_LINE"), line);

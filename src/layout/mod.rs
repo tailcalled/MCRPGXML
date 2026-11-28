@@ -13,11 +13,18 @@
 //! Layouts not implemented yet (`anchor`, `split`, `cluster`, `overlay`) pack their children in
 //! rows, with one warning per layout. Placeholders pack their children too, next to a marker.
 //!
+//! Everything is written facing forward (front at -z); parents turn their children in quarter
+//! turns ([`Item::turned`], [`Turn`]) to face the road or the parent's front, unless `facing`
+//! says otherwise. `at="hearth"` places a child at a `box.mark` of a build in its parent
+//! ([`marks`]). A reactive `{% if %}` reserves its largest case, a reactive build the union of
+//! its variants (docs/LAYOUT.md).
+//!
 //! Everything random is keyed by tree path; every search has a hard cap; things that don't fit
 //! are errors saying how much is missing. The ground is behind [`ground::Ground`] (a flat
-//! stand-in for now). Only the initial state is laid out ([`Initial`], the reactive seam).
+//! stand-in for now). Only the initial state is placed ([`Initial`], the reactive seam).
 
 pub mod ground;
+mod marks;
 pub mod pack;
 mod route;
 
@@ -25,6 +32,8 @@ pub use route::ROAD_HALF;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod turn_tests;
 
 use std::collections::BTreeMap;
 
@@ -36,7 +45,7 @@ use crate::rng::Rng;
 use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
-use crate::world::BlockPos;
+use crate::world::{BlockPos, Turn};
 
 use ground::Ground;
 
@@ -96,6 +105,15 @@ pub struct Item<'t> {
     /// Its size is (partly) a stand-in: it holds a placeholder component, whose real size is
     /// unknown until the component is defined. Misfits involving it are warnings.
     pub stand_in: bool,
+    /// How far it is turned from "forward" (front at -z), relative to the frame it was
+    /// measured in; [`Item::turned`] composes turns down the whole subtree.
+    pub turn: Turn,
+    /// A loose prop (a block, `build` prop or entity, or a reactive `{% if %}` of them): an
+    /// area scatters it instead of lining it up along the road.
+    pub loose: bool,
+    /// Placed at a `box.mark` of this `build` prop (`at="hearth"`): it may stand inside the
+    /// prop's footprint.
+    pub at_owner: Option<Path>,
 }
 
 #[derive(Debug)]
@@ -112,6 +130,9 @@ impl<'t> Item<'t> {
             inst,
             path,
             stand_in: matches!(thing, Thing::Marker { .. }),
+            loose: matches!(thing, Thing::Block | Thing::Built | Thing::Entity),
+            turn: Turn::NONE,
+            at_owner: None,
             thing,
             size,
             y0,
@@ -133,7 +154,41 @@ impl<'t> Item<'t> {
             kids,
             road_z: None,
             road: Vec::new(),
+            turn: Turn::NONE,
+            loose: false,
+            at_owner: None,
         }
+    }
+
+    /// Whether layout may turn it: anything except an area or what wraps one (an area's road
+    /// always runs east, along the route).
+    pub fn can_turn(&self) -> bool {
+        self.road_z.is_none() && route::item_road(self).is_empty()
+    }
+
+    /// The item turned by `t` in its own footprint: the footprint (w and d swap on odd
+    /// turns), every child's offset, and every child, recursively. Leaves keep the composed
+    /// turn, which realize applies to block states, `build` boxes, marks and entity yaw.
+    pub fn turned(mut self, t: Turn) -> Item<'t> {
+        if t == Turn::NONE {
+            return self;
+        }
+        let (w, d) = (self.size.w, self.size.d);
+        self.kids = std::mem::take(&mut self.kids)
+            .into_iter()
+            .map(|k| {
+                let (dx, dz, _, _) = t.rect(k.dx, k.dz, k.item.size.w, k.item.size.d, w, d);
+                Kid {
+                    dx,
+                    dy: k.dy,
+                    dz,
+                    item: k.item.turned(t),
+                }
+            })
+            .collect();
+        (self.size.w, self.size.d) = t.size(w, d);
+        self.turn = self.turn.then(t);
+        self
     }
 }
 
@@ -148,6 +203,10 @@ pub struct Placed<'t> {
     pub size: Size3,
     /// For areas and the map: the road's centre line at stand level.
     pub road: Vec<BlockPos>,
+    /// Its turn from "forward" in the world (front at -z = north when `Turn::NONE`).
+    pub turn: Turn,
+    /// Placed at a mark of this `build` prop (see [`Item::at_owner`]).
+    pub at_owner: Option<Path>,
     pub children: Vec<Placed<'t>>,
 }
 
@@ -231,6 +290,18 @@ pub enum Side {
     Across,
 }
 
+impl Side {
+    pub fn parse(s: &str) -> Option<Side> {
+        match s {
+            "left" => Some(Side::Left),
+            "right" => Some(Side::Right),
+            "center" => Some(Side::Center),
+            "across" => Some(Side::Across),
+            _ => None,
+        }
+    }
+}
+
 /// Reads placement attributes (with initial values for runtime ones).
 pub(crate) struct Attrs<'c> {
     pub initial: &'c Initial,
@@ -262,16 +333,6 @@ impl Attrs<'_> {
             _ => None,
         }
     }
-
-    pub fn side(&self, inst: &Instance) -> Option<Side> {
-        match self.text(inst, "side")?.as_str() {
-            "left" => Some(Side::Left),
-            "right" => Some(Side::Right),
-            "center" => Some(Side::Center),
-            "across" => Some(Side::Across),
-            _ => None,
-        }
-    }
 }
 
 /// Measures the expanded tree.
@@ -283,6 +344,9 @@ pub(crate) struct Measurer<'c> {
     pub diags: Vec<Diagnostic>,
     /// Layouts packed in rows instead (not implemented yet): name -> (count, first span).
     fallbacks: BTreeMap<String, (usize, Span)>,
+    /// Warnings already given (source offset and message): a component used many times
+    /// warns once.
+    warned: std::collections::BTreeSet<(Option<(u32, u32)>, String)>,
 }
 
 /// Elements that take no space (LANGUAGE.md §8: "Non-spatial elements take no space").
@@ -293,13 +357,23 @@ impl<'c> Measurer<'c> {
         self.attrs.initial
     }
 
+    /// Reports a warning once per source position and message.
+    pub fn warn_once(&mut self, d: Diagnostic) {
+        if self
+            .warned
+            .insert((d.span.map(|s| (s.file.0, s.start)), d.message.clone()))
+        {
+            self.diags.push(d);
+        }
+    }
+
     /// The items `inst` contributes to its parent's layout: none (non-spatial), one, or
     /// several (a `contents` element's children).
     pub fn items<'t>(&mut self, inst: &'t Instance) -> Vec<Item<'t>> {
         match &inst.kind {
-            Kind::Text(_) | Kind::Test(_) | Kind::Switch | Kind::Case { .. } => {
-                // Switches never reach here (`Initial::children` resolves them); a test root
-                // is laid out by its child.
+            Kind::Switch => self.switch(inst),
+            Kind::Text(_) | Kind::Test(_) | Kind::Case { .. } => {
+                // A test root is laid out by its child.
                 self.children_items(inst)
             }
             Kind::Vanilla { registry, .. } => match registry {
@@ -359,8 +433,7 @@ impl<'c> Measurer<'c> {
                 vec![self.arrange(inst, &layout, kids)]
             }
             Kind::Component { build: true, .. } => {
-                let bx = self.builds.boxes.get(&inst.path);
-                let (size, y0) = match bx.and_then(|b| b.bounds()) {
+                let (size, y0) = match self.builds.extent(&inst.path) {
                     Some((lo, hi)) => (
                         Size3 {
                             w: hi.0 - lo.0 + 1,
@@ -371,7 +444,18 @@ impl<'c> Measurer<'c> {
                     ),
                     None => (Size3 { w: 1, h: 1, d: 1 }, 0),
                 };
-                vec![Item::leaf(inst, inst.path.clone(), Thing::Built, size, y0)]
+                let built = Item::leaf(inst, inst.path.clone(), Thing::Built, size, y0);
+                // A build with markup: its children stand at its marks (`at="hearth"`) or
+                // beside it.
+                let kids = self.children_items(inst);
+                if kids.is_empty() {
+                    return vec![built];
+                }
+                vec![Item::container(
+                    inst,
+                    Thing::Container,
+                    self.packed(inst, Some(built), kids),
+                )]
             }
             Kind::Component { .. } => {
                 let mut kids = self.children_items(inst);
@@ -395,7 +479,11 @@ impl<'c> Measurer<'c> {
                         item.road_z = road_z;
                         vec![item]
                     }
-                    _ => vec![Item::container(inst, Thing::Container, pack::pack(kids))],
+                    _ => vec![Item::container(
+                        inst,
+                        Thing::Container,
+                        self.packed(inst, None, kids),
+                    )],
                 }
             }
             Kind::Placeholder(name) => {
@@ -413,8 +501,14 @@ impl<'c> Measurer<'c> {
                 if kids.is_empty() && size.is_none() && length.is_none() {
                     return vec![self.marker(inst, name, lines)];
                 }
+                // A placeholder marks no spots: `at="hearth"` inside it is placed loosely.
+                let (kids, at) = marks::split(self, kids, Some(name));
+                debug_assert!(at.is_empty());
                 let mut all = vec![self.marker(inst, name, lines)];
-                all.extend(kids);
+                for k in kids {
+                    let t = self.facing(&k, Turn::NONE);
+                    all.push(k.turned(t));
+                }
                 let packed = pack::pack(all);
                 // A one-block margin, where realize draws the outline.
                 let mut kids: Vec<Kid<'t>> = packed
@@ -454,19 +548,129 @@ impl<'c> Measurer<'c> {
                     road_z: None,
                     road: Vec::new(),
                     stand_in: true,
+                    turn: Turn::NONE,
+                    loose: false,
+                    at_owner: None,
                 }]
             }
         }
     }
 
-    /// The items of `inst`'s children (in the initial world), in order.
+    /// The items of `inst`'s children, in order. A reactive `{% if %}` (a `Switch`) is one
+    /// item holding its initial case, sized for its largest case ([`Measurer::switch`]).
     pub fn children_items<'t>(&mut self, inst: &'t Instance) -> Vec<Item<'t>> {
-        let initial = self.initial();
         let mut out = Vec::new();
-        for c in initial.children(inst) {
+        for c in &inst.children {
             out.extend(self.items(c));
         }
         out
+    }
+
+    /// A reactive `{% if %}`: every case is measured (packed in rows), and the item reserves
+    /// the largest width, depth and height of them all, so whichever case the state picks
+    /// later fits. It holds the initial case (the only one realize draws for now).
+    fn switch<'t>(&mut self, sw: &'t Instance) -> Vec<Item<'t>> {
+        let initial = self.initial().case(sw);
+        let mut init_kids: Vec<Kid<'t>> = Vec::new();
+        let (mut w, mut d, mut lo, mut hi) = (0, 0, i32::MAX, i32::MIN);
+        let (mut any, mut loose, mut stand_in) = (false, true, false);
+        for case in &sw.children {
+            let items = self.children_items(case);
+            if items.is_empty() {
+                continue;
+            }
+            any = true;
+            loose &= items.iter().all(|i| i.loose);
+            stand_in |= items.iter().any(|i| i.stand_in);
+            let kids = pack::pack(items);
+            let (s, y0) = pack::bounds_of(&kids);
+            (w, d, lo, hi) = (w.max(s.w), d.max(s.d), lo.min(y0), hi.max(y0 + s.h));
+            if initial.is_some_and(|c| std::ptr::eq(c, case)) {
+                init_kids = kids;
+            }
+        }
+        if !any {
+            return Vec::new();
+        }
+        let road_z = match init_kids.as_slice() {
+            [k] => k.item.road_z,
+            _ => None,
+        };
+        let mut item = Item::container(sw, Thing::Container, init_kids);
+        item.size = Size3 { w, h: hi - lo, d };
+        item.y0 = lo;
+        item.loose = loose;
+        item.stand_in = stand_in;
+        item.road_z = road_z;
+        vec![item]
+    }
+
+    /// A placement attribute (`side`, `at`, `facing`) of an item as text. A component (or a
+    /// reactive `{% if %}`) with one child is that child's wrapper, so the attribute may sit
+    /// on the child too: `<witch at="hearth">` as a component's root element.
+    pub fn placement(&self, item: &Item<'_>, name: &str) -> Option<String> {
+        let mut it = item;
+        for _ in 0..64 {
+            if let Some(t) = self.attrs.text(it.inst, name) {
+                return Some(t);
+            }
+            match it.kids.as_slice() {
+                [k] if matches!(it.inst.kind, Kind::Component { .. } | Kind::Switch) => {
+                    it = &k.item
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The turn an item gets: `auto` (facing the road, or the parent's front), unless
+    /// `facing` overrides it. Compass directions are in the parent's frame, which for an
+    /// area's children is the world (areas never turn).
+    pub fn facing(&mut self, item: &Item<'_>, auto: Turn) -> Turn {
+        if !item.can_turn() {
+            return Turn::NONE;
+        }
+        let Some(f) = self.placement(item, "facing") else {
+            return auto;
+        };
+        match f.as_str() {
+            "road" => auto,
+            "away" => auto.then(Turn::HALF),
+            dir => match Turn::facing(dir) {
+                Some(t) => t,
+                None => {
+                    self.warn_once(
+                        Diagnostic::warning(
+                            item.inst.span,
+                            format!("layout can't face `{dir}`: the automatic direction is used"),
+                        )
+                        .note("`facing` takes `road` (the default), `away`, `north`, `east`, `south` or `west`"),
+                    );
+                    auto
+                }
+            },
+        }
+    }
+
+    /// Children packed in rows (each facing the parent's front, or its `facing`), plus any
+    /// placed at a mark (`at="hearth"`) of a `build` among them.
+    /// `first` (a component's own build) goes first and is never placed at a mark itself.
+    fn packed<'t>(
+        &mut self,
+        inst: &'t Instance,
+        first: Option<Item<'t>>,
+        items: Vec<Item<'t>>,
+    ) -> Vec<Kid<'t>> {
+        let (items, at) = marks::split(self, items, None);
+        let mut turned: Vec<Item<'t>> = first.into_iter().collect();
+        for k in items {
+            let t = self.facing(&k, Turn::NONE);
+            turned.push(k.turned(t));
+        }
+        let mut kids = pack::pack(turned);
+        marks::place(self, inst, &mut kids, at, None);
+        kids
     }
 
     fn marker<'t>(&self, inst: &'t Instance, name: &str, lines: Vec<String>) -> Item<'t> {
@@ -482,8 +686,15 @@ impl<'c> Measurer<'c> {
         )
     }
 
-    /// A container with a non-route layout.
+    /// A container with a non-route layout. Its children face its front (or their
+    /// `facing`); children with `at` naming a mark go to that mark afterwards.
     fn arrange<'t>(&mut self, inst: &'t Instance, layout: &str, kids: Vec<Item<'t>>) -> Item<'t> {
+        let (items, at) = marks::split(self, kids, None);
+        let mut kids = Vec::with_capacity(items.len());
+        for k in items {
+            let t = self.facing(&k, Turn::NONE);
+            kids.push(k.turned(t));
+        }
         let rng = self.rng.fork_path(inst.path.segments());
         let placed = match layout {
             "grid" => {
@@ -519,6 +730,8 @@ impl<'c> Measurer<'c> {
                 pack::pack(kids)
             }
         };
+        let mut placed = placed;
+        marks::place(self, inst, &mut placed, at, None);
         Item::container(inst, Thing::Container, placed)
     }
 
@@ -543,6 +756,8 @@ fn place<'t>(item: Item<'t>, x: i32, stand_y: i32, z: i32) -> Placed<'t> {
         thing: item.thing,
         min: BlockPos::new(x, stand_y + item.y0, z),
         size: item.size,
+        turn: item.turn,
+        at_owner: item.at_owner,
         road: item
             .road
             .iter()
@@ -589,6 +804,7 @@ pub fn layout<'t>(
         rng: Rng::new(seed).fork("layout"),
         diags: Vec::new(),
         fallbacks: BTreeMap::new(),
+        warned: Default::default(),
     };
     let kids = m.children_items(map);
     let item = route::map(&mut m, map, kids);
@@ -616,23 +832,43 @@ pub fn layout<'t>(
     Ok(out)
 }
 
-/// A guard: leaves must never overlap (layouts place them apart by construction).
+/// A guard: leaves must never overlap (layouts place them apart by construction), except
+/// that something placed at a prop's mark may stand inside that prop.
 fn check_overlaps(l: &mut Layout<'_>) {
-    let mut leaves: Vec<(BlockPos, BlockPos, &Placed<'_>)> = l
-        .leaves()
+    /// Leaves with the `build` props whose marks they (or an ancestor) stand at.
+    fn collect<'a, 't>(
+        p: &'a Placed<'t>,
+        owners: &mut Vec<&'a Path>,
+        out: &mut Vec<(&'a Placed<'t>, Vec<&'a Path>)>,
+    ) {
+        let pushed = p.at_owner.as_ref().map(|o| owners.push(o)).is_some();
+        if p.thing.is_leaf() {
+            out.push((p, owners.clone()));
+        }
+        for c in &p.children {
+            collect(c, owners, out);
+        }
+        if pushed {
+            owners.pop();
+        }
+    }
+    let mut all = Vec::new();
+    collect(&l.root, &mut Vec::new(), &mut all);
+    let mut leaves: Vec<(BlockPos, BlockPos, &Placed<'_>, Vec<&Path>)> = all
         .into_iter()
-        .map(|p| (p.min, p.max(), p))
+        .map(|(p, o)| (p.min, p.max(), p, o))
         .collect();
-    leaves.sort_by_key(|(a, _, _)| (a.x, a.z, a.y));
+    leaves.sort_by_key(|(a, _, _, _)| (a.x, a.z, a.y));
     let mut found = Vec::new();
     for i in 0..leaves.len() {
-        let (a0, a1, pa) = leaves[i];
-        for &(b0, b1, pb) in &leaves[i + 1..] {
+        let (a0, a1, pa, oa) = &leaves[i];
+        for (b0, b1, pb, ob) in &leaves[i + 1..] {
             if b0.x > a1.x {
                 break;
             }
             let apart = b0.z > a1.z || b1.z < a0.z || b0.y > a1.y || b1.y < a0.y;
-            if !apart && found.len() < 20 {
+            let inside = oa.contains(&&pb.path) || ob.contains(&&pa.path);
+            if !apart && !inside && found.len() < 20 {
                 found.push(
                     Diagnostic::error(
                         pb.inst.span,

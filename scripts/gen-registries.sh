@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Regenerates data/26.3/*.txt: the vanilla registry ids (blocks, items, entity types, sounds,
-# particles, effects, biomes) the checker validates string literals and vanilla tags against.
+# particles, effects, biomes) the checker validates string literals and vanilla tags against,
+# and the block-state properties of every block (block_states.txt, used to rotate blocks).
 #
 # Runs Mojang's own data generator from the local server jar (`--reports`). Nothing is
 # downloaded: the jar is the one the user put in server/ by hand (CLAUDE.md, "Mojang files").
@@ -62,6 +63,24 @@ reg entity_type entities
 reg sound_event sounds
 reg particle_type particles
 reg mob_effect effects
+# Block states: one line per block that has properties, `id prop=default,v2,v3 prop2=...`:
+# properties in the generator's order, each with its default value first, then the others in
+# the generator's order (blocks.json report).
+BLOCKS="$WORK/generated/reports/blocks.json"
+[[ -f "$BLOCKS" ]] || fail "no blocks.json report"
+{
+    echo "# Block-state properties of every 26.3 block that has any, from the data generator's"
+    echo "# blocks.json report (scripts/gen-registries.sh; do not edit)."
+    echo "# Format: id prop=default,other,other ... (the default state's value comes first)"
+    jq -r 'to_entries[] | select(.value.properties != null)
+        | (.value.states | map(select(.default == true))[0].properties) as $d
+        | (.key | sub("^minecraft:"; "")) + " "
+          + (.value.properties | to_entries
+             | map(.key as $k | $k + "=" + (([$d[$k]] + (.value - [$d[$k]])) | join(",")))
+             | join(" "))' \
+        "$BLOCKS" | LC_ALL=C sort
+} >"$OUT_DIR/block_states.txt"
+(( $(wc -l <"$OUT_DIR/block_states.txt") > 100 )) || fail "block_states.txt is suspiciously short"
 # Biomes are a data-driven registry: list the vanilla data pack inside the versioned jar.
 INNER="$(ls "$SERVER_DIR"/versions/*/server-*.jar | head -n1)"
 unzip -Z1 "$INNER" 'data/minecraft/worldgen/biome/*.json' \

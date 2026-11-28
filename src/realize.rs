@@ -7,6 +7,10 @@
 //! every placeholder component (a coloured wool block with a sign naming it, so it can be
 //! found in-game and in renders).
 //!
+//! Everything is drawn turned the way layout turned it ([`Placed::turn`]): block states
+//! (`facing`, `axis`, `rotation`... via [`crate::version::block_states::rotate`]), `build`
+//! boxes and their marks, entity yaw, and marker signs.
+//!
 //! Only the initial state is drawn (the reactive stage will draw the variants; see
 //! [`crate::reactive`]). Runtime scripts aren't compiled yet: the datapack only has a load
 //! function that marks the map as loaded.
@@ -24,6 +28,7 @@ use crate::reactive::Initial;
 use crate::rng::Rng;
 use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
+use crate::version::block_states::rotate;
 use crate::version::chunk::block_entity_slots;
 use crate::world::{
     BlockBox, BlockEntity, BlockPos, BlockState, Entity, ItemStack, LevelSettings, SignSide, World,
@@ -71,6 +76,9 @@ pub struct Drawn {
     pub pos: BlockPos,
     /// The block or entity id there (namespaced).
     pub id: String,
+    /// The block with its state, as turned (`minecraft:chest[facing=south]`); the id for an
+    /// entity.
+    pub state: String,
     /// The first line of a marker's sign.
     pub line: Option<String>,
 }
@@ -315,7 +323,7 @@ impl Realizer<'_> {
             return;
         };
         let state = match BlockState::parse(id) {
-            Ok(s) => s,
+            Ok(s) => rotate(&s, p.turn),
             Err(e) => {
                 self.diags.push(Diagnostic::error(p.inst.span, e));
                 return;
@@ -360,6 +368,7 @@ impl Realizer<'_> {
             kind,
             pos: p.min,
             id: state.id().to_string(),
+            state: state.to_string(),
             line: None,
         });
     }
@@ -418,18 +427,25 @@ impl Realizer<'_> {
         let Some(bx) = self.builds.boxes.get(&p.path) else {
             return;
         };
-        let Some((lo, _)) = bx.bounds() else {
+        // The reserved extent (all reactive variants) is the footprint layout placed.
+        let Some((lo, hi)) = self.builds.extent(&p.path) else {
             return;
         };
-        let at = |(x, y, z): (i32, i32, i32)| p.min.offset(x - lo.0, y - lo.1, z - lo.2);
-        let mut top: Option<(BlockPos, String)> = None;
+        let (w0, d0) = (hi.0 - lo.0 + 1, hi.2 - lo.2 + 1);
+        let turn = p.turn;
+        let at = |(x, y, z): (i32, i32, i32)| {
+            let (cx, cz) = turn.cell(x - lo.0, z - lo.2, w0, d0);
+            p.min.offset(cx, y - lo.1, cz)
+        };
+        let mut top: Option<(BlockPos, BlockState)> = None;
         for (&pos, b) in &bx.blocks {
             match BlockState::parse(&b.block) {
                 Ok(state) => {
+                    let state = rotate(&state, turn);
                     let w = at(pos);
                     self.set(p.inst, w, &state);
                     if top.as_ref().is_none_or(|(t, _)| w.y > t.y) {
-                        top = Some((w, state.id().to_string()));
+                        top = Some((w, state));
                     }
                 }
                 Err(e) => self.diags.push(Diagnostic::error(b.span, e)),
@@ -438,12 +454,13 @@ impl Realizer<'_> {
         for (name, &pos) in &bx.marks {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
         }
-        if let Some((pos, id)) = top {
+        if let Some((pos, state)) = top {
             self.drawn.push(Drawn {
                 path: p.path.clone(),
                 kind: DrawnKind::Built,
                 pos,
-                id,
+                id: state.id().to_string(),
+                state: state.to_string(),
                 line: None,
             });
         }
@@ -461,6 +478,7 @@ impl Realizer<'_> {
         ];
         let mut r = self.rng.fork_path(p.path.segments());
         let mut e = Entity::new(id, pos, r.uuid()).tagged(&self.ns);
+        e.yaw = p.turn.yaw();
         if let Some(Value::Text(name)) = attr("name") {
             e = e.named(&name);
         }
@@ -480,6 +498,7 @@ impl Realizer<'_> {
             path: p.path.clone(),
             kind: DrawnKind::Entity,
             pos: p.min,
+            state: id.clone(),
             id,
             line: None,
         });
@@ -492,9 +511,10 @@ impl Realizer<'_> {
         let lines = sign_lines(name, text);
         let side = SignSide::lines(&lines);
         let sign_pos = p.min.offset(0, 1, 0);
+        let sign = rotate(&BlockState::new("oak_sign"), p.turn);
         let res = self.world.place(
             sign_pos,
-            &BlockState::new("oak_sign"),
+            &sign,
             BlockEntity::Sign {
                 front: side.clone(),
                 back: side,
@@ -509,6 +529,7 @@ impl Realizer<'_> {
             kind: DrawnKind::Marker,
             pos: sign_pos,
             id: "minecraft:oak_sign".into(),
+            state: sign.to_string(),
             line: lines.first().cloned(),
         });
     }

@@ -185,9 +185,10 @@ if [[ -n "$MAP" ]]; then
     check floor_ok "if block $FLOOR $FLOOR_BLOCK if block $SPAWN minecraft:air"
     check heightmap_ok "positioned $SPAWN positioned over motion_blocking if block ~ ~-1 ~ $FLOOR_BLOCK"
     # The first thing of each kind the build report lists (when the map has one).
-    if [[ -n "${BLOCK:-}" ]]; then check block_ok "if block $BLOCK $BLOCK_ID"; fi
-    if [[ -n "${CHEST:-}" ]]; then check container_ok "if block $CHEST $CHEST_ID"; fi
-    if [[ -n "${BUILT:-}" ]]; then check built_ok "if block $BUILT $BUILT_ID"; fi
+    # Blocks with their (turned) states, e.g. a chest facing the road.
+    if [[ -n "${BLOCK:-}" ]]; then check block_ok "if block $BLOCK $BLOCK_STATE"; fi
+    if [[ -n "${CHEST:-}" ]]; then check container_ok "if block $CHEST $CHEST_STATE"; fi
+    if [[ -n "${BUILT:-}" ]]; then check built_ok "if block $BUILT $BUILT_STATE"; fi
     if [[ -n "${ENTITY:-}" ]]; then check entity_ok "positioned $ENTITY if entity @e[type=$ENTITY_ID,tag=$NAMESPACE,dx=0,dy=0,dz=0]"; fi
     if [[ -n "${MARKER:-}" ]]; then check marker_ok "if block $MARKER minecraft:oak_sign if data block $MARKER front_text{messages:[\"$MARKER_LINE\"]}"; fi
     check void_ok "if loaded $OUTSIDE if biome $OUTSIDE minecraft:the_void if block $OUTSIDE minecraft:air"

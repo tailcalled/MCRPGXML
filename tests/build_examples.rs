@@ -53,7 +53,29 @@ fn tiny_report_matches_the_world() {
     assert_eq!(r.areas.len(), 2, "garden and crossroads");
     for d in &r.drawn {
         assert_eq!(id(d.pos), d.id, "{}", d.path);
+        if d.kind != DrawnKind::Entity {
+            assert_eq!(
+                w.block_state(w.get_block(d.pos)).to_string(),
+                d.state,
+                "{}",
+                d.path
+            );
+        }
     }
+    // The chest is turned to face the road (it is written facing forward, north).
+    let chest = r.drawn.iter().find(|d| d.kind == DrawnKind::Chest).unwrap();
+    let road_z = r.spawn.z;
+    let want = if chest.pos.z < road_z {
+        "south"
+    } else {
+        "north"
+    };
+    assert!(
+        chest.state == format!("minecraft:chest[facing={want}]")
+            || (want == "north" && chest.state == "minecraft:chest"),
+        "{}",
+        chest.state
+    );
     // Two lamp posts (build), unlit at first (the reactive seam: initial state).
     let posts: Vec<_> = r
         .drawn

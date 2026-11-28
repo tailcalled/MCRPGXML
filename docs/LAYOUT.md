@@ -23,7 +23,9 @@ the initial state, from `reactive::Initial`:
 - a quest's `started`/`active` is its `active` attribute; `done` (of quests and steps) is false;
 - anything else (entity health, `party.has(...)`) has no initial value; a condition reading it
   counts as false;
-- a `Switch` (reactive `{% if %}`) becomes the children of its first case that holds.
+- a `Switch` (reactive `{% if %}`) becomes the children of its first case that holds
+  (`Initial::children`, `Initial::case`). Layout still measures every case, to reserve room
+  for the largest ("Reactive footprints").
 
 So `<lamp_post lit={lamp_lit}/>` builds unlit, and the tiny garden's `{% if gloom > 0.5 %}`
 cobweb is there (gloom starts at 0.8). Replacing `Initial` with one lookup per state combination
@@ -32,7 +34,7 @@ should be the only change the later stages need.
 ## `build` scripts
 
 `fn build(box: Box)` runs at compile time in the instance's own box: (0, 0, 0) is the bottom
-centre. The interpreter (`expand/interp.rs`) runs statements; expressions go through the
+centre, and the build faces **forward**: its front is the -z side (see "Facing" below). The interpreter (`expand/interp.rs`) runs statements; expressions go through the
 expansion evaluator, so `real` arithmetic, `~`, `|` and `chance` behave exactly as they do in
 attributes.
 
@@ -52,13 +54,21 @@ attributes.
   changes this one.
 
 The footprint is the bounding box of the placed blocks; the marks are kept (in world
-coordinates after realize: `Realized::marks`, and in the build report).
+coordinates after realize, turned with the build: `Realized::marks`, and in the build report).
+
+**Reactive builds** (`build.rs`): a build whose params or properties read runtime state
+(`<lamp_post lit={lamp_lit}/>`) runs once more per combination of its boolean reads (at most 4
+reads, 16 runs; more is a warning and the rest stay at their initial value). Its footprint is
+the union of every run's bounding box (`Builds::extent`); the blocks kept and drawn are the
+initial run's, at their place inside that union. Only the initial run reports errors. Reads that
+aren't booleans (an `int` counter) are measured at their initial value only. Builds inside every
+case of a reactive `{% if %}` run too, so layout can measure every case.
 
 ## Layout v0
 
 Two passes, as §8 says. **Measure** (bottom-up) gives every spatial instance a footprint and
 puts its children at offsets inside it. **Place** (top-down) turns offsets into world
-positions. Everything is axis-aligned and nothing is rotated.
+positions. Everything is axis-aligned; things turn in quarter turns ("Facing", below).
 
 Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its bounding box, a marker
 (below) 1×2×1. Items, quests, steps, rewards, drops, trades, lore and pages take no space.
@@ -72,7 +82,9 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 | `layout="grid"` | equal cells in a square-ish grid; `spacing` free blocks between cells, `jitter` moves each child up to that many blocks inside its cell |
 | `layout="stack"` | on top of each other, centred |
 | `anchor`, `split`, `cluster`, `overlay` (and `<room>`, `<floor>`, which default to the first two) | not implemented: children packed in rows, one warning per layout |
-| a component instance | its root element (one child: the component is the item, so its `side` counts) |
+| a component instance | its root element (one child: the component is the item, so its `side` counts; placement attributes on the root element count too) |
+| a component with markup and `fn build` | its blocks, with its markup children at its marks (`at="hearth"`) or packed beside it |
+| a reactive `{% if %}` (`Switch`) | one item: its initial case packed in rows, in a footprint as large as its largest case (see "Reactive footprints") |
 | a placeholder component | its children packed in rows next to a marker, inside a one-block margin; at least `size` (and `length` along x) if given |
 | `<spawner>`, `<pickup>` | a marker naming what they hold (runtime machinery comes with the script compiler) |
 
@@ -95,6 +107,80 @@ this area's road need 11 blocks of length, but `length` is 6: 5 missing"), excep
 misfit involves a placeholder, whose size is only a stand-in: then it's a warning and the area
 grows. A final check reports any overlap of two leaves as a layout bug.
 
+### Facing (rotation)
+
+Everything is written **facing forward: its front is the -z side** (north, before turning).
+`world::Turn` is a number of quarter turns clockwise seen from above (north → east → south →
+west, Minecraft's `CLOCKWISE_90` sense); a thing turned by `t` faces `t.dir("north")`.
+
+- **Who turns what.** The parent chooses each child's turn while measuring, and turning an item
+  turns its whole subtree (`Item::turned`: footprint, children's offsets, and the composed turn
+  of every node). `Placed::turn` is the turn in the world. Areas and anything wrapping an area
+  never turn: an area's road always runs east.
+- **In an area**: the left side (north of the road) turns half round, the right side (south)
+  not at all, so both face the road; `center` and `across` turn a quarter anticlockwise (front
+  west, towards whoever arrives along the road; an `across` gate written as a wall along x then
+  spans the road). Loose props face the road from whichever side they landed on. Anything at a
+  mark faces the way the marking build faces.
+- **In other containers** (groups with a layout, placeholders, components with several
+  children): children face the parent's front (no turn of their own), and turn with the parent.
+- **`facing`** overrides it: `road` (the default), `away` (half round from the default), or
+  `north`/`east`/`south`/`west` in the parent's frame (for an area's children, the world).
+  Other values are a warning and the automatic choice is used.
+- **Realize** turns what it draws: block states through `version::block_states::rotate`
+  (`facing`, `axis`, the 16-step `rotation` of signs, banners and skulls, the four side
+  properties of fences, walls, panes, vines and redstone, jigsaw/crafter `orientation`, rail
+  `shape`; stair shapes, door hinges and halves are relative to `facing` and stay), filling in
+  the default of a property the source left out (a bare `chest` faces north, so turned half
+  round it becomes `chest[facing=south]`). The property names and values come from the 26.3
+  data generator (`data/26.3/block_states.txt`, `scripts/gen-registries.sh`); a test fails if
+  a block has a property with direction values that no rule covers, and every turned value is
+  checked against the block's own list. Build blocks and marks move by `Turn::cell` inside the
+  footprint, entities get the yaw of their front, and marker signs turn too.
+
+### `at`: named spots
+
+`at="hearth"` stands an element on the `box.mark("hearth", ...)` of a `build` in its parent:
+the parent's own build (a component with both markup and `fn build`), or any build laid out
+among the parent's children (a sibling: `<hut/><villager at="porch"/>`). The element's
+footprint is centred on the mark, at the mark's height, after the build is turned, and it faces
+the way the build faces. It may stand inside the build's footprint (the overlap check allows
+it); two things at one mark are an error.
+
+- `center`, `edge` and `corner` are the area's anchors; `wall`, `behind`, `door`, `floor` are
+  `anchor`-layout anchors (not implemented: ignored). They are never marks.
+- An unknown mark is an error listing the marks the parent offers (and the anchors). Inside a
+  placeholder, which marks nothing until it is defined, it's a warning and the element is
+  packed loosely with the placeholder's other children.
+- In an area, a child at a mark is kept inside the area's footprint.
+
+**How it worked out** (the user asked for an honest account). It is simple (one module,
+`layout/marks.rs`) and works where the spot is a real point of a generated prop (tested: a villager at a
+hut's hearth, turned with the hut; it would equally put a page on a chapel's altar). In the lamplighter draft, though, *none* of the
+mark-style `at`s resolve yet: `hearth` (stilt_hut), `altar` (ruined_chapel), `anvil` (smithy),
+`bed` (cottage) and `road_exit` (village) all sit in placeholders, so they're warnings. Of
+those, `road_exit` doesn't fit the model: it is a spot of the village's road, not of any build,
+so it would need layouts to offer marks too (open question 9). `behind` (Mira behind her
+counter) is relative to a sibling, which neither marks nor anchors express. And anchors and
+marks share one namespace, so a mark named `door` or `center` can never be reached by `at`.
+The examples don't yet have a component that is both markup and `build`, the main case marks
+are for.
+
+### Reactive footprints
+
+Layout measures every variant and reserves the largest (user decision):
+
+- a reactive `{% if %}` is one item: every case is measured (packed in rows), and the item's
+  footprint is the largest width, depth and height among them. It holds the initial case (the
+  only one realize draws). It counts as a loose prop when every case holds only loose props;
+- a reactive `build` takes the union of its variants' boxes (above).
+
+So the tiny garden's cobweb sits in a 1 × 1 reserved spot, and an `{% if %}` whose `else` is a
+3 × 3 grid reserves 3 × 3 even while it shows one lantern. Other reactive attributes don't
+change sizes in v0 (vanilla blocks are always 1 × 1; a reactive `size` or `layout` isn't
+handled). The reactive stage will draw the other variants into the reserved space; layout keeps
+only the initial case's positions for now.
+
 **The ground** is behind `layout::ground::Ground` (`stand_y`, `paint`). The stand-in,
 `FlatGround`, is grass at y 64 over dirt and stone, gravel roads, and a two-block stone brick
 wall 8 blocks outside everything, so nobody walks off into the void. The terrain engine
@@ -105,9 +191,10 @@ wall 8 blocks outside everything, so nobody walks off into the void. The terrain
 ## Realize
 
 In order: the ground and every road; each area's `biome` (filled over its footprint); a carpet
-outline in the marker's colour around each placeholder that reserves space; then the leaves:
+outline in the marker's colour around each placeholder that reserves space; then the leaves,
+each turned as layout turned it ("Facing"):
 
-- vanilla blocks (block states as written). Containers get their item children (vanilla items
+- vanilla blocks (block states as written, then turned). Containers get their item children (vanilla items
   with `count`, `name` and `<lore>`; item components as their root item, with the use's
   `count`; at most the container's slots, counts clamped to 1..64); signs get an empty waxed sign;
   other blocks can't hold items (a warning);
@@ -123,7 +210,8 @@ The datapack has one load function (`#minecraft:load`) that sets `#loaded` in th
 name.
 
 `rmlc build` prints `KEY=value` lines (spawn, the road block under it, the ground's extent, the
-datapack, and the first block, container, `build` prop, entity and marker drawn) for
+datapack, and the first block, container, `build` prop, entity and marker drawn, each with its
+id and its full turned state) for
 `scripts/smoke-test.sh --map FILE`, and a summary of the areas on stderr.
 
 ## What `examples/tiny` becomes (seed 0)
@@ -131,7 +219,10 @@ datapack, and the first block, container, `build` prop, entity and marker drawn)
 Two areas on one road, 10 blocks apart: the garden (24 × 13, its `length` 24 picked from
 `20~30`) with two hay bales, the cobweb, the chest the `{% pick %}` chose and the unlit lamp post
 (5 tall) scattered off the road, and the crossroads (11 × 13) with its sign and the 7-tall lamp
-post. The ground runs 8 blocks past both. The lamplighter map builds too: 5 areas over about
+post. Turning: the chest landed north of the road, so it faces south (`chest[facing=south]`),
+and the crossroads sign, also north of it, reads towards the road (`oak_sign[rotation=0]`); the
+garden's lamp post and the things north of the road are turned half round too (symmetric, so
+it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds too: 5 areas over about
 600 × 120 blocks, about a hundred markers, a few real blocks, lamp columns and villagers.
 
 ## Tests
@@ -139,6 +230,17 @@ post. The ground runs 8 blocks past both. The lamplighter map builds too: 5 area
 - `build.rs`: the interpreter (loops, `while` with assignment, `if` chains, `clear`, `mark`,
   fixed-point arithmetic matching the evaluator, per-iteration seeded draws, the loop cap, the
   box limit, runtime params at their initial value).
+- `world/turn.rs`: quarter turns of directions, cells and rectangles; four turns are the
+  identity; yaw.
+- `version/block_states.rs`: hand-rotated references (stairs, logs, a bare chest, signs,
+  banners, doors, fences, walls, rails, jigsaws, hoppers); four quarter turns are the identity
+  for every turning property of every 26.3 block; every property with direction values has a
+  rule.
+- `layout/turn_tests.rs`: a build beside, across and `facing` the road matches its hand-turned
+  blocks, states and marks; loose chests face the road and villagers look at it; four quarter
+  turns of a laid-out tree are the identity; `at` at a parent's mark and at a sibling's mark
+  (after rotation, facing the way the build faces); unknown marks list the offered ones, and
+  placeholders warn; a reactive `{% if %}` and a reactive build reserve their largest variant.
 - `layout/tests.rs`: no overlaps and every leaf inside its area (several seeds); areas in route
   order and a road that only advances east; sided children keep order and sides; scattered props
   stay off the road; build props measured from their blocks; determinism and seeding; editing one
@@ -148,16 +250,20 @@ post. The ground runs 8 blocks past both. The lamplighter map builds too: 5 area
   matches the world; the lamplighter map builds without errors, mostly as markers.
 - `scripts/smoke-test.sh --map examples/tiny/map.rml` loads the build on the real server and
   checks the datapack, the road at spawn, heightmaps, and the reported block, container, build
-  prop, entity and marker.
+  prop (with their turned states, e.g. the chest's `facing`), entity and marker.
 
 ## Limits (v0)
 
 - Flat ground; `edge`, `relief`, `water`, `underground`, `approach` and `path` are ignored.
-- No rotation: builds, signs and buildings all face the same way, whatever side of the road.
+- Turns only in quarter steps, and areas never turn. `facing` doesn't take targets (`center`,
+  `door`, a mark).
 - Nested areas sit beside the road like any other child; nothing connects them (no side path).
-- Only the initial state is laid out and drawn; a reactive build or `{% if %}` that changes size
-  can overlap its neighbours in another state.
-- `at` only knows `center`, `edge` and `corner`, and only for loose props in an area.
+- Only the initial state is drawn; reactive things reserve room for their other variants, but a
+  reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
+  `side`s), and only boolean reads of a build are tried both ways.
+- `at` knows the area anchors `center`, `edge`, `corner` and the marks of builds; the `anchor`
+  layout's `wall`, `behind`, `door`, `floor` are ignored.
+- A `build` component without markup drops the children it is given (nowhere to put them).
 - Written books get no pages; villagers no profession; spawners and pickups are markers.
 
 ## Open questions
@@ -168,17 +274,16 @@ Each with the narrowest reading implemented now.
    children in the examples have none. Implemented: containers alternate left/right along the
    road; loose props (blocks, build props, entities) are scattered off it. Should the default be
    one side, alternating for everything, or scatter for everything?
-2. **`at` names things that don't exist yet.** The examples use `at="altar"`, `"hearth"`,
-   `"anvil"`, `"bed"`, `"road_exit"`, `"behind"`, `"floor"`: spots inside other elements. A
-   natural reading is that `at` names a `box.mark` or a child `ref` of the container, with
-   `center`/`edge`/`corner`/`wall`/`door` as built-in spots. Implemented: only the three
-   geometric ones, in areas.
-3. **Orientation.** Layout never rotates, so a build can't know which way the road is (a sign
-   or door facing the road needs it). Options: layout rotates the box (and block states) so its
-   -z side faces the road; or `build` gets a `facing` param. Which?
-4. **Reactive footprints.** Builds and `{% if %}`s are measured in their initial state. §9 wants
-   both variants built; layout should reserve the union (EXPANSION.md question 12). Is the union
-   right, or should a reactive subtree be required to keep its footprint?
+2. **`at` names things that don't exist yet.** **Decided (user, 2026-11-29):** `at="hearth"`
+   names a `box.mark` of the parent; keep it only if it works out cleanly. **Implemented**
+   ("`at`: named spots", with an honest account of where it worked).
+3. **Orientation.** **Decided (user, 2026-11-29):** layout turns `build` boxes and components
+   automatically to face the road; they're written facing forward. **Implemented** ("Facing":
+   forward is the -z side; block states, marks, entity yaw and footprints turn; `facing`
+   overrides).
+4. **Reactive footprints.** **Decided (user, 2026-11-29):** layout reserves room for the largest
+   variant. **Implemented** ("Reactive footprints": the largest case of an `{% if %}`, the union
+   of a build's variants).
 5. **`overlay` and "no overlaps".** `overlay` gives every child the whole footprint (`dead_orchard`:
    a fence, a grid of trees and a scatter of hay in one space). That contradicts "no overlaps"
    unless later children treat earlier ones' blocks as obstacles. Proposal: overlay children are
@@ -193,3 +298,11 @@ Each with the narrowest reading implemented now.
 8. **`box.clear`** removes a block the build placed. Once terrain exists, a build may want to
    carve (a tunnel mouth, a cellar): should `clear` place air over the terrain instead, or should
    carving be its own call?
+9. **Spots that aren't marks.** `<gate at="road_exit">` in a village names a spot of the
+   village's *road*, which no `build` marks; `<villager at="behind">` (behind the counter) is
+   relative to a sibling; `facing="door"` and `facing="center"` name targets to look at. Should
+   layouts offer named spots too (a route's `road_exit`, a room's `door`), and should `facing`
+   accept a spot to face? Implemented: none of these (warnings, automatic choice).
+10. **Marks and anchors share `at`.** A mark called `door` or `center` can't be reached, because
+    `at` reads those as anchors. Reserve the anchor names (an error in `box.mark`), or spell
+    anchors differently?
