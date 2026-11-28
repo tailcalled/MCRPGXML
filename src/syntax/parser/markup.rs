@@ -63,7 +63,8 @@ impl Parser<'_, '_> {
             );
         }
         let mut attrs = Vec::new();
-        // Attributes, up to `>` or `/>`.
+        let mut spreads = Vec::new();
+        // Attributes (and `{..rest}`s), up to `>` or `/>`.
         let self_closing = loop {
             if self.at(Punct::Slash) && self.at_p(1, Punct::Gt) {
                 self.bump();
@@ -72,6 +73,18 @@ impl Parser<'_, '_> {
             }
             if self.eat(Punct::Gt) {
                 break false;
+            }
+            if self.at(Punct::LBrace) && self.at_p(1, Punct::DotDot) {
+                match self.spread(&tag) {
+                    Ok(sp) => spreads.push(sp),
+                    Err(Reported) => {
+                        if let Some(done) = self.skip_to_tag_end() {
+                            break done;
+                        }
+                        return Err(Reported);
+                    }
+                }
+                continue;
             }
             if self.is_ident_at(0) {
                 match self.attr(&tag) {
@@ -87,7 +100,7 @@ impl Parser<'_, '_> {
             }
             self.expected_with(
                 &format!("an attribute, `>` or `/>` in <{tag}>"),
-                &["attributes are written `name=\"text\"`, `name={expression}`, or a bare `name` (true)"],
+                &["attributes are written `name=\"text\"`, `name={expression}`, or a bare `name` (true); `{..rest}` forwards a component's `..rest`"],
             );
             match self.skip_to_tag_end() {
                 Some(done) => break done,
@@ -146,6 +159,7 @@ impl Parser<'_, '_> {
             id: self.id(),
             name,
             attrs,
+            spreads,
             children,
             self_closing,
             span: start.to(self.prev_span()),
@@ -251,6 +265,25 @@ impl Parser<'_, '_> {
     }
 
     /// `name`, `palette.roof` or `on:use`, then `="text"`, `={expr}` or nothing (a flag).
+    /// `{..name}` among the attributes of `<tag>`.
+    fn spread(&mut self, tag: &str) -> PResult<Spread> {
+        let start = self.bump().span; // `{`
+        self.bump(); // `..`
+        let name = self.ident(&format!("a name after `{{..` in <{tag}> (`{{..rest}}`)"))?;
+        if !self.at(Punct::RBrace) {
+            return Err(self.expected_with(
+                &format!("`}}` after `{{..{}`", name.name),
+                &["a spread is only a name: `{..rest}`"],
+            ));
+        }
+        let end = self.bump().span;
+        Ok(Spread {
+            id: self.id(),
+            name,
+            span: start.to(end),
+        })
+    }
+
     fn attr(&mut self, tag: &str) -> PResult<Attr> {
         let first = self.markup_ident("an attribute name")?;
         let mut prefix = None;
@@ -352,6 +385,19 @@ impl Parser<'_, '_> {
                 Tok::Str(s) => {
                     let span = self.bump().span;
                     out.push(Node::Text(self.str_lit(s, span)));
+                }
+                Tok::P(Punct::LBrace) if self.at_p(1, Punct::DotDot) => {
+                    let start = self.bump().span;
+                    self.skip_until(|p| p.at(Punct::RBrace) || p.at(Punct::Lt));
+                    let end = self.span();
+                    self.eat(Punct::RBrace);
+                    self.error(
+                        Diagnostic::error(
+                            start.to(end),
+                            "`{..rest}` goes among an element's attributes, not its children",
+                        )
+                        .note("write it inside the tag: `<room weight={weight} {..rest}>`"),
+                    );
                 }
                 Tok::P(Punct::LBrace) => {
                     self.bump();

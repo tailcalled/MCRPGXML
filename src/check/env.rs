@@ -103,6 +103,32 @@ pub struct Comp {
     pub ids: Vec<(String, Span)>,
     /// `#id`s used in this component's markup and script (or a test's), in source order.
     pub id_uses: Vec<(String, Span)>,
+    /// `..rest`: the attributes it forwards (user components only).
+    pub rest: Option<RestInfo>,
+}
+
+/// A component's `..rest` param and where it is spread (filled after tags are resolved).
+#[derive(Clone, PartialEq, Debug)]
+pub struct RestInfo {
+    pub name: String,
+    pub span: Span,
+    /// The element with `{..rest}` (the first valid one).
+    pub spread: Option<ElementRef>,
+    /// What that element's tag resolved to.
+    pub target: Option<TagTargetRef>,
+    /// The tag as written (`room`), for messages.
+    pub target_tag: String,
+    /// Params the component writes on the target itself (attributes and slot children):
+    /// they can't be forwarded too.
+    pub written: Vec<String>,
+}
+
+/// The part of a `TagTarget` forwarding needs: the signature behind it, or "anything"
+/// (a placeholder, or an error already reported).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TagTargetRef {
+    Sig(CompId),
+    Any,
 }
 
 impl Comp {
@@ -444,6 +470,7 @@ impl<'a> Checker<'a> {
                             bubbles: Vec::new(),
                             ids: Vec::new(),
                             id_uses: Vec::new(),
+                            rest: None,
                         });
                         self.env.tests.push(id);
                     }
@@ -799,6 +826,17 @@ impl<'a> Checker<'a> {
         for p in &c.params {
             member_names.insert(p.name.name.clone(), p.name.span);
         }
+        let rest = c.rest.as_ref().map(|r| {
+            self.dup_member(&mut member_names, &r.name);
+            RestInfo {
+                name: r.name.name.clone(),
+                span: r.span,
+                spread: None,
+                target: None,
+                target_tag: String::new(),
+                written: Vec::new(),
+            }
+        });
         for m in &c.members {
             match m {
                 Member::State(s) => {
@@ -867,6 +905,7 @@ impl<'a> Checker<'a> {
             bubbles,
             ids: Vec::new(),
             id_uses: Vec::new(),
+            rest,
         });
         id
     }
@@ -938,6 +977,7 @@ impl<'a> Checker<'a> {
                     bubbles: Vec::new(),
                     ids: Vec::new(),
                     id_uses: Vec::new(),
+                    rest: None,
                 });
             }
             NativeKind::Fn => {

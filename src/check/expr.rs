@@ -1097,6 +1097,10 @@ impl<'a> Checker<'a> {
                 self.record(file, node, NameRef::Fn(FnRef::User(c, n.to_string())));
                 return Ty::Fn(FnRef::User(c, n.to_string()));
             }
+            if comp.rest.as_ref().is_some_and(|r| r.name == n) {
+                self.rest_as_value(n, id.span);
+                return Ty::Error;
+            }
         }
         match self.lookup_decl(file, n, |d| !matches!(d, DeclRef::Enum(_))) {
             Ok(Some(d)) => return self.decl_value(file, d, id.span, node),

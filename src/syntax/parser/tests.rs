@@ -836,3 +836,50 @@ fn native_declarations_for_the_prelude() {
 fn duration_literals_keep_their_text() {
     assert_eq!(expr("1m30s + 2s10t"), "(+ 1m30s 2s10t)");
 }
+
+#[test]
+fn rest_param_and_spread() {
+    let f = parse_ok(
+        "component workshop(weight: int = 1, ..rest,) { <room weight={weight} {..rest} door=\"x\"/> }",
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!("not a component")
+    };
+    assert_eq!(c.params.len(), 1);
+    assert_eq!(c.rest.as_ref().map(|r| r.name.name.as_str()), Some("rest"));
+    let Some(Node::Element(room)) = &c.markup else {
+        panic!("no root element")
+    };
+    let spreads: Vec<&str> = room.spreads.iter().map(|s| s.name.name.as_str()).collect();
+    assert_eq!(spreads, ["rest"]);
+    let attrs: Vec<String> = room.attrs.iter().map(|a| a.name.text()).collect();
+    assert_eq!(attrs, ["weight", "door"]);
+}
+
+#[test]
+fn rest_param_errors() {
+    assert_eq!(
+        errors("component c(..rest, x: int) { <area/> }"),
+        ["`..rest` must be the last parameter"]
+    );
+    assert_eq!(
+        errors("component c(..rest: Room) { <area/> }"),
+        ["`..rest` has no type"]
+    );
+    assert_eq!(
+        errors("component c(..a, ..b) { <area/> }"),
+        ["a component takes at most one `..rest`"]
+    );
+    assert_eq!(
+        errors("component c() { <area/> fn f(..rest) { } }"),
+        ["only a component can take `..rest`"]
+    );
+    assert_eq!(
+        errors("component c(..rest) { <area>{..rest}</area> }"),
+        ["`{..rest}` goes among an element's attributes, not its children"]
+    );
+    assert_eq!(
+        errors("component c(..rest) { <area {..rest x}/> }"),
+        ["expected `}` after `{..rest`, found `x`"]
+    );
+}

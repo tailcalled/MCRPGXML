@@ -503,6 +503,15 @@ impl<'a> Checker<'a> {
                 .note(format!("allowed here: {}", self.allowed_text(e))),
             );
         }
+        if value && let Some(sp) = el.spreads.first() {
+            self.error(
+                Diagnostic::error(
+                    sp.span,
+                    "an element written as a value can't spread `..rest`",
+                )
+                .note("a component forwards its attributes to one element of its markup"),
+            );
+        }
         for a in &el.attrs {
             if a.name.prefix.is_some() || a.name.path.len() != 1 {
                 continue;
@@ -745,10 +754,14 @@ impl<'a> Checker<'a> {
             Origin::Vanilla(r) => format!("a vanilla {}", registry_kind(r).0.noun()),
             _ => format!("`<{}>`", comp.name),
         };
-        if ps.is_empty() {
+        let base = if ps.is_empty() {
             format!("{name} declares no params")
         } else {
             format!("{name} takes: {}", ps.join(", "))
+        };
+        match self.forwarded_note(sig) {
+            Some(f) => format!("{base}; and {f}"),
+            None => base,
         }
     }
 
@@ -793,13 +806,48 @@ impl<'a> Checker<'a> {
                 .children
                 .iter()
                 .any(|c| !matches!(c, Node::Element(e) if self.tables[file.0 as usize].child_slots.get(&e.id).is_some_and(|s| s != "children")));
+            // On the element a component spreads its `..rest` onto, the forwarded params come
+            // from the component's use (and are required there instead).
+            let spread_here = self
+                .env
+                .comp(info.owner)
+                .rest
+                .as_ref()
+                .is_some_and(|r| r.spread == Some(ElementRef { file, node: el.id }));
+            let from_use: Vec<String> = if spread_here {
+                self.forwarded_names(info.owner)
+            } else {
+                Vec::new()
+            };
             let missing: Vec<String> = comp
                 .params
                 .iter()
                 .filter(|p| !p.has_default && !given.contains(&p.name))
                 .filter(|p| p.name != "children" || !has_children)
+                .filter(|p| !from_use.contains(&p.name))
                 .map(|p| p.name.clone())
                 .collect();
+            if comp.rest.is_some() {
+                let fwd = self.forwarded(sig);
+                for p in &fwd.params {
+                    if p.has_default || given.contains(&p.name) {
+                        continue;
+                    }
+                    let shown = self.env.show(&p.ty);
+                    self.error(
+                        Diagnostic::error(
+                            el.name.span,
+                            format!(
+                                "`<{}>` is missing `{}` (`{shown}`), which it forwards to its `{}` and has no default",
+                                el.name.text(),
+                                p.name,
+                                fwd.target
+                            ),
+                        )
+                        .note(format!("set `{}={{...}}`", p.name)),
+                    );
+                }
+            }
             for m in missing {
                 let ty = comp
                     .param(&m)
@@ -1067,6 +1115,42 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
+        // A param of the element the component spreads its `..rest` onto.
+        if let Some(sig) = sig
+            && self.env.comp(sig).rest.is_some()
+        {
+            let fwd = self.forwarded(sig);
+            if let Some(p) = fwd.param(name).cloned() {
+                given.insert(name.to_string());
+                self.tab(file)
+                    .attrs
+                    .insert(a.id, AttrTarget::Forwarded(name.to_string()));
+                self.check_attr_value(sc, a, &p.ty);
+                return;
+            }
+            if let Some((_, tag)) = fwd.blocked.iter().find(|(n, _)| n == name) {
+                let tag = tag.clone();
+                let note = self.params_note(sig);
+                self.error(
+                    Diagnostic::error(
+                        a.name.span,
+                        format!(
+                            "`<{}>` can't take `{name}`: it sets `{name}` on its `<{tag}>` itself",
+                            el.name.text()
+                        ),
+                    )
+                    .note(note),
+                );
+                return;
+            }
+            if fwd.any {
+                self.tab(file)
+                    .attrs
+                    .insert(a.id, AttrTarget::Forwarded(name.to_string()));
+                self.check_attr_value(sc, a, &Ty::Unknown);
+                return;
+            }
+        }
         // Unknown attribute.
         self.tab(file)
             .attrs
@@ -1078,6 +1162,7 @@ impl<'a> Checker<'a> {
         let mut cands: Vec<String> = Vec::new();
         if let Some(sig) = sig {
             cands.extend(self.env.comp(sig).params.iter().map(|p| p.name.clone()));
+            cands.extend(self.forwarded_names(sig));
         }
         cands.extend(self.env.placements.keys().cloned());
         cands.extend(FIXED_ATTRS.iter().map(|s| s.to_string()));
@@ -1202,6 +1287,12 @@ impl ParentSlots {
                         d = d.note(s);
                     }
                     d = d.note(format!("its params: {}", suggest::list(&cands, 20)));
+                    if comp.rest.is_some() {
+                        d = d.note(format!(
+                            "`..rest` forwards attributes only, not slot children: if `<{}>` forwards `{name}`, set `{name}={{...}}`",
+                            self.tag
+                        ));
+                    }
                     c.error(d);
                     return Some(Ty::Unknown);
                 }

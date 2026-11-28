@@ -575,5 +575,6 @@ pub fn provenance(p: &Provenance) -> String {
         Provenance::Inherited { from, how } => {
             format!("inherited from {from} ({})", provenance(how))
         }
+        Provenance::Forwarded { from, at } => format!("forwarded from <{from}> at {at}"),
     }
 }

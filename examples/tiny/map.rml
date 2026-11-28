@@ -37,6 +37,12 @@ component garden(beds: int = 2~4, children: [Prop | Entity] = []) {
     </area>
 }
 
+// A chest that may be sealed. `..rest` forwards the other attributes of a use (here the
+// chest's `loot`) to the <chest> it is spread onto; `style` and placements stay on the use.
+component cache(sealed: bool = false, ..rest) -> Prop {
+    <chest locked={sealed} {..rest}/>
+}
+
 // A crossroads with a named slot for its sign.
 component crossroads(sign: Prop, children: [Prop | Entity] = []) {
     <area length={10~15}>
@@ -57,6 +63,7 @@ component tiny_hollow() {
         // `{% if gloom > 0.5 %}` is built both ways.
         <garden gloom={if lamp_lit { 0.0 } else { 0.8 }}>
             <lamp_post lit={lamp_lit} on:use={light}/>
+            <cache sealed loot="garden_tools"/>
             // One of these, chosen by the seed; the chest is twice as likely as each other one.
             {% pick %}
                 <barrel/>

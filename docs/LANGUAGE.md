@@ -177,6 +177,36 @@ Component members, after the markup:
 
 Params with defaults are optional. Defaults may be random (`height: int = 3~5`): one pick per placed instance.
 
+**Forwarding attributes** (user decision 2026-11-29). A component may end its params with
+`..rest` and spread it onto **one** element of its markup:
+
+```
+component workshop(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
+        <cauldron at="wall"/>
+        {children}
+    </room>
+}
+<workshop door="yard" style={abandoned}/>   // `door` goes to the <room>; `style` applies here
+```
+
+- `rest` is opaque: it can only be spread (`{..rest}` among an element's attributes), never
+  read, passed or changed. It must be spread exactly once, outside any `{% for %}`. Forwarding
+  is opt-in, so a component is encapsulated unless it says otherwise.
+- Its type is the target element's own params minus the component's (the target may be a
+  native element, a vanilla element or another component, whose own `..rest` chains through).
+  It never carries `children` (children go to the component's `children`), `style`, the
+  fixed and placement attributes (`ref id slot layout side at weight...`) or inherited
+  properties: those already apply where the component is placed. Slot children aren't
+  forwarded either: only attributes.
+- At a use, an attribute that is neither a param, a placement nor an inherited property must
+  be a forwarded param; a misspelt one is an error suggesting the target's params. A forwarded
+  param without a default is required at the use.
+- An attribute the component writes on the target itself can't also be forwarded: giving it at
+  the use is an error (the component decided it).
+- `explain` shows a forwarded value on the target: `door = "yard"  // forwarded from <workshop>
+  at emberwick.rml:89`.
+
 ## 6. Properties
 
 An attribute on an element is one of three things:
@@ -190,6 +220,12 @@ An attribute on an element is one of three things:
 - **A placement property** (`side`, `at`, `along`, `facing`, `weight`, `length`, `approach`,
   `layout`, `ref`, `id`, `slot`, `share`, `style`, `on:*`): read by the parent's layout or
   by the compiler, and allowed on any element, including component uses.
+
+Plus, on a use of a component that forwards (`..rest`, §5), a param of the element it forwards
+to.
+
+`style=` is accepted on **every** element (native, vanilla, component, `<group>`) and is never
+a param (no component may declare one): it is dynamic scoping, not data.
 
 `style={ruined}` / `style={[ruined, coastal]}` applies a bundle where it is written; attributes on
 the element win, and later styles win over earlier ones. `extends` copies another style first.
@@ -511,7 +547,7 @@ Still open:
 - `<pick>` becomes Jinja-style: `{% pick %} ... {% or weight 3 %} ... {% endpick %}`; each branch
   holds any number of children; `pick:weight` is dropped.
 
-2026-11-29, forwarding attributes (user):
+2026-11-29, forwarding attributes (user; applied 2026-11-29, see §5 and CHECKER.md "Forwarding"):
 - A component may end its params with `..rest` and spread it onto **one** element of its markup:
   `<room weight={weight} {..rest}>`. It is opaque: it can only be spread, never inspected or
   changed. Forwarding is opt-in, so encapsulation is the default.

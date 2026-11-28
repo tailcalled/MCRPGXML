@@ -51,7 +51,7 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
 file      = item*
 item      = import | component | property | style | enum | test | native
 import    = "import" string ("as" word)? ";"          // plain string, no interpolation
-component = "component" word params ("->" type)? "{" markup_root? member* "}"
+component = "component" word cparams ("->" type)? "{" markup_root? member* "}"
 property  = "inherit" "property" dotted ":" type "=" expr ";"
 style     = "style" word ("extends" dotted)? "{" (dotted ":" expr),* "}"
 enum      = "enum" word "{" word,* "}"
@@ -63,7 +63,9 @@ native    = "native" ( ("component" | "vanilla") word params "->" type
                      | ("let" | "placement") dotted ":" type    // party: Party, Entity.health: int
                      | ("kind" | "type") word ) ";"
 
-params    = "(" (word ":" type ("=" expr)?),* ")"
+params    = "(" param,* ")"
+param     = word ":" type ("=" expr)?
+cparams   = "(" (param ",")* (param | ".." word)? ","? ")"     // `..rest` only last, components only
 dotted    = word ("." word)*                           // palette.roof, lamp.hollowmere
 tagname   = registry ":" word | dotted                  // item:armor_stand, lamp.wayshrine
 registry  = "item" | "block" | "entity"
@@ -89,8 +91,9 @@ atom      = "[" type "]" | dotted                       // list, or a name (lamp
 ## Markup
 
 ```
-element   = "<" tagname attr* ("/>" | ">" child* "<" "/" tagname ">")
+element   = "<" tagname (attr | spread)* ("/>" | ">" child* "<" "/" tagname ">")
 attr      = attrname ("=" (string | "{" expr "}"))?    // no value = a flag (true)
+spread    = "{" ".." word "}"                           // forwards the component's `..word`
 attrname  = word (":" word)? ("." word)*                // on:use, palette.roof
 child     = element | string | "{" expr "}" | tmpl_for | tmpl_if | tmpl_pick
 tmpl_for  = "{%" "for" word "in" expr "%}" child* "{%" "endfor" "%}"
@@ -108,6 +111,14 @@ weight    = "weight" int                                // a positive int litera
 replaced a `<pick>` element). A `<pick>` tag is a parse error whose note shows the block form.
 A weight is an integer literal from 1 to 1 000 000; anything else is an error and counts as 1.
 Like `{% for %}`, a `{% pick %}` can't be a markup root.
+
+`..rest` and `{..rest}` (user decision 2026-11-29, LANGUAGE.md §5): a component's params may
+end with `..name` (no type, no default; a trailing comma is fine). Anywhere else (`fn`, `on`,
+`native`) it is an error, as is a param after it, a type (`..rest: Room`) or a second one.
+`{..name}` may appear anywhere among an element's attributes, any number of times (the checker
+allows exactly one per component); `{..name}` among the children is an error saying it goes in
+the tag. Everything else about forwarding (what `rest` carries, where it may be spread) is the
+checker's (CHECKER.md, "Forwarding").
 
 A colon in a tag name is only ever a Minecraft registry prefix (`<item:armor_stand/>`,
 `<block:chest/>`, `<entity:armor_stand/>`), spaces or not, followed by one word. Any other
