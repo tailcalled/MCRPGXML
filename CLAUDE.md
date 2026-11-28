@@ -125,6 +125,7 @@ Trimmed while there is no code; add roles (datapack engineer, world artist, QA) 
 | Agent | Use when |
 |---|---|
 | `compiler-engineer` | Rust: parser, component expansion, layout, world writing, script compiler |
+| `world-artist` | The look of generated worlds: terrain, the `std/` structure library, ground contact; iterates with renders |
 | `reviewer` | Read-only review of a diff, module, or design before it is accepted |
 | `researcher` | Web research into Minecraft technical facts; writes to `docs/research/` |
 

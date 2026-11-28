@@ -132,3 +132,29 @@ and one engine turns all of them into a single landscape.
    map. Plan: start with noise tricks that look eroded, add simulated erosion later as an
    optional pass, cache terrain per tile by a hash of its inputs, and add a `--quick` switch.
 5. First features: no strong opinion; start with the minimal set in question 5.
+
+## Ground contact: how buildings meet terrain (user, 2026-11-29)
+
+A guaranteed flat "pad" under every building looks artificial: hand-made maps never have them.
+MCFantasyLife needed several rounds of feedback to fix this (its git history: "pads blend into
+slopes instead of sheer box cuts", "smoothstep pad falloff from a rounded, noisy outline; grove
+keeps natural ground", foundations stepping down slopes, stilts, "living mounds"). So these are
+rules from the start:
+
+1. **The building adapts first, the terrain second, and as little as possible.** A site picks the
+   ground level that disturbs the least (e.g. around the median of the terrain under it), and its
+   structure meets the real ground: foundations and plinths step down a slope, stilts or posts on
+   steep or wet ground, a retaining wall or terrace where it cuts into a hillside, steps at doors.
+2. **Terrain changes are soft constraints, not cuts.** What reshaping remains (a site needs *some*
+   level floor) goes into the solver as a weighted, local target, and blends out with a smooth
+   falloff from a **rounded, noisy outline**, never a rectangle and never a sheer edge.
+3. **Leave natural ground alone** where nothing needs it: no levelling around a site beyond its
+   foundation's needs, and vegetation and surface variety are kept right up to the walls.
+4. **Exposure is fine and looks hand-made**: a visible stone plinth on the downhill side, a raised
+   doorstep, a short stair. Prefer those over moving the ground.
+5. Boundaries (edges of the playable strip) are natural features, never walls: dense forest or
+   natural cliffs (MCFantasyLife's rule: two separate tools, never mixed in one place).
+
+The world artist checks this by eye in renders (oblique views of sites on slopes) before calling
+terrain or structures done.
+

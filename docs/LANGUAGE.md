@@ -664,3 +664,10 @@ see §8):
   independent seeded draws (a bag of two strictly alternates). Bags apply to three or more
   outcomes.
 
+2026-11-29, standard library (user):
+- The standard library is written in RML as far as possible; native only where it must be
+  (layouts, terrain features, a few low-level `build` helpers like wall runs and roof shapes).
+  It ships with the compiler and is imported explicitly, per file: `import "std/buildings.rml";`
+  (`std/` is a reserved prefix resolved to the compiler's bundled folder).
+- Priority after the current batch: terrain and structures (the core hard part).
+
