@@ -1,0 +1,342 @@
+//! Layout tests: properties (no overlaps, route order, sides, the road never crossing itself,
+//! fitting errors), determinism, and stability when one element is edited. Positions always
+//! come from the layout under test, never from constants (CLAUDE.md rule 7).
+
+use super::ground::FlatGround;
+use super::*;
+use crate::check::check_str;
+use crate::syntax::diag::Severity;
+
+/// One placed node, owned (so tests can compare layouts of different sources).
+#[derive(Clone, PartialEq, Debug)]
+struct Spot {
+    path: String,
+    thing: Thing,
+    min: BlockPos,
+    max: BlockPos,
+}
+
+struct Laid {
+    spots: Vec<Spot>,
+    /// The map's road and each route area's (path, min, max, road z).
+    road: Vec<BlockPos>,
+    areas: Vec<(String, BlockPos, BlockPos)>,
+    spawn: BlockPos,
+    diags: Vec<Diagnostic>,
+}
+
+impl Laid {
+    fn spot(&self, suffix: &str) -> &Spot {
+        self.spots
+            .iter()
+            .find(|s| s.path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no node ending in {suffix}: {:#?}", self.spots))
+    }
+
+    fn leaves(&self) -> Vec<&Spot> {
+        self.spots.iter().filter(|s| s.thing.is_leaf()).collect()
+    }
+
+    fn errors(&self) -> Vec<String> {
+        self.diags
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| d.message.clone())
+            .collect()
+    }
+}
+
+fn lay(src: &str, seed: u64) -> Laid {
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let exp = crate::expand::expand_map(&checked, seed);
+    assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
+    let root = exp.root.expect("map");
+    let initial = Initial::new(&root);
+    let builds = crate::build::run(&checked, seed, &root, &initial);
+    assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
+    let l = layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
+    Laid {
+        spots: l
+            .root
+            .walk()
+            .into_iter()
+            .map(|p| Spot {
+                path: p.path.to_string(),
+                thing: p.thing.clone(),
+                min: p.min,
+                max: p.max(),
+            })
+            .collect(),
+        road: l.root.road.clone(),
+        areas: l
+            .route_areas()
+            .into_iter()
+            .map(|a| (a.path.to_string(), a.min, a.max()))
+            .collect(),
+        spawn: l.spawn,
+        diags: l.diagnostics,
+    }
+}
+
+fn overlaps(a: &Spot, b: &Spot) -> bool {
+    a.min.x <= b.max.x
+        && b.min.x <= a.max.x
+        && a.min.z <= b.max.z
+        && b.min.z <= a.max.z
+        && a.min.y <= b.max.y
+        && b.min.y <= a.max.y
+}
+
+fn assert_no_overlaps(l: &Laid) {
+    let leaves = l.leaves();
+    for (i, a) in leaves.iter().enumerate() {
+        for b in &leaves[i + 1..] {
+            assert!(!overlaps(a, b), "{} overlaps {}", a.path, b.path);
+        }
+    }
+}
+
+const POST: &str = "component post(h: int = 2~4) -> Prop { fn build(box: Box) { \
+    for y in 0..h { box.set(0, y, 0, \"oak_fence\"); } box.set(0, h, 0, \"lantern\"); } }\n";
+
+/// A map of two areas: one with sided things and scattered props, one with a build prop.
+fn two_areas(extra: &str) -> String {
+    format!(
+        "{POST}component m() {{ <map title=\"t\">\n\
+         <area>\n\
+           <post side=\"left\"/> <hay_block side=\"right\"/> <post side=\"left\"/> <stone side=\"center\"/>\n\
+           <chest/> <barrel/> <hay_block/> <cobweb/> {extra}\n\
+         </area>\n\
+         <area length={{20}}> <post/> <group layout=\"grid\"> <stone/> <stone/> <stone/> <stone/> </group> </area>\n\
+         </map> }}"
+    )
+}
+
+#[test]
+fn nothing_overlaps_and_everything_is_inside_its_area() {
+    for seed in 0..4 {
+        let l = lay(&two_areas(""), seed);
+        assert!(l.errors().is_empty(), "{:?}", l.errors());
+        assert_no_overlaps(&l);
+        for leaf in l.leaves() {
+            let area = l
+                .areas
+                .iter()
+                .find(|(p, _, _)| leaf.path.starts_with(&format!("{p}/")))
+                .expect("every leaf is in an area");
+            assert!(
+                leaf.min.x >= area.1.x && leaf.max.x <= area.2.x,
+                "{}",
+                leaf.path
+            );
+            assert!(
+                leaf.min.z >= area.1.z && leaf.max.z <= area.2.z,
+                "{}",
+                leaf.path
+            );
+        }
+    }
+}
+
+#[test]
+fn areas_follow_the_route_in_order_and_the_road_never_crosses_itself() {
+    let l = lay(&two_areas(""), 0);
+    let (a, b) = (&l.areas[0], &l.areas[1]);
+    assert!(a.2.x < b.1.x, "the second area starts after the first ends");
+    assert_eq!(
+        b.2.x - b.1.x + 1,
+        20,
+        "`length` is the area's extent along the road"
+    );
+    // The road advances one column at a time, eastwards: it can't cross itself.
+    for w in l.road.windows(2) {
+        assert_eq!(w[1].x, w[0].x + 1, "{:?}", w);
+    }
+    assert_eq!(l.spawn, l.road[0], "spawn is at the start of the route");
+}
+
+#[test]
+fn sided_children_keep_their_order_and_sides() {
+    let l = lay(&two_areas(""), 0);
+    let area = &l.areas[0];
+    let road_z = l
+        .road
+        .iter()
+        .find(|p| p.x == area.1.x)
+        .expect("road through the area")
+        .z;
+    let (p1, hay, p2, stone) = (
+        l.spot("area/post"),
+        l.spot("area/hay_block"),
+        l.spot("area/post#2"),
+        l.spot("area/stone"),
+    );
+    assert!(
+        p1.max.z < road_z - ROAD_HALF && p2.max.z < road_z - ROAD_HALF,
+        "left is north of the road"
+    );
+    assert!(hay.min.z > road_z + ROAD_HALF, "right is south of the road");
+    assert!(
+        stone.min.z <= road_z && stone.max.z >= road_z,
+        "center is on the road"
+    );
+    // Source order is route order.
+    assert!(p1.min.x <= hay.min.x && hay.min.x <= p2.min.x && p2.min.x <= stone.min.x);
+    assert!(p1.max.x < p2.min.x, "same side: one after the other");
+}
+
+#[test]
+fn scattered_props_stay_off_the_road() {
+    for seed in 0..4 {
+        let l = lay(&two_areas(""), seed);
+        for name in [
+            "area/chest",
+            "area/barrel",
+            "area/hay_block#2",
+            "area/cobweb",
+        ] {
+            let s = l.spot(name);
+            let road_z = l.road.iter().find(|p| p.x == s.min.x).unwrap().z;
+            assert!(
+                s.max.z < road_z - ROAD_HALF || s.min.z > road_z + ROAD_HALF,
+                "{name} at {:?} is on the road (z {road_z})",
+                s.min
+            );
+        }
+    }
+}
+
+#[test]
+fn build_props_are_measured_from_their_blocks() {
+    let l = lay(&two_areas(""), 0);
+    let post = l.spot("area#2/post");
+    assert_eq!(post.thing, Thing::Built);
+    let h = post.max.y - post.min.y; // fence blocks 0..h, lantern at h
+    assert!((2..=4).contains(&h), "height {h}");
+    assert_eq!(
+        (post.min.x, post.min.z),
+        (post.max.x, post.max.z),
+        "one column"
+    );
+    assert_eq!(post.min.y, l.spawn.y, "stands on the ground");
+}
+
+#[test]
+fn layout_is_deterministic_and_seeded() {
+    let a = lay(&two_areas(""), 5);
+    let b = lay(&two_areas(""), 5);
+    assert_eq!(a.spots, b.spots);
+    let differs = (6..10).any(|s| lay(&two_areas(""), s).spots != a.spots);
+    assert!(differs, "the seed moves something");
+}
+
+#[test]
+fn editing_one_element_leaves_the_others_in_place() {
+    // Same size, different block: nothing else moves (draws are keyed by path, not order).
+    let a = lay(&two_areas("<oak_log/>"), 3);
+    let b = lay(&two_areas("<birch_log/>"), 3);
+    let others = |l: &Laid| {
+        l.spots
+            .iter()
+            .filter(|s| !s.path.ends_with("oak_log") && !s.path.ends_with("birch_log"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(others(&a), others(&b));
+}
+
+#[test]
+fn too_short_areas_say_how_much_is_missing() {
+    let src = "component m() { <map title=\"t\"><area length={6}>\
+               <hay_block side=\"left\"/><hay_block side=\"left\"/><hay_block side=\"left\"/>\
+               </area></map> }";
+    let l = lay(src, 0);
+    let e = l.errors();
+    assert_eq!(e.len(), 1, "{e:?}");
+    // Margins 2 + 2, three blocks with gaps of 2: 11 blocks.
+    assert!(
+        e[0].contains("need 11 blocks") && e[0].contains("5 missing"),
+        "{}",
+        e[0]
+    );
+    assert_no_overlaps(&l);
+}
+
+#[test]
+fn placeholders_are_markers_and_their_misfits_are_warnings() {
+    let src = "component m() { <map title=\"t\"><area length={6}>\
+               <well side=\"left\"/><tower side=\"left\"><stone/><stone/></tower><milestone side=\"left\">\"East\"</milestone>\
+               </area></map> }";
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let l = lay(src, 0);
+    assert!(l.errors().is_empty(), "{:?}", l.errors());
+    assert!(l.diags.iter().any(|d| d.message.contains("missing")));
+    let well = l.spot("area/well/marker");
+    assert_eq!(
+        well.thing,
+        Thing::Marker {
+            name: "well".into(),
+            lines: vec![]
+        }
+    );
+    let tower = l.spot("area/tower");
+    assert_eq!(
+        tower.thing,
+        Thing::Reserved {
+            name: "tower".into()
+        }
+    );
+    let inside = l.spot("tower/stone");
+    assert!(
+        inside.min.x > tower.min.x && inside.max.x < tower.max.x,
+        "inside, off the outline"
+    );
+    match &l.spot("milestone/marker").thing {
+        Thing::Marker { lines, .. } => assert_eq!(lines, &["East".to_string()]),
+        t => panic!("{t:?}"),
+    }
+    assert_no_overlaps(&l);
+}
+
+#[test]
+fn reactive_ifs_lay_out_their_initial_case() {
+    let src = "component m() { <map title=\"t\"><area>\
+               {% if lit %}<lantern/>{% else %}<soul_lantern/>{% endif %}\
+               </area></map> state lit: bool = false; }";
+    let l = lay(src, 0);
+    assert!(l.spots.iter().any(|s| s.path.ends_with("soul_lantern")));
+    assert!(!l.spots.iter().any(|s| s.path.ends_with("/lantern")));
+}
+
+#[test]
+fn grid_and_stack_groups() {
+    let src = "component m() { <map title=\"t\"><area>\
+               <group layout=\"grid\" side=\"left\"><stone/><stone/><stone/><stone/><stone/></group>\
+               <group layout=\"stack\" side=\"right\"><stone/><dirt/><sand/></group>\
+               </area></map> }";
+    let l = lay(src, 0);
+    assert_no_overlaps(&l);
+    let (a, b, c) = (
+        l.spot("group#2/stone"),
+        l.spot("group#2/dirt"),
+        l.spot("group#2/sand"),
+    );
+    assert_eq!((b.min.x, b.min.z, b.min.y), (a.min.x, a.min.z, a.min.y + 1));
+    assert_eq!(c.min.y, a.min.y + 2);
+    // A 3-column grid: the fourth stone starts the second row.
+    let (g1, g4) = (l.spot("group/stone"), l.spot("group/stone#4"));
+    assert_eq!(g1.min.x, g4.min.x);
+    assert!(g4.min.z > g1.min.z);
+}

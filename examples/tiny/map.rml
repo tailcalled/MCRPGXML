@@ -1,7 +1,8 @@
 // Tiny Hollow: the smallest map that exercises component expansion. Try
 //     cargo run -- explain examples/tiny/map.rml
 //     cargo run -- explain examples/tiny/map.rml garden
-// to see the expanded tree and where every value came from.
+// to see the expanded tree and where every value came from, and `cargo run -- build
+// examples/tiny/map.rml --out out/tiny` to turn it into a world.
 
 // An inherited property: set on any element, it flows into everything inside it.
 inherit property gloom: real = 0.0;
@@ -10,7 +11,7 @@ inherit property gloom: real = 0.0;
 style weathered { wear: 0.4, moss: 0.2 }
 style stony extends weathered { wear: 0.6, palette.stone: "mossy_cobblestone" }
 
-// Built by `fn build` (a later stage); expansion only binds its params. `height` is random:
+// Built by `fn build` (the build stage, before layout). `height` is random:
 // each placed lamp post gets its own pick, keyed by where it sits in the tree.
 component lamp_post(height: int = 3~5, lit: bool = false) -> Prop {
     fn build(box: Box) {

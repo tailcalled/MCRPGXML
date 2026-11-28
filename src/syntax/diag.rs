@@ -40,6 +40,13 @@ impl Diagnostic {
         }
     }
 
+    pub fn warning(span: Span, message: impl Into<String>) -> Diagnostic {
+        Diagnostic {
+            severity: Severity::Warning,
+            ..Diagnostic::error(span, message)
+        }
+    }
+
     /// An error about a whole file (it could not be read, for example).
     pub fn file_error(path: PathBuf, message: impl Into<String>) -> Diagnostic {
         Diagnostic {

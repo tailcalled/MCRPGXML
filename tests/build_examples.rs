@@ -1,0 +1,89 @@
+//! `rmlc build` on the examples: `examples/tiny` builds byte-identically twice and its report
+//! matches the world; the lamplighter map builds without errors, mostly as placeholder markers.
+//! Positions come from the build report, never from constants.
+
+use std::path::{Path, PathBuf};
+
+use rml::check::check_path;
+use rml::compile::{Compiled, compile};
+use rml::realize::DrawnKind;
+
+fn example(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+}
+
+fn build(rel: &str, seed: u64) -> Compiled {
+    let checked = check_path(&example(rel));
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    match compile(&checked, seed) {
+        Ok(c) => c,
+        Err(d) => panic!(
+            "build failed:\n{}",
+            d.iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>()
+        ),
+    }
+}
+
+#[test]
+fn tiny_builds_identically_twice() {
+    let a = build("examples/tiny/map.rml", 0).files("world").unwrap();
+    let b = build("examples/tiny/map.rml", 0).files("world").unwrap();
+    assert!(a == b, "same seed, same bytes");
+    let c = build("examples/tiny/map.rml", 1).files("world").unwrap();
+    assert!(a != c, "the seed changes the world");
+}
+
+#[test]
+fn tiny_report_matches_the_world() {
+    let c = build("examples/tiny/map.rml", 0);
+    assert!(c.diagnostics.is_empty(), "{:?}", c.diagnostics);
+    let r = &c.report;
+    let w = &c.world;
+    let id = |p| w.block_state(w.get_block(p)).id().to_string();
+    assert_eq!(id(r.floor), "minecraft:gravel", "spawn is on the road");
+    assert_eq!(id(r.spawn), "minecraft:air");
+    assert_eq!(c.level.spawn, r.spawn);
+    assert_eq!(r.areas.len(), 2, "garden and crossroads");
+    for d in &r.drawn {
+        assert_eq!(id(d.pos), d.id, "{}", d.path);
+    }
+    // Two lamp posts (build), unlit at first (the reactive seam: initial state).
+    let posts: Vec<_> = r
+        .drawn
+        .iter()
+        .filter(|d| d.kind == DrawnKind::Built)
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert!(posts.iter().all(|d| d.id == "minecraft:soul_lantern"));
+    assert!(r.drawn.iter().all(|d| d.kind != DrawnKind::Marker));
+}
+
+#[test]
+fn lamplighter_builds_mostly_as_markers() {
+    let c = build("examples/lamplighter/map.rml", 0);
+    let r = &c.report;
+    let count = |k| r.drawn.iter().filter(|d| d.kind == k).count();
+    let markers = count(DrawnKind::Marker);
+    assert!(markers > 50, "{markers} markers");
+    assert!(markers > count(DrawnKind::Block) + count(DrawnKind::Built));
+    assert!(count(DrawnKind::Entity) > 0, "the villagers");
+    assert_eq!(r.areas.len(), 5);
+    for w in r.areas.windows(2) {
+        assert!(w[0].2.x < w[1].1.x, "areas in route order");
+    }
+    // The marker signs name their component.
+    let w = &c.world;
+    let m = r
+        .drawn
+        .iter()
+        .find(|d| d.kind == DrawnKind::Marker)
+        .unwrap();
+    assert_eq!(w.block_state(w.get_block(m.pos)).id(), "minecraft:oak_sign");
+}

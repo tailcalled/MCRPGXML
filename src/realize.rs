@@ -1,0 +1,600 @@
+//! Realize: the placed initial world becomes blocks, block entities and entities in a
+//! [`World`], plus the level settings and the map's datapack.
+//!
+//! Drawn, in this order: the ground and roads ([`Ground`]), each area's biome, the outline of
+//! every placeholder that reserves space, then the leaves: vanilla blocks (containers get
+//! their item children, signs a waxed empty sign), `build` output, entities, and a marker for
+//! every placeholder component (a coloured wool block with a sign naming it, so it can be
+//! found in-game and in renders).
+//!
+//! Only the initial state is drawn (the reactive stage will draw the variants; see
+//! [`crate::reactive`]). Runtime scripts aren't compiled yet: the datapack only has a load
+//! function that marks the map as loaded.
+
+use std::collections::BTreeMap;
+
+use crate::build::Builds;
+use crate::datapack::{Datapack, Function, ResourceId};
+use crate::expand::value::Value;
+use crate::expand::{Instance, Kind, Path};
+use crate::layout::ROAD_HALF;
+use crate::layout::ground::Ground;
+use crate::layout::{Layout, Placed, Thing};
+use crate::reactive::Initial;
+use crate::rng::Rng;
+use crate::syntax::ast::Registry;
+use crate::syntax::diag::Diagnostic;
+use crate::version::chunk::block_entity_slots;
+use crate::world::{
+    BlockBox, BlockEntity, BlockPos, BlockState, Entity, ItemStack, LevelSettings, SignSide, World,
+    WorldError,
+};
+
+/// The colours markers cycle through (wool and carpet ids are `<colour>_wool`, `<colour>_carpet`).
+const COLOURS: [&str; 16] = [
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
+];
+
+/// Characters per sign line that comfortably fit.
+const SIGN_LINE: usize = 15;
+
+/// The marker colour of a placeholder: fixed per component name, so every `<cottage>` matches.
+pub fn marker_colour(name: &str) -> &'static str {
+    let i = Rng::new(0)
+        .fork("marker")
+        .fork(name)
+        .below(COLOURS.len() as u64) as usize;
+    COLOURS[i]
+}
+
+/// One thing realize drew, for reports and tests.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Drawn {
+    pub path: Path,
+    pub kind: DrawnKind,
+    /// A representative block position (a marker's sign, a build's topmost block...).
+    pub pos: BlockPos,
+    /// The block or entity id there (namespaced).
+    pub id: String,
+    /// The first line of a marker's sign.
+    pub line: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DrawnKind {
+    Block,
+    Chest,
+    Built,
+    Entity,
+    Marker,
+}
+
+/// Everything realize produced.
+#[derive(Debug)]
+pub struct Realized {
+    pub world: World,
+    pub level: LevelSettings,
+    pub pack: Datapack,
+    pub namespace: String,
+    pub drawn: Vec<Drawn>,
+    /// Marks from `build` (`box.mark`), in world coordinates: (instance path, name) -> position.
+    pub marks: BTreeMap<(Path, String), BlockPos>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Realized {
+    pub fn errors(&self) -> usize {
+        self.diagnostics.iter().filter(|d| d.is_error()).count()
+    }
+}
+
+/// The datapack namespace for a map component name: lowercase `[a-z0-9_]`.
+pub fn namespace(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            let c = c.to_ascii_lowercase();
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty() { "map".into() } else { s }
+}
+
+struct Realizer<'c> {
+    world: World,
+    initial: &'c Initial,
+    builds: &'c Builds,
+    rng: Rng,
+    ns: String,
+    drawn: Vec<Drawn>,
+    marks: BTreeMap<(Path, String), BlockPos>,
+    diags: Vec<Diagnostic>,
+}
+
+/// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
+/// `title` the map's title.
+pub fn realize(
+    layout: &Layout<'_>,
+    builds: &Builds,
+    initial: &Initial,
+    ground: &dyn Ground,
+    name: &str,
+    title: &str,
+    seed: u64,
+) -> Realized {
+    let map = layout.root.inst;
+    let biome = prop_id(map, "biome").unwrap_or_else(|| "plains".into());
+    let mut r = Realizer {
+        world: World::new(&biome),
+        initial,
+        builds,
+        rng: Rng::new(seed).fork("realize"),
+        ns: namespace(name),
+        drawn: Vec::new(),
+        marks: BTreeMap::new(),
+        diags: Vec::new(),
+    };
+    let (lo, hi) = layout.ground;
+    let roads: Vec<Vec<BlockPos>> = layout
+        .root
+        .walk()
+        .into_iter()
+        .filter(|p| !p.road.is_empty())
+        .map(|p| p.road.clone())
+        .collect();
+    if let Err(e) = ground.paint(&mut r.world, BlockBox::new(lo, hi), &roads, ROAD_HALF) {
+        r.world_error(map, &e);
+    }
+    let nodes = layout.root.walk();
+    for p in &nodes {
+        if p.thing == Thing::Area && !std::ptr::eq(*p, &layout.root) {
+            r.biome(p);
+        }
+    }
+    for p in &nodes {
+        if let Thing::Reserved { name } = &p.thing {
+            r.outline(p, name);
+        }
+    }
+    for p in &nodes {
+        r.leaf(p);
+    }
+
+    let mut level = LevelSettings::adventure(title, seed, layout.spawn);
+    level.spawn_yaw = layout.spawn_yaw;
+    let pack = match datapack(&r.ns, title) {
+        Ok(p) => p,
+        Err(e) => {
+            r.world_error(map, &e);
+            Datapack::new(&r.ns, title)
+        }
+    };
+    Realized {
+        world: r.world,
+        level,
+        pack,
+        namespace: r.ns,
+        drawn: r.drawn,
+        marks: r.marks,
+        diagnostics: r.diags,
+    }
+}
+
+/// The scoreboard objective the load function writes, and the fake player it sets to 1.
+pub fn loaded_objective(ns: &str) -> String {
+    format!("{ns}.state")
+}
+pub const LOADED_HOLDER: &str = "#loaded";
+
+fn datapack(ns: &str, title: &str) -> Result<Datapack, WorldError> {
+    let mut pack = Datapack::new(ns, &format!("{title} (compiled by rmlc)"));
+    let mut load = Function::new();
+    load.comment("Runs when the world loads and on /reload (#minecraft:load).")
+        .comment("Handlers aren't compiled yet (layout v0): this only marks the map as loaded.")
+        .cmd(format!(
+            "scoreboard objectives add {} dummy",
+            loaded_objective(ns)
+        ))
+        .cmd(format!(
+            "scoreboard players set {LOADED_HOLDER} {} 1",
+            loaded_objective(ns)
+        ));
+    let id = ResourceId::new(ns, "load")?;
+    pack.add_function(id.clone(), load);
+    pack.on_load(id);
+    Ok(pack)
+}
+
+/// A registry id set as a property (`biome`), if it is one.
+fn prop_id(inst: &Instance, name: &str) -> Option<String> {
+    match &inst.prop(name)?.value {
+        Value::Id { id, .. } | Value::Text(id) => Some(id.clone()),
+        _ => None,
+    }
+}
+
+impl Realizer<'_> {
+    fn world_error(&mut self, inst: &Instance, e: &WorldError) {
+        self.diags.push(
+            Diagnostic::error(inst.span, format!("can't write this to the world: {e}"))
+                .note(format!("at {}", inst.path)),
+        );
+    }
+
+    fn biome(&mut self, p: &Placed<'_>) {
+        let Some(b) = prop_id(p.inst, "biome") else {
+            return;
+        };
+        let id = self.world.biome(&b);
+        let (lo, hi) = (p.min, p.max());
+        let area = BlockBox::new(
+            BlockPos::new(lo.x, lo.y.min(hi.y) - 16, lo.z),
+            BlockPos::new(hi.x, hi.y.max(lo.y) + 16, hi.z),
+        );
+        if let Err(e) = self.world.fill_biome(area, id) {
+            self.world_error(p.inst, &e);
+        }
+    }
+
+    /// A carpet ring around a placeholder's reserved footprint, at stand level.
+    fn outline(&mut self, p: &Placed<'_>, name: &str) {
+        let Ok(carpet) = self
+            .world
+            .block_str(&format!("{}_carpet", marker_colour(name)))
+        else {
+            return;
+        };
+        let (lo, hi) = (p.min, p.max());
+        let y = lo.y;
+        for x in lo.x..=hi.x {
+            for z in [lo.z, hi.z] {
+                let _ = self.world.set_block(BlockPos::new(x, y, z), carpet);
+            }
+        }
+        for z in lo.z..=hi.z {
+            for x in [lo.x, hi.x] {
+                let _ = self.world.set_block(BlockPos::new(x, y, z), carpet);
+            }
+        }
+    }
+
+    fn leaf(&mut self, p: &Placed<'_>) {
+        match &p.thing {
+            Thing::Block => self.vanilla_block(p),
+            Thing::Built => self.built(p),
+            Thing::Entity => self.entity(p),
+            Thing::Marker { name, lines } => self.marker(p, name, lines),
+            Thing::Reserved { .. } | Thing::Container | Thing::Area => {}
+        }
+    }
+
+    /// Sets a block, attaching an empty block entity where the block needs one.
+    fn set(&mut self, inst: &Instance, pos: BlockPos, state: &BlockState) {
+        let res = match block_entity_slots(state.id()) {
+            Some(0) => self.world.place(
+                pos,
+                state,
+                BlockEntity::Sign {
+                    front: SignSide::default(),
+                    back: SignSide::default(),
+                    waxed: true,
+                },
+            ),
+            Some(_) => self.world.place(pos, state, BlockEntity::container([])),
+            None => {
+                let id = self.world.block(state);
+                self.world.set_block(pos, id)
+            }
+        };
+        if let Err(e) = res {
+            self.world_error(inst, &e);
+        }
+    }
+
+    fn vanilla_block(&mut self, p: &Placed<'_>) {
+        let Kind::Vanilla { id, .. } = &p.inst.kind else {
+            return;
+        };
+        let state = match BlockState::parse(id) {
+            Ok(s) => s,
+            Err(e) => {
+                self.diags.push(Diagnostic::error(p.inst.span, e));
+                return;
+            }
+        };
+        let items: Vec<ItemStack> = self
+            .initial
+            .children(p.inst)
+            .into_iter()
+            .filter_map(|c| self.item_stack(c))
+            .collect();
+        self.set(p.inst, p.min, &state);
+        let mut kind = DrawnKind::Block;
+        match block_entity_slots(state.id()) {
+            Some(slots) if slots > 0 => {
+                kind = DrawnKind::Chest;
+                if items.len() > usize::from(slots) {
+                    self.diags.push(Diagnostic::error(
+                        p.inst.span,
+                        format!(
+                            "{} items don't fit in a `{id}`: it has {slots} slots",
+                            items.len()
+                        ),
+                    ));
+                }
+                let be = BlockEntity::container(items.into_iter().take(usize::from(slots)));
+                if let Err(e) = self.world.set_block_entity(p.min, be) {
+                    self.world_error(p.inst, &e);
+                }
+            }
+            _ if !items.is_empty() => self.diags.push(Diagnostic::warning(
+                p.inst.span,
+                format!(
+                    "a `{id}` can't hold items; the {} item(s) inside it are left out",
+                    items.len()
+                ),
+            )),
+            _ => {}
+        }
+        self.drawn.push(Drawn {
+            path: p.path.clone(),
+            kind,
+            pos: p.min,
+            id: state.id().to_string(),
+            line: None,
+        });
+    }
+
+    /// An item child of a container: a vanilla item, or an item component (its root item,
+    /// with the component's `count`).
+    fn item_stack(&self, inst: &Instance) -> Option<ItemStack> {
+        let attrs = |i: &Instance, n: &str| i.attr(n).map(|a| self.initial.value(&a.value));
+        match &inst.kind {
+            Kind::Vanilla {
+                registry: Registry::Item,
+                id,
+            } => {
+                let count = match attrs(inst, "count") {
+                    Some(Value::Int(n)) => n.clamp(1, 64) as u8,
+                    _ => 1,
+                };
+                let mut stack = ItemStack::new(id, count);
+                if let Some(Value::Text(name)) = attrs(inst, "name") {
+                    stack = stack.named(&name);
+                }
+                for lore in self.initial.children(inst) {
+                    if lore.kind == Kind::Native("lore".into()) {
+                        let text: Vec<String> = lore
+                            .children
+                            .iter()
+                            .filter_map(|t| match &t.kind {
+                                Kind::Text(v) => Some(self.initial.value(v).to_text()),
+                                _ => None,
+                            })
+                            .collect();
+                        stack = stack.with_lore(&text.join(" "));
+                    }
+                }
+                Some(stack)
+            }
+            Kind::Component { .. } => {
+                let root = self
+                    .initial
+                    .children(inst)
+                    .into_iter()
+                    .find_map(|c| self.item_stack(c))?;
+                Some(match attrs(inst, "count") {
+                    Some(Value::Int(n)) => ItemStack {
+                        count: n.clamp(1, 64) as u8,
+                        ..root
+                    },
+                    _ => root,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn built(&mut self, p: &Placed<'_>) {
+        let Some(bx) = self.builds.boxes.get(&p.path) else {
+            return;
+        };
+        let Some((lo, _)) = bx.bounds() else {
+            return;
+        };
+        let at = |(x, y, z): (i32, i32, i32)| p.min.offset(x - lo.0, y - lo.1, z - lo.2);
+        let mut top: Option<(BlockPos, String)> = None;
+        for (&pos, b) in &bx.blocks {
+            match BlockState::parse(&b.block) {
+                Ok(state) => {
+                    let w = at(pos);
+                    self.set(p.inst, w, &state);
+                    if top.as_ref().is_none_or(|(t, _)| w.y > t.y) {
+                        top = Some((w, state.id().to_string()));
+                    }
+                }
+                Err(e) => self.diags.push(Diagnostic::error(b.span, e)),
+            }
+        }
+        for (name, &pos) in &bx.marks {
+            self.marks.insert((p.path.clone(), name.clone()), at(pos));
+        }
+        if let Some((pos, id)) = top {
+            self.drawn.push(Drawn {
+                path: p.path.clone(),
+                kind: DrawnKind::Built,
+                pos,
+                id,
+                line: None,
+            });
+        }
+    }
+
+    fn entity(&mut self, p: &Placed<'_>) {
+        let Kind::Vanilla { id, .. } = &p.inst.kind else {
+            return;
+        };
+        let attr = |n: &str| p.inst.attr(n).map(|a| self.initial.value(&a.value));
+        let pos = [
+            f64::from(p.min.x) + 0.5,
+            f64::from(p.min.y),
+            f64::from(p.min.z) + 0.5,
+        ];
+        let mut r = self.rng.fork_path(p.path.segments());
+        let mut e = Entity::new(id, pos, r.uuid()).tagged(&self.ns);
+        if let Some(Value::Text(name)) = attr("name") {
+            e = e.named(&name);
+        }
+        if let Some(Value::Bool(false)) = attr("ai") {
+            e.no_ai = true;
+            e.invulnerable = true;
+        }
+        if let Some(Value::Bool(true)) = attr("silent") {
+            e.silent = true;
+        }
+        e.persistent = true;
+        let id = e.id.clone();
+        if let Err(err) = self.world.add_entity(e) {
+            self.world_error(p.inst, &err);
+        }
+        self.drawn.push(Drawn {
+            path: p.path.clone(),
+            kind: DrawnKind::Entity,
+            pos: p.min,
+            id,
+            line: None,
+        });
+    }
+
+    fn marker(&mut self, p: &Placed<'_>, name: &str, text: &[String]) {
+        let colour = marker_colour(name);
+        let wool = BlockState::new(&format!("{colour}_wool"));
+        self.set(p.inst, p.min, &wool);
+        let lines = sign_lines(name, text);
+        let side = SignSide::lines(&lines);
+        let sign_pos = p.min.offset(0, 1, 0);
+        let res = self.world.place(
+            sign_pos,
+            &BlockState::new("oak_sign"),
+            BlockEntity::Sign {
+                front: side.clone(),
+                back: side,
+                waxed: true,
+            },
+        );
+        if let Err(e) = res {
+            self.world_error(p.inst, &e);
+        }
+        self.drawn.push(Drawn {
+            path: p.path.clone(),
+            kind: DrawnKind::Marker,
+            pos: sign_pos,
+            id: "minecraft:oak_sign".into(),
+            line: lines.first().cloned(),
+        });
+    }
+}
+
+/// A marker's sign: the component name in angle brackets (wrapped), then its text, at most
+/// four lines.
+pub fn sign_lines(name: &str, text: &[String]) -> Vec<String> {
+    let mut lines = wrap(&format!("<{name}>"), &['_']);
+    for t in text {
+        lines.extend(wrap(t, &[' ']));
+    }
+    lines.truncate(4);
+    lines
+}
+
+/// Wraps `s` at about [`SIGN_LINE`] characters, after one of `breaks` where possible.
+fn wrap(s: &str, breaks: &[char]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    let mut word = String::new();
+    for c in s.chars() {
+        word.push(c);
+        if breaks.contains(&c) {
+            push_word(&mut out, &mut line, &mut word);
+        }
+    }
+    push_word(&mut out, &mut line, &mut word);
+    if !line.trim().is_empty() {
+        out.push(line.trim_end().to_string());
+    }
+    out
+}
+
+fn push_word(out: &mut Vec<String>, line: &mut String, word: &mut String) {
+    if line.chars().count() + word.trim_end().chars().count() > SIGN_LINE && !line.is_empty() {
+        out.push(line.trim_end().to_string());
+        line.clear();
+    }
+    line.push_str(word);
+    word.clear();
+    while line.chars().count() > SIGN_LINE {
+        let head: String = line.chars().take(SIGN_LINE).collect();
+        let tail: String = line.chars().skip(SIGN_LINE).collect();
+        out.push(head);
+        *line = tail;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sign_lines_wrap_names_and_text() {
+        assert_eq!(sign_lines("well", &[]), ["<well>"]);
+        assert_eq!(
+            sign_lines("drowned_lurkers", &[]),
+            ["<drowned_", "lurkers>"]
+        );
+        assert_eq!(
+            sign_lines("milestone", &["Mirefen, 2 leagues".into()]),
+            ["<milestone>", "Mirefen, 2", "leagues"]
+        );
+        let long = sign_lines(
+            "x",
+            &["a b c d e f g h i j k l m n o p q r s t u v w x y z aa bb cc dd ee ff".into()],
+        );
+        assert_eq!(long.len(), 4);
+        assert!(long.iter().all(|l| l.chars().count() <= SIGN_LINE));
+    }
+
+    #[test]
+    fn marker_colours_are_fixed_per_name() {
+        assert_eq!(marker_colour("cottage"), marker_colour("cottage"));
+        let distinct: std::collections::BTreeSet<&str> =
+            ["well", "cottage", "tavern", "gate", "smithy"]
+                .iter()
+                .map(|n| marker_colour(n))
+                .collect();
+        assert!(distinct.len() > 1);
+    }
+
+    #[test]
+    fn namespaces_are_lowercase_ids() {
+        assert_eq!(namespace("tiny_hollow"), "tiny_hollow");
+        assert_eq!(namespace("Big-Map"), "big_map");
+    }
+}

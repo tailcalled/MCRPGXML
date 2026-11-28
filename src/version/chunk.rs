@@ -131,6 +131,13 @@ pub fn item_nbt(item: &ItemStack) -> Compound {
 }
 
 /// The block entity type for a block, and how many container slots it has (0 for signs).
+/// Which block entity a block (namespaced id, `minecraft:chest`) carries: `Some(n)` with
+/// `n > 0` item slots for a container, `Some(0)` for a sign, `None` for blocks without one
+/// that the compiler fills in.
+pub fn block_entity_slots(block_id: &str) -> Option<u8> {
+    block_entity_type(block_id).map(|(_, slots)| slots)
+}
+
 fn block_entity_type(block_id: &str) -> Option<(&'static str, u8)> {
     let name = block_id.strip_prefix("minecraft:")?;
     Some(match name {

@@ -98,7 +98,7 @@ impl<'a> Expander<'a> {
     }
 
     /// The stream for `label` at `path`.
-    fn key(&self, path: &Path, label: &str) -> Rng {
+    pub(super) fn key(&self, path: &Path, label: &str) -> Rng {
         self.seed.fork_path(path.segments()).fork(label)
     }
 

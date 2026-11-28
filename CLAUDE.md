@@ -11,9 +11,10 @@ multiplayer with shared quest state (solo must also work).
 
 Status: **design phase.** The language is being worked out against a draft adventure in
 `examples/lamplighter/`; the notes are in `docs/LANGUAGE.md`. The compiler (`src/`) has a
-working parser (`rmlc parse`), resolver and type checker (`rmlc check`), and world/datapack
-writer (`rmlc demo-world`, verified on the server), and component expansion (`rmlc explain`).
-`build` scripts, terrain (see `docs/proposals/terrain.md`) and layout come next.
+working parser (`rmlc parse`), resolver and type checker (`rmlc check`), component expansion
+(`rmlc explain`), and a first build pipeline (`rmlc build`: `build` scripts, layout v0 on flat
+ground, placeholders drawn as markers; verified on the server). Terrain (see
+`docs/proposals/terrain.md`), reactive variants and the script compiler come next.
 The semantics are provisional and should follow what is natural to implement (user): propose
 language changes when something is awkward. The compiler **does type-check**: types guide
 resolution (what `<chest/>` means in a slot, string literals as enums/block ids). "Lenient"
@@ -81,8 +82,9 @@ cargo run -- parse examples/lamplighter/map.rml [--dump]   # parse a map and eve
 cargo run -- check examples/lamplighter/map.rml           # resolve + type-check; non-zero only on errors
 cargo run -- explain examples/tiny/map.rml [path]         # expanded tree, with where every value came from
 scripts/gen-registries.sh                                 # regenerate data/26.3/ id lists from server.jar
+cargo run -- build examples/tiny/map.rml --out out/tiny [--seed N]  # compile a map to a world folder
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
-scripts/smoke-test.sh                                     # demo world on the real 26.3 server; non-zero on problems
+scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.3 server
 cargo run -- render --demo --out out/render/              # PNGs of the demo world (top.png, oblique.png...); look with Read
 ```
 
@@ -91,6 +93,7 @@ cargo run -- render --demo --out out/render/              # PNGs of the demo wor
 - `docs/ARCHITECTURE.md`: compiler pipeline and modules
 - `docs/GRAMMAR.md`: the grammar the parser implements (precedence, decisions, notes for the type checker)
 - `docs/CHECKER.md`: how resolution and type checking work, what is not checked yet, open language questions
+- `docs/LAYOUT.md`: `build` scripts, layout v0, realize, and their open questions
 - `docs/EXPANSION.md`: how component expansion works (properties, randomness, provenance), open questions
 - `docs/proposals/`: design proposals under discussion (terrain)
 - `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions

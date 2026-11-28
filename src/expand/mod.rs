@@ -20,11 +20,13 @@
 //! `for`/`if` occurrence, loop indices), then the random operator's byte offset inside the
 //! expression. Editing one element therefore never rerolls another (docs/EXPANSION.md).
 //!
-//! Not here: running `build(box)` (the build stage, which needs the statement interpreter),
-//! layout, and runtime scripts. Design notes and open questions: `docs/EXPANSION.md`.
+//! [`interp`] is the compile-time statement interpreter built on the same evaluator; the build
+//! stage (`crate::build`) uses it to run `fn build(box)`. Not here: layout and runtime
+//! scripts. Design notes and open questions: `docs/EXPANSION.md`, `docs/LAYOUT.md`.
 
 mod eval;
 pub mod explain;
+pub mod interp;
 mod markup;
 pub mod value;
 
