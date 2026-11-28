@@ -402,6 +402,22 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
 - Keywords are fixed, not contextual, with separate sets for script and markup.
 - Durations also take `m` and `h`, and combinations like `1m30s`.
 
+2026-11-29, evening (user; recorded, **not yet applied** to the code or the example):
+- **`#id`s follow imports**: an id is visible in the file that declares it and in files that import
+  that file. No upward references, so no import cycles. Things many files talk about live in a
+  shared file: e.g. the main quest becomes a component in `lib/quests.rml` holding
+  `<quest id="the_road_dark">` and the state its steps watch (`lamps_lit`). The map places it once
+  and forwards events to it (`#the_road_dark.lamp_lit()`). Areas import `lib/quests.rml`.
+- Vanilla items are bare names wherever an item type is expected (`p.count(emerald)`), like custom
+  item components (`p.has(oswins_lantern)`).
+- A component root that's both a block and an item: the registry prefix (`<item:lantern>`) stays
+  allowed, and a declared `-> Item` return type may also decide it. No guessing from attributes
+  (too unpredictable).
+- Content rules stay strict: a `<floor>` holds only rooms, and an item on the ground needs a `<pickup>`.
+- `int` widens to `real` implicitly (exact).
+- Open: structured terrain like `relief="sea_stack"` or `biome="stony_shore"` may deserve its own
+  element(s) rather than an `<area>` attribute (and that would settle `water={0.45}` vs `water="sea"`).
+
 2026-11-28, follow-ups (user):
 - `layout="contents"` flattens an element's children into the parent's layout; `<group>`'s default.
 - No separate palettes: properties have namespaces (`palette.wall`) that any library can add to,
