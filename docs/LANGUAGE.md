@@ -647,3 +647,15 @@ see §8):
   out again with the rotated footprints, keeping the decided turns. Only containers with
   spot-facing children take the second pass. This replaces "non-square things only turn half round".
 
+2026-11-29, items and binary randomness (user; **not yet applied**):
+- A `share="one"` reward on a quest that can complete without a player (by itself, e.g. a polled
+  `done` step) is a compile error: there is no "one who did it". Use `share="each"`, or complete the
+  quest from a handler (talking to the NPC).
+- `give`/`take` accept an item type or an item element, with an optional count:
+  `give(lamp_oil, 2)`, `give(<journal_page n={3}/>)`, `take(glowcap)` (count defaults to 1).
+  Item elements are built at compile time; params that depend on runtime state are an error for
+  now. `take` matches by item identity (the component), ignoring params.
+- **Binary randomness is truly random, not bagged**: `chance(p)`, `a | b`, a two-branch
+  `{% pick %}` and two-value ranges are independent seeded draws (a bag of two strictly
+  alternates). Bags apply to three or more outcomes.
+
