@@ -19,7 +19,10 @@
 //!   lines and calls of waiting functions split a function into pieces chained by `schedule`
 //!   and `return run function`.
 //! - **Quests** ([`quest`]): a step whose `done` reads state completes when that state is
-//!   assigned (the compiler knows every assignment), with a chat message.
+//!   assigned (the compiler knows every assignment), with a chat message; one reading
+//!   inventories is polled once a second; rewards are given by `share`.
+//! - **Items**: `player.holds/has/count/take`, `party.has/count/take` lower to `execute if
+//!   items` and `clear` with a predicate on the item component tag (`crate::items`).
 //!
 //! Anything not supported yet is a warning at the source, and the statement is left out:
 //! never a silent miscompile.
@@ -218,6 +221,10 @@ pub struct Compiler<'a> {
     bodies: BTreeMap<UnitKey, std::rc::Rc<calls::Body>>,
     /// Quest check functions to call when a holder is assigned.
     pub watchers: BTreeMap<Holder, BTreeSet<ResourceId>>,
+    /// Quests whose steps read inventories: (quest path, its check), polled ([`quest`]).
+    pub polled: Vec<(Path, ResourceId)>,
+    /// The initial world (reward stacks are read from it).
+    pub initial: crate::reactive::Initial,
     /// Checkpoint positions (index + 1 is the `#checkpoint` value).
     pub checkpoints: Vec<[i32; 3]>,
     pub load: Function,
@@ -244,6 +251,8 @@ impl<'a> Compiler<'a> {
             bodies: BTreeMap::new(),
             watchers: BTreeMap::new(),
             checkpoints: Vec::new(),
+            polled: Vec::new(),
+            initial: crate::reactive::Initial::new(root),
             load: Function::new(),
             tick: Function::new(),
             interactions: Vec::new(),
@@ -263,6 +272,7 @@ impl<'a> Compiler<'a> {
         self.element_events();
         self.start_event();
         self.quest_inits();
+        self.poll_quests();
         self.every_function();
         while let Some(k) = self.queue.pop_front() {
             self.compile_unit(&k);

@@ -1075,3 +1075,63 @@ the compiler's interpreter predicts).
   `response:1b` and `Tags` is found by `@e[type=minecraft:interaction,tag=...]` [SERVER].
 - `random value <lo>..<hi>` exists [JAR `RandomCommand`]; not yet run by a smoke test.
 
+
+## 18. Items: identity, predicates, counting and taking (2026-11-28) [JAR, SERVER]
+
+For the script compiler's item checks (docs/SCRIPT.md, "Items"; syntax in
+`src/version/commands.rs`). **[JAR]**: read-only `javap -c -p` of the 26.3 server classes,
+extracted from the bundler (`server/server.jar` → `META-INF/versions/26.3/server-26.3.jar`),
+with the launcher's Java 25 `javap`. **[SERVER]**: `scripts/smoke-test.sh` on
+`tests/maps/script_probe.rml` (the full command is in docs/SCRIPT.md, "Testing"), console only.
+
+- **`execute if items`** [JAR `ExecuteCommand.addConditionals`, `countItems`]: `execute
+  (if|unless) items (block <pos>|entity <targets>) <slots> <item_predicate>`, plus a new
+  `execute if slots <source> <slots>` (counts non-empty slots). The value (for `store result`)
+  is the **sum of the counts** of the matching stacks. The `<slots>` argument is a
+  `SlotSourceArgument` in 26.3: it first tries `SlotRanges.tryRead` (the old names:
+  `container.*`, `container.<n>`, `hotbar.*`, `inventory.*`, `weapon`, `weapon.mainhand`,
+  `weapon.offhand`, `weapon.*` (both hands), `armor.*`, `armor.head`..., `player.cursor`,
+  `player.crafting.*`, `enderchest.*`, `horse.*`, `mob.inventory.*`, `saddle`, `contents`), and
+  only then a slot source from the `slot_source` registry or inline (`ResourceOrIdArgument`).
+  So plain ranges still work [SERVER: `if items block <chest> container.* ...` counted 2 and 3;
+  `if items entity @s weapon.* ...` run as a villager found her main-hand item].
+- For a player, `container.0`..`35` are the 36 non-equipment slots (0-8 the hotbar), 499 the
+  cursor, 200+ the ender chest; hands and armour come from the equipment slots (`weapon.*`,
+  `armor.*`) [JAR `Player.getSlot`].
+- **Item predicates** [JAR `ItemPredicateArgument`, `ComponentPredicateParser`]:
+  `<id | #tag | *>[<test>, ...]`, a test being `<component>=<exact value>`,
+  `<sub_predicate>~<value>`, `!<test>`, and `|` for alternatives. `minecraft:custom_data~{...}`
+  is a partial NBT match (extra keys are fine; also §15.6). Our predicates:
+  `*[minecraft:custom_data~{rml:{item:"probe_gem"}}]` and
+  `minecraft:emerald[!minecraft:custom_data~{rml:{}}]` (an emerald without our tag; `{rml:{}}`
+  matches any compound under `rml`). [SERVER: both, with the expected counts.]
+- **`clear <targets> [<item_predicate> [<maxCount>]]`** [JAR `ClearInventoryCommands`,
+  `Inventory.clearOrCountMatchingItems`]: targets are players only. It covers the whole
+  `Inventory` container (36 slots plus the equipment slots: armour, off hand, body, saddle),
+  the 2x2 crafting grid and the item on the cursor. `maxCount` 0 counts without removing
+  (`simulate`), otherwise it removes up to `maxCount` (summed per player; each target is
+  cleared up to `maxCount` on its own). The result is the total matched or removed over all
+  targets; **zero is a command failure** (`clear.failed`), and so is "no player found".
+  [SERVER: `execute store result score ... run clear @a <pred> 0` with nobody online stored 0
+  into a score that held 99.] `maxCount` is a literal int (no score), which is why a party take
+  removes powers of two. Command feedback is suppressed inside functions.
+- **Item components on stacks** [SERVER]: chest items written as
+  `{id, count, components:{"minecraft:custom_name":"...", "minecraft:lore":[...],
+  "minecraft:custom_data":{rml:{item:"probe_gem"}}}}` load as written (`if data block <chest>
+  Items[{components:{"minecraft:custom_data":{rml:{item:"probe_gem"}}}}]` holds), so
+  `custom_data` is stored as a compound.
+- **Item arguments** (`give`, `item replace ... with`) [SERVER]:
+  `minecraft:emerald[minecraft:custom_name="Probe Gem",minecraft:lore=["For the smoke
+  test."],minecraft:custom_data={rml:{item:"probe_gem"}}]`; component values are SNBT, a plain
+  string is a literal text component. `item replace block <chest> container.20 with <that> 1`
+  made a stack the component predicate matched; `give` uses the same parser, and functions
+  with these `give` lines load cleanly.
+- **Entity equipment** [JAR `LivingEntity` save key `equipment`, `EquipmentSlot` names
+  `mainhand offhand head chest legs feet body saddle`; SERVER]: `equipment:{mainhand:{id, count,
+  components}}` on a villager in the entity chunk loads (her main hand matched).
+- `schedule function <id> <n>t replace` replaces an earlier schedule of the same function
+  (the other mode is `append`) [JAR `ScheduleCommand` literals; loads on the server].
+
+**UNVERIFIED without a real client**: `clear` and `give` on an actual player (counting, taking,
+which slots go first), `weapon.*` finding an off-hand item on a player, and how `give` behaves
+with a full inventory (the wiki says the rest drops as an item entity at the player).

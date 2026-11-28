@@ -109,11 +109,21 @@ fn text(s: &str) -> Tag {
     Tag::String(s.to_string())
 }
 
-/// An item stack in 26.3 NBT: `{id, count, components?}` (+ `Slot` in containers) [SERVER].
-pub fn item_nbt(item: &ItemStack) -> Compound {
-    let mut c = Compound::new()
-        .with("id", item.id.as_str())
-        .with("count", i32::from(item.count));
+/// The key under `minecraft:custom_data` that holds our data, and the field naming an item
+/// component: an item component's stacks carry `{rml:{item:"<component>"}}`
+/// (docs/SCRIPT.md, "Items").
+pub const DATA_KEY: &str = "rml";
+pub const ITEM_FIELD: &str = "item";
+
+/// The `custom_data` of an item component's stacks: `{rml:{item:"<name>"}}`.
+pub fn item_identity(component: &str) -> Compound {
+    Compound::new().with(DATA_KEY, Compound::new().with(ITEM_FIELD, component))
+}
+
+/// An item stack's data components (26.3 names): `custom_name`, `lore`, and `custom_data`
+/// carrying its identity. Shared by chunk NBT and command item arguments, so a chest's item
+/// and a `give`n one are the same [SERVER: chest items; `give` loads, minecraft-tech.md §18].
+pub fn item_components(item: &ItemStack) -> Compound {
     let mut components = Compound::new();
     if let Some(name) = &item.custom_name {
         components.insert("minecraft:custom_name", text(name));
@@ -124,6 +134,18 @@ pub fn item_nbt(item: &ItemStack) -> Compound {
             Tag::List(item.lore.iter().map(|l| text(l)).collect()),
         );
     }
+    if let Some(c) = &item.component {
+        components.insert("minecraft:custom_data", item_identity(c));
+    }
+    components
+}
+
+/// An item stack in 26.3 NBT: `{id, count, components?}` (+ `Slot` in containers) [SERVER].
+pub fn item_nbt(item: &ItemStack) -> Compound {
+    let mut c = Compound::new()
+        .with("id", item.id.as_str())
+        .with("count", i32::from(item.count));
+    let components = item_components(item);
     if !components.is_empty() {
         c.insert("components", components);
     }
@@ -293,6 +315,16 @@ pub fn entity_nbt(e: &Entity) -> Compound {
         c.insert("height", Tag::Float(h.height));
         c.insert("response", true);
     }
+    // Worn and held items: `equipment: {mainhand: {id, count, components}, ...}` (1.21.5+;
+    // `HandItems`/`ArmorItems` are gone) [JAR `LivingEntity`, `EquipmentSlot` names; SERVER:
+    // the probe map's villager, minecraft-tech.md §18].
+    if !e.equipment.is_empty() {
+        let mut eq = Compound::new();
+        for (slot, item) in &e.equipment {
+            eq.insert(slot, item_nbt(item));
+        }
+        c.insert("equipment", eq);
+    }
     c
 }
 
@@ -420,6 +452,28 @@ mod tests {
             block_entity_nbt(p, "minecraft:barrel", &too_far),
             Err(WorldError::SlotOutOfRange { .. })
         ));
+    }
+
+    #[test]
+    fn item_components_carry_their_identity_and_entities_their_equipment() {
+        let gem = ItemStack::new("emerald", 2)
+            .named("Gem")
+            .of_component("gem");
+        assert_eq!(
+            Tag::Compound(item_nbt(&gem)).to_snbt(),
+            "{id:\"minecraft:emerald\",count:2,components:{\"minecraft:custom_name\":\"Gem\",\"minecraft:custom_data\":{rml:{item:\"gem\"}}}}"
+        );
+        assert_eq!(
+            Tag::Compound(item_nbt(&ItemStack::new("emerald", 1))).to_snbt(),
+            "{id:\"minecraft:emerald\",count:1}"
+        );
+        let mut e = Entity::new("villager", [0.5, 64.0, 0.5], 7);
+        e.equipment.push(("mainhand".into(), gem));
+        let nbt = Tag::Compound(entity_nbt(&e)).to_snbt();
+        assert!(
+            nbt.contains("equipment:{mainhand:{id:\"minecraft:emerald\",count:2,"),
+            "{nbt}"
+        );
     }
 
     #[test]

@@ -137,6 +137,64 @@ an `execute if score` condition: `true`/`false`, the variant names, and for a re
 case, then the whole part and two decimal digits as score components (`-1.05`, `0.40`, as the
 compiler prints reals). At most 16 cases per text (more is a warning).
 
+## Items
+
+**Identity.** Every stack of an item component (`component oswins_lantern() -> Item {
+<lantern .../> }`) carries its component name in `minecraft:custom_data`:
+`{rml:{item:"oswins_lantern"}}`, wherever the compiler makes one: chest contents, entity
+equipment (`<oswins_lantern slot="mainhand"/>` in an entity), quest rewards (`crate::items`
+builds the stack once for all of them; when one item component wraps another, the outer name
+wins). Players can't edit `custom_data` in adventure mode, and a renamed item keeps it, so the
+tag is the item's identity. Vanilla items carry no tag: `emerald` in a check means an emerald
+that is *not* an item component's stack (`<emerald name="Coin"/>` placed plainly is still a
+vanilla emerald, but the stacks of `component coin() { <emerald .../> }` are coins, not
+emeralds).
+
+**Checks** (each is one command; the predicate syntax is in minecraft-tech.md §18):
+
+| Source | Means | Command |
+|---|---|---|
+| `player.holds(x)` | in **either hand** (main or off hand) | `execute if items entity @s weapon.* <pred>` |
+| `player.count(x)` | anywhere in the player's inventory: 36 slots, armour, off hand, the 2x2 crafting grid and the cursor | `execute store result ... run clear @s <pred> 0` |
+| `player.has(x)` | `player.count(x) >= 1` | |
+| `party.count(x)` | the total over every online player | `clear @a <pred> 0` |
+| `party.has(x)` | any player has one | `party.count(x) >= 1` |
+
+`<pred>` is `*[minecraft:custom_data~{rml:{item:"x"}}]` for an item component (`~` is a
+partial match, so other data on the stack doesn't matter) and
+`minecraft:emerald[!minecraft:custom_data~{rml:{}}]` for a vanilla item. `clear ... 0` only
+counts; with no player (a function running as the server, or nobody online) it fails and the
+stored count is 0, so `player.has(x)` is false there.
+
+**Takes** are all or nothing and return whether they took: `player.take(x, n)` counts first and
+runs `clear @s <pred> n` only if the player has `n`. `party.take(x, n)` counts the party's
+total; if it is at least `n`, the player who caused the event gives first, then every player in
+turn (`execute as @a`), each giving what they can of what is still owed. A helper function
+(`<ns>:rml.take/<c|v>.<item>.<p>`, one per item and size) does one player's part; `clear` takes
+a literal count, so it removes the amount in powers of two (`p`, `p/2`, ... 1). `n` defaults to 1
+and must be known at compile time. Takes can be statements (`party.take(glowcap, 5);`) or
+conditions (`if party.take(glowcap, 5) { ... }`); like a call, a take can't sit on the right of
+`&&`/`||` or inside an `if` expression, since it changes something.
+
+**Quest steps** reading inventories (`done={party.has(oswins_lantern)}`, `party.count(glowcap)
+>= 5`) can't be watched through assignments, so they are **polled**: `<ns>:quests.poll` runs
+every 20 ticks (started on load with `schedule ... replace`, so `/reload` doesn't start a second
+timer) and runs the check of each such quest that is started and not done. Cost: one command per
+polled quest per second while it isn't active; while it is, its check (a `clear ... 0` per item
+condition and a few score tests). Nothing runs per tick. A quest can be up to a second late.
+
+**Rewards.** When a quest completes, each item in its `<reward>` is given with `give`:
+`share="each"` (the default) to every online player, `share="one"` to the player who completed
+it (`@s` in the `.complete` function: the player whose action finished the last step). A quest
+that completed by itself (a polled step, or `start` running as the server) has no such player;
+then a `share="one"` item goes to one random online player (`@r`). A full inventory drops the
+rest at the player's feet.
+
+Not done yet: `give(...)` in scripts (it needs the stack of a markup value like
+`<oswins_lantern/>` made at runtime: expansion doesn't expand script expressions), `party.any(...,
+holding:)`, `party.near(...)` as a receiver, and pickups, drops and trades (not realized yet;
+when they are, they use `crate::items` and so get the tag).
+
 ## Built-ins
 
 Supported: `party.say(text)` (chat to everyone), `player.actionbar(text)`, `party.title(title,
@@ -144,7 +202,8 @@ subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spr
 element's position (constant volume, pitch, count, spread; particles that need options are a
 warning), `party.checkpoint(at)`, `command("...")` (a constant raw command), `quest.start()`,
 `quest.complete()`, `chance(p)`, reading `#quest.done/.started/.active` and `#quest.step.done/
-.active`.
+.active`, and the item checks and takes (`player.holds/has/count/take`, `party.has/count/take`;
+see Items).
 
 `party.checkpoint(at)` sets every online player's spawn point to the road spot nearest the
 element (elements are often solid; the road always has room to stand) and records it in
@@ -152,12 +211,11 @@ element (elements are often solid; the road always has room to stand) and record
 elements share the spot.
 
 Not supported yet (a warning; the statement is left out): `choose`, `parallel`, `cutscene`,
-`party.has/count/take`, `player.has/holds/take/count`, `party.near`, `party.fade_out/in`,
-`party.effect`, entity and room methods (`walk_to`, `show_name`, `lock_doors`...), entity
-fields (`.health`), `spawn_near`, `quest.advance/hint`, runtime `|` choices, lists, text
-state. A left-out statement is a comment in the generated function too. Note that leaving out
-an `if` whose condition is unsupported leaves out its branches as well, including guard
-clauses like `if !player.holds(x) { return; }`.
+`give`, `party.near`, `party.any`, `party.fade_out/in`, `party.effect`, entity and room methods
+(`walk_to`, `show_name`, `lock_doors`...), entity fields (`.health`), `spawn_near`,
+`quest.advance/hint`, runtime `|` choices, lists, text state. A left-out statement is a comment
+in the generated function too. Note that leaving out an `if` whose condition is unsupported
+leaves out its branches as well, including guard clauses like `if boss.health < 160 { ... }`.
 
 ## Quests
 
@@ -168,8 +226,9 @@ each assignment to a score some `done` reads calls that quest's `.check`, which 
 step whose condition holds (once) and then the quest when all its steps are done. Completing
 a step re-checks the quests that read it. On load every check runs once. The quest log is
 chat for now: `[<quest title>] Done: <step text>`, `Quest complete: <title>`, `New quest: <title>`.
-A `done` reading something the runtime can't watch yet (`party.has(...)`) is a warning: that
-step never completes by itself.
+A step whose `done` reads inventories (`party.has(...)`) is polled once a second instead, and a
+completed quest gives its `<reward>` items (see Items). A `done` reading something the runtime
+can't watch yet (an entity's `health`) is a warning: that step never completes by itself.
 
 ## Testing
 
@@ -177,7 +236,7 @@ step never completes by itself.
 - `src/script/tests.rs`: small maps through the whole pipeline, run in the interpreter
   (`src/script/sim.rs`): state, `if` chains and `return`, loops, `wait` resuming as the player,
   calls waiting for waiting functions, `fork`, `emit`/`bubble`, dialogue, text with reals and
-  bools, quests, checkpoints, `start`, warnings, determinism, and the tiny map's `light()`.
+  bools, quests, checkpoints, `start`, item checks, takes, polled steps and rewards (with a modelled inventory), warnings, determinism, and the tiny map's `light()`.
   The interpreter asserts the "explicit `return`" invariant.
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it).
@@ -190,13 +249,26 @@ step never completes by itself.
       --expect 'if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1' \
       --expect 'if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1'
   scripts/smoke-test.sh --map tests/maps/script_probe.rml --use --call script_probe:script_probe/go \
+      --call script_probe:script_probe/check_party \
+      --run 'execute as @e[type=minecraft:villager,tag=script_probe,limit=1] run function script_probe:script_probe/check_hands' \
+      --run 'execute store result score #gems script_probe.var if items block {chest} container.* *[minecraft:custom_data~{rml:{item:"probe_gem"}}]' \
+      --run 'execute store result score #plain script_probe.var if items block {chest} container.* minecraft:emerald[!minecraft:custom_data~{rml:{}}]' \
+      --run 'item replace block {chest} container.20 with minecraft:emerald[minecraft:custom_name="Probe Gem",minecraft:lore=["For the smoke test."],minecraft:custom_data={rml:{item:"probe_gem"}}] 1' \
+      --run 'execute store result score #given script_probe.var if items block {chest} container.* *[minecraft:custom_data~{rml:{item:"probe_gem"}}]' \
       --expect 'if score #script_probe/map/probe_room.pulls script_probe.state matches 102' \
       --expect 'if score #script_probe.heard script_probe.state matches 2' \
       --expect 'if score #script_probe.total script_probe.state matches 10' \
       --expect 'if score #script_probe.x script_probe.state matches 297' \
       --expect 'if score #script_probe.branch script_probe.state matches 2' \
       --expect 'if score #script_probe/map/probe/step.done script_probe.state matches 1' \
-      --expect 'if score #script_probe.waited script_probe.state matches 11'
+      --expect 'if score #script_probe.waited script_probe.state matches 11' \
+      --expect 'if score #script_probe.held script_probe.state matches 1' \
+      --expect 'if score #script_probe.seen script_probe.state matches 0' \
+      --expect 'if score #script_probe.took script_probe.state matches 0' \
+      --expect 'if score #gems script_probe.var matches 2' \
+      --expect 'if score #plain script_probe.var matches 3' \
+      --expect 'if score #given script_probe.var matches 3' \
+      --expect 'if data block {chest} Items[{components:{"minecraft:custom_data":{rml:{item:"probe_gem"}}}}]'
   scripts/smoke-test.sh --map examples/lamplighter/map.rml   # every generated function loads
   ```
 
@@ -206,6 +278,18 @@ step never completes by itself.
   can't click as a player: that a real click fires the advancement is still **unverified in a
   client**.
 
+  For items (`{chest}` is the probe chest's position from the build report), the probe checks
+  without a player: the chest's tagged stacks are stored with `custom_data` as written and match
+  the component predicate (2), the negated vanilla predicate matches only the plain emeralds
+  (3), a stack made from the item argument `give` uses (`item replace ... with`, the same
+  parser) matches too (3), `player.holds` run as Mira sees the gem in her `equipment` main hand,
+  and with nobody online `party.count` stores 0 and `party.take` returns false. Every function
+  with `clear`, `give` and `if items` loads (the lamplighter map has them all). **Unverified
+  without a client**: `clear` on a real player's inventory (counting, taking, the order of a
+  party take), `give`, and the off hand for `holds` (Mira holds in her main hand). The
+  interpreter tests (`src/script/tests.rs`, "items") model inventories to check the take
+  arithmetic, the polling and the reward sharing.
+
 ## Open questions
 
 1. **Concurrency.** A waiting function runs once at a time and ignores new starts (so two
@@ -213,10 +297,13 @@ step never completes by itself.
    a second start queue, or restart?
 2. **`emit` doesn't wait** for its handlers, and `on:x` bindings don't stop bubbling. The
    design doesn't say either way; these were the narrowest readings.
-3. **Items in conditions** (`player.holds(oswins_lantern)`, `party.has(...)`): needs items to
-   carry an identity (a `custom_data` tag written by realize) and the 26.3 form of
-   `execute if items` (it changed to "slot sources" in 26.3; not yet researched). Until then the
-   wayshrine's guard `if !player.holds(...)` is left out, which changes the puzzle.
+3. **Items** (see Items): `holds` means either hand; `has`/`count` count the whole inventory
+   including armour, crafting grid and cursor; takes are all or nothing and return a bool (the
+   prelude's `take` now returns `bool`); a `share="one"` reward of a quest that completed by
+   itself goes to a random player. All narrowest readings; the design doesn't say. Should a
+   self-completing quest's `share="one"` reward go elsewhere (the nearest player to the quest
+   giver, say), and should `give(...)` in scripts take an `ItemType` and a count instead of a
+   markup value (which would make it cheap)?
 4. **Dialogue pacing**: 32-block radius, one second plus a tick per character. Easy to tune;
    should a line wait for the *player* (click to continue) instead?
 5. **`start` timing**: on the first tick with a player online, as the server. A cutscene in

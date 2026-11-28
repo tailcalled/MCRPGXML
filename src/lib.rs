@@ -18,6 +18,7 @@ pub mod datapack;
 pub mod demo;
 pub mod expand;
 pub mod files;
+pub mod items;
 pub mod layout;
 pub mod nbt;
 pub mod reactive;

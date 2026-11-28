@@ -17,6 +17,8 @@
 //!   `tests/maps/script_probe.rml` smoke test, an `if`/`else if` chain and loops].
 //! - `schedule function <id> <n>t append` [SERVER: the probe's `wait`].
 //! - `random value <lo>..<hi>` (since 1.20.2) [JAR `RandomCommand`; UNVERIFIED on 26.3 server].
+//! - Items: item predicates, `clear <players> <pred> <n>` (0 counts), `execute if items`, item
+//!   arguments for `give` [JAR; SERVER: the probe map, minecraft-tech.md §18].
 //! - Text components in commands are SNBT; the JSON-compatible subset we write
 //!   (`{"text":"..","color":".."}`, `{"score":{"name":..,"objective":..}}`, lists) parses as
 //!   SNBT [JAR `SnbtGrammar`; research §7, §9].
@@ -28,11 +30,16 @@
 
 use super::json_string;
 use crate::nbt::snbt_quote;
+use crate::world::ItemStack;
 
 /// Every online player.
 pub const ALL_PLAYERS: &str = "@a";
 /// The command's executor (the player who caused the event, inside a handler).
 pub const SELF: &str = "@s";
+/// The executor if it is a player (nothing when a function runs as the server).
+pub const SELF_PLAYER: &str = "@s[type=minecraft:player]";
+/// One random online player.
+pub const RANDOM_PLAYER: &str = "@r";
 
 /// A number as a command argument: `12`, `12.5`, `-3.25`.
 pub fn num(v: f64) -> String {
@@ -155,6 +162,11 @@ pub fn return_run(command: &str) -> String {
 /// earlier schedules of the same function.
 pub fn schedule(function: &str, ticks: u32) -> String {
     format!("schedule function {function} {ticks}t append")
+}
+
+/// The `execute` subcommand running the rest as each entity `selector` matches.
+pub fn as_each(selector: &str) -> String {
+    format!("as {selector}")
 }
 
 /// Runs `command` as (and at) each entity `selector` matches.
@@ -308,6 +320,82 @@ pub fn text_component(parts: &[TextPart]) -> String {
     }
 }
 
+// --- Items -------------------------------------------------------------------------------------
+//
+// minecraft-tech.md §18 has the sources. In short [JAR]: an item predicate is
+// `<id|#tag|*>[<component>=<value>, <component>~<sub-predicate>, !..., ...|...]`; `~` with
+// `minecraft:custom_data` is a partial NBT match (extra keys are fine). `clear <players>
+// <predicate> <max>` covers a player's whole inventory (36 slots, armour, off hand), the 2x2
+// crafting grid and the item on the cursor; with `<max>` 0 it only counts, and its result is
+// the number matched or removed, summed over the targets (a failure, e.g. no player, stores 0).
+// `execute if items entity <targets> <slots> <predicate>` counts matching items in slot
+// ranges (`weapon.*` = both hands; 26.3 calls the slot argument a "slot source", but plain
+// ranges still parse first).
+
+/// Which items a check, `clear` or `give` means.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum ItemMatch {
+    /// The stacks of an item component (tagged with its name in `custom_data`).
+    Component(String),
+    /// A vanilla item (namespaced id) that is *not* an item component's stack.
+    Vanilla(String),
+}
+
+/// The predicate matching `m`: `*[minecraft:custom_data~{rml:{item:"oswins_lantern"}}]`, or
+/// `minecraft:emerald[!minecraft:custom_data~{rml:{}}]` (an emerald that no item component
+/// tagged). No spaces, so it is one command argument.
+pub fn item_predicate(m: &ItemMatch) -> String {
+    use super::chunk::{DATA_KEY, item_identity};
+    match m {
+        ItemMatch::Component(name) => format!(
+            "*[minecraft:custom_data~{}]",
+            crate::nbt::Tag::Compound(item_identity(name)).to_snbt()
+        ),
+        ItemMatch::Vanilla(id) => format!("{id}[!minecraft:custom_data~{{{DATA_KEY}:{{}}}}]"),
+    }
+}
+
+/// How many items matching `predicate` the `targets` (players) carry, as a command whose
+/// result can be stored: `clear <targets> <predicate> 0` (counts, removes nothing).
+pub fn count_items(targets: &str, predicate: &str) -> String {
+    format!("clear {targets} {predicate} 0")
+}
+
+/// Removes up to `n` (> 0) items matching `predicate` from each of `targets`.
+pub fn clear_items(targets: &str, predicate: &str, n: i32) -> String {
+    format!("clear {targets} {predicate} {n}")
+}
+
+/// The `execute` condition "the executor holds a matching item in either hand".
+pub fn holds_item(predicate: &str) -> String {
+    format!("if items entity @s weapon.* {predicate}")
+}
+
+/// An item stack as a command item argument: `minecraft:lantern[minecraft:custom_name="..",
+/// ...]` (the same components as in chunk NBT, written as SNBT).
+pub fn item_argument(item: &ItemStack) -> String {
+    let comps = super::chunk::item_components(item);
+    if comps.is_empty() {
+        return item.id.clone();
+    }
+    let parts: Vec<String> = comps
+        .iter()
+        .map(|(k, v)| format!("{k}={}", v.to_snbt()))
+        .collect();
+    format!("{}[{}]", item.id, parts.join(","))
+}
+
+/// Gives each of `targets` `count` of `item` (a full inventory drops the rest at their feet).
+pub fn give(targets: &str, item: &ItemStack, count: u32) -> String {
+    format!("give {targets} {} {count}", item_argument(item))
+}
+
+/// Runs `function` in `ticks` ticks, replacing an earlier schedule of it (so a self-renewing
+/// timer started on every load runs once).
+pub fn schedule_replace(function: &str, ticks: u32) -> String {
+    format!("schedule function {function} {ticks}t replace")
+}
+
 // --- Advancements ------------------------------------------------------------------------------
 
 /// Takes an advancement away again from the executor, so it can fire next time.
@@ -369,6 +457,35 @@ mod tests {
                 },
             ]),
             "[\"\",{\"text\":\"Mira\",\"color\":\"gold\"},\": \",{\"score\":{\"name\":\"#x\",\"objective\":\"ns.state\"}}]"
+        );
+    }
+
+    #[test]
+    fn item_predicates_match_components_by_tag_and_vanilla_items_by_id() {
+        assert_eq!(
+            item_predicate(&ItemMatch::Component("oswins_lantern".into())),
+            "*[minecraft:custom_data~{rml:{item:\"oswins_lantern\"}}]"
+        );
+        assert_eq!(
+            item_predicate(&ItemMatch::Vanilla("minecraft:emerald".into())),
+            "minecraft:emerald[!minecraft:custom_data~{rml:{}}]"
+        );
+        assert_eq!(count_items("@a", "p"), "clear @a p 0");
+        assert_eq!(clear_items("@s", "p", 5), "clear @s p 5");
+        assert_eq!(holds_item("p"), "if items entity @s weapon.* p");
+    }
+
+    #[test]
+    fn give_spells_the_same_components_as_chest_items() {
+        let plain = ItemStack::new("emerald", 3);
+        assert_eq!(give("@a", &plain, 3), "give @a minecraft:emerald 3");
+        let lantern = ItemStack::new("lantern", 1)
+            .named("Oswin's Lantern")
+            .with_lore("Warm.")
+            .of_component("oswins_lantern");
+        assert_eq!(
+            item_argument(&lantern),
+            "minecraft:lantern[minecraft:custom_name=\"Oswin's Lantern\",minecraft:lore=[\"Warm.\"],minecraft:custom_data={rml:{item:\"oswins_lantern\"}}]"
         );
     }
 

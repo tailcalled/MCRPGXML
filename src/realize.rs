@@ -3,7 +3,8 @@
 //!
 //! Drawn, in this order: the ground and roads ([`Ground`]), each area's biome, the outline of
 //! every placeholder that reserves space, then the leaves: vanilla blocks (containers get
-//! their item children, signs a waxed empty sign), `build` output, entities, and a marker for
+//! their item children, signs a waxed empty sign), `build` output, entities (with the items
+//! their `slot="mainhand"`... children name), and a marker for
 //! every placeholder component (a coloured wool block with a sign naming it, so it can be
 //! found in-game and in renders).
 //!
@@ -28,7 +29,6 @@ use crate::layout::{Layout, Placed, Thing};
 use crate::reactive::Initial;
 use crate::rng::Rng;
 use crate::script::Interaction;
-use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
 use crate::version::block_states::rotate;
 use crate::version::chunk::block_entity_slots;
@@ -56,6 +56,9 @@ const COLOURS: [&str; 16] = [
     "red",
     "black",
 ];
+
+/// The entity params (prelude `vanilla entity`) that are equipment slots.
+const EQUIPMENT_SLOTS: [&str; 6] = ["head", "chest", "legs", "feet", "mainhand", "offhand"];
 
 /// Characters per sign line that comfortably fit.
 const SIGN_LINE: usize = 15;
@@ -425,54 +428,10 @@ impl Realizer<'_> {
         });
     }
 
-    /// An item child of a container: a vanilla item, or an item component (its root item,
-    /// with the component's `count`).
+    /// An item child of a container or an entity: a vanilla item, or an item component (its
+    /// root item with the component's `count`, tagged with its name; see `crate::items`).
     fn item_stack(&self, inst: &Instance) -> Option<ItemStack> {
-        let attrs = |i: &Instance, n: &str| i.attr(n).map(|a| self.initial.value(&a.value));
-        match &inst.kind {
-            Kind::Vanilla {
-                registry: Registry::Item,
-                id,
-            } => {
-                let count = match attrs(inst, "count") {
-                    Some(Value::Int(n)) => n.clamp(1, 64) as u8,
-                    _ => 1,
-                };
-                let mut stack = ItemStack::new(id, count);
-                if let Some(Value::Text(name)) = attrs(inst, "name") {
-                    stack = stack.named(&name);
-                }
-                for lore in self.initial.children(inst) {
-                    if lore.kind == Kind::Native("lore".into()) {
-                        let text: Vec<String> = lore
-                            .children
-                            .iter()
-                            .filter_map(|t| match &t.kind {
-                                Kind::Text(v) => Some(self.initial.value(v).to_text()),
-                                _ => None,
-                            })
-                            .collect();
-                        stack = stack.with_lore(&text.join(" "));
-                    }
-                }
-                Some(stack)
-            }
-            Kind::Component { .. } => {
-                let root = self
-                    .initial
-                    .children(inst)
-                    .into_iter()
-                    .find_map(|c| self.item_stack(c))?;
-                Some(match attrs(inst, "count") {
-                    Some(Value::Int(n)) => ItemStack {
-                        count: n.clamp(1, 64) as u8,
-                        ..root
-                    },
-                    _ => root,
-                })
-            }
-            _ => None,
-        }
+        crate::items::stack(self.initial, inst)
     }
 
     fn built(&mut self, p: &Placed<'_>) {
@@ -542,6 +501,18 @@ impl Realizer<'_> {
             e.silent = true;
         }
         e.persistent = true;
+        // Worn and held items: children with `slot="mainhand"` and the like.
+        for c in self.initial.children(p.inst) {
+            let Some(slot) = c.slot.as_deref() else {
+                continue;
+            };
+            if !EQUIPMENT_SLOTS.contains(&slot) {
+                continue;
+            }
+            if let Some(stack) = self.item_stack(c) {
+                e.equipment.push((slot.to_string(), stack));
+            }
+        }
         let id = e.id.clone();
         if let Err(err) = self.world.add_entity(e) {
             self.world_error(p.inst, &err);
