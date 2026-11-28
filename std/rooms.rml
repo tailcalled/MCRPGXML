@@ -15,31 +15,30 @@ inherit property palette.cloth: Block = "white_carpet";
 component bed(color: text = "red" | "blue" | "brown" | "light_gray" | "green" | "cyan",
               nightstand: bool = chance(0.6)) -> Prop {
     fn build(box: Box) {
-        box.set(0, 0, 0, foot(color));
-        box.set(0, 0, 1, head(color));
+        if color == "blue" {
+            box.set(0, 0, 0, "blue_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "blue_bed[facing=south,part=head]");
+        } else if color == "brown" {
+            box.set(0, 0, 0, "brown_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "brown_bed[facing=south,part=head]");
+        } else if color == "light_gray" {
+            box.set(0, 0, 0, "light_gray_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "light_gray_bed[facing=south,part=head]");
+        } else if color == "green" {
+            box.set(0, 0, 0, "green_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "green_bed[facing=south,part=head]");
+        } else if color == "cyan" {
+            box.set(0, 0, 0, "cyan_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "cyan_bed[facing=south,part=head]");
+        } else {
+            box.set(0, 0, 0, "red_bed[facing=south,part=foot]");
+            box.set(0, 0, 1, "red_bed[facing=south,part=head]");
+        }
         box.mark("bed", 0, 1, 0);
         if nightstand {
             box.set(1, 0, 1, "barrel", facing: "up");
             box.set(1, 1, 1, "candle[candles=1,lit=true]");
         }
-    }
-
-    fn foot(c: text) -> Block {
-        if c == "blue" { return "blue_bed[facing=south,part=foot]"; }
-        if c == "brown" { return "brown_bed[facing=south,part=foot]"; }
-        if c == "light_gray" { return "light_gray_bed[facing=south,part=foot]"; }
-        if c == "green" { return "green_bed[facing=south,part=foot]"; }
-        if c == "cyan" { return "cyan_bed[facing=south,part=foot]"; }
-        return "red_bed[facing=south,part=foot]";
-    }
-
-    fn head(c: text) -> Block {
-        if c == "blue" { return "blue_bed[facing=south,part=head]"; }
-        if c == "brown" { return "brown_bed[facing=south,part=head]"; }
-        if c == "light_gray" { return "light_gray_bed[facing=south,part=head]"; }
-        if c == "green" { return "green_bed[facing=south,part=head]"; }
-        if c == "cyan" { return "cyan_bed[facing=south,part=head]"; }
-        return "red_bed[facing=south,part=head]";
     }
 }
 
@@ -148,30 +147,28 @@ component anvil_stand() -> Prop {
     }
 }
 
-// A few lit candles on a ledge, in the given colours.
+// A few lit candles on a ledge, in the given colours (`white`, `yellow`, `orange`, `red`;
+// others plain), more of them on each for a larger `count`.
 component candle_cluster(count: int = 5, colors: [text] = ["white"]) -> Prop {
     fn build(box: Box) {
         let i = 0;
         for c in colors {
             box.set(i, 0, 0, palette.floor, form: "top_slab");
-            box.set(i, 1, 0, candle(c, if count > 6 { 4 } else { 2 }));
+            if count > 6 {
+                box.set(i, 1, 0, if c == "yellow" { "yellow_candle[candles=4,lit=true]" }
+                    else if c == "orange" { "orange_candle[candles=4,lit=true]" }
+                    else if c == "red" { "red_candle[candles=4,lit=true]" }
+                    else if c == "white" { "white_candle[candles=4,lit=true]" }
+                    else { "candle[candles=4,lit=true]" });
+            } else {
+                box.set(i, 1, 0, if c == "yellow" { "yellow_candle[candles=2,lit=true]" }
+                    else if c == "orange" { "orange_candle[candles=2,lit=true]" }
+                    else if c == "red" { "red_candle[candles=2,lit=true]" }
+                    else if c == "white" { "white_candle[candles=2,lit=true]" }
+                    else { "candle[candles=2,lit=true]" });
+            }
             i += 1;
         }
-    }
-
-    fn candle(c: text, n: int) -> Block {
-        if n >= 4 {
-            if c == "yellow" { return "yellow_candle[candles=4,lit=true]"; }
-            if c == "orange" { return "orange_candle[candles=4,lit=true]"; }
-            if c == "red" { return "red_candle[candles=4,lit=true]"; }
-            if c == "white" { return "white_candle[candles=4,lit=true]"; }
-            return "candle[candles=4,lit=true]";
-        }
-        if c == "yellow" { return "yellow_candle[candles=2,lit=true]"; }
-        if c == "orange" { return "orange_candle[candles=2,lit=true]"; }
-        if c == "red" { return "red_candle[candles=2,lit=true]"; }
-        if c == "white" { return "white_candle[candles=2,lit=true]"; }
-        return "candle[candles=2,lit=true]";
     }
 }
 

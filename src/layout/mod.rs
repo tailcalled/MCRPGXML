@@ -28,6 +28,7 @@ mod anchor;
 pub mod building;
 mod cluster;
 pub mod ground;
+pub mod hills;
 mod marks;
 pub mod pack;
 mod route;
@@ -37,6 +38,8 @@ pub use route::ROAD_HALF;
 
 #[cfg(test)]
 mod spot_tests;
+#[cfg(test)]
+mod structure_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

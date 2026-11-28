@@ -25,6 +25,15 @@ use super::{Blocks, Dir, Pos, Style, spot_rng, with_axis};
 use crate::rng::Rng;
 use crate::version::families;
 
+/// Potted flowers for window boxes.
+const FLOWERS: [&str; 5] = [
+    "potted_poppy",
+    "potted_dandelion",
+    "potted_red_tulip",
+    "potted_azure_bluet",
+    "potted_cornflower",
+];
+
 /// Ground slope (blocks of height difference under the body) above which `auto` stands the
 /// building on stilts instead of a solid foundation.
 pub const STEEP: i32 = 5;
@@ -99,11 +108,20 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
     };
     let frame_up = Style::upright(&style.frame);
     let wkey = key.fork("walls");
+    // The building's character, so a street of them isn't a row of copies: plain walls, a
+    // ground floor (or base) of stone, or timber framing with posts every few blocks.
+    let mut ck = key.fork("character");
+    let character = ck.below(100);
+    let stone_low = character < 35 && style.wall != style.stone;
+    let timber = (35..65).contains(&character) && style.frame != style.wall;
+    let bay = 3 + ck.below(2) as usize;
 
     // 1. Ground contact.
     let fkey = key.fork("foundation");
     let mut ring_i = 0;
     let ring: Vec<(i32, i32)> = ring_order(plan, &outer);
+    let ring_pos: BTreeMap<(i32, i32), usize> =
+        ring.iter().enumerate().map(|(i, &c)| (c, i)).collect();
     let posts: BTreeSet<(i32, i32)> = ring
         .iter()
         .enumerate()
@@ -186,10 +204,17 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
                         } else {
                             b.set(p, "air");
                         }
+                    } else if timber && ring_pos.get(&(x, z)).is_some_and(|k| k % bay == 0) {
+                        b.set(p, frame_up.clone());
                     } else {
-                        let e = if i == 0 && y == 0 { 1.0 } else { 0.35 };
+                        let stone = stone_low && i == 0 && (n > 1 || y <= 1);
+                        let (block, e) = if stone {
+                            (&style.stone, if y == 0 { 1.0 } else { 0.6 })
+                        } else {
+                            (&style.wall, if i == 0 && y == 0 { 1.0 } else { 0.35 })
+                        };
                         let mut r = spot_rng(&wkey, p, "w");
-                        match style.weather(&style.wall, e, y > 1, &mut r) {
+                        match style.weather(block, e, y > 1, &mut r) {
                             Some(bl) => b.set(p, bl),
                             None => b.set(p, "air"),
                         }
@@ -334,6 +359,11 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
                 let sill =
                     families::stairs_of(&style.trim).unwrap_or_else(|| style.floor_stairs.clone());
                 b.set_if_empty((x + dx, y0, z + dz), stairs_top(&sill, d.opposite()));
+                // Flowers in some, where people still live.
+                if style.wear < 0.4 && r.chance(0.4) {
+                    let f = FLOWERS[r.below(FLOWERS.len() as u64) as usize];
+                    b.set_if_empty((x + dx, rows[0], z + dz), f);
+                }
             }
         }
     }
@@ -540,6 +570,32 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
             }
         }
     }
+    // A little roof over an outside door that no eave shelters.
+    for d in plan
+        .floors
+        .first()
+        .map(|f| f.doors.as_slice())
+        .unwrap_or(&[])
+    {
+        if !d.exterior || stilts {
+            continue;
+        }
+        let (dx, dz) = d.dir.step();
+        let (ox, oz) = (d.x + dx, d.z + dz);
+        if b.get((ox, 3, oz)).is_some() || b.get((ox, 4, oz)).is_some() {
+            continue;
+        }
+        let (ax, az) = d.dir.cw().step();
+        for k in -1..=1 {
+            b.set_if_empty(
+                (ox + k * ax, 3, oz + k * az),
+                stairs(&style.roof, d.dir.opposite()),
+            );
+        }
+    }
+    if let Some(side) = plan.lean_to {
+        lean_to(b, plan, style, side, ground, &frame_up, key);
+    }
     if style.moss > 0.0 {
         let vkey = key.fork("vines");
         for &(x, z) in &ring {
@@ -565,6 +621,68 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
     }
     b.finish();
     out
+}
+
+/// A lean-to shed against the `side` wall, three blocks deep: open at the front, a stack of
+/// logs inside, its roof sloping down and away from the house under the main eave.
+fn lean_to(
+    b: &mut Blocks,
+    plan: &Plan,
+    style: &Style,
+    side: Dir,
+    ground: &dyn Fn(i32, i32) -> i32,
+    post: &str,
+    key: &Rng,
+) {
+    let body = plan.body;
+    let (x_wall, sx) = match side {
+        Dir::East => (body.x1, 1),
+        _ => (body.x0, -1),
+    };
+    let (z0, z1) = (body.z0 + 1, body.z1 - 1);
+    if z1 - z0 < 2 {
+        return;
+    }
+    let log = with_axis(
+        &families::wood_form(&style.frame, "log").unwrap_or_else(|| style.frame.clone()),
+        "z",
+    );
+    let mut r = key.fork("lean_to");
+    for k in 1..=3 {
+        let x = x_wall + sx * k;
+        let roof_y = 4 - k;
+        for z in z0..=z1 {
+            let g = ground(x, z);
+            for y in (g - 1)..=-2 {
+                b.set((x, y, z), style.stone.clone());
+            }
+            b.set((x, -1, z), style.path.clone());
+            for y in 0..roof_y {
+                b.set((x, y, z), "air");
+            }
+            let back = z == z1;
+            let corner = k == 3 && (z == z0 || z == z1);
+            if corner {
+                for y in 0..roof_y {
+                    b.set((x, y, z), post);
+                }
+            } else if back || k == 3 {
+                for y in 0..roof_y {
+                    b.set((x, y, z), style.wall.clone());
+                }
+            } else if z > (z0 + z1) / 2 && k < 3 && r.chance(0.85) {
+                // The woodpile.
+                for y in 0..(roof_y - 1).max(1) {
+                    b.set((x, y, z), log.clone());
+                }
+            }
+        }
+        // The roof, one row past each end, under whatever the house's eave already covers.
+        let facing = side.opposite();
+        for z in z0 - 1..=z1 + 1 {
+            b.set_if_empty((x, roof_y, z), stairs(&style.roof, facing));
+        }
+    }
 }
 
 /// Whether a cell is within the plan's footprint.

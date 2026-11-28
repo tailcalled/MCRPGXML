@@ -73,6 +73,7 @@ struct Spec {
     foundation: Foundation,
     lift: i32,
     chimney: bool,
+    lean_to: bool,
     sign: Option<String>,
     overhang: i32,
 }
@@ -132,6 +133,7 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
         },
         lift: m.attrs.int(inst, "lift").unwrap_or(0).clamp(0, 16),
         chimney: attr_bool(m, inst, "chimney").unwrap_or(false),
+        lean_to: attr_bool(m, inst, "lean_to").unwrap_or(false),
         sign: text(m, "sign"),
         overhang: m.attrs.int(inst, "overhang").unwrap_or(1).clamp(0, 2),
     };
@@ -304,8 +306,26 @@ fn lay_out<'t>(
     let gallery = floors.iter().any(|f| f.gallery);
     let ring = spec.overhang.max(i32::from(gallery)).max(1);
     let front = ring + APRON;
-    let size = (bw + 2 * ring, bd + front + ring + 1);
-    let body = Rect::new(ring, front, ring + bw - 1, front + bd - 1);
+    // A lean-to takes three more blocks on one side (east or west, by the building's path).
+    let lean_to = (spec.lean_to && spec.shape == Shape::Rect).then(|| {
+        if rng.fork("lean_to").chance(0.5) {
+            Dir::East
+        } else {
+            Dir::West
+        }
+    });
+    let (extra_w, extra_e) = match lean_to {
+        Some(Dir::West) => (3, 0),
+        Some(_) => (0, 3),
+        None => (0, 0),
+    };
+    let size = (bw + 2 * ring + extra_w + extra_e, bd + front + ring + 1);
+    let body = Rect::new(
+        ring + extra_w,
+        front,
+        ring + extra_w + bw - 1,
+        front + bd - 1,
+    );
     let mut plan = Plan {
         size,
         body,
@@ -318,6 +338,7 @@ fn lay_out<'t>(
         foundation: spec.foundation,
         lift: spec.lift,
         chimney: spec.chimney,
+        lean_to,
         sign: spec.sign.clone(),
         key: rng.key(),
     };
@@ -1013,7 +1034,8 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
         let q3 = hs[(hs.len() * 3) / 4];
         let level = match plan.foundation {
             Foundation::Stilts => hs[hs.len() - 1] + plan.lift.max(1),
-            _ => q3 + plan.lift,
+            // One above the ground: a course of plinth shows all round, and a step at the door.
+            _ => q3 + 1 + plan.lift,
         };
         let delta = level - (min.y + 1);
         if delta != 0 {

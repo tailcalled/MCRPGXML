@@ -122,6 +122,10 @@ enum Command {
         out: PathBuf,
         #[arg(long, default_value_t = 0)]
         seed: u64,
+        /// The ground to build on: `flat` (the stand-in), or `hills` (rolling test ground, to
+        /// check how buildings meet slopes).
+        #[arg(long, default_value = "flat")]
+        ground: String,
     },
 }
 
@@ -278,6 +282,7 @@ fn main() -> ExitCode {
             demo,
             out,
             seed,
+            ground,
         } => {
             let views = match (demo, file) {
                 (true, _) => rml::render::demo_views(seed),
@@ -288,7 +293,19 @@ fn main() -> ExitCode {
                         eprintln!("render: {} error(s); fix them first", checked.errors());
                         return ExitCode::FAILURE;
                     }
-                    match rml::compile::compile(&checked, seed) {
+                    let hills = rml::layout::hills::Hills::default();
+                    let flat = rml::layout::ground::FlatGround;
+                    let g: &dyn rml::layout::ground::Ground = match ground.as_str() {
+                        "hills" => &hills,
+                        "flat" => &flat,
+                        other => {
+                            eprintln!(
+                                "render: `--ground {other}`: the grounds are `flat` and `hills`"
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    match rml::compile::compile_with(&checked, seed, g) {
                         Ok(c) => {
                             let overlays = c.report.overlays(&c.world);
                             let sites: Vec<_> = c

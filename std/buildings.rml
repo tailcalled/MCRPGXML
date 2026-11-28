@@ -32,7 +32,7 @@ component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size
 // goes in the room (`<pip at="bed"/>`).
 component cottage(residents: int = 1, size: Size = 8x7 | 9x7 | 8x8 | 10x7 | 9x8,
                   roof: Roof = "gable" | "gable" | "hip", children: [Prop | Entity] = []) {
-    <building size={size} roof={roof} chimney={chance(0.6)}>
+    <building size={size} roof={roof} chimney={chance(0.6)} lean_to={chance(0.4)}>
         <floor>
             <room door="street">
                 <bed at="wall"/>
@@ -51,7 +51,7 @@ component cottage(residents: int = 1, size: Size = 8x7 | 9x7 | 8x8 | 10x7 | 9x8,
 
 // A smithy: the forge room (forge, anvil marking `anvil`, grindstone) and a store.
 component smithy(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] = []) {
-    <building size={size} roof="gable" chimney story={5}>
+    <building size={size} roof="gable" chimney story={5} lean_to={chance(0.6)}>
         <floor>
             <forge_room door="street" weight={2}>{children}</forge_room>
             <storeroom/>
@@ -113,7 +113,7 @@ component stilt_hut(height: int = 3, size: Size = 7x6 | 7x7 | 8x6,
 
 // A chapel: a tall nave with pews facing the altar (which marks `altar`).
 component chapel(size: Size = 9x15 | 9x14 | 10x15, children: [Prop | Entity] = []) {
-    <building size={size} story={7} roof="gable">
+    <building size={size} story={7} roof="gable" palette.wall={palette.stone}>
         <floor>
             <nave door="street">{children}</nave>
         </floor>

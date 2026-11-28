@@ -131,8 +131,13 @@ pub(super) fn cluster<'t>(
     let mut misfits = Vec::new();
     for (_, item) in others {
         let building = has_shell(&item);
-        let gap = if building { GAP } else { SMALL_GAP };
         let mut r = rng.fork_path(item.path.segments());
+        // Uneven gaps: some neighbours close, some with a yard between.
+        let gap = if building {
+            GAP + r.below(2) as i32
+        } else {
+            SMALL_GAP
+        };
         let fixed = fixed_turn(m, &item);
         let mut found: Vec<(i64, i32, i32, Turn)> = Vec::new();
         for &(dist, x, z) in &order {
@@ -208,7 +213,8 @@ pub(super) fn cluster<'t>(
         // The square's rim: streets join it anywhere.
         for zz in z - 1..=z + d {
             for xx in x - 1..=x + w {
-                let rim = zz == z - 1 || zz == z + d || xx == x - 1 || xx == x + w;
+                // Not the corners: a street there would only touch the square diagonally.
+                let rim = (zz == z - 1 || zz == z + d) != (xx == x - 1 || xx == x + w);
                 if rim && in_grid(side, xx, zz) && !taken[(zz * side + xx) as usize] {
                     net.insert((xx, zz));
                 }
@@ -228,130 +234,145 @@ pub(super) fn cluster<'t>(
     doors.sort();
     let mut streets: Vec<(i32, i32)> = Vec::new();
     let mut street_set: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let free = |taken: &[bool], c: (i32, i32)| {
+        in_grid(side, c.0, c.1) && !taken[(c.1 * side + c.0) as usize]
+    };
     for (_, _, target) in &doors {
         if net.is_empty() {
             net.insert(*target);
             continue;
         }
         if let Some(path) = cheapest(side, &taken, &street_set, &net, |c| c == *target) {
-            for c in path {
-                if street_set.insert(c) {
-                    streets.push(c);
+            // Two blocks wide: each step with a neighbour beside it.
+            for (k, &c) in path.iter().enumerate() {
+                let next = path
+                    .get(k + 1)
+                    .or(k.checked_sub(1).and_then(|j| path.get(j)));
+                let side_step = match next {
+                    Some(&n) if n.0 != c.0 => (0, 1),
+                    _ => (1, 0),
+                };
+                for cell in [c, (c.0 + side_step.0, c.1 + side_step.1)] {
+                    if free(&taken, cell) && street_set.insert(cell) {
+                        streets.push(cell);
+                    }
                 }
                 net.insert(c);
             }
         }
     }
-    // The bounding box of everything, and the entrance street out of its front.
-    let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    for k in &kids {
-        x0 = x0.min(k.dx);
-        z0 = z0.min(k.dz);
-        x1 = x1.max(k.dx + k.item.size.w - 1);
-        z1 = z1.max(k.dz + k.item.size.d - 1);
-    }
+    // The hull: everything (buildings, the square, streets) grown by a margin that wavers
+    // round the village; its outline is where the enclosure goes.
+    let mut occupied = taken.clone();
     for &(x, z) in &streets {
-        x0 = x0.min(x);
-        z0 = z0.min(z);
-        x1 = x1.max(x);
-        z1 = z1.max(z);
+        occupied[(z * side + x) as usize] = true;
     }
-    if kids.is_empty() {
+    let dist = chamfer(side, &occupied);
+    let mut fr = rng.fork("hull");
+    let phase = (
+        fr.range_f64(0.0, std::f64::consts::TAU),
+        fr.range_f64(0.0, std::f64::consts::TAU),
+    );
+    let reach = |x: i32, z: i32| {
+        let a = f64::from(2 * z - scz2).atan2(f64::from(2 * x - scx2));
+        let m = f64::from(MARGIN)
+            + 1.5
+            + 1.1 * (3.0 * a + phase.0).sin()
+            + 0.7 * (5.0 * a + phase.1).sin();
+        (m.max(1.0) * 3.0) as i32
+    };
+    let mut inside = vec![false; (side * side) as usize];
+    for z in 0..side {
+        for x in 0..side {
+            let i = (z * side + x) as usize;
+            inside[i] = dist[i] <= reach(x, z);
+        }
+    }
+    fill_holes(side, &mut inside);
+    let is_in = |x: i32, z: i32| in_grid(side, x, z) && inside[(z * side + x) as usize];
+    let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for z in 0..side {
+        for x in 0..side {
+            if is_in(x, z) {
+                (x0, z0, x1, z1) = (x0.min(x), z0.min(z), x1.max(x), z1.max(z));
+            }
+        }
+    }
+    if x0 > x1 {
         (x0, z0, x1, z1) = (side / 2, side / 2, side / 2, side / 2);
     }
-    let gate_d = gates
-        .iter()
-        .map(|g| g.size.d.min(g.size.w))
-        .max()
-        .unwrap_or(1);
-    let fz = (z0 - MARGIN - 1).max(0); // the frame's front row (the enclosure line)
-    let mut entrance: Option<(i32, i32)> = None;
+    // The entrance: a street from the network out through the front of the hull, and on
+    // straight to the frame's front edge (towards the road the village faces).
+    let fz = (z0 - 1).max(0);
+    let mut entrance: Option<((i32, i32), (i32, i32))> = None; // the crossing, and the step out
     if !net.is_empty() {
+        let front_band = z0 + 2;
         let main = cheapest(side, &taken, &street_set, &net, |c| {
-            c.1 == fz && c.0 > x0 && c.0 < x1
+            !is_in(c.0, c.1) && c.1 <= front_band && c.0 > x0 + 2 && c.0 < x1 - 2
         });
-        if let Some(path) = main {
-            entrance = path.last().copied();
-            for &c in &path {
-                if street_set.insert(c) {
-                    streets.push(c);
+        if let Some(mut path) = main {
+            let n = path.len();
+            let step = if n >= 2 {
+                (path[n - 1].0 - path[n - 2].0, path[n - 1].1 - path[n - 2].1)
+            } else {
+                (0, -1)
+            };
+            let last = path[n - 1];
+            entrance = Some((last, step));
+            // On to the front edge.
+            let mut c = last;
+            for _ in 0..side {
+                if c.1 <= fz {
+                    break;
                 }
+                c = (c.0, c.1 - 1);
+                if !free(&taken, c) {
+                    break;
+                }
+                path.push(c);
             }
-            // The main street is wider.
             for &(x, z) in &path {
-                for (dx, dz) in [(1, 0), (-1, 0)] {
-                    let c = (x + dx, z + dz);
-                    if in_grid(side, c.0, c.1)
-                        && !taken[(c.1 * side + c.0) as usize]
-                        && street_set.insert(c)
-                    {
-                        streets.push(c);
+                for cell in [(x, z), (x + 1, z), (x - 1, z)] {
+                    if free(&taken, cell) && street_set.insert(cell) {
+                        streets.push(cell);
                     }
                 }
             }
         }
     }
-    let _ = gate_d;
-    // Spurs a block wider on one side, here and there.
-    let mut wide = Vec::new();
-    for (k, &(x, z)) in streets.iter().enumerate() {
-        let mut r = rng.fork(&format!("wide{k}"));
-        if r.chance(0.35) {
-            let (dx, dz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][r.below(4) as usize];
-            let c = (x + dx, z + dz);
-            if in_grid(side, c.0, c.1)
-                && !taken[(c.1 * side + c.0) as usize]
-                && !street_set.contains(&c)
-            {
-                wide.push(c);
-            }
-        }
-    }
-    for c in wide {
-        if street_set.insert(c) {
-            streets.push(c);
-        }
-    }
-    // Gates at the entrance, across the street.
-    let ent = entrance.unwrap_or(((x0 + x1) / 2, fz));
+    let ent = entrance.map_or(((x0 + x1) / 2, fz), |(c, _)| c);
+    // Gates at the entrance, across the street where it crosses the enclosure.
+    let across_x = entrance.is_none_or(|(_, (dx, _))| dx == 0);
     for g in gates {
-        let t = m.facing(&g, Turn::NONE);
+        let t = m.facing(&g, if across_x { Turn::NONE } else { Turn::CW });
         let g = g.turned(t);
         let (w, d) = (g.size.w, g.size.d);
-        let (x, z) = (ent.0 - w / 2, fz.max(0));
         kids.push(Kid {
-            dx: x,
+            dx: ent.0 - w / 2,
             dy: 0,
-            dz: z - (d - 1).max(0) / 2,
+            dz: ent.1 - d / 2,
             item: g,
         });
         is_building.push(false);
     }
-    // The frame: everything plus a margin, the enclosure on its edge.
-    let fx0 = (x0 - MARGIN - 1).max(0);
-    let fx1 = (x1 + MARGIN + 1).min(side - 1);
-    let fz1 = (z1 + MARGIN + 1).min(side - 1);
+    // The frame: the hull and a block more.
+    let fx0 = (x0 - 1).max(0);
+    let fx1 = (x1 + 1).min(side - 1);
+    let fz1 = (z1 + 1).min(side - 1);
     let mut ring: Vec<(i32, i32)> = Vec::new();
     if enclosure != Enclosure::None {
-        let gap_half = 2;
-        let mut push = |x: i32, z: i32| {
-            let at_gate = z == fz && (x - ent.0).abs() <= gap_half;
-            let on_street = street_set.contains(&(x, z));
-            if !at_gate && !on_street && !taken[(z * side + x) as usize] {
-                ring.push((x, z));
+        let gap = 2;
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                if !is_in(x, z) {
+                    continue;
+                }
+                let edge = (-1..=1).any(|dz| (-1..=1).any(|dx| !is_in(x + dx, z + dz)));
+                let at_gate = (x - ent.0).abs() <= gap && (z - ent.1).abs() <= gap;
+                if edge && !at_gate && !street_set.contains(&(x, z)) && free(&taken, (x, z)) {
+                    ring.push((x, z));
+                }
             }
-        };
-        for x in fx0..=fx1 {
-            push(x, fz);
-        }
-        for z in fz + 1..=fz1 {
-            push(fx1, z);
-        }
-        for x in (fx0..fx1).rev() {
-            push(x, fz1);
-        }
-        for z in (fz + 1..fz1).rev() {
-            push(fx0, z);
         }
     }
     // Shift so the frame starts at (0, 0).
@@ -415,6 +436,67 @@ pub(super) fn cluster<'t>(
     item.size.w = item.size.w.max(w);
     item.size.d = item.size.d.max(d);
     item
+}
+
+/// The distance (in thirds of a block: 3 along an axis, 4 diagonally) from every cell to the
+/// nearest occupied one.
+fn chamfer(side: i32, occ: &[bool]) -> Vec<i32> {
+    let big = i32::MAX / 4;
+    let mut d: Vec<i32> = occ.iter().map(|&o| if o { 0 } else { big }).collect();
+    let at = |x: i32, z: i32| (z * side + x) as usize;
+    for z in 0..side {
+        for x in 0..side {
+            let mut v = d[at(x, z)];
+            for (dx, dz, c) in [(-1, 0, 3), (0, -1, 3), (-1, -1, 4), (1, -1, 4)] {
+                if in_grid(side, x + dx, z + dz) {
+                    v = v.min(d[at(x + dx, z + dz)] + c);
+                }
+            }
+            d[at(x, z)] = v;
+        }
+    }
+    for z in (0..side).rev() {
+        for x in (0..side).rev() {
+            let mut v = d[at(x, z)];
+            for (dx, dz, c) in [(1, 0, 3), (0, 1, 3), (1, 1, 4), (-1, 1, 4)] {
+                if in_grid(side, x + dx, z + dz) {
+                    v = v.min(d[at(x + dx, z + dz)] + c);
+                }
+            }
+            d[at(x, z)] = v;
+        }
+    }
+    d
+}
+
+/// Marks as inside every cell the grid's border can't reach through outside cells.
+fn fill_holes(side: i32, inside: &mut [bool]) {
+    let mut out = vec![false; inside.len()];
+    let mut q: Vec<(i32, i32)> = Vec::new();
+    for k in 0..side {
+        for c in [(k, 0), (k, side - 1), (0, k), (side - 1, k)] {
+            let i = (c.1 * side + c.0) as usize;
+            if !inside[i] && !out[i] {
+                out[i] = true;
+                q.push(c);
+            }
+        }
+    }
+    while let Some((x, z)) = q.pop() {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (nx, nz) = (x + dx, z + dz);
+            if in_grid(side, nx, nz) {
+                let i = (nz * side + nx) as usize;
+                if !inside[i] && !out[i] {
+                    out[i] = true;
+                    q.push((nx, nz));
+                }
+            }
+        }
+    }
+    for (i, v) in inside.iter_mut().enumerate() {
+        *v = !out[i];
+    }
 }
 
 fn in_grid(side: i32, x: i32, z: i32) -> bool {
@@ -558,10 +640,11 @@ fn cheapest(
     for _ in 0..n {
         let cell = i / 4;
         let c = ((cell as i32) % side, (cell as i32) / side);
+        path.push(c);
         if from.contains(&c) {
+            // The junction with the network is part of the street.
             break;
         }
-        path.push(c);
         match prev.get(&i) {
             Some(&p) => i = p,
             None => break,

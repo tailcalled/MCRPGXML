@@ -226,34 +226,35 @@ pub fn site_views(
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        let area = BlockBox::new(b.min.offset(-3, -4, -3), b.max.offset(3, 2, 3));
+        let area = BlockBox::new(b.min.offset(-3, -6, -3), b.max.offset(3, 2, 3));
         for facing in [Facing::SouthEast, Facing::NorthWest] {
             let mut o = Oblique::of(area);
             o.facing = facing;
-            o.cell = o.cell.clamp(2, 6);
+            o.cell = o.cell.clamp(2, 10);
             views.add(
                 &format!("site_{k:02}_{name}_{}.png", facing.short()),
                 oblique(world, &o, &[])?,
             );
         }
-        if let Some(y) = floor {
-            let cut = BlockBox::new(
-                BlockPos::new(area.min.x, area.min.y, area.min.z),
-                BlockPos::new(area.max.x, y + 1, area.max.z),
-            );
-            let span = (cut.max.x - cut.min.x + 1).max(cut.max.z - cut.min.z + 1);
-            let t = TopDown {
-                area: Some(cut),
-                scale: (480 / span.max(1)).clamp(4, 16) as u32,
-                grid: false,
-                coords: false,
-                entities: true,
-            };
-            views.add(
-                &format!("site_{k:02}_{name}_plan.png"),
-                top_down(world, &t, &[])?,
-            );
-        }
+        // From above: a building cut away just over its ground floor (to see the rooms), a
+        // village whole.
+        let top_y = floor.map_or(area.max.y, |y| y + 1);
+        let cut = BlockBox::new(
+            BlockPos::new(area.min.x, area.min.y, area.min.z),
+            BlockPos::new(area.max.x, top_y, area.max.z),
+        );
+        let span = (cut.max.x - cut.min.x + 1).max(cut.max.z - cut.min.z + 1);
+        let t = TopDown {
+            area: Some(cut),
+            scale: (720 / span.max(1)).clamp(4, 24) as u32,
+            grid: false,
+            coords: false,
+            entities: true,
+        };
+        views.add(
+            &format!("site_{k:02}_{name}_plan.png"),
+            top_down(world, &t, &[])?,
+        );
     }
     Ok(views)
 }

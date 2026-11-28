@@ -1,5 +1,7 @@
 //! `rmlc build` on the examples: `examples/tiny` builds byte-identically twice and its report
-//! matches the world; the lamplighter map builds without errors, mostly as placeholder markers.
+//! matches the world; the lamplighter map builds without errors, its village and buildings
+//! from the standard library; the village example builds byte-identically, every building
+//! drawn, without warnings.
 //! Positions come from the build report, never from constants.
 
 use std::path::{Path, PathBuf};
@@ -85,6 +87,32 @@ fn tiny_report_matches_the_world() {
     assert_eq!(posts.len(), 2);
     assert!(posts.iter().all(|d| d.id == "minecraft:soul_lantern"));
     assert!(r.drawn.iter().all(|d| d.kind != DrawnKind::Marker));
+}
+
+#[test]
+fn village_example_builds_every_building_reproducibly() {
+    let a = build("examples/village/map.rml", 3);
+    assert!(
+        a.diagnostics.is_empty(),
+        "{:?}",
+        a.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let buildings = a
+        .report
+        .drawn
+        .iter()
+        .filter(|d| d.id == "minecraft:building")
+        .count();
+    assert_eq!(
+        buildings, 9,
+        "tavern, smithy, house, 4 cottages, tower, chapel"
+    );
+    assert!(
+        a.report.drawn.iter().all(|d| d.kind != DrawnKind::Marker),
+        "no placeholders left"
+    );
+    let b = build("examples/village/map.rml", 3);
+    assert_eq!(a.files("w").unwrap(), b.files("w").unwrap());
 }
 
 #[test]

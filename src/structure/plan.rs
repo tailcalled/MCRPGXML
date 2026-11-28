@@ -132,6 +132,8 @@ pub struct Plan {
     /// Extra height above the ground (stilt huts).
     pub lift: i32,
     pub chimney: bool,
+    /// A lean-to shed against this side wall (east or west).
+    pub lean_to: Option<Dir>,
     pub sign: Option<String>,
     /// A key for the building's own randomness (windows, wear), from its tree path.
     pub key: u64,

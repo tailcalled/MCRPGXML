@@ -88,7 +88,8 @@ native component area(walls: Enclosure = Enclosure.open,
 native component building(size: Size? = none, radius: int? = none, roof: Roof = Roof.gable, shape: Outline = Outline.rect,
                           story: int = 4, stairs: Stairs = Stairs.auto,
                           foundation: Foundation = Foundation.auto, lift: int = 0,
-                          chimney: bool = false, sign: text? = none, overhang: int = 1,
+                          chimney: bool = false, lean_to: bool = false,
+                          sign: text? = none, overhang: int = 1,
                           children: [Floor] = []) -> Building;
 // <group> is transparent: its children are checked against what the parent
 // expects, and it takes the parent's kind. (Handled by the checker; this gives the params.)
