@@ -249,22 +249,15 @@ mod tests {
     }
 
     #[test]
-    fn random_draws_share_one_bag_and_are_seeded() {
-        let body = "for x in 0..60 { if chance(0.3) { box.set(x, 0, 0, \"stone\"); } }";
+    fn random_draws_are_independent_and_seeded() {
+        let body = "for x in 0..200 { if chance(0.3) { box.set(x, 0, 0, \"stone\"); } }";
         let (a, _) = one_box(body, "", 1);
         let (b, _) = one_box(body, "", 1);
         assert_eq!(a, b, "same seed, same box");
-        // One `chance` for every iteration: its hits are spread evenly, so exactly 30%,
-        // every third or fourth iteration.
-        assert_eq!(a.blocks.len(), 18);
-        assert!(
-            a.blocks
-                .keys()
-                .zip(a.blocks.keys().skip(1))
-                .all(|(p, q)| (3..=4).contains(&(q.0 - p.0))),
-            "{:?}",
-            a.blocks.keys()
-        );
+        // `chance` is an independent draw per iteration: about 30% hit (mean 60, sd 6.5;
+        // the bounds are over 4 sd wide).
+        let n = a.blocks.len();
+        assert!((30..=90).contains(&n), "{n} hits of 200");
         let differs = (2..6).any(|s| one_box(body, "", s).0 != a);
         assert!(differs, "the seed changes the draws");
     }

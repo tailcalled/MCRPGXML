@@ -547,12 +547,22 @@ fn instances_share_a_bag_and_never_repeat_within_a_round() {
 }
 
 #[test]
-fn chance_in_a_loop_spreads_its_hits() {
-    // One `chance` for all 40 iterations: its hits are spread evenly, exactly half.
-    let body = "{% for i in 0..40 %}{% if chance(0.5) %}<barrel/>{% endif %}{% endfor %}";
-    let root = expand(&map_with("", body));
-    let n = node(&root, "m/map/area").children.len();
-    assert_eq!(n, 20);
+fn chance_in_a_loop_draws_independently() {
+    // An independent draw per iteration: about half hit (mean 100, sd 7; bounds over 4 sd),
+    // the same for the same seed, and another seed gives other hits.
+    let body = "{% for i in 0..200 %}{% if chance(0.5) %}<barrel/>{% endif %}{% endfor %}";
+    let src = map_with("", body);
+    let paths = |seed| -> Vec<String> {
+        node(&expand_seed(&src, seed), "m/map/area")
+            .children
+            .iter()
+            .map(|c| c.path.to_string())
+            .collect()
+    };
+    let a = paths(0);
+    assert!((70..=130).contains(&a.len()), "{} hits of 200", a.len());
+    assert_eq!(a, paths(0));
+    assert_ne!(a, paths(1));
 }
 
 // ===================== templating =====================

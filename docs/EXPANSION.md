@@ -104,7 +104,8 @@ Each `Instance` has:
     `×10` steps; not needed by anything yet.
 - **Randomness.** `a~b` (ints, reals in 0.01 steps, durations in ticks), `x | y` (only the
   picked alternative is evaluated), `chance(p)` and `{% pick %}` draw from **shuffle bags**, one
-  per expression for the whole map. See "Randomness" below.
+  per expression for the whole map, except that two-outcome draws are independent. See
+  "Randomness" below.
 - **Properties.** An element's properties are: the inherited ones, then each style in
   `style={[a, b]}` order (a style's `extends` chain first, base before derived), then the
   properties written on the element. So attributes win over styles, later styles over earlier
@@ -164,6 +165,11 @@ User decision (LANGUAGE.md decision log, "shuffle bags"): compile-time draws sho
 Ten independent `"oak" | "birch"` coin flips come out all oak about once in 500 maps; a shuffle
 bag can't do that. Implemented in `src/expand/bags.rs`.
 
+User decision (decision log, "binary randomness is truly random"): anything with only **two**
+outcomes is an independent seeded draw instead, because a bag of two strictly alternates
+(`a b b a a b ...` never has three in a row) and looks mechanical. Bags are for three or more
+outcomes.
+
 **One bag per expression, for the whole map.** Every compile-time random expression (`x | y`,
 `a~b`, `chance(p)`, `{% pick %}`) has one bag, shared by every evaluation of it: each loop
 iteration, every instance of a component, every area, every `build` run. Hand-written copies of
@@ -171,11 +177,23 @@ an expression are separate bags; to share one, use a loop or a component.
 
 | expression | draw |
 |---|---|
-| `x \| y \| z` | without replacement: every alternative once per round, then the bag refills, reshuffled |
-| `a~b`, ints or durations, at most 32 values (`SMALL_RANGE`) | the values, bagged like alternatives |
-| `a~b`, more than 32 values, or any `real` range | stratified: the range is cut into `min(values, 16)` equal bands (`BANDS`); the bands are bagged, and each draw is uniform inside the band it drew |
-| `chance(p)` | error diffusion: an accumulator (hundredths) starts at a random phase in `0..100`; each draw adds `p` and hits when it reaches 100, then drops by 100. `n` draws hit `floor((phase + n·p) / 100)` times, each draw still with probability `p`; `p <= 0` never, `p >= 1` always |
-| `{% pick %}` | a ticket in `0..total weight`, drawn like an integer range (bagged up to 32 tickets, banded above) |
+| `x \| y \| z` (three or more) | without replacement: every alternative once per round, then the bag refills, reshuffled |
+| `a~b`, ints or durations, 3 to 32 values (`SMALL_RANGE`) | the values, bagged like alternatives |
+| `a~b`, more than 32 values, or a `real` range of more than two values | stratified: the range is cut into `min(values, 16)` equal bands (`BANDS`); the bands are bagged, and each draw is uniform inside the band it drew |
+| `{% pick %}`, three or more branches | a ticket in `0..total weight`, drawn like an integer range (bagged up to 32 tickets, banded above) |
+| `chance(p)` | independent: hits with probability `p`; `p <= 0` never, `p >= 1` always (neither takes a draw) |
+| `x \| y` (exactly two) | independent: each with probability 1/2 |
+| `a~b` with exactly two values (`0~1`, `0.00~0.01`) | independent: each with probability 1/2 |
+| `{% pick %}`, exactly two branches | independent weighted: a ticket uniform in `0..total weight` |
+
+**Independent draws** are still deterministic and local. The n-th independent draw of an
+expression (n counts from 0, over all its evaluations in traversal order, like a bag's draws)
+uses the stream `Rng::new(<identity key>).fork("draw#n")`, where the identity key is the
+expression's own (`Rng::new(seed).fork("bag").fork(<identity>)`, see below). So a draw depends
+only on the map seed, the expression's place in the source and how many times that expression
+was drawn before it: editing unrelated elements changes nothing, exactly as for bags. A range
+with varying bounds shares one counter across its bounds. Ten `"oak" | "birch"` flips can now
+all come out oak (about once in 500 maps); the user prefers that to visible alternation.
 
 A range whose bounds differ between evaluations (`1~n`) keeps one bag per pair of bounds. The
 thresholds are a judgment call: 32 values is where a bag's rounds get long enough that the
@@ -194,7 +212,7 @@ n-th of that segment among its siblings; `for <var>`, `if`/`<branch>`, `pick`/`<
 bag's seed; inside a function body, offsets count from the body's start, so editing an earlier
 statement of the same function reseeds the later ones. A bag's stream is
 `Rng::new(seed).fork("bag").fork(<identity>)`, then `|n` or `~lo:hi:real` per bag (and
-`chance` for the phase).
+`draw#n` per independent draw).
 
 **Traversal order** (the order of draws; deterministic):
 1. Property defaults, in declaration order (files in load order).
@@ -220,8 +238,9 @@ statement of the same function reseeds the later ones. A bag's stream is
 Consequences (all tested in `src/expand/tests.rs`, `src/expand/bags.rs`, `src/build.rs`):
 - the same sources and seed give the same tree; another seed gives other picks;
 - per bag, no value repeats before every value has come up once (alternatives, small ranges,
-  pick tickets), every band is hit once per round, and `chance` hits exactly
-  `floor((phase + n·p) / 100)` times;
+  pick tickets), and every band is hit once per round; two-outcome draws (`chance`, `x | y`,
+  two-value ranges, two-branch picks) land within wide statistical bounds of their
+  probability and do produce runs longer than two;
 - editing an unrelated element (another expression, an element added elsewhere, a declaration
   added above that moves every byte offset) leaves every draw unchanged;
 - editing an element that evaluates the same expression changes only that expression's later
