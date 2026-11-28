@@ -50,6 +50,20 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         seed: u64,
     },
+    /// Render PNG pictures of a world: a top-down map (top.png) and an oblique view
+    /// (oblique.png). Prints the files written and any blocks missing from the colour table.
+    Render {
+        /// The root file of a map (needs the build stage; not wired in yet).
+        file: Option<PathBuf>,
+        /// Render the hand-built demo world (with its layout as overlays) instead of a map.
+        #[arg(long, conflicts_with = "file")]
+        demo: bool,
+        /// Output folder for the PNG files (created if needed; other files are left alone).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+    },
 }
 
 fn main() -> ExitCode {
@@ -131,5 +145,41 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Render {
+            file,
+            demo,
+            out,
+            seed,
+        } => {
+            let views = match (demo, file) {
+                (true, _) => rml::render::demo_views(seed),
+                (false, Some(f)) => {
+                    eprintln!(
+                        "render: rendering {} needs the build stage, which is not wired in yet; use --demo",
+                        f.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+                (false, None) => {
+                    eprintln!("render: give a map file or --demo");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let result = views.map_err(|e| e.to_string()).and_then(|v| {
+                rml::render::write(&out, &v)
+                    .map(|()| v)
+                    .map_err(|e| format!("{}: {e}", out.display()))
+            });
+            match result {
+                Ok(v) => {
+                    print!("{}", v.summary(&out));
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("render: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
     }
 }
