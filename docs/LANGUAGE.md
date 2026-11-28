@@ -610,3 +610,17 @@ see §8):
   a loop or a component to share one.
 - Runtime randomness (`/random` in scripts) stays independent.
 
+2026-11-29, runtime semantics (user; see `docs/SCRIPT.md`):
+- **Concurrency (not yet applied):** calls run truly concurrently, like coroutines. No ignoring,
+  queueing or restarting, which could lock players out if a critical function must run twice in
+  quick succession. Implementation plan: a function that can `wait` keeps each call's locals,
+  its starting player and its wake time on a marker entity of its own (in an always-loaded chunk);
+  one tick dispatcher resumes due markers `as` them, and the marker is removed when the call ends.
+  Functions that never wait are unchanged. Shared `state` is shared, as in any concurrent program.
+- `emit` doesn't wait for its handlers, and `on:x` bindings don't stop bubbling (as implemented).
+  A way to stop further event processing (`stop()`) may come later, mostly useful for events
+  with default behaviour, which we rarely have.
+- Item checks are the next gap to close (in progress). The dialogue defaults stand: 32-block
+  radius, 1 s plus 1 tick per character capped at 10 s, steps complete in any order, quest log
+  as chat messages for now.
+
