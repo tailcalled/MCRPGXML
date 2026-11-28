@@ -8,7 +8,8 @@ the code around it (see CLAUDE.md, "Status").
 
 ```
 .rml files ─► syntax (lex, parse; spans, diagnostics)            [in progress]
-           ─► resolve (imports per file, namespaces, #ids, refs)
+           ─► resolve + type-check (imports per file, namespaces, #ids, refs; types drive
+              resolution of vanilla element names, enum/id string literals, handler binding)
            ─► expand (components, params, inherited props, styles, {% %}, seeded ~ and |)
            ─► build + measure (run `build` scripts in local boxes)
            ─► layout (route / cluster / stack / split / anchor / grid / scatter / overlay / contents)
@@ -26,7 +27,7 @@ reroll the rest.
 | Module | Responsibility |
 |---|---|
 | `main.rs` | `rmlc` CLI (`clap`). Thin: each subcommand calls one library function. |
-| `syntax` | Lexer, parser and AST for both halves of the language (declarations/script and markup), source spans, diagnostics. Lenient for now: parse what the examples use; report errors with file:line:col and what was expected. |
+| `syntax` | Lexer, parser and AST for both halves of the language (declarations/script and markup), source spans, diagnostics. Builds a faithful tree; resolution and type checking are the next pass (type-checking is required: it drives resolution). Errors give file:line:col and what was expected. |
 | `world` | Version-neutral chunk model, block placement in world coordinates, Anvil region writer, `level.dat`, output folder. |
 | `datapack` | Datapack model (`pack.mcmeta`, functions, tags, structure templates later) and writer. |
 | `nbt` | NBT tag model and big-endian writer (Java modified UTF-8). |

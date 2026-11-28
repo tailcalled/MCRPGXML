@@ -3,8 +3,11 @@
 Status: **draft, deliberately provisional.** The example adventure in `examples/lamplighter/`
 (`map.rml` is the root) is the real spec for now. The semantics will change as we implement: when
 something turns out unnatural to compile or generate, we change the language rather than force
-the implementation (user, 2026-11-28). So the first compiler should be lenient and quick to
-change; strict checking comes after the semantics settle.
+the implementation (user, 2026-11-28). The compiler type-checks from the start, because types
+drive resolution: vanilla element names resolve by the slot's expected type, string literals become
+enums or registry ids by expected type, and handlers bind by signature. What stays lenient is
+unfinished features: e.g. a standard component the examples use but nobody has defined yet is a
+warning with a placeholder, not a hard error, until the standard library exists.
 
 Revision 3 (2026-11-28) follows the user's second review, plus a few follow-ups (namespaced
 properties, `contents` layout, no `<branch>`/`when`, tests); see §14 for the decision log.

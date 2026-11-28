@@ -12,8 +12,10 @@ multiplayer with shared quest state (solo must also work).
 Status: **design phase.** The language is being worked out against a draft adventure in
 `examples/lamplighter/`; the notes are in `docs/LANGUAGE.md`. The compiler (`src/`) is being
 started: syntax front end and world/datapack back end first.
-The semantics are provisional and should follow what is natural to implement (user): keep the
-first compiler lenient and easy to change, and propose language changes when something is awkward.
+The semantics are provisional and should follow what is natural to implement (user): propose
+language changes when something is awkward. The compiler **does type-check**: types guide
+resolution (what `<chest/>` means in a slot, string literals as enums/block ids). "Lenient"
+means tolerating unfinished features (e.g. standard components not defined yet), not skipping checks.
 
 The user is mostly vibe-coding and is not up to date on Minecraft modding details.
 Claude maintains the repo (code, docs, agent roles, rules). Explain reasoning plainly in docs.
