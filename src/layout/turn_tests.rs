@@ -21,7 +21,7 @@ pub(super) fn with_world(src: &str, seed: u64, f: impl FnOnce(&Layout<'_>, &Real
     assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, seed, &root, &initial);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
     let l = layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
     let r = crate::realize::realize(&l, &builds, &initial, &FlatGround, "m", "t", seed);
@@ -202,7 +202,7 @@ fn four_quarter_turns_are_the_identity_for_a_laid_out_tree() {
     let exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, 0, &root, &initial);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
     let mut m = Measurer {
         attrs: Attrs { initial: &initial },
         builds: &builds,

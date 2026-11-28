@@ -14,13 +14,14 @@
         done = lamp_lit  // written · reactive: reads state `lamp_lit` of tiny_hollow
         "Light the lamp in the garden."
     <garden>  // tiny_hollow/map/garden · map.rml:64 · component
-      beds = 2  // default · `2~4` picked 2
+      beds = 3  // default · `2~4` picked 3
       children = <3 elements>  // children
       gloom = if lamp_lit { 0.00 } else { 0.80 }  // written · reactive: reads state `lamp_lit` of tiny_hollow
       <area>  // tiny_hollow/map/garden/area · map.rml:29
-        length = 24  // written · `20~30` picked 24
+        length = 22  // written · `20~30` picked 22
         <hay_block>  // tiny_hollow/map/garden/area/i=0/hay_block · map.rml:31 · vanilla block
         <hay_block>  // tiny_hollow/map/garden/area/i=1/hay_block · map.rml:31 · vanilla block
+        <hay_block>  // tiny_hollow/map/garden/area/i=2/hay_block · map.rml:31 · vanilla block
         {% if gloom > 0.50 %}  // reactive: reads state `lamp_lit` of tiny_hollow · tiny_hollow/map/garden/area/if · map.rml:33
           <cobweb>  // tiny_hollow/map/garden/area/if/case1/cobweb · map.rml:34 · vanilla block
         {% endif %}
@@ -42,7 +43,7 @@
       palette.stone = "mossy_cobblestone"  // style stony
       wear = 0.60  // style stony
       <area>  // tiny_hollow/map/crossroads/area · map.rml:48
-        length = 11  // written · `10~15` picked 11
+        length = 10  // written · `10~15` picked 10
         <oak_sign>  // tiny_hollow/map/crossroads/area/oak_sign · map.rml:78 · vanilla block
         <group>  // tiny_hollow/map/crossroads/area/group · map.rml:50
           gloom = 0.30  // written

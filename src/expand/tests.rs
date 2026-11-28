@@ -376,11 +376,21 @@ component rock(size: int = 1~1000, kind: text = "a" | "b" | "c" | "d") -> Prop {
 "#;
 
 fn picks_of(root: &Instance) -> BTreeMap<String, (Value, Value)> {
+    rocks(root).into_iter().collect()
+}
+
+/// Every rock's (size, kind), in traversal order, with its path.
+fn rocks(root: &Instance) -> Vec<(String, (Value, Value))> {
     root.walk()
         .into_iter()
         .filter(|n| matches!(&n.kind, Kind::Component { name, .. } if name == "rock"))
         .map(|n| (n.path.to_string(), (attr(n, "size"), attr(n, "kind"))))
         .collect()
+}
+
+/// The rocks' (size, kind) in traversal order.
+fn rock_draws(root: &Instance) -> Vec<(Value, Value)> {
+    rocks(root).into_iter().map(|(_, v)| v).collect()
 }
 
 #[test]
@@ -395,60 +405,115 @@ fn same_sources_and_seed_give_identical_trees() {
     assert_ne!(a, b, "the seed changes the picks");
 }
 
+// Shuffle bags (docs/EXPANSION.md, "Randomness"): one bag per expression for the whole map,
+// drawn in traversal order. These replace the old per-path tests ("editing one rock keeps the
+// others' picks", "reordering named siblings keeps their picks"): under bags, the rocks share
+// their params' bags, so a rock that stops drawing (or moves) shifts the later rocks' draws of
+// that expression, and only those.
+
 #[test]
-fn editing_one_element_keeps_the_others_picks() {
+fn editing_one_use_shifts_only_that_expressions_later_draws() {
     let before = map_with(RANDOM, "<rock/><barrel/><rock/><group><rock/></group>");
-    // Edit the first rock (now given a size) and a sibling's attribute.
+    // The first rock is now given a size (so it doesn't draw the default), and a sibling's
+    // attribute changes.
     let after = map_with(
         RANDOM,
         "<rock size={5}/><barrel count={2}/><rock/><group><rock/></group>",
     );
     let a = picks_of(&expand(&before));
     let b = picks_of(&expand(&after));
-    for path in ["m/map/area/rock#2", "m/map/area/group/rock"] {
-        assert_eq!(a[path], b[path], "{path} was rerolled");
-    }
     assert_eq!(b["m/map/area/rock"].0, Value::Int(5));
-    // The first rock's other param keeps its pick too: draws are keyed per param.
-    assert_eq!(a["m/map/area/rock"].1, b["m/map/area/rock"].1);
+    // `size`'s draws move up one rock: the next rock gets what the first one had.
+    assert_eq!(b["m/map/area/rock#2"].0, a["m/map/area/rock"].0);
+    assert_eq!(b["m/map/area/group/rock"].0, a["m/map/area/rock#2"].0);
+    // `kind` is another expression: every rock keeps its kind.
+    for (path, (_, kind)) in &a {
+        assert_eq!(&b[path].1, kind, "{path}'s kind was redrawn");
+    }
 }
 
 #[test]
-fn named_siblings_keep_their_picks_when_reordered() {
-    let a = picks_of(&expand(&map_with(
+fn editing_unrelated_elements_keeps_every_draw() {
+    let body = "{% for i in 0..4 %}<rock/><barrel count={1~20}/>{% endfor %}";
+    let base = expand(&map_with(RANDOM, body));
+    let counts = |root: &Instance| -> Vec<Value> {
+        root.walk()
+            .into_iter()
+            .filter(|n| n.tag == "barrel")
+            .map(|n| attr(n, "count"))
+            .collect()
+    };
+    // A changed barrel expression, an element added before everything, and a declaration
+    // added above (moving every byte offset in the file) leave the rocks' draws alone.
+    let edits = [
+        map_with(RANDOM, &body.replace("1~20", "1~30")),
+        map_with(RANDOM, &format!("<chest/>{body}")),
+        map_with(&format!("style unused {{ wear: 0.5 }}\n{RANDOM}"), body),
+    ];
+    for (i, src) in edits.iter().enumerate() {
+        let r = expand(src);
+        assert_eq!(rocks(&r), rocks(&base), "edit {i} moved the rocks' draws");
+        if i > 0 {
+            assert_eq!(
+                counts(&r),
+                counts(&base),
+                "edit {i} moved the barrels' draws"
+            );
+        }
+    }
+    // One more rock before the loop: the barrels keep their counts; the rocks' sequence of
+    // draws is the same, each loop rock now getting the one after.
+    let more = expand(&map_with(RANDOM, &format!("<rock/>{body}")));
+    assert_eq!(counts(&more), counts(&base));
+    assert_eq!(rock_draws(&more)[..4], rock_draws(&base)[..4]);
+}
+
+#[test]
+fn draws_follow_traversal_order() {
+    let a = rocks(&expand(&map_with(
         RANDOM,
         r#"<rock ref="big"/><rock/><rock id="tall"/>"#,
     )));
-    let b = picks_of(&expand(&map_with(
+    let b = rocks(&expand(&map_with(
         RANDOM,
-        r#"<rock id="tall"/><rock/><rock ref="big"/><rock/>"#,
+        r#"<rock id="tall"/><rock/><rock ref="big"/>"#,
     )));
-    // `ref` and `id` name the path segment, so moving them changes nothing.
-    for path in ["m/map/area/big", "m/map/area/tall"] {
-        assert_eq!(a[path], b[path], "{path} was rerolled");
-    }
-    // Unnamed ones still count by name among their siblings.
-    assert_eq!(a["m/map/area/rock"], b["m/map/area/rock"]);
-    assert!(b.contains_key("m/map/area/rock#2"));
+    // Swapping the named rocks swaps their draws: the n-th rock placed gets the n-th draw.
+    let names = |v: &[(String, (Value, Value))]| -> Vec<String> {
+        v.iter().map(|(p, _)| p.clone()).collect()
+    };
+    assert_eq!(
+        names(&a),
+        ["m/map/area/big", "m/map/area/rock", "m/map/area/tall"]
+    );
+    assert_eq!(
+        names(&b),
+        ["m/map/area/tall", "m/map/area/rock", "m/map/area/big"]
+    );
+    let draws = |v: &[(String, (Value, Value))]| -> Vec<(Value, Value)> {
+        v.iter().map(|(_, d)| d.clone()).collect()
+    };
+    assert_eq!(draws(&a), draws(&b));
 }
 
 #[test]
-fn adding_a_loop_iteration_keeps_the_others_picks() {
+fn adding_a_loop_iteration_keeps_the_earlier_draws() {
     let src = |n: u32| {
         map_with(
             RANDOM,
             &format!("{{% for i in 0..{n} %}}<rock/><rock/>{{% endfor %}}<rock/>"),
         )
     };
-    let a = picks_of(&expand(&src(3)));
-    let b = picks_of(&expand(&src(4)));
+    let a = rocks(&expand(&src(3)));
+    let b = rocks(&expand(&src(4)));
     assert_eq!(a.len() + 2, b.len());
-    for (path, v) in &a {
-        assert_eq!(Some(v), b.get(path), "{path} was rerolled");
-    }
+    // The six rocks of the first three iterations draw first, the same way; the rock after
+    // the loop draws later in `b`, so it may differ.
+    assert_eq!(a[..6], b[..6]);
     // Iterations are path levels of their own.
-    assert!(a.contains_key("m/map/area/i=2/rock#2"), "{:?}", a.keys());
-    assert!(a.contains_key("m/map/area/rock"));
+    let paths: Vec<&str> = a.iter().map(|(p, _)| p.as_str()).collect();
+    assert!(paths.contains(&"m/map/area/i=2/rock#2"), "{paths:?}");
+    assert!(paths.contains(&"m/map/area/rock"));
     // A second loop over the same variable gets its own level name.
     let c = picks_of(&expand(&map_with(
         RANDOM,
@@ -459,22 +524,35 @@ fn adding_a_loop_iteration_keeps_the_others_picks() {
 }
 
 #[test]
-fn random_defaults_pick_once_per_instance() {
+fn instances_share_a_bag_and_never_repeat_within_a_round() {
     let body = "{% for i in 0..20 %}<rock/>{% endfor %}";
-    let picks = picks_of(&expand(&map_with(RANDOM, body)));
-    assert_eq!(picks.len(), 20);
-    let sizes: std::collections::BTreeSet<String> =
-        picks.values().map(|(s, _)| s.to_string()).collect();
-    assert!(sizes.len() > 10, "instances share picks: {sizes:?}");
+    let draws = rock_draws(&expand(&map_with(RANDOM, body)));
+    assert_eq!(draws.len(), 20);
+    // `kind` has four alternatives: every round of four uses each once.
+    for round in draws.chunks(4) {
+        let mut kinds: Vec<String> = round.iter().map(|(_, k)| k.to_string()).collect();
+        kinds.sort();
+        assert_eq!(kinds, ["\"a\"", "\"b\"", "\"c\"", "\"d\""], "{draws:?}");
+    }
+    // `size` (1~1000) is banded: the first 16 rocks land in 16 different bands.
+    let mut bands: Vec<i32> = draws[..16]
+        .iter()
+        .map(|(s, _)| match s {
+            Value::Int(n) => (n - 1) * 16 / 1000,
+            v => panic!("{v}"),
+        })
+        .collect();
+    bands.sort();
+    assert_eq!(bands, (0..16).collect::<Vec<i32>>());
 }
 
 #[test]
-fn loop_iterations_draw_independently() {
-    // The `chance` in the `if` is keyed by the loop index, so iterations differ.
+fn chance_in_a_loop_spreads_its_hits() {
+    // One `chance` for all 40 iterations: its hits are spread evenly, exactly half.
     let body = "{% for i in 0..40 %}{% if chance(0.5) %}<barrel/>{% endif %}{% endfor %}";
     let root = expand(&map_with("", body));
     let n = node(&root, "m/map/area").children.len();
-    assert!((5..35).contains(&n), "{n} of 40");
+    assert_eq!(n, 20);
 }
 
 // ===================== templating =====================
@@ -513,15 +591,10 @@ fn pick_keeps_one_branch_by_weight_and_leaves_no_node() {
         assert!(note.starts_with("from `{% pick %}` at main.rml:"), "{note}");
         *count.entry(c.tag.clone()).or_default() += 1;
     }
-    // The weight-3 branch has two chests: about 3/5 of 400 picks, twice.
+    // One bag of 5 tickets for every iteration: exactly 1/5, 3/5 and 1/5 of 400 picks (the
+    // weight-3 branch has two chests).
     let (b, ch, co) = (count["barrel"], count["chest"], count["composter"]);
-    assert_eq!(ch % 2, 0);
-    assert!((180..300).contains(&(ch / 2)), "{count:?}");
-    assert!(
-        (40..130).contains(&b) && (40..130).contains(&co),
-        "{count:?}"
-    );
-    assert_eq!(b + ch / 2 + co, 400);
+    assert_eq!((b, ch, co), (80, 480, 80), "{count:?}");
     let chest = area
         .children
         .iter()
@@ -675,8 +748,8 @@ component tower(floors: int = 3) {
         panic!("a function reading state stays runtime");
     };
     assert_eq!(r.to_string(), "glowing()");
-    // Random draws in a compile-time call are keyed by the call site (the instance path), so
-    // the same sources and seed give the same value.
+    // A random draw in a compile-time function has one bag for every call; the same sources
+    // and seed give the same value.
     let p2 = node(&root, "m/map/area/tower#2/group/post");
     assert_eq!(attr(p2, "h"), Value::Int(6));
     assert!(matches!(attr(p, "size"), Value::Int(1..=1000)));
@@ -887,7 +960,7 @@ style s { wear: 0.5 }
         }
     );
     assert_eq!(loot.role, Role::Param);
-    // The pick was made at the use, keyed by the use's path and attribute.
+    // The pick was made once, at the use (where the expression is written).
     assert_eq!(loot.picks.len(), 1);
     assert_eq!(loot.picks[0].expr, r#""a" | "b""#);
     // `style` applies at the use, not on the target.
@@ -952,7 +1025,8 @@ fn rest_forwarding_is_deterministic_and_keyed_by_the_use() {
     let a = expand_seed(&src, 7);
     let b = expand_seed(&src, 7);
     assert_eq!(a, b);
-    // Each use draws its own value: over a few seeds the two lockers differ at least once.
+    // Two hand-written copies of the expression are two bags: over a few seeds the lockers
+    // differ at least once.
     let differs = (0..8u64).any(|s| {
         let r = expand_seed(&src, s);
         pick(&r, "m/map/area/locker/chest") != pick(&r, "m/map/area/locker#2/chest")

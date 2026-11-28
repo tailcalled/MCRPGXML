@@ -215,7 +215,7 @@ fn marks_cant_use_reserved_spot_names() {
     let exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, 0, &root, &initial);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
     let errs: Vec<&Diagnostic> = builds.diagnostics.iter().filter(|d| d.is_error()).collect();
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(
@@ -230,4 +230,34 @@ fn marks_cant_use_reserved_spot_names() {
         notes.contains("`center`, `edge`, `corner`, `road_entry`, `road_exit`, `wall`"),
         "{notes}"
     );
+}
+
+#[test]
+fn marks_cant_use_facing_directions() {
+    for dir in crate::layout::spots::DIRECTIONS {
+        let src = format!(
+            "component k() -> Prop {{ fn build(box: Box) {{ box.set(0, 0, 0, \"stone\"); box.mark(\"{dir}\", 0, 1, 0); }} }}\n\
+             component m() {{ <map title=\"t\"><area><k/></area></map> }}"
+        );
+        let checked = check_str(&src);
+        assert_eq!(checked.errors(), 0);
+        let exp = crate::expand::expand_map(&checked, 0);
+        let root = exp.root.expect("map");
+        let initial = Initial::new(&root);
+        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let errs: Vec<&Diagnostic> = builds.diagnostics.iter().filter(|d| d.is_error()).collect();
+        assert_eq!(errs.len(), 1, "{dir}: {errs:?}");
+        assert!(
+            errs[0].message.contains(&format!(
+                "`{dir}` is a `facing` direction: a mark can't use it"
+            )),
+            "{}",
+            errs[0].message
+        );
+        let notes = format!("{:?}", errs[0].notes);
+        assert!(
+            notes.contains("`road`, `away`, `north`, `east`, `south`, `west`"),
+            "{notes}"
+        );
+    }
 }

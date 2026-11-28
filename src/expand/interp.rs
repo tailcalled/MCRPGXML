@@ -18,12 +18,11 @@
 //! meets a runtime value anyway (a reactive property, a param bound to state) also falls back
 //! to runtime, silently.
 //!
-//! Randomness is keyed like every other expression: the instance's tree path, then the label
-//! `build@<offset of the expression in the fn body>`, then the enclosing loop indices
-//! (`/y=3`, `/while@40=2`), then the random operator's offset inside the expression. So each
-//! placed instance builds its own way, every loop iteration draws separately, and editing
-//! another element never changes this one. A compile-time function call draws from its call
-//! site's stream, forked by `call@<offset>` and then the same `fn@<offset>` labels.
+//! Randomness follows the same rule as markup (docs/EXPANSION.md, "Randomness"): each random
+//! expression in a `build` or function body has one shuffle bag for the whole map
+//! ([`super::bags`]), shared by every instance, loop iteration and call, drawn in execution
+//! order. The build stage runs builds in tree order after expansion, continuing expansion's
+//! bags.
 //!
 //! Runtime values in `build` (a param bound to state, `lit={burning}`; an inherited reactive
 //! property) are evaluated with their **initial** state, through the `initial` lookup the
@@ -36,13 +35,13 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use super::bags::Bags;
 use super::eval::{Cx, Env, Frame, Val};
 use super::markup::Expander;
 use super::value::{self, Read, Value};
-use super::{Instance, Kind, Path, PropKey, PropValue, Props, Role};
+use super::{Instance, Kind, PropKey, PropValue, Props, Role};
 use crate::check::types::{CompId, FnRef};
 use crate::check::{Checked, NameRef};
-use crate::rng::Rng;
 use crate::syntax::ast::{
     self, AssignOp, BinOp, Block, Expr, ExprKind, Item, Member, StmtKind, StrPart,
 };
@@ -117,20 +116,14 @@ enum Mode<'i> {
     Build {
         initial: &'i dyn Fn(&Read) -> Option<Value>,
     },
-    Fn {
-        rng: Rng,
-    },
+    Fn,
 }
 
 /// The state of one running `build` or function call.
 struct Run<'a, 'i> {
-    path: Path,
     frame: Rc<Frame<'a>>,
     props: Props,
     scopes: Vec<Vec<(String, Value)>>,
-    loop_key: String,
-    /// Start of the fn body: expression labels are offsets from here.
-    body_start: u32,
     steps: usize,
     mode: Mode<'i>,
     out: BuildBox,
@@ -141,10 +134,28 @@ struct Run<'a, 'i> {
 }
 
 impl<'a> Builder<'a> {
+    /// A builder with full bags (tests; the build stage continues expansion's with
+    /// [`Builder::with_bags`]).
     pub fn new(checked: &'a Checked, seed: u64) -> Builder<'a> {
         Builder {
             ex: Expander::new(checked, seed),
         }
+    }
+
+    /// A builder drawing on from `bags` (expansion's, [`super::Expansion::bags`]).
+    pub fn with_bags(checked: &'a Checked, bags: Bags) -> Builder<'a> {
+        Builder {
+            ex: Expander::with_bags(checked, bags),
+        }
+    }
+
+    /// The bags as they are now, to run a build again from the same draws ([`Builder::restore`]).
+    pub fn snapshot(&self) -> Bags {
+        self.ex.bags.clone()
+    }
+
+    pub fn restore(&mut self, bags: Bags) {
+        self.ex.bags = bags;
     }
 
     /// Runs `fn build(box)` of the component instance `inst` (a [`Kind::Component`] with
@@ -204,7 +215,6 @@ impl<'a> Expander<'a> {
             .collect();
         let props: Props = Rc::new(props);
         let mut run = Run {
-            path: inst.path.clone(),
             frame: Rc::new(Frame {
                 path: inst.path.clone(),
                 params,
@@ -214,8 +224,6 @@ impl<'a> Expander<'a> {
             }),
             props,
             scopes: vec![Vec::new()],
-            loop_key: String::new(),
-            body_start: body.span.start,
             steps: 0,
             mode: Mode::Build { initial },
             out: BuildBox::default(),
@@ -356,7 +364,6 @@ impl<'a> Expander<'a> {
         c: CompId,
         name: &str,
         args: &[(String, Value)],
-        rng: Rng,
         span: Span,
     ) -> Option<Value> {
         let f = self.fn_decl(c, name)?;
@@ -374,14 +381,11 @@ impl<'a> Expander<'a> {
         let saved_picks = std::mem::take(&mut self.picks);
         self.call_depth += 1;
         let mut run = Run {
-            path: cx.env.frame.path.clone(),
             frame: cx.env.frame.clone(),
             props: cx.env.frame.props.clone(),
             scopes: vec![Vec::new()],
-            loop_key: String::new(),
-            body_start: f.body.span.start,
             steps: 0,
-            mode: Mode::Fn { rng },
+            mode: Mode::Fn,
             out: BuildBox::default(),
             ret: None,
             gave_up: false,
@@ -428,7 +432,7 @@ impl<'a> Expander<'a> {
             if run.steps > MAX_STEPS {
                 let what = match run.mode {
                     Mode::Build { .. } => "`build`",
-                    Mode::Fn { .. } => "this compile-time call",
+                    Mode::Fn => "this compile-time call",
                 };
                 self.error(
                     s.span,
@@ -458,18 +462,10 @@ impl<'a> Expander<'a> {
         let env = Env {
             frame: run.frame.clone(),
             locals: Rc::new(locals),
-            loop_key: run.loop_key.clone(),
-        };
-        let off = e.span.start.saturating_sub(run.body_start);
-        let rng = match &run.mode {
-            Mode::Build { .. } => self.key(&run.path, &format!("build@{off}{}", run.loop_key)),
-            Mode::Fn { rng } => rng.fork(&format!("fn@{off}{}", run.loop_key)),
         };
         let cx = Cx {
             env: &env,
             props: &run.props,
-            rng,
-            root: e.span.start,
         };
         let errors = self.diags.len();
         let v = self.value(&cx, e);
@@ -479,11 +475,11 @@ impl<'a> Expander<'a> {
         }
         let v = match &run.mode {
             Mode::Build { initial } => resolve_initial(&v, *initial),
-            Mode::Fn { .. } => v,
+            Mode::Fn => v,
         };
         match v {
             Value::Unknown(_) | Value::Runtime(_) => {
-                if matches!(run.mode, Mode::Fn { .. }) {
+                if matches!(run.mode, Mode::Fn) {
                     run.gave_up = true;
                     return None;
                 }
@@ -580,10 +576,8 @@ impl<'a> Expander<'a> {
                     }
                     None => return Flow::Abort,
                 };
-                let saved = run.loop_key.clone();
                 let mut flow = Flow::Next;
-                for (i, v) in items.into_iter().enumerate() {
-                    run.loop_key = format!("{saved}/{}={i}", var.name);
+                for v in items {
                     run.scopes.push(vec![(var.name.clone(), v)]);
                     flow = self.block(run, body);
                     run.scopes.pop();
@@ -591,16 +585,12 @@ impl<'a> Expander<'a> {
                         break;
                     }
                 }
-                run.loop_key = saved;
                 flow
             }
             StmtKind::While { cond, body } => {
-                let saved = run.loop_key.clone();
-                let off = s.span.start.saturating_sub(run.body_start);
                 let mut flow = Flow::Next;
                 let mut i = 0usize;
                 loop {
-                    run.loop_key = format!("{saved}/while@{off}={i}");
                     match self.eval_bool(run, cond) {
                         Some(true) => {}
                         Some(false) => break,
@@ -623,7 +613,6 @@ impl<'a> Expander<'a> {
                     }
                     i += 1;
                 }
-                run.loop_key = saved;
                 flow
             }
             StmtKind::Return(e) => {
@@ -645,7 +634,7 @@ impl<'a> Expander<'a> {
             | StmtKind::Emit { .. }
             | StmtKind::Say { .. }
             | StmtKind::Choose(_) => {
-                if matches!(run.mode, Mode::Fn { .. }) {
+                if matches!(run.mode, Mode::Fn) {
                     // Not reached: such functions aren't run at compile time.
                     run.gave_up = true;
                     return Flow::Abort;
@@ -716,7 +705,7 @@ impl<'a> Expander<'a> {
     }
 
     fn bad_target(&mut self, run: &mut Run<'a, '_>, target: &'a Expr) -> Flow {
-        if matches!(run.mode, Mode::Fn { .. }) {
+        if matches!(run.mode, Mode::Fn) {
             run.gave_up = true;
             return Flow::Abort;
         }
@@ -749,7 +738,7 @@ impl<'a> Expander<'a> {
                         None => Flow::Abort,
                     };
                 }
-                if matches!(run.mode, Mode::Fn { .. }) {
+                if matches!(run.mode, Mode::Fn) {
                     run.gave_up = true;
                     return Flow::Abort;
                 }
@@ -832,17 +821,24 @@ impl<'a> Expander<'a> {
                             Some(v) => v.to_text(),
                             None => return Flow::Abort,
                         };
-                        if crate::layout::spots::is_reserved(&name) {
-                            // `at="center"` means the layout's own spot, so a mark of that
-                            // name could never be reached.
+                        use crate::layout::spots;
+                        if spots::reserved_mark_names().contains(&name.as_str()) {
+                            // `at="center"` means the layout's own spot and `facing="north"`
+                            // the direction, so a mark of that name could never be reached.
+                            let what = if spots::is_reserved(&name) {
+                                "a reserved spot name"
+                            } else {
+                                "a `facing` direction"
+                            };
                             self.diags.push(
                                 Diagnostic::error(
                                     a.span,
-                                    format!("`{name}` is a reserved spot name: a mark can't use it"),
+                                    format!("`{name}` is {what}: a mark can't use it"),
                                 )
                                 .note(format!(
-                                    "layouts offer these spots themselves: {}; give the mark another name",
-                                    crate::layout::spots::list(crate::layout::spots::reserved())
+                                    "layouts offer these spots themselves: {}; `facing` reads {} as directions; give the mark another name",
+                                    spots::list(spots::reserved()),
+                                    spots::list(spots::DIRECTIONS)
                                 )),
                             );
                             return Flow::Abort;

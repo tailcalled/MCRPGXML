@@ -16,15 +16,15 @@
 //! ([`value::Residual`]); an `{% if %}` reading runtime state becomes a [`Kind::Switch`] node
 //! with every branch expanded, for the reactive stage to build per state value.
 //!
-//! Randomness: each expression draws from `rng`, forked from the seed by the element's tree
-//! path, then a label for the expression (attribute name, `param:name`, `style:name:key`,
-//! `for`/`if` occurrence, loop indices), then the random operator's byte offset inside the
-//! expression. Editing one element therefore never rerolls another (docs/EXPANSION.md).
+//! Randomness: shuffle bags ([`bags`]). Each random expression (its place in the source) has
+//! one bag for the whole map, drawn in traversal order; the build stage continues the same
+//! bags ([`Expansion::bags`]). See docs/EXPANSION.md, "Randomness".
 //!
 //! [`interp`] is the compile-time statement interpreter built on the same evaluator; the build
 //! stage (`crate::build`) uses it to run `fn build(box)`. Not here: layout and runtime
 //! scripts. Design notes and open questions: `docs/EXPANSION.md`, `docs/LAYOUT.md`.
 
+pub mod bags;
 mod eval;
 pub mod explain;
 pub mod interp;
@@ -44,6 +44,7 @@ use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 
+pub use bags::Bags;
 pub use value::Value;
 
 /// A node's position in the placed tree, printed with `/`: one segment per level, the element's
@@ -272,6 +273,9 @@ pub struct Expansion {
     pub diagnostics: Vec<Diagnostic>,
     /// Placeholder components left unexpanded, by name, with every path they occur at.
     pub placeholders: BTreeMap<String, Vec<Path>>,
+    /// The shuffle bags after expansion: the build stage draws on from here, so a random
+    /// expression keeps one bag across both stages.
+    pub bags: Bags,
 }
 
 impl Expansion {
@@ -279,7 +283,8 @@ impl Expansion {
         self.diagnostics.iter().filter(|d| d.is_error()).count()
     }
 
-    fn finish(root: Option<Instance>, diagnostics: Vec<Diagnostic>) -> Expansion {
+    fn finish(root: Option<Instance>, ex: markup::Expander<'_>) -> Expansion {
+        let diagnostics = ex.diags;
         let mut placeholders: BTreeMap<String, Vec<Path>> = BTreeMap::new();
         if let Some(r) = &root {
             for n in r.walk() {
@@ -295,6 +300,7 @@ impl Expansion {
             root,
             diagnostics,
             placeholders,
+            bags: ex.bags,
         }
     }
 }
@@ -304,12 +310,12 @@ impl Expansion {
 pub fn expand_map(checked: &Checked, seed: u64) -> Expansion {
     let mut ex = markup::Expander::new(checked, seed);
     let root = ex.map_root();
-    Expansion::finish(root, ex.diags)
+    Expansion::finish(root, ex)
 }
 
 /// Expands the world markup of the test named `name` (in any loaded file).
 pub fn expand_test(checked: &Checked, name: &str, seed: u64) -> Expansion {
     let mut ex = markup::Expander::new(checked, seed);
     let root = ex.test_root(name);
-    Expansion::finish(root, ex.diags)
+    Expansion::finish(root, ex)
 }
