@@ -10,18 +10,23 @@
 //!   evaluated when the earlier ones failed.
 //! - `while c { BODY }; REST`: a loop function testing `c`, running `BODY` (which jumps back to
 //!   the loop) or else `REST`. `for i in a..b` is a `while` over a counter.
-//! - `wait d; REST`: `schedule function <resume> <d>t append`, then return. `<resume>` runs
-//!   `REST` as the player who started the function (tagged), or as the server if they left.
-//!   `wait until c` polls every tick the same way. Dialogue lines wait for their read time.
-//! - Calling a function that waits: the caller's `REST` becomes a continuation, registered as a
-//!   numbered *site* of the callee; the callee's epilogue (`.end`) resumes the site it was
-//!   called from.
-//!
-//! A function that can wait has a `running` flag: events and `fork` don't start it again while
-//! it runs (docs/SCRIPT.md, "Concurrency").
+//! - A function that can wait runs each call on a *frame* of its own ([`super::frames`]). A
+//!   piece that stops (`wait`, `wait until`, a dialogue line, a call of a function that
+//!   waits, `parallel`) *yields*: it sets `#sys.status` (what it waits for), `#sys.pc` (the
+//!   numbered resume point `REST` continues from) and returns; the frame runtime saves the
+//!   call's variables on its frame and resumes it there later, as the player who started it.
+//! - `wait d; REST`: yields for `d` ticks. `wait until c; REST`: checks `c` at once, then
+//!   yields to a check that runs every tick. Dialogue lines wait for their read time.
+//! - Calling a function that waits: yields, and the runtime starts the callee on a frame of
+//!   its own whose caller is this one; this frame resumes at `REST` when the callee ends.
+//! - `parallel { a; b; }`: each statement is a branch on a frame of its own (with a copy of
+//!   the function's variables); the function resumes when every branch has ended.
+//! - `fork`, `emit` and quest `on:done` start calls of functions that wait without waiting
+//!   for them: the new frame first runs once the current piece has yielded (same tick).
 
 use std::collections::BTreeMap;
 
+use super::frames::{self, UnitFrame};
 use super::ir::{self, Emitter, Ir, Num};
 use super::lower::{Local, Lx, RVal};
 use super::names::Names;
@@ -75,6 +80,11 @@ struct Gen<'g, 'a> {
     blocks: Vec<(ResourceId, Function)>,
     counters: BTreeMap<&'static str, usize>,
     lets: BTreeMap<String, usize>,
+    /// Resume points, calls, `parallel`s and saved variables (units that wait).
+    fr: UnitFrame,
+    /// Inside a `parallel` branch: the scope length where the branch starts (locals below it
+    /// belong to the function, and a branch only has a copy of them).
+    par_mark: Option<usize>,
 }
 
 impl<'a> Compiler<'a> {
@@ -87,12 +97,23 @@ impl<'a> Compiler<'a> {
             return;
         };
         let mut scope = self.param_scope(key, &decl);
+        let mut fr = UnitFrame::default();
         for (name, slot) in &unit.params {
             if let Slot::Var(h, n) = slot {
                 scope.push((name.clone(), Local::Var(h.clone(), *n)));
+                fr.regs.push(h.clone());
             }
         }
         let names = self.names.clone();
+        // A function that waits: the body is the first piece of a call (resume point 1);
+        // `unit.id` starts a call ([`super::frames`]).
+        let body_id = if unit.is_async {
+            let id = names.id(&format!("{}.begin", unit.path));
+            fr.pcs.push((1, id.clone()));
+            id
+        } else {
+            unit.id.clone()
+        };
         let mut g = Gen {
             c: self,
             key: key.clone(),
@@ -103,6 +124,8 @@ impl<'a> Compiler<'a> {
             blocks: Vec::new(),
             counters: BTreeMap::new(),
             lets: BTreeMap::new(),
+            fr,
+            par_mark: None,
         };
         let mut f = Function::new();
         f.comment(&format!("{} of <{}>", unit.what, key.inst));
@@ -111,18 +134,29 @@ impl<'a> Compiler<'a> {
             f.comment(&format!("with element(s): {}", e.join(", ")));
         }
         if unit.is_async {
-            f.comment("Can wait: runs in pieces. Remember who started it, and that it is running.");
-            let running = g.names.var(&unit.path, "running");
-            f.cmd(cmd::score_set(&running.name, &running.obj, 1));
-            let tag = g.names.player_tag(&unit.path);
-            f.cmd(cmd::tag_remove(cmd::ALL_PLAYERS, &tag));
-            f.cmd(cmd::tag_add("@s[type=minecraft:player]", &tag));
+            f.comment("Can wait: the first piece of a call, run on its frame as the player who started it.");
         }
         g.block(&decl.body.stmts, &mut f, &Cont::Finish);
         let blocks = std::mem::take(&mut g.blocks);
-        self.emit_fn(unit.id.clone(), f);
+        let fr = std::mem::take(&mut g.fr);
+        if unit.is_async {
+            let mut end = Function::new();
+            end.comment(&format!("{}: the call ends.", unit.what));
+            end.cmd(cmd::score_set(
+                &self.names.sys("status").name,
+                &self.names.var_obj,
+                frames::FINISHED,
+            ));
+            end.cmd(cmd::return_value(1));
+            let end_id = self.names.id(&format!("{}.end", unit.path));
+            self.emit_fn(end_id, end);
+        }
+        self.emit_fn(body_id, f);
         for (id, b) in blocks {
             self.emit_fn(id, b);
+        }
+        if let Some(u) = self.units.get_mut(key) {
+            u.frame = fr;
         }
     }
 }
@@ -132,6 +166,35 @@ impl<'g, 'a> Gen<'g, 'a> {
         let n = self.counters.entry(kind).or_insert(0);
         *n += 1;
         self.names.id(&format!("{}.{kind}{n}", self.unit.path))
+    }
+
+    /// A new resume point running `piece` (pc 1 is the body).
+    fn new_pc(&mut self, piece: &ResourceId) -> i32 {
+        let pc = self.fr.pcs.len() as i32 + 1;
+        self.fr.pcs.push((pc, piece.clone()));
+        pc
+    }
+
+    /// Ends this piece, telling the frame runtime what the call waits for: `status`, the
+    /// resume point `pc` and (for a sleep) `ticks`.
+    fn yield_(&self, f: &mut Function, status: i32, pc: Option<i32>, ticks: Option<u32>) {
+        let obj = &self.names.var_obj;
+        if let Some(pc) = pc {
+            f.cmd(cmd::score_set(&self.names.sys("pc").name, obj, pc));
+        }
+        if let Some(t) = ticks {
+            let t = i32::try_from(t).unwrap_or(i32::MAX);
+            f.cmd(cmd::score_set(&self.names.sys("ticks").name, obj, t));
+        }
+        f.cmd(cmd::score_set(&self.names.sys("status").name, obj, status));
+        f.cmd(cmd::return_value(1));
+    }
+
+    /// A function variable whose value must outlive a yield: saved on the frame.
+    fn reg(&mut self, h: &super::Holder) {
+        if self.unit.is_async && !self.fr.regs.contains(h) {
+            self.fr.regs.push(h.clone());
+        }
     }
 
     fn emitter(&self, uses_call: bool) -> Emitter<'_> {
@@ -233,6 +296,10 @@ impl<'g, 'a> Gen<'g, 'a> {
                         return;
                     }
                 }
+                // It would only end the branch, not the function.
+                StmtKind::Return(_) if self.par_mark.is_some() => {
+                    self.skip(f, &Unsup::new(s.span, "`return` inside `parallel`"));
+                }
                 StmtKind::Return(v) => {
                     self.ret(v.as_ref(), f);
                     return;
@@ -255,7 +322,11 @@ impl<'g, 'a> Gen<'g, 'a> {
                 StmtKind::Emit { event, args } => self.emit(s, &event.name, args.as_deref(), f),
                 StmtKind::Fork(e) => self.fork(e, f),
                 StmtKind::Choose(_) => self.skip(f, &Unsup::new(s.span, "`choose`")),
-                StmtKind::Parallel(_) => self.skip(f, &Unsup::new(s.span, "`parallel`")),
+                StmtKind::Parallel(b) => {
+                    if self.parallel(b, rest, f, k) {
+                        return;
+                    }
+                }
                 StmtKind::Cutscene(_) => self.skip(f, &Unsup::new(s.span, "`cutscene`")),
                 StmtKind::Error => {}
             }
@@ -277,6 +348,7 @@ impl<'g, 'a> Gen<'g, 'a> {
                     format!("{name}-{n}")
                 };
                 let h = self.names.var(&self.unit.path, &var);
+                self.reg(&h);
                 let num = ir.num();
                 let mut e = self.emitter(ir.has_call());
                 e.store(f, &ir, &h);
@@ -313,9 +385,21 @@ impl<'g, 'a> Gen<'g, 'a> {
                     _ => Err(not()),
                 }
             }
-            Some(NameRef::Local) => match self.scope.iter().rev().find(|(x, _)| x == &n.name) {
-                Some((_, Local::Var(h, num))) => Ok((h.clone(), *num)),
-                _ => Err(not()),
+            Some(NameRef::Local) => match self.scope.iter().rposition(|(x, _)| x == &n.name) {
+                // A `parallel` branch has its own copy of the function's variables, so a
+                // change would be lost when it ends.
+                Some(i) if self.par_mark.is_some_and(|m| i < m) => Err(Unsup::new(
+                    target.span,
+                    format!(
+                        "changing `{}` inside `parallel` (it was declared outside it)",
+                        n.name
+                    ),
+                )),
+                Some(i) => match &self.scope[i].1 {
+                    Local::Var(h, num) => Ok((h.clone(), *num)),
+                    _ => Err(not()),
+                },
+                None => Err(not()),
             },
             _ => Err(not()),
         }
@@ -391,7 +475,9 @@ impl<'g, 'a> Gen<'g, 'a> {
                 let r = (|| {
                     let lx = lx!(self);
                     let (key, by_param) = self.c.user_call_key(&lx, callee, args, &info)?;
-                    if self.c.recursive(&self.key, &key) {
+                    // A call of a function that waits gets a frame of its own, so it may
+                    // lead back here; one that doesn't wait has one score per variable.
+                    if !self.c.is_async(&key) && self.c.recursive(&self.key, &key) {
                         return Err(Unsup::new(e.span, "a recursive call"));
                     }
                     let args = self.c.bind_args(&lx!(self), &key, &by_param, e.span)?;
@@ -424,15 +510,16 @@ impl<'g, 'a> Gen<'g, 'a> {
                     );
                     return false;
                 }
-                // The callee can wait: the rest of this function resumes when it finishes.
-                let kr = self.rest_cont(rest, k, &format!("after {} finishes", unit.what));
+                // The callee can wait: it runs on a frame of its own, and the rest of this
+                // function resumes when it ends.
+                let kr = self.rest_cont(rest, k, &format!("after {} ends", unit.what));
                 let resume = self.target(&kr);
-                let site = self.c.add_site(&key, resume);
+                let pc = self.new_pc(&resume);
+                self.fr.calls.push((pc, key));
+                let args = self.c.pass_args(&unit, &args);
                 let mut em = self.emitter(has_call);
                 em.set_args(f, &args, None);
-                let sh = self.names.var(&unit.path, "site");
-                f.cmd(cmd::score_set(&sh.name, &sh.obj, site as i32));
-                f.cmd(cmd::return_run(&cmd::call(&unit.id.to_string())));
+                self.yield_(f, frames::CALL, Some(pc), None);
                 true
             }
             FnRef::Native(id) => {
@@ -487,7 +574,7 @@ impl<'g, 'a> Gen<'g, 'a> {
         match r {
             Ok((key, args)) => {
                 let names = self.names.clone();
-                self.c.start_unit(&names, f, &key, &args);
+                self.c.start_unit(&names, f, &key, &args, false);
             }
             Err(u) => self.skip(f, &u),
         }
@@ -527,7 +614,7 @@ impl<'g, 'a> Gen<'g, 'a> {
         for r in receivers {
             let names = self.names.clone();
             match self.c.receiver_call(&r, &vals, s.span) {
-                Ok((key, args)) => self.c.start_unit(&names, f, &key, &args),
+                Ok((key, args)) => self.c.start_unit(&names, f, &key, &args, false),
                 Err(u) => self.skip(f, &u),
             }
         }
@@ -660,6 +747,8 @@ impl<'g, 'a> Gen<'g, 'a> {
         };
         let v = self.names.var(&self.unit.path, &vname);
         let end = self.names.var(&self.unit.path, &format!("{vname}.end"));
+        self.reg(&v);
+        self.reg(&end);
         let mut em = self.emitter(lo.has_call() || hi.has_call());
         em.store(f, &lo, &v);
         em.store(f, &hi, &end);
@@ -699,7 +788,7 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
     }
 
-    /// Schedules `REST` in `ticks` ticks and ends this piece.
+    /// Yields for `ticks` ticks; the call resumes at `REST`.
     fn schedule_rest(
         &mut self,
         ticks: u32,
@@ -710,21 +799,9 @@ impl<'g, 'a> Gen<'g, 'a> {
     ) {
         let kr = self.rest_cont(rest, k, why);
         let resume = self.target(&kr);
-        let wid = self.new_block("wait");
-        let mut fw = Function::new();
-        fw.comment(&format!(
-            "{}: resumes {why}, as the player who started it (if still online).",
-            self.unit.what
-        ));
-        let tag = self.names.player_tag(&self.unit.path);
-        fw.cmd(cmd::as_at(
-            &cmd::tagged_player(&tag),
-            &cmd::return_run(&cmd::call(&resume.to_string())),
-        ));
-        fw.cmd(cmd::return_run(&cmd::call(&resume.to_string())));
-        self.blocks.push((wid.clone(), fw));
-        f.cmd(cmd::schedule(&wid.to_string(), ticks));
-        f.cmd(cmd::return_value(1));
+        let pc = self.new_pc(&resume);
+        self.fr.sleeps = true;
+        self.yield_(f, frames::SLEEP, Some(pc), Some(ticks));
     }
 
     fn wait(&mut self, d: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
@@ -761,8 +838,19 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
         let kr = self.rest_cont(rest, k, "once the `wait until` holds");
         let resume = self.target(&kr);
+        // Checked at once; if it doesn't hold, the call yields to a check that runs every
+        // tick on its frame (and yields again, keeping its saved variables, until it holds).
+        let mut em = self.emitter(cond.has_call());
+        let cs = em.cond(f, &cond);
+        f.cmd(cmd::when(
+            &cs,
+            &cmd::return_run(&cmd::call(&resume.to_string())),
+        ));
         let pid = self.new_block("until");
-        let again = self.names.id(&format!("{}.again", pid.path));
+        let pc = self.new_pc(&pid);
+        self.fr.sleeps = true;
+        self.fr.polls = true;
+        self.yield_(f, frames::SLEEP, Some(pc), Some(1));
         let mut fp = Function::new();
         fp.comment(&format!(
             "{}: `wait until {}`, checked every tick.",
@@ -775,18 +863,39 @@ impl<'g, 'a> Gen<'g, 'a> {
             &cs,
             &cmd::return_run(&cmd::call(&resume.to_string())),
         ));
-        fp.cmd(cmd::schedule(&again.to_string(), 1));
-        fp.cmd(cmd::return_value(1));
-        self.blocks.push((pid.clone(), fp));
-        let mut fa = Function::new();
-        let tag = self.names.player_tag(&self.unit.path);
-        fa.cmd(cmd::as_at(
-            &cmd::tagged_player(&tag),
-            &cmd::return_run(&cmd::call(&pid.to_string())),
-        ));
-        fa.cmd(cmd::return_run(&cmd::call(&pid.to_string())));
-        self.blocks.push((again, fa));
-        f.cmd(cmd::return_run(&cmd::call(&pid.to_string())));
+        self.yield_(&mut fp, frames::RETRY, None, None);
+        self.blocks.push((pid, fp));
+        true
+    }
+
+    /// `parallel { a; b; }`: each statement runs on a frame of its own, with a copy of the
+    /// function's variables; the function goes on once every branch has ended. When nothing in
+    /// it waits (the function can't), running them one after another is the same thing.
+    fn parallel(&mut self, b: &'a Block, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
+        let kr = self.rest_cont(rest, k, "once every branch of the `parallel` has ended");
+        if !self.unit.is_async || b.stmts.is_empty() {
+            self.block(&b.stmts, f, &kr);
+            return true;
+        }
+        let resume = self.target(&kr);
+        let pc = self.new_pc(&resume);
+        let outer = self.par_mark.replace(self.scope.len());
+        let mut branches = Vec::new();
+        for s in &b.stmts {
+            let bid = self.new_block("branch");
+            let mut fb = Function::new();
+            fb.comment(&format!(
+                "{}: a branch of a `parallel` ({}), on a frame of its own.",
+                self.unit.what,
+                self.c.loc(s.span)
+            ));
+            self.block(std::slice::from_ref(s), &mut fb, &Cont::Finish);
+            self.blocks.push((bid.clone(), fb));
+            branches.push(self.new_pc(&bid));
+        }
+        self.par_mark = outer;
+        self.fr.pars.push((pc, branches));
+        self.yield_(f, frames::PARALLEL, Some(pc), None);
         true
     }
 

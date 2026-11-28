@@ -131,9 +131,45 @@ impl Names {
         format!("{}.use.{}", self.ns, tag_safe(elem_fn_path))
     }
 
-    /// The tag marking the player a waiting function runs for.
-    pub fn player_tag(&self, fn_path: &str) -> String {
-        format!("{}.p.{}", self.ns, tag_safe(fn_path))
+    /// Where a call of a waiting function receives its argument for param `name` (the
+    /// param's own score is the running call's, which another call may be using).
+    pub fn arg(&self, fn_path: &str, name: &str) -> Holder {
+        Holder {
+            name: format!("#{fn_path}.{name}.arg"),
+            obj: self.var_obj.clone(),
+        }
+    }
+
+    /// A variable of the frame runtime: `#sys.<name>` in `<ns>.var` (function paths always
+    /// have a `/`, so these can't collide with them).
+    pub fn sys(&self, name: &str) -> Holder {
+        Holder {
+            name: format!("#sys.{name}"),
+            obj: self.var_obj.clone(),
+        }
+    }
+
+    /// An objective holding one field of every frame (`fid`, `pc`, `wake`...), or a player's
+    /// id (`pid`): `<ns>.<field>`.
+    pub fn frame_obj(&self, field: &str) -> String {
+        format!("{}.{field}", self.ns)
+    }
+
+    /// The objective holding a frame's `i`-th saved variable (1-based): `<ns>.r<i>`.
+    pub fn reg_obj(&self, i: usize) -> String {
+        format!("{}.r{i}", self.ns)
+    }
+
+    /// A tag of the frame runtime: `<ns>.frame` (every frame), `<ns>.new` (due at once),
+    /// `<ns>.q` (waiting in a `queued` function's line).
+    pub fn frame_tag(&self, what: &str) -> String {
+        format!("{}.{what}", self.ns)
+    }
+
+    /// The tag on every frame of a call of a function with a policy, per component instance:
+    /// `<ns>.u.<function path with dots>`.
+    pub fn scope_tag(&self, fn_path: &str) -> String {
+        format!("{}.u.{}", self.ns, tag_safe(fn_path))
     }
 }
 

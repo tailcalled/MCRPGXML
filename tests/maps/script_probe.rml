@@ -119,4 +119,64 @@ component script_probe() {
             took = 0;
         }
     }
+
+    // Concurrency (docs/SCRIPT.md, "Frames"). The smoke test calls `gated`, then each of
+    // the others twice in a row from the console, then waits for the numbers below.
+    state calls: int = 0;
+    state both: int = 0;
+    state solo: int = 0;
+    state line: int = 0;
+    state again: int = 0;
+    state gate: int = 0;
+    state par: int = 0;
+
+    // Two calls run side by side, each with its own `mine`: both = 12.
+    fn side_by_side() {
+        calls += 1;
+        let mine = calls;
+        wait 10t;
+        both = both * 10 + mine;
+    }
+
+    // The second call comes while the first runs and is ignored: solo = 11.
+    exclusive fn alone() {
+        solo += 1;
+        wait 10t;
+        solo += 10;
+    }
+
+    // The second call waits for the first: line = 1212 (side by side it would be 1122).
+    queued fn in_line() {
+        line = line * 10 + 1;
+        wait 5t;
+        line = line * 10 + 2;
+    }
+
+    // The second call cancels the first: again = 1 + 1 + 100 = 102.
+    restarting fn over() {
+        again += 1;
+        wait 10t;
+        again += 100;
+    }
+
+    // Re-checked every tick on its frame until both calls of side_by_side are done.
+    fn gated() {
+        wait until both == 12;
+        gate = 1;
+    }
+
+    // Both branches run at once (two calls of add_soon with their own `k`), then the rest:
+    // par = 1 + 10 + 100 = 111, twice: 222.
+    fn together() {
+        parallel {
+            add_soon(1);
+            add_soon(10);
+        }
+        par += 100;
+    }
+
+    fn add_soon(k: int) {
+        wait 5t;
+        par += k;
+    }
 }

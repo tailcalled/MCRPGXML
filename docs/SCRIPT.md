@@ -22,12 +22,16 @@ leads back to its source element, and the same sources always give the same name
 | Quest / step progress | `#<quest path>.started`, `.done`; `#<step path>.done` | `#tiny_hollow/map/first_light/step.done` |
 | A function of an instance | `<ns>:<instance path>/<fn>` | `tiny_hollow:tiny_hollow/light` |
 | An `on event` member | `<ns>:<instance path>/on.<event>` | `last_lamplighter:last_lamplighter/on.lit` |
-| Pieces of a function | `<fn>.k<n>` (continuation), `.if<n>`, `.loop<n>`, `.body<n>`, `.next<n>`, `.wait<n>`, `.until<n>`, `.end` | `.../wayshrine/try_light.wait1` |
+| Pieces of a function | `<fn>.k<n>` (continuation), `.if<n>`, `.loop<n>`, `.body<n>`, `.next<n>`, `.until<n>`, `.branch<n>` (of a `parallel`); for one that waits `.begin` (its body), `.end` | `.../wayshrine/try_light.k2` |
+| Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
+| The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
 | Quest functions | `<quest path>.check`, `.start`, `.complete`; `<step path>.complete` | |
-| Function variables | `#<function path>.<name>` in `<ns>.var` (`let`s, params, `ret`, `site`, `running`) | |
+| Function variables | `#<function path>.<name>` in `<ns>.var` (`let`s, params, `ret`); `#<function path>.<param>.arg` (an argument on its way to a new frame) | |
+| Frame runtime variables | `#sys.<name>` in `<ns>.var` (`frames`, `now`, `status`, `pc`, `ticks`, `new`, `fids`, `pids`...) | `#sys.frames` |
+| Frame fields | objectives `<ns>.fid`, `.pid` (also on players), `.caller`, `.pc`, `.wake`, `.unit`, `.join`, `.r1`, `.r2`... (saved variables) | `tiny_hollow.wake` |
 | Temporaries | `#t<n>` in `<ns>.var` (`#<function path>.t<n>` inside an expression that calls a function) | |
-| Tags | `<ns>.use.<element path with dots>` (click boxes), `<ns>.p.<function path with dots>` (who a waiting function runs for) | |
+| Tags | `<ns>.use.<element path with dots>` (click boxes); on frames `<ns>.frame`, `<ns>.new` (due at once), `<ns>.q` (in a `queued` line), `<ns>.u.<function path with dots>` (calls of a function with a policy) | |
 
 Path segments are made valid resource paths: lowercase, `#n` (n-th sibling) and `=` (a
 `{% for %}` level) become `-`, anything else outside `[a-z0-9_-]` becomes `_`. `.` is never
@@ -89,16 +93,23 @@ server by the smoke test below).
   bounds are computed once. A loop without a `wait` runs within one tick (the game stops a
   runaway function after 65 536 commands).
 - `return e;` stores `e` in `#<fn>.ret` and finishes the function.
-- `wait 2s; REST`: `schedule function <fn>.wait<n> 40t append`, and this piece returns.
-  `.wait<n>` runs `REST` **as the player who started the function** (tagged `<ns>.p.<fn>` when
-  it started) if they are still online, else as the server. `wait until c;` checks `c` at
-  once and then every tick the same way. Durations must be known at compile time.
-- **Calling a function that waits**: a function can wait if it has a `wait`, a `wait until`
-  or a dialogue line, or calls one that can. Its caller then waits for it: the caller's `REST`
-  becomes a continuation, registered as a numbered *site* of the callee; the caller sets
-  `#<callee>.site` and jumps into the callee, whose epilogue `<callee>.end` resumes the site
-  it was called from. So callers of waiting functions can wait too.
+- A function **can wait** if it has a `wait`, a `wait until`, a dialogue line or a `parallel`
+  holding one, or calls (as a statement) one that can wait. Each call of it runs on a *frame*
+  of its own (see Frames). A piece that stops *yields*: it sets `#sys.status` (why), `#sys.pc`
+  (the numbered resume point where `REST` goes on) and returns.
+- `wait 2s; REST`: yields for 40 ticks; `REST` then runs **as the player who started the
+  call** if they are still online. `wait until c;` checks `c` at once; if it doesn't hold, the
+  call yields to a check that runs every tick on its frame. Durations must be known at compile
+  time.
+- **Calling a function that waits**: the caller puts the arguments in `#<callee>.<param>.arg`
+  and yields; the callee runs on a frame of its own whose caller is this one, and the caller
+  resumes at `REST` when it ends. So callers of waiting functions can wait too. A function
+  that waits may call itself (each call has its own frame); one that doesn't can't.
 - `fork f();` and events start `f` without waiting for it.
+- `parallel { a; b; }`: each statement is a branch on a frame of its own, with a copy of the
+  function's variables (a branch can read them; changing one is a warning, the change would be
+  lost; so is `return` in a branch); the function resumes when every branch has ended. When the
+  function can't wait, the statements just run one after another.
 - `emit x(v);`: see Events.
 - `speaker: "line";` (dialogue) sends the line in chat to every player within 32 blocks of the
   speaker (`[speaker name]: line`; the name is the element's `name`, else its ref or id; a quoted
@@ -108,11 +119,80 @@ server by the smoke test below).
   element or of constant text is known at compile time instead.
 - Assignments: `=`, `+=`, `-=` to state or `let`s.
 
-**Concurrency.** A function's variables are one score each (no stack), so a function that can
-wait runs once at a time: it has a `running` flag, and events, `fork` and `start` don't start it
-again while it runs (a second player talking to a busy NPC is ignored). Direct calls aren't
-guarded. Recursion (a call that leads back to its caller) isn't supported: a warning, and the
-call is left out.
+Recursion of functions that never wait (a call that leads back to its caller) isn't
+supported: their variables are one score each. A warning, and the call is left out.
+
+## Frames
+
+Calls run truly concurrently, like coroutines (LANGUAGE.md §10): two players talking to the
+same NPC run two conversations, each with its own locals and its own `player`. `src/script/
+frames.rs` is the runtime; a function that never waits doesn't use it (no frame, no cost).
+
+**A frame is a `marker` entity** at the map's spawn block (centred), in the overworld. The load
+function runs `forceload add` on that chunk, so frames keep running with no player near (a
+dedicated server loads no spawn chunks by itself: minecraft-tech.md §8). Markers are never
+sent to clients and do nothing per tick. A frame's scores hold the call:
+
+| Field | Holds |
+|---|---|
+| `<ns>.fid` | the frame's id (`#sys.fids` counts up); a removed frame has none |
+| `<ns>.pid` | the id of the player who started the call (0: the server). Players get an id (`<ns>.pid` on the player, from `#sys.pids`) the first time they start one |
+| `<ns>.caller` | the frame waiting for this one (a call statement, a `parallel`), 0 for none |
+| `<ns>.pc` | the resume point |
+| `<ns>.wake` | the game time it is due (`time query gametime`); unset while it waits for other frames or in a `queued` line |
+| `<ns>.unit` | which compiled function it belongs to |
+| `<ns>.join` | how many frames it waits for |
+| `<ns>.r1`, `.r2`... | its variables: params first, then `let`s and loop counters |
+
+**Running a piece.** While a piece runs, the call's variables are the function's own scores
+(`#<fn>.<name>`, as in a function that never waits). `<fn>.resume` runs *as the frame*: it
+copies the saved variables in, runs the piece at `pc` as the player whose id is `pid` (`execute
+as @a if score @s <ns>.pid = ...`; if they left, as the frame itself, so `player` is nobody:
+player-only commands do nothing, as for the server), then `<fn>.after` acts on `#sys.status`:
+*sleep* (save the variables, set `pc` and `wake`), *retry* (a `wait until` that doesn't hold:
+`wake` next tick, nothing to save), *call* (save, start the callee with this frame as its
+caller), *parallel* (save, start one frame per branch with a copy of the variables), or
+*finished* (remove the frame; its caller counts one frame less, and at none it is due).
+
+**Starting a call** (`<fn>.new`, after the arguments are in `#<fn>.<param>.arg`) applies the
+policy and summons the frame, due at once (`wake` 0, tag `<ns>.new`). Every `.resume` ends by
+running the frames due at once (`sys/frame/drain`), so a new call starts in the same tick, once
+the piece that started it has yielded. It doesn't start *inside* that piece: the new call would
+reuse the function's scores while the running call still needs its own (a `fork` of itself, or
+an event it handles too). A start from outside any call (a click, `on start`, `/function
+<ns>:<instance>/<fn>` by hand) runs at once: the click and `on start` functions, and the public
+`<fn>` function, drain when they end. A start from a function that never waits, run by hand
+from the console, begins at the next tick's dispatcher run.
+
+**The dispatcher** (`<ns>:sys/frames`, from the tick function while `#sys.frames` > 0) reads the
+game time and resumes each frame whose `wake` has come, once per tick (one selector; a frame
+re-checks `wake` before it runs, since an earlier one may have changed it, so it doesn't matter
+whether `execute` tests the condition for every frame before running any).
+
+**Policies**, per function of a component instance (whatever elements its calls were given;
+frames tagged `<ns>.u.<function path>`):
+- `exclusive fn`: a call while one runs is ignored; a caller waiting for it goes on at once.
+- `queued fn`: while one runs, a new frame waits in line (tag `<ns>.q`, no `wake`); when a call
+  ends, the oldest in line (lowest id) is due.
+- `restarting fn`: a new call first cancels the running one: its frame and every frame it waits
+  for (callees, `parallel` branches, recursively). A caller waiting for the cancelled call goes
+  on as if it had ended. A call cancelled while its own piece runs (it restarted itself) stops
+  when that piece yields.
+- The checker warns when the function never waits: the prefix would change nothing.
+
+**Cost.** With no frames, the tick function tests one score. With `n` frames: `time query`,
+one `execute as @e[type=marker,tag=<ns>.frame,x=..,y=..,z=..,distance=..0.5]` (with a position
+the game only looks at the entity sections around it, so other entities don't count: [JAR]
+`EntitySelector` then calls `getEntities(type, box, ...)`), and one score test per frame. A frame
+that isn't due costs that test and nothing else. A frame that resumes costs about 20 commands
+plus two per saved variable, plus its piece (the dispatch over resume points is a tree, at most
+8 tests per level). A `wait until` that doesn't hold yet costs about 25 commands per tick plus
+one per variable (it isn't saved again). Measured on the probe map on the 26.3 server: the 22
+checks below pass with a clean log; per-tick timing wasn't measured (`/tick query` would show
+it on a busy map).
+
+Determinism: frame ids, pids and resume points are numbered in a fixed order (units sorted by
+key, resume points in source order); nothing depends on wall-clock time.
 
 ## Numbers
 
@@ -210,7 +290,7 @@ element (elements are often solid; the road always has room to stand) and record
 `#checkpoint`; players who join later are placed there. A checkpoint is reused when two
 elements share the spot.
 
-Not supported yet (a warning; the statement is left out): `choose`, `parallel`, `cutscene`,
+Not supported yet (a warning; the statement is left out): `choose`, `cutscene`,
 `give`, `party.near`, `party.any`, `party.fade_out/in`, `party.effect`, entity and room methods
 (`walk_to`, `show_name`, `lock_doors`...), entity fields (`.health`), `spawn_near`,
 `quest.advance/hint`, runtime `|` choices, lists, text state. A left-out statement is a comment
@@ -236,10 +316,17 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
 - `src/script/tests.rs`: small maps through the whole pipeline, run in the interpreter
   (`src/script/sim.rs`): state, `if` chains and `return`, loops, `wait` resuming as the player,
   calls waiting for waiting functions, `fork`, `emit`/`bubble`, dialogue, text with reals and
-  bools, quests, checkpoints, `start`, item checks, takes, polled steps and rewards (with a modelled inventory), warnings, determinism, and the tiny map's `light()`.
+  bools, quests, checkpoints, `start`, item checks, takes, polled steps and rewards (with a
+  modelled inventory), warnings, determinism, and the tiny map's `light()`. Frames:
+  overlapping calls keeping their own locals and params, each policy (a caller of an ignored
+  `exclusive` call going on, a `restarting` call cancelling what it waits for, and one
+  restarting itself), `wait until` on each frame, a player leaving mid-wait, `parallel`,
+  recursion of a waiting function, and every frame removed at the end. The interpreter models
+  markers (summon, tags, kill) and runs `<ns>:sys/frames` each tick.
   The interpreter asserts the "explicit `return`" invariant.
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
-  (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it).
+  (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
+  so it has no frame runtime; the probe below covers that on the server.
 - On the real server (`scripts/smoke-test.sh`; `--use` runs the first `use`/`talk` handler
   from the console, `--call` a function, `--expect` waits for a condition):
 
@@ -255,6 +342,12 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
       --run 'execute store result score #plain script_probe.var if items block {chest} container.* minecraft:emerald[!minecraft:custom_data~{rml:{}}]' \
       --run 'item replace block {chest} container.20 with minecraft:emerald[minecraft:custom_name="Probe Gem",minecraft:lore=["For the smoke test."],minecraft:custom_data={rml:{item:"probe_gem"}}] 1' \
       --run 'execute store result score #given script_probe.var if items block {chest} container.* *[minecraft:custom_data~{rml:{item:"probe_gem"}}]' \
+      --call script_probe:script_probe/gated \
+      --call script_probe:script_probe/side_by_side --call script_probe:script_probe/side_by_side \
+      --call script_probe:script_probe/alone --call script_probe:script_probe/alone \
+      --call script_probe:script_probe/in_line --call script_probe:script_probe/in_line \
+      --call script_probe:script_probe/over --call script_probe:script_probe/over \
+      --call script_probe:script_probe/together --call script_probe:script_probe/together \
       --expect 'if score #script_probe/map/probe_room.pulls script_probe.state matches 102' \
       --expect 'if score #script_probe.heard script_probe.state matches 2' \
       --expect 'if score #script_probe.total script_probe.state matches 10' \
@@ -268,15 +361,30 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
       --expect 'if score #gems script_probe.var matches 2' \
       --expect 'if score #plain script_probe.var matches 3' \
       --expect 'if score #given script_probe.var matches 3' \
-      --expect 'if data block {chest} Items[{components:{"minecraft:custom_data":{rml:{item:"probe_gem"}}}}]'
+      --expect 'if data block {chest} Items[{components:{"minecraft:custom_data":{rml:{item:"probe_gem"}}}}]' \
+      --expect 'if score #script_probe.both script_probe.state matches 12' \
+      --expect 'if score #script_probe.solo script_probe.state matches 11' \
+      --expect 'if score #script_probe.line script_probe.state matches 1212' \
+      --expect 'if score #script_probe.again script_probe.state matches 102' \
+      --expect 'if score #script_probe.gate script_probe.state matches 1' \
+      --expect 'if score #script_probe.par script_probe.state matches 222' \
+      --expect 'if score #sys.frames script_probe.var matches 0' \
+      --expect 'unless entity @e[type=minecraft:marker,tag=script_probe.frame]'
   scripts/smoke-test.sh --map examples/lamplighter/map.rml   # every generated function loads
   ```
 
   `tests/maps/script_probe.rml` exercises emits through a binding and `bubble`, a dialogue
-  line, loops, real arithmetic, an `if` chain, text and a call that waits; the interpreter test
-  `script_probe_runs_like_the_smoke_test_expects` checks the same numbers. The smoke test
-  can't click as a player: that a real click fires the advancement is still **unverified in a
-  client**.
+  line, loops, real arithmetic, an `if` chain, text and a call that waits; then frames: two
+  overlapping calls (each keeps its own local: 12), `exclusive` (11), `queued` (1212),
+  `restarting` (102), a `wait until` re-checked on its frame, and a `parallel` of two calls of
+  the same function with different arguments, each run twice; at the end no frame is left. The
+  interpreter test `script_probe_runs_like_the_smoke_test_expects` checks the same numbers. On
+  the 26.3 server this verifies [SERVER] `execute in ... positioned ... summon minecraft:marker
+  run function`, `kill @s` and `scoreboard players reset @s` on a marker, the positioned marker
+  selector, `time query gametime` as a wake clock, and scores on markers. The smoke test can't
+  click as a player: that a real click fires the advancement, and that a frame resumes as the
+  player who started it (`execute as @a if score @s <ns>.pid = ...`), are still **unverified in
+  a client** (the console's calls run as the frame).
 
   For items (`{chest}` is the probe chest's position from the build report), the probe checks
   without a player: the chest's tagged stacks are stored with `custom_data` as written and match
@@ -292,9 +400,13 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
 
 ## Open questions
 
-1. **Concurrency.** A waiting function runs once at a time and ignores new starts (so two
-   players can't both start an NPC's conversation). Is that the semantics we want, or should
-   a second start queue, or restart?
+1. **Frames: narrowest readings taken** (see Frames). A caller waiting for a call that
+   `restarting` cancels goes on as if the call had ended (rather than being cancelled too); a
+   caller of an ignored `exclusive` call goes on at once. A started call (`fork`, `emit`) begins
+   once the starting piece yields, in the same tick, not inside it. A player who left: the rest
+   runs with `player` meaning nobody (as the frame, like the server before). A `parallel` branch
+   gets a copy of the function's locals and can't change them; `return` in a branch is a
+   warning. Should a cancelled call's caller be cancelled too?
 2. **`emit` doesn't wait** for its handlers, and `on:x` bindings don't stop bubbling. The
    design doesn't say either way; these were the narrowest readings.
 3. **Items** (see Items): `holds` means either hand; `has`/`count` count the whole inventory

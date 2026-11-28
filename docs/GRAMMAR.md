@@ -15,8 +15,9 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
 - `word = [A-Za-z_][A-Za-z0-9_]*`. **Script keywords are reserved** (user decision, LANGUAGE.md
   §2): `import as component fn pub state let if else for in while return wait until fork
   parallel cutscene emit on bubble test style extends enum inherit property choose true false
-  none native` can't be a name in any script position: declarations, params, state, functions,
-  locals, loop variables, member names after `.`, named arguments, event names, speakers, types.
+  none native exclusive queued restarting` can't be a name in any script position:
+  declarations, params, state, functions, locals, loop variables, member names after `.`,
+  named arguments, event names, speakers, types.
   The error says so and suggests a rename; the parser then goes on as if it were a name.
   **Markup names are not affected**: tag names and attribute names may be any word
   (`<area style={...} for="x">`). The template words (`for in if elif else endif endfor pick
@@ -72,10 +73,15 @@ registry  = "item" | "block" | "entity"
 
 markup_root = element | tmpl_if                         // exactly one
 member    = "state" word ":" type "=" expr ";"
-          | "pub"? "fn" word params ("->" type)? block
-          | "on" word params? block
+          | "pub"? policy? "fn" word params ("->" type)? block
+          | policy? "on" word params? block
           | "bubble" word ";"
+policy    = "exclusive" | "queued" | "restarting"        // how overlapping calls behave
 ```
+
+A policy goes right before `fn` or `on` (after `pub`): `pub queued fn f() { }`,
+`exclusive on talk { }`. Anything else after a policy word is an error saying so. The checker
+warns when the function never waits (the policy changes nothing then).
 
 ## Types
 
@@ -192,7 +198,7 @@ So `0..2~4` is `0..(2~4)`, `2 * 3~5` is `2 * (3~5)`, `(8~15) * 1s` needs its par
 
 One run reports independent errors. Each list recovers on its own: a broken statement skips to
 its `;`; a missing `;` at the end of a line is reported and parsing goes on as if it were there;
-a broken member skips to the next member (`state x:`, `fn f(`, `pub fn`, `on e {`, `bubble e;`);
+a broken member skips to the next member (`state x:`, `fn f(`, `pub fn`, `on e {`, `bubble e;`, a policy word before `fn`/`on`);
 a broken declaration skips to the next declaration (`component name`, `style name`, `import "`,
 ...), even inside unbalanced braces, so a missing `}` doesn't hide the rest of the file. A
 missing `}` is reported where the next member or declaration starts. In markup, bad attributes

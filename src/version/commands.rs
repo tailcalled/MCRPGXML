@@ -15,7 +15,9 @@
 //! - `return <n>`, and `execute if ... run return run function <f>` returning from the caller
 //!   once `f` (which ends in an explicit `return`) is done [JAR `ReturnCommand`; SERVER: the
 //!   `tests/maps/script_probe.rml` smoke test, an `if`/`else if` chain and loops].
-//! - `schedule function <id> <n>t append` [SERVER: the probe's `wait`].
+//! - `schedule function <id> <n>t replace` [SERVER: loads, in the inventory poll]; frames
+//!   (calls of functions that wait) use markers, `execute summon`, `time query gametime`
+//!   [SERVER: the probe's concurrency checks; minecraft-tech.md §17].
 //! - `random value <lo>..<hi>` (since 1.20.2) [JAR `RandomCommand`; UNVERIFIED on 26.3 server].
 //! - Items: item predicates, `clear <players> <pred> <n>` (0 counts), `execute if items`, item
 //!   arguments for `give` [JAR; SERVER: the probe map, minecraft-tech.md §18].
@@ -60,11 +62,6 @@ pub fn players_near(p: [f64; 3], radius: u32) -> String {
         num(p[1]),
         num(p[2])
     )
-}
-
-/// The online player carrying `tag` (at most one).
-pub fn tagged_player(tag: &str) -> String {
-    format!("@a[tag={tag},limit=1]")
 }
 
 // --- Scoreboard --------------------------------------------------------------------------------
@@ -158,20 +155,70 @@ pub fn return_run(command: &str) -> String {
     format!("return run {command}")
 }
 
-/// Runs `function` in `ticks` game ticks, as the server at the world spawn. `append` keeps
-/// earlier schedules of the same function.
-pub fn schedule(function: &str, ticks: u32) -> String {
-    format!("schedule function {function} {ticks}t append")
-}
-
 /// The `execute` subcommand running the rest as each entity `selector` matches.
 pub fn as_each(selector: &str) -> String {
     format!("as {selector}")
 }
 
-/// Runs `command` as (and at) each entity `selector` matches.
-pub fn as_at(selector: &str, command: &str) -> String {
-    format!("execute as {selector} at @s run {command}")
+// --- Frames (calls of functions that wait; docs/SCRIPT.md "Frames") ---------------------------
+
+/// The `execute` subcommand putting the rest in the overworld (where frames live), so a
+/// selector with a position finds them wherever the command started.
+pub const IN_OVERWORLD: &str = "in minecraft:overworld";
+
+/// Marker entities at `at` (within half a block) carrying every tag in `tags`. With a
+/// position the game only looks at the entity sections around it [JAR: `EntitySelector`
+/// with a position calls `ServerLevel.getEntities(type, aabb, ...)`; without one it walks
+/// every entity of every level].
+pub fn markers_at(at: [f64; 3], tags: &[&str]) -> String {
+    let mut s = String::from("@e[type=minecraft:marker");
+    for t in tags {
+        s.push_str(",tag=");
+        s.push_str(t);
+    }
+    s.push_str(&format!(
+        ",x={},y={},z={},distance=..0.5]",
+        num(at[0]),
+        num(at[1]),
+        num(at[2])
+    ));
+    s
+}
+
+/// Summons a marker at `at` in the overworld and runs `function` as it [WIKI `execute
+/// summon`, since 1.19.4; SERVER: the probe's frames].
+pub fn summon_marker_run(at: [f64; 3], function: &str) -> String {
+    format!(
+        "execute {IN_OVERWORLD} positioned {} summon minecraft:marker run function {function}",
+        pos(at)
+    )
+}
+
+/// Removes the executing entity.
+pub fn kill_self() -> String {
+    "kill @s".into()
+}
+
+/// Clears every score of `holder` (all objectives).
+pub fn reset_all(holder: &str) -> String {
+    format!("scoreboard players reset {holder}")
+}
+
+/// Clears one score.
+pub fn score_reset(holder: &str, obj: &str) -> String {
+    format!("scoreboard players reset {holder} {obj}")
+}
+
+/// The game time in ticks, as a command whose result can be stored [minecraft-tech.md §9:
+/// `time query gametime` still exists in 26.3].
+pub fn gametime() -> String {
+    "time query gametime".into()
+}
+
+/// Keeps the chunk holding block `(x, z)` of the overworld loaded with no player near
+/// [minecraft-tech.md §8: the dedicated server loads no spawn chunks by itself].
+pub fn forceload(x: i32, z: i32) -> String {
+    format!("execute {IN_OVERWORLD} run forceload add {x} {z}")
 }
 
 pub fn tag_add(selector: &str, tag: &str) -> String {

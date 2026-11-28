@@ -58,7 +58,7 @@ pub(crate) struct Parser<'t, 'd> {
 
 const ITEM_HELP: &str =
     "allowed at the top level: `import`, `component`, `inherit property`, `style`, `enum`, `test`";
-const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `bubble event;`";
+const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`";
 
 impl<'t, 'd> Parser<'t, 'd> {
     // ---------- token access ----------
@@ -124,6 +124,14 @@ impl<'t, 'd> Parser<'t, 'd> {
 
     fn at_word(&self, w: &str) -> bool {
         self.word_at(0, w)
+    }
+
+    /// The word `ahead` tokens on, or `""` when it isn't a word.
+    fn word_ahead(&self, ahead: usize) -> &'t str {
+        match self.peek_at(ahead) {
+            Tok::Ident(x) => x,
+            _ => "",
+        }
     }
 
     fn eat_word(&mut self, w: &str) -> bool {
@@ -276,7 +284,11 @@ impl<'t, 'd> Parser<'t, 'd> {
         match w.as_str() {
             "state" => self.is_ident_at(1) && self.at_p(2, Punct::Colon),
             "fn" => self.is_ident_at(1) && self.at_p(2, Punct::LParen),
-            "pub" => self.word_at(1, "fn"),
+            "pub" => {
+                self.word_at(1, "fn")
+                    || (Policy::from_word(self.word_ahead(1)).is_some() && self.word_at(2, "fn"))
+            }
+            w if Policy::from_word(w).is_some() => self.word_at(1, "fn") || self.word_at(1, "on"),
             "on" => {
                 self.is_ident_at(1) && (self.at_p(2, Punct::LBrace) || self.at_p(2, Punct::LParen))
             }
@@ -886,10 +898,27 @@ impl<'t, 'd> Parser<'t, 'd> {
             self.test()?;
             return Ok(None);
         }
-        let public = self.at_word("pub") && self.word_at(1, "fn");
+        let public = self.at_word("pub")
+            && (self.word_at(1, "fn")
+                || (Policy::from_word(self.word_ahead(1)).is_some() && self.word_at(2, "fn")));
         if public {
             self.bump();
         }
+        // `exclusive fn`, `queued on lit { }`: how overlapping calls behave.
+        let policy = match Policy::from_word(self.word_ahead(0)) {
+            Some(p) => {
+                let span = self.bump().span;
+                if !(self.at_word("fn") || (!public && self.at_word("on"))) {
+                    let what = if public { "`fn`" } else { "`fn` or `on`" };
+                    return Err(self.expected_with(
+                        &format!("{what} after `{}`", p.word()),
+                        &["a policy goes right before `fn` or `on`: `exclusive fn f() { }`, `queued on talk { }`, `pub restarting fn f() { }`"],
+                    ));
+                }
+                Some((p, span))
+            }
+            None => None,
+        };
         let Tok::Ident(w) = self.peek() else {
             return Err(self.expected_with("a component member", &[MEMBER_HELP]));
         };
@@ -935,6 +964,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                 Ok(Some(Member::Fn(FnDecl {
                     id: self.id(),
                     public,
+                    policy,
                     name,
                     params,
                     ret,
@@ -953,6 +983,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                 let body = self.block("the handler body")?;
                 Ok(Some(Member::On(OnDecl {
                     id: self.id(),
+                    policy,
                     event,
                     params,
                     span: start.to(body.span),

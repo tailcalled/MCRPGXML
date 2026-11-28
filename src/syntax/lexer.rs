@@ -77,6 +77,9 @@ pub const SCRIPT_KEYWORDS: &[&str] = &[
     "false",
     "none",
     "native",
+    "exclusive",
+    "queued",
+    "restarting",
 ];
 
 pub fn is_script_keyword(w: &str) -> bool {

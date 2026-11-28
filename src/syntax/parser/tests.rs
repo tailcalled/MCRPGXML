@@ -453,6 +453,40 @@ fn declarations() {
 }
 
 #[test]
+fn policy_prefixes_go_on_functions_and_handlers() {
+    let f = parse_ok(
+        "component c() {
+            exclusive fn a() { }
+            pub queued fn b() { }
+            restarting on lit { }
+            fn d() { }
+        }",
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    let pol = |i: usize| match &c.members[i] {
+        Member::Fn(f) => f.policy.map(|(p, _)| p),
+        Member::On(o) => o.policy.map(|(p, _)| p),
+        _ => panic!(),
+    };
+    assert_eq!(pol(0), Some(Policy::Exclusive));
+    assert_eq!(pol(1), Some(Policy::Queued));
+    assert!(matches!(&c.members[1], Member::Fn(f) if f.public));
+    assert_eq!(pol(2), Some(Policy::Restarting));
+    assert_eq!(pol(3), None);
+    // A policy needs a `fn` or `on` after it, and the words are reserved.
+    let e = errors("component c() { exclusive state x: int = 0; }");
+    assert!(
+        e.iter()
+            .any(|m| m.contains("`fn` or `on` after `exclusive`")),
+        "{e:?}"
+    );
+    let e = errors("component c() { fn f() { let queued = 1; } }");
+    assert!(e.iter().any(|m| m.contains("keyword")), "{e:?}");
+}
+
+#[test]
 fn pick_blocks_parse_with_weights() {
     let f = parse_ok(
         r#"component c() { <area>

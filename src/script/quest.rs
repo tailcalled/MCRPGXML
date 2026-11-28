@@ -379,7 +379,7 @@ impl<'a> Compiler<'a> {
             match self.decl(&key.inst, &key.member) {
                 Some(d) if d.params.is_empty() => {
                     f.comment(&format!("on:done={{{}}}  ({})", b.func, self.loc(b.span)));
-                    self.start_unit(names, f, &key, &[]);
+                    self.start_unit(names, f, &key, &[], false);
                 }
                 _ => self.warn(
                     b.span,
