@@ -109,3 +109,45 @@ fn lamplighter_builds_mostly_as_markers() {
         .unwrap();
     assert_eq!(w.block_state(w.get_block(m.pos)).id(), "minecraft:oak_sign");
 }
+
+#[test]
+fn players_are_placed_exactly_at_the_spawn() {
+    // A 26.3 server recomputes the world spawn's height on first join and, in our void world,
+    // drops the player into the void. The datapack places every new player itself, at the spawn
+    // the layout chose, and makes it their respawn point; and the respawn radius is 0.
+    let c = build("examples/tiny/map.rml", 42);
+    let s = c.report.spawn;
+    let ns = &c.report.namespace;
+    let files = c.files("world").unwrap();
+    let path = files
+        .paths()
+        .find(|p| p.ends_with(&format!("data/{ns}/function/player/place.mcfunction")))
+        .expect("a player/place function")
+        .to_string();
+    let place = String::from_utf8(files.get(&path).unwrap().to_vec()).unwrap();
+    assert!(
+        place.contains(&format!("spawnpoint @s {} {} {}", s.x, s.y, s.z)),
+        "{place}"
+    );
+    assert!(
+        place.contains(&format!("tp @s {}.5 {} {}.5", s.x, s.y, s.z)),
+        "{place}"
+    );
+    let tick = files
+        .paths()
+        .find(|p| p.ends_with(&format!("data/{ns}/function/tick.mcfunction")))
+        .expect("a tick function");
+    let tick = String::from_utf8(files.get(tick).unwrap().to_vec()).unwrap();
+    assert!(
+        tick.contains(&format!("run function {ns}:player/place")),
+        "{tick}"
+    );
+    assert!(
+        c.level
+            .game_rules
+            .iter()
+            .any(|(k, v)| k == "respawn_radius" && format!("{v:?}").contains('0')),
+        "{:?}",
+        c.level.game_rules
+    );
+}

@@ -189,7 +189,7 @@ pub fn realize(
 
     let mut level = LevelSettings::adventure(title, seed, layout.spawn);
     level.spawn_yaw = layout.spawn_yaw;
-    let pack = match datapack(&r.ns, title) {
+    let pack = match datapack(&r.ns, title, layout.spawn, layout.spawn_yaw) {
         Ok(p) => p,
         Err(e) => {
             r.world_error(map, &e);
@@ -213,7 +213,12 @@ pub fn loaded_objective(ns: &str) -> String {
 }
 pub const LOADED_HOLDER: &str = "#loaded";
 
-fn datapack(ns: &str, title: &str) -> Result<Datapack, WorldError> {
+/// The tag a player gets once the datapack has placed them at the map's spawn.
+pub fn placed_tag(ns: &str) -> String {
+    format!("{ns}.placed")
+}
+
+fn datapack(ns: &str, title: &str, spawn: BlockPos, yaw: f32) -> Result<Datapack, WorldError> {
     let mut pack = Datapack::new(ns, &format!("{title} (compiled by rmlc)"));
     let mut load = Function::new();
     load.comment("Runs when the world loads and on /reload (#minecraft:load).")
@@ -229,6 +234,30 @@ fn datapack(ns: &str, title: &str) -> Result<Datapack, WorldError> {
     let id = ResourceId::new(ns, "load")?;
     pack.add_function(id.clone(), load);
     pack.on_load(id);
+
+    // Placing players. On first join a 26.3 server recomputes the world spawn's height from
+    // data that isn't loaded yet, which in our void world puts the player at the bottom of the
+    // void. So the datapack places every new player itself, in the same tick: a personal
+    // spawn point (used exactly, also for respawns) and a teleport there.
+    let tag = placed_tag(ns);
+    let place_id = ResourceId::new(ns, "player/place")?;
+    let mut place = Function::new();
+    place
+        .comment("A player the map hasn't placed yet: put them at the map's spawn, and make it")
+        .comment("their respawn point (a personal spawn point is used exactly, without a height search).")
+        .cmd(format!("spawnpoint @s {} {} {}", spawn.x, spawn.y, spawn.z))
+        .cmd(format!(
+            "tp @s {}.5 {} {}.5 {} 0",
+            spawn.x, spawn.y, spawn.z, yaw
+        ))
+        .cmd(format!("tag @s add {tag}"));
+    pack.add_function(place_id.clone(), place);
+    let tick_id = ResourceId::new(ns, "tick")?;
+    let mut tick = Function::new();
+    tick.comment("Runs every tick (#minecraft:tick). Cheap: one selector over online players.")
+        .cmd(format!("execute as @a[tag=!{tag}] run function {place_id}"));
+    pack.add_function(tick_id.clone(), tick);
+    pack.on_tick(tick_id);
     Ok(pack)
 }
 

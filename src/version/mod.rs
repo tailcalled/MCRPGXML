@@ -126,6 +126,9 @@ pub mod rules {
     pub const SPAWN_PHANTOMS: &str = "spawn_phantoms";
     pub const SPAWN_PATROLS: &str = "spawn_patrols";
     pub const SPAWN_WANDERING_TRADERS: &str = "spawn_wandering_traders";
+    /// Integer: how far from the world spawn a joining or respawning player may be placed
+    /// (default 10). Adventure maps want 0: players appear exactly where the map says.
+    pub const RESPAWN_RADIUS: &str = "respawn_radius";
     /// Integer; 0 = fire never spreads (research section 5).
     pub const FIRE_SPREAD_RADIUS: &str = "fire_spread_radius_around_player";
 }

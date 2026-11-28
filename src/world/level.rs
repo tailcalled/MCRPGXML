@@ -49,7 +49,8 @@ impl LevelSettings {
     /// Defaults for an adventure map: adventure mode, normal difficulty, commands allowed
     /// (handy while developing a map), and game rules that keep the map as authored:
     /// a fixed time of day and clear weather (the map's scripts decide when that changes),
-    /// no mob griefing or fire spread, no phantoms, patrols or wandering traders.
+    /// no mob griefing or fire spread, no phantoms, patrols or wandering traders, and players
+    /// placed exactly at the spawn (no random respawn radius).
     pub fn adventure(name: &str, seed: u64, spawn: BlockPos) -> Self {
         use GameRuleValue::{Bool, Int};
         let game_rules = [
@@ -60,6 +61,7 @@ impl LevelSettings {
             (rules::SPAWN_PHANTOMS, Bool(false)),
             (rules::SPAWN_PATROLS, Bool(false)),
             (rules::SPAWN_WANDERING_TRADERS, Bool(false)),
+            (rules::RESPAWN_RADIUS, Int(0)),
         ];
         LevelSettings {
             name: name.to_string(),
