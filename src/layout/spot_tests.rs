@@ -6,7 +6,7 @@ use super::turn_tests::{HUT, block_at, errors, node, with_world};
 use super::*;
 use crate::check::check_str;
 
-/// A 3 x 2 build (not square, so it never turns a quarter in place).
+/// A 3 x 2 build (not square: a quarter turn swaps its footprint).
 const KIOSK: &str = "component kiosk() -> Prop { fn build(box: Box) {\n\
     for x in 0..3 { for z in 0..2 { box.set(x, 0, z, \"oak_planks\"); } }\n\
 } }\n";
@@ -259,5 +259,123 @@ fn marks_cant_use_facing_directions() {
             notes.contains("`road`, `away`, `north`, `east`, `south`, `west`"),
             "{notes}"
         );
+    }
+}
+
+/// Every placed node as (path, thing, min, max, turn), for comparing whole layouts.
+fn shapes(l: &Layout<'_>) -> Vec<(String, Thing, BlockPos, BlockPos, Turn)> {
+    l.root
+        .walk()
+        .into_iter()
+        .map(|p| (p.path.to_string(), p.thing.clone(), p.min, p.max(), p.turn))
+        .collect()
+}
+
+/// Leaves that overlap (a thing at a mark may stand inside the marking build).
+fn overlapping(l: &Layout<'_>) -> Vec<(String, String)> {
+    let leaves = l.leaves();
+    let mut out = Vec::new();
+    for (i, a) in leaves.iter().enumerate() {
+        for b in &leaves[i + 1..] {
+            let (a1, b1) = (a.max(), b.max());
+            let apart = b.min.x > a1.x
+                || b1.x < a.min.x
+                || b.min.z > a1.z
+                || b1.z < a.min.z
+                || b.min.y > a1.y
+                || b1.y < a.min.y;
+            if !apart && a.at_owner.is_none() && b.at_owner.is_none() {
+                out.push((a.path.to_string(), b.path.to_string()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_thing_that_isnt_square_turns_a_quarter_to_face_a_spot() {
+    // North of the road a kiosk would face south (the road); `road_exit` is east of it, so
+    // it turns a quarter, between two neighbours in its lane. In a two-cell grid, a kiosk in
+    // the west cell turns to face the grid's middle, east.
+    let src = format!(
+        "{KIOSK}component m() {{ <map title=\"t\"><area>\
+         <kiosk side=\"left\"/><kiosk side=\"left\" facing=\"road_exit\"/><kiosk side=\"left\"/>\
+         <group layout=\"grid\" side=\"right\"><kiosk facing=\"center\"/><stone/></group>\
+         </area></map> }}"
+    );
+    with_world(&src, 0, |l, r, _| {
+        assert!(errors(l).is_empty(), "{:?}", errors(l));
+        assert_eq!(overlapping(l), Vec::<(String, String)>::new());
+        let k = node(l, "area/kiosk#2");
+        assert_eq!(k.turn, Turn::CW, "front east, toward the road's exit");
+        assert_eq!((k.size.w, k.size.d), (2, 3), "its footprint turned with it");
+        // It still stands in its lane, clear of the road.
+        let road_z = l.route_areas()[0].road[0].z;
+        assert!(k.max().z < road_z - ROAD_HALF, "north of the road");
+        let n = node(l, "area/kiosk");
+        assert_eq!(k.max().z, n.max().z, "as near the road as its neighbours");
+        assert!(n.max().x < k.min.x && k.max().x < node(l, "area/kiosk#3").min.x);
+        // Its blocks are drawn in the turned footprint.
+        for x in k.min.x..=k.max().x {
+            for z in k.min.z..=k.max().z {
+                assert_eq!(
+                    block_at(r, BlockPos::new(x, k.min.y, z)),
+                    "minecraft:oak_planks"
+                );
+            }
+        }
+        let g = node(l, "area/group");
+        let gk = node(l, "group/kiosk");
+        assert_eq!(gk.turn, Turn::CW, "a quarter turn, front east");
+        assert_eq!((gk.size.w, gk.size.d), (2, 3));
+        let (fx, fz) = front(gk.turn);
+        let (cx2, cz2) = (g.min.x + g.max().x + 1, g.min.z + g.max().z + 1);
+        let (kx2, kz2) = (gk.min.x + gk.max().x + 1, gk.min.z + gk.max().z + 1);
+        assert!(
+            fx * (cx2 - kx2) + fz * (cz2 - kz2) > 0,
+            "faces the group's middle"
+        );
+    });
+}
+
+#[test]
+fn spot_facing_layouts_are_deterministic() {
+    let src = format!(
+        "{KIOSK}{HUT}component m() {{ <map title=\"t\"><area>\
+         <kiosk side=\"left\" facing=\"road_exit\"/><hut side=\"right\"/>\
+         <kiosk side=\"right\" facing=\"porch\"/><kiosk facing=\"center\"/>\
+         <group layout=\"scatter\" side=\"left\"><kiosk facing=\"center\"/><kiosk/><stone/></group>\
+         </area></map> }}"
+    );
+    let run = |seed| {
+        let mut out = None;
+        with_world(&src, seed, |l, _, _| {
+            assert!(errors(l).is_empty(), "{:?}", errors(l));
+            assert_eq!(overlapping(l), Vec::<(String, String)>::new());
+            out = Some(shapes(l));
+        });
+        out.unwrap()
+    };
+    assert_eq!(run(3), run(3));
+    assert_eq!(run(11), run(11));
+}
+
+/// The examples have no container whose spot-facing child needs a second pass: their
+/// layouts are the same with it switched off (they lay out as they did before it existed).
+#[test]
+fn the_examples_lay_out_the_same_without_a_second_pass() {
+    for rel in ["examples/tiny/map.rml", "examples/lamplighter/map.rml"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+        let checked = crate::check::check_path(&path);
+        assert_eq!(checked.errors(), 0, "{rel}");
+        let exp = crate::expand::expand_map(&checked, 5);
+        let root = exp.root.expect("map");
+        let initial = Initial::new(&root);
+        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let ground = super::ground::FlatGround;
+        let on = layout_passes(&root, &builds, &initial, &ground, 5, true).unwrap();
+        let off = layout_passes(&root, &builds, &initial, &ground, 5, false).unwrap();
+        assert_eq!(shapes(&on), shapes(&off), "{rel}");
+        assert_eq!(on.diagnostics.len(), off.diagnostics.len(), "{rel}");
     }
 }

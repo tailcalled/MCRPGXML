@@ -93,7 +93,7 @@ impl Thing {
 
 /// A measured node: footprint plus children at offsets (relative to its min corner in x/z,
 /// and to its stand level in y).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Item<'t> {
     pub inst: &'t Instance,
     pub path: Path,
@@ -120,7 +120,7 @@ pub struct Item<'t> {
     pub at_owner: Option<Path>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Kid<'t> {
     pub dx: i32,
     pub dy: i32,
@@ -358,12 +358,34 @@ pub(crate) struct Measurer<'c> {
     /// Warnings already given (source offset and message): a component used many times
     /// warns once.
     warned: std::collections::BTreeSet<(Option<(u32, u32)>, String)>,
+    /// The turns [`spots::face`] chose in a container's first pass ([`Measurer::two_pass`]).
+    pub(super) decided: Vec<spots::Decided>,
+    /// In a container's second pass: the turn each spot-facing child keeps (by path).
+    pub(super) keep: BTreeMap<Path, Turn>,
+    /// Whether [`Measurer::two_pass`] may take its second pass (off only in a test that
+    /// checks the examples don't need one).
+    pub(super) second_pass: bool,
 }
 
 /// Elements that take no space (LANGUAGE.md §8: "Non-spatial elements take no space").
 const NON_SPATIAL: [&str; 7] = ["quest", "step", "reward", "drop", "trade", "lore", "page"];
 
 impl<'c> Measurer<'c> {
+    pub(super) fn new(initial: &'c Initial, builds: &'c Builds, rng: Rng) -> Measurer<'c> {
+        Measurer {
+            attrs: Attrs { initial },
+            builds,
+            rng,
+            diags: Vec::new(),
+            fallbacks: BTreeMap::new(),
+            placeholder_spots: BTreeMap::new(),
+            warned: Default::default(),
+            decided: Vec::new(),
+            keep: BTreeMap::new(),
+            second_pass: true,
+        }
+    }
+
     fn initial(&self) -> &'c Initial {
         self.attrs.initial
     }
@@ -421,7 +443,7 @@ impl<'c> Measurer<'c> {
             }
             Kind::Native(n) if n == "area" || n == "map" => {
                 let kids = self.children_items(inst);
-                vec![route::area(self, inst, kids)]
+                vec![self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))]
             }
             Kind::Native(n) => {
                 let layout = self
@@ -435,7 +457,7 @@ impl<'c> Measurer<'c> {
                 if kids.is_empty() {
                     return Vec::new();
                 }
-                vec![self.arrange(inst, &layout, kids)]
+                vec![self.two_pass(inst, kids, |m, kids| m.arrange(inst, &layout, kids))]
             }
             Kind::Component { build: true, .. } => {
                 let (size, y0) = match self.builds.extent(&inst.path) {
@@ -456,11 +478,10 @@ impl<'c> Measurer<'c> {
                 if kids.is_empty() {
                     return vec![built];
                 }
-                vec![Item::container(
-                    inst,
-                    Thing::Container,
-                    self.packed(inst, Some(built), kids),
-                )]
+                let kids = self.two_pass(inst, kids, |m, kids| {
+                    m.packed(inst, Some(built.clone()), kids)
+                });
+                vec![Item::container(inst, Thing::Container, kids)]
             }
             Kind::Component { .. } => {
                 let mut kids = self.children_items(inst);
@@ -484,11 +505,10 @@ impl<'c> Measurer<'c> {
                         item.road_z = road_z;
                         vec![item]
                     }
-                    _ => vec![Item::container(
-                        inst,
-                        Thing::Container,
-                        self.packed(inst, None, kids),
-                    )],
+                    _ => {
+                        let kids = self.two_pass(inst, kids, |m, kids| m.packed(inst, None, kids));
+                        vec![Item::container(inst, Thing::Container, kids)]
+                    }
                 }
             }
             Kind::Placeholder(name) => {
@@ -647,6 +667,59 @@ impl<'c> Measurer<'c> {
             "away" => auto.then(Turn::HALF),
             dir => Turn::facing(dir).unwrap_or(auto),
         }
+    }
+
+    /// Lays out `parent`'s children with `lay`, in two passes when one that isn't square
+    /// faces a spot (docs/LAYOUT.md, "Named spots"). Its quarter turn toward the spot would
+    /// change its footprint, so the first pass (unrotated footprints) only decides the turns
+    /// ([`spots::face`] records them in `decided`); the second lays out again with those
+    /// children turned beforehand, and `face` keeps the decided turns (`keep`). The first
+    /// pass's diagnostics are dropped (the second gives them again). Every other container
+    /// is laid out once; so is this one when no decided turn changes a footprint.
+    fn two_pass<'t, T>(
+        &mut self,
+        parent: &Instance,
+        items: Vec<Item<'t>>,
+        mut lay: impl FnMut(&mut Self, Vec<Item<'t>>) -> T,
+    ) -> T {
+        let needs = items.iter().any(|i| {
+            !std::ptr::eq(i.inst, parent)
+                && i.can_turn()
+                && i.size.w != i.size.d
+                && spots::facing_spot(self, i).is_some()
+        });
+        if !needs || !self.second_pass {
+            let out = lay(self, items);
+            self.decided.clear();
+            return out;
+        }
+        let saved = (
+            self.diags.len(),
+            self.fallbacks.clone(),
+            self.placeholder_spots.clone(),
+            self.warned.clone(),
+        );
+        self.decided.clear();
+        let first = lay(self, items.clone());
+        let decided = std::mem::take(&mut self.decided);
+        if !decided.iter().any(|d| d.extra.swaps_axes()) {
+            return first;
+        }
+        drop(first);
+        self.diags.truncate(saved.0);
+        (self.fallbacks, self.placeholder_spots, self.warned) = (saved.1, saved.2, saved.3);
+        let items = items
+            .into_iter()
+            .map(|i| match decided.iter().find(|d| d.path == i.path) {
+                Some(d) => i.turned(d.extra),
+                None => i,
+            })
+            .collect();
+        self.keep = decided.into_iter().map(|d| (d.path, d.turn)).collect();
+        let out = lay(self, items);
+        self.keep.clear();
+        self.decided.clear();
+        out
     }
 
     /// Children packed in rows (each facing the parent's front, or its `facing`), plus any
@@ -816,6 +889,18 @@ pub fn layout<'t>(
     ground: &dyn Ground,
     seed: u64,
 ) -> Result<Layout<'t>, Diagnostic> {
+    layout_passes(root, builds, initial, ground, seed, true)
+}
+
+/// [`layout`], with the second pass for spot-facing children on or off.
+fn layout_passes<'t>(
+    root: &'t Instance,
+    builds: &Builds,
+    initial: &Initial,
+    ground: &dyn Ground,
+    seed: u64,
+    second_pass: bool,
+) -> Result<Layout<'t>, Diagnostic> {
     let Some(map) = find_map(root) else {
         return Err(
             Diagnostic::error(root.span, "there is no `<map>` to lay out here").note(
@@ -823,15 +908,8 @@ pub fn layout<'t>(
             ),
         );
     };
-    let mut m = Measurer {
-        attrs: Attrs { initial },
-        builds,
-        rng: Rng::new(seed).fork("layout"),
-        diags: Vec::new(),
-        fallbacks: BTreeMap::new(),
-        placeholder_spots: BTreeMap::new(),
-        warned: Default::default(),
-    };
+    let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
+    m.second_pass = second_pass;
     let kids = m.children_items(map);
     let item = route::map(&mut m, map, kids);
     m.finish();

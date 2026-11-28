@@ -641,7 +641,7 @@ see §8):
   radius, 1 s plus 1 tick per character capped at 10 s, steps complete in any order, quest log
   as chat messages for now.
 
-2026-11-29, facing spots (user; **not yet applied**, next layout task):
+2026-11-29, facing spots (user; **applied**: docs/LAYOUT.md, "Named spots"):
 - Things that face a spot may turn a quarter, whatever their shape. Layout does it in two passes:
   lay out with unrotated footprints and decide each spot-facing element's turn from that; then lay
   out again with the rotated footprints, keeping the decided turns. Only containers with

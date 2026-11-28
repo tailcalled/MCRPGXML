@@ -188,18 +188,19 @@ fn front(t: Turn) -> (i32, i32) {
     }
 }
 
-/// The extra turn that makes an item (already turned by `now`, `w` x `d` blocks, its middle
-/// at (`cx2`, `cz2`) in half blocks) face the point (`tx2`, `tz2`) best. It turns in place, so
-/// a thing that isn't square only turns half round (a quarter turn would change its
-/// footprint); ties keep the current direction. `None` when the point is its own middle.
-pub fn toward(now: Turn, w: i32, d: i32, c: (i32, i32), t: (i32, i32)) -> Option<Turn> {
+/// The extra turn that makes an item (already turned by `now`, its middle at (`cx2`, `cz2`)
+/// in half blocks) face the point (`tx2`, `tz2`) best: the quarter turn whose front points
+/// most toward it. With `quarter` false only half turns are allowed (for a thing whose
+/// footprint must not change). Ties keep the current direction. `None` when the point is
+/// its own middle.
+pub fn toward(now: Turn, c: (i32, i32), t: (i32, i32), quarter: bool) -> Option<Turn> {
     let (vx, vz) = (t.0 - c.0, t.1 - c.1);
     if (vx, vz) == (0, 0) {
         return None;
     }
     let mut best: Option<(i32, Turn)> = None;
     for r in [Turn::NONE, Turn::CW, Turn::HALF, Turn::CCW] {
-        if r.swaps_axes() && w != d {
+        if r.swaps_axes() && !quarter {
             continue;
         }
         let (fx, fz) = front(now.then(r));
@@ -211,7 +212,20 @@ pub fn toward(now: Turn, w: i32, d: i32, c: (i32, i32), t: (i32, i32)) -> Option
     best.map(|(_, r)| r)
 }
 
-/// Turns the `kids` whose `facing` names a spot to look at it, after they are placed.
+/// A turn [`face`] chose in a container's first pass: the child, the extra turn it made, and
+/// the child's turn after it (kept in the second pass, `Measurer::two_pass`).
+#[derive(Clone, Debug)]
+pub struct Decided {
+    pub path: crate::expand::Path,
+    pub extra: Turn,
+    pub turn: Turn,
+}
+
+/// Turns the `kids` whose `facing` names a spot to look at it, after they are placed. A turn
+/// is turned in place: in a container's first pass a quarter turn of a thing that isn't
+/// square may overlap its neighbours, so it is recorded (`Measurer::decided`) and the
+/// container is laid out again with it turned beforehand; in that second pass the recorded
+/// turn is kept (`Measurer::keep`), so only a half turn (or none) is left to make here.
 /// `points` are the parent's point spots (its built-in ones and its marks, in that order);
 /// `spots` the built-in spots it offers. In a placeholder (`placeholder` is its name) it is a
 /// warning and the automatic direction stays.
@@ -251,8 +265,30 @@ pub(super) fn face(
         if let Some(pt) = points.iter().find(|p| p.name == name) {
             let (w, d) = (k.item.size.w, k.item.size.d);
             let c = (2 * k.dx + w, 2 * k.dz + d);
-            if let Some(r) = toward(k.item.turn, w, d, c, (pt.x2, pt.z2)) {
+            let square = w == d;
+            if let Some(&want) = m.keep.get(&k.item.path) {
+                // The second pass: the turn decided in the first. Only if what is left would
+                // change the footprint (the thing's own layout turned it differently this
+                // time, e.g. at a mark of a build that faces a spot too) is it decided again,
+                // in half turns.
+                let r = k.item.turn.inverse().then(want);
+                let r = if r.swaps_axes() && !square {
+                    toward(k.item.turn, c, (pt.x2, pt.z2), false)
+                } else {
+                    Some(r)
+                };
+                if let Some(r) = r {
+                    k.item.turn_by(r);
+                }
+                continue;
+            }
+            if let Some(r) = toward(k.item.turn, c, (pt.x2, pt.z2), true) {
                 k.item.turn_by(r);
+                m.decided.push(Decided {
+                    path: k.item.path.clone(),
+                    extra: r,
+                    turn: k.item.turn,
+                });
             }
             continue;
         }
@@ -331,16 +367,18 @@ mod tests {
     #[test]
     fn toward_turns_to_the_point() {
         // A 1x1 thing at (0, 0) facing north, the point due east: a quarter turn clockwise.
-        assert_eq!(toward(Turn::NONE, 1, 1, (1, 1), (9, 1)), Some(Turn::CW));
+        assert_eq!(toward(Turn::NONE, (1, 1), (9, 1), true), Some(Turn::CW));
         // Due south: half round; due north: no turn.
-        assert_eq!(toward(Turn::NONE, 1, 1, (1, 1), (1, 9)), Some(Turn::HALF));
-        assert_eq!(toward(Turn::NONE, 1, 1, (1, 1), (1, -9)), Some(Turn::NONE));
+        assert_eq!(toward(Turn::NONE, (1, 1), (1, 9), true), Some(Turn::HALF));
+        assert_eq!(toward(Turn::NONE, (1, 1), (1, -9), true), Some(Turn::NONE));
         // Already facing east (turned CW), point west: half round.
-        assert_eq!(toward(Turn::CW, 1, 1, (1, 1), (-9, 1)), Some(Turn::HALF));
-        // A 3x1 thing can't turn a quarter: the point east of it (and a bit south) is best
-        // faced south.
-        assert_eq!(toward(Turn::NONE, 3, 1, (3, 1), (20, 3)), Some(Turn::HALF));
+        assert_eq!(toward(Turn::CW, (1, 1), (-9, 1), true), Some(Turn::HALF));
+        // A 3x1 thing turns a quarter too (layout makes room for it in a second pass): the
+        // point east of it (and a bit south) is faced east.
+        assert_eq!(toward(Turn::NONE, (3, 1), (20, 3), true), Some(Turn::CW));
+        // Only half turns: it is best faced south.
+        assert_eq!(toward(Turn::NONE, (3, 1), (20, 3), false), Some(Turn::HALF));
         // Its own middle: nothing to face.
-        assert_eq!(toward(Turn::NONE, 1, 1, (1, 1), (1, 1)), None);
+        assert_eq!(toward(Turn::NONE, (1, 1), (1, 1), true), None);
     }
 }

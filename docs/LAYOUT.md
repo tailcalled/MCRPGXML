@@ -172,11 +172,27 @@ error that lists the reserved names, since `at="center"` would never reach the m
 never face a mark called `north`; `box.mark("north", ...)` is an error ("`north` is a `facing`
 direction: a mark can't use it") listing both sets of names (`spots::reserved_mark_names`).
 
-**`facing` a spot** turns the thing, once its parent has placed it, to look at a point: the
-quarter turn whose front points most toward it. It turns in place, so a thing that isn't
-square only turns half round (a quarter turn would change its footprint and could overlap a
-neighbour); ties keep the automatic direction. The words `road`, `away` and the compass
-directions are read as directions first.
+**`facing` a spot** turns the thing to look at a point: the quarter turn whose front points
+most toward it, whatever its shape (user decision 2026-11-29); ties keep the automatic
+direction. The words `road`, `away` and the compass directions are read as directions first.
+A quarter turn swaps a thing's width and depth, and where it should point is only known once
+it is placed, so layout takes **two passes** (`Measurer::two_pass`):
+
+1. The parent lays out its children with their unrotated footprints, and decides each
+   spot-facing child's turn from where they landed (`spots::face`).
+2. It lays them out again with those children turned beforehand (their rotated footprints),
+   and keeps the turns decided in the first pass. The first pass's diagnostics are dropped,
+   since the second gives them again.
+
+Only containers with a spot-facing child that isn't square take the second pass, and only
+when a decided turn is a quarter turn; every other subtree (and every square thing) is laid
+out once, as before. Each pass is the container's ordinary layout, so both are bounded and
+deterministic. **Accepted:** in the second pass the thing may land a little elsewhere (its
+footprint changed, and so may its neighbours' places and the container's middle), so it can
+face slightly off its spot, e.g. the quarter turn it keeps is no longer the very best one.
+One corner case is decided again: a thing at a mark of a build that itself faces a spot
+(the build's turn, and so the mark's, changed between the passes); if keeping its turn would
+then change its footprint after placing, it turns only half round instead.
 
 **Messages.** An unknown mark for `at` is an error listing the marks the parent offers and its
 built-in spots; an unknown spot for `facing` is an error listing the directions and the point
@@ -276,7 +292,10 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 - `layout/spot_tests.rs` and `layout/spots.rs`: `road_entry`/`road_exit` at the ends of an
   area's road (across it, or in their `side`'s lane; with and without `length`); `facing` the
   road's ends, a sibling's mark and a group's middle (entity yaw and chest state included);
-  hand-worked turns toward a point (square and not); unknown and unusable spots list what is
+  hand-worked turns toward a point (square and not, quarter and half turns only); a
+  non-square thing facing a spot turns a quarter with its rotated footprint, as near the
+  road as its lane neighbours and overlapping none; spot-facing layouts are deterministic;
+  the examples lay out the same with the second pass switched off; unknown and unusable spots list what is
   offered; one warning per placeholder; `box.mark` with a reserved name or a `facing` direction
   is an error.
 - `layout/tests.rs`: no overlaps and every leaf inside its area (several seeds); areas in route
@@ -293,8 +312,8 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 ## Limits (v0)
 
 - Flat ground; `edge`, `relief`, `water`, `underground`, `approach` and `path` are ignored.
-- Turns only in quarter steps, and areas never turn. `facing` a spot turns a non-square thing
-  only half round.
+- Turns only in quarter steps, and areas never turn. A thing facing a spot keeps the turn
+  decided before its container's second pass, so it may face slightly off the spot.
 - Nested areas sit beside the road like any other child; nothing connects them (no side path).
 - Only the initial state is drawn; reactive things reserve room for their other variants, but a
   reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
