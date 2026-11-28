@@ -12,7 +12,8 @@
 //! 3. [`markup`] resolution: every tag, by the type its slot expects; `ref`s, `#id`s, slots.
 //! 4. [`markup`] attributes and children, then [`expr`] scripts: params, state, functions,
 //!    handlers, tests, styles and property defaults.
-//! 5. [`events`]: handler signatures, `on`/`bubble` against what can arrive, `#id` placement.
+//! 5. [`events`]: handler signatures, `on`/`bubble` against what can arrive, `#id` placement
+//!    (once per world; every id a world uses placed in it).
 //!
 //! Leniency is only for unfinished features: an unknown tag, attribute or member of the
 //! built-in API that isn't a near-miss of something defined is a *placeholder*: one warning per
@@ -156,6 +157,8 @@ pub enum NameRef {
     Fn(FnRef),
     /// An item component used as an `ItemType`.
     ItemComponent(CompId),
+    /// A vanilla item used as an `ItemType` (`p.count(emerald)`).
+    VanillaItem(String),
     Style(StyleId),
     Enum(EnumId),
     Variant(EnumId, usize),

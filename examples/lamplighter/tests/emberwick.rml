@@ -1,12 +1,18 @@
-// Tests for Emberwick: the test world is the area itself, on its own.
+// Tests for Emberwick: the test world is the area itself, beside the main quest.
+//
+// Emberwick's gate and Mira talk about the main quest (`#the_road_dark`), so the world places
+// <main_quest> too: an id names something only in a world that places it. The quest takes no
+// space, and a <group> root adds nothing itself (its children join the default test area).
 
 import "../lib/lamplight.rml";
+import "../lib/quests.rml";
 import "../areas/emberwick.rml";
-// Emberwick's gate and Mira talk about the main quest (#the_road_dark), which the map declares.
-import "../map.rml";
 
 test "Biscuit's reward: emeralds for everyone, cookies for the finder" {
-    <emberwick/>
+    <group>
+        <main_quest/>
+        <emberwick/>
+    </group>
 
     // Two players: quest state is shared, inventories are not.
     let a = sim.join();
@@ -21,16 +27,34 @@ test "Biscuit's reward: emeralds for everyone, cookies for the finder" {
     b.talk(#pip);
 
     assert(#biscuit.done);
-    assert(a.count("emerald") == 3 && b.count("emerald") == 3);   // share="each"
-    assert(b.count("cookie") == 6 && a.count("cookie") == 0);     // share="one": the finisher
+    assert(a.count(emerald) == 3 && b.count(emerald) == 3);   // share="each"
+    assert(b.count(cookie) == 6 && a.count(cookie) == 0);     // share="one": the finisher
 }
 
 test "the cat stays hidden until Pip asks" {
-    <emberwick/>
+    <group>
+        <main_quest/>
+        <emberwick/>
+    </group>
 
     let p = sim.join();
     sim.skip_cutscene();
     assert(!sim.exists(#lost_cat));
     p.talk(#pip);
     assert(sim.exists(#lost_cat));
+}
+
+test "the gate opens once Mira hands over the lantern" {
+    <group>
+        <main_quest/>
+        <emberwick/>
+    </group>
+
+    let p = sim.join();
+    sim.skip_cutscene();
+    assert(!#the_road_dark.lantern.done);
+    p.talk(#mira);
+    p.answer("We're going after him.");
+    p.take_all(#oswins_chest);
+    assert(#the_road_dark.lantern.done);
 }

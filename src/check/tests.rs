@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use super::types::Ty;
 use super::*;
 use crate::syntax::ast::{Item, Node};
+use crate::syntax::diag::Severity;
 use crate::syntax::load_with;
 
 /// A small in-memory library most tests import.
@@ -630,4 +631,234 @@ fn types_are_recorded_for_expressions() {
     // The test file's own AST is untouched.
     assert!(matches!(c.program.files[0].items[0], Item::Component(_)));
     let _ = Node::Text;
+}
+
+// ===================== #ids follow imports =====================
+
+const QUESTS: &str = r#"component main_quest() { <quest id="road" title="The Road"/> }"#;
+
+fn warnings(c: &Checked) -> Vec<String> {
+    c.program
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .map(|d| d.render(&c.program.sources))
+        .collect()
+}
+
+#[test]
+fn id_from_a_file_not_imported_names_the_file_and_the_import() {
+    let c = check_files(&[
+        (
+            "m/map.rml",
+            r#"import "lib/quests.rml"; import "areas/town.rml";
+component m() { <map title="m"><main_quest/><town/></map> }"#,
+        ),
+        ("m/lib/quests.rml", QUESTS),
+        (
+            "m/areas/town.rml",
+            r#"component town() { <area/> fn f() { #road.hint("x"); } }"#,
+        ),
+    ]);
+    let errs = errors(&c);
+    assert_eq!(errs.len(), 1, "{}", errs.join("\n"));
+    for n in [
+        "m/areas/town.rml:1:37: error: id `#road` is declared in `m/lib/quests.rml`, which this file doesn't import",
+        "m/lib/quests.rml:1:33: declared here",
+        "add `import \"../lib/quests.rml\";` to this file",
+    ] {
+        assert!(errs[0].contains(n), "missing `{n}` in:\n{}", errs[0]);
+    }
+}
+
+#[test]
+fn ids_are_visible_through_direct_imports_only() {
+    // town imports quests: fine. The map imports town, not quests: imports aren't re-exported.
+    let c = check_files(&[
+        (
+            "map.rml",
+            r#"import "town.rml";
+component m() { <map title="m"><town/></map> fn f() { #road.hint("x"); } }"#,
+        ),
+        ("quests.rml", QUESTS),
+        (
+            "town.rml",
+            r#"import "quests.rml";
+component town() { <area><main_quest/></area> fn f() { #road.hint("x"); } }"#,
+        ),
+    ]);
+    let errs = errors(&c);
+    assert_eq!(errs.len(), 1, "{}", errs.join("\n"));
+    assert!(
+        errs[0].starts_with("map.rml:2:55: error: id `#road` is declared in `quests.rml`"),
+        "{}",
+        errs[0]
+    );
+    // An `as` import also makes the file's ids visible (ids aren't qualified).
+    let c = check_files(&[
+        (
+            "main.rml",
+            r#"import "quests.rml" as q;
+component m() { <map title="m"><q.main_quest/></map> fn f() { #road.hint("x"); } }"#,
+        ),
+        ("quests.rml", QUESTS),
+    ]);
+    assert_eq!(errors(&c), Vec::<String>::new());
+}
+
+#[test]
+fn a_test_world_missing_an_id_a_placed_component_uses_warns() {
+    let town = r#"import "quests.rml";
+component town() { <area/> fn f() { #road.hint("x"); } }"#;
+    let c = check_files(&[
+        (
+            "t.rml",
+            r#"import "town.rml"; import "quests.rml";
+test "alone" { <town/> }
+test "with the quest" { <group><main_quest/><town/></group> }"#,
+        ),
+        ("quests.rml", QUESTS),
+        ("town.rml", town),
+    ]);
+    assert_eq!(errors(&c), Vec::<String>::new());
+    let w = warnings(&c);
+    assert_eq!(w.len(), 1, "{}", w.join("\n"));
+    for n in [
+        "town.rml:2:37: warning: `<town>` uses `#road`, which test \"alone\" doesn't place",
+        "t.rml:2:17: `<town>` placed here",
+        "declared here, in `<main_quest>`",
+        "place `<main_quest/>` in test \"alone\" too",
+    ] {
+        assert!(w[0].contains(n), "missing `{n}` in:\n{}", w[0]);
+    }
+}
+
+#[test]
+fn a_test_using_an_id_its_world_lacks_is_an_error() {
+    let c = check_files(&[
+        (
+            "t.rml",
+            r#"import "quests.rml";
+test "no quest" { <area/> let p = sim.join(); assert(#road.done); }"#,
+        ),
+        ("quests.rml", QUESTS),
+    ]);
+    let errs = errors(&c);
+    assert_eq!(errs.len(), 1, "{}", errs.join("\n"));
+    assert!(
+        errs[0].contains("`#road` is not placed in test \"no quest\", so it names nothing here"),
+        "{}",
+        errs[0]
+    );
+}
+
+#[test]
+fn the_map_must_place_every_id_its_components_use() {
+    let c = check_files(&[
+        (
+            "map.rml",
+            r#"import "town.rml";
+component m() { <map title="m"><town/></map> }"#,
+        ),
+        ("quests.rml", QUESTS),
+        (
+            "town.rml",
+            r#"import "quests.rml";
+component town() { <area/> fn f() { #road.hint("x"); } }"#,
+        ),
+    ]);
+    let errs = errors(&c);
+    assert_eq!(errs.len(), 1, "{}", errs.join("\n"));
+    assert!(
+        errs[0].contains("`<town>` uses `#road`, which the map `<m>` doesn't place"),
+        "{}",
+        errs[0]
+    );
+}
+
+#[test]
+fn relative_import_paths() {
+    let r = |a: &str, b: &str| super::expr::relative_import(Path::new(a), Path::new(b));
+    assert_eq!(
+        r("m/areas/town.rml", "m/lib/quests.rml"),
+        "../lib/quests.rml"
+    );
+    assert_eq!(r("m/map.rml", "m/lib/quests.rml"), "lib/quests.rml");
+    assert_eq!(r("m/lib/a.rml", "m/lib/b.rml"), "b.rml");
+    assert_eq!(r("a.rml", "b.rml"), "b.rml");
+}
+
+// ===================== vanilla items are bare names =====================
+
+#[test]
+fn vanilla_items_are_bare_names_where_an_item_type_is_expected() {
+    let c = no_errors(
+        r#"component c() { <area/> fn f() { if party.has(emerald) && player.count(cookie) > 2 { player.take(emerald, 1); } } }"#,
+    );
+    let mut items: Vec<String> = c.tables[0]
+        .names
+        .values()
+        .filter_map(|n| match n {
+            NameRef::VanillaItem(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    items.sort();
+    assert_eq!(items, vec!["cookie", "emerald", "emerald"]);
+}
+
+#[test]
+fn a_string_where_an_item_type_is_expected_says_to_drop_the_quotes() {
+    one_error(
+        r#"component c() { <area/> fn f() { party.has("emerald"); } }"#,
+        &[
+            "error: an `ItemType` is a bare name, not a string literal",
+            "write `emerald` without quotes",
+        ],
+    );
+    one_error(
+        r#"component c() { <area/> fn f() { party.has("emerld"); } }"#,
+        &[
+            "`emerld` is not in the 26.3 `item` registry",
+            "did you mean `emerald`?",
+        ],
+    );
+}
+
+#[test]
+fn a_vanilla_item_elsewhere_is_an_unknown_name() {
+    one_error(
+        r#"component c() { <area/> fn f() { let x = emerald; } }"#,
+        &[
+            "unknown name `emerald`",
+            "its bare name is a value only where an `ItemType` is expected",
+        ],
+    );
+}
+
+#[test]
+fn names_in_scope_win_over_vanilla_items() {
+    // A local named like an item is the local (and here it's an int, so it doesn't fit).
+    one_error(
+        r#"component c() { <area/> fn f() { let emerald = 3; party.has(emerald); } }"#,
+        &["expected `ItemType`, found this value of type `int`"],
+    );
+}
+
+#[test]
+fn declared_kind_decides_an_ambiguous_root() {
+    let c = no_errors(
+        r#"component lamp() -> Item { <lantern name="L"/> }
+component big_bell() -> Prop { <bell/> }"#,
+    );
+    let mut regs: Vec<String> = c.tables[0]
+        .elements
+        .values()
+        .filter_map(|i| match &i.target {
+            TagTarget::Vanilla { registry, id, .. } => Some(format!("{}:{id}", registry.prefix())),
+            _ => None,
+        })
+        .collect();
+    regs.sort();
+    assert_eq!(regs, vec!["block:bell", "item:lantern"]);
 }

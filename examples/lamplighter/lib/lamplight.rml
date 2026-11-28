@@ -67,12 +67,15 @@ style ruined    { wear: 0.85, clutter: 0.15, light: "none", moss: 0.5, broken: 0
 // Items are ordinary components whose outermost element is a vanilla item. In Minecraft a
 // custom item *is* a vanilla item with extra data, so this maps directly. The compiler tags each
 // one with its component name, which is what player.holds(oswins_lantern) checks.
+//
+// Some vanilla names are both a block and an item (`lantern`, `tripwire_hook`). Where the slot
+// doesn't decide, `-> Item` on the component does (writing `<item:lantern>` also works).
 
-component oswins_lantern() {
-    <item:lantern name="Oswin's Lantern" rarity="rare" glint>
+component oswins_lantern() -> Item {
+    <lantern name="Oswin's Lantern" rarity="rare" glint>
         <lore>"Its flame doesn't gutter in the Murk."</lore>
         <lore>"Use it on a cold wayshrine."</lore>
-    </item:lantern>
+    </lantern>
 }
 
 component lamp_oil() {
@@ -93,10 +96,10 @@ component fen_glass() {
     </amethyst_shard>
 }
 
-component sluice_key() {
-    <item:tripwire_hook name="Sluice Key">
+component sluice_key() -> Item {
+    <tripwire_hook name="Sluice Key">
         <lore>"Stamped: UNDERDELVE WATERWORKS, No. 3"</lore>
-    </item:tripwire_hook>
+    </tripwire_hook>
 }
 
 component bell_clapper() {

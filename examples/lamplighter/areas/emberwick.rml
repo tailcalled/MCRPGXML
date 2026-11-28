@@ -3,6 +3,7 @@
 // through the east gate. There's a side quest for Pip's lost cat.
 
 import "../lib/lamplight.rml";
+import "../lib/quests.rml";   // the gate and Mira talk about #the_road_dark
 
 component emberwick() {
     // An area's `layout` decides how its children are arranged. The default, "route", places them
