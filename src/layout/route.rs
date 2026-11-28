@@ -371,6 +371,7 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
+        defaults: None,
     }
 }
 
@@ -655,6 +656,7 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
+        defaults: None,
     }
 }
 

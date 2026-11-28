@@ -1,30 +1,157 @@
-// std/buildings.rml: buildings (docs/STRUCTURES.md). Import "std/rooms.rml" too for the
-// room kinds (`bedroom`, `storeroom`...) to write your own floors.
+// std/buildings.rml: buildings and their exterior details (docs/STRUCTURES.md). Import
+// "std/rooms.rml" too for the room kinds (`bedroom`, `storeroom`...) to write your own floors.
 //
-// Each is a `<building>`: its floors stacked, each split into its rooms by `weight`, the shell
-// (foundation meeting the ground, walls, windows, doors, stairs, roof) generated from the
-// palette roles and `wear`/`moss`. Written facing forward: the entrance is at the front (-z),
-// and layout turns the building to face its road or street. Pass your own `<floor>`s to the
-// ones that take them; the others furnish themselves.
+// Each is a `<building>`: its floors stacked, each split into its rooms by `weight`, a
+// `<roof>` on top, the shell (foundation meeting the ground, walls, windows, doors, stairs,
+// roof) generated from the palette roles and `wear`/`moss`. Written facing forward: the
+// entrance is at the front (-z), and layout turns the building to face its road or street.
+// What's written inside a template goes in its main room; its other rooms are named slots
+// (`<bed slot="bedroom"/>`).
 
 import "rooms.rml";
 
-// A town house: by default a living room and a kitchen below, two bedrooms above.
+// ===================== Attachments =====================
+// Exterior details, placed `at` a mark of the building's shell and built at every mark of
+// that name (each window, each door...). Each is written facing out of the building: its
+// front at -z, the wall behind it at +z, (0, 0, 0) the cell just outside the mark at its
+// floor's level. `box.size.w` is the mark's length along the wall, `box.height` the room up
+// to the eaves. The shell wins: an attachment only fills cells the shell left empty.
+
+// A sill under a window (an upside-down stair) on `odds` of the windows, and on `flowers`
+// of those a pot of flowers, while the place is lived in.
+component window_sill(odds: real = 0.5, flowers: real = 0.4) -> Prop {
+    fn build(box: Box) {
+        if chance(odds) {
+            box.set(0, 0, 0, stairs(palette.floor, top: true), facing: "south");
+            if wear < 0.4 && chance(flowers) {
+                box.set(0, 1, 0, "potted_poppy" | "potted_dandelion" | "potted_red_tulip"
+                    | "potted_azure_bluet" | "potted_cornflower");
+            }
+        }
+    }
+}
+
+// A little roof over an outside door, where no eave shelters it.
+component door_hood() -> Prop {
+    fn build(box: Box) {
+        if box.height > 4 {
+            for x in -1..2 {
+                box.set(x, 3, 0, palette.roof, facing: "south");
+            }
+        }
+    }
+}
+
+// A chimney stack of the palette's stone, standing on the ridge.
+component chimney(height: int = 2) -> Prop {
+    fn build(box: Box) {
+        for y in 0..height {
+            box.set(0, y, 0, palette.stone);
+        }
+        box.set(0, height, 0, slab(palette.stone));
+    }
+}
+
+// A woodshed against a wall (`at="side_wall"`): a lean-to `depth` blocks deep, open at one
+// end, a stack of logs inside, its roof sloping down away from the house.
+component woodshed(depth: int = 3) -> Prop {
+    fn build(box: Box) {
+        let a = 1;
+        let b = box.size.w - 2;
+        if b - a >= 2 {
+            for k in 1..depth + 1 {
+                let z = -k;
+                let top = depth + 1 - k;
+                for x in a..b + 1 {
+                    box.footing(x, -2, z, palette.stone);
+                    box.set(x, -1, z, palette.path);
+                    for y in 0..top {
+                        box.set(x, y, z, "air");
+                    }
+                    if k == depth && (x == a || x == b) {
+                        for y in 0..top {
+                            box.set(x, y, z, palette.frame, facing: "y");
+                        }
+                    } else if x == b || k == depth {
+                        for y in 0..top {
+                            box.set(x, y, z, palette.wall);
+                        }
+                    } else if 2 * x > a + b && k < depth && chance(0.85) {
+                        // The woodpile.
+                        for y in 0..top - 1 {
+                            box.set(x, y, z, palette.frame, facing: "x");
+                        }
+                    }
+                }
+                // The roof, one past each end, under the house's own eave.
+                for x in a - 1..b + 2 {
+                    box.set(x, top, z, palette.roof, facing: "south");
+                }
+            }
+        }
+    }
+}
+
+// A balcony round a floor (a lighthouse's): `width` blocks of floor outside the walls, a
+// rail at its edge. Put it in the floor it rings: `<floor><gallery at="floor_edge"/></floor>`;
+// that floor gets a door onto it.
+component gallery(width: int = 2) -> Prop {
+    fn build(box: Box) {
+        let w = box.size.w;
+        let d = box.size.d;
+        for x in -width..w + width {
+            for z in -width..d + width {
+                let k = ring(x, z, w, d, box.round, width);
+                if k >= 1 && k <= width {
+                    box.set(x, -1, z, palette.floor);
+                    if k == width {
+                        box.set(x, 0, z, palette.post);
+                    }
+                }
+            }
+        }
+    }
+
+    // How many cells outside the outline (a `w` x `d` body, or the circle in it) a cell is.
+    fn ring(x: int, z: int, w: int, d: int, round: bool, width: int) -> int {
+        if round {
+            let vx = 2 * x - w + 1;
+            let vz = 2 * z - d + 1;
+            let r = if w < d { w } else { d };
+            for k in 0..width + 1 {
+                let rk = r + 2 * k;
+                if vx * vx + vz * vz <= rk * rk {
+                    return k;
+                }
+            }
+            return width + 1;
+        }
+        let dx = if x < 0 { -x } else if x >= w { x - w + 1 } else { 0 };
+        let dz = if z < 0 { -z } else if z >= d { z - d + 1 } else { 0 };
+        return if dx > dz { dx } else { dz };
+    }
+}
+
+// ===================== Buildings =====================
+
+// A town house: a living room and a kitchen below, two bedrooms above. What's written inside
+// goes in the living room; `kitchen` and `bedroom` (the first one) are slots.
 component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size: Size? = none,
-                chimney: bool = chance(0.7), children: [Floor] = []) {
-    <building roof={roof} sign={sign} size={size} chimney={chimney}>
-        {% if children.len() == 0 %}
-            <floor>
-                <living_room door="street" weight={2}/>
-                <kitchen door="yard"/>
-            </floor>
-            <floor>
-                <bedroom/>
-                <bedroom/>
-            </floor>
-        {% else %}
-            {children}
-        {% endif %}
+                chimney: bool = chance(0.7), children: [Prop | Entity] = [],
+                kitchen: [Prop | Entity] = [], bedroom: [Prop | Entity] = []) {
+    <building sign={sign} size={size}>
+        <floor>
+            <living_room door="street" weight={2}>{children}</living_room>
+            <kitchen door="yard">{kitchen}</kitchen>
+        </floor>
+        <floor>
+            <bedroom>{bedroom}</bedroom>
+            <bedroom/>
+        </floor>
+        <roof kind={roof}/>
+        <window_sill at="window"/>
+        <door_hood at="door"/>
+        {% if chimney %}<chimney at="ridge"/>{% endif %}
     </building>
 }
 
@@ -32,7 +159,7 @@ component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size
 // goes in the room (`<pip at="bed"/>`).
 component cottage(residents: int = 1, size: Size = 8x7 | 9x7 | 8x8 | 10x7 | 9x8,
                   roof: Roof = "gable" | "gable" | "hip", children: [Prop | Entity] = []) {
-    <building size={size} roof={roof} chimney={chance(0.6)} lean_to={chance(0.4)}>
+    <building size={size}>
         <floor>
             <room door="street">
                 <bed at="wall"/>
@@ -46,23 +173,36 @@ component cottage(residents: int = 1, size: Size = 8x7 | 9x7 | 8x8 | 10x7 | 9x8,
                 {children}
             </room>
         </floor>
+        <roof kind={roof}/>
+        <window_sill at="window"/>
+        <door_hood at="door"/>
+        {% if chance(0.6) %}<chimney at="ridge"/>{% endif %}
+        {% if chance(0.4) %}<woodshed at="side_wall"/>{% endif %}
     </building>
 }
 
-// A smithy: the forge room (forge, anvil marking `anvil`, grindstone) and a store.
-component smithy(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] = []) {
-    <building size={size} roof="gable" chimney story={5} lean_to={chance(0.6)}>
+// A smithy: the forge room (forge, anvil marking `anvil`, grindstone) and a store (`store`).
+component smithy(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] = [],
+                 store: [Prop | Entity] = []) {
+    <building size={size} story={5}>
         <floor>
             <forge_room door="street" weight={2}>{children}</forge_room>
-            <storeroom/>
+            <storeroom>{store}</storeroom>
         </floor>
+        <roof/>
+        <window_sill at="window"/>
+        <door_hood at="door"/>
+        <chimney at="ridge" height={3}/>
+        {% if chance(0.6) %}<woodshed at="side_wall"/>{% endif %}
     </building>
 }
 
-// A tavern with a sign: the common room (counter, tables) and kitchen below, rooms above.
+// A tavern with a sign: the common room (counter, tables) and kitchen (`kitchen`) below,
+// three bedrooms above (the first is `bedroom`).
 component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 | 13x11,
-                 children: [Prop | Entity] = []) {
-    <building size={size} sign={name} roof="gable" chimney>
+                 children: [Prop | Entity] = [], kitchen: [Prop | Entity] = [],
+                 bedroom: [Prop | Entity] = []) {
+    <building size={size} sign={name}>
         <floor>
             <common_room door="street" weight={3}>
                 {% for i in 1..residents %}
@@ -70,21 +210,25 @@ component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 
                 {% endfor %}
                 {children}
             </common_room>
-            <kitchen door="yard"/>
+            <kitchen door="yard">{kitchen}</kitchen>
         </floor>
         <floor>
-            <bedroom/>
+            <bedroom>{bedroom}</bedroom>
             <bedroom/>
             <bedroom/>
         </floor>
+        <roof/>
+        <window_sill at="window"/>
+        <door_hood at="door"/>
+        <chimney at="ridge"/>
     </building>
 }
 
 // A tower: round (or square), its floors one room each unless you give them, climbed by a
 // stair that winds round the walls.
 component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spiral",
-                roof: Roof = "cone", floors: int = 3, children: [Floor] = []) {
-    <building shape={shape} radius={radius} stairs={stairs} roof={roof} story={5}>
+                roof: Roof = "cone", floors: int = 3, children: [Floor | Prop] = []) {
+    <building shape={shape} radius={radius} stairs={stairs} story={5}>
         {% if children.len() == 0 %}
             {% for i in 0..floors %}
                 <floor><room door="street"/></floor>
@@ -92,6 +236,8 @@ component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spi
         {% else %}
             {children}
         {% endif %}
+        <roof kind={roof}/>
+        <window_sill at="window" odds={0.3}/>
     </building>
 }
 
@@ -99,30 +245,44 @@ component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spi
 // (marking `hearth`) and a bed.
 component stilt_hut(height: int = 3, size: Size = 7x6 | 7x7 | 8x6,
                     children: [Prop | Entity] = []) {
-    <building size={size} foundation="stilts" lift={height} roof="hip">
-        <floor>
-            <room door="street">
-                <hearth at="wall"/>
-                <bed at="wall"/>
-                <barrel at="corner"/>
-                {children}
-            </room>
-        </floor>
-    </building>
+    <stilts height={height}>
+        <building size={size}>
+            <floor>
+                <room door="street">
+                    <hearth at="wall"/>
+                    <bed at="wall"/>
+                    <barrel at="corner"/>
+                    {children}
+                </room>
+            </floor>
+            <roof kind="hip"/>
+            <window_sill at="window" odds={0.3} flowers={0.0}/>
+        </building>
+    </stilts>
 }
 
-// A chapel: a tall nave with pews facing the altar (which marks `altar`).
-component chapel(size: Size = 9x15 | 9x14 | 10x15, children: [Prop | Entity] = []) {
-    <building size={size} story={7} roof="gable" palette.wall={palette.stone}>
+// A chapel: a tall stone nave under a steep roof, arched windows, pews facing the altar
+// (which marks `altar`); with a `tower` at the front, the way in, its bell chamber on top.
+component chapel(size: Size = 9x15 | 9x14 | 10x15, tower: bool = true,
+                 children: [Prop | Entity] = []) {
+    <building size={size} story={7} walls="stone" windows="arched">
         <floor>
-            <nave door="street">{children}</nave>
+            {% if tower %}
+                <nave>{children}</nave>
+            {% else %}
+                <nave door="street">{children}</nave>
+            {% endif %}
         </floor>
+        <roof kind="steep"/>
+        {% if tower %}
+            <wing side="front" size={6x6} story={5} walls="stone" windows="slit"
+                  stairs="ladder">
+                <floor><room door="street"/></floor>
+                <floor><room/></floor>
+                <floor><room/></floor>
+                <floor><room><bell at="center"/></room></floor>
+                <roof kind="cone"/>
+            </wing>
+        {% endif %}
     </building>
-}
-
-// A chapel long abandoned: worn, mossy, its roof fallen in in places.
-component ruined_chapel(children: [Prop | Entity] = []) {
-    <chapel wear={if wear > 0.75 { wear } else { 0.8 }} moss={if moss > 0.5 { moss } else { 0.6 }}>
-        {children}
-    </chapel>
 }

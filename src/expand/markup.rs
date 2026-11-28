@@ -86,6 +86,9 @@ pub(super) struct Expander<'a> {
     pub(super) compile_time_fns: BTreeMap<(CompId, String), bool>,
     /// Nested compile-time function calls (guard).
     pub(super) call_depth: usize,
+    /// What `box.size`, `box.height` and `box.round` read in the build being run (an
+    /// attachment's mark; docs/STRUCTURES.md, "Attachments").
+    pub(super) mark: super::interp::MarkCx,
 }
 
 impl<'a> Expander<'a> {
@@ -105,6 +108,7 @@ impl<'a> Expander<'a> {
             defaults: Rc::new(BTreeMap::new()),
             compile_time_fns: BTreeMap::new(),
             call_depth: 0,
+            mark: Default::default(),
         };
         ex.defaults = ex.property_defaults();
         ex

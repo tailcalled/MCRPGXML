@@ -101,7 +101,7 @@ fn item_in_a_floor_says_what_a_floor_takes() {
     one_error(
         "component c() { <floor><bread/></floor> }",
         &[
-            "error: `<bread>` (a vanilla item, kind Item) can't go here: expected `Room`",
+            "error: `<bread>` (a vanilla item, kind Item) can't go here: expected `Room | Prop`",
             "allowed here: elements of kind `Room`",
         ],
     );
@@ -521,7 +521,7 @@ fn quest_steps_are_members_of_the_quest() {
 fn text_children_only_where_children_is_text() {
     one_error(
         r#"component c() { <floor>"hello"</floor> }"#,
-        &["quoted text (`text`) can't be a child of `<floor>`: its children are `[Room]`"],
+        &["quoted text (`text`) can't be a child of `<floor>`: its children are `[Room | Prop]`"],
     );
 }
 
@@ -606,7 +606,7 @@ component x() { <floor><w/></floor> }"#,
     one_error(
         r#"component w() { <floor/> }
 component x() { <floor><w/></floor> }"#,
-        &["`<w>` (Floor (<w>)) can't go here: expected `Room`"],
+        &["`<w>` (Floor (<w>)) can't go here: expected `Room | Prop`"],
     );
 }
 

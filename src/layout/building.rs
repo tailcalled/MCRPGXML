@@ -1,16 +1,27 @@
-//! Buildings: the `stack` of a `<building>`'s floors, the `split` of each floor into its
-//! rooms, the stairs between floors, and the `anchor` layout of each room's furniture
-//! (docs/STRUCTURES.md).
+//! Buildings: the `stack` of a `<building>`'s floors (cellars below the ground, the roof's
+//! attic on top), the `split` of each floor into its rooms, the stairs between floors, its
+//! wings, the attachments at its shell's marks, and the `anchor` layout of each room's
+//! furniture (docs/STRUCTURES.md).
 //!
-//! A `<building>` is measured whole, because its parts depend on each other: the footprint
-//! (its `size`, or one that fits its rooms) is the same on every floor; each floor is split
-//! into its rooms by `weight` (alternating cuts across the longer side, interior walls one
-//! block thick, a door in every cut so all rooms connect); rooms that ask for `door="street"`
-//! (or `"yard"`) get an outside door on the front (or back) wall, and the ground floor always
-//! has one; a flight of stairs along the walls of one room (turning at its corners, a spiral
-//! in a round tower), or a ladder, leads up to every floor; then each room's furniture is
-//! anchored ([`super::anchor`]) around what must stay free (door insides, stair ends).
-//! Without a `size`, a building that can't fit its rooms grows (at most [`MAX_GROW`] times).
+//! A `<building>` is measured whole, because its parts depend on each other:
+//! 1. each body (the building, and each `<wing>`) gets its footprint (its `size`, or one that
+//!    fits its rooms; the same on every floor) and each floor is split into its rooms by
+//!    `weight` (alternating cuts across the longer side, interior walls one block thick, a
+//!    door in every cut so all rooms connect);
+//! 2. the wings are placed against the main body (`side` + `align`, `corner`, or `to` a room),
+//!    sharing a wall with it, and doors are cut through the shared wall on every level both
+//!    have;
+//! 3. rooms that ask for `door="street"` (or `"yard"`...) get an outside door on that wall,
+//!    and the ground floor always has one;
+//! 4. stairs from each floor to the next (and into the attic): a flight along a room's walls
+//!    (straight in and out, a landing where it turns, a spiral in a round tower) or a ladder;
+//! 5. the windows, then the shell's **marks** (each window, each door, the wall runs, the
+//!    eaves, the ridge, each floor's edge), where the **attachments** are built
+//!    ([`super::Measurer::late`]): every mark of that name gets one;
+//! 6. each room's furniture is anchored ([`super::anchor`]) around what must stay free.
+//!
+//! Without a `size`, a body that can't fit its rooms grows (at most [`MAX_GROW`] times). The
+//! footprint is everything together: bodies, eaves, attachments, and an apron for the steps.
 //!
 //! The result is a [`Plan`] (drawn at realize by `structure::shell`) as the building's first
 //! leaf, `Thing::Shell`, and the floors and rooms as containers holding the furniture.
@@ -20,20 +31,25 @@
 //! level that disturbs the ground least (the upper quartile of the ground under it: some
 //! foundation shows on the low side rather than cutting into the high side).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::anchor::{self, Space};
 use super::ground::Ground;
 use super::{Item, Kid, Measurer, Placed, Size3, Thing};
+use crate::expand::interp::{BuildBox, MarkCx};
 use crate::expand::value::Value;
 use crate::expand::{Instance, Kind, Path};
 use crate::rng::Rng;
-use crate::structure::Dir;
 use crate::structure::brush::RoofShape;
-use crate::structure::plan::{Door, FloorPlan, Foundation, Plan, Rect, Shape, Stair, StairKind};
+use crate::structure::plan::{
+    Attached, Door, FloorPlan, Foundation, Plan, Rect, Shape, Stair, StairKind, WallLook, Window,
+    WindowLook,
+};
+use crate::structure::{Dir, shell, spot_rng};
+use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
-use crate::world::{BlockPos, Turn};
+use crate::world::{BlockPos, BlockState, Turn};
 
 /// Cells in front of the front eaves, for steps down to the ground.
 pub const APRON: i32 = 2;
@@ -41,17 +57,39 @@ pub const APRON: i32 = 2;
 pub const MIN_ROOM: i32 = 2;
 /// How often a building without a `size` grows to fit its rooms.
 pub const MAX_GROW: usize = 5;
+/// Most landings in one flight of stairs.
+pub const MAX_LANDINGS: usize = 3;
 /// Default floor-to-floor height.
 pub const STORY: i32 = 4;
+/// The marks a building's shell offers its attachments (docs/STRUCTURES.md, "Attachments").
+pub const SHELL_MARKS: [&str; 10] = [
+    "window",
+    "door",
+    "front_wall",
+    "back_wall",
+    "left_wall",
+    "right_wall",
+    "side_wall",
+    "eaves",
+    "ridge",
+    "floor_edge",
+];
 
-/// A room as written: its wrappers (components around the `<room>`), weight, door wish, and
-/// its furniture measured.
+/// A room as written: its wrappers (components around the `<room>`), weight, door wish, the
+/// names `to=` can find it by, and its furniture measured.
 struct RoomSrc<'t> {
     chain: Vec<&'t Instance>,
     room: Option<&'t Instance>,
     weight: i32,
     door: Option<String>,
+    names: Vec<String>,
     items: Vec<Item<'t>>,
+}
+
+/// An attachment: a `build` (or a block) placed `at` a shell mark.
+struct AttachSrc<'t> {
+    inst: &'t Instance,
+    at: String,
 }
 
 struct FloorSrc<'t> {
@@ -59,23 +97,57 @@ struct FloorSrc<'t> {
     floor: Option<&'t Instance>,
     rooms: Vec<RoomSrc<'t>>,
     open_sides: bool,
-    gallery: bool,
+    attach: Vec<AttachSrc<'t>>,
 }
 
-/// The building's settings, from its attributes.
+struct RoofSrc<'t> {
+    chain: Vec<&'t Instance>,
+    inst: Option<&'t Instance>,
+    kind: RoofShape,
+    overhang: i32,
+    rooms: Vec<RoomSrc<'t>>,
+    attach: Vec<AttachSrc<'t>>,
+}
+
+/// A body's settings, from its attributes.
 #[derive(Clone)]
 struct Spec {
     size: Option<(i32, i32)>,
-    roof: RoofShape,
+    radius: Option<i32>,
     shape: Shape,
     story: i32,
     stairs: String,
-    foundation: Foundation,
-    lift: i32,
-    chimney: bool,
-    lean_to: bool,
+    walls: WallLook,
+    windows: WindowLook,
     sign: Option<String>,
-    overhang: i32,
+}
+
+/// The building, or one of its wings.
+struct BodySrc<'t> {
+    inst: &'t Instance,
+    spec: Spec,
+    /// From the deepest cellar up.
+    floors: Vec<FloorSrc<'t>>,
+    cellars: usize,
+    roof: RoofSrc<'t>,
+    attach: Vec<AttachSrc<'t>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Align {
+    Start,
+    Center,
+    End,
+}
+
+struct WingSrc<'t> {
+    chain: Vec<&'t Instance>,
+    body: BodySrc<'t>,
+    side: Dir,
+    align: Align,
+    /// A corner wing projects past the main body's end by half its depth (`toward`).
+    toward: Option<Dir>,
+    to: Option<String>,
 }
 
 fn attr_bool(m: &Measurer<'_>, inst: &Instance, name: &str) -> Option<bool> {
@@ -85,128 +157,276 @@ fn attr_bool(m: &Measurer<'_>, inst: &Instance, name: &str) -> Option<bool> {
     }
 }
 
-/// The instances of kind `target` (`floor`, `room`) among `inst`'s children, looking through
-/// components, contents groups and the initial case of reactive `{% if %}`s: each with the
-/// wrappers around it (outermost first).
-fn collect<'t>(
+/// The parts among `inst`'s children, looking through components (without a build),
+/// contents groups and the initial case of reactive `{% if %}`s: each with the wrappers
+/// around it (outermost first).
+fn gather<'t>(
     m: &Measurer<'_>,
     inst: &'t Instance,
-    target: &str,
     chain: &[&'t Instance],
     out: &mut Vec<(Vec<&'t Instance>, &'t Instance)>,
-    other: &mut Vec<&'t Instance>,
 ) {
     for c in m.initial().children(inst) {
         match &c.kind {
-            Kind::Native(n) if n == target => out.push((chain.to_vec(), c)),
-            Kind::Native(n) if n == "group" => collect(m, c, target, chain, out, other),
+            Kind::Native(n) if n == "group" => gather(m, c, chain, out),
             Kind::Component { build: false, .. } => {
                 let mut ch = chain.to_vec();
                 ch.push(c);
-                collect(m, c, target, &ch, out, other);
+                gather(m, c, &ch, out);
             }
             Kind::Text(_) | Kind::Case { .. } => {}
             Kind::Native(n) if super::NON_SPATIAL.contains(&n.as_str()) => {}
-            _ => other.push(c),
+            _ => out.push((chain.to_vec(), c)),
         }
     }
 }
 
-/// Measures a `<building>`.
-pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
-    let text = |m: &Measurer<'_>, n: &str| m.attrs.text(inst, n);
-    let spec = Spec {
+/// An attachment's mark, if `c` is one: a `build` component or a block `at` a shell mark.
+fn attachment_at(m: &Measurer<'_>, chain: &[&Instance], c: &Instance) -> Option<String> {
+    let is_part = matches!(c.kind, Kind::Component { build: true, .. })
+        || matches!(
+            c.kind,
+            Kind::Vanilla {
+                registry: Registry::Block,
+                ..
+            }
+        );
+    if !is_part {
+        return None;
+    }
+    let at = m
+        .attrs
+        .text(c, "at")
+        .or_else(|| chain.iter().rev().find_map(|w| m.attrs.text(w, "at")))?;
+    SHELL_MARKS.contains(&at.as_str()).then_some(at)
+}
+
+fn not_here(m: &mut Measurer<'_>, o: &Instance, what: &str, note: &str) {
+    m.warn_once(
+        Diagnostic::warning(
+            o.span,
+            format!("`<{}>` isn't {what}, so it is left out", o.tag),
+        )
+        .note(note.to_string()),
+    );
+}
+
+/// The rooms of a floor (or a roof), and its attachments.
+fn rooms_of<'t>(
+    m: &mut Measurer<'_>,
+    f: &'t Instance,
+    what: &str,
+) -> (Vec<RoomSrc<'t>>, Vec<AttachSrc<'t>>) {
+    let mut parts = Vec::new();
+    gather(m, f, &[], &mut parts);
+    let mut rooms = Vec::new();
+    let mut attach = Vec::new();
+    for (chain, c) in parts {
+        if matches!(&c.kind, Kind::Native(n) if n == "room") {
+            let weight = m
+                .attrs
+                .int(c, "weight")
+                .or_else(|| chain.iter().rev().find_map(|w| m.attrs.int(w, "weight")))
+                .unwrap_or(1)
+                .clamp(1, 100);
+            let door = m.attrs.text(c, "door");
+            let mut names: Vec<String> = chain
+                .iter()
+                .filter_map(|w| match &w.kind {
+                    Kind::Component { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            for w in chain.iter().copied().chain([c]) {
+                for a in ["ref", "id"] {
+                    if let Some(v) = m.attrs.text(w, a) {
+                        names.push(v);
+                    }
+                }
+                names.push(w.path.segments().last().unwrap_or("").to_string());
+            }
+            let items = m.children_items(c);
+            rooms.push(RoomSrc {
+                chain,
+                room: Some(c),
+                weight,
+                door,
+                names,
+                items,
+            });
+        } else if let Some(at) = attachment_at(m, &chain, c) {
+            attach.push(AttachSrc { inst: c, at });
+        } else {
+            not_here(
+                m,
+                c,
+                "a room",
+                &format!(
+                    "{what} holds `<room>`s, and attachments at the shell's marks (`at=\"window\"`...: {})",
+                    SHELL_MARKS.join(", ")
+                ),
+            );
+        }
+    }
+    (rooms, attach)
+}
+
+fn spec_of(m: &Measurer<'_>, inst: &Instance) -> Spec {
+    let text = |n: &str| m.attrs.text(inst, n);
+    Spec {
         size: m.attrs.size(inst),
-        roof: text(m, "roof")
-            .and_then(|r| RoofShape::parse(&r))
-            .unwrap_or(RoofShape::Gable),
-        shape: match text(m, "shape").as_deref() {
+        radius: m.attrs.int(inst, "radius").filter(|r| *r > 0),
+        shape: match text("shape").as_deref() {
             Some("round") => Shape::Round,
             _ => Shape::Rect,
         },
         story: m.attrs.int(inst, "story").unwrap_or(STORY).clamp(3, 8),
-        stairs: text(m, "stairs").unwrap_or_else(|| "auto".into()),
-        foundation: match text(m, "foundation").as_deref() {
-            Some("plinth") => Foundation::Plinth,
-            Some("stilts") => Foundation::Stilts,
-            _ => Foundation::Auto,
-        },
-        lift: m.attrs.int(inst, "lift").unwrap_or(0).clamp(0, 16),
-        chimney: attr_bool(m, inst, "chimney").unwrap_or(false),
-        lean_to: attr_bool(m, inst, "lean_to").unwrap_or(false),
-        sign: text(m, "sign"),
-        overhang: m.attrs.int(inst, "overhang").unwrap_or(1).clamp(0, 2),
-    };
-    // Floors and rooms.
-    let mut found = Vec::new();
-    let mut other = Vec::new();
-    collect(m, inst, "floor", &[], &mut found, &mut other);
-    for o in other {
-        m.warn_once(
-            Diagnostic::warning(
-                o.span,
-                format!(
-                    "`<{}>` isn't a floor: a building holds only `<floor>`s, so it is left out",
-                    o.tag
-                ),
-            )
-            .note("put things in a `<room>` of a `<floor>`"),
-        );
+        stairs: text("stairs").unwrap_or_else(|| "auto".into()),
+        walls: text("walls")
+            .and_then(|w| WallLook::parse(&w))
+            .unwrap_or(WallLook::Auto),
+        windows: text("windows")
+            .and_then(|w| WindowLook::parse(&w))
+            .unwrap_or(WindowLook::Plain),
+        sign: text("sign"),
     }
-    let mut floors: Vec<FloorSrc<'t>> = Vec::new();
-    for (chain, f) in found {
-        let mut rooms_found = Vec::new();
-        let mut other = Vec::new();
-        collect(m, f, "room", &[], &mut rooms_found, &mut other);
-        for o in other {
-            m.warn_once(
-                Diagnostic::warning(
-                    o.span,
-                    format!(
-                        "`<{}>` isn't a room: a floor holds only `<room>`s, so it is left out",
-                        o.tag
-                    ),
-                )
-                .note("put it inside one of the floor's rooms"),
-            );
-        }
-        let rooms = rooms_found
-            .into_iter()
-            .map(|(chain, r)| {
-                let weight = m
-                    .attrs
-                    .int(r, "weight")
-                    .or_else(|| chain.iter().rev().find_map(|c| m.attrs.int(c, "weight")))
-                    .unwrap_or(1)
-                    .clamp(1, 100);
-                let door = m.attrs.text(r, "door");
-                let items = m.children_items(r);
-                RoomSrc {
+}
+
+/// Reads a body (the building or a wing): its floors, roof, attachments and wings.
+fn body_of<'t>(
+    m: &mut Measurer<'_>,
+    inst: &'t Instance,
+    wings: Option<&mut Vec<WingSrc<'t>>>,
+) -> BodySrc<'t> {
+    let spec = spec_of(m, inst);
+    let mut parts = Vec::new();
+    gather(m, inst, &[], &mut parts);
+    let mut below: Vec<FloorSrc<'t>> = Vec::new();
+    let mut above: Vec<FloorSrc<'t>> = Vec::new();
+    let mut roof: Option<RoofSrc<'t>> = None;
+    let mut attach = Vec::new();
+    let mut wing_list = Vec::new();
+    for (chain, c) in parts {
+        match &c.kind {
+            Kind::Native(n) if n == "floor" => {
+                let (rooms, fattach) = rooms_of(m, c, "a floor");
+                let f = FloorSrc {
                     chain,
-                    room: Some(r),
-                    weight,
-                    door,
-                    items,
+                    floor: Some(c),
+                    rooms,
+                    open_sides: attr_bool(m, c, "open_sides").unwrap_or(false),
+                    attach: fattach,
+                };
+                if attr_bool(m, c, "below").unwrap_or(false) {
+                    below.push(f);
+                } else {
+                    above.push(f);
                 }
-            })
-            .collect();
-        floors.push(FloorSrc {
-            chain,
-            floor: Some(f),
-            rooms,
-            open_sides: attr_bool(m, f, "open_sides").unwrap_or(false),
-            gallery: attr_bool(m, f, "gallery").unwrap_or(false),
-        });
+            }
+            Kind::Native(n) if n == "roof" => {
+                if roof.is_some() {
+                    not_here(m, c, "the only roof", "a building has one `<roof>`, on top");
+                    continue;
+                }
+                let (rooms, rattach) = rooms_of(m, c, "a roof");
+                let kind = m
+                    .attrs
+                    .text(c, "kind")
+                    .and_then(|k| RoofShape::parse(&k))
+                    .unwrap_or(RoofShape::Gable);
+                if !rooms.is_empty() && !matches!(kind, RoofShape::Gable | RoofShape::Steep) {
+                    m.warn_once(
+                        Diagnostic::warning(
+                            c.span,
+                            "only a `gable` or `steep` roof has room for an attic, so its rooms are left out",
+                        )
+                        .note("use `kind=\"gable\"` or `kind=\"steep\"`, or put the rooms on a `<floor>`"),
+                    );
+                }
+                roof = Some(RoofSrc {
+                    chain,
+                    inst: Some(c),
+                    kind,
+                    overhang: m.attrs.int(c, "overhang").unwrap_or(1).clamp(0, 2),
+                    rooms: if matches!(kind, RoofShape::Gable | RoofShape::Steep) {
+                        rooms
+                    } else {
+                        Vec::new()
+                    },
+                    attach: rattach,
+                });
+            }
+            Kind::Native(n) if n == "wing" => {
+                if wings.is_none() {
+                    not_here(
+                        m,
+                        c,
+                        "allowed in a wing",
+                        "wings attach to the main building, not to each other",
+                    );
+                    continue;
+                }
+                let body = body_of(m, c, None);
+                let text = |n: &str| m.attrs.text(c, n);
+                let (side, toward) = match text("corner").as_deref() {
+                    Some("front_left") => (Dir::West, Some(Dir::North)),
+                    Some("front_right") => (Dir::East, Some(Dir::North)),
+                    Some("back_left") => (Dir::West, Some(Dir::South)),
+                    Some("back_right") => (Dir::East, Some(Dir::South)),
+                    _ => (
+                        match text("side").as_deref() {
+                            Some("front") => Dir::North,
+                            Some("back") => Dir::South,
+                            Some("left") => Dir::West,
+                            Some("right") => Dir::East,
+                            _ => Dir::South,
+                        },
+                        None,
+                    ),
+                };
+                let align = match text("align").as_deref() {
+                    Some("start") => Align::Start,
+                    Some("end") => Align::End,
+                    _ => Align::Center,
+                };
+                wing_list.push(WingSrc {
+                    chain,
+                    body,
+                    side,
+                    align,
+                    toward,
+                    to: text("to"),
+                });
+            }
+            _ => {
+                if let Some(at) = attachment_at(m, &chain, c) {
+                    attach.push(AttachSrc { inst: c, at });
+                } else {
+                    not_here(
+                        m,
+                        c,
+                        "a floor",
+                        "a building holds `<floor>`s, a `<roof>`, `<wing>`s and attachments at its shell's marks (`<window_sill at=\"window\"/>`); put things in a `<room>` of a `<floor>`",
+                    );
+                }
+            }
+        }
     }
-    if floors.is_empty() {
-        floors.push(FloorSrc {
+    if let Some(w) = wings {
+        w.extend(wing_list);
+    }
+    if above.is_empty() {
+        above.push(FloorSrc {
             chain: Vec::new(),
             floor: None,
             rooms: Vec::new(),
             open_sides: false,
-            gallery: false,
+            attach: Vec::new(),
         });
     }
+    let cellars = below.len();
+    let mut floors: Vec<FloorSrc<'t>> = below.into_iter().rev().collect();
+    floors.extend(above);
     for f in &mut floors {
         if f.rooms.is_empty() {
             f.rooms.push(RoomSrc {
@@ -214,30 +434,75 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
                 room: None,
                 weight: 1,
                 door: None,
+                names: Vec::new(),
                 items: Vec::new(),
             });
         }
     }
-
-    let radius = m.attrs.int(inst, "radius").filter(|r| *r > 0);
-    let (mut bw, mut bd) = match (spec.size, radius) {
-        (_, Some(r)) => (2 * r.clamp(2, 24) + 1, 2 * r.clamp(2, 24) + 1),
-        (Some((w, d)), None) => (w.max(5), d.max(5)),
-        (None, None) => auto_size(&spec, &floors),
-    };
-    if spec.shape == Shape::Round {
-        let s = bw.max(bd) | 1;
-        (bw, bd) = (s, s);
+    let roof = roof.unwrap_or(RoofSrc {
+        chain: Vec::new(),
+        inst: None,
+        kind: if spec.shape == Shape::Round {
+            RoofShape::Cone
+        } else {
+            RoofShape::Gable
+        },
+        overhang: 1,
+        rooms: Vec::new(),
+        attach: Vec::new(),
+    });
+    BodySrc {
+        inst,
+        spec,
+        floors,
+        cellars,
+        roof,
+        attach,
     }
+}
+
+/// Measures a `<building>`.
+pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
+    let mut wings = Vec::new();
+    let main = body_of(m, inst, Some(&mut wings));
     let rng = m.rng.fork_path(inst.path.segments()).fork("building");
+    let (foundation, lift) = match m.stilts {
+        Some(h) => (Foundation::Stilts, h.clamp(1, 16)),
+        None => (Foundation::Auto, 0),
+    };
+    let mut sizes: Vec<(i32, i32)> = std::iter::once(&main)
+        .chain(wings.iter().map(|w| &w.body))
+        .map(initial_size)
+        .collect();
     let mut attempt = 0;
+    let mut ladders = false;
     loop {
         let diags = m.diags.len();
-        match lay_out(m, inst, &spec, &floors, bw, bd, &rng) {
+        match lay_out(
+            m,
+            inst,
+            &main,
+            &wings,
+            &sizes,
+            (foundation, lift, ladders),
+            &rng,
+        ) {
             Ok(item) => return item,
             Err(e) => {
-                let (item, why) = *e;
-                if spec.size.is_some() || radius.is_some() || attempt >= MAX_GROW {
+                let (item, why, which) = *e;
+                let src = if which == 0 {
+                    &main
+                } else {
+                    &wings[which - 1].body
+                };
+                let fixed = src.spec.size.is_some() || src.spec.radius.is_some();
+                if fixed && !ladders {
+                    // A fixed size the flights of stairs crowd: ladders take less floor.
+                    m.diags.truncate(diags);
+                    ladders = true;
+                    continue;
+                }
+                if fixed || attempt >= MAX_GROW * (1 + wings.len()) {
                     if let Some(why) = why {
                         m.diags.push(why);
                     }
@@ -246,22 +511,39 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
                 m.diags.truncate(diags);
                 attempt += 1;
                 // Grow along the shorter side first, keeping it square-ish.
-                if spec.shape == Shape::Round {
-                    bw += 2;
-                    bd += 2;
-                } else if bw <= bd {
-                    bw += 2;
+                let (bw, bd) = &mut sizes[which];
+                if src.spec.shape == Shape::Round {
+                    *bw += 2;
+                    *bd += 2;
+                } else if *bw <= *bd {
+                    *bw += 2;
                 } else {
-                    bd += 2;
+                    *bd += 2;
                 }
             }
         }
     }
 }
 
+/// A body's first footprint: its `size` or `radius`, else one that fits its rooms.
+fn initial_size(b: &BodySrc<'_>) -> (i32, i32) {
+    let (bw, bd) = match (b.spec.size, b.spec.radius) {
+        (_, Some(r)) => (2 * r.clamp(2, 24) + 1, 2 * r.clamp(2, 24) + 1),
+        (Some((w, d)), None) => (w.max(5), d.max(5)),
+        (None, None) => auto_size(b),
+    };
+    if b.spec.shape == Shape::Round {
+        let s = bw.max(bd) | 1;
+        (s, s)
+    } else {
+        (bw, bd)
+    }
+}
+
 /// A footprint that fits the rooms' furniture with room to walk.
-fn auto_size(spec: &Spec, floors: &[FloorSrc<'_>]) -> (i32, i32) {
-    let area = floors
+fn auto_size(b: &BodySrc<'_>) -> (i32, i32) {
+    let area = b
+        .floors
         .iter()
         .map(|f| {
             f.rooms
@@ -280,9 +562,9 @@ fn auto_size(spec: &Spec, floors: &[FloorSrc<'_>]) -> (i32, i32) {
         .unwrap_or(9);
     let mut w = (f64::from(area) * 1.3).sqrt().ceil() as i32;
     let mut d = (area + w - 1) / w;
-    if floors.len() > 1 {
-        // Room for a flight of stairs along a wall.
-        w = w.max(spec.story + 1);
+    if b.floors.len() > 1 || !b.roof.rooms.is_empty() {
+        // Room for a flight of stairs along a wall, with its landing.
+        w = w.max(b.spec.story + 2);
         d = d.max(4);
     }
     w = w.max(4);
@@ -290,133 +572,539 @@ fn auto_size(spec: &Spec, floors: &[FloorSrc<'_>]) -> (i32, i32) {
     (w + 2, d + 2)
 }
 
-type Attempt<'t> = Result<Item<'t>, Box<(Item<'t>, Option<Diagnostic>)>>;
+/// A failed attempt: what there is to show, why, and which body (0 the main one) to grow.
+type Attempt<'t> = Result<Item<'t>, Box<(Item<'t>, Option<Diagnostic>, usize)>>;
 
-/// One attempt at laying the building out with a body `bw` x `bd` (walls included).
+/// A body being laid out.
+struct Laid<'s, 't> {
+    src: &'s BodySrc<'t>,
+    plan: Plan,
+    /// Cells taken on each level (`floors.len()` is the attic) and cells to keep free.
+    reserved: Vec<BTreeSet<(i32, i32)>>,
+    keeps: Vec<BTreeSet<(i32, i32)>>,
+}
+
+/// One attempt at laying the building out with each body `sizes[i]` (walls included). All
+/// coordinates start in a frame where the main body's corner is (0, 0); the footprint is
+/// worked out at the end and everything moves into it.
 #[allow(clippy::too_many_arguments)]
 fn lay_out<'t>(
     m: &mut Measurer<'_>,
     inst: &'t Instance,
-    spec: &Spec,
-    floors: &[FloorSrc<'t>],
-    bw: i32,
-    bd: i32,
+    main: &BodySrc<'t>,
+    wings: &[WingSrc<'t>],
+    sizes: &[(i32, i32)],
+    (foundation, lift, ladders): (Foundation, i32, bool),
     rng: &Rng,
 ) -> Attempt<'t> {
-    let gallery = floors.iter().any(|f| f.gallery);
-    let ring = spec.overhang.max(i32::from(gallery)).max(1);
-    let front = ring + APRON;
-    // A lean-to takes three more blocks on one side (east or west, by the building's path).
-    let lean_to = (spec.lean_to && spec.shape == Shape::Rect).then(|| {
-        if rng.fork("lean_to").chance(0.5) {
-            Dir::East
-        } else {
-            Dir::West
-        }
-    });
-    let (extra_w, extra_e) = match lean_to {
-        Some(Dir::West) => (3, 0),
-        Some(_) => (0, 3),
-        None => (0, 0),
-    };
-    let size = (bw + 2 * ring + extra_w + extra_e, bd + front + ring + 1);
-    let body = Rect::new(
-        ring + extra_w,
-        front,
-        ring + extra_w + bw - 1,
-        front + bd - 1,
+    let mut bodies: Vec<Laid<'_, 't>> = Vec::new();
+    // 1. Every body's floors split into rooms, the main body at (0, 0).
+    let (mw, md) = sizes[0];
+    let mut laid = new_body(
+        main,
+        Rect::new(0, 0, mw - 1, md - 1),
+        None,
+        rng,
+        foundation,
+        lift,
     );
-    let mut plan = Plan {
-        size,
+    if let Err(why) = split_floors(m, &mut laid, rng) {
+        return Err(Box::new((shell_only(inst, laid.plan), Some(why), 0)));
+    }
+    bodies.push(laid);
+    // 2. The wings, against the main body.
+    for (k, w) in wings.iter().enumerate() {
+        let (ww, wd) = sizes[k + 1];
+        let rect = place_wing(m, &bodies[0], w, ww, wd);
+        let wr = rng.fork(&format!("wing{k}"));
+        let mut laid = new_body(
+            &w.body,
+            rect,
+            Some(w.side.opposite()),
+            &wr,
+            foundation,
+            lift,
+        );
+        if let Err(why) = split_floors(m, &mut laid, &wr) {
+            return Err(Box::new((
+                shell_only(inst, bodies.remove(0).plan),
+                Some(why),
+                k + 1,
+            )));
+        }
+        if let Err(why) = shared_doors(&mut bodies[0], &mut laid, w, &wr) {
+            let which = if w.to.is_some() || w.body.spec.size.is_some() {
+                0
+            } else {
+                k + 1
+            };
+            return Err(Box::new((
+                shell_only(inst, bodies.remove(0).plan),
+                Some(why),
+                which,
+            )));
+        }
+        bodies.push(laid);
+    }
+    // 3. Outside doors, avoiding walls the other bodies cover.
+    let rects: Vec<(Rect, Rect)> = bodies
+        .iter()
+        .map(|b| (b.plan.body, b.plan.eaves()))
+        .collect();
+    // The main body's front door, unless a wing stands in front: then it is the way in.
+    let front_wing = wings
+        .iter()
+        .position(|w| w.side == Dir::North && w.toward.is_none());
+    for (k, b) in bodies.iter_mut().enumerate() {
+        let others: Vec<(Rect, Rect)> = rects
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != k)
+            .map(|(_, r)| *r)
+            .collect();
+        let covered = |x: i32, z: i32| others.iter().any(|(_, e)| e.contains(x, z));
+        let br = rng.fork(&format!("body{k}"));
+        let force = match front_wing {
+            Some(f) => k == f + 1,
+            None => k == 0,
+        };
+        outside_doors(m, b, force, &covered, &br);
+    }
+    // 4. Stairs (and the attic), every body.
+    for (k, b) in bodies.iter_mut().enumerate() {
+        let br = rng.fork(&format!("body{k}"));
+        if let Err(why) = stairs_and_attic(m, inst, b, ladders, &br) {
+            return Err(Box::new((
+                shell_only(inst, bodies.remove(0).plan),
+                Some(why),
+                k,
+            )));
+        }
+    }
+    // 5. Windows, marks and the attachments at them.
+    let mut extent: Option<Rect> = None;
+    for (k, b) in bodies.iter_mut().enumerate() {
+        let others: Vec<(Rect, Rect)> = rects
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != k)
+            .map(|(_, r)| *r)
+            .collect();
+        let covered = |x: i32, z: i32| {
+            others
+                .iter()
+                .any(|(r, e)| r.contains(x, z) || e.contains(x, z))
+        };
+        b.plan.windows = windows(&b.plan, &covered);
+        let marks = marks(&b.plan, &covered);
+        attach(m, b, &marks);
+    }
+    // 6. Furniture in every room.
+    let mut missing = 0;
+    let mut floor_kids: Vec<Vec<(usize, Kid<'t>)>> = Vec::new();
+    let mut misfit_body = 0;
+    for (k, b) in bodies.iter().enumerate() {
+        let (kids, miss) = furnish(m, b);
+        if miss > 0 && missing == 0 {
+            misfit_body = k;
+        }
+        missing += miss;
+        floor_kids.push(kids);
+    }
+    // 7. The footprint: bodies, eaves, attachments, the apron in front for the steps.
+    for b in &bodies {
+        let p = &b.plan;
+        let ring = p.overhang.max(1);
+        let mut r = p.body.grow(ring).union(&p.eaves());
+        for (i, fp) in p.floors.iter().enumerate() {
+            if i != p.cellars {
+                continue;
+            }
+            for d in fp.doors.iter().filter(|d| d.exterior) {
+                let (dx, dz) = d.dir.step();
+                let reach = ring + APRON;
+                r = r.union(&Rect::new(
+                    d.x + dx * reach,
+                    d.z + dz * reach,
+                    d.x + dx * reach,
+                    d.z + dz * reach,
+                ));
+            }
+        }
+        for a in &p.attached {
+            for ((x, _, z), _) in &a.blocks {
+                r = r.union(&Rect::new(*x, *z, *x, *z));
+            }
+        }
+        extent = Some(extent.map_or(r, |e| e.union(&r)));
+    }
+    let main_body = bodies[0].plan.body;
+    let mut ext = extent.unwrap_or(main_body);
+    // At least v1's apron: two cells beyond the front eaves, one beyond the back ones.
+    let ring = bodies[0].plan.overhang.max(1);
+    ext = ext.union(&Rect::new(
+        main_body.x0,
+        main_body.z0 - ring - APRON,
+        main_body.x1,
+        main_body.z1 + ring + 1,
+    ));
+    let (sx, sz) = (-ext.x0, -ext.z0);
+    let size = (ext.w(), ext.d());
+    let mut plans: Vec<Plan> = Vec::new();
+    for b in &mut bodies {
+        b.plan.shift(sx, sz);
+        b.plan.size = size;
+    }
+    let s = main.spec.story;
+    let mut floor_items: Vec<Kid<'t>> = Vec::new();
+    // The main body's floors (and roof), then each wing in its container.
+    let mut wing_items: Vec<Kid<'t>> = Vec::new();
+    for (k, (b, kids)) in bodies.iter().zip(floor_kids).enumerate() {
+        let items = level_items(inst, b, kids, size, (sx, sz));
+        if k == 0 {
+            floor_items.extend(items);
+        } else {
+            let w = &wings[k - 1];
+            let wi = w.body.inst;
+            let h = b.plan.wall_top() + 2 + s;
+            let mut item = Item::container(wi, Thing::Container, items);
+            item.size = Size3 {
+                w: size.0,
+                h,
+                d: size.1,
+            };
+            item.y0 = 0;
+            let mut item = wrap(&w.chain, item);
+            item.at_owner = Some(inst.path.child("shell"));
+            wing_items.push(Kid {
+                dx: 0,
+                dy: 0,
+                dz: 0,
+                item,
+            });
+        }
+    }
+    floor_items.extend(wing_items);
+    for b in bodies {
+        plans.push(b.plan);
+    }
+    let mut plan = plans.remove(0);
+    plan.wings = plans;
+    let item = assemble(inst, plan, floor_items);
+    if missing > 0 {
+        // The rooms reported what doesn't fit; a building without a `size` grows instead.
+        return Err(Box::new((item, None, misfit_body)));
+    }
+    Ok(item)
+}
+
+/// A body's empty plan.
+fn new_body<'s, 't>(
+    src: &'s BodySrc<'t>,
+    body: Rect,
+    shared: Option<Dir>,
+    rng: &Rng,
+    foundation: Foundation,
+    lift: i32,
+) -> Laid<'s, 't> {
+    let spec = &src.spec;
+    let plan = Plan {
+        size: (body.w(), body.d()),
         body,
         shape: spec.shape,
         story: spec.story,
         floors: Vec::new(),
+        cellars: src.cellars,
         stairs: Vec::new(),
-        roof: spec.roof,
-        overhang: spec.overhang,
-        foundation: spec.foundation,
-        lift: spec.lift,
-        chimney: spec.chimney,
-        lean_to,
+        roof: src.roof.kind,
+        attic: None,
+        overhang: src.roof.overhang,
+        foundation,
+        lift,
+        walls: spec.walls,
+        window_look: spec.windows,
+        windows: Vec::new(),
         sign: spec.sign.clone(),
+        shared,
+        wings: Vec::new(),
+        attached: Vec::new(),
         key: rng.key(),
     };
+    let levels = src.floors.len() + 1;
+    Laid {
+        src,
+        plan,
+        reserved: vec![BTreeSet::new(); levels],
+        keeps: vec![BTreeSet::new(); levels],
+    }
+}
+
+/// Splits every floor of a body into its rooms, with a door through every cut.
+fn split_floors(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, rng: &Rng) -> Result<(), Diagnostic> {
+    let body = b.plan.body;
     let inner = Rect::new(body.x0 + 1, body.z0 + 1, body.x1 - 1, body.z1 - 1);
-    let mut problem: Option<Diagnostic> = None;
-    // Split every floor.
-    for (i, f) in floors.iter().enumerate() {
-        let reqs: Vec<(i32, i32)> = f
-            .rooms
+    for (i, f) in b.src.floors.iter().enumerate() {
+        let mut r = rng.fork(&format!("split{i}"));
+        let fp = split_level(&b.plan, inner, &f.rooms, &mut r).map_err(|e| {
+            Diagnostic::error(
+                f.floor.map_or(b.src.inst.span, |fl| fl.span),
+                e.unwrap_or_else(|| format!(
+                    "this floor's {} rooms don't fit in the building ({} x {} blocks inside the walls): each needs at least {MIN_ROOM} x {MIN_ROOM}",
+                    f.rooms.len(),
+                    inner.w(),
+                    inner.d()
+                )),
+            )
+            .note("give the building a larger `size`, or fewer rooms on this floor")
+        })?;
+        let mut fp = fp;
+        fp.open_sides = f.open_sides;
+        b.plan.floors.push(fp);
+    }
+    let _ = m;
+    Ok(())
+}
+
+/// Splits `inner` among rooms and joins them with doors. `Err(None)`: they don't fit.
+fn split_level(
+    plan: &Plan,
+    inner: Rect,
+    rooms: &[RoomSrc<'_>],
+    r: &mut Rng,
+) -> Result<FloorPlan, Option<String>> {
+    let reqs: Vec<(i32, i32)> = rooms
+        .iter()
+        .map(|rm| {
+            let pref = match rm.door.as_deref() {
+                Some("street" | "front") => -1,
+                Some("yard" | "back") => 1,
+                _ => 0,
+            };
+            (rm.weight, pref)
+        })
+        .collect();
+    let (rects, walls) = split(inner, &reqs, r).ok_or(None)?;
+    let mut fp = FloorPlan {
+        rooms: rects,
+        walls: walls.iter().flat_map(|w| w.cells.iter().copied()).collect(),
+        doors: Vec::new(),
+        open_sides: false,
+    };
+    for w in &walls {
+        let mid = w.cells.len() as i32 / 2;
+        let mut cands: Vec<(i64, (i32, i32))> = w
+            .cells
             .iter()
-            .map(|r| {
-                let pref = match r.door.as_deref() {
-                    Some("street" | "front") => -1,
-                    Some("yard" | "back") => 1,
-                    _ => 0,
-                };
-                (r.weight, pref)
+            .enumerate()
+            .filter(|&(_, &(x, z))| {
+                let (dx, dz) = w.across.step();
+                room_in(plan, &fp, x + dx, z + dz).is_some()
+                    && room_in(plan, &fp, x - dx, z - dz).is_some()
+            })
+            .map(|(k, &c)| {
+                (
+                    (k as i32 - mid).abs() as i64 * 1000 + r.below(900) as i64,
+                    c,
+                )
             })
             .collect();
-        let mut r = rng.fork(&format!("split{i}"));
-        let Some((rects, walls)) = split(inner, &reqs, &mut r) else {
-            problem = Some(
-                Diagnostic::error(
-                    f.floor.map_or(inst.span, |fl| fl.span),
-                    format!(
-                        "this floor's {} rooms don't fit in the building ({} x {} blocks inside the walls): each needs at least {MIN_ROOM} x {MIN_ROOM}",
-                        f.rooms.len(),
-                        inner.w(),
-                        inner.d()
-                    ),
-                )
-                .note("give the building a larger `size`, or fewer rooms on this floor"),
-            );
-            break;
-        };
-        let mut fp = FloorPlan {
-            rooms: rects,
-            walls: walls.iter().flat_map(|w| w.cells.iter().copied()).collect(),
-            doors: Vec::new(),
-            open_sides: f.open_sides,
-            gallery: f.gallery,
-        };
-        // A door through every cut, where it has a room on both sides.
-        for w in &walls {
-            let mid = w.cells.len() as i32 / 2;
-            let mut cands: Vec<(i64, (i32, i32))> = w
-                .cells
-                .iter()
-                .enumerate()
-                .filter(|&(_, &(x, z))| {
-                    let (dx, dz) = w.across.step();
-                    room_at(&plan, &fp, x + dx, z + dz).is_some()
-                        && room_at(&plan, &fp, x - dx, z - dz).is_some()
-                })
-                .map(|(k, &c)| {
-                    (
-                        (k as i32 - mid).abs() as i64 * 1000 + r.below(900) as i64,
-                        c,
-                    )
-                })
-                .collect();
-            cands.sort();
-            match cands.first() {
-                Some(&(_, (x, z))) => fp.doors.push(Door {
-                    x,
-                    z,
-                    dir: w.across,
-                    exterior: false,
-                }),
-                None => {
-                    problem = Some(Diagnostic::error(
-                        f.floor.map_or(inst.span, |fl| fl.span),
-                        "two rooms of this floor can't be joined by a door: the building is too small for its rooms",
-                    ));
-                }
+        cands.sort();
+        match cands.first() {
+            Some(&(_, (x, z))) => fp.doors.push(Door {
+                x,
+                z,
+                dir: w.across,
+                exterior: false,
+            }),
+            None => {
+                return Err(Some(
+                    "two rooms of this floor can't be joined by a door: the building is too small for its rooms".into(),
+                ));
             }
         }
-        // Outside doors: rooms that ask, and always one on the ground floor.
+    }
+    Ok(fp)
+}
+
+/// Where a wing goes: against the main body's `side` wall (sharing it), along it by `align`,
+/// projecting past its end for a corner, or opposite the room it opens into (`to`).
+fn place_wing(
+    m: &mut Measurer<'_>,
+    main: &Laid<'_, '_>,
+    w: &WingSrc<'_>,
+    ww: i32,
+    wd: i32,
+) -> Rect {
+    let b = main.plan.body;
+    // The run along the shared wall: x for front/back wings, z for side wings.
+    let along_x = matches!(w.side, Dir::North | Dir::South);
+    let (lo, hi, len) = if along_x {
+        (b.x0, b.x1, ww)
+    } else {
+        (b.z0, b.z1, wd)
+    };
+    let span = hi - lo + 1;
+    let mut start = match w.align {
+        Align::Start => lo,
+        Align::Center => lo + (span - len) / 2,
+        Align::End => hi - len + 1,
+    };
+    if let Some(t) = w.toward {
+        // A corner: past the main body's front (or back) by half the wing's depth.
+        let proj = len / 2;
+        start = match t {
+            Dir::North => lo - proj,
+            _ => hi - len + 1 + proj,
+        };
+    } else if let Some(to) = &w.to {
+        let ground = main.plan.cellars;
+        let found = main.plan.floors.get(ground).and_then(|fp| {
+            let k = named_room(main.src, to)?;
+            fp.rooms.get(k).copied()
+        });
+        match found {
+            Some(r) => {
+                let (rlo, rhi) = if along_x { (r.x0, r.x1) } else { (r.z0, r.z1) };
+                start = (rlo + rhi + 1 - len) / 2;
+                // Keep at least three cells of shared wall over the room.
+                start = start.clamp(rlo + 2 - len, rhi - 2);
+            }
+            None => {
+                let span = w.body.inst.span;
+                m.warn_once(
+                    Diagnostic::warning(
+                        span,
+                        format!(
+                            "`to=\"{to}\"`: no room of the building's ground floor is called that"
+                        ),
+                    )
+                    .note("name a room by its kind (`kitchen`), or give the room a `ref`"),
+                );
+            }
+        }
+    }
+    let (x0, z0) = match w.side {
+        Dir::West => (b.x0 - ww + 1, start),
+        Dir::East => (b.x1, start),
+        Dir::North => (start, b.z0 - wd + 1),
+        Dir::South => (start, b.z1),
+    };
+    Rect::new(x0, z0, x0 + ww - 1, z0 + wd - 1)
+}
+
+/// The main body's ground-floor room a wing's `to` names (its index): by the room's kind
+/// (the component around it, `kitchen`), its `ref` or `id`.
+fn named_room(main: &BodySrc<'_>, to: &str) -> Option<usize> {
+    main.floors
+        .get(main.cellars)?
+        .rooms
+        .iter()
+        .position(|r| r.names.iter().any(|n| n == to))
+}
+
+/// Doors through the wall a wing shares with the main body, on every level both have.
+fn shared_doors(
+    main: &mut Laid<'_, '_>,
+    wing: &mut Laid<'_, '_>,
+    w: &WingSrc<'_>,
+    rng: &Rng,
+) -> Result<(), Diagnostic> {
+    let side = w.side;
+    let (dx, dz) = side.step();
+    let mb = main.plan.body;
+    // The shared wall's cells: the main body's wall on that side, inside the wing's body.
+    let cells: Vec<(i32, i32)> = mb
+        .cells()
+        .filter(|&(x, z)| {
+            main.plan.is_outer_wall(x, z)
+                && !main.plan.in_body(x + dx, z + dz)
+                && wing.plan.in_body(x, z)
+                && wing.plan.is_outer_wall(x, z)
+        })
+        .collect();
+    let to_room = w.to.as_ref().and_then(|t| named_room(main.src, t));
+    let mut any_ground = false;
+    for i in 0..main.plan.floors.len() {
+        let mf = &main.plan.floors[i];
+        let y = (i as i32 - main.plan.cellars as i32) * main.plan.story;
+        let Some(j) = (0..wing.plan.floors.len())
+            .find(|&j| (j as i32 - wing.plan.cellars as i32) * wing.plan.story == y)
+        else {
+            continue;
+        };
+        let wf = &wing.plan.floors[j];
+        let mut cands: Vec<(i64, (i32, i32))> = Vec::new();
+        let mid2: i32 =
+            cells.iter().map(|c| c.0 + c.1).sum::<i32>() * 2 / cells.len().max(1) as i32;
+        for &(x, z) in &cells {
+            let inside = (x - dx, z - dz);
+            let outside = (x + dx, z + dz);
+            let Some(mr) = room_in(&main.plan, mf, inside.0, inside.1) else {
+                continue;
+            };
+            if room_in(&wing.plan, wf, outside.0, outside.1).is_none() {
+                continue;
+            }
+            // Not where an inner wall meets this wall, on either side.
+            let (ax, az) = side.cw().step();
+            let wall_near = |fp: &FloorPlan, c: (i32, i32)| {
+                fp.walls.contains(&(c.0 + ax, c.1 + az)) || fp.walls.contains(&(c.0 - ax, c.1 - az))
+            };
+            if wall_near(mf, inside) || wall_near(wf, outside) {
+                continue;
+            }
+            let pref = if to_room.is_some_and(|t| t != mr) && y == 0 {
+                100_000
+            } else {
+                0
+            };
+            let off = (2 * (x + z) - mid2).abs();
+            let jitter = spot_rng(rng, (x, y, z), "door").below(90) as i64;
+            cands.push((pref + i64::from(off) * 100 + jitter, (x, z)));
+        }
+        cands.sort();
+        let Some(&(_, (x, z))) = cands.first() else {
+            continue;
+        };
+        if y == 0 {
+            any_ground = true;
+        }
+        let door = Door {
+            x,
+            z,
+            dir: side,
+            exterior: false,
+        };
+        main.plan.floors[i].doors.push(door);
+        wing.plan.floors[j].doors.push(door);
+    }
+    if !any_ground {
+        return Err(Diagnostic::error(
+            w.body.inst.span,
+            "this wing has no room on the ground floor that a door through the shared wall can reach",
+        )
+        .note("give the wing (or the building) more room, or move it with `align`"));
+    }
+    Ok(())
+}
+
+/// Outside doors: rooms that ask, and (`force`: the main body, or a wing in front of it)
+/// always one at the front of the ground floor; on a floor with an attachment at its edge (a
+/// gallery), one onto it.
+fn outside_doors(
+    m: &mut Measurer<'_>,
+    b: &mut Laid<'_, '_>,
+    force: bool,
+    covered: &dyn Fn(i32, i32) -> bool,
+    rng: &Rng,
+) {
+    let ground = b.src.cellars;
+    let shared = b.plan.shared;
+    for (i, f) in b.src.floors.iter().enumerate() {
+        if i < ground {
+            continue;
+        }
+        let gallery = i > ground && f.attach.iter().any(|a| a.at == "floor_edge");
         let mut want: Vec<(usize, Dir)> = Vec::new();
         for (k, rm) in f.rooms.iter().enumerate() {
             let side = match rm.door.as_deref() {
@@ -439,12 +1127,15 @@ fn lay_out<'t>(
                 None => None,
             };
             if let Some(side) = side
-                && (i == 0 || f.gallery)
+                && (i == ground || gallery)
+                && Some(side) != shared
             {
                 want.push((k, side));
             }
         }
-        if (i == 0 && !want.iter().any(|(_, d)| *d == Dir::North)) || (f.gallery && want.is_empty())
+        let fp = &b.plan.floors[i];
+        if (force && i == ground && !want.iter().any(|(_, d)| *d == Dir::North))
+            || (gallery && want.is_empty())
         {
             // The front room with the most floor gets the entrance.
             let best = fp
@@ -452,7 +1143,8 @@ fn lay_out<'t>(
                 .iter()
                 .enumerate()
                 .filter(|(_, rc)| {
-                    outer_door_cell(&plan, rc, Dir::North, &mut rng.fork("probe")).is_some()
+                    outer_door_cell(&b.plan, fp, rc, Dir::North, covered, &mut rng.fork("probe"))
+                        .is_some()
                 })
                 .max_by_key(|(k, rc)| (rc.w() * rc.d(), -(*k as i32)))
                 .map(|(k, _)| k);
@@ -462,8 +1154,9 @@ fn lay_out<'t>(
         }
         for (k, side) in want {
             let mut dr = rng.fork(&format!("door{i}.{k}"));
-            match outer_door_cell(&plan, &fp.rooms[k], side, &mut dr) {
-                Some((x, z)) => fp.doors.push(Door {
+            let fp = &b.plan.floors[i];
+            match outer_door_cell(&b.plan, fp, &fp.rooms[k], side, covered, &mut dr) {
+                Some((x, z)) => b.plan.floors[i].doors.push(Door {
                     x,
                     z,
                     dir: side,
@@ -479,73 +1172,547 @@ fn lay_out<'t>(
                 }
             }
         }
-        plan.floors.push(fp);
     }
-    if plan.floors.len() < floors.len() {
-        return Err(Box::new((shell_only(inst, plan), problem)));
-    }
-    if let Some(p) = problem {
-        return Err(Box::new((shell_only(inst, plan), Some(p))));
-    }
-    // Stairs, one floor to the next.
-    let mut reserved: Vec<BTreeSet<(i32, i32)>> = vec![BTreeSet::new(); plan.floors.len()];
-    let mut keeps: Vec<BTreeSet<(i32, i32)>> = vec![BTreeSet::new(); plan.floors.len()];
-    for (i, fp) in plan.floors.iter().enumerate() {
+    // Door insides stay free on every level.
+    for (i, fp) in b.plan.floors.iter().enumerate() {
         for d in &fp.doors {
             let (dx, dz) = d.dir.step();
             for s in [1, -1] {
                 let (x, z) = (d.x + s * dx, d.z + s * dz);
-                if plan.is_inside(x, z) {
-                    keeps[i].insert((x, z));
+                if b.plan.is_inside(x, z) {
+                    b.keeps[i].insert((x, z));
                 }
             }
         }
     }
-    for i in 0..plan.floors.len().saturating_sub(1) {
+}
+
+/// The stairs from each floor to the next, and the attic with its stair.
+fn stairs_and_attic(
+    m: &mut Measurer<'_>,
+    inst: &Instance,
+    b: &mut Laid<'_, '_>,
+    ladders: bool,
+    rng: &Rng,
+) -> Result<(), Diagnostic> {
+    let n = b.plan.floors.len();
+    // The attic: rooms on the top plate where there is headroom under the roof.
+    if !b.src.roof.rooms.is_empty() {
+        let top = b.plan.wall_top();
+        let heights = shell::roof_heights(&b.plan);
+        let usable: Vec<(i32, i32)> = b
+            .plan
+            .body
+            .cells()
+            .filter(|&(x, z)| {
+                b.plan.is_inside(x, z) && heights.get(&(x, z)).is_some_and(|&h| h >= top + 4)
+            })
+            .collect();
+        let rect = usable.iter().fold(None::<Rect>, |r, &(x, z)| {
+            let c = Rect::new(x, z, x, z);
+            Some(r.map_or(c, |r| r.union(&c)))
+        });
+        let span = b.src.roof.inst.map_or(inst.span, |r| r.span);
+        let Some(rect) = rect.filter(|r| r.cells().all(|c| usable.contains(&c))) else {
+            return Err(Diagnostic::error(
+                span,
+                "there is no headroom under this roof for its rooms",
+            )
+            .note("a wider building (or `kind=\"steep\"`) gives the attic more room"));
+        };
+        let mut r = rng.fork("attic");
+        let fp = split_level(&b.plan, rect, &b.src.roof.rooms, &mut r).map_err(|e| {
+            Diagnostic::error(
+                span,
+                e.unwrap_or_else(|| {
+                    format!(
+                        "the attic's {} rooms don't fit under the roof ({} x {} blocks with headroom)",
+                        b.src.roof.rooms.len(),
+                        rect.w(),
+                        rect.d()
+                    )
+                }),
+            )
+            .note("give the building a larger `size`, or fewer rooms in the roof")
+        })?;
+        for d in &fp.doors {
+            let (dx, dz) = d.dir.step();
+            for s in [1, -1] {
+                b.keeps[n].insert((d.x + s * dx, d.z + s * dz));
+            }
+        }
+        b.plan.attic = Some(fp);
+        // The attic's floor is only its rooms: everything else is under the slope.
+        for c in b.plan.body.cells() {
+            if !rect.contains(c.0, c.1) {
+                b.reserved[n].insert(c);
+            }
+        }
+    }
+    let levels = n + usize::from(b.plan.attic.is_some());
+    for i in 0..levels.saturating_sub(1) {
         let mut r = rng.fork(&format!("stairs{i}"));
-        match stairs(&plan, i, &spec.stairs, &reserved, &keeps, &mut r) {
+        let needs = (room_needs(b.src, i), room_needs(b.src, i + 1));
+        let kind = if ladders {
+            "ladder"
+        } else {
+            b.src.spec.stairs.as_str()
+        };
+        match stairs(
+            &b.plan,
+            i,
+            kind,
+            &b.reserved,
+            &b.keeps,
+            (&needs.0, &needs.1),
+            &mut r,
+        ) {
             Some(st) => {
-                reserved[i].insert(st.approach);
-                keeps[i].insert(st.approach);
+                b.reserved[i].insert(st.approach);
+                b.keeps[i].insert(st.approach);
                 for &c in &st.steps {
-                    reserved[i].insert(c);
-                    reserved[i + 1].insert(c);
+                    b.reserved[i].insert(c);
                 }
-                reserved[i + 1].insert(st.landing);
-                keeps[i + 1].insert(st.landing);
-                plan.stairs.push(st);
+                for c in st.holes(b.plan.story) {
+                    b.reserved[i + 1].insert(c);
+                }
+                // The last step stands in the floor above: kept clear in front of it.
+                if let Some(&last) = st.steps.last() {
+                    b.reserved[i + 1].insert(last);
+                }
+                b.reserved[i + 1].insert(st.landing);
+                b.keeps[i + 1].insert(st.landing);
+                b.plan.stairs.push(st);
             }
             None => {
-                let span = floors[i + 1].floor.map_or(inst.span, |f| f.span);
-                return Err(Box::new((
-                    shell_only(inst, plan),
-                    Some(
-                        Diagnostic::error(
-                            span,
-                            format!("there is no room for stairs up to this floor (floor {} of the building)", i + 2),
-                        )
-                        .note("stairs need a room on both floors with a free run along a wall; give the building a larger `size`, or `stairs=\"ladder\"`"),
+                let span = if i + 1 < n {
+                    b.src.floors[i + 1].floor.map_or(inst.span, |f| f.span)
+                } else {
+                    b.src.roof.inst.map_or(inst.span, |r| r.span)
+                };
+                let _ = &m;
+                return Err(Diagnostic::error(
+                    span,
+                    format!(
+                        "there is no room for stairs up to this {} (level {} of the building)",
+                        if i + 1 < n { "floor" } else { "roof" },
+                        i + 2
                     ),
-                )));
+                )
+                .note("stairs need a room on both floors with a free run along a wall; give the building a larger `size`, or `stairs=\"ladder\"`"));
             }
         }
     }
-    // Furniture in every room.
-    let s = plan.story;
-    let mut floor_items: Vec<Kid<'t>> = Vec::new();
+    Ok(())
+}
+
+/// The floor each room of level `i` needs for its furniture (the attic is level
+/// `floors.len()`).
+fn room_needs(src: &BodySrc<'_>, i: usize) -> Vec<i32> {
+    let rooms = match src.floors.get(i) {
+        Some(f) => &f.rooms,
+        None => &src.roof.rooms,
+    };
+    rooms
+        .iter()
+        .map(|r| {
+            r.items
+                .iter()
+                .map(|i| (i.size.w + 1) * (i.size.d + 1))
+                .sum()
+        })
+        .collect()
+}
+
+/// The windows of a body's outer walls, at irregular spacing (even, for arched ones),
+/// never beside a door, where stairs lean on the wall, where an inner wall meets it, or
+/// where another body covers the wall.
+fn windows(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Window> {
+    let mut no_window: BTreeSet<(i32, i32, usize)> = BTreeSet::new();
+    for (i, fp) in plan.floors.iter().enumerate() {
+        for d in &fp.doors {
+            for k in -1..=1 {
+                let (cx, cz) = d.dir.cw().step();
+                no_window.insert((d.x + k * cx, d.z + k * cz, i));
+            }
+        }
+        for &(x, z) in &fp.walls {
+            for d in Dir::ALL {
+                let (dx, dz) = d.step();
+                no_window.insert((x + dx, z + dz, i));
+            }
+        }
+    }
+    for st in &plan.stairs {
+        for &(x, z) in st.steps.iter().chain([&st.approach, &st.landing]) {
+            for d in Dir::ALL {
+                let (dx, dz) = d.step();
+                no_window.insert((x + dx, z + dz, st.from));
+                no_window.insert((x + dx, z + dz, st.from + 1));
+            }
+        }
+    }
+    if let Some((x, z, _)) = shell::sign_cell(plan) {
+        no_window.insert((x, z, plan.cellars));
+    }
+    let body = plan.body;
+    let outer: BTreeSet<(i32, i32)> = body
+        .cells()
+        .filter(|&(x, z)| plan.is_outer_wall(x, z))
+        .collect();
+    let ring = shell::ring_order(plan, &outer);
+    let is_corner = |x: i32, z: i32| {
+        plan.shape == Shape::Rect
+            && (x == body.x0 || x == body.x1)
+            && (z == body.z0 || z == body.z1)
+    };
+    let out_dir = |x: i32, z: i32| {
+        Dir::ALL.into_iter().find(|d| {
+            let (dx, dz) = d.step();
+            !plan.in_body(x + dx, z + dz)
+        })
+    };
+    let key = Rng::new(plan.key).fork("windows");
+    let mut out = Vec::new();
+    for i in plan.cellars..plan.floors.len() {
+        if plan.floors[i].open_sides {
+            continue;
+        }
+        let y0 = plan.floor_y(i);
+        let mut last: BTreeMap<Dir, i32> = BTreeMap::new();
+        for &(x, z) in &ring {
+            if is_corner(x, z) || no_window.contains(&(x, z, i)) {
+                continue;
+            }
+            let Some(d) = out_dir(x, z) else { continue };
+            let (dx, dz) = d.step();
+            if covered(x + dx, z + dz) || plan.shared == Some(d) {
+                continue;
+            }
+            let pos_along = if d.axis() == "z" { x } else { z };
+            let gap = last.get(&d).map_or(9, |&p| (pos_along - p).abs());
+            let mut r = spot_rng(&key, (x, y0, z), "win");
+            let want = match plan.window_look {
+                WindowLook::Plain => gap >= 2 && r.chance(if gap >= 4 { 0.7 } else { 0.35 }),
+                WindowLook::Arched => gap >= 3 && r.chance(if gap >= 4 { 0.95 } else { 0.6 }),
+                WindowLook::Slit => gap >= 4 && r.chance(0.5),
+            };
+            if !want {
+                continue;
+            }
+            last.insert(d, pos_along);
+            out.push(Window {
+                x,
+                z,
+                floor: i,
+                dir: d,
+            });
+        }
+    }
+    out
+}
+
+/// A mark of a body's shell, in the building's frame.
+struct Mark {
+    name: &'static str,
+    /// The floor it belongs to (windows, doors, floor edges).
+    floor: Option<usize>,
+    origin: (i32, i32, i32),
+    /// Out of the building: the attachment's front faces this way.
+    dir: Dir,
+    cx: MarkCx,
+}
+
+/// The shell's marks: each window, each outside door, the wall runs, the eaves, the ridge,
+/// each floor's edge.
+fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
+    let mut out = Vec::new();
+    let heights = shell::roof_heights(plan);
+    let top = plan.wall_top();
+    let above = |x: i32, z: i32, y: i32| -> i32 {
+        heights
+            .get(&(x, z))
+            .copied()
+            .filter(|&h| h > y)
+            .map_or(99, |h| h - y)
+    };
+    let rows = |_: usize| {
+        if plan.window_look == WindowLook::Arched {
+            (plan.story - 3).max(2)
+        } else if plan.story >= 5 && plan.window_look == WindowLook::Plain {
+            2
+        } else {
+            1
+        }
+    };
+    for w in &plan.windows {
+        let (dx, dz) = w.dir.step();
+        let y = plan.floor_y(w.floor);
+        out.push(Mark {
+            name: "window",
+            floor: Some(w.floor),
+            origin: (w.x + dx, y, w.z + dz),
+            dir: w.dir,
+            cx: MarkCx {
+                w: 1,
+                d: 1,
+                height: rows(w.floor),
+                round: false,
+            },
+        });
+    }
+    for (i, fp) in plan.floors.iter().enumerate() {
+        for d in fp.doors.iter().filter(|d| d.exterior) {
+            let (dx, dz) = d.dir.step();
+            let (ox, oz) = (d.x + dx, d.z + dz);
+            let y = plan.floor_y(i);
+            out.push(Mark {
+                name: "door",
+                floor: Some(i),
+                origin: (ox, y, oz),
+                dir: d.dir,
+                cx: MarkCx {
+                    w: 1,
+                    d: 1,
+                    height: above(ox, oz, y),
+                    round: false,
+                },
+            });
+        }
+    }
+    let b = plan.body;
+    if plan.shape == Shape::Rect {
+        let mut free_sides = Vec::new();
+        for d in Dir::ALL {
+            let (dx, dz) = d.step();
+            let cells: Vec<(i32, i32)> = b
+                .cells()
+                .filter(|&(x, z)| !plan.in_body(x + dx, z + dz))
+                .collect();
+            if plan.shared == Some(d) || cells.iter().any(|&(x, z)| covered(x + dx, z + dz)) {
+                continue;
+            }
+            // From the end on the attachment's left (its -x), seen from outside.
+            let (ox, oz) = match d {
+                Dir::North => (b.x0, b.z0 - 1),
+                Dir::East => (b.x1 + 1, b.z0),
+                Dir::South => (b.x1, b.z1 + 1),
+                Dir::West => (b.x0 - 1, b.z1),
+            };
+            let len = if d.axis() == "z" { b.w() } else { b.d() };
+            let name = match d {
+                Dir::North => "front_wall",
+                Dir::South => "back_wall",
+                Dir::West => "left_wall",
+                Dir::East => "right_wall",
+            };
+            let cx = MarkCx {
+                w: len,
+                d: 1,
+                height: top + 1,
+                round: false,
+            };
+            out.push(Mark {
+                name,
+                floor: None,
+                origin: (ox, 0, oz),
+                dir: d,
+                cx,
+            });
+            if matches!(d, Dir::East | Dir::West) {
+                free_sides.push((ox, oz, d, cx));
+            }
+            // The eaves on the sides the roof comes down to.
+            let eave = match plan.roof {
+                RoofShape::Gable | RoofShape::Steep => (d.axis() == "z") == plan.ridge_x(),
+                RoofShape::Hip | RoofShape::Cone | RoofShape::Spire => true,
+                RoofShape::Shed => d == Dir::North,
+                RoofShape::Flat | RoofShape::None => false,
+            };
+            if eave {
+                out.push(Mark {
+                    name: "eaves",
+                    floor: None,
+                    origin: (ox, plan.roof_base() - 1, oz),
+                    dir: d,
+                    cx: MarkCx {
+                        w: len,
+                        d: 1,
+                        height: 1,
+                        round: false,
+                    },
+                });
+            }
+        }
+        if !free_sides.is_empty() {
+            let mut r = Rng::new(plan.key).fork("side_wall");
+            let (ox, oz, d, cx) = free_sides[r.below(free_sides.len() as u64) as usize];
+            out.push(Mark {
+                name: "side_wall",
+                floor: None,
+                origin: (ox, 0, oz),
+                dir: d,
+                cx,
+            });
+        }
+    }
+    // The ridge: a cell along its top, away from the ends.
+    let peak = b
+        .cells()
+        .filter(|&(x, z)| plan.is_inside(x, z))
+        .filter_map(|c| heights.get(&c).map(|&h| (h, c)))
+        .map(|(h, _)| h)
+        .max();
+    if let Some(peak) = peak {
+        let mut cands: Vec<(i32, i32)> = b
+            .cells()
+            .filter(|&(x, z)| plan.is_inside(x, z) && heights.get(&(x, z)) == Some(&peak))
+            .collect();
+        if cands.len() > 4 {
+            // Not at the very ends of a long ridge.
+            let n = cands.len();
+            cands = cands[n / 6..n - n / 6].to_vec();
+        }
+        let mut r = Rng::new(plan.key).fork("ridge");
+        let (x, z) = cands[r.below(cands.len() as u64) as usize];
+        out.push(Mark {
+            name: "ridge",
+            floor: None,
+            origin: (x, peak + 1, z),
+            dir: Dir::North,
+            cx: MarkCx {
+                w: 1,
+                d: 1,
+                height: peak + 1 - top,
+                round: false,
+            },
+        });
+    }
+    for i in plan.cellars..plan.floors.len() {
+        out.push(Mark {
+            name: "floor_edge",
+            floor: Some(i),
+            origin: (b.x0, plan.floor_y(i), b.z0),
+            dir: Dir::North,
+            cx: MarkCx {
+                w: b.w(),
+                d: b.d(),
+                height: plan.story,
+                round: plan.shape == Shape::Round,
+            },
+        });
+    }
+    out
+}
+
+/// Builds every attachment of a body at each of its marks, into the plan.
+fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark]) {
+    let mut all: Vec<(&Instance, &str, Option<usize>)> = Vec::new();
+    for a in &b.src.attach {
+        all.push((a.inst, &a.at, None));
+    }
+    for a in &b.src.roof.attach {
+        all.push((a.inst, &a.at, None));
+    }
+    for (i, f) in b.src.floors.iter().enumerate() {
+        for a in &f.attach {
+            all.push((a.inst, &a.at, Some(i)));
+        }
+    }
+    for (inst, at, floor) in all {
+        for mk in marks.iter().filter(|mk| {
+            mk.name == at && (floor.is_none() || mk.floor.is_none() || mk.floor == floor)
+        }) {
+            let bx = match &inst.kind {
+                Kind::Vanilla { id, .. } => {
+                    let mut bx = BuildBox::default();
+                    bx.blocks.insert(
+                        (0, 0, 0),
+                        crate::expand::interp::BoxBlock {
+                            block: id.clone(),
+                            span: inst.span,
+                        },
+                    );
+                    bx
+                }
+                _ => match m.late.as_mut() {
+                    Some(late) => {
+                        let (bx, diags) = late(inst, mk.cx);
+                        for d in diags {
+                            m.warn_once(d);
+                        }
+                        bx
+                    }
+                    None => m.builds.boxes.get(&inst.path).cloned().unwrap_or_default(),
+                },
+            };
+            b.plan.attached.push(place_box(&bx, mk));
+        }
+    }
+}
+
+/// An attachment's box turned to face out of its mark and moved there.
+fn place_box(bx: &BuildBox, mk: &Mark) -> Attached {
+    let (rx, rz) = mk.dir.cw().step();
+    let (bx_, bz) = mk.dir.opposite().step();
+    let (ox, oy, oz) = mk.origin;
+    let at = |(x, y, z): (i32, i32, i32)| (ox + x * rx + z * bx_, oy + y, oz + x * rz + z * bz);
+    let turn = Turn::facing(mk.dir.name()).unwrap_or(Turn::NONE);
+    let turned = |b: &str| match BlockState::parse(b) {
+        Ok(s) => {
+            let s = crate::version::block_states::rotate(&s, turn).to_string();
+            s.strip_prefix("minecraft:")
+                .map(str::to_string)
+                .unwrap_or(s)
+        }
+        Err(_) => b.to_string(),
+    };
+    Attached {
+        blocks: bx
+            .blocks
+            .iter()
+            .map(|(&p, b)| (at(p), turned(&b.block)))
+            .collect(),
+        footings: bx
+            .footings
+            .iter()
+            .map(|(&(x, z), (y, b))| {
+                let (px, py, pz) = at((x, *y, z));
+                ((px, pz), py, turned(b))
+            })
+            .collect(),
+        signs: bx.signs.iter().map(|(&p, l)| (at(p), l.clone())).collect(),
+    }
+}
+
+/// Anchors every room's furniture, on every level (the attic last): the rooms' items by
+/// level, and how many things didn't fit.
+fn furnish<'t>(m: &mut Measurer<'_>, b: &Laid<'_, 't>) -> (Vec<(usize, Kid<'t>)>, usize) {
+    let plan = &b.plan;
     let mut missing = 0;
-    for (i, (f, fp)) in floors.iter().zip(&plan.floors).enumerate() {
-        let mut room_kids: Vec<Kid<'t>> = Vec::new();
-        for (rs, rect) in f.rooms.iter().zip(&fp.rooms) {
+    let mut out: Vec<(usize, Kid<'t>)> = Vec::new();
+    let n = plan.floors.len();
+    let mut levels: Vec<(usize, &FloorPlan, &[RoomSrc<'t>])> = plan
+        .floors
+        .iter()
+        .zip(&b.src.floors)
+        .enumerate()
+        .map(|(i, (fp, f))| (i, fp, f.rooms.as_slice()))
+        .collect();
+    if let Some(a) = &plan.attic {
+        levels.push((n, a, b.src.roof.rooms.as_slice()));
+    }
+    for (i, fp, rooms) in levels {
+        for (rs, rect) in rooms.iter().zip(&fp.rooms) {
             let mut space = Space::new(rect.w(), rect.d());
             for (x, z) in rect.cells() {
                 let (lx, lz) = (x - rect.x0, z - rect.z0);
                 if !plan.is_inside(x, z)
-                    || (reserved[i].contains(&(x, z)) && !keeps[i].contains(&(x, z)))
+                    || (b.reserved[i].contains(&(x, z)) && !b.keeps[i].contains(&(x, z)))
                 {
                     space.blocked.push((lx, lz));
                 }
-                if keeps[i].contains(&(x, z)) {
+                if b.keeps[i].contains(&(x, z)) {
                     space.keep.push((lx, lz));
                 }
             }
@@ -569,45 +1736,76 @@ fn lay_out<'t>(
             });
             missing += miss;
             let mut item = Item::container(room, Thing::Container, kids);
+            let h = if i == n { 3 } else { plan.story - 1 };
             item.size = Size3 {
                 w: rect.w(),
-                h: s - 1,
+                h,
                 d: rect.d(),
             };
             item.y0 = 0;
             let item = wrap(&rs.chain, item);
-            room_kids.push(Kid {
-                dx: rect.x0,
-                dy: 0,
-                dz: rect.z0,
-                item,
-            });
+            out.push((
+                i,
+                Kid {
+                    dx: rect.x0,
+                    dy: 0,
+                    dz: rect.z0,
+                    item,
+                },
+            ));
         }
-        let Some(floor) = f.floor else {
-            continue;
+    }
+    (out, missing)
+}
+
+/// A body's levels as items: each `<floor>` (and the `<roof>`, holding the attic's rooms)
+/// a container the size of the footprint, its rooms inside. `kids` come from [`furnish`]
+/// (by level), in the frame before the shift `(sx, sz)`.
+fn level_items<'t>(
+    building: &'t Instance,
+    b: &Laid<'_, 't>,
+    kids: Vec<(usize, Kid<'t>)>,
+    size: (i32, i32),
+    (sx, sz): (i32, i32),
+) -> Vec<Kid<'t>> {
+    let plan = &b.plan;
+    let n = plan.floors.len();
+    let mut by_level: BTreeMap<usize, Vec<Kid<'t>>> = BTreeMap::new();
+    for (lvl, k) in kids {
+        by_level.entry(lvl).or_default().push(Kid {
+            dx: k.dx + sx,
+            dy: 0,
+            dz: k.dz + sz,
+            item: k.item,
+        });
+    }
+    let mut out = Vec::new();
+    for lvl in 0..=n {
+        let (inst, chain) = if lvl < n {
+            let f = &b.src.floors[lvl];
+            (f.floor, &f.chain)
+        } else {
+            (b.src.roof.inst, &b.src.roof.chain)
         };
-        let mut item = Item::container(floor, Thing::Container, room_kids);
+        let Some(inst) = inst else { continue };
+        let rooms = by_level.remove(&lvl).unwrap_or_default();
+        let mut item = Item::container(inst, Thing::Container, rooms);
         item.size = Size3 {
             w: size.0,
-            h: s,
+            h: plan.story,
             d: size.1,
         };
         item.y0 = 0;
-        let mut item = wrap(&f.chain, item);
-        item.at_owner = Some(inst.path.child("shell"));
-        floor_items.push(Kid {
+        let mut item = wrap(chain, item);
+        item.at_owner = Some(building.path.child("shell"));
+        out.push(Kid {
             dx: 0,
-            dy: i as i32 * s,
+            dy: plan.level_y(lvl),
             dz: 0,
             item,
         });
     }
-    let item = assemble(inst, plan, floor_items);
-    if missing > 0 {
-        // The rooms reported what doesn't fit; a building without a `size` grows instead.
-        return Err(Box::new((item, None)));
-    }
-    Ok(item)
+    out
 }
 
 /// Wraps `item` in the component instances around it (innermost last in `chain`).
@@ -633,13 +1831,20 @@ fn wrap<'t>(chain: &[&'t Instance], item: Item<'t>) -> Item<'t> {
 
 /// The building item: its shell first, then its floors.
 fn assemble<'t>(inst: &'t Instance, plan: Plan, floors: Vec<Kid<'t>>) -> Item<'t> {
-    let n = plan.floors.len().max(1) as i32;
-    let roof_h = match plan.roof {
-        RoofShape::None => 0,
-        RoofShape::Flat => 2,
-        _ => plan.body.w().min(plan.body.d()) / 2 + 3,
-    };
-    let h = n * plan.story + roof_h + 1;
+    let mut h = 1;
+    for p in plan.bodies() {
+        let roof_h = shell::roof_heights(p)
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(p.wall_top());
+        h = h.max(roof_h + 2);
+        for a in &p.attached {
+            for ((_, y, _), _) in &a.blocks {
+                h = h.max(y + 2);
+            }
+        }
+    }
     let (w, d) = plan.size;
     let shell = Item {
         inst,
@@ -654,6 +1859,7 @@ fn assemble<'t>(inst: &'t Instance, plan: Plan, floors: Vec<Kid<'t>>) -> Item<'t
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
+        defaults: None,
     };
     let mut kids = vec![Kid {
         dx: 0,
@@ -663,18 +1869,21 @@ fn assemble<'t>(inst: &'t Instance, plan: Plan, floors: Vec<Kid<'t>>) -> Item<'t
     }];
     kids.extend(floors);
     let mut item = Item::container(inst, Thing::Container, kids);
-    item.size = Size3 { w, h, d };
+    item.size = Size3 { w, h: h + 1, d };
     item.y0 = -1;
     item
 }
 
 /// A building that couldn't be laid out: just its shell (so the error has something to show).
-fn shell_only<'t>(inst: &'t Instance, plan: Plan) -> Item<'t> {
+fn shell_only<'t>(inst: &'t Instance, mut plan: Plan) -> Item<'t> {
+    let b = plan.body.grow(plan.overhang.max(1) + APRON);
+    plan.shift(-b.x0, -b.z0);
+    plan.size = (b.w(), b.d());
     assemble(inst, plan, Vec::new())
 }
 
 /// The room (index) of a floor cell, if it is a room's floor (not a wall).
-fn room_at(plan: &Plan, fp: &FloorPlan, x: i32, z: i32) -> Option<usize> {
+fn room_in(plan: &Plan, fp: &FloorPlan, x: i32, z: i32) -> Option<usize> {
     if !plan.is_inside(x, z) {
         return None;
     }
@@ -682,8 +1891,15 @@ fn room_at(plan: &Plan, fp: &FloorPlan, x: i32, z: i32) -> Option<usize> {
 }
 
 /// A cell of the outer wall on `side` of the room, for an outside door: near the room's
-/// middle, with the room's floor just inside it.
-fn outer_door_cell(plan: &Plan, room: &Rect, side: Dir, r: &mut Rng) -> Option<(i32, i32)> {
+/// middle, with the room's floor just inside it, not leading into another body.
+fn outer_door_cell(
+    plan: &Plan,
+    fp: &FloorPlan,
+    room: &Rect,
+    side: Dir,
+    covered: &dyn Fn(i32, i32) -> bool,
+    r: &mut Rng,
+) -> Option<(i32, i32)> {
     let (dx, dz) = side.step();
     let mut cands: Vec<(i64, (i32, i32))> = Vec::new();
     for (x, z) in room.cells() {
@@ -691,7 +1907,10 @@ fn outer_door_cell(plan: &Plan, room: &Rect, side: Dir, r: &mut Rng) -> Option<(
             continue;
         }
         let (wx, wz) = (x + dx, z + dz);
-        if !plan.is_outer_wall(wx, wz) {
+        if !plan.is_outer_wall(wx, wz) || covered(wx + dx, wz + dz) {
+            continue;
+        }
+        if fp.doors.iter().any(|d| (d.x, d.z) == (wx, wz)) {
             continue;
         }
         // Not at a corner of the outline: both neighbours along the wall are wall too.
@@ -755,8 +1974,6 @@ fn split_rec(
     let mut order = idx.to_vec();
     if !cut_x {
         order.sort_by_key(|&i| reqs[i].1);
-    } else {
-        // Across x: rooms keep their order, but street rooms both touch the front anyway.
     }
     let total: i32 = order.iter().map(|&i| reqs[i].0).sum();
     let mut best = (i32::MAX, 1);
@@ -878,21 +2095,29 @@ fn wall_ring(plan: &Plan, room: &Rect) -> Vec<(i32, i32)> {
     out
 }
 
-/// The way up from floor `i`: a flight along a room's walls (or a ladder), on cells free on
-/// both floors.
+/// The way up from level `i` (the top floor's leads into the attic): a flight along a
+/// room's walls, straight in and out with landings where it turns (or a ladder), on cells
+/// free on both levels.
 fn stairs(
     plan: &Plan,
     i: usize,
     kind: &str,
     reserved: &[BTreeSet<(i32, i32)>],
     keeps: &[BTreeSet<(i32, i32)>],
+    needs: (&[i32], &[i32]),
     r: &mut Rng,
 ) -> Option<Stair> {
     let s = plan.story as usize;
-    let (lower, upper) = (&plan.floors[i], &plan.floors[i + 1]);
+    let lower = plan.level(i)?;
+    let upper = plan.level(i + 1)?;
     let free_low = |c: (i32, i32)| !reserved[i].contains(&c);
     let free_up = |c: (i32, i32)| !reserved[i + 1].contains(&c);
     let ladder_only = kind == "ladder";
+    // A round room's walls turn all the time: more landings there.
+    let max_landings = match plan.shape {
+        Shape::Round => 2 * MAX_LANDINGS,
+        Shape::Rect => MAX_LANDINGS,
+    };
     let mut best: Option<(i64, Stair)> = None;
     if !ladder_only {
         for (ri, room) in lower.rooms.iter().enumerate() {
@@ -906,30 +2131,74 @@ fn stairs(
                     let at = |k: usize| {
                         ring[((start as i64 + dir * k as i64).rem_euclid(n as i64)) as usize]
                     };
-                    let path: Vec<(i32, i32)> = (0..s + 2).map(at).collect();
-                    let distinct: BTreeSet<_> = path.iter().collect();
-                    if distinct.len() != path.len()
-                        || path
-                            .windows(2)
-                            .any(|w| (w[0].0 - w[1].0).abs() + (w[0].1 - w[1].1).abs() != 1)
-                    {
+                    // Walk round until `s` steps: cells where the path turns are landings.
+                    let mut path: Vec<(i32, i32)> = vec![at(0), at(1)];
+                    let mut rises = 0;
+                    let mut k = 1;
+                    let mut ok = true;
+                    while rises < s {
+                        // At most a few landings: a flight that winds on and on would fill the
+                        // room (a ladder does instead).
+                        if k + 1 >= n || k > s + max_landings {
+                            ok = false;
+                            break;
+                        }
+                        let (a, b, c) = (at(k - 1), at(k), at(k + 1));
+                        if (b.0 - a.0).abs() + (b.1 - a.1).abs() != 1
+                            || (c.0 - b.0).abs() + (c.1 - b.1).abs() != 1
+                        {
+                            ok = false;
+                            break;
+                        }
+                        let turn = (b.0 - a.0, b.1 - a.1) != (c.0 - b.0, c.1 - b.1);
+                        if !turn {
+                            rises += 1;
+                        } else if k == 1 {
+                            // Straight onto the first step (and so off the last: a step
+                            // goes on the way it came).
+                            ok = false;
+                            break;
+                        }
+                        path.push(c);
+                        k += 1;
+                    }
+                    if !ok {
                         continue;
                     }
-                    let (approach, steps, landing) = (path[0], &path[1..=s], path[s + 1]);
-                    let low_ok = path[..=s]
+                    let distinct: BTreeSet<_> = path.iter().collect();
+                    if distinct.len() != path.len() {
+                        continue;
+                    }
+                    let m = path.len();
+                    let (approach, steps, landing) = (path[0], &path[1..m - 1], path[m - 1]);
+                    let st = Stair {
+                        from: i,
+                        kind: StairKind::Flight,
+                        approach,
+                        steps: steps.to_vec(),
+                        landing,
+                        wall: Dir::North,
+                    };
+                    let holes: BTreeSet<(i32, i32)> = st.holes(plan.story).into_iter().collect();
+                    let last = steps[steps.len() - 1];
+                    let low_ok = path[..m - 1]
                         .iter()
-                        .all(|&c| room_at(plan, lower, c.0, c.1) == Some(ri) && free_low(c))
+                        .all(|&c| room_in(plan, lower, c.0, c.1) == Some(ri) && free_low(c))
                         && steps.iter().all(|c| !keeps[i].contains(c));
-                    let up_room = room_at(plan, upper, landing.0, landing.1);
+                    let up_room = room_in(plan, upper, landing.0, landing.1);
                     let up_ok = up_room.is_some()
-                        && path[1..]
+                        && holes
                             .iter()
-                            .all(|&c| room_at(plan, upper, c.0, c.1) == up_room && free_up(c))
-                        && steps.iter().all(|c| !keeps[i + 1].contains(c));
+                            .chain([&last, &landing])
+                            .all(|&c| room_in(plan, upper, c.0, c.1) == up_room && free_up(c))
+                        && holes
+                            .iter()
+                            .chain([&last])
+                            .all(|c| !keeps[i + 1].contains(c));
                     if !low_ok || !up_ok {
                         continue;
                     }
-                    // Prefer flights against the outer walls, towards the back, away from doors.
+                    // Prefer flights against the outer walls, towards the back, few turns.
                     let outer = steps
                         .iter()
                         .filter(|&&(x, z)| {
@@ -940,19 +2209,15 @@ fn stairs(
                         })
                         .count() as i64;
                     let back: i64 = steps.iter().map(|c| i64::from(c.1)).sum();
-                    let score = -outer * 100 - back * 3 + r.below(40) as i64;
+                    let turns = (steps.len() - s) as i64;
+                    // And in rooms with little furniture to fit (a landing, a hall).
+                    let crowd = (needs.0.get(ri).copied().unwrap_or(0)
+                        + up_room.and_then(|u| needs.1.get(u).copied()).unwrap_or(0))
+                        as i64
+                        * 6;
+                    let score = -outer * 100 - back * 3 + turns * 60 + crowd + r.below(40) as i64;
                     if best.as_ref().is_none_or(|(b, _)| score < *b) {
-                        best = Some((
-                            score,
-                            Stair {
-                                from: i,
-                                kind: StairKind::Flight,
-                                approach,
-                                steps: steps.to_vec(),
-                                landing,
-                                wall: Dir::North,
-                            },
-                        ));
+                        best = Some((score, st));
                     }
                 }
             }
@@ -962,10 +2227,10 @@ fn stairs(
         // A ladder on an outer wall.
         for (ri, room) in lower.rooms.iter().enumerate() {
             for c in room.cells() {
-                if room_at(plan, lower, c.0, c.1) != Some(ri) || !free_low(c) || !free_up(c) {
+                if room_in(plan, lower, c.0, c.1) != Some(ri) || !free_low(c) || !free_up(c) {
                     continue;
                 }
-                let Some(up) = room_at(plan, upper, c.0, c.1) else {
+                let Some(up) = room_in(plan, upper, c.0, c.1) else {
                     continue;
                 };
                 for wall in Dir::ALL {
@@ -974,8 +2239,8 @@ fn stairs(
                         continue;
                     }
                     let a = (c.0 - dx, c.1 - dz);
-                    if room_at(plan, lower, a.0, a.1) != Some(ri)
-                        || room_at(plan, upper, a.0, a.1) != Some(up)
+                    if room_in(plan, lower, a.0, a.1) != Some(ri)
+                        || room_in(plan, upper, a.0, a.1) != Some(up)
                         || !free_low(a)
                         || !free_up(a)
                         || keeps[i].contains(&c)
@@ -1006,7 +2271,7 @@ fn stairs(
 
 /// Puts every building's floor at the level that disturbs the ground least: the upper
 /// quartile of the ground under its walls (so a little foundation shows on the low side
-/// instead of digging into the high side), plus its `lift`; on `stilts`, above the highest
+/// instead of digging into the high side), plus its `lift`; on stilts, above the highest
 /// ground under it. Moves the building and everything in it.
 pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
     let shell = p.children.iter().find_map(|c| match &c.thing {
@@ -1016,9 +2281,14 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
     if let Some((plan, min, turn)) = shell {
         let (w0, d0) = plan.size;
         let mut hs: Vec<i32> = plan
-            .body
-            .cells()
-            .filter(|&(x, z)| plan.in_body(x, z))
+            .bodies()
+            .iter()
+            .flat_map(|b| {
+                b.body
+                    .cells()
+                    .filter(|&(x, z)| b.in_body(x, z))
+                    .collect::<Vec<_>>()
+            })
             .map(|(x, z)| {
                 let (cx, cz) = turn.cell(x, z, w0, d0);
                 ground.stand_y(min.x + cx, min.z + cz)

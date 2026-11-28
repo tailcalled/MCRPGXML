@@ -45,7 +45,8 @@ fn with_layout(src: &str, seed: u64, ground: &dyn Ground, f: impl FnOnce(&Layout
     let initial = Initial::new(&root);
     let builds = crate::build::run(&checked, exp.bags, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
-    let l = layout(&root, &builds, &initial, ground, seed).expect("a map");
+    let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, ground, seed, &mut late).expect("a map");
     let errors: Vec<String> = l
         .diagnostics
         .iter()
@@ -150,17 +151,19 @@ fn check_plan(plan: &Plan) {
         };
         assert!(in_room(lo, st.approach) && in_room(hi, st.landing));
         for &c in &st.steps {
-            assert!(
-                in_room(lo, c) && in_room(hi, c),
-                "stairs stand in rooms on both floors"
-            );
+            assert!(in_room(lo, c), "stairs stand in a room");
+        }
+        for c in st.holes(plan.story) {
+            assert!(in_room(hi, c), "the hole above the stairs is in a room");
         }
         if st.kind == StairKind::Flight {
+            let rises = st.rises();
             assert_eq!(
-                st.steps.len() as i32,
-                plan.story,
+                rises.last().map(|r| r.0),
+                Some(plan.story),
                 "one step per block of height"
             );
+            assert!(rises[0].1.is_some(), "the flight starts with a step");
             let path: Vec<(i32, i32)> = std::iter::once(st.approach)
                 .chain(st.steps.iter().copied())
                 .chain(std::iter::once(st.landing))
@@ -181,8 +184,8 @@ const TOWN: &str = "component m() { <map title=\"t\"><area>\
     <cottage residents={2}/>\
     <tavern/>\
     <tower radius={4} floors={4}/>\
-    <house><floor><room door=\"street\" weight={3}/><storeroom door=\"yard\"/><study/></floor>\
-    <floor><bedroom/><bedroom/><bedroom/></floor><floor><room/></floor></house>\
+    <building><floor><room door=\"street\" weight={3}/><storeroom door=\"yard\"/><study/></floor>\
+    <floor><bedroom/><bedroom/><bedroom/></floor><floor><room/></floor></building>\
     </area></map> }";
 
 #[test]

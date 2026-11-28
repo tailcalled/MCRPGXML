@@ -1,7 +1,8 @@
 // Shared library for The Last Lamplighter.
 // A file sees only what it declares and what it imports itself (imports are per file).
 
-import "std/places.rml";   // the wayshrine's plaza and bench
+import "std/places.rml";      // the wayshrine's plaza and bench
+import "std/buildings.rml";   // the ruined chapel
 
 // ===================== Properties =====================
 // An inherited property can be set as an attribute on any element and flows down the tree into
@@ -233,4 +234,33 @@ component dead_orchard(trees: int = 6~9) {
         </group>
         <murk_shade count={2} respawn={30s}/>
     </fenced>
+}
+
+// ===================== Parts of this map =====================
+
+// A chapel long abandoned: worn, mossy, its roof fallen in in places.
+component ruined_chapel(children: [Prop | Entity] = []) {
+    <chapel wear={if wear > 0.75 { wear } else { 0.8 }} moss={if moss > 0.5 { moss } else { 0.6 }}>
+        {children}
+    </chapel>
+}
+
+// A valve wheel on a pipe.
+component valve_wheel() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, "copper_block");
+        box.set(0, 1, 0, "lightning_rod[facing=up]");
+        box.set(0, 0, -1, "lever[face=wall,facing=north]");
+    }
+}
+
+// A run of copper pipe along a wall, `count` blocks.
+component pipe_run(count: int = 3) -> Prop {
+    fn build(box: Box) {
+        for x in 0..count * 2 {
+            box.set(x, 2, 0, "lightning_rod[facing=east]");
+        }
+        box.set(0, 0, 0, "copper_block");
+        box.set(0, 1, 0, "lightning_rod[facing=up]");
+    }
 }

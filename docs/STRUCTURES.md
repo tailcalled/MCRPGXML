@@ -46,7 +46,7 @@ stand `behind` it), `desk`, `hearth`, `forge`, `anvil_stand`, `candle_cluster`, 
 **`std/places.rml`**: `village(walls, children)`, `square(size, surface, children)` and
 `plaza(size, surface, shape, children)` (paved; their children are anchored on them), `well`,
 `bench`, `signpost` and `milestone` (text children on a sign), `notice_board` with `notice`s,
-`gate(locked, width)`, `fence_line`, `plaque`, `valve_wheel`, `pipe_run`.
+`gate(locked, width)`, `fence_line`, `plaque`.
 
 ## Writing a building component
 

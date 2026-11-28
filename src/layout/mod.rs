@@ -135,6 +135,9 @@ pub struct Item<'t> {
     /// Placed at a `box.mark` of this `build` prop (`at="hearth"`): it may stand inside the
     /// prop's footprint.
     pub at_owner: Option<Path>,
+    /// The `contents` group it came out of, whose placement attributes are its defaults
+    /// (`<group at="behind">{children}</group>`: docs/LAYOUT.md, question 6).
+    pub defaults: Option<&'t Instance>,
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +157,7 @@ impl<'t> Item<'t> {
             loose: matches!(thing, Thing::Block | Thing::Built | Thing::Entity),
             turn: Turn::NONE,
             at_owner: None,
+            defaults: None,
             thing,
             size,
             y0,
@@ -178,6 +182,7 @@ impl<'t> Item<'t> {
             turn: Turn::NONE,
             loose: false,
             at_owner: None,
+            defaults: None,
         }
     }
 
@@ -382,7 +387,22 @@ pub(crate) struct Measurer<'c> {
     /// Whether [`Measurer::two_pass`] may take its second pass (off only in a test that
     /// checks the examples don't need one).
     pub(super) second_pass: bool,
+    /// Runs an attachment's `build` at a mark of a building's shell (docs/STRUCTURES.md,
+    /// "Attachments"); without it, attachments use their build-stage box.
+    pub(super) late: Option<&'c mut LateBuild<'c>>,
+    /// Inside `<stilts height=...>`: the buildings stand on posts this high.
+    pub(super) stilts: Option<i32>,
 }
+
+/// Runs a `build` at an attachment's mark: the box, and its diagnostics.
+pub type LateBuild<'c> = dyn FnMut(
+        &Instance,
+        crate::expand::interp::MarkCx,
+    ) -> (crate::expand::interp::BuildBox, Vec<Diagnostic>)
+    + 'c;
+
+/// The placement attributes a `contents` group passes on to its children as defaults.
+const PLACEMENT: [&str; 4] = ["at", "side", "facing", "along"];
 
 /// Elements that take no space (LANGUAGE.md §8: "Non-spatial elements take no space").
 pub(super) const NON_SPATIAL: [&str; 7] =
@@ -401,6 +421,8 @@ impl<'c> Measurer<'c> {
             decided: Vec::new(),
             keep: BTreeMap::new(),
             second_pass: true,
+            late: None,
+            stilts: None,
         }
     }
 
@@ -470,6 +492,18 @@ impl<'c> Measurer<'c> {
                 vec![self.two_pass(inst, kids, |m, kids| cluster::cluster(m, inst, kids))]
             }
             Kind::Native(n) if n == "building" => vec![building::measure(self, inst)],
+            Kind::Native(n) if n == "stilts" => {
+                // The buildings inside stand on posts (`building::measure` reads it).
+                let h = self.attrs.int(inst, "height").unwrap_or(3);
+                let before = self.stilts.replace(h);
+                let kids = self.children_items(inst);
+                self.stilts = before;
+                if kids.is_empty() {
+                    return Vec::new();
+                }
+                let kids = self.two_pass(inst, kids, |m, kids| m.packed(inst, None, kids));
+                vec![Item::container(inst, Thing::Container, kids)]
+            }
             Kind::Native(n) if n == "area" || n == "map" => {
                 let kids = self.children_items(inst);
                 vec![self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))]
@@ -480,7 +514,14 @@ impl<'c> Measurer<'c> {
                     .text(inst, "layout")
                     .unwrap_or_else(|| spots::default_layout(n).to_string());
                 if layout == "contents" {
-                    return self.children_items(inst);
+                    // Its placement attributes are its children's defaults.
+                    let mut items = self.children_items(inst);
+                    if PLACEMENT.iter().any(|a| inst.attr(a).is_some()) {
+                        for i in &mut items {
+                            i.defaults.get_or_insert(inst);
+                        }
+                    }
+                    return items;
                 }
                 let kids = self.children_items(inst);
                 if kids.is_empty() {
@@ -649,6 +690,7 @@ impl<'c> Measurer<'c> {
                     turn: Turn::NONE,
                     loose: false,
                     at_owner: None,
+                    defaults: None,
                 }]
             }
         }
@@ -716,10 +758,11 @@ impl<'c> Measurer<'c> {
                 [k] if matches!(it.inst.kind, Kind::Component { .. } | Kind::Switch) => {
                     it = &k.item
                 }
-                _ => return None,
+                _ => break,
             }
         }
-        None
+        // The `contents` group it came out of sets defaults.
+        item.defaults.and_then(|g| self.attrs.text(g, name))
     }
 
     /// The turn an item gets: `auto` (facing the road, or the parent's front), unless
@@ -1095,17 +1138,31 @@ pub fn layout<'t>(
     ground: &dyn Ground,
     seed: u64,
 ) -> Result<Layout<'t>, Diagnostic> {
-    layout_passes(root, builds, initial, ground, seed, true)
+    layout_passes(root, builds, initial, ground, seed, true, None)
+}
+
+/// [`layout`], building the attachments of buildings at their marks with `late` (see
+/// [`crate::build::attachment_builder`]).
+pub fn layout_with<'t, 'c>(
+    root: &'t Instance,
+    builds: &'c Builds,
+    initial: &'c Initial,
+    ground: &dyn Ground,
+    seed: u64,
+    late: &'c mut LateBuild<'c>,
+) -> Result<Layout<'t>, Diagnostic> {
+    layout_passes(root, builds, initial, ground, seed, true, Some(late))
 }
 
 /// [`layout`], with the second pass for spot-facing children on or off.
-fn layout_passes<'t>(
+fn layout_passes<'t, 'c>(
     root: &'t Instance,
-    builds: &Builds,
-    initial: &Initial,
+    builds: &'c Builds,
+    initial: &'c Initial,
     ground: &dyn Ground,
     seed: u64,
     second_pass: bool,
+    late: Option<&'c mut LateBuild<'c>>,
 ) -> Result<Layout<'t>, Diagnostic> {
     let Some(map) = find_map(root) else {
         return Err(
@@ -1116,6 +1173,7 @@ fn layout_passes<'t>(
     };
     let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
     m.second_pass = second_pass;
+    m.late = late;
     let kids = m.children_items(map);
     let item = route::map(&mut m, map, kids);
     m.finish();

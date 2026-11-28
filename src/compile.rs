@@ -406,13 +406,15 @@ fn compile_on(
     if errors(&diags) {
         return Err(diags);
     }
-    let mut layout = match crate::layout::layout(&root, &builds, &initial, base, seed) {
-        Ok(l) => l,
-        Err(d) => {
-            diags.push(d);
-            return Err(diags);
-        }
-    };
+    let mut late = crate::build::attachment_builder(checked, &builds, &initial);
+    let mut layout =
+        match crate::layout::layout_with(&root, &builds, &initial, base, seed, &mut late) {
+            Ok(l) => l,
+            Err(d) => {
+                diags.push(d);
+                return Err(diags);
+            }
+        };
     diags.extend(layout.diagnostics.iter().cloned());
     if errors(&diags) {
         return Err(diags);

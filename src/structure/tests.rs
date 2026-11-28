@@ -1,7 +1,7 @@
 //! Brushes, block-state fix-ups, styles and the shell, with hand-worked reference values.
 
 use super::brush::{self, RoofShape};
-use super::plan::{Door, FloorPlan, Foundation, Plan, Rect, Shape};
+use super::plan::{Attached, Door, FloorPlan, Foundation, Plan, Rect, Shape, WallLook, WindowLook};
 use super::*;
 use crate::version::registries::RegistryKind;
 
@@ -234,16 +234,21 @@ fn cottage() -> Plan {
                 },
             ],
             open_sides: false,
-            gallery: false,
         }],
+        cellars: 0,
         stairs: Vec::new(),
         roof: RoofShape::Gable,
+        attic: None,
         overhang: 1,
         foundation: Foundation::Auto,
         lift: 0,
-        chimney: true,
-        lean_to: Some(Dir::East),
+        walls: WallLook::Auto,
+        window_look: WindowLook::Plain,
+        windows: Vec::new(),
         sign: Some("The Bell".into()),
+        shared: None,
+        wings: Vec::new(),
+        attached: Vec::new(),
         key: 7,
     }
 }
@@ -251,7 +256,6 @@ fn cottage() -> Plan {
 #[test]
 fn the_shell_stands_on_the_ground_with_its_doors_and_roof() {
     let plan = Plan {
-        lean_to: None,
         size: (11, 12),
         ..cottage()
     };
@@ -300,32 +304,39 @@ fn the_shell_stands_on_the_ground_with_its_doors_and_roof() {
 }
 
 #[test]
-fn lean_to_and_stilts() {
+fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
     let s = Style::default();
+    // An attachment against the east wall: a post in the wall itself (the shell wins), and a
+    // column outside it with a footing down to the ground.
     let plan = Plan {
         size: (14, 12),
+        attached: vec![Attached {
+            blocks: vec![
+                ((9, 0, 6), "gold_block".into()),
+                ((10, 1, 6), "gold_block".into()),
+            ],
+            footings: vec![((10, 6), 1, "gold_block".into())],
+            signs: Vec::new(),
+        }],
         ..cottage()
     };
-    let d = shell::draw(&plan, &s, &|_, _| 0, &key());
+    let d = shell::draw(&plan, &s, &|_, _| -3, &key());
     all_real(&d.blocks);
-    // The lean-to's roof steps down away from the house, east of the east wall (x 9).
-    let roofs: Vec<i32> = (10..=12)
-        .map(|x| {
-            (0..6)
-                .rev()
-                .find(|&y| {
-                    d.blocks
-                        .get((x, y, 6))
-                        .is_some_and(|s| s.contains("stairs"))
-                })
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(roofs, [3, 2, 1]);
+    assert_ne!(
+        d.blocks.get((9, 0, 6)),
+        Some("gold_block"),
+        "the shell wins"
+    );
+    for y in -4..=1 {
+        assert_eq!(
+            d.blocks.get((10, y, 6)),
+            Some("gold_block"),
+            "the footing at {y}"
+        );
+    }
     // On stilts: posts down to the ground, open between them.
     let plan = Plan {
         foundation: Foundation::Stilts,
-        lean_to: None,
         size: (11, 12),
         ..cottage()
     };
