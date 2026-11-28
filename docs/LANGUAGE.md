@@ -511,3 +511,12 @@ Still open:
 - `<pick>` becomes Jinja-style: `{% pick %} ... {% or weight 3 %} ... {% endpick %}`; each branch
   holds any number of children; `pick:weight` is dropped.
 
+2026-11-29, forwarding attributes (user):
+- A component may end its params with `..rest` and spread it onto **one** element of its markup:
+  `<room weight={weight} {..rest}>`. It is opaque: it can only be spread, never inspected or
+  changed. Forwarding is opt-in, so encapsulation is the default.
+- `rest`'s type is the target element's own params, minus the ones the component declares. It
+  never carries `style` or the other attributes the compiler handles itself (`ref id slot layout
+  side at...`), nor inherited properties: those already apply where the component is placed.
+- `style=` is accepted on **every** element, and is never a param (it's dynamic scoping, not data).
+
