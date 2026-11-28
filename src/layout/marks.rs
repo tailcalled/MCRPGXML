@@ -3,22 +3,18 @@
 //! A spot is a `box.mark` of a `build` prop laid out in the parent (the parent's own build,
 //! for a component with both markup and `fn build`, or a build among its children). The child
 //! stands with its footprint centred on the mark, turned the way the prop is turned (unless it
-//! says `facing`), and may stand inside the prop's footprint. The layout anchors (`center`,
-//! `edge`, `corner`, and `wall`, `behind`, `door`, `floor` for layouts not implemented yet) are
-//! not marks: the parent's layout handles them.
+//! says `facing`), and may stand inside the prop's footprint. The built-in spots a layout
+//! offers itself ([`super::spots`]: an area's `center` or `road_exit`, the `anchor` layout's
+//! `wall`...) are not marks: the parent's layout handles them.
 //!
-//! An unknown mark is an error listing the marks the parent offers; inside a placeholder
-//! (which has no marks until it is defined) it is a warning and the child is placed loosely.
+//! An unknown mark is an error listing the spots the parent offers; inside a placeholder
+//! (which has no spots until it is defined) it is a warning and the child is placed loosely.
 
+use super::spots::{self, Point, Spot};
 use super::{Item, Kid, Measurer, Thing};
 use crate::expand::{Instance, Path};
 use crate::syntax::diag::Diagnostic;
 use crate::world::Turn;
-
-/// `at` values that are layout anchors, not marks.
-pub const ANCHORS: [&str; 7] = [
-    "center", "edge", "corner", "wall", "behind", "door", "floor",
-];
 
 /// A mark, in the frame of the container being laid out.
 struct Mark {
@@ -30,18 +26,58 @@ struct Mark {
     turn: Turn,
 }
 
-/// Splits off the children whose `at` names a mark. In a placeholder (`placeholder` is its
-/// name) they stay with the others, with a warning.
+/// Splits off the children whose `at` names a mark. `spots` are the built-in spots the
+/// parent offers: children at those stay with the others (the layout places them). A
+/// built-in name the parent doesn't offer is a warning (placed as if it had no `at`). In a
+/// placeholder (`placeholder` is its name) children at marks stay too, with a warning.
 pub(super) fn split<'t>(
     m: &mut Measurer<'_>,
+    parent: &Instance,
     items: Vec<Item<'t>>,
+    spots: &[Spot],
     placeholder: Option<&str>,
 ) -> (Vec<Item<'t>>, Vec<(String, Item<'t>)>) {
     let mut rest = Vec::with_capacity(items.len());
     let mut at = Vec::new();
     for item in items {
-        match m.placement(&item, "at") {
-            Some(name) if !ANCHORS.contains(&name.as_str()) => match placeholder {
+        let Some(name) = m.placement(&item, "at") else {
+            rest.push(item);
+            continue;
+        };
+        if spots.iter().any(|s| s.at && s.name == name) {
+            rest.push(item);
+        } else if spots::is_reserved(&name) {
+            // In a placeholder: one warning per placeholder at the end (it may offer the
+            // spot once it is defined with a layout that has it).
+            if let Some(p) = placeholder {
+                m.placeholder_spot(p, &name, parent.span);
+            } else {
+                let offered: Vec<&str> = spots.iter().filter(|s| s.at).map(|s| s.name).collect();
+                let here = if offered.is_empty() {
+                    format!("`{}` offers no built-in spots", parent.tag)
+                } else {
+                    format!("`{}` offers {}", parent.tag, spots::list(offered))
+                };
+                m.warn_once(
+                    Diagnostic::warning(
+                        item.inst.span,
+                        format!(
+                            "`at=\"{name}\"`: `{}` has no spot `{name}`; this is placed as if it had no `at`",
+                            parent.tag
+                        ),
+                    )
+                    .note(format!(
+                        "{here}, and the marks (`box.mark`) of the builds in it"
+                    ))
+                    .note(format!(
+                        "`{name}` is a spot of {}",
+                        spots::offered_by_layouts(&name)
+                    )),
+                );
+            }
+            rest.push(item);
+        } else {
+            match placeholder {
                 Some(p) => {
                     m.warn_once(
                         Diagnostic::warning(
@@ -55,11 +91,18 @@ pub(super) fn split<'t>(
                     rest.push(item);
                 }
                 None => at.push((name, item)),
-            },
-            _ => rest.push(item),
+            }
         }
     }
     (rest, at)
+}
+
+/// The marks of the builds among `kids`, as point spots (for `facing`).
+pub(super) fn points(m: &Measurer<'_>, kids: &[Kid<'_>]) -> Vec<Point> {
+    marks_of(m, kids)
+        .into_iter()
+        .map(|k| Point::cell(&k.name, k.x, k.z))
+        .collect()
 }
 
 /// Every mark of the `build` props in `kids` (in tree order), in the container's frame.
@@ -93,14 +136,16 @@ fn marks_of(m: &Measurer<'_>, kids: &[Kid<'_>]) -> Vec<Mark> {
     out
 }
 
-/// Places the `at` children at their marks among `kids`. `frame` (an area's length and
-/// width) keeps them inside a container that can't grow; otherwise the kids are shifted so
-/// none has a negative offset.
+/// Places the `at` children at their marks among `kids`. `spots` are the parent's built-in
+/// spots (for the "unknown spot" error). `frame` (an area's length and width) keeps them
+/// inside a container that can't grow; otherwise the kids are shifted so none has a negative
+/// offset.
 pub(super) fn place<'t>(
     m: &mut Measurer<'_>,
     parent: &Instance,
     kids: &mut Vec<Kid<'t>>,
     at: Vec<(String, Item<'t>)>,
+    spots: &[Spot],
     frame: Option<(i32, i32)>,
 ) {
     if at.is_empty() {
@@ -124,28 +169,24 @@ pub(super) fn place<'t>(
             );
             d = if offered.is_empty() {
                 d.note(format!(
-                    "`{}` offers no marked spots: none of the `build`s in it calls `box.mark`",
+                    "`{}` offers no marks: none of the `build`s in it calls `box.mark`",
                     parent.tag
                 ))
             } else {
                 d.note(format!(
-                    "`{}` offers: {}",
+                    "`{}` offers the marks {}",
                     parent.tag,
-                    offered
-                        .iter()
-                        .map(|n| format!("`{n}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    spots::list(offered)
                 ))
             };
-            m.diags.push(d.note(format!(
-                "`at` also takes the layout anchors {}",
-                ANCHORS[..3]
-                    .iter()
-                    .map(|n| format!("`{n}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
+            let builtin: Vec<&str> = spots.iter().filter(|s| s.at).map(|s| s.name).collect();
+            if !builtin.is_empty() {
+                d = d.note(format!(
+                    "`at` here also takes the built-in spots {}",
+                    spots::list(builtin)
+                ));
+            }
+            m.diags.push(d);
             continue;
         };
         if found.len() > 1 && !found.iter().all(|k| k.owner == mark.owner) {

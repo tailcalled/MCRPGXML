@@ -38,19 +38,24 @@ where this file and the design disagree, the design wins and this file lists the
   vanilla, component, `<group>`, placeholder); `style` is also a script keyword, so a param
   named `style` gets the parser's keyword error and the checker's fixed-attribute error.
 - **Forwarding** (`..rest`, user decision 2026-11-29; `src/check/rest.rs`). After tags are
-  resolved, each component's `{..rest}` is found: exactly one, of the component's own rest
-  name, not inside a `{% for %}`, not on an element written as a value and not on `<group>`
-  (each an error; a declared rest that is never spread too). `rest`'s type is the target's
-  params minus the component's own, minus `children`, the fixed attributes and placements, and
-  minus what the component writes on the target itself (attributes and slot children); for an
-  item component target it includes `count`, and a component target's own forwarded params
-  chain through (with a cycle guard). A placeholder target forwards anything. At a use, an
-  attribute that is none of the above but one of these is recorded as
-  `AttrTarget::Forwarded` and checked against the target param's type. An attribute the
-  component already writes on its target is an error at the use ("`<locker>` can't take
-  `locked`: it sets `locked` on its `<chest>` itself"); the written one is never silently
-  overridden. A forwarded param without a default is required at the use (and not at the
-  target). Slot children are not forwarded (only attributes); the slot error says so. A
+  resolved, every element with a `{..rest}` is found (any number, inside `{% for %}` too, user
+  decision 2026-11-29 "forwarding follow-up"): of the component's own rest name, not on an
+  element written as a value and not on `<group>` (each an error; a declared rest that is never
+  spread too). Each target's candidates are its params minus the component's own, minus
+  `children`, the fixed attributes and placements; for an item component target they include
+  `count`, and a component target's own forwarded params chain through (with a cycle guard).
+  `rest`'s type is the candidates **every** target has, with the same type; a placeholder
+  target accepts anything (so it doesn't narrow the others; with only placeholder targets,
+  anything is forwarded). At a use, an attribute that is none of the above but one of these is
+  recorded as `AttrTarget::Forwarded` and checked against that type. Each target gets a copy
+  of every forwarded value (expansion sets them on each spreading element). A param some
+  target takes but that can't be forwarded is an error at the use saying why
+  (`Forward::refused`): the component writes it on one of its targets itself, per target
+  ("`<locker>` can't take `locked`: it sets `locked` on its `<chest>` itself"; the written one
+  is never silently overridden); another target doesn't take it ("it forwards its attributes
+  to `<chest>` too, which takes no `main`"); or the targets take it as different types. A
+  forwarded param is required at the use (and not at the targets) when any target requires
+  it. Slot children are not forwarded (only attributes); the slot error says so. A
   misspelt attribute's "did you mean" and the `params_note` include the forwarded params; an
   unknown attribute that is no near-miss stays a placeholder property (one warning), as on any
   element, since the standard properties aren't all declared yet.

@@ -16,7 +16,8 @@
 //! Everything is written facing forward (front at -z); parents turn their children in quarter
 //! turns ([`Item::turned`], [`Turn`]) to face the road or the parent's front, unless `facing`
 //! says otherwise. `at="hearth"` places a child at a `box.mark` of a build in its parent
-//! ([`marks`]). A reactive `{% if %}` reserves its largest case, a reactive build the union of
+//! ([`marks`]); `at` and `facing` also name the built-in spots a layout offers
+//! (`road_exit`, `center`: [`spots`]). A reactive `{% if %}` reserves its largest case, a reactive build the union of
 //! its variants (docs/LAYOUT.md).
 //!
 //! Everything random is keyed by tree path; every search has a hard cap; things that don't fit
@@ -27,9 +28,12 @@ pub mod ground;
 mod marks;
 pub mod pack;
 mod route;
+pub mod spots;
 
 pub use route::ROAD_HALF;
 
+#[cfg(test)]
+mod spot_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -170,8 +174,14 @@ impl<'t> Item<'t> {
     /// turns), every child's offset, and every child, recursively. Leaves keep the composed
     /// turn, which realize applies to block states, `build` boxes, marks and entity yaw.
     pub fn turned(mut self, t: Turn) -> Item<'t> {
+        self.turn_by(t);
+        self
+    }
+
+    /// [`Item::turned`], in place.
+    pub fn turn_by(&mut self, t: Turn) {
         if t == Turn::NONE {
-            return self;
+            return;
         }
         let (w, d) = (self.size.w, self.size.d);
         self.kids = std::mem::take(&mut self.kids)
@@ -188,7 +198,6 @@ impl<'t> Item<'t> {
             .collect();
         (self.size.w, self.size.d) = t.size(w, d);
         self.turn = self.turn.then(t);
-        self
     }
 }
 
@@ -344,6 +353,8 @@ pub(crate) struct Measurer<'c> {
     pub diags: Vec<Diagnostic>,
     /// Layouts packed in rows instead (not implemented yet): name -> (count, first span).
     fallbacks: BTreeMap<String, (usize, Span)>,
+    /// Built-in spots named inside placeholders: placeholder -> (spots, first span).
+    placeholder_spots: BTreeMap<String, (Vec<String>, Span)>,
     /// Warnings already given (source offset and message): a component used many times
     /// warns once.
     warned: std::collections::BTreeSet<(Option<(u32, u32)>, String)>,
@@ -413,16 +424,10 @@ impl<'c> Measurer<'c> {
                 vec![route::area(self, inst, kids)]
             }
             Kind::Native(n) => {
-                let default = match n.as_str() {
-                    "group" => "contents",
-                    "room" => "anchor",
-                    "floor" => "split",
-                    _ => "pack",
-                };
                 let layout = self
                     .attrs
                     .text(inst, "layout")
-                    .unwrap_or_else(|| default.to_string());
+                    .unwrap_or_else(|| spots::default_layout(n).to_string());
                 if layout == "contents" {
                     return self.children_items(inst);
                 }
@@ -501,15 +506,17 @@ impl<'c> Measurer<'c> {
                 if kids.is_empty() && size.is_none() && length.is_none() {
                     return vec![self.marker(inst, name, lines)];
                 }
-                // A placeholder marks no spots: `at="hearth"` inside it is placed loosely.
-                let (kids, at) = marks::split(self, kids, Some(name));
+                // A placeholder has no spots: `at="hearth"` inside it is placed loosely, and
+                // `facing="center"` keeps the automatic direction (warnings).
+                let (kids, at) = marks::split(self, inst, kids, &spots::NONE, Some(name));
                 debug_assert!(at.is_empty());
                 let mut all = vec![self.marker(inst, name, lines)];
                 for k in kids {
                     let t = self.facing(&k, Turn::NONE);
                     all.push(k.turned(t));
                 }
-                let packed = pack::pack(all);
+                let mut packed = pack::pack(all);
+                spots::face(self, inst, &mut packed, &[], &[], Some(name));
                 // A one-block margin, where realize draws the outline.
                 let mut kids: Vec<Kid<'t>> = packed
                     .into_iter()
@@ -626,7 +633,8 @@ impl<'c> Measurer<'c> {
 
     /// The turn an item gets: `auto` (facing the road, or the parent's front), unless
     /// `facing` overrides it. Compass directions are in the parent's frame, which for an
-    /// area's children is the world (areas never turn).
+    /// area's children is the world (areas never turn). A `facing` that names a spot
+    /// (`facing="center"`) gets `auto` here; [`spots::face`] turns it once it is placed.
     pub fn facing(&mut self, item: &Item<'_>, auto: Turn) -> Turn {
         if !item.can_turn() {
             return Turn::NONE;
@@ -637,19 +645,7 @@ impl<'c> Measurer<'c> {
         match f.as_str() {
             "road" => auto,
             "away" => auto.then(Turn::HALF),
-            dir => match Turn::facing(dir) {
-                Some(t) => t,
-                None => {
-                    self.warn_once(
-                        Diagnostic::warning(
-                            item.inst.span,
-                            format!("layout can't face `{dir}`: the automatic direction is used"),
-                        )
-                        .note("`facing` takes `road` (the default), `away`, `north`, `east`, `south` or `west`"),
-                    );
-                    auto
-                }
-            },
+            dir => Turn::facing(dir).unwrap_or(auto),
         }
     }
 
@@ -662,14 +658,16 @@ impl<'c> Measurer<'c> {
         first: Option<Item<'t>>,
         items: Vec<Item<'t>>,
     ) -> Vec<Kid<'t>> {
-        let (items, at) = marks::split(self, items, None);
+        let (items, at) = marks::split(self, inst, items, &spots::MIDDLE, None);
         let mut turned: Vec<Item<'t>> = first.into_iter().collect();
         for k in items {
             let t = self.facing(&k, Turn::NONE);
             turned.push(k.turned(t));
         }
         let mut kids = pack::pack(turned);
-        marks::place(self, inst, &mut kids, at, None);
+        marks::place(self, inst, &mut kids, at, &spots::MIDDLE, None);
+        let points = spots::points(self, &kids, vec![spots::middle(&kids)]);
+        spots::face(self, inst, &mut kids, &spots::MIDDLE, &points, None);
         kids
     }
 
@@ -689,7 +687,8 @@ impl<'c> Measurer<'c> {
     /// A container with a non-route layout. Its children face its front (or their
     /// `facing`); children with `at` naming a mark go to that mark afterwards.
     fn arrange<'t>(&mut self, inst: &'t Instance, layout: &str, kids: Vec<Item<'t>>) -> Item<'t> {
-        let (items, at) = marks::split(self, kids, None);
+        let offered = spots::offered(inst, layout);
+        let (items, at) = marks::split(self, inst, kids, offered, None);
         let mut kids = Vec::with_capacity(items.len());
         for k in items {
             let t = self.facing(&k, Turn::NONE);
@@ -731,7 +730,9 @@ impl<'c> Measurer<'c> {
             }
         };
         let mut placed = placed;
-        marks::place(self, inst, &mut placed, at, None);
+        marks::place(self, inst, &mut placed, at, offered, None);
+        let points = spots::points(self, &placed, vec![spots::middle(&placed)]);
+        spots::face(self, inst, &mut placed, offered, &points, None);
         Item::container(inst, Thing::Container, placed)
     }
 
@@ -744,6 +745,30 @@ impl<'c> Measurer<'c> {
                 )
                 .note("layout v0 implements `route`, `contents`, `scatter`, `grid` and `stack` (docs/LAYOUT.md)"),
             );
+        }
+        for (name, (used, span)) in std::mem::take(&mut self.placeholder_spots) {
+            self.diags.push(
+                Diagnostic::warning(
+                    span,
+                    format!(
+                        "`{name}` is a placeholder (not defined yet), so it offers no spots: its children at (or facing) {} use the automatic place and direction",
+                        spots::list(used.iter().map(String::as_str))
+                    ),
+                )
+                .note(format!("define `{name}` with a layout that offers them (an `<area>` has `center`, `edge`, `corner`, `road_entry`, `road_exit`)")),
+            );
+        }
+    }
+
+    /// Notes a built-in spot named inside a placeholder (one warning per placeholder, at
+    /// the end).
+    pub(super) fn placeholder_spot(&mut self, placeholder: &str, spot: &str, span: Span) {
+        let e = self
+            .placeholder_spots
+            .entry(placeholder.to_string())
+            .or_insert((Vec::new(), span));
+        if !e.0.iter().any(|s| s == spot) {
+            e.0.push(spot.to_string());
         }
     }
 }
@@ -804,6 +829,7 @@ pub fn layout<'t>(
         rng: Rng::new(seed).fork("layout"),
         diags: Vec::new(),
         fallbacks: BTreeMap::new(),
+        placeholder_spots: BTreeMap::new(),
         warned: Default::default(),
     };
     let kids = m.children_items(map);

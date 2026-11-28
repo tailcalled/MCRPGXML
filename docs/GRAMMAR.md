@@ -115,8 +115,8 @@ Like `{% for %}`, a `{% pick %}` can't be a markup root.
 `..rest` and `{..rest}` (user decision 2026-11-29, LANGUAGE.md §5): a component's params may
 end with `..name` (no type, no default; a trailing comma is fine). Anywhere else (`fn`, `on`,
 `native`) it is an error, as is a param after it, a type (`..rest: Room`) or a second one.
-`{..name}` may appear anywhere among an element's attributes, any number of times (the checker
-allows exactly one per component); `{..name}` among the children is an error saying it goes in
+`{..name}` may appear anywhere among an element's attributes, any number of times (a component
+may spread its rest onto any number of elements); `{..name}` among the children is an error saying it goes in
 the tag. Everything else about forwarding (what `rest` carries, where it may be spread) is the
 checker's (CHECKER.md, "Forwarding").
 

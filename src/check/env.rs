@@ -112,13 +112,19 @@ pub struct Comp {
 pub struct RestInfo {
     pub name: String,
     pub span: Span,
-    /// The element with `{..rest}` (the first valid one).
-    pub spread: Option<ElementRef>,
-    /// What that element's tag resolved to.
-    pub target: Option<TagTargetRef>,
+    /// Every element with a valid `{..rest}`, in source order (inside a `{% for %}` too).
+    pub spreads: Vec<RestSpread>,
+}
+
+/// One element a `..rest` is spread onto.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RestSpread {
+    pub el: ElementRef,
+    /// What the element's tag resolved to.
+    pub target: TagTargetRef,
     /// The tag as written (`room`), for messages.
-    pub target_tag: String,
-    /// Params the component writes on the target itself (attributes and slot children):
+    pub tag: String,
+    /// Params the component writes on this target itself (attributes and slot children):
     /// they can't be forwarded too.
     pub written: Vec<String>,
 }
@@ -831,10 +837,7 @@ impl<'a> Checker<'a> {
             RestInfo {
                 name: r.name.name.clone(),
                 span: r.span,
-                spread: None,
-                target: None,
-                target_tag: String::new(),
-                written: Vec::new(),
+                spreads: Vec::new(),
             }
         });
         for m in &c.members {
