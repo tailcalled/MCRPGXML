@@ -50,6 +50,8 @@ const STRONG: f32 = 50.0;
 /// can't be jumped), and up to this much more where the rock juts up.
 const CLIFF_RISE: f32 = 2.0;
 const CLIFF_CRAG: f32 = 9.0;
+/// How far a wetland around a whole area spreads beyond the area's footprint.
+const WETLAND_SPREAD: f32 = 22.0;
 /// No water level marker.
 pub const NO_WATER: i32 = i32::MIN;
 
@@ -274,10 +276,10 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     }
     let k_pool = noise::sub(seed, "pools");
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Wetland) {
-        for_near(&base, lf, 16, |i, x, z| {
-            let sd = rect_sd(lf, x, z);
+        let spread = if lf.wraps_area { WETLAND_SPREAD } else { 0.0 };
+        for_near(&base, lf, 16 + spread as i32, |i, x, z| {
+            let sd = rect_sd(lf, x, z) - spread;
             let a = 1.0 - smoothstep(0.0, 16.0, sd);
-            let _ = k_pool;
             over(&mut tgt, &mut wgt, i, lf.top as f32, a);
         });
     }

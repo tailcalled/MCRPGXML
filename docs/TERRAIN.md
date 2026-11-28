@@ -164,7 +164,8 @@ tests run it on several seeds of a map with every landform, and on the lamplight
   a shared stream. Only IEEE-exact float operations (`+ - * /`, `floor`, `sqrt`); no `sin`/`exp`.
 - Every loop is bounded (fixed sweep counts, BFS over a finite grid with a guard).
 - **Cost**: the lamplighter map (about 640 × 120 blocks of route, 784 × 283 columns with scenery)
-  builds in about 0.45 s in total on this machine (`rmlc build`, release), terrain included; the
+  builds in about 0.45 s in total on this machine (`rmlc build`, release; 1.5 s while a
+  Minecraft server runs beside it), terrain included; the
   whole test suite's terrain tests take about 2 s (optimised test profile). No caching or
   `--quick` switch is needed yet.
 - **Locality**, honestly: the solve is global, but screened (a feature's pull fades over about 40
@@ -209,6 +210,12 @@ tests run it on several seeds of a map with every landform, and on the lamplight
    of entrances.
 4. **Sea stacks as islands**: a real stack stands apart from the shore. That needs the road to end
    at a causeway or bridge to it (a landform-specific road shape).
-5. **Locality** (above): accept that an edit changes the road's climb up to the neighbouring hard
+5. **Fill under a footprint.** Inside a site's footprint the ground is exactly its level: cut
+   on the uphill side, filled with soil on the downhill side, so nothing floats or pokes into a
+   floor even before structures handle it. The rules prefer exposure (a plinth on the downhill
+   side) to moving the ground: a structure can still draw its plinth over the fill, since
+   `natural_y` and `SiteGround::natural_min` say where the natural ground was. Should the
+   terrain leave the downhill gap open instead, once the structure library draws foundations?
+6. **Locality** (above): accept that an edit changes the road's climb up to the neighbouring hard
    landforms, or pin the road's level at area borders (each area gets a fixed entry/exit level,
    at the cost of more climbs)?

@@ -194,7 +194,6 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
     for a in layout.route_areas() {
         areas.push(area_info(a, attrs));
     }
-    // Nested areas (side paths) count as areas too, for biome and ambience.
     let route: Vec<(i32, i32)> = layout.root.road.iter().map(|p| (p.x, p.z)).collect();
     let mut landforms = Vec::new();
     collect(&layout.root, attrs, seed, &mut landforms);
