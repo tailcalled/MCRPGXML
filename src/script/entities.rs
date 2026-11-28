@@ -1,0 +1,1011 @@
+//! Entities at runtime (docs/SCRIPT.md, "Entities"): how scripts name them, their events, and
+//! what is polled to notice those events.
+//!
+//! - **Naming.** Every entity element's entities carry `<ns>.e.<element path>`
+//!   ([`super::names::entity_tag`]). An element with one entity (an NPC, a boss) is
+//!   `@e[tag=...,limit=1]`; one with many (a spawner's mob, [`Compiler::is_template`]) is
+//!   named inside its own handlers only, by the id in its `<ns>.eid` score ([`EntRef::Many`]).
+//!   Commands on an entity run `as` it, `at` it: `execute as <entity> at @s run ...`.
+//! - **`hurt` and `death`** are noticed by a poll every [`WATCH_TICKS`] ticks
+//!   (`sys/ent/watch`, scheduled): it reads each watched entity's health (`<ns>.hp`, in
+//!   hundredths), and a drop since last time is `hurt`, none left is `death` (a dying mob is
+//!   still there for 20 ticks, so the poll can't miss it). The handlers run as the entity.
+//! - **`tick`**: every `tick={1s}` per element, as each of its entities (`sys/ent/tick<n>`).
+//! - **`spawn`**: when the runtime makes the entity (a spawner, `spawn_near`), right after.
+//! - **`enter` / `leave`**: players stepping into or out of an element's box, checked every
+//!   [`REGION_TICKS`] ticks (`sys/regions`); a player inside carries `<ns>.in.<element>`. The
+//!   handlers run as that player.
+//! - **Boss bars** (`bossbar="red"`): `/bossbar`, shown to players within [`BOSSBAR_RADIUS`]
+//!   blocks while the mob is awake, tracking its health.
+//!
+//! Spawners are in [`super::spawners`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::events::Receiver;
+use super::ir::{Inv, Ir, Num};
+use super::lower::{Local, Lx};
+use super::names::{self, Holder};
+use super::{Compiler, HandlerInfo, Unsup};
+use crate::datapack::{Function, ResourceId};
+use crate::expand::{HandlerBinding, Instance, Kind, Path, Value};
+use crate::syntax::ast::{Expr, ExprKind, Registry};
+use crate::version::commands as cmd;
+
+/// How often the health of watched entities is read (`hurt`, `death`, boss bars), in ticks.
+/// A mob can be hurt at most once in 10 ticks (its invulnerability after a hit), and a dying
+/// one stays for 20.
+pub const WATCH_TICKS: u32 = 5;
+/// How often players are checked against the boxes of elements with `enter`/`leave`.
+pub const REGION_TICKS: u32 = 10;
+/// How often entities waiting to be set up (`speed`) are looked for.
+pub const INIT_TICKS: u32 = 20;
+/// Players within this many blocks of a boss see its bar.
+pub const BOSSBAR_RADIUS: u32 = 48;
+
+/// Element events the runtime fires for entities.
+pub const ENTITY_EVENTS: [&str; 4] = ["hurt", "death", "tick", "spawn"];
+/// Element events fired by players moving.
+pub const REGION_EVENTS: [&str; 2] = ["enter", "leave"];
+
+/// How a script names an entity at runtime.
+#[derive(Clone, PartialEq, Debug)]
+pub enum EntRef {
+    /// The element's only entity.
+    One(Path),
+    /// One of the entities of an element with many (a spawner's mob): the one whose
+    /// `<ns>.eid` is in the holder.
+    Many(Path, Holder),
+}
+
+impl EntRef {
+    pub fn path(&self) -> &Path {
+        match self {
+            EntRef::One(p) | EntRef::Many(p, _) => p,
+        }
+    }
+}
+
+/// Where something happens: a fixed spot, or where an entity is now.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Place {
+    Fixed([f64; 3]),
+    Ent(EntRef),
+}
+
+/// What the entity runtime collects while units compile, and builds at the end.
+#[derive(Default, Debug)]
+pub struct EntState {
+    /// Entity elements whose health is polled (`hurt`, `death`, a boss bar, `.alive`).
+    pub watched: BTreeSet<Path>,
+    /// The `on:hurt` / `on:death` / ... dispatch of each element, by (element, event).
+    pub dispatch: BTreeMap<(Path, String), ResourceId>,
+    /// Elements with `on:tick`, by period in ticks.
+    pub ticking: BTreeMap<u32, Vec<Path>>,
+    /// Templates the runtime summons (a spawner's mobs, `spawn_near`): their `.summon`.
+    pub summoned: BTreeSet<Path>,
+    /// Elements needing setup when an entity of theirs appears (`speed`).
+    pub init: BTreeSet<Path>,
+    /// Elements with boss bars: (bar id, colour).
+    pub bossbars: BTreeMap<Path, (String, String)>,
+    /// Elements with `enter`/`leave` bindings.
+    pub regions: Vec<Path>,
+}
+
+impl<'a> Compiler<'a> {
+    // --- what an element is -------------------------------------------------------------------
+
+    /// Whether the node at `p` is a vanilla entity.
+    pub fn is_entity(&self, p: &Path) -> bool {
+        matches!(
+            self.tree.node(p).map(|n| &n.kind),
+            Some(Kind::Vanilla {
+                registry: Registry::Entity,
+                ..
+            })
+        )
+    }
+
+    /// Whether the entity element at `p` has many entities at runtime: a spawner's mob, or one
+    /// a script spawns (`spawn_near`).
+    pub fn is_template(&self, p: &Path) -> bool {
+        self.is_entity(p)
+            && (self
+                .tree
+                .parent_where(p, |n| n.kind == Kind::Native("spawner".into()))
+                .is_some()
+                || (1..p.0.len()).any(|i| super::tree::is_spawned(&Path(p.0[..i].to_vec()))))
+    }
+
+    /// The entity element `p` names: itself, or the entity a component placement is (its
+    /// first entity, for `boss.wake()` written as `warden.boss`...).
+    pub fn entity_of(&self, p: &Path) -> Option<Path> {
+        if self.is_entity(p) {
+            return Some(p.clone());
+        }
+        let n = self.tree.node(p)?;
+        if !matches!(n.kind, Kind::Component { .. }) {
+            return None;
+        }
+        n.walk()
+            .into_iter()
+            .find(|c| {
+                matches!(
+                    c.kind,
+                    Kind::Vanilla {
+                        registry: Registry::Entity,
+                        ..
+                    }
+                )
+            })
+            .map(|c| c.path.clone())
+    }
+
+    /// `@s`'s entity id (in a dispatch running as the entity).
+    pub fn eid_of_self(&self) -> Ir {
+        Ir::Score(
+            Holder {
+                name: "@s".into(),
+                obj: self.names.frame_obj("eid"),
+            },
+            Num::Int,
+        )
+    }
+
+    fn tag_of(&self, p: &Path) -> String {
+        names::entity_tag(&self.names.ns, p)
+    }
+
+    /// The `execute` part selecting the entity (`as ...`, with a test for one of many). A
+    /// dying entity is still selected (its `death` handlers play effects where it fell).
+    pub fn ent_context(&self, r: &EntRef) -> String {
+        match r {
+            EntRef::One(p) => format!("as @e[tag={},limit=1]", self.tag_of(p)),
+            EntRef::Many(p, h) => format!(
+                "as @e[tag={}] if score @s {} = {} {}",
+                self.tag_of(p),
+                self.names.frame_obj("eid"),
+                h.name,
+                h.obj
+            ),
+        }
+    }
+
+    /// `command` run as the entity, at its position.
+    pub fn ent_run(&self, r: &EntRef, command: &str) -> String {
+        format!("execute {} at @s run {command}", self.ent_context(r))
+    }
+
+    /// `command` run where `place` is (as whoever runs it).
+    pub fn at_place(&self, place: &Place, command: &str) -> String {
+        match place {
+            Place::Fixed(p) => format!("execute positioned {} run {command}", cmd::pos(*p)),
+            Place::Ent(r) => format!("execute {} at @s run {command}", self.ent_context(r)),
+        }
+    }
+
+    /// The entity an expression names at runtime.
+    pub fn ent_ref(&self, lx: &Lx<'_>, e: &Expr) -> Result<EntRef, Unsup> {
+        if let ExprKind::Name(n) = &e.kind
+            && let Some(Local::Ent(p, h)) = lx
+                .scope
+                .iter()
+                .rev()
+                .find(|(x, _)| x == &n.name)
+                .map(|(_, l)| l)
+        {
+            return Ok(EntRef::Many(p.clone(), h.clone()));
+        }
+        let p = self.elem_of(lx, e)?;
+        let p = self
+            .entity_of(&p)
+            .ok_or_else(|| Unsup::new(e.span, format!("`{}` as an entity", self.src(e.span))))?;
+        if self.is_template(&p) {
+            return Err(Unsup::new(
+                e.span,
+                format!(
+                    "`{}` (a spawner's mob) outside its own handlers",
+                    self.src(e.span)
+                ),
+            ));
+        }
+        Ok(EntRef::One(p))
+    }
+
+    /// Where an expression is: an entity's live position, else the element's spot.
+    pub fn place_of(&self, lx: &Lx<'_>, e: &Expr) -> Result<Place, Unsup> {
+        if let Ok(r) = self.ent_ref(lx, e) {
+            return Ok(Place::Ent(r));
+        }
+        let p = self.elem_of(lx, e)?;
+        Ok(Place::Fixed(self.tree.center(&p)))
+    }
+
+    /// Where an entity sent to the element `p` stands: a room or floor's middle at its floor, an
+    /// entity's spot, else the road beside the element (buildings and big things are solid).
+    pub fn stand_spot(&self, p: &Path) -> [f64; 3] {
+        let kind = self.tree.node(p).map(|n| n.kind.clone());
+        let roomy = matches!(&kind, Some(Kind::Native(k)) if k == "room" || k == "floor");
+        if (roomy || self.is_entity(p))
+            && let Some((min, s)) = self.tree.own_box(p)
+        {
+            return [
+                f64::from(min.x) + f64::from(s.w) / 2.0,
+                f64::from(min.y),
+                f64::from(min.z) + f64::from(s.d) / 2.0,
+            ];
+        }
+        let r = self.tree.road_spot(p);
+        [f64::from(r.x) + 0.5, f64::from(r.y), f64::from(r.z) + 0.5]
+    }
+
+    /// The room (or floor) an element is in.
+    pub fn room_of(&self, p: &Path) -> Option<Path> {
+        self.tree.parent_where(
+            p,
+            |n| matches!(&n.kind, Kind::Native(k) if k == "room" || k == "floor"),
+        )
+    }
+
+    /// Spots along the inside of a room's edge (a block in from its walls), in a fixed order.
+    pub fn edge_spots(&self, room: &Path) -> Vec<[f64; 3]> {
+        let Some((min, s)) = self.tree.own_box(room) else {
+            return Vec::new();
+        };
+        let (x0, x1) = (min.x + 1, min.x + s.w - 2);
+        let (z0, z1) = (min.z + 1, min.z + s.d - 2);
+        if x1 < x0 || z1 < z0 {
+            return vec![self.stand_spot(room)];
+        }
+        let (xm, zm) = ((x0 + x1) / 2, (z0 + z1) / 2);
+        let mut out: Vec<[f64; 3]> = Vec::new();
+        for (x, z) in [
+            (x0, z0),
+            (xm, z0),
+            (x1, z0),
+            (x1, zm),
+            (x1, z1),
+            (xm, z1),
+            (x0, z1),
+            (x0, zm),
+        ] {
+            let p = [f64::from(x) + 0.5, f64::from(min.y), f64::from(z) + 0.5];
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    // --- fields -------------------------------------------------------------------------------
+
+    /// `x.health`: its health now, rounded down (0 when it isn't there).
+    pub fn health_ir(&self, r: &EntRef) -> Ir {
+        Ir::Inv(Box::new(Inv::Query {
+            context: self.ent_context(r),
+            command: cmd::health(),
+        }))
+    }
+
+    /// `x.alive`: an element's only entity hasn't died (a score the death poll sets, so it
+    /// holds while the entity's chunk is unloaded); one of many is there and not dying.
+    pub fn alive_ir(&mut self, r: &EntRef) -> Ir {
+        match r {
+            EntRef::One(p) => {
+                self.ents.watched.insert(p.clone());
+                let h = self.names.progress(p, "dead");
+                super::ir::not(Ir::Score(h, Num::Bool))
+            }
+            EntRef::Many(..) => Ir::Inv(Box::new(Inv::Test(format!(
+                "{} unless entity @s[tag={}]",
+                self.ent_context(r),
+                self.names.frame_tag("dead")
+            )))),
+        }
+    }
+
+    // --- events -------------------------------------------------------------------------------
+
+    /// Registers an element's entity and region events (from `element_events`): the dispatch
+    /// functions that start the handlers. `false` for an event this module doesn't handle.
+    pub fn entity_events(&mut self, n: &'a Instance) -> Vec<HandlerBinding> {
+        let mut rest = Vec::new();
+        let mut by_event: BTreeMap<String, Vec<HandlerBinding>> = BTreeMap::new();
+        for b in &n.handlers {
+            if ENTITY_EVENTS.contains(&b.event.as_str())
+                || REGION_EVENTS.contains(&b.event.as_str())
+            {
+                by_event.entry(b.event.clone()).or_default().push(b.clone());
+            } else {
+                rest.push(b.clone());
+            }
+        }
+        for (event, bs) in by_event {
+            let is_entity_event = ENTITY_EVENTS.contains(&event.as_str());
+            if is_entity_event && !self.is_entity(&n.path) {
+                for b in &bs {
+                    self.warn(
+                        b.span,
+                        format!("`on:{event}` is an event of entities; this element isn't one"),
+                        Some("this handler never runs (`enter`/`leave` are for rooms, floors and areas)".into()),
+                    );
+                }
+                continue;
+            }
+            if !is_entity_event && self.tree.own_box(&n.path).is_none() {
+                for b in &bs {
+                    self.warn(
+                        b.span,
+                        format!("`on:{event}` on an element that takes no place in the world"),
+                        Some("this handler never runs".into()),
+                    );
+                }
+                continue;
+            }
+            let id = self.dispatch_fn(n, &event, &bs, is_entity_event);
+            self.ents
+                .dispatch
+                .insert((n.path.clone(), event.clone()), id);
+            match event.as_str() {
+                "hurt" | "death" => {
+                    self.ents.watched.insert(n.path.clone());
+                }
+                "tick" => {
+                    let period = match n.attr("tick").map(|a| self.initial.value(&a.value)) {
+                        Some(Value::Duration(t)) if t > 0 => u32::try_from(t).unwrap_or(u32::MAX),
+                        _ => {
+                            self.warn(
+                                bs[0].span,
+                                "`on:tick` without a `tick={...}` period: it runs every second"
+                                    .into(),
+                                Some("write how often, e.g. `tick={2s}`".into()),
+                            );
+                            20
+                        }
+                    };
+                    self.ents
+                        .ticking
+                        .entry(period)
+                        .or_default()
+                        .push(n.path.clone());
+                }
+                "enter" | "leave" if !self.ents.regions.contains(&n.path) => {
+                    self.ents.regions.push(n.path.clone());
+                }
+                _ => {}
+            }
+        }
+        rest
+    }
+
+    /// `<element>.on.<event>`: starts every handler bound to the event, as the entity (entity
+    /// events) or the player (region events) running it.
+    fn dispatch_fn(
+        &mut self,
+        n: &Instance,
+        event: &str,
+        bs: &[HandlerBinding],
+        entity_event: bool,
+    ) -> ResourceId {
+        let elem = names::fn_path(&n.path);
+        let id = self.names.id(&format!("{elem}.on.{event}"));
+        let mut f = Function::new();
+        f.comment(&format!(
+            "`{event}` of <{}> ({}): runs as the {}.",
+            n.tag,
+            self.loc(n.span),
+            if entity_event { "entity" } else { "player" }
+        ));
+        let names = self.names.clone();
+        for b in bs {
+            let r = Receiver::Bound {
+                owner: b.owner.clone(),
+                func: b.func.clone(),
+                firing: n.path.clone(),
+                span: b.span,
+            };
+            match self.receiver_call_as(&r, &[], b.span, entity_event) {
+                Ok((key, args)) => {
+                    f.comment(&format!(
+                        "on:{event}={{{}}}  ({})",
+                        b.func,
+                        self.loc(b.span)
+                    ));
+                    self.start_unit(&names, &mut f, &key, &args, true);
+                    if let Some(u) = self.units.get(&key) {
+                        self.handlers.push(HandlerInfo {
+                            event: event.to_string(),
+                            element: n.path.clone(),
+                            function: u.id.clone(),
+                        });
+                    }
+                }
+                Err(u) => self.warn(
+                    u.span,
+                    format!("{} isn't supported as a handler at runtime yet", u.what),
+                    Some("this handler never runs in the compiled map".into()),
+                ),
+            }
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), f);
+        self.top_level.push(id.clone());
+        id
+    }
+
+    /// The boss bars and speed setups of every entity element (before units compile, so
+    /// `wake()` knows the bars).
+    pub fn entity_setup(&mut self) {
+        let nodes: Vec<&'a Instance> = self.tree.nodes.values().copied().collect();
+        for n in nodes {
+            if !self.is_entity(&n.path) {
+                continue;
+            }
+            let bossbar = n.attr("bossbar").map(|a| self.initial.value(&a.value));
+            let speed = n.attr("speed").map(|a| self.initial.value(&a.value));
+            if let Some(Value::Text(colour)) = bossbar {
+                let colour = if cmd::BOSSBAR_COLOURS.contains(&colour.as_str()) {
+                    colour
+                } else {
+                    let span = n.attr("bossbar").and_then(|a| a.span).unwrap_or(n.span);
+                    self.warn(
+                        span,
+                        format!("`{colour}` isn't a boss bar colour; this one is white"),
+                        Some(format!("colours: {}", cmd::BOSSBAR_COLOURS.join(", "))),
+                    );
+                    "white".into()
+                };
+                let id = self.names.id(&names::fn_path(&n.path)).to_string();
+                self.ents.bossbars.insert(n.path.clone(), (id, colour));
+                self.ents.watched.insert(n.path.clone());
+            }
+            if matches!(speed, Some(Value::Real(_) | Value::Int(_))) {
+                self.ents.init.insert(n.path.clone());
+            }
+        }
+    }
+
+    // --- methods ------------------------------------------------------------------------------
+
+    /// `x.wake()`: AI on, hurtable, its boss bar shown.
+    pub fn wake_cmds(&self, r: &EntRef) -> Vec<String> {
+        let mut out = vec![self.ent_run(r, &cmd::wake_self())];
+        if let Some((id, _)) = self.ents.bossbars.get(r.path()) {
+            out.push(cmd::bossbar_set(id, "visible", "true"));
+        }
+        out
+    }
+
+    /// `x.teleport_to(...)` to one of `spots` (random among several), with its click box.
+    pub fn teleport_cmds(&mut self, r: &EntRef, spots: &[[f64; 3]]) -> Vec<String> {
+        let click = match r {
+            EntRef::One(p) => self
+                .interactions
+                .iter()
+                .find(|i| &i.path == p)
+                .map(|i| i.tag.clone()),
+            EntRef::Many(..) => None,
+        };
+        let one = |c: &Compiler<'_>, at: [f64; 3]| {
+            let mut v = vec![c.ent_run(r, &cmd::tp("@s", at))];
+            if let Some(t) = &click {
+                v.push(cmd::tp(
+                    &format!("@e[type=minecraft:interaction,tag={t}]"),
+                    at,
+                ));
+            }
+            v
+        };
+        match spots {
+            [] => Vec::new(),
+            [at] => one(self, *at),
+            many => {
+                let t = self.names.sys("pick");
+                let mut out = vec![cmd::store_result(
+                    &t.name,
+                    &t.obj,
+                    &cmd::random_value(0, many.len() as i32 - 1),
+                )];
+                for (i, at) in many.iter().enumerate() {
+                    let cond = cmd::matches(&t.name, &t.obj, &i.to_string());
+                    for c in one(self, *at) {
+                        out.push(cmd::when(&cond, &c));
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    // --- the runtime, after every unit is compiled -------------------------------------------
+
+    /// The polls, per-element watch/death/born/init functions, boss bars and their load lines.
+    pub fn entity_runtime(&mut self) {
+        let names = self.names.clone();
+        let mut load = Function::new();
+        let any = !self.ents.watched.is_empty()
+            || !self.ents.ticking.is_empty()
+            || !self.ents.summoned.is_empty()
+            || !self.ents.regions.is_empty()
+            || !self.ents.init.is_empty();
+        if !any {
+            return;
+        }
+        load.comment("Entities (docs/SCRIPT.md, \"Entities\"): ids, health, polls.");
+        for o in ["eid", "hp"] {
+            load.cmd(cmd::objective_add(&names.frame_obj(o)));
+        }
+        self.watch_poll(&mut load);
+        self.tick_polls(&mut load);
+        self.init_poll(&mut load);
+        self.region_poll(&mut load);
+        for p in self.ents.summoned.clone() {
+            self.born_fn(&p);
+        }
+        self.load.extend(&load);
+    }
+
+    fn timer(&mut self, load: &mut Function, path: &str, every: u32, f: &mut Function) {
+        let id = self.names.id(path);
+        f.cmd(cmd::schedule_replace(&id.to_string(), every));
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), std::mem::take(f));
+        load.cmd(cmd::schedule_replace(&id.to_string(), every));
+    }
+
+    /// `sys/ent/watch`: every watched entity's health, as `hurt`, `death` and boss bars.
+    fn watch_poll(&mut self, load: &mut Function) {
+        if self.ents.watched.is_empty() {
+            return;
+        }
+        let dead = self.names.frame_tag("dead");
+        let mut poll = Function::new();
+        poll.comment(&format!(
+            "Every {WATCH_TICKS} ticks: each watched entity's health (hurt, death, boss bars)."
+        ));
+        for (p, (id, colour)) in self.ents.bossbars.clone() {
+            let n = self.tree.node(&p);
+            let name = n
+                .and_then(|n| n.attr("name"))
+                .map(|a| self.initial.value(&a.value));
+            let name = match name {
+                Some(Value::Text(t)) => t,
+                _ => n.map(|n| n.tag.clone()).unwrap_or_default(),
+            };
+            let t = self.names.sys("bar");
+            load.cmd(format!(
+                "execute store success score {} {} run {}",
+                t.name,
+                t.obj,
+                cmd::bossbar_add(&id, &cmd::text_component(&[cmd::TextPart::plain(&name)]))
+            ));
+            let dormant = matches!(
+                n.and_then(|n| n.attr("dormant"))
+                    .map(|a| self.initial.value(&a.value)),
+                Some(Value::Bool(true))
+            );
+            if dormant {
+                load.cmd(cmd::when(
+                    &cmd::matches(&t.name, &t.obj, "1"),
+                    &cmd::bossbar_set(&id, "visible", "false"),
+                ));
+            }
+            load.cmd(cmd::bossbar_set(&id, "color", &colour));
+            if let Some(Value::Int(h)) = n
+                .and_then(|n| n.attr("health"))
+                .map(|a| self.initial.value(&a.value))
+            {
+                load.cmd(cmd::bossbar_set(&id, "max", &(h.max(1) * 100).to_string()));
+            }
+        }
+        for p in self.ents.watched.clone() {
+            let w = self.watch_fn(&p);
+            poll.cmd(format!(
+                "execute as @e[tag={},tag=!{dead}] at @s run {}",
+                self.tag_of(&p),
+                cmd::call(&w.to_string())
+            ));
+        }
+        self.timer(load, "sys/ent/watch", WATCH_TICKS, &mut poll);
+    }
+
+    /// `<element>.watch`, as one of its entities: hurt, boss bar, death.
+    fn watch_fn(&mut self, p: &Path) -> ResourceId {
+        let elem = names::fn_path(p);
+        let id = self.names.id(&format!("{elem}.watch"));
+        let hp = self.names.frame_obj("hp");
+        let now = self.names.sys("hp");
+        let mut f = Function::new();
+        f.comment(&format!(
+            "<{p}>: its health now (hundredths), against the last poll's."
+        ));
+        f.cmd(cmd::store_result(
+            &now.name,
+            &now.obj,
+            &cmd::health_hundredths(),
+        ));
+        let bar = self.ents.bossbars.get(p).cloned();
+        if let Some((bar, _)) = &bar {
+            f.comment("First seen: the boss bar's full value.");
+            f.cmd(format!(
+                "execute {} {} run scoreboard players get {} {}",
+                cmd::unset("@s", &hp),
+                cmd::store_bossbar(bar, "max"),
+                now.name,
+                now.obj
+            ));
+        }
+        f.cmd(cmd::when(
+            &cmd::unset("@s", &hp),
+            &cmd::score_op("@s", &hp, "=", &now.name, &now.obj),
+        ));
+        if let Some(d) = self.ents.dispatch.get(&(p.clone(), "hurt".into())) {
+            f.cmd(cmd::when(
+                &cmd::compare(&now.name, &now.obj, "<", "@s", &hp),
+                &cmd::call(&d.to_string()),
+            ));
+        }
+        f.cmd(cmd::score_op("@s", &hp, "=", &now.name, &now.obj));
+        if let Some((bar, _)) = &bar {
+            f.cmd(format!(
+                "execute {} run scoreboard players get {} {}",
+                cmd::store_bossbar(bar, "value"),
+                now.name,
+                now.obj
+            ));
+            f.cmd(cmd::bossbar_set(
+                bar,
+                "players",
+                &cmd::players_within(BOSSBAR_RADIUS),
+            ));
+        }
+        let died = self.died_fn(p);
+        f.cmd(cmd::when(
+            &cmd::matches(&now.name, &now.obj, "..0"),
+            &cmd::call(&died.to_string()),
+        ));
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), f);
+        id
+    }
+
+    /// `<element>.died`, as one of its entities when its health runs out: marked dead, its
+    /// boss bar hidden, its drops, then the `death` handlers.
+    fn died_fn(&mut self, p: &Path) -> ResourceId {
+        let elem = names::fn_path(p);
+        let id = self.names.id(&format!("{elem}.died"));
+        let mut f = Function::new();
+        f.comment(&format!("<{p}> died."));
+        f.cmd(cmd::tag_add("@s", &self.names.frame_tag("dead")));
+        if !self.is_template(p) {
+            let h = self.names.progress(p, "dead");
+            f.cmd(cmd::score_set(&h.name, &h.obj, 1));
+        }
+        if let Some((bar, _)) = self.ents.bossbars.get(p) {
+            f.cmd(cmd::bossbar_set(bar, "visible", "false"));
+        }
+        for line in self.drops(p) {
+            f.cmd(line);
+        }
+        if let Some(d) = self.ents.dispatch.get(&(p.clone(), "death".into())) {
+            f.cmd(cmd::call(&d.to_string()));
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), f);
+        id
+    }
+
+    /// The element's `<drop>`s, as the dying entity: each item with its `chance`; `share="each"`
+    /// (the default) drops one per player within 32 blocks that only they can pick up,
+    /// `share="one"` a single one.
+    fn drops(&mut self, p: &Path) -> Vec<String> {
+        let Some(n) = self.tree.node(p) else {
+            return Vec::new();
+        };
+        let tag = self.names.frame_tag("drop");
+        let mut out = Vec::new();
+        let mut k = 0;
+        for d in self.initial.children(n) {
+            if d.kind != Kind::Native("drop".into()) {
+                continue;
+            }
+            let chance = match d.attr("chance").map(|a| self.initial.value(&a.value)) {
+                Some(Value::Real(x)) => x.0,
+                Some(Value::Int(i)) => i.saturating_mul(100),
+                _ => 100,
+            };
+            if chance <= 0 {
+                continue;
+            }
+            for item in self.initial.children(d) {
+                let Some(stack) = crate::items::stack(&self.initial, item) else {
+                    continue;
+                };
+                k += 1;
+                let one = matches!(
+                    item.attr("share").map(|a| self.initial.value(&a.value)),
+                    Some(Value::Enum { variant, .. }) if variant == "one"
+                );
+                let summon = cmd::summon_item_here(&stack, &tag);
+                let lines: Vec<String> = if one {
+                    vec![summon, cmd::tag_remove(&format!("@e[tag={tag}]"), &tag)]
+                } else {
+                    // One per player near, owned by them.
+                    let fid = self.names.id(&format!("{}.drop{k}", names::fn_path(p)));
+                    let mut g = Function::new();
+                    g.comment(&format!(
+                        "A drop of <{p}> for this player (where the mob died)."
+                    ));
+                    g.cmd(summon);
+                    g.cmd(cmd::item_owner_self(&format!(
+                        "@e[type=minecraft:item,tag={tag},distance=..2,limit=1]"
+                    )));
+                    g.cmd(cmd::tag_remove(&format!("@e[tag={tag}]"), &tag));
+                    g.cmd(cmd::return_value(1));
+                    self.emit_fn(fid.clone(), g);
+                    vec![format!(
+                        "execute as {} run {}",
+                        cmd::players_within(32),
+                        cmd::call(&fid.to_string())
+                    )]
+                };
+                if chance >= 100 {
+                    out.extend(lines);
+                } else {
+                    let r = self.names.sys("roll");
+                    out.push(cmd::store_result(
+                        &r.name,
+                        &r.obj,
+                        &cmd::random_value(0, 99),
+                    ));
+                    let cond = cmd::matches(&r.name, &r.obj, &format!("..{}", chance - 1));
+                    out.extend(lines.iter().map(|l| cmd::when(&cond, l)));
+                }
+            }
+        }
+        out
+    }
+
+    /// `sys/ent/tick<n>`: `on:tick` of every element with period `n`, as each of its entities.
+    fn tick_polls(&mut self, load: &mut Function) {
+        let dead = self.names.frame_tag("dead");
+        for (period, elems) in self.ents.ticking.clone() {
+            let mut f = Function::new();
+            f.comment(&format!(
+                "Every {period} ticks: `on:tick` of these elements."
+            ));
+            for p in elems {
+                if let Some(d) = self.ents.dispatch.get(&(p.clone(), "tick".into())) {
+                    f.cmd(format!(
+                        "execute as @e[tag={},tag=!{dead}] at @s run {}",
+                        self.tag_of(&p),
+                        cmd::call(&d.to_string())
+                    ));
+                }
+            }
+            self.timer(load, &format!("sys/ent/tick{period}"), period, &mut f);
+        }
+    }
+
+    /// `sys/ent/init`: sets up entities of the initial world (and reactive ones) that wait
+    /// for it (tag `<ns>.init`); spawned ones are set up as they are born.
+    fn init_poll(&mut self, load: &mut Function) {
+        if self.ents.init.is_empty() {
+            return;
+        }
+        let init = crate::realize::init_tag(&self.names.ns);
+        let mut f = Function::new();
+        f.comment(&format!(
+            "Every {INIT_TICKS} ticks: entities waiting to be set up."
+        ));
+        for p in self.ents.init.clone() {
+            let id = self.init_fn(&p);
+            f.cmd(format!(
+                "execute as @e[tag={init},tag={}] run {}",
+                self.tag_of(&p),
+                cmd::call(&id.to_string())
+            ));
+        }
+        self.timer(load, "sys/ent/init", INIT_TICKS, &mut f);
+    }
+
+    /// `<element>.init`, as one of its entities: its speed.
+    fn init_fn(&mut self, p: &Path) -> ResourceId {
+        let id = self.names.id(&format!("{}.init", names::fn_path(p)));
+        if self.out.contains_key(&id) {
+            return id;
+        }
+        let mut f = Function::new();
+        f.comment(&format!("<{p}>: set up as it first appears."));
+        f.cmd(cmd::tag_remove(
+            "@s",
+            &crate::realize::init_tag(&self.names.ns),
+        ));
+        let speed = self
+            .tree
+            .node(p)
+            .and_then(|n| n.attr("speed"))
+            .map(|a| self.initial.value(&a.value));
+        let factor = match speed {
+            Some(Value::Real(x)) => Some(x.0),
+            Some(Value::Int(i)) => Some(i.saturating_mul(100)),
+            _ => None,
+        };
+        if let Some(x) = factor {
+            let m = self.names.id("speed").to_string();
+            f.cmd(cmd::speed_self(&m, x));
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), f);
+        id
+    }
+
+    /// `<template>.summon` (where the command runs: a new entity of the template, born at once)
+    /// and `<template>.born` (as it: id, setup, `spawn` handlers).
+    pub fn summon_id(&mut self, p: &Path) -> ResourceId {
+        self.ents.summoned.insert(p.clone());
+        self.names.id(&format!("{}.summon", names::fn_path(p)))
+    }
+
+    fn born_fn(&mut self, p: &Path) {
+        let Some(n) = self.tree.node(p) else {
+            return;
+        };
+        let elem = names::fn_path(p);
+        let fresh = self.names.frame_tag("fresh");
+        let mut diags = Vec::new();
+        let Some(mut e) = crate::realize::make_entity(
+            &self.initial,
+            n,
+            crate::world::BlockPos::new(0, 0, 0),
+            crate::world::Turn::NONE,
+            0,
+            &self.names.ns,
+            &mut diags,
+        ) else {
+            return;
+        };
+        self.diags.extend(diags);
+        e.tags.push(self.names.frame_tag("mob"));
+        e.tags.push(fresh.clone());
+        // A spawner's mobs carry its tag, and the tags of the reactive `{% if %}`s around it
+        // (so they go when it does).
+        if let Some(sp) = self
+            .tree
+            .parent_where(p, |n| n.kind == Kind::Native("spawner".into()))
+        {
+            e.tags.push(self.spawner_tag(&sp));
+            let within = self.switches.within(&sp);
+            e.tags.extend(self.switch_tags(&within));
+        }
+        let born = self.names.id(&format!("{elem}.born"));
+        let mut f = Function::new();
+        f.comment(&format!(
+            "A new <{}> ({}) where this runs.",
+            n.tag,
+            self.loc(n.span)
+        ));
+        f.cmd(cmd::summon_here(&e));
+        f.cmd(format!(
+            "execute as @e[tag={fresh},distance=..1,limit=1] run {}",
+            cmd::call(&born.to_string())
+        ));
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(self.names.id(&format!("{elem}.summon")), f);
+
+        let mut f = Function::new();
+        f.comment(&format!(
+            "As a new <{}>: its id, its setup, its `spawn` handlers.",
+            n.tag
+        ));
+        f.cmd(cmd::tag_remove("@s", &fresh));
+        let eids = self.names.sys("eids");
+        f.cmd(cmd::score_add(&eids.name, &eids.obj, 1));
+        f.cmd(cmd::score_op(
+            "@s",
+            &self.names.frame_obj("eid"),
+            "=",
+            &eids.name,
+            &eids.obj,
+        ));
+        if self.ents.init.contains(p) {
+            let id = self.init_fn(p);
+            f.cmd(cmd::call(&id.to_string()));
+        }
+        if let Some(d) = self.ents.dispatch.get(&(p.clone(), "spawn".into())) {
+            f.cmd(format!("execute at @s run {}", cmd::call(&d.to_string())));
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(born, f);
+    }
+
+    /// The tag on a spawner's mobs: `<ns>.sp.<spawner path>`.
+    pub fn spawner_tag(&self, sp: &Path) -> String {
+        format!(
+            "{}.sp.{}",
+            self.names.ns,
+            names::fn_path(sp).replace('/', ".")
+        )
+    }
+
+    /// `sys/regions`: players stepping into or out of the boxes of elements with `enter` /
+    /// `leave` handlers.
+    fn region_poll(&mut self, load: &mut Function) {
+        if self.ents.regions.is_empty() {
+            return;
+        }
+        let mut f = Function::new();
+        f.comment(&format!(
+            "Every {REGION_TICKS} ticks: players entering or leaving elements with `enter`/`leave`."
+        ));
+        for p in self.ents.regions.clone() {
+            let Some((min, s)) = self.tree.own_box(&p) else {
+                continue;
+            };
+            let elem = names::fn_path(&p);
+            let inside = format!("{}.in.{}", self.names.ns, elem.replace('/', "."));
+            let lo = [min.x, min.y, min.z];
+            let size = [s.w, s.h, s.d];
+            let names = self.names.clone();
+            let side = |c: &mut Compiler<'_>, what: &str, add: bool| {
+                let id = names.id(&format!("{elem}.{what}"));
+                let mut g = Function::new();
+                g.comment(&format!("A player {what}s <{p}>; runs as them."));
+                g.cmd(if add {
+                    cmd::tag_add("@s", &inside)
+                } else {
+                    cmd::tag_remove("@s", &inside)
+                });
+                if let Some(d) = c.ents.dispatch.get(&(p.clone(), what.to_string())) {
+                    g.cmd(cmd::call(&d.to_string()));
+                }
+                g.cmd(cmd::return_value(1));
+                c.emit_fn(id.clone(), g);
+                id
+            };
+            let enter = side(self, "enter", true);
+            let leave = side(self, "leave", false);
+            f.cmd(format!(
+                "execute {} as {} run {}",
+                cmd::IN_OVERWORLD,
+                cmd::players_in_box(lo, size, &format!(",tag=!{inside}")),
+                cmd::call(&enter.to_string())
+            ));
+            f.cmd(format!(
+                "execute {} as @a[tag={inside}] unless entity @s[{}] run {}",
+                cmd::IN_OVERWORLD,
+                box_args(lo, size),
+                cmd::call(&leave.to_string())
+            ));
+        }
+        self.timer(load, "sys/regions", REGION_TICKS, &mut f);
+    }
+}
+
+/// `x=..,y=..,z=..,dx=..,dy=..,dz=..` for a block box (see [`cmd::players_in_box`]).
+fn box_args(min: [i32; 3], size: [i32; 3]) -> String {
+    let sel = cmd::players_in_box(min, size, "");
+    sel.trim_start_matches("@a[")
+        .trim_end_matches(']')
+        .to_string()
+}
+
+impl Compiler<'_> {
+    /// `party.any(near: x, within: r, holding: item)`: a player within `r` blocks of `x` (holding
+    /// the item in either hand).
+    pub fn any_near_ir(&self, place: &Place, r: u32, holding: Option<&cmd::ItemMatch>) -> Ir {
+        let at = match place {
+            Place::Fixed(p) => format!("positioned {}", cmd::pos(*p)),
+            Place::Ent(e) => format!("{} at @s", self.ent_context(e)),
+        };
+        let test = match holding {
+            None => format!("{at} if entity {}", cmd::players_within(r)),
+            Some(item) => format!(
+                "{at} as {} {}",
+                cmd::players_within(r),
+                cmd::holds_item(&cmd::item_predicate(item))
+            ),
+        };
+        Ir::Inv(Box::new(Inv::Test(test)))
+    }
+}

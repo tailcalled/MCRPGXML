@@ -1210,19 +1210,35 @@ impl<'a> Expander<'a> {
         props: &Props,
         inst: &mut Instance,
     ) {
-        let mut found: Vec<(&'a ast::Expr, ast::NodeId)> = Vec::new();
-        for m in &decl.members {
-            let body = match m {
-                Member::Fn(f) if f.name.name != "build" => &f.body,
-                Member::On(o) => &o.body,
-                _ => continue,
-            };
-            give_args(self.ck, &body.stmts, &mut found);
+        // `give(x)` items under `<instance>/give`, `spawn_near(at, <x/>)` elements under
+        // `<instance>/spawn` (the script compiler spawns their entities).
+        for (parent, which) in [
+            ("give", give_arg as fn(&str) -> Option<usize>),
+            ("spawn", spawn_arg),
+        ] {
+            let mut found: Vec<(&'a ast::Expr, ast::NodeId)> = Vec::new();
+            for m in &decl.members {
+                let body = match m {
+                    Member::Fn(f) if f.name.name != "build" => &f.body,
+                    Member::On(o) => &o.body,
+                    _ => continue,
+                };
+                give_args(self.ck, &body.stmts, which, &mut found);
+            }
+            self.script_elements(found, env, &path.child(parent), props, inst);
         }
-        if found.is_empty() {
-            return;
-        }
-        let parent = path.child("give");
+    }
+
+    /// Expands the elements (or item components) a script names, for [`Self::script_items`].
+    fn script_elements(
+        &mut self,
+        found: Vec<(&'a ast::Expr, ast::NodeId)>,
+        env: &Env<'a>,
+        parent: &Path,
+        props: &Props,
+        inst: &mut Instance,
+    ) {
+        let parent = parent.clone();
         let mut sibs = Siblings::default();
         for (arg, id) in found {
             let item = match &arg.kind {
@@ -1278,26 +1294,40 @@ impl<'a> Expander<'a> {
 /// Adjacent text children become one text node, joined with nothing in between (strings are
 /// verbatim, so long text is written as adjacent strings). A runtime part makes the joined
 /// text runtime. The joined node keeps the first one's path and span.
-/// The item arguments of `Party.give`/`Player.give` calls in `stmts` (any depth), with
-/// their node ids.
+/// The argument of a built-in `name` that is an item to give (`Party.give`/`Player.give`: the
+/// first).
+fn give_arg(name: &str) -> Option<usize> {
+    matches!(name, "Party.give" | "Player.give").then_some(0)
+}
+
+/// The argument of a built-in `name` that is an element to spawn (`spawn_near`: the second).
+fn spawn_arg(name: &str) -> Option<usize> {
+    (name == "spawn_near").then_some(1)
+}
+
+/// The arguments of the built-in calls `which` picks (by name: the argument's position) in
+/// `stmts` (any depth), with their node ids.
 fn give_args<'a>(
     ck: &Checked,
     stmts: &'a [ast::Stmt],
+    which: fn(&str) -> Option<usize>,
     out: &mut Vec<(&'a ast::Expr, ast::NodeId)>,
 ) {
     use ast::{ExprKind, StmtKind};
-    fn expr<'a>(ck: &Checked, e: &'a ast::Expr, out: &mut Vec<(&'a ast::Expr, ast::NodeId)>) {
+    fn expr<'a>(
+        ck: &Checked,
+        e: &'a ast::Expr,
+        which: fn(&str) -> Option<usize>,
+        out: &mut Vec<(&'a ast::Expr, ast::NodeId)>,
+    ) {
         let mut sub: Vec<&'a ast::Expr> = Vec::new();
         match &e.kind {
             ExprKind::Call(callee, args) => {
-                let give = matches!(
-                    ck.table(e.span.file).calls.get(&e.id).map(|c| &c.target),
-                    Some(FnRef::Native(f)) if matches!(
-                        ck.env.native_fns[f.0 as usize].name.as_str(),
-                        "Party.give" | "Player.give"
-                    )
-                );
-                if give && let Some(a) = args.first() {
+                let at = match ck.table(e.span.file).calls.get(&e.id).map(|c| &c.target) {
+                    Some(FnRef::Native(f)) => which(&ck.env.native_fns[f.0 as usize].name),
+                    _ => None,
+                };
+                if let Some(a) = at.and_then(|i| args.get(i)) {
                     out.push((&a.value, a.value.id));
                 }
                 sub.push(callee);
@@ -1309,7 +1339,7 @@ fn give_args<'a>(
             _ => {}
         }
         for x in sub {
-            expr(ck, x, out);
+            expr(ck, x, which, out);
         }
     }
     for s in stmts {
@@ -1320,31 +1350,31 @@ fn give_args<'a>(
             | StmtKind::Wait(e)
             | StmtKind::WaitUntil(e)
             | StmtKind::Fork(e)
-            | StmtKind::Expr(e) => expr(ck, e, out),
+            | StmtKind::Expr(e) => expr(ck, e, which, out),
             StmtKind::If {
                 branches,
                 else_body,
             } => {
                 for (c, b) in branches {
-                    expr(ck, c, out);
-                    give_args(ck, &b.stmts, out);
+                    expr(ck, c, which, out);
+                    give_args(ck, &b.stmts, which, out);
                 }
                 if let Some(b) = else_body {
-                    give_args(ck, &b.stmts, out);
+                    give_args(ck, &b.stmts, which, out);
                 }
             }
             StmtKind::For { iter, body, .. } => {
-                expr(ck, iter, out);
-                give_args(ck, &body.stmts, out);
+                expr(ck, iter, which, out);
+                give_args(ck, &body.stmts, which, out);
             }
             StmtKind::While { cond, body } => {
-                expr(ck, cond, out);
-                give_args(ck, &body.stmts, out);
+                expr(ck, cond, which, out);
+                give_args(ck, &body.stmts, which, out);
             }
-            StmtKind::Parallel(b) | StmtKind::Cutscene(b) => give_args(ck, &b.stmts, out),
+            StmtKind::Parallel(b) | StmtKind::Cutscene(b) => give_args(ck, &b.stmts, which, out),
             StmtKind::Choose(opts) => {
                 for o in opts {
-                    give_args(ck, &o.body.stmts, out);
+                    give_args(ck, &o.body.stmts, which, out);
                 }
             }
             _ => {}

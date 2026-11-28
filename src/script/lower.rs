@@ -63,6 +63,9 @@ pub enum Local {
     Var(super::Holder, Num),
     /// Text known at compile time (a `let` of a constant string).
     Text(String),
+    /// One entity of an element with many (a spawner's mob, in its handler): the element, and
+    /// the score holding which one (its `<ns>.eid`).
+    Ent(Path, super::Holder),
 }
 
 /// What an expression lowers to.
@@ -76,6 +79,10 @@ pub enum RVal {
     Player,
     /// Anything else known at compile time: durations, ids, items, events, `none`.
     Const(Value),
+    /// Players near a place (`party.near(boss, 24)`): its radius.
+    Near(super::entities::Place, u32),
+    /// Spots to choose one of at runtime (`room.random_edge()`).
+    Spots(Vec<[f64; 3]>),
 }
 
 /// Where an expression is lowered: the component instance, the file (for the checker's
@@ -111,7 +118,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Paren(x) => self.elem_of(lx, x),
             ExprKind::Name(n) => match self.name_ref(lx.file, e) {
                 Some(NameRef::Local) => match lx.local(&n.name) {
-                    Some(Local::Elem(p)) => Ok(p.clone()),
+                    Some(Local::Elem(p) | Local::Ent(p, _)) => Ok(p.clone()),
                     _ => Err(not()),
                 },
                 Some(NameRef::Ref(_, r)) => self.tree.ref_node(lx.inst, r).ok_or_else(not),
@@ -131,6 +138,11 @@ impl<'a> Compiler<'a> {
                 Some(NameRef::Step(..)) => {
                     let q = self.elem_of(lx, base)?;
                     self.tree.step(&q, &m.name).ok_or_else(not)
+                }
+                // The room an entity was placed in.
+                Some(NameRef::Native(f)) if f == "Entity.room" => {
+                    let x = self.elem_of(lx, base)?;
+                    self.room_of(&x).ok_or_else(not)
                 }
                 _ => Err(not()),
             },
@@ -228,6 +240,29 @@ impl<'a> Compiler<'a> {
         for (i, (pname, slot)) in unit.params.iter().enumerate() {
             match slot {
                 Slot::Elem => {}
+                // The same entity the caller has (one of a spawner's mobs, in its handler).
+                Slot::Ent(h) => {
+                    let src = by_param
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .and_then(|a| match &a.kind {
+                            ExprKind::Name(n) => match lx.local(&n.name) {
+                                Some(Local::Ent(_, src)) => Some(src.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        });
+                    match src {
+                        Some(src) => out.push((h.clone(), Ir::Score(src, Num::Int))),
+                        None => {
+                            return Err(Unsup::new(
+                                span,
+                                format!("passing `{pname}` (one of a spawner's mobs) from here"),
+                            ));
+                        }
+                    }
+                }
                 Slot::Var(h, num) => {
                     let ir = match by_param.get(i).copied().flatten() {
                         Some(a) => self.num(lx, a)?,
@@ -450,7 +485,7 @@ impl<'a> Compiler<'a> {
     fn lower_name(&mut self, lx: &Lx<'_>, e: &Expr, name: &str) -> Result<RVal, Unsup> {
         match self.name_ref(lx.file, e) {
             Some(NameRef::Local) => match lx.local(name) {
-                Some(Local::Elem(p)) => Ok(RVal::Elem(p.clone())),
+                Some(Local::Elem(p) | Local::Ent(p, _)) => Ok(RVal::Elem(p.clone())),
                 Some(Local::Var(h, n)) => Ok(RVal::Num(Ir::Score(h.clone(), *n))),
                 Some(Local::Text(t)) => Ok(RVal::Text(vec![Piece::Lit(t.clone())])),
                 None => Err(Unsup::new(e.span, format!("the local `{name}`"))),
@@ -544,6 +579,18 @@ impl<'a> Compiler<'a> {
                 let p = self.elem_of(lx, base)?;
                 self.progress_ir(&p, m, e.span).map(RVal::Num)
             }
+            Some(NameRef::Native(full)) if full.starts_with("Entity.") => match m {
+                "health" => {
+                    let r = self.ent_ref(lx, base)?;
+                    Ok(RVal::Num(self.health_ir(&r)))
+                }
+                "alive" => {
+                    let r = self.ent_ref(lx, base)?;
+                    Ok(RVal::Num(self.alive_ir(&r)))
+                }
+                "room" => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+                _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
+            },
             _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
         }
     }
@@ -632,6 +679,61 @@ impl<'a> Compiler<'a> {
                             Some(v) if v >= 100 => Ir::bool(true),
                             _ => Ir::Chance(Box::new(p)),
                         }))
+                    }
+                    "Party.near" => {
+                        let mut by_param: Vec<Option<&Expr>> = vec![None; 2];
+                        for (a, &i) in args.iter().zip(&info.args) {
+                            if let Some(slot) = by_param.get_mut(i) {
+                                *slot = Some(&a.value);
+                            }
+                        }
+                        let at = by_param[0]
+                            .ok_or_else(|| Unsup::new(e.span, "`party.near` without a place"))?;
+                        let place = self.place_of(lx, at)?;
+                        let r = match by_param[1].map(|x| self.num(lx, x)).transpose()? {
+                            Some(Ir::Const(r, Num::Int)) if r > 0 => r as u32,
+                            None => 16,
+                            _ => {
+                                return Err(Unsup::new(e.span, "a radius computed at runtime"));
+                            }
+                        };
+                        Ok(RVal::Near(place, r))
+                    }
+                    "Party.any" => {
+                        let mut by_param: Vec<Option<&Expr>> = vec![None; 3];
+                        for (a, &i) in args.iter().zip(&info.args) {
+                            if let Some(slot) = by_param.get_mut(i) {
+                                *slot = Some(&a.value);
+                            }
+                        }
+                        let at = by_param[0]
+                            .ok_or_else(|| Unsup::new(e.span, "`party.any` without `near`"))?;
+                        let place = self.place_of(lx, at)?;
+                        let r = match by_param[1].map(|x| self.num(lx, x)).transpose()? {
+                            Some(Ir::Const(r, Num::Int)) if r > 0 => r as u32,
+                            _ => {
+                                return Err(Unsup::new(
+                                    e.span,
+                                    "`party.any` without a fixed `within`",
+                                ));
+                            }
+                        };
+                        let holding = match by_param[2] {
+                            Some(h) => match self.lower(lx, h)? {
+                                RVal::Const(Value::None) => None,
+                                RVal::Const(v) => Some(self.item_match(&v, h.span)?),
+                                _ => return Err(Unsup::new(h.span, "an item chosen at runtime")),
+                            },
+                            None => None,
+                        };
+                        Ok(RVal::Num(self.any_near_ir(&place, r, holding.as_ref())))
+                    }
+                    "Room.random_edge" => {
+                        let ExprKind::Member(base, _) = &callee.kind else {
+                            return Err(Unsup::new(e.span, "`random_edge` without a room"));
+                        };
+                        let room = self.elem_of(lx, base)?;
+                        Ok(RVal::Spots(self.edge_spots(&room)))
                     }
                     n if is_item_fn(n) => {
                         let recv = match &callee.kind {

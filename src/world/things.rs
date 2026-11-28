@@ -155,6 +155,39 @@ pub struct Entity {
     pub offers: Vec<Offer>,
     /// A villager's look and job (written with its offers, so the job and the offers stay).
     pub villager: Option<VillagerLook>,
+    /// Mob settings (health, size, effects, pose...); defaults leave the game's own.
+    pub mob: MobTraits,
+}
+
+/// Settings of a living entity, each left to the game when unset.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MobTraits {
+    /// Maximum (and starting) health.
+    pub health: Option<f32>,
+    /// Size multiplier.
+    pub scale: Option<f64>,
+    /// 0 (full knockback) to 1 (none).
+    pub knockback_resistance: Option<f64>,
+    /// Effects it has from the start.
+    pub effects: Vec<MobEffect>,
+    /// A tamable animal sitting (cats, wolves, parrots).
+    pub sitting: bool,
+    pub baby: bool,
+    /// A variant id (`british_shorthair` for a cat), bare or namespaced.
+    pub variant: Option<String>,
+    /// The loot table it drops on death instead of its own (namespaced; one the datapack
+    /// doesn't have drops nothing).
+    pub death_loot: Option<String>,
+}
+
+/// An effect on a mob: `id` (namespaced), `amplifier` (as the game counts: 0 is level I),
+/// `ticks` (`None`: for ever), `hidden` (no particles, no icon).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobEffect {
+    pub id: String,
+    pub amplifier: i32,
+    pub ticks: Option<i32>,
+    pub hidden: bool,
 }
 
 /// One trade a villager offers: what it costs (one or two stacks) and what it gives.
@@ -200,6 +233,7 @@ impl Entity {
             equipment: Vec::new(),
             offers: Vec::new(),
             villager: None,
+            mob: MobTraits::default(),
         }
     }
 
@@ -214,6 +248,21 @@ impl Entity {
     pub fn tagged(mut self, tag: &str) -> Self {
         self.tags.push(tag.to_string());
         self
+    }
+
+    /// Whether it is a mob that can wear and drop equipment (not an interaction box, marker,
+    /// item or display).
+    pub fn mob_like(&self) -> bool {
+        !matches!(
+            self.id.as_str(),
+            "minecraft:interaction"
+                | "minecraft:marker"
+                | "minecraft:item"
+                | "minecraft:armor_stand"
+                | "minecraft:item_display"
+                | "minecraft:block_display"
+                | "minecraft:text_display"
+        )
     }
 
     /// The block the entity's feet are in.

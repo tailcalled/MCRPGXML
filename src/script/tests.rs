@@ -42,9 +42,15 @@ fn map(members: &str, markup: &str) -> String {
     )
 }
 
-/// The compiled map loaded in the interpreter, with one player online.
+/// The compiled map loaded in the interpreter, with the world's entities and one player online.
 fn loaded(c: &Compiled) -> Sim {
     let mut s = Sim::new(&c.pack);
+    for (_, ch) in c.world.chunks() {
+        for e in ch.entities() {
+            let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+            s.add_entity(&e.id, &e.tags, &data);
+        }
+    }
     s.join("alex");
     s.call("m:load", None);
     s
@@ -203,7 +209,7 @@ fn wait_resumes_later_as_the_player_who_started() {
 
 /// Every frame was removed once its call ended (markers and the frame count).
 fn assert_frames_gone(s: &Sim) {
-    assert_eq!(s.live_entities(), 0, "frames left over");
+    assert_eq!(s.living("minecraft:marker").len(), 0, "frames left over");
     assert_eq!(s.score("#sys.frames", "m.var"), Some(0));
 }
 
@@ -673,18 +679,37 @@ fn unsupported_statements_warn_and_are_left_out() {
 }
 
 #[test]
-fn enter_handlers_warn_that_they_never_run() {
+fn entering_and_leaving_an_area_runs_its_handlers_as_the_player() {
     let c = build(&map(
-        "fn go() { }
-    fn hi() { }",
-        "<area length={5} on:enter={hi}/>",
+        "state ins: int = 0;
+    state outs: int = 0;
+    fn go() { }
+    fn hi() { ins += 1; player.actionbar(\"Welcome.\"); }
+    fn bye() { outs += 1; }",
+        "<area ref=\"yard\" length={5} on:enter={hi} on:leave={bye}/>",
     ));
-    let w = warnings(&c);
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let poll = all_lines(&c)
+        .into_iter()
+        .find(|l| l.contains(",dx=") && l.contains("tag=!m.in."))
+        .expect("the region poll");
     assert!(
-        w.iter()
-            .any(|m| m.contains("the `enter` event isn't supported at runtime yet")),
-        "{w:?}"
+        poll.starts_with("execute in minecraft:overworld as @a[x="),
+        "{poll}"
     );
+    let mut s = loaded(&c);
+    // The sim ignores positions: a player online is inside every box.
+    s.run_ticks(u64::from(super::entities::REGION_TICKS));
+    assert_eq!(st(&s, "ins"), Some(1));
+    assert!(
+        s.said().iter().any(|l| l == "alex: Welcome."),
+        "{:?}",
+        s.said()
+    );
+    // Staying inside fires nothing more.
+    s.run_ticks(u64::from(super::entities::REGION_TICKS) * 3);
+    assert_eq!(st(&s, "ins"), Some(1));
+    assert_eq!(st(&s, "outs"), Some(0));
 }
 
 #[test]
@@ -909,7 +934,7 @@ fn script_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(get(&s, "#script_probe.again"), Some(102));
     assert_eq!(get(&s, "#script_probe.gate"), Some(1));
     assert_eq!(get(&s, "#script_probe.par"), Some(222));
-    assert_eq!(s.live_entities(), 0, "every frame removed");
+    assert_eq!(s.living("minecraft:marker").len(), 0, "every frame removed");
 }
 
 // --- items --------------------------------------------------------------------------------
@@ -942,7 +967,7 @@ fn holds_checks_the_hands_and_tells_item_components_from_vanilla_items() {
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     assert!(
         all_lines(&c).iter().any(|l| l.contains(
-            "unless items entity @s weapon.* *[minecraft:custom_data~{rml:{item:\"gem\"}}]"
+            "unless items entity @s[type=minecraft:player] weapon.* *[minecraft:custom_data~{rml:{item:\"gem\"}}]"
         )),
         "{:#?}",
         all_lines(&c)

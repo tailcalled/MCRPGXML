@@ -185,7 +185,15 @@ impl<'a> Compiler<'a> {
                 &want.name,
                 &want.obj,
             ));
+            // Marked dead first, so the entity polls don't take the removal for a death.
+            f.cmd(cmd::tag_add(
+                &format!("@e[tag={}]", names.switch_tag(&sp)),
+                &names.frame_tag("dead"),
+            ));
             for line in cmd::remove_tagged(&names.switch_tag(&sp)) {
+                f.cmd(line);
+            }
+            for line in self.spawner_resets(i) {
                 f.cmd(line);
             }
             for line in self.summons(i) {
@@ -257,6 +265,14 @@ impl<'a> Compiler<'a> {
                 ent.tags.push(t.clone());
             }
             out.push(cmd::when(&guard(self, &e.within), &cmd::summon(&ent)));
+            if self.ents.watched.contains(&p) {
+                // Back again: alive.
+                let dead = names.progress(&p, "dead");
+                out.push(cmd::when(
+                    &guard(self, &e.within),
+                    &cmd::score_reset(&dead.name, &dead.obj),
+                ));
+            }
         }
         let boxes: Vec<_> = self
             .reactive_clicks

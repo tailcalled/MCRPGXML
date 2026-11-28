@@ -56,6 +56,12 @@ fn tag_safe(path: &str) -> String {
     path.replace('/', ".")
 }
 
+/// The tag on every entity of the element at `path` (initial, summoned or spawned):
+/// `<ns>.e.<path with dots>`.
+pub fn entity_tag(ns: &str, path: &Path) -> String {
+    format!("{ns}.e.{}", tag_safe(&fn_path(path)))
+}
+
 /// The naming scheme of one map's datapack.
 #[derive(Clone, Debug)]
 pub struct Names {

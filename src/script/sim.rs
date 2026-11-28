@@ -27,8 +27,11 @@ pub struct Sim {
     pub inventories: Vec<Vec<(String, i32)>>,
     /// Entities: their tags, and whether they still exist (`kill` removes them).
     pub entities: Vec<(BTreeSet<String>, bool)>,
-    /// Each entity's type and the data it was summoned with (markers: no data).
+    /// Each entity's type and the data it was summoned with (markers: no data), plus what
+    /// `data merge` added (appended).
     pub kinds: Vec<(String, String)>,
+    /// Each entity's health (from `Health:..f` in its data, else 20); tests hurt them.
+    pub health: Vec<f64>,
     pub log: Vec<String>,
     /// (due tick, function).
     pub scheduled: Vec<(u64, String)>,
@@ -86,15 +89,23 @@ impl Sim {
         self.left.insert(player);
     }
 
-    /// Entities that exist now.
-    pub fn live_entities(&self) -> usize {
-        self.entities.iter().filter(|(_, alive)| *alive).count()
-    }
-
     /// Adds an entity that is in the world from the start (as realize drew it).
     pub fn add_entity(&mut self, ty: &str, tags: &[String], data: &str) {
         self.entities.push((tags.iter().cloned().collect(), true));
         self.kinds.push((ty.to_string(), data.to_string()));
+        self.health.push(health_in(data));
+    }
+
+    /// The first living entity carrying `tag`.
+    pub fn tagged(&self, tag: &str) -> Option<usize> {
+        (0..self.entities.len()).find(|&e| self.entities[e].1 && self.entities[e].0.contains(tag))
+    }
+
+    /// Every living entity carrying `tag`.
+    pub fn all_tagged(&self, tag: &str) -> Vec<usize> {
+        (0..self.entities.len())
+            .filter(|&e| self.entities[e].1 && self.entities[e].0.contains(tag))
+            .collect()
     }
 
     /// The data of every living entity of type `ty` (namespaced).
@@ -120,6 +131,7 @@ impl Sim {
         }
         self.entities.push((tags, true));
         self.kinds.push((ty.to_string(), data.to_string()));
+        self.health.push(health_in(data));
         self.entities.len() - 1
     }
 
@@ -303,7 +315,10 @@ impl Sim {
 
     fn run(&mut self, line: &str, who: Who) -> Flow {
         self.steps += 1;
-        assert!(self.steps < MAX_STEPS, "too many commands (a loop?)");
+        assert!(
+            self.steps < MAX_STEPS,
+            "too many commands (a loop?), at: {line}"
+        );
         let w: Vec<&str> = line.split_whitespace().collect();
         match w.as_slice() {
             ["scoreboard", "objectives", "add", ..] => Flow::Next(Some(1)),
@@ -387,6 +402,31 @@ impl Sim {
                 Flow::Next(Some(1))
             }
             ["time", "query", "gametime"] => Flow::Next(Some(self.tick as i32)),
+            ["scoreboard", "players", "get", h, o] => Flow::Next(self.get(h, o, who)),
+            ["data", "get", "entity", sel, "Health", scale @ ..] => {
+                let scale: f64 = scale.first().map_or(1.0, |s| s.parse().unwrap());
+                match self.selector(sel, who).first() {
+                    Some(Who::Entity(e)) => {
+                        Flow::Next(Some((self.health[*e] * scale).floor() as i32))
+                    }
+                    _ => Flow::Next(None),
+                }
+            }
+            ["data", "merge", "entity", sel, ..] => {
+                let data = line.splitn(5, ' ').nth(4).unwrap_or("").to_string();
+                let hits = self.selector(sel, who);
+                for x in &hits {
+                    if let Who::Entity(e) = x {
+                        self.kinds[*e].1.push_str(&data);
+                    }
+                }
+                Flow::Next((!hits.is_empty()).then_some(1))
+            }
+            ["bossbar" | "effect" | "attribute" | "data" | "damage", ..] => {
+                let who_name = self.name(who);
+                self.log.push(format!("{who_name}: {line}"));
+                Flow::Next(Some(1))
+            }
             ["forceload", "add", _, _] => Flow::Next(Some(1)),
             ["kill", sel] if sel.starts_with("@e[") => {
                 let n = self.selector(sel, who).len();
@@ -520,9 +560,18 @@ impl Sim {
                 }
                 "store" => {
                     let what = toks.next().unwrap();
-                    assert_eq!(toks.next(), Some("score"));
-                    let (h, o) = (toks.next().unwrap(), toks.next().unwrap());
-                    store = Some((what == "success", h.to_string(), o.to_string()));
+                    match toks.next() {
+                        Some("score") => {
+                            let (h, o) = (toks.next().unwrap(), toks.next().unwrap());
+                            store = Some((what == "success", h.to_string(), o.to_string()));
+                        }
+                        // A boss bar's value: not modelled.
+                        Some("bossbar") => {
+                            toks.next();
+                            toks.next();
+                        }
+                        other => panic!("execute store {what} {other:?}"),
+                    }
                 }
                 "as" => {
                     let sel = toks.next().unwrap();
@@ -604,6 +653,17 @@ impl Sim {
             k => panic!("execute if {k}"),
         }
     }
+}
+
+/// `Health:<n>f` in entity data (20, a player's, if none).
+fn health_in(data: &str) -> f64 {
+    data.find("Health:")
+        .and_then(|i| {
+            let rest = &data[i + "Health:".len()..];
+            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))?;
+            rest[..end].parse().ok()
+        })
+        .unwrap_or(20.0)
 }
 
 /// The item an item predicate or item argument means: the component name in its

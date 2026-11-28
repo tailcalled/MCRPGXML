@@ -107,6 +107,13 @@ pub enum Inv {
         n: i32,
         helper: Option<ResourceId>,
     },
+    /// Whether `execute <conditions> run ...` runs at least once (a bool): a check of the world
+    /// (`if entity @e[...]`, `at <entity> as @a[distance=..10] if items ...`). The conditions
+    /// may change the executor, so they are run on their own into a temporary.
+    Test(String),
+    /// The result of `command` run under `execute <context>` (an int; 0 when the context finds
+    /// nothing): `as <entity> run data get entity @s Health`.
+    Query { context: String, command: String },
 }
 
 /// Score holders the party's take hands to its helper: how many are still to take, and how
@@ -188,7 +195,7 @@ impl Ir {
     pub fn num(&self) -> Num {
         match self {
             Ir::Inv(i) => match **i {
-                Inv::Count(..) => Num::Int,
+                Inv::Count(..) | Inv::Query { .. } => Num::Int,
                 _ => Num::Bool,
             },
             Ir::Const(_, n) | Ir::Score(_, n) | Ir::Random(_, _, n) | Ir::Call(_, n) => *n,
@@ -531,6 +538,29 @@ impl<'n> Emitter<'n> {
             Inv::Holds(pred) => {
                 let t = self.temp();
                 f.cmd(cmd::store_success(&t.name, &t.obj, &cmd::holds_item(pred)));
+                Opnd::Score(t)
+            }
+            Inv::Test(conds) => {
+                let t = self.temp();
+                self.set(f, &t, 0);
+                f.cmd(format!(
+                    "execute {conds} run {}",
+                    cmd::score_set(&t.name, &t.obj, 1)
+                ));
+                Opnd::Score(t)
+            }
+            Inv::Query { context, command } => {
+                let t = self.temp();
+                self.set(f, &t, 0);
+                let ctx = if context.is_empty() {
+                    String::new()
+                } else {
+                    format!("{context} ")
+                };
+                f.cmd(format!(
+                    "execute {ctx}store result score {} {} run {command}",
+                    t.name, t.obj
+                ));
                 Opnd::Score(t)
             }
             Inv::Take { n, .. } if *n <= 0 => Opnd::Const(1),

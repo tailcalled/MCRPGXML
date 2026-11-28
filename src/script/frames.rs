@@ -624,7 +624,7 @@ impl<'a> Compiler<'a> {
         f.cmd(cmd::score_set("@s", &rt.obj("pc"), 1));
         let mut i = 0;
         for (name, slot) in &u.params {
-            if let super::Slot::Var(..) = slot {
+            if let super::Slot::Var(..) | super::Slot::Ent(_) = slot {
                 i += 1;
                 let a = rt.names.arg(p, name);
                 f.cmd(cmd::score_op(

@@ -71,6 +71,9 @@ pub struct Size3 {
     pub d: i32,
 }
 
+/// The floor a `<spawner>` reserves: its mobs appear on these cells.
+pub const SPAWNER_ZONE: Size3 = Size3 { w: 3, h: 2, d: 3 };
+
 /// What a placed node is, for realize.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Thing {
@@ -445,6 +448,16 @@ impl<'c> Measurer<'c> {
                 )],
             },
             Kind::Native(n) if NON_SPATIAL.contains(&n.as_str()) => Vec::new(),
+            // A spawner is a zone where its mobs appear at runtime (`crate::script`, "Spawners"
+            // in docs/SCRIPT.md): it reserves a little floor and draws nothing; its entity
+            // children are templates, not placed.
+            Kind::Native(n) if n == "spawner" => vec![Item::leaf(
+                inst,
+                inst.path.clone(),
+                Thing::Container,
+                SPAWNER_ZONE,
+                0,
+            )],
             Kind::Native(n) if n == "spawner" || n == "pickup" => {
                 let lines = inst
                     .children

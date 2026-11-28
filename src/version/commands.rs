@@ -343,6 +343,161 @@ pub fn teleport(targets: &str, at: [i32; 3], yaw: f32) -> String {
     format!("tp {targets} {}.5 {} {}.5 {yaw} 0", at[0], at[1], at[2])
 }
 
+// --- Entities (docs/SCRIPT.md "Entities") -----------------------------------------------------
+//
+// [JAR] read-only `javap` of the 26.3 server classes; [SERVER] the entity probe's smoke test
+// (`tests/maps/entity_probe.rml`). The NBT keys are `LivingEntity`/`Mob` save keys (`Health`,
+// `NoAI`, `Invulnerable`, `CustomName`, `CustomNameVisible`).
+
+/// Players within `radius` blocks of where the command runs (after `at <entity>`).
+pub fn players_within(radius: u32) -> String {
+    format!("@a[distance=..{radius}]")
+}
+
+/// Players whose box meets the block box from `min` of `size` blocks: the selector's box spans
+/// `[x, x + dx + 1)` on each axis [JAR `EntitySelectorParser.createAabb`].
+pub fn players_in_box(min: [i32; 3], size: [i32; 3], more: &str) -> String {
+    format!(
+        "@a[x={},y={},z={},dx={},dy={},dz={}{more}]",
+        min[0],
+        min[1],
+        min[2],
+        (size[0] - 1).max(0),
+        (size[1] - 1).max(0),
+        (size[2] - 1).max(0)
+    )
+}
+
+/// The executor's health in hundredths, as a command whose result can be stored (`Health` is
+/// a float; `data get` with a scale floors) [JAR `LivingEntity` save key `Health`].
+pub fn health_hundredths() -> String {
+    "data get entity @s Health 100".into()
+}
+
+/// The executor's health, rounded down.
+pub fn health() -> String {
+    "data get entity @s Health".into()
+}
+
+/// Wakes the executor (a dormant mob): AI on, and it can be hurt.
+pub fn wake_self() -> String {
+    "data merge entity @s {NoAI:0b,Invulnerable:0b}".into()
+}
+
+/// Gives the executor a name shown above it.
+pub fn show_name_self(name: &str) -> String {
+    format!(
+        "data merge entity @s {{CustomName:{},CustomNameVisible:1b}}",
+        crate::nbt::snbt_quote(name)
+    )
+}
+
+/// `effect give`: `ticks` rounded up to whole seconds (`None`: `infinite`), `amplifier` 0 is
+/// level I, `hide` hides the particles [JAR `EffectCommands`: `give <targets> <effect>
+/// [<seconds>|infinite] [<amplifier>] [<hideParticles>]`].
+pub fn effect_give(
+    targets: &str,
+    id: &str,
+    ticks: Option<i64>,
+    amplifier: i32,
+    hide: bool,
+) -> String {
+    let time = match ticks {
+        None => "infinite".to_string(),
+        Some(t) => ((t.max(1) + 19) / 20).to_string(),
+    };
+    format!(
+        "effect give {targets} {id} {time} {} {hide}",
+        amplifier.clamp(0, 255)
+    )
+}
+
+/// Teleports `targets` to `at`, keeping their facing.
+pub fn tp(targets: &str, at: [f64; 3]) -> String {
+    format!("tp {targets} {}", pos(at))
+}
+
+/// Turns the executor (where it stands) to face `at`.
+pub fn face(at: [f64; 3]) -> String {
+    format!("tp @s ~ ~ ~ facing {}", pos(at))
+}
+
+/// Summons `e` where the command runs (`~ ~ ~`), with its data and no UUID (see [`summon`]).
+pub fn summon_here(e: &crate::world::Entity) -> String {
+    format!(
+        "summon {} ~ ~ ~ {}",
+        e.id,
+        crate::nbt::Tag::Compound(super::chunk::entity_data(e)).to_snbt()
+    )
+}
+
+/// An item entity with `item` where the command runs, tagged `tag`, that can be picked up
+/// after half a second [JAR `ItemEntity` save keys `Item`, `PickupDelay`].
+pub fn summon_item_here(item: &ItemStack, tag: &str) -> String {
+    let data = crate::nbt::Compound::new()
+        .with("Item", super::chunk::item_nbt(item))
+        .with("PickupDelay", crate::nbt::Tag::Short(10))
+        .with("Tags", crate::nbt::Tag::strings(&[tag.to_string()]));
+    format!(
+        "summon minecraft:item ~ ~0.5 ~ {}",
+        crate::nbt::Tag::Compound(data).to_snbt()
+    )
+}
+
+/// Only the executor (a player) may pick up the item entities `items`: their `Owner` is the
+/// player's UUID [JAR `ItemEntity` save key `Owner`; UNVERIFIED in a client].
+pub fn item_owner_self(items: &str) -> String {
+    format!("data modify entity {items} Owner set from entity @s UUID")
+}
+
+/// Particles at the executor's position, `dy` above its feet.
+pub fn particle_here(id: &str, dy: f64, delta: f64, speed: f64, count: i32) -> String {
+    let d = num(delta);
+    format!(
+        "particle {id} ~ ~{} ~ {d} {d} {d} {} {count}",
+        num(dy),
+        num(speed)
+    )
+}
+
+/// A sound at the executor's position.
+pub fn playsound_here(sound: &str, targets: &str, volume: f64, pitch: f64) -> String {
+    format!(
+        "playsound {sound} master {targets} ~ ~ ~ {} {}",
+        num(volume),
+        num(pitch)
+    )
+}
+
+/// Changes the executor's speed by a factor given in hundredths (100: unchanged): an
+/// attribute modifier `id` multiplying its base speed [JAR `AttributeCommand`: `attribute
+/// <target> <attribute> modifier add <id> <value> add_multiplied_base`].
+pub fn speed_self(id: &str, factor_hundredths: i32) -> String {
+    format!(
+        "attribute @s minecraft:movement_speed modifier add {id} {} add_multiplied_base",
+        num(f64::from(factor_hundredths - 100) / 100.0)
+    )
+}
+
+/// The colours a boss bar can have [JAR `BossBarCommands`, `BossEvent.BossBarColor`].
+pub const BOSSBAR_COLOURS: [&str; 7] =
+    ["pink", "blue", "red", "green", "yellow", "purple", "white"];
+
+/// Creates boss bar `id` showing `name` (a text component); fails (harmlessly) if it exists.
+pub fn bossbar_add(id: &str, name: &str) -> String {
+    format!("bossbar add {id} {name}")
+}
+
+/// `bossbar set <id> <field> <value>` (`color`, `max`, `visible`, `players`...).
+pub fn bossbar_set(id: &str, field: &str, value: &str) -> String {
+    format!("bossbar set {id} {field} {value}")
+}
+
+/// The `execute store` target "boss bar `id`'s value" (or `max`).
+pub fn store_bossbar(id: &str, field: &str) -> String {
+    format!("store result bossbar {id} {field}")
+}
+
 // --- Text components ---------------------------------------------------------------------------
 
 /// One piece of a chat line.
@@ -445,9 +600,10 @@ pub fn clear_items(targets: &str, predicate: &str, n: i32) -> String {
     format!("clear {targets} {predicate} {n}")
 }
 
-/// The `execute` condition "the executor holds a matching item in either hand".
+/// The `execute` condition "the executor is a player holding a matching item in either hand"
+/// (false for any other entity: a mob running its own event handler isn't `player`).
 pub fn holds_item(predicate: &str) -> String {
-    format!("if items entity @s weapon.* {predicate}")
+    format!("if items entity {SELF_PLAYER} weapon.* {predicate}")
 }
 
 /// An item stack as a command item argument: `minecraft:lantern[minecraft:custom_name="..",
@@ -551,7 +707,10 @@ mod tests {
         );
         assert_eq!(count_items("@a", "p"), "clear @a p 0");
         assert_eq!(clear_items("@s", "p", 5), "clear @s p 5");
-        assert_eq!(holds_item("p"), "if items entity @s weapon.* p");
+        assert_eq!(
+            holds_item("p"),
+            "if items entity @s[type=minecraft:player] weapon.* p"
+        );
     }
 
     #[test]
