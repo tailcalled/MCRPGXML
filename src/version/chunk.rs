@@ -163,11 +163,14 @@ pub fn block_entity_slots(block_id: &str) -> Option<u8> {
 /// The block entity type of a block that needs one but holds nothing we write (beds, bells,
 /// campfires, lecterns, furnaces, banners...): [`BlockEntity::Plain`]. Type ids from the 26.3
 /// `block_entity_type` registry (UNVERIFIED in-game for each block; the smoke test loads them).
+///
+/// Beds have no block entity in 26.3 (the registry has no `bed`; the server rejects one), so
+/// they are plain blocks. Every type returned here is checked against the generated registry
+/// list (`data/26.3/block_entities.txt`) by a test.
 pub fn plain_block_entity(block_id: &str) -> Option<&'static str> {
     let name = block_id.strip_prefix("minecraft:").unwrap_or(block_id);
     let name = name.split('[').next().unwrap_or(name);
     Some(match name {
-        n if n.ends_with("_bed") => "minecraft:bed",
         "bell" => "minecraft:bell",
         "campfire" | "soul_campfire" => "minecraft:campfire",
         "lectern" => "minecraft:lectern",
@@ -180,6 +183,16 @@ pub fn plain_block_entity(block_id: &str) -> Option<&'static str> {
         n if n.ends_with("_banner") => "minecraft:banner",
         _ => return None,
     })
+}
+
+/// The 26.3 `block_entity_type` registry (without the namespace), from the server jar's data
+/// generator (`scripts/gen-registries.sh`).
+const BLOCK_ENTITY_TYPES: &str = include_str!("../../data/26.3/block_entities.txt");
+
+/// Whether `id` (`minecraft:bell`) is a 26.3 block entity type.
+pub fn is_block_entity_type(id: &str) -> bool {
+    let name = id.strip_prefix("minecraft:").unwrap_or(id);
+    BLOCK_ENTITY_TYPES.lines().any(|l| l == name)
 }
 
 fn block_entity_type(block_id: &str) -> Option<(&'static str, u8)> {
@@ -376,6 +389,54 @@ const _: () = assert!(OVERWORLD_MIN_Y % 16 == 0);
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn every_block_entity_type_we_write_exists_in_26_3() {
+        // Plain block entities and containers/signs: every type id must be in the registry
+        // (a wrong guess makes the server skip the block entity with an error, as beds did).
+        let plain = [
+            "bell",
+            "campfire",
+            "soul_campfire",
+            "lectern",
+            "enchanting_table",
+            "furnace",
+            "smoker",
+            "blast_furnace",
+            "decorated_pot",
+            "ender_chest",
+            "white_banner",
+        ];
+        for b in plain {
+            let t = plain_block_entity(b).unwrap_or_else(|| panic!("{b} has no plain type"));
+            assert!(
+                is_block_entity_type(t),
+                "{b} -> {t} is not a 26.3 block entity type"
+            );
+        }
+        for b in [
+            "chest",
+            "trapped_chest",
+            "barrel",
+            "hopper",
+            "dispenser",
+            "dropper",
+            "shulker_box",
+            "red_shulker_box",
+            "oak_sign",
+            "oak_hanging_sign",
+        ] {
+            let (t, _) = block_entity_type(&format!("minecraft:{b}")).unwrap();
+            assert!(
+                is_block_entity_type(t),
+                "{b} -> {t} is not a 26.3 block entity type"
+            );
+        }
+        assert!(
+            plain_block_entity("red_bed").is_none(),
+            "beds have no block entity in 26.3"
+        );
+    }
     use super::*;
     use crate::world::{BlockBox, BlockState};
 

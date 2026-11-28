@@ -63,6 +63,7 @@ reg entity_type entities
 reg sound_event sounds
 reg particle_type particles
 reg mob_effect effects
+reg block_entity_type block_entities
 # Block states: one line per block that has properties, `id prop=default,v2,v3 prop2=...`:
 # properties in the generator's order, each with its default value first, then the others in
 # the generator's order (blocks.json report).
