@@ -38,12 +38,12 @@ grep -qx 'eula=true' "$SERVER/eula.txt" 2>/dev/null || fail "EULA not accepted i
 [[ -x "$JAVA" ]] || fail "Java 25 not found at $JAVA (set JAVA=...)"
 [[ -f "$ROOT/$MAP" || -f "$MAP" ]] || fail "no such map: $MAP"
 
-# One Minecraft server at a time on this machine (RAM): share the smoke test's lock, and say so
-# instead of waiting, since this is interactive.
+# One play session at a time (it owns server/ and port 25565). Smoke tests have their own lock,
+# scratch folder and port, so they can run alongside a play session (user, 2026-11-29).
 GIT_COMMON="$(cd "$ROOT" && git rev-parse --path-format=absolute --git-common-dir)"
-LOCK="$GIT_COMMON/smoke-test.lock"
+LOCK="$GIT_COMMON/play.lock"
 exec 9>"$LOCK"
-flock -n 9 || fail "another Minecraft server (a smoke test or a play session) is running; try again when it's done"
+flock -n 9 || fail "another play session is running; stop it first"
 
 echo "== build $MAP (seed $SEED)"
 rm -rf "$BUILD_OUT"

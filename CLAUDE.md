@@ -139,8 +139,10 @@ The main session may commit freely to `master` (user-approved). Subagents may co
   (`.claude/worktrees/`, git-ignored), so agents don't step on each other.
 - Prefer a **fresh agent per task**. Disk is limited: after merging an agent's branch, the main
   session removes its worktree (`git worktree remove` + `git branch -d`).
-- RAM is tight and running out breaks the user's other programs: at most ~3 agents in parallel,
-  and at most one Minecraft server at a time.
+- RAM is tight and running out breaks the user's other programs: at most ~3 agents in parallel.
+  Minecraft servers: one smoke-test server at a time (its own lock, scratch folder and port) and
+  one play session (`scripts/play.sh`, `server/`, port 25565); the two may run side by side
+  (user, 2026-11-29). The smoke test still waits for >= 3 GB free RAM.
 
 ## Mojang files
 
@@ -148,6 +150,6 @@ Never download anything from Mojang (server.jar, assets, etc.); the user does th
 to avoid tripping anti-bot policies. Accepting the EULA is the user's decision, not Claude's.
 The 26.3 server jar lives at `server/server.jar` (git-ignored; copied from MCFantasyLife on
 2026-11-28, sha1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c`). The user has accepted the EULA
-(`server/eula.txt`). At most one Minecraft server runs at a time (RAM).
+(`server/eula.txt`). A smoke-test server and a play session may run side by side; never two of the same kind.
 26.3 needs Java 25; system `java` is 21. Use the launcher's bundled runtime (no install):
 `~/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon/bin/java`
