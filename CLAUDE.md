@@ -83,6 +83,7 @@ cargo run -- explain examples/tiny/map.rml [path]         # expanded tree, with 
 scripts/gen-registries.sh                                 # regenerate data/26.3/ id lists from server.jar
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
 scripts/smoke-test.sh                                     # demo world on the real 26.3 server; non-zero on problems
+cargo run -- render --demo --out out/render/              # PNGs of the demo world (top.png, oblique.png...); look with Read
 ```
 
 ## Doc map
@@ -93,6 +94,7 @@ scripts/smoke-test.sh                                     # demo world on the re
 - `docs/EXPANSION.md`: how component expansion works (properties, randomness, provenance), open questions
 - `docs/proposals/`: design proposals under discussion (terrain)
 - `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions
+- `docs/RENDER.md`: rendering a `World` to PNG (top-down map, oblique view, overlays) to look at output
 - `docs/STYLE.md`: Rust, naming, emission, and test conventions
 - `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
 - `docs/research/`: research notes (`minecraft-tech.md` came from MCFantasyLife; `rpg-runtime.md` covers cutscenes, dialogue, fog, block swaps, NPC talk)
