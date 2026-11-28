@@ -491,17 +491,8 @@ impl<'a> Expander<'a> {
         if total == 0 {
             return;
         }
-        let mut roll = self
-            .bags
-            .range(p.span.file, p.id, 0, total as i64 - 1, false) as u64;
-        let mut chosen = 0;
-        for (i, b) in p.branches.iter().enumerate() {
-            if roll < u64::from(b.weight) {
-                chosen = i;
-                break;
-            }
-            roll -= u64::from(b.weight);
-        }
+        let weights: Vec<u32> = p.branches.iter().map(|b| b.weight).collect();
+        let chosen = self.bags.pick(p.span.file, p.id, &weights);
         let start = out.len();
         let mut psibs = Siblings::default();
         for n in &p.branches[chosen].body {

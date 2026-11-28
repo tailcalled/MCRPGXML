@@ -1,9 +1,9 @@
 //! Shuffle bags: compile-time randomness that doesn't clump (docs/EXPANSION.md, "Randomness").
 //!
-//! Every compile-time random *expression* (`x | y | z`, `a~b`, `chance(p)`, `{% pick %}`) has
-//! **one bag for the whole map**, shared by every evaluation of it: loop iterations, every
-//! instance of a component, every area, every `build`. Draws happen in expansion's traversal
-//! order, which is deterministic.
+//! Every compile-time random *expression* (`x | y | z`, `a~b`, `{% pick %}`; two-outcome ones
+//! are independent draws, below) has **one bag for the whole map**, shared by every evaluation
+//! of it: loop iterations, every instance of a component, every area, every `build`. Draws
+//! happen in expansion's traversal order, which is deterministic.
 //!
 //! - `x | y | z` draws its alternatives without replacement; when the bag is empty it refills,
 //!   reshuffled.
@@ -12,11 +12,14 @@
 //!   [`BANDS`] equal bands, the bands are bagged, and each draw takes a uniform value inside
 //!   the band it drew. A range is a bag per pair of bounds (`1~n` with different `n`s keeps one
 //!   bag per `n`).
-//! - `chance(p)` spreads its hits evenly by error diffusion: an accumulator starts at a random
-//!   phase in `0..100` (hundredths); each draw adds `p` and hits when it reaches 100. So `n`
-//!   draws at `p` hit `floor((phase + n p) / 100)` times, and each draw still hits with
-//!   probability `p`.
 //! - `{% pick %}` draws a ticket in `0..total weight` like an integer range.
+//!
+//! **Two outcomes are never bagged** (a bag of two strictly alternates, which looks
+//! mechanical): `chance(p)`, `x | y`, a two-branch `{% pick %}` and a range with two values
+//! are **independent draws**. The n-th independent draw of an expression (n counted from 0 in
+//! traversal order, over all its evaluations) uses the stream
+//! `Rng::new(<identity key>).fork("draw#n")`, so it is still seeded only by the map seed, the
+//! expression's identity and its own draw count.
 //!
 //! An expression's identity is its **place in the source**, not its byte offset: the file
 //! (relative to the root file's folder), the top-level declaration, the structural path of
@@ -81,8 +84,8 @@ pub struct Bags {
     /// Each random operator's identity key, by its file and node.
     ids: BTreeMap<(FileId, ast::NodeId), u64>,
     bags: BTreeMap<(FileId, ast::NodeId, Sub), Bag>,
-    /// `chance` accumulators, in hundredths (`0..100`).
-    chance: BTreeMap<(FileId, ast::NodeId), i32>,
+    /// Independent (two-outcome) draws taken so far, per expression.
+    draws: BTreeMap<(FileId, ast::NodeId), u64>,
 }
 
 impl fmt::Debug for Bags {
@@ -91,7 +94,7 @@ impl fmt::Debug for Bags {
             f,
             "Bags({} expressions, {} bags drawn)",
             self.ids.len(),
-            self.bags.len() + self.chance.len()
+            self.bags.len() + self.draws.len()
         )
     }
 }
@@ -133,7 +136,7 @@ impl Bags {
             root,
             ids,
             bags: BTreeMap::new(),
-            chance: BTreeMap::new(),
+            draws: BTreeMap::new(),
         }
     }
 
@@ -169,15 +172,31 @@ impl Bags {
         })
     }
 
+    /// The stream of the next independent draw of the operator `node`: keyed by its identity
+    /// and how many independent draws it has taken before.
+    fn independent(&mut self, file: FileId, node: ast::NodeId) -> Rng {
+        let id = self.id(file, node);
+        let n = self.draws.entry((file, node)).or_insert(0);
+        let rng = Rng::new(id).fork(&format!("draw#{n}"));
+        *n += 1;
+        rng
+    }
+
     /// `x | y | ...` with `n > 0` alternatives: the index of the one drawn.
     pub fn choice(&mut self, file: FileId, node: ast::NodeId, n: usize) -> usize {
         let n = n.max(1) as u64;
+        if n == 2 {
+            return self.independent(file, node).below(2) as usize;
+        }
         self.bag(file, node, Sub::Choice(n)).draw(n) as usize
     }
 
     /// `lo~hi` (`lo <= hi`, inclusive; reals in hundredths with `real`).
     pub fn range(&mut self, file: FileId, node: ast::NodeId, lo: i64, hi: i64, real: bool) -> i64 {
         let span = (hi - lo + 1).max(1) as u64;
+        if span == 2 {
+            return lo + self.independent(file, node).below(2) as i64;
+        }
         let bag = self.bag(file, node, Sub::Range(lo, hi, real));
         if !real && span <= SMALL_RANGE {
             return lo + bag.draw(span) as i64;
@@ -190,7 +209,8 @@ impl Bags {
         lo + (from + bag.rng.below((to - from).max(1))) as i64
     }
 
-    /// `chance(p)`, `p` in hundredths: error diffusion from a random phase.
+    /// `chance(p)`, `p` in hundredths: an independent draw (`p <= 0` never, `p >= 1` always,
+    /// and neither takes a draw).
     pub fn chance(&mut self, file: FileId, node: ast::NodeId, p: i32) -> bool {
         if p <= 0 {
             return false;
@@ -198,18 +218,28 @@ impl Bags {
         if p >= 100 {
             return true;
         }
-        let id = self.id(file, node);
-        let acc = self
-            .chance
-            .entry((file, node))
-            .or_insert_with(|| Rng::new(id).fork("chance").below(100) as i32);
-        *acc += p;
-        if *acc >= 100 {
-            *acc -= 100;
-            true
-        } else {
-            false
+        self.independent(file, node).below(100) < p as u64
+    }
+
+    /// `{% pick %}` over branches with these weights (their sum `> 0`): the chosen branch.
+    /// Two branches are an independent weighted draw; more draw a bagged ticket.
+    pub fn pick(&mut self, file: FileId, node: ast::NodeId, weights: &[u32]) -> usize {
+        let total: u64 = weights.iter().map(|w| u64::from(*w)).sum();
+        if total == 0 {
+            return 0;
         }
+        let mut roll = if weights.len() == 2 {
+            self.independent(file, node).below(total)
+        } else {
+            self.range(file, node, 0, total as i64 - 1, false) as u64
+        };
+        for (i, w) in weights.iter().enumerate() {
+            if roll < u64::from(*w) {
+                return i;
+            }
+            roll -= u64::from(*w);
+        }
+        weights.len() - 1
     }
 }
 
@@ -631,17 +661,68 @@ component rock(size: int = 1~3) -> Prop {
         }
     }
 
-    #[test]
-    fn chance_spreads_hits_evenly() {
-        let (_ck, mut b) = bags("component m() -> Prop { <barrel lit={chance(0.3)}/> }", 9);
+    /// The one operator in `src`'s bags at `seed`.
+    fn one(src: &str, seed: u64) -> (Bags, FileId, ast::NodeId) {
+        let (_ck, b) = bags(src, seed);
         let (f, n) = *b.ids.keys().next().expect("one operator");
-        let hits: Vec<bool> = (0..100).map(|_| b.chance(f, n, 30)).collect();
-        assert_eq!(hits.iter().filter(|h| **h).count(), 30);
-        // Never two hits in a row at 30%, and never more than 3 misses in a row.
-        let s: String = hits.iter().map(|h| if *h { 'x' } else { '.' }).collect();
-        assert!(!s.contains("xx") && !s.contains("...."), "{s}");
+        (b, f, n)
+    }
+
+    /// The longest run of equal values in `xs`.
+    fn longest_run<T: PartialEq>(xs: &[T]) -> usize {
+        let mut best = 0;
+        let mut run = 0;
+        for (i, x) in xs.iter().enumerate() {
+            run = if i > 0 && xs[i - 1] == *x { run + 1 } else { 1 };
+            best = best.max(run);
+        }
+        best
+    }
+
+    #[test]
+    fn chance_is_an_independent_draw() {
+        let src = "component m() -> Prop { <barrel lit={chance(0.3)}/> }";
+        let (mut b, f, n) = one(src, 9);
+        let hits: Vec<bool> = (0..2000).map(|_| b.chance(f, n, 30)).collect();
+        // Mean 600, sd 20.5: bounds over 4 sd wide.
+        let k = hits.iter().filter(|h| **h).count();
+        assert!((500..=700).contains(&k), "{k} hits of 2000");
+        // Not error diffusion: hits sometimes come in a row.
+        assert!(hits.windows(2).any(|w| w[0] && w[1]));
         assert!(!b.chance(f, n, 0));
         assert!(b.chance(f, n, 100));
+        // Deterministic: the same seed draws the same sequence.
+        let (mut b2, f2, n2) = one(src, 9);
+        let again: Vec<bool> = (0..2000).map(|_| b2.chance(f2, n2, 30)).collect();
+        assert_eq!(hits, again);
+    }
+
+    #[test]
+    fn two_outcomes_are_independent_not_alternating() {
+        // `x | y`: about half each, and runs longer than a bag of two allows (2).
+        let (mut b, f, n) = one("component m() -> Prop { <barrel count={1 | 2}/> }", 5);
+        let v: Vec<usize> = (0..1000).map(|_| b.choice(f, n, 2)).collect();
+        let ones = v.iter().filter(|x| **x == 1).count();
+        assert!((400..=600).contains(&ones), "{ones} of 1000");
+        assert!(longest_run(&v) > 2, "{v:?}");
+        // A two-value range, the same.
+        let (mut b, f, n) = one("component m() -> Prop { <barrel count={0~1}/> }", 5);
+        let v: Vec<i64> = (0..1000).map(|_| b.range(f, n, 0, 1, false)).collect();
+        let ones = v.iter().filter(|x| **x == 1).count();
+        assert!((400..=600).contains(&ones), "{ones} of 1000");
+        assert!(longest_run(&v) > 2, "{v:?}");
+        // A two-branch pick with weights 1 and 3: about a quarter, three quarters.
+        let (mut b, f, n) = one("component m() -> Prop { <barrel count={1 | 2}/> }", 5);
+        let v: Vec<usize> = (0..1000).map(|_| b.pick(f, n, &[1, 3])).collect();
+        let first = v.iter().filter(|x| **x == 0).count();
+        assert!((170..=330).contains(&first), "{first} of 1000");
+        assert!(longest_run(&v) > 2, "{v:?}");
+        // Three branches are still bagged: each once per round.
+        for _ in 0..4 {
+            let mut round: Vec<usize> = (0..3).map(|_| b.pick(f, n, &[1, 1, 1])).collect();
+            round.sort();
+            assert_eq!(round, [0, 1, 2]);
+        }
     }
 
     #[test]
@@ -654,6 +735,10 @@ component rock(size: int = 1~3) -> Prop {
         let (f, n) = *b.ids.keys().next().expect("one operator");
         let v: Vec<usize> = (0..8).map(|_| b.choice(f, n, 4)).collect();
         assert_eq!(v, [2, 0, 3, 1, 0, 3, 1, 2]);
+        // Independent draws: `Rng::new(<identity key>).fork("draw#n")`.
+        let (mut b, f, n) = one("component m() -> Prop { <barrel count={1 | 2}/> }", 42);
+        let v: Vec<usize> = (0..12).map(|_| b.choice(f, n, 2)).collect();
+        assert_eq!(v, [0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1]);
     }
 
     #[test]

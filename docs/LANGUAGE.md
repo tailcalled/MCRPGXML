@@ -26,7 +26,8 @@ File extension: `.rml`.
 - **The generator fills in the details**: seeded procedural code does the blocks.
 - **One expression language** in markup and script alike (`3~5`, `"oak" | "birch"`).
 - **Deterministic**: sources + seed => identical world. Compile-time random expressions draw from
-  map-wide shuffle bags (one per expression, in traversal order); layout's choices are keyed by
+  map-wide shuffle bags (one per expression, in traversal order; two-outcome draws are
+  independent but keyed the same way); layout's choices are keyed by
   tree path.
 
 ### Kept from HTML/CSS/Vue/Jinja, and dropped
@@ -108,10 +109,12 @@ A component may also state it when its root is a vanilla name that is both a blo
 - `a~b` is a random value in the range (inclusive): `height={3~5}`, `0..4~6`. It binds tighter
   than arithmetic, so `(8~15) * 1s` needs its parentheses and `0..4~6` doesn't.
 - `x | y | z` picks one alternative: `species={"oak" | "birch"}`. It binds loosest of all.
-- At compile time each random expression has one **shuffle bag** for the whole map, shared by
-  every loop iteration, component instance and area that evaluates it, so its draws don't clump
-  (`"oak" | "birch"` alternates in shuffled rounds). At runtime they compile to `/random`.
-  `chance(p)` is true with probability `p` (at compile time its hits are spread evenly).
+- At compile time each random expression with three or more outcomes has one **shuffle bag**
+  for the whole map, shared by every loop iteration, component instance and area that evaluates
+  it, so its draws don't clump (`"a" | "b" | "c"` uses each once per shuffled round). Anything
+  with two outcomes (`chance(p)`, `"oak" | "birch"`, a two-branch `{% pick %}`, `0~1`) is an
+  independent seeded draw instead, since a bag of two would strictly alternate. At runtime they
+  compile to `/random`. `chance(p)` is true with probability `p`.
 
 ## 4. Markup
 
@@ -656,7 +659,8 @@ see §8):
   runtime state are an error for now. `take` accepts **only an item type** (it matches by identity,
   so a markup form would wrongly suggest params matter), with an optional count:
   `take(glowcap)` (1), `take(glowcap, 5)`. The same goes for `has`/`count`/`holds`.
-- **Binary randomness is truly random, not bagged**: `chance(p)`, `a | b`, a two-branch
-  `{% pick %}` and two-value ranges are independent seeded draws (a bag of two strictly
-  alternates). Bags apply to three or more outcomes.
+- **Binary randomness is truly random, not bagged** (applied; `docs/EXPANSION.md`,
+  "Randomness"): `chance(p)`, `a | b`, a two-branch `{% pick %}` and two-value ranges are
+  independent seeded draws (a bag of two strictly alternates). Bags apply to three or more
+  outcomes.
 

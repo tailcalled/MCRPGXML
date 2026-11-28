@@ -536,7 +536,7 @@ impl<'a> Expander<'a> {
         let is_native = matches!(info.target, FnRef::Native(_));
         if is_native && recv.is_none() {
             match func.as_str() {
-                // `chance(p)`: its bag's next draw at compile time, /random at runtime.
+                // `chance(p)`: an independent seeded draw at compile time, /random at runtime.
                 "chance" => {
                     let p = match vals.first().map(|(_, v)| v) {
                         Some(Value::Real(p)) => Some(p.0),
