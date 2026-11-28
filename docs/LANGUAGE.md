@@ -758,3 +758,12 @@ see §8):
   water), not be blocked off (MCFantasyLife solved this: stable falling water). Blend with the far
   terrain where possible.
 
+2026-11-29, runtime UI and entity questions (user; being applied by the quest-UI task):
+- No quest sidebar (vanilla can't shrink it or move it); a quest journal item plus chat lines.
+  `choose` uses clickable chat by default (`--choices dialog` for the screen).
+- `player` is the player who caused the event (the attacker, for `hurt`/`death`). Built-in events
+  also offer optional typed parameters (`by: Entity?`, `amount`...), like custom events' values.
+- Handlers have no implicit effects: `ai` and `invulnerable` are only what's written; a lint warns
+  when an entity with a `talk`/`use` handler doesn't set both.
+- `share` has no default: required on every `<drop>` and `<reward>` item.
+
