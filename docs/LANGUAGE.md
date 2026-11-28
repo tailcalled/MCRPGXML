@@ -741,3 +741,20 @@ see §8):
   the others), and whether `std/landforms.rml` earns its keep. See `docs/proposals/structures.md`.
 - Process: the user doesn't run `rmlc render`; renders meant for the user go in `out/`.
 
+2026-11-29, terrain v2 review (user; **not yet applied**):
+- Mountains: v1's were better (except its barrier walls). v2's edges are too sharp; the land must
+  transition naturally from plains and hills into mountains. Go back to v1's mountain character,
+  keep v2's barrier logic (invisible barriers only where reachable).
+- Forest edges: the blocking treeline reads as a hedge. Use real trees whose leaves come down to
+  one block above the ground, close enough that there's no gap to pass in adventure mode (the user
+  has built such treelines by hand); barrier blocks only as a fallback.
+- The marsh still has cliff walls around its water: it wants trees and soft banks.
+- Emberwick's levelling hasn't noticeably improved; find out why. Its hill can't read as a hill
+  while it's surrounded by mountains: accepted, not a goal.
+- The sea stack got *more* geometric. Its bridge looks awkward: fences don't connect, the pillars
+  are too tall (support it differently, e.g. arches).
+- Rivers: still pools are fine, but water must really run under bridges (no fake bridge); no stone
+  cliff banks; keep banks low enough to walk back out; where it comes downhill it must flow (falling
+  water), not be blocked off (MCFantasyLife solved this: stable falling water). Blend with the far
+  terrain where possible.
+
