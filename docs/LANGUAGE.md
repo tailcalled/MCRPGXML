@@ -486,3 +486,12 @@ Still open:
 - `slot=` inside `{% if %}`/`{% for %}` is rejected; wrap them in `<group slot="...">`.
 - Reactive cost is the number of distinct *result* values; non-state inputs must be watched cheaply.
 
+2026-11-29, layout questions (user; details in `docs/LAYOUT.md`, not yet applied):
+- `at="hearth"` names a `box.mark` of the parent (named spots). The user is unsure whether the
+  `at` system pays off; keep it only if it works out cleanly.
+- Layout rotates `build` boxes and components automatically to face the road (they're written
+  facing "forward").
+- Reactive subtrees: layout reserves room for the largest variant.
+- `<pick>` becomes Jinja-style: `{% pick %} ... {% or weight 3 %} ... {% endpick %}`; each branch
+  holds any number of children; `pick:weight` is dropped.
+
