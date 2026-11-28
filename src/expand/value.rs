@@ -180,6 +180,11 @@ impl fmt::Display for Value {
             Value::Duration(t) => write!(f, "{}", duration_text(*t)),
             Value::Size(w, d) => write!(f, "{w}x{d}"),
             Value::Enum { ty, variant } => write!(f, "{ty}.{variant}"),
+            // Printed as the source writes them: items are bare names, other ids are strings.
+            Value::Id {
+                kind: RegistryKind::Item,
+                id,
+            } => write!(f, "{id}"),
             Value::Id { id, .. } | Value::Event(id) => write!(f, "{}", quote(id)),
             Value::ItemComponent(n) => write!(f, "{n}"),
             Value::Styles(s) if s.len() == 1 => write!(f, "{}", s[0]),

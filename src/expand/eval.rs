@@ -433,6 +433,11 @@ impl<'a> Expander<'a> {
             NameRef::ItemComponent(c) => {
                 Val::V(Value::ItemComponent(self.ck.env.comp(*c).name.clone()))
             }
+            // A bare vanilla item where an item type is expected (`p.count(emerald)`).
+            NameRef::VanillaItem(item) => Val::V(Value::Id {
+                kind: crate::version::registries::RegistryKind::Item,
+                id: item.clone(),
+            }),
             NameRef::Style(s) => Val::Styles(vec![*s]),
             NameRef::Variant(en, i) => Val::V(self.variant(*en, *i)),
             NameRef::Property(p) => self.property(cx, PropKey::Decl(*p), e.span),

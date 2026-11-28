@@ -504,7 +504,7 @@ fn quest_flags_and_runtime_calls_are_reactive_reads() {
     let src = r#"
 component m() {
     <map title="T">
-        <quest id="q" title="Q"><step key="s" done={party.has("emerald")}>"Find it."</step></quest>
+        <quest id="q" title="Q"><step key="s" done={party.has(emerald)}>"Find it."</step></quest>
         <area><chest locked={!#q.s.done}/></area>
     </map>
 }
@@ -529,7 +529,7 @@ component m() {
     let Value::Runtime(d) = attr(step, "done") else {
         panic!("runtime");
     };
-    assert_eq!(d.to_string(), "party.has(\"emerald\")");
+    assert_eq!(d.to_string(), "party.has(emerald)");
 }
 
 #[test]
