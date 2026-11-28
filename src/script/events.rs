@@ -213,7 +213,8 @@ impl<'a> Compiler<'a> {
     pub fn element_events(&mut self) {
         let nodes: Vec<&'a crate::expand::Instance> = self.tree.nodes.values().copied().collect();
         for n in nodes {
-            if n.handlers.is_empty() {
+            // A pickup's click picks it up, and runs its `use` handlers ([`super::pickup`]).
+            if n.handlers.is_empty() || super::pickup::is_pickup(n) {
                 continue;
             }
             let mut clicks = Vec::new();

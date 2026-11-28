@@ -359,7 +359,33 @@ fn errors(d: &[Diagnostic]) -> bool {
 /// Compiles the map of a checked program (which must have no errors) on real terrain. `Err`
 /// holds every diagnostic of the stage that failed (and the warnings before it).
 pub fn compile(checked: &Checked, seed: u64) -> Result<Compiled, Vec<Diagnostic>> {
-    compile_on(checked, seed, None)
+    compile_on(checked, seed, None, &Options::default())
+}
+
+/// How `choose` offers its options to the chooser (LANGUAGE.md §10, docs/SCRIPT.md
+/// "Choices").
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Choices {
+    /// A dialog screen for the chooser only.
+    #[default]
+    Dialog,
+    /// Clickable lines in the chooser's chat.
+    Chat,
+}
+
+/// Compiler options that change the compiled map but not the language.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    pub choices: Choices,
+}
+
+/// [`compile`] with options.
+pub fn compile_opts(
+    checked: &Checked,
+    seed: u64,
+    opts: &Options,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_on(checked, seed, None, opts)
 }
 
 /// [`compile`] on the given ground instead of terrain built for the map (tests use
@@ -369,18 +395,19 @@ pub fn compile_with(
     seed: u64,
     ground: &dyn Ground,
 ) -> Result<Compiled, Vec<Diagnostic>> {
-    compile_on(checked, seed, Some(ground))
+    compile_on(checked, seed, Some(ground), &Options::default())
 }
 
 /// [`compile`] on flat ground.
 pub fn compile_flat(checked: &Checked, seed: u64) -> Result<Compiled, Vec<Diagnostic>> {
-    compile_on(checked, seed, Some(&FlatGround))
+    compile_on(checked, seed, Some(&FlatGround), &Options::default())
 }
 
 fn compile_on(
     checked: &Checked,
     seed: u64,
     given: Option<&dyn Ground>,
+    opts: &Options,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let base: &dyn Ground = given.unwrap_or(&FlatGround);
     let exp = crate::expand::expand_map(checked, seed);
@@ -445,7 +472,7 @@ fn compile_on(
     let ns = realize::namespace(&name);
     let switches = crate::switches::Switches::new(&layout, &builds, &initial, seed);
     diags.extend(switches.diagnostics.iter().cloned());
-    let script = crate::script::compile(checked, &root, &layout, &switches, &ns);
+    let script = crate::script::compile(checked, &root, &layout, &switches, &ns, opts.choices);
     diags.extend(script.diagnostics.iter().cloned());
     let r = realize::realize_with(
         &layout,

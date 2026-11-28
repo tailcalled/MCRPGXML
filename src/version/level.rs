@@ -188,6 +188,7 @@ mod tests {
         let snbt = Tag::from(game_rules(&s)).to_snbt();
         assert!(snbt.contains(r#""minecraft:advance_time":0b"#), "{snbt}");
         assert!(snbt.contains(r#""minecraft:fire_spread_radius_around_player":0"#));
+        assert!(snbt.contains(r#""minecraft:spawn_mobs":0b"#), "{snbt}");
         assert!(snbt.ends_with("DataVersion:5023}"));
     }
 }

@@ -199,6 +199,8 @@ if [[ -n "$MAP" ]]; then
     check loaded_ok "if score $LOADED_HOLDER $LOADED_OBJECTIVE matches 1"
     send "execute store result score #advance_time $LOADED_OBJECTIVE run gamerule advance_time"
     check advance_time_off "if score #advance_time $LOADED_OBJECTIVE matches 0"
+    send "execute store result score #spawn_mobs $LOADED_OBJECTIVE run gamerule spawn_mobs"
+    check spawn_mobs_off "if score #spawn_mobs $LOADED_OBJECTIVE matches 0"
 
     # Load the ground (strips at most 256 chunks each: forceload takes no more per command)
     # and one chunk well outside it.

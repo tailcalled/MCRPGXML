@@ -690,6 +690,9 @@ pub fn make_entity(
     ns: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Entity> {
+    if inst.kind == Kind::Native("pickup".into()) {
+        return pickup_entity(initial, inst, min, uuid, ns);
+    }
     let Kind::Vanilla { id, .. } = &inst.kind else {
         return None;
     };
@@ -733,6 +736,54 @@ pub fn make_entity(
     if !e.offers.is_empty() && e.id == "minecraft:villager" {
         e.villager = Some(villager_look(inst, &attr, diags));
     }
+    Some(e)
+}
+
+/// How high above its block's floor a pickup's item floats (a dropped item hovers about as
+/// much).
+const PICKUP_LIFT: f64 = 0.25;
+
+/// The items a `<pickup>` gives (its item children's stacks), in order.
+pub fn pickup_items<'i>(initial: &Initial, inst: &'i Instance) -> Vec<(&'i Instance, ItemStack)> {
+    initial
+        .children(inst)
+        .into_iter()
+        .filter_map(|c| crate::items::stack(initial, c).map(|s| (c, s)))
+        .collect()
+}
+
+/// A `<pickup>`: an `item_display` showing its first item (or the `look` block's item) lying
+/// on the ground in the block `min`. A player takes it by right-clicking it: the script
+/// compiler puts a click box over it (docs/SCRIPT.md, "Pickups").
+fn pickup_entity(
+    initial: &Initial,
+    inst: &Instance,
+    min: BlockPos,
+    uuid: u128,
+    ns: &str,
+) -> Option<Entity> {
+    use crate::version::registries::RegistryKind;
+    let shown = match inst.attr("look").map(|a| initial.value(&a.value)) {
+        // A block shown by its item (a block without one shows the pickup's item).
+        Some(Value::Id { id, .. })
+            if RegistryKind::Item.contains(RegistryKind::Block.base_id(&id)) =>
+        {
+            ItemStack::new(RegistryKind::Block.base_id(&id), 1)
+        }
+        _ => {
+            let (_, mut s) = pickup_items(initial, inst).into_iter().next()?;
+            s.count = 1;
+            s
+        }
+    };
+    let pos = [
+        f64::from(min.x) + 0.5,
+        f64::from(min.y) + PICKUP_LIFT,
+        f64::from(min.z) + 0.5,
+    ];
+    let mut e = Entity::new("item_display", pos, uuid).tagged(ns);
+    e.display = Some(shown);
+    e.persistent = true;
     Some(e)
 }
 

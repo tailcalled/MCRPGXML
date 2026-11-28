@@ -99,6 +99,10 @@ enum Command {
         out: PathBuf,
         #[arg(long, default_value_t = 0)]
         seed: u64,
+        /// How `choose` offers its options: `dialog` (a screen for the chooser; the default)
+        /// or `chat` (clickable lines in the chooser's chat).
+        #[arg(long, default_value = "dialog")]
+        choices: String,
     },
     /// Write a small hand-built demo world (tests the world/datapack back end). Prints where
     /// things were placed as KEY=value lines (used by scripts/smoke-test.sh).
@@ -237,7 +241,23 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Command::Build { file, out, seed } => {
+        Command::Build {
+            file,
+            out,
+            seed,
+            choices,
+        } => {
+            let choices = match choices.as_str() {
+                "dialog" => rml::compile::Choices::Dialog,
+                "chat" => rml::compile::Choices::Chat,
+                other => {
+                    eprintln!(
+                        "build: `--choices {other}`: the choices are `dialog` (the default) and `chat`"
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            let opts = rml::compile::Options { choices };
             let checked = rml::check::check_path(&file);
             if checked.errors() > 0 {
                 eprint!("{}", checked.program.render_diagnostics());
@@ -247,7 +267,7 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::FAILURE;
             }
-            match rml::compile::compile(&checked, seed) {
+            match rml::compile::compile_opts(&checked, seed, &opts) {
                 Ok(c) => {
                     for d in &c.diagnostics {
                         eprint!("{}", d.render(&checked.program.sources));

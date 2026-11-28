@@ -80,14 +80,17 @@ component oswins_lantern() -> Item {
     </lantern>
 }
 
+// A custom item keeps what its base item does (a custom sword still cuts); `consumable={false}`
+// stops players drinking the oil or eating the glowcaps. Block items (the lantern, the key)
+// can't be placed in adventure mode anyway.
 component lamp_oil() {
-    <honey_bottle name="Lamp Oil" stack={8}>
+    <honey_bottle name="Lamp Oil" stack={8} consumable={false}>
         <lore>"Thick and amber. Smells of tallow."</lore>
     </honey_bottle>
 }
 
 component glowcap() {
-    <glow_berries name="Glowcap">
+    <glow_berries name="Glowcap" consumable={false}>
         <lore>"Fen mushrooms that shine faintly in the dark."</lore>
     </glow_berries>
 }

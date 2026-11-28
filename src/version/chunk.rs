@@ -137,7 +137,77 @@ pub fn item_components(item: &ItemStack) -> Compound {
     if let Some(c) = &item.component {
         components.insert("minecraft:custom_data", item_identity(c));
     }
+    if let Some(r) = &item.rarity {
+        components.insert("minecraft:rarity", r.as_str());
+    }
+    if item.glint {
+        components.insert("minecraft:enchantment_glint_override", true);
+    }
+    if let Some(n) = item.max_stack {
+        components.insert("minecraft:max_stack_size", i32::from(n.clamp(1, 99)));
+    }
+    if let Some(b) = &item.book {
+        components.insert("minecraft:written_book_content", book_content(b));
+    }
+    // A removed default component: `"!minecraft:consumable":{}` in NBT,
+    // `[!minecraft:consumable]` in an item argument [JAR `DataComponentPatch`: the `!` prefix,
+    // a unit value]. Only those the base item has.
+    for c in use_components(&item.id) {
+        let off = (item.no_consume && CONSUME_COMPONENTS.contains(&c))
+            || (item.no_equip && EQUIP_COMPONENTS.contains(&c));
+        if off {
+            components.insert(&format!("!minecraft:{c}"), Compound::new());
+        }
+    }
     components
+}
+
+/// The longest written book title the game accepts [JAR `WrittenBookContent` codec:
+/// `Codec.string(0, 32)` for `title`]. Longer titles are cut (the item's name still shows the
+/// whole title when it has one).
+pub const BOOK_TITLE_MAX: usize = 32;
+
+/// `minecraft:written_book_content` in 26.3 [JAR `WrittenBookContent`: `title` (a filterable
+/// string, written plain), `author` (required), `generation` (0..3, default 0), `pages` (a
+/// list of filterable text components; a string tag is a literal text component),
+/// `resolved` (default false)].
+fn book_content(b: &crate::world::Book) -> Compound {
+    let title: String = b.title.chars().take(BOOK_TITLE_MAX).collect();
+    Compound::new()
+        .with("title", title)
+        .with("author", b.author.as_str())
+        .with(
+            "pages",
+            Tag::List(b.pages.iter().map(|p| text(p)).collect()),
+        )
+}
+
+/// What makes an item edible or drinkable: `consumable` (the eat/drink action: `Item.use`
+/// starts from it), `food` (hunger), `use_remainder` (the empty bottle) [JAR `DataComponents`].
+pub const CONSUME_COMPONENTS: [&str; 3] = ["consumable", "food", "use_remainder"];
+
+/// What makes an item wearable by right-click or in an armour slot: `equippable`, and `glider`
+/// (an elytra glides only while worn) [JAR `DataComponents`].
+pub const EQUIP_COMPONENTS: [&str; 2] = ["equippable", "glider"];
+
+/// The 26.3 items whose default components give them a use, with those components, from the
+/// data generator's item component reports (`scripts/gen-registries.sh`).
+const ITEM_USES: &str = include_str!("../../data/26.3/item_uses.txt");
+
+/// The default components that make using item `id` (`minecraft:honey_bottle`) do something:
+/// drink, eat, equip, glide, block, play, charge ([`ITEM_USES`]). Behaviour built into an
+/// item's class (throwing a pearl, shooting a bow, emptying a bucket) isn't a component and
+/// can't be removed this way.
+pub fn use_components(id: &str) -> Vec<&'static str> {
+    let name = id.strip_prefix("minecraft:").unwrap_or(id);
+    ITEM_USES
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .find_map(|l| {
+            let mut w = l.split(' ');
+            (w.next() == Some(name)).then(|| w.collect())
+        })
+        .unwrap_or_default()
 }
 
 /// An item stack in 26.3 NBT: `{id, count, components?}` (+ `Slot` in containers) [SERVER].
@@ -384,6 +454,14 @@ pub fn entity_data(e: &Entity) -> Compound {
             eq.insert(slot, item_nbt(item));
         }
         c.insert("equipment", eq);
+    }
+    // An item display showing an item as it looks dropped on the ground, turning to face the
+    // viewer like a dropped item (`item`, `item_display: "ground"`, `billboard: "vertical"`)
+    // [JAR `Display$ItemDisplay`, `ItemDisplayContext`, `Display$BillboardConstraints`].
+    if let Some(item) = &e.display {
+        c.insert("item", item_nbt(item));
+        c.insert("item_display", "ground");
+        c.insert("billboard", "vertical");
     }
     if let Some(v) = &e.villager {
         c.insert(
@@ -674,6 +752,48 @@ mod tests {
         assert!(
             nbt.contains("equipment:{mainhand:{id:\"minecraft:emerald\",count:2,"),
             "{nbt}"
+        );
+    }
+
+    #[test]
+    fn written_books_unusable_items_and_looks_are_components() {
+        let mut book = ItemStack::new("written_book", 1);
+        book.book = Some(crate::world::Book {
+            title: "Oswin's Journal, p. 2 (the long-winded part)".into(),
+            author: "Oswin Hale".into(),
+            pages: vec!["The fen was dry.".into(), "A bell rang.".into()],
+        });
+        assert_eq!(
+            Tag::Compound(item_nbt(&book)).to_snbt(),
+            "{id:\"minecraft:written_book\",count:1,components:{\"minecraft:written_book_content\":{title:\"Oswin's Journal, p. 2 (the long-\",author:\"Oswin Hale\",pages:[\"The fen was dry.\",\"A bell rang.\"]}}}"
+        );
+        let mut oil = ItemStack::new("honey_bottle", 1).of_component("oil");
+        oil.no_consume = true;
+        // Nothing to remove: a honey bottle can't be worn.
+        oil.no_equip = true;
+        oil.rarity = Some("rare".into());
+        oil.glint = true;
+        oil.max_stack = Some(8);
+        assert_eq!(
+            Tag::Compound(item_components(&oil)).to_snbt(),
+            "{\"minecraft:custom_data\":{rml:{item:\"oil\"}},\"minecraft:rarity\":\"rare\",\"minecraft:enchantment_glint_override\":1b,\"minecraft:max_stack_size\":8,\"!minecraft:consumable\":{},\"!minecraft:food\":{},\"!minecraft:use_remainder\":{}}"
+        );
+        assert_eq!(
+            crate::version::commands::item_argument(&oil),
+            "minecraft:honey_bottle[minecraft:custom_data={rml:{item:\"oil\"}},minecraft:rarity=\"rare\",minecraft:enchantment_glint_override=1b,minecraft:max_stack_size=8,!minecraft:consumable,!minecraft:food,!minecraft:use_remainder]"
+        );
+        // An item without a use loses nothing.
+        assert!(use_components("minecraft:amethyst_shard").is_empty());
+        // `equippable={false}` on a shield keeps its blocking.
+        let mut shield = ItemStack::new("shield", 1);
+        shield.no_equip = true;
+        assert_eq!(
+            crate::version::commands::item_argument(&shield),
+            "minecraft:shield[!minecraft:equippable]"
+        );
+        assert_eq!(
+            use_components("minecraft:shield"),
+            ["blocks_attacks", "equippable"]
         );
     }
 

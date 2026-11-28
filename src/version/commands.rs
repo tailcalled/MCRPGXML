@@ -70,6 +70,47 @@ pub fn objective_add(name: &str) -> String {
     format!("scoreboard objectives add {name} dummy")
 }
 
+/// An objective with `criteria` (`dummy`, `trigger`) and a display name (a text component).
+/// Adding one that exists fails harmlessly, so it can run on every load.
+pub fn objective_add_named(name: &str, criteria: &str, display: &str) -> String {
+    format!("scoreboard objectives add {name} {criteria} {display}")
+}
+
+/// Hides the numbers of an objective's scores (in the sidebar) [JAR `ScoreboardCommand`:
+/// `objectives modify <objective> numberformat blank`, since 1.20.3].
+pub fn numberformat_blank(obj: &str) -> String {
+    format!("scoreboard objectives modify {obj} numberformat blank")
+}
+
+/// Shows an objective in everyone's sidebar.
+pub fn sidebar(obj: &str) -> String {
+    format!("scoreboard objectives setdisplay sidebar {obj}")
+}
+
+/// What the sidebar shows for `holder` instead of its name [JAR `ScoreboardCommand`:
+/// `players display name <targets> <objective> <text>`, since 1.20.3]. Resetting the score
+/// removes it again.
+pub fn display_name(holder: &str, obj: &str, text: &str) -> String {
+    format!("scoreboard players display name {holder} {obj} {text}")
+}
+
+/// Removes every score of `obj` (`*`: every holder) [JAR `ScoreHolderArgument`: `*` names
+/// every tracked holder].
+pub fn reset_objective(obj: &str) -> String {
+    format!("scoreboard players reset * {obj}")
+}
+
+/// Lets `targets` run `/trigger <obj>` once more [JAR `TriggerCommand`: an unprimed trigger
+/// fails with `commands.trigger.failed.unprimed`; using it disables it again].
+pub fn trigger_enable(targets: &str, obj: &str) -> String {
+    format!("scoreboard players enable {targets} {obj}")
+}
+
+/// Every online player whose `obj` score is in `range`.
+pub fn players_with_score(obj: &str, range: &str) -> String {
+    format!("@a[scores={{{obj}={range}}}]")
+}
+
 pub fn score_set(holder: &str, obj: &str, v: i32) -> String {
     format!("scoreboard players set {holder} {obj} {v}")
 }
@@ -370,6 +411,81 @@ impl TextPart {
     }
 }
 
+/// A clickable chat line that runs `command` as the player who clicks it, as if they typed it
+/// (`click_event: {action: "run_command", command}`) [JAR `Style$Serializer`,
+/// `ClickEvent$RunCommand`]. A command a player may run without being an operator
+/// (`/trigger`) runs without a confirmation screen (research rpg-runtime.md §2; UNVERIFIED in
+/// a client).
+pub fn link_component(text: &str, color: &str, command: &str) -> String {
+    format!(
+        "{{\"text\":{},\"color\":{},\"click_event\":{{\"action\":\"run_command\",\"command\":{}}}}}",
+        snbt_quote(text),
+        snbt_quote(color),
+        snbt_quote(command)
+    )
+}
+
+/// `/trigger <obj> set <value>` as a player types it (for a chat link).
+pub fn trigger_set_typed(obj: &str, value: i32) -> String {
+    format!("/trigger {obj} set {value}")
+}
+
+/// `trigger <obj> set <value>` as a dialog button runs it.
+pub fn trigger_set(obj: &str, value: i32) -> String {
+    format!("trigger {obj} set {value}")
+}
+
+/// One button of a dialog: its label (a text component) and the command it runs as the
+/// player who clicks it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct DialogButton {
+    pub label: String,
+    pub command: String,
+}
+
+/// Shows `targets` an inline dialog (no registry entry, so no experimental-features warning)
+/// listing `buttons` one per row; `exit` is the footer button, also run when the screen is
+/// closed with Escape (`ButtonListDialog.onCancel` is the exit action) [JAR `DialogCommand`,
+/// `ResourceOrIdArgument` (an inline definition is decoded when the function loads),
+/// `MultiActionDialog` (`actions`, `exit_action`, `columns`), `CommonDialogData` (`title`,
+/// `body`, `pause`, `can_close_with_escape`, `after_action`), `PlainMessage` (`contents`),
+/// `StaticAction` with a `run_command` click event (`command`)]. `pause: false`: the game
+/// goes on in singleplayer too (research rpg-runtime.md §2). The screen closes after a
+/// click (`after_action` defaults to `close`).
+pub fn dialog_show(
+    targets: &str,
+    title: &str,
+    body: Option<&str>,
+    buttons: &[DialogButton],
+    exit: Option<&DialogButton>,
+) -> String {
+    let button = |b: &DialogButton| {
+        format!(
+            "{{label:{},action:{{type:\"minecraft:run_command\",command:{}}}}}",
+            b.label,
+            snbt_quote(&b.command)
+        )
+    };
+    let mut s = format!("{{type:\"minecraft:multi_action\",title:{title},");
+    if let Some(b) = body {
+        s.push_str(&format!(
+            "body:{{type:\"minecraft:plain_message\",contents:{b}}},"
+        ));
+    }
+    let actions: Vec<String> = buttons.iter().map(button).collect();
+    s.push_str(&format!("actions:[{}],", actions.join(",")));
+    if let Some(e) = exit {
+        s.push_str(&format!("exit_action:{},", button(e)));
+    }
+    s.push_str("columns:1,pause:false,can_close_with_escape:true}");
+    format!("dialog show {targets} {s}")
+}
+
+/// Closes any dialog `targets` have open [JAR `DialogCommand`].
+pub fn dialog_clear(targets: &str) -> String {
+    format!("dialog clear {targets}")
+}
+
 /// A text component for a command. A list's first element is the parent of the rest (they
 /// inherit its style), so lists start with an empty string.
 pub fn text_component(parts: &[TextPart]) -> String {
@@ -457,9 +573,16 @@ pub fn item_argument(item: &ItemStack) -> String {
     if comps.is_empty() {
         return item.id.clone();
     }
+    // A removed default component is written `!id`, without a value.
     let parts: Vec<String> = comps
         .iter()
-        .map(|(k, v)| format!("{k}={}", v.to_snbt()))
+        .map(|(k, v)| {
+            if k.starts_with('!') {
+                k.to_string()
+            } else {
+                format!("{k}={}", v.to_snbt())
+            }
+        })
         .collect();
     format!("{}[{}]", item.id, parts.join(","))
 }

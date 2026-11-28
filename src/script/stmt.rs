@@ -43,10 +43,12 @@ use crate::version::registries::RegistryKind;
 /// Players within this many blocks of a speaker read their lines.
 pub const SPEECH_RADIUS: u32 = 32;
 
-/// How long a dialogue line waits, in ticks: one second plus a tick per character (about 20
-/// characters a second), at most ten seconds.
+/// How long a dialogue line waits, in ticks: half a second plus 4/5 of a tick per character
+/// (25 characters a second), at most eight seconds. A 100-character line waits 4.5 s.
+/// (Before the first play-test: 1 s plus a tick per character, at most 10 s.)
 pub fn read_ticks(chars: usize) -> u32 {
-    (20 + chars as u32).min(200)
+    let chars = u32::try_from(chars).unwrap_or(u32::MAX);
+    (10u32.saturating_add(chars.saturating_mul(4) / 5)).min(160)
 }
 
 /// Where a block goes when it falls off its end.
@@ -85,7 +87,13 @@ struct Gen<'g, 'a> {
     /// Inside a `parallel` branch: the scope length where the branch starts (locals below it
     /// belong to the function, and a branch only has a copy of them).
     par_mark: Option<usize>,
+    /// The last dialogue line compiled (speaker, and its text if it is plain): a `choose`
+    /// after it shows it as its dialog's title and body.
+    last_line: Option<(String, Option<String>)>,
 }
+
+#[path = "choose.rs"]
+mod choose;
 
 impl<'a> Compiler<'a> {
     /// Compiles one unit (and queues the units it calls).
@@ -126,6 +134,7 @@ impl<'a> Compiler<'a> {
             lets: BTreeMap::new(),
             fr,
             par_mark: None,
+            last_line: None,
         };
         let mut f = Function::new();
         f.comment(&format!("{} of <{}>", unit.what, key.inst));
@@ -321,7 +330,11 @@ impl<'g, 'a> Gen<'g, 'a> {
                 }
                 StmtKind::Emit { event, args } => self.emit(s, &event.name, args.as_deref(), f),
                 StmtKind::Fork(e) => self.fork(e, f),
-                StmtKind::Choose(_) => self.skip(f, &Unsup::new(s.span, "`choose`")),
+                StmtKind::Choose(opts) => {
+                    if self.choose(s, opts, rest, f, k) {
+                        return;
+                    }
+                }
                 StmtKind::Parallel(b) => {
                     if self.parallel(b, rest, f, k) {
                         return;
@@ -942,6 +955,7 @@ impl<'g, 'a> Gen<'g, 'a> {
                 return false;
             }
         };
+        self.last_line = Some((name.clone(), Piece::plain(&pieces)));
         let pos = self.c.tree.center(&at);
         let targets = cmd::players_near(pos, SPEECH_RADIUS);
         let mut em = self.emitter(Piece::has_call(&pieces));
@@ -1083,15 +1097,11 @@ impl<'g, 'a> Gen<'g, 'a> {
                 f.cmd(cmd::spawnpoint(cmd::ALL_PLAYERS, p));
                 Ok(())
             }
-            "Quest.start" | "Quest.complete" => {
+            "Quest.start" | "Quest.complete" | "Quest.advance" => {
                 let Some(RVal::Elem(q)) = recv else {
                     return Err(Unsup::new(span, format!("`{name}` on this value")));
                 };
-                let what = if name == "Quest.start" {
-                    "start"
-                } else {
-                    "complete"
-                };
+                let what = name.trim_start_matches("Quest.");
                 let id = self
                     .names
                     .id(&format!("{}.{what}", super::names::fn_path(&q)));

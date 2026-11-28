@@ -77,6 +77,8 @@ pub struct UnitFrame {
     /// Whether it sleeps (`wait`, dialogue, `wait until`) and polls (`wait until`).
     pub sleeps: bool,
     pub polls: bool,
+    /// Whether it has a `choose` (its pieces need the frame's id, `#sys.fid`).
+    pub chooses: bool,
 }
 
 /// Spells the runtime's names and selectors.
@@ -654,6 +656,9 @@ impl<'a> Compiler<'a> {
         rt.load(&mut f, &fr.regs);
         f.cmd(rt.take("pid", "pid"));
         f.cmd(rt.take("pc", "pc"));
+        if fr.chooses {
+            f.cmd(rt.take("fid", "fid"));
+        }
         f.cmd(rt.call(&format!("{p}.go")));
         f.cmd(rt.call(&format!("{p}.after")));
         f.cmd(rt.drain());

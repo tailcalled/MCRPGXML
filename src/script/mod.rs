@@ -29,15 +29,19 @@
 //! never a silent miscompile.
 
 mod calls;
+
 mod events;
 mod frames;
 mod ir;
 mod lower;
 pub mod names;
+mod pickup;
 mod quest;
 mod reactive;
 #[cfg(test)]
 mod reactive_tests;
+#[cfg(test)]
+mod runtime_tests;
 #[cfg(test)]
 mod sim;
 mod stmt;
@@ -152,8 +156,10 @@ pub fn compile<'a>(
     layout: &Layout<'_>,
     switches: &'a crate::switches::Switches<'a>,
     ns: &str,
+    choices: crate::compile::Choices,
 ) -> Script {
     let mut c = Compiler::new(checked, root, layout, switches, ns);
+    c.choices = choices;
     c.run();
     c.finish()
 }
@@ -286,6 +292,10 @@ pub struct Compiler<'a> {
     /// Functions run from outside any frame (click dispatch, `on start`): they run the calls
     /// they started at their end ([`frames`]).
     pub top_level: Vec<ResourceId>,
+    /// How `choose` offers its options ([`choose`]).
+    pub choices: crate::compile::Choices,
+    /// `choose` statements compiled so far (each gets a number for its answers).
+    pub chooses: i32,
 }
 
 impl<'a> Compiler<'a> {
@@ -334,6 +344,8 @@ impl<'a> Compiler<'a> {
                 f64::from(layout.spawn.z) + 0.5,
             ],
             top_level: Vec::new(),
+            choices: crate::compile::Choices::Dialog,
+            chooses: 0,
         }
     }
 
@@ -348,6 +360,7 @@ impl<'a> Compiler<'a> {
         self.quests();
         self.states();
         self.element_events();
+        self.pickups();
         self.start_event();
         self.quest_inits();
         self.reactive();

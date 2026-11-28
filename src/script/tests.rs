@@ -654,9 +654,7 @@ fn unsupported_statements_warn_and_are_left_out() {
     let c = build(&map(
         "state n: int = 0;
     fn go() {
-        choose {
-            \"Yes\" => { n = 5; },
-        }
+        party.fade_out(1s);
         n += 2;
     }",
         "",
@@ -664,7 +662,7 @@ fn unsupported_statements_warn_and_are_left_out() {
     let w = warnings(&c);
     assert!(
         w.iter()
-            .any(|m| m.contains("`choose` isn't supported at runtime yet")),
+            .any(|m| m.contains("`party.fade_out` isn't supported at runtime yet")),
         "{w:?}"
     );
     let mut s = loaded(&c);

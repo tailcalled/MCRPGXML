@@ -1,12 +1,16 @@
-//! Quests at runtime: progress scores, and steps that complete when their `done` holds.
+//! Quests at runtime: progress scores, steps done one after another, and the quest log.
 //!
 //! Each quest has `#<quest>.started` (from `active`, or `quest.start()`) and `#<quest>.done`;
-//! each step `#<step>.done`, all in `<ns>.state`. A step's `done` attribute is a value
-//! expansion computed (usually a residual reading state, like `lamp_lit` or
-//! `lamps_lit >= 2`). The compiler knows every assignment to state, so instead of polling,
-//! each assignment to a score a `done` reads calls that quest's `<quest>.check`, which
-//! completes the steps whose condition holds (once each) and then the quest when all steps
-//! are done. The quest log is chat for now: a line per completed step and quest.
+//! each step `#<step>.done`, all in `<ns>.state`. **Steps are sequential**: only the first
+//! step that isn't done is *active*, and a step's `done` condition is only checked while its
+//! step is active (LANGUAGE.md decision log, first full play-test). `quest.advance()`
+//! completes the active step; `quest.complete()` finishes the quest.
+//!
+//! A step's `done` attribute is a value expansion computed (usually a residual reading state,
+//! like `lamp_lit` or `lamps_lit >= 2`). The compiler knows every assignment to state, so
+//! instead of polling, each assignment to a score a `done` reads calls that quest's
+//! `<quest>.check`, which completes the active step if its condition holds (and then the next
+//! one, if its condition holds too), and the quest once its last step is done.
 //!
 //! Inventories change without an assignment, so a quest with a step reading them
 //! (`party.has(x)`, `party.count(x) >= 5`) is polled instead: `<ns>:quests.poll` runs its check
@@ -14,13 +18,18 @@
 //! (`share="each"` to everyone, `"one"` to the completing player). A `done` reading something
 //! the runtime can't watch yet (a field of an entity) is a warning: that step never completes
 //! by itself.
+//!
+//! **The quest log** is shared, like all quest state: a sidebar listing every running quest and
+//! its active step (`<ns>:quests/log` redraws it after every change), chat lines when a quest
+//! starts, a step is done and a quest completes, and `/trigger quests`, which shows the player
+//! every quest started so far with its steps (`<ns>:quests/show`).
 
 use std::collections::BTreeSet;
 
 use super::ir::{Emitter, Ir, Num};
 use super::names::{self, Holder};
 use super::{Compiler, UnitKey};
-use crate::datapack::Function;
+use crate::datapack::{Function, ResourceId};
 use crate::expand::value::Value;
 use crate::expand::{Instance, Kind, Path};
 use crate::version::commands::{self as cmd, TextPart};
@@ -30,6 +39,15 @@ struct Step {
     text: String,
     cond: Option<Ir>,
 }
+
+/// The objective behind the sidebar quest log (`<ns>.log`).
+pub fn log_objective(ns: &str) -> String {
+    format!("{ns}.log")
+}
+
+/// The trigger players run to see their quests: `/trigger quests`. Not namespaced: players
+/// type it, and a map's world holds only its own datapack.
+pub const QUESTS_TRIGGER: &str = "quests";
 
 /// The score holders an expression reads.
 pub(super) fn reads(ir: &Ir, out: &mut BTreeSet<Holder>) {
@@ -93,17 +111,46 @@ fn text_attr(n: &Instance, name: &str) -> Option<String> {
     }
 }
 
+/// The `execute` conditions "step `i` of `steps` is the active one", given that its quest
+/// runs: the step before it is done (none for the first) and it isn't.
+fn active_conds(names: &names::Names, steps: &[Step], i: usize) -> String {
+    let sd = names.progress(&steps[i].path, "done");
+    let own = cmd::not_matches(&sd.name, &sd.obj, "1");
+    match i.checked_sub(1) {
+        Some(p) => {
+            let pd = names.progress(&steps[p].path, "done");
+            format!("{} {own}", cmd::matches(&pd.name, &pd.obj, "1"))
+        }
+        None => own,
+    }
+}
+
+/// One quest, for the log.
+struct LogQuest {
+    path: Path,
+    title: String,
+    steps: Vec<(Path, String)>,
+}
+
 impl<'a> Compiler<'a> {
+    /// Every quest: `main` ones first, then in source order (the quest log's order).
     fn quest_nodes(&self) -> Vec<&'a Instance> {
-        self.tree
+        let mut qs: Vec<&'a Instance> = self
+            .tree
             .nodes
             .values()
             .copied()
             .filter(|n| n.kind == Kind::Native("quest".into()))
-            .collect()
+            .collect();
+        let main =
+            |n: &Instance| matches!(n.attr("main").map(|a| &a.value), Some(Value::Bool(true)));
+        // Stable: quests written once but placed twice keep their path order.
+        qs.sort_by_key(|n| (!main(n), n.span.file.0, n.span.start));
+        qs
     }
 
-    /// Every quest's check, start and complete functions; registers what each check watches.
+    /// Every quest's check, start, advance and complete functions, and the quest log;
+    /// registers what each check watches.
     pub fn quests(&mut self) {
         let mut all = Vec::new();
         for q in self.quest_nodes() {
@@ -156,30 +203,38 @@ impl<'a> Compiler<'a> {
             }
             all.push((q, steps, check));
         }
-        for (q, steps, check) in all {
-            self.quest_functions(q, &steps, &check);
+        let mut log = Vec::new();
+        for (q, steps, check) in &all {
+            self.quest_functions(q, steps, check);
+            log.push(LogQuest {
+                path: q.path.clone(),
+                title: text_attr(q, "title").unwrap_or_else(|| q.tag.clone()),
+                steps: steps
+                    .iter()
+                    .map(|s| (s.path.clone(), s.text.clone()))
+                    .collect(),
+            });
+        }
+        if !log.is_empty() {
+            self.quest_log(&log);
         }
     }
 
-    fn quest_functions(
-        &mut self,
-        q: &'a Instance,
-        steps: &[Step],
-        check: &crate::datapack::ResourceId,
-    ) {
+    fn quest_functions(&mut self, q: &'a Instance, steps: &[Step], check: &ResourceId) {
         let qp = names::fn_path(&q.path);
         let title = text_attr(q, "title").unwrap_or_else(|| q.tag.clone());
         let started = self.names.progress(&q.path, "started");
         let done = self.names.progress(&q.path, "done");
         let names = self.names.clone();
+        let log = names.id("quests/log");
 
         // check
         let mut f = Function::new();
         f.comment(&format!(
-            "Quest \"{title}\" ({}): complete the steps whose `done` holds, then the quest.",
+            "Quest \"{title}\" ({}): complete the active step if its `done` holds; the quest once all are.",
             self.loc(q.span)
         ));
-        f.comment("Called after every assignment to state a step reads.");
+        f.comment("Called after every assignment to state a step reads. Steps are done in order: only the active one is checked.");
         f.cmd(cmd::when(
             &cmd::not_matches(&started.name, &started.obj, "1"),
             &cmd::return_value(1),
@@ -188,50 +243,66 @@ impl<'a> Compiler<'a> {
             &cmd::matches(&done.name, &done.obj, "1"),
             &cmd::return_value(1),
         ));
-        for s in steps {
-            let sd = names.progress(&s.path, "done");
+        for (i, s) in steps.iter().enumerate() {
             let complete = names.id(&format!("{}.complete", names::fn_path(&s.path)));
             let Some(c) = &s.cond else {
                 continue;
             };
+            let active = active_conds(&names, steps, i);
             f.comment(&format!("step \"{}\"", s.text));
             let mut em = Emitter::new(&names);
-            let cond = match c.as_const() {
+            match c.as_const() {
                 Some(0) => continue,
-                Some(_) => String::new(),
-                None => em.cond(&mut f, c) + " ",
+                Some(_) => f.cmd(cmd::when(&active, &cmd::call(&complete.to_string()))),
+                None => {
+                    // The condition is computed only while the step is active: a condition
+                    // that needs commands of its own (an item count) goes in `<step>.try`.
+                    let mut g = Function::new();
+                    let cond = em.cond(&mut g, c);
+                    if g.is_empty() {
+                        f.cmd(cmd::when(
+                            &format!("{active} {cond}"),
+                            &cmd::call(&complete.to_string()),
+                        ))
+                    } else {
+                        let try_id = names.id(&format!("{}.try", names::fn_path(&s.path)));
+                        let mut t = Function::new();
+                        t.comment(&format!(
+                            "Quest \"{title}\": the active step \"{}\": does its `done` hold?",
+                            s.text
+                        ));
+                        t.extend(&g);
+                        t.cmd(cmd::when(&cond, &cmd::call(&complete.to_string())));
+                        t.cmd(cmd::return_value(1));
+                        self.emit_fn(try_id.clone(), t);
+                        f.cmd(cmd::when(&active, &cmd::call(&try_id.to_string())))
+                    }
+                }
             };
-            f.cmd(format!(
-                "execute {cond}{} run {}",
-                cmd::not_matches(&sd.name, &sd.obj, "1"),
-                cmd::call(&complete.to_string())
-            ));
         }
-        if !steps.is_empty() {
-            let all: Vec<String> = steps
-                .iter()
-                .map(|s| {
-                    let h = names.progress(&s.path, "done");
-                    cmd::matches(&h.name, &h.obj, "1")
-                })
-                .collect();
+        if let Some(last) = steps.last() {
+            let h = names.progress(&last.path, "done");
             let qc = names.id(&format!("{qp}.complete"));
-            f.cmd(format!(
-                "execute {} run {}",
-                all.join(" "),
-                cmd::call(&qc.to_string())
+            f.comment("The last step is done: so is the quest.");
+            f.cmd(cmd::when(
+                &cmd::matches(&h.name, &h.obj, "1"),
+                &cmd::call(&qc.to_string()),
             ));
         }
         f.cmd(cmd::return_value(1));
         self.emit_fn(check.clone(), f);
 
         // step complete
-        for s in steps {
+        for (i, s) in steps.iter().enumerate() {
             let sd = names.progress(&s.path, "done");
             let mut f = Function::new();
             f.comment(&format!(
-                "Quest \"{title}\": the step \"{}\" is done.",
+                "Quest \"{title}\": the step \"{}\" is done (from its check or `advance()`).",
                 s.text
+            ));
+            f.cmd(cmd::when(
+                &cmd::matches(&sd.name, &sd.obj, "1"),
+                &cmd::return_value(1),
             ));
             f.cmd(cmd::score_set(&sd.name, &sd.obj, 1));
             f.cmd(cmd::tellraw(
@@ -242,16 +313,54 @@ impl<'a> Compiler<'a> {
                     TextPart::plain(&s.text),
                 ]),
             ));
+            if let Some(next) = steps.get(i + 1) {
+                f.cmd(cmd::tellraw(
+                    cmd::ALL_PLAYERS,
+                    &cmd::text_component(&[
+                        TextPart::colored(&format!("[{title}] "), "gold"),
+                        TextPart::colored("Next: ", "yellow"),
+                        TextPart::plain(&next.text),
+                    ]),
+                ));
+            }
             self.done_handlers(&names, &mut f, &s.path);
             self.watchers_of(&mut f, &sd);
+            f.comment("The next step may already hold; the quest may be done.");
+            f.cmd(cmd::call(&check.to_string()));
+            f.cmd(cmd::call(&log.to_string()));
             f.cmd(cmd::return_value(1));
             let id = names.id(&format!("{}.complete", names::fn_path(&s.path)));
             self.emit_fn(id, f);
         }
 
+        // advance
+        let mut f = Function::new();
+        f.comment(&format!(
+            "Quest \"{title}\": `advance()` completes the active step (nothing if it isn't running)."
+        ));
+        f.cmd(cmd::when(
+            &cmd::not_matches(&started.name, &started.obj, "1"),
+            &cmd::return_value(0),
+        ));
+        f.cmd(cmd::when(
+            &cmd::matches(&done.name, &done.obj, "1"),
+            &cmd::return_value(0),
+        ));
+        for (i, s) in steps.iter().enumerate() {
+            let complete = names.id(&format!("{}.complete", names::fn_path(&s.path)));
+            f.cmd(cmd::when(
+                &active_conds(&names, steps, i),
+                &cmd::return_run(&cmd::call(&complete.to_string())),
+            ));
+        }
+        f.cmd(cmd::return_value(0));
+        self.emit_fn(names.id(&format!("{qp}.advance")), f);
+
         // quest complete
         let mut f = Function::new();
-        f.comment(&format!("Quest \"{title}\" is complete."));
+        f.comment(&format!(
+            "Quest \"{title}\" is complete (its last step, or `complete()`; steps not done stay so)."
+        ));
         f.cmd(cmd::when(
             &cmd::matches(&done.name, &done.obj, "1"),
             &cmd::return_value(1),
@@ -267,6 +376,7 @@ impl<'a> Compiler<'a> {
         self.rewards(q, &mut f);
         self.done_handlers(&names, &mut f, &q.path);
         self.watchers_of(&mut f, &done);
+        f.cmd(cmd::call(&log.to_string()));
         f.cmd(cmd::return_value(1));
         self.emit_fn(names.id(&format!("{qp}.complete")), f);
 
@@ -283,12 +393,199 @@ impl<'a> Compiler<'a> {
             &cmd::text_component(&[
                 TextPart::colored("New quest: ", "gold"),
                 TextPart::plain(&title),
+                TextPart::colored(&format!("  (/trigger {QUESTS_TRIGGER})"), "gray"),
             ]),
         ));
+        if let Some(first) = steps.first() {
+            f.cmd(cmd::tellraw(
+                cmd::ALL_PLAYERS,
+                &cmd::text_component(&[
+                    TextPart::colored(&format!("[{title}] "), "gold"),
+                    TextPart::colored("Next: ", "yellow"),
+                    TextPart::plain(&first.text),
+                ]),
+            ));
+        }
         self.watchers_of(&mut f, &started);
         f.cmd(cmd::call(&check.to_string()));
+        f.cmd(cmd::call(&log.to_string()));
         f.cmd(cmd::return_value(1));
         self.emit_fn(names.id(&format!("{qp}.start")), f);
+    }
+
+    /// The quest log: the sidebar (`quests/log`, redrawn after every change and on load) and
+    /// `/trigger quests` (`quests/show`, as the player who ran it).
+    fn quest_log(&mut self, quests: &[LogQuest]) {
+        let names = self.names.clone();
+        let obj = log_objective(&names.ns);
+        let log = names.id("quests/log");
+        let show = names.id("quests/show");
+
+        self.load
+            .comment("The quest log (docs/SCRIPT.md, \"Quests\"): a sidebar everyone sees, and /trigger quests.");
+        self.load.cmd(cmd::objective_add_named(
+            &obj,
+            "dummy",
+            &cmd::text_component(&[TextPart::colored("Quests", "gold")]),
+        ));
+        self.load.cmd(cmd::numberformat_blank(&obj));
+        self.load.cmd(cmd::sidebar(&obj));
+        self.load.cmd(cmd::objective_add_named(
+            QUESTS_TRIGGER,
+            "trigger",
+            &cmd::text_component(&[TextPart::plain("Quests")]),
+        ));
+        self.tick
+            .comment("`/trigger quests`: every player may run it; it shows them their quests.");
+        self.tick
+            .cmd(cmd::trigger_enable(cmd::ALL_PLAYERS, QUESTS_TRIGGER));
+        self.tick.cmd(format!(
+            "execute as {} run {}",
+            cmd::players_with_score(QUESTS_TRIGGER, "1.."),
+            cmd::call(&show.to_string())
+        ));
+
+        // The sidebar: two lines per running quest, its title and its active step, in source
+        // order (a higher score is higher up; the numbers are hidden).
+        let mut f = Function::new();
+        f.comment("Redraws the sidebar: each running quest's title and active step.");
+        f.cmd(cmd::reset_objective(&obj));
+        let n = quests.len() as i32;
+        for (i, q) in quests.iter().enumerate() {
+            let started = names.progress(&q.path, "started");
+            let done = names.progress(&q.path, "done");
+            let line = names.id(&format!("{}.log", names::fn_path(&q.path)));
+            f.cmd(format!(
+                "execute {} {} run {}",
+                cmd::matches(&started.name, &started.obj, "1"),
+                cmd::not_matches(&done.name, &done.obj, "1"),
+                cmd::call(&line.to_string())
+            ));
+            let title_h = q.path.to_string();
+            let step_h = format!("{}/step", q.path);
+            let score = 2 * (n - i as i32);
+            let mut g = Function::new();
+            g.comment(&format!(
+                "The sidebar lines of the running quest \"{}\".",
+                q.title
+            ));
+            g.cmd(cmd::score_set(&title_h, &obj, score + 1));
+            g.cmd(cmd::display_name(
+                &title_h,
+                &obj,
+                &cmd::text_component(&[TextPart::colored(&q.title, "gold")]),
+            ));
+            let steps: Vec<Step> = q
+                .steps
+                .iter()
+                .map(|(p, t)| Step {
+                    path: p.clone(),
+                    text: t.clone(),
+                    cond: None,
+                })
+                .collect();
+            for (j, s) in steps.iter().enumerate() {
+                g.cmd(cmd::when(
+                    &active_conds(&names, &steps, j),
+                    &cmd::score_set(&step_h, &obj, score),
+                ));
+                g.cmd(cmd::when(
+                    &active_conds(&names, &steps, j),
+                    &cmd::display_name(
+                        &step_h,
+                        &obj,
+                        &cmd::text_component(&[TextPart::plain(&format!(" - {}", s.text))]),
+                    ),
+                ));
+            }
+            g.cmd(cmd::return_value(1));
+            self.emit_fn(line, g);
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(log, f);
+
+        // `/trigger quests`: every quest started so far, its steps done and the active one.
+        let mut f = Function::new();
+        f.comment("As a player who ran /trigger quests: their quests in chat.");
+        f.cmd(cmd::score_set(cmd::SELF, QUESTS_TRIGGER, 0));
+        f.cmd(cmd::tellraw(
+            cmd::SELF,
+            &cmd::text_component(&[TextPart::colored("== Quests ==", "gold")]),
+        ));
+        let none: Vec<String> = quests
+            .iter()
+            .map(|q| {
+                let s = names.progress(&q.path, "started");
+                cmd::not_matches(&s.name, &s.obj, "1")
+            })
+            .collect();
+        f.cmd(cmd::when(
+            &none.join(" "),
+            &cmd::tellraw(
+                cmd::SELF,
+                &cmd::text_component(&[TextPart::colored("No quests yet.", "gray")]),
+            ),
+        ));
+        for q in quests {
+            let started = names.progress(&q.path, "started");
+            let done = names.progress(&q.path, "done");
+            let is_started = cmd::matches(&started.name, &started.obj, "1");
+            f.cmd(cmd::when(
+                &format!("{is_started} {}", cmd::matches(&done.name, &done.obj, "1")),
+                &cmd::tellraw(
+                    cmd::SELF,
+                    &cmd::text_component(&[
+                        TextPart::colored(&q.title, "green"),
+                        TextPart::colored(" (complete)", "gray"),
+                    ]),
+                ),
+            ));
+            f.cmd(cmd::when(
+                &format!(
+                    "{is_started} {}",
+                    cmd::not_matches(&done.name, &done.obj, "1")
+                ),
+                &cmd::tellraw(
+                    cmd::SELF,
+                    &cmd::text_component(&[TextPart::colored(&q.title, "gold")]),
+                ),
+            ));
+            let steps: Vec<Step> = q
+                .steps
+                .iter()
+                .map(|(p, t)| Step {
+                    path: p.clone(),
+                    text: t.clone(),
+                    cond: None,
+                })
+                .collect();
+            for (j, s) in steps.iter().enumerate() {
+                let sd = names.progress(&s.path, "done");
+                f.cmd(cmd::when(
+                    &format!("{is_started} {}", cmd::matches(&sd.name, &sd.obj, "1")),
+                    &cmd::tellraw(
+                        cmd::SELF,
+                        &cmd::text_component(&[TextPart::colored(
+                            &format!("  [x] {}", s.text),
+                            "gray",
+                        )]),
+                    ),
+                ));
+                f.cmd(cmd::when(
+                    &format!(
+                        "{is_started} {} {}",
+                        cmd::not_matches(&done.name, &done.obj, "1"),
+                        active_conds(&names, &steps, j)
+                    ),
+                    &cmd::tellraw(
+                        cmd::SELF,
+                        &cmd::text_component(&[TextPart::plain(&format!("  [ ] {}", s.text))]),
+                    ),
+                ));
+            }
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(show, f);
     }
 
     /// A quest's `<reward>` items, given when it completes: `share="each"` (the default) to
@@ -332,18 +629,30 @@ impl<'a> Compiler<'a> {
                         "share=\"each\""
                     }
                 ));
-                if one {
-                    let is_player = format!("if entity {}", cmd::SELF_PLAYER);
-                    let no_player = format!("unless entity {}", cmd::SELF_PLAYER);
-                    f.cmd(cmd::when(&is_player, &cmd::give(cmd::SELF, &stack, count)));
-                    f.cmd(cmd::when(
-                        &no_player,
-                        &cmd::give(cmd::RANDOM_PLAYER, &stack, count),
-                    ));
-                } else {
-                    f.cmd(cmd::give(cmd::ALL_PLAYERS, &stack, count));
-                }
+                self.give_shared(f, &stack, count, one);
             }
+        }
+    }
+
+    /// Gives `count` of `stack`: to every online player, or with `one` to the player running
+    /// this (one random player when it runs as the server).
+    pub fn give_shared(
+        &self,
+        f: &mut Function,
+        stack: &crate::world::ItemStack,
+        count: u32,
+        one: bool,
+    ) {
+        if one {
+            let is_player = format!("if entity {}", cmd::SELF_PLAYER);
+            let no_player = format!("unless entity {}", cmd::SELF_PLAYER);
+            f.cmd(cmd::when(&is_player, &cmd::give(cmd::SELF, stack, count)));
+            f.cmd(cmd::when(
+                &no_player,
+                &cmd::give(cmd::RANDOM_PLAYER, stack, count),
+            ));
+        } else {
+            f.cmd(cmd::give(cmd::ALL_PLAYERS, stack, count));
         }
     }
 
@@ -419,7 +728,8 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// Quest progress initialised on load, then every check once (constant-true steps).
+    /// Quest progress initialised on load, then every check once (constant-true steps), then
+    /// the sidebar drawn.
     pub fn quest_inits(&mut self) {
         let qs = self.quest_nodes();
         if qs.is_empty() {
@@ -444,6 +754,7 @@ impl<'a> Compiler<'a> {
             let check = self.names.id(&format!("{}.check", names::fn_path(&q.path)));
             f.cmd(cmd::call(&check.to_string()));
         }
+        f.cmd(cmd::call(&self.names.id("quests/log").to_string()));
         self.load.extend(&f);
     }
 }

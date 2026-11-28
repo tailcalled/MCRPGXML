@@ -81,7 +81,7 @@ pub enum Thing {
     /// A vanilla entity.
     Entity,
     /// A marker for something not implemented: a placeholder component, or a native element
-    /// layout can't build yet (`spawner`, `pickup`). Drawn as a coloured block with a sign.
+    /// layout can't build yet (`spawner`). Drawn as a coloured block with a sign.
     Marker { name: String, lines: Vec<String> },
     /// The reserved footprint of a placeholder component that has children or a `size`
     /// (realize outlines it in the marker's colour).
@@ -445,7 +445,16 @@ impl<'c> Measurer<'c> {
                 )],
             },
             Kind::Native(n) if NON_SPATIAL.contains(&n.as_str()) => Vec::new(),
-            Kind::Native(n) if n == "spawner" || n == "pickup" => {
+            // A pickup is an item lying in the block it stands in: an entity (an item display
+            // with a click box; `realize::make_entity`).
+            Kind::Native(n) if n == "pickup" => vec![Item::leaf(
+                inst,
+                inst.path.clone(),
+                Thing::Entity,
+                Size3 { w: 1, h: 1, d: 1 },
+                0,
+            )],
+            Kind::Native(n) if n == "spawner" => {
                 let lines = inst
                     .children
                     .iter()

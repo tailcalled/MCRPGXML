@@ -1,0 +1,74 @@
+// A small map for the play-test runtime fixes on the real server: sequential quest steps and
+// `advance()`, the quest log's sidebar, `choose` (its dialog and chat lines must load),
+// pickups, written books and items that lost their base item's use:
+//     scripts/smoke-test.sh --map tests/maps/runtime_probe.rml --call runtime_probe:runtime_probe/ask ...
+// (the full command is in docs/SCRIPT.md, "Testing"). The interpreter test
+// `script::runtime_tests::runtime_probe_runs_like_the_smoke_test_expects` runs the same steps.
+
+// An item component on a honey bottle that can't be drunk.
+component probe_oil() {
+    <honey_bottle name="Probe Oil" stack={8} consumable={false}/>
+}
+
+// A written book with its text.
+component probe_page(n: int, children: text) {
+    <written_book title="Probe Journal, p. {n}" author="Probe">
+        <page>{children}</page>
+    </written_book>
+}
+
+component runtime_probe() {
+    <map title="Runtime Probe">
+        // The second step's condition holds early, but the step isn't active yet.
+        <quest id="errand" title="Errand" active>
+            <step key="first">"Do the first thing."</step>
+            <step key="second" done={seconds >= 1}>"Do the second thing."</step>
+        </quest>
+        // Advanced once: its first step is done, the second is the active one.
+        <quest id="chores" title="Chores" active>
+            <step key="a">"Sweep."</step>
+            <step key="b">"Mop."</step>
+        </quest>
+        <area length={24}>
+            <lever on:use={ask}/>
+            <chest>
+                <probe_oil count={2}/>
+                <probe_page n={1}>"The first page."</probe_page>
+            </chest>
+            <villager ref="mira" name="Mira" ai={false}/>
+            <group on:pickup={picked}>
+                <pickup><emerald count={3}/></pickup>
+            </group>
+            // Left lying: its item display stays.
+            <pickup><probe_oil/></pickup>
+        </area>
+    </map>
+
+    state seconds: int = 0;
+    state asked: int = 0;
+    state chose: int = 0;
+    state got: int = 0;
+
+    // Run from the console nobody chooses: the call goes on without a choice. Its dialog and
+    // chat lines must still load.
+    pub fn ask() {
+        mira: "Well?";
+        choose {
+            "Yes." => { chose = 1; },
+            "Only if." if seconds > 5 => { chose = 2; },
+        }
+        asked += 1;
+    }
+
+    pub fn second() {
+        seconds += 1;
+    }
+
+    pub fn chore() {
+        #chores.advance();
+    }
+
+    fn picked() {
+        got += 1;
+    }
+}

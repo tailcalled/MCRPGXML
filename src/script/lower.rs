@@ -560,20 +560,29 @@ impl<'a> Compiler<'a> {
                 Box::new(h("started")),
                 Box::new(ir::not(h("done"))),
             )),
-            // A step is active while its quest runs and it isn't done.
+            // Steps are done in order: a step is active while its quest runs, the step before
+            // it is done and it isn't.
             "active" if is("step") => {
                 let quest = self
                     .tree
                     .parent_where(node, |n| n.kind == Kind::Native("quest".into()))
                     .ok_or_else(|| Unsup::new(span, "`.active` of a step outside a quest"))?;
                 let q = |f: &str| Ir::Score(self.names.progress(&quest, f), Num::Bool);
-                Ok(Ir::And(
+                let mut active = Ir::And(
                     Box::new(Ir::And(
                         Box::new(q("started")),
                         Box::new(ir::not(q("done"))),
                     )),
                     Box::new(ir::not(h("done"))),
-                ))
+                );
+                let steps = self.tree.steps(&quest);
+                if let Some(i) = steps.iter().position(|s| s == node)
+                    && i > 0
+                {
+                    let prev = Ir::Score(self.names.progress(&steps[i - 1], "done"), Num::Bool);
+                    active = Ir::And(Box::new(active), Box::new(prev));
+                }
+                Ok(active)
             }
             _ => Err(Unsup::new(span, format!("`.{field}` of this element"))),
         }

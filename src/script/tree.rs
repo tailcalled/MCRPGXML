@@ -113,6 +113,19 @@ impl<'t> Tree<'t> {
             .map(|n| n.path.clone())
     }
 
+    /// The steps of the quest at `quest`, in source order (the order they are done in).
+    pub fn steps(&self, quest: &Path) -> Vec<Path> {
+        self.node(quest)
+            .map(|q| {
+                q.walk()
+                    .into_iter()
+                    .filter(|n| n.kind == Kind::Native("step".into()))
+                    .map(|n| n.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The nearest ancestor of `p` (not `p` itself) that `pred` accepts.
     pub fn parent_where(&self, p: &Path, pred: impl Fn(&Instance) -> bool) -> Option<Path> {
         let mut cur = self.parent.get(p).cloned();
