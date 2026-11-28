@@ -1,0 +1,586 @@
+//! The compile-time expression evaluator: arithmetic, comparisons, logic, `if`, string
+//! interpolation, lists, element values, names (locals, params, state, refs, `#id`s,
+//! properties, enum variants), member access, calls, and the seeded random operators.
+//!
+//! It never re-derives what the checker decided: names, calls and conversions come from the
+//! checker's tables. Runtime reads (state, quest flags, `party.has(...)`, a component's
+//! function) make the result a [`Value::Runtime`] residual instead of a value; everything known
+//! around them is still folded.
+//!
+//! Randomness: an evaluation context ([`Cx`]) carries one keyed stream for its root expression
+//! (from the element's path and a label). Each random operator forks it by its byte offset
+//! inside that root expression, so two operators never share a draw, and editing other
+//! expressions never moves them.
+
+use std::rc::Rc;
+
+use super::markup::Expander;
+use super::value::{self, Fixed, Residual, Target, Value, collapse_whitespace};
+use super::{Path, Pick, PropKey, Props};
+use crate::check::types::{FnRef, StyleId};
+use crate::check::{Conversion, NameRef};
+use crate::rng::Rng;
+use crate::syntax::ast::{self, BinOp, Element, Expr, ExprKind, Node, StrLit, StrPart};
+use crate::syntax::source::Span;
+
+/// A component instance's script scope: its params (bound) and path (whose state it reads).
+pub(super) struct Frame<'a> {
+    pub path: Path,
+    pub params: Vec<(String, Val<'a>)>,
+}
+
+/// Where an expression is evaluated: the enclosing component instance, the `{% for %}`
+/// variables in scope, and the loop indices (part of random keys).
+#[derive(Clone)]
+pub(super) struct Env<'a> {
+    pub frame: Rc<Frame<'a>>,
+    pub locals: Rc<Vec<(String, Val<'a>)>>,
+    pub loop_key: String,
+}
+
+impl<'a> Env<'a> {
+    pub fn new(frame: Frame<'a>) -> Env<'a> {
+        Env {
+            frame: Rc::new(frame),
+            locals: Rc::new(Vec::new()),
+            loop_key: String::new(),
+        }
+    }
+
+    /// With one more `{% for %}` variable, at iteration `index`.
+    pub fn with_local(&self, name: &str, v: Val<'a>, index: usize) -> Env<'a> {
+        let mut locals = (*self.locals).clone();
+        locals.push((name.to_string(), v));
+        Env {
+            frame: self.frame.clone(),
+            locals: Rc::new(locals),
+            loop_key: format!("{}/{name}={index}", self.loop_key),
+        }
+    }
+
+    fn local(&self, name: &str) -> Option<&Val<'a>> {
+        self.locals
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+    }
+
+    fn param(&self, name: &str) -> Option<&Val<'a>> {
+        self.frame
+            .params
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+    }
+}
+
+/// Markup not expanded yet (a component's `children` or slot param, an element value), with
+/// the environment of whoever wrote it: slotted children belong to their author.
+pub(super) struct Thunk<'a> {
+    pub pieces: Vec<Piece<'a>>,
+    pub env: Env<'a>,
+    /// Elements passed with `slot="x"`: once placed, `slot` no longer names a param of the
+    /// new parent, so the placed instances drop it.
+    pub from_slot: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Piece<'a> {
+    Node(&'a Node),
+    Elem(&'a Element),
+}
+
+/// A value during expansion. Markup and styles are only ever *placed* or *applied*; the
+/// instance tree records them as plain [`Value`]s.
+#[derive(Clone)]
+pub(super) enum Val<'a> {
+    V(Value),
+    Markup(Vec<Rc<Thunk<'a>>>),
+    Styles(Vec<StyleId>),
+}
+
+/// The evaluation context of one root expression.
+pub(super) struct Cx<'c, 'a> {
+    pub env: &'c Env<'a>,
+    /// The properties in effect (inherited into the element the expression is on).
+    pub props: &'c Props,
+    /// The keyed stream for this expression.
+    pub rng: Rng,
+    /// Byte offset of the root expression (random operators fork by their offset from it).
+    pub root: u32,
+}
+
+impl<'a> Expander<'a> {
+    pub(super) fn val_to_value(&self, v: &Val<'a>) -> Value {
+        match v {
+            Val::V(v) => v.clone(),
+            Val::Markup(ts) => Value::Markup(ts.iter().map(|t| t.pieces.len()).sum()),
+            Val::Styles(s) => Value::Styles(
+                s.iter()
+                    .map(|s| self.ck.env.styles[s.0 as usize].name.clone())
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Evaluates `e` to a plain value (markup and styles shown by name/count).
+    pub(super) fn value(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr) -> Value {
+        let v = self.eval(cx, e);
+        self.val_to_value(&v)
+    }
+
+    pub(super) fn eval(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr) -> Val<'a> {
+        let v = self.eval_inner(cx, e);
+        let widen = matches!(
+            self.ck.table(e.span.file).conversions.get(&e.id),
+            Some(Conversion::IntToReal)
+        );
+        match v {
+            Val::V(Value::Int(n)) if widen => Val::V(Value::Real(Fixed::from_int(n))),
+            v => v,
+        }
+    }
+
+    fn unknown(&self, span: Span) -> Val<'a> {
+        Val::V(Value::Unknown(self.src(span).to_string()))
+    }
+
+    /// The stream for one random operator inside the root expression.
+    fn draw_rng(&self, cx: &Cx<'_, 'a>, what: &str, span: Span) -> Rng {
+        cx.rng
+            .fork(&format!("{what}@{}", span.start.saturating_sub(cx.root)))
+    }
+
+    fn pick(&mut self, span: Span, result: &Value) {
+        self.picks.push(Pick {
+            expr: self.src(span).to_string(),
+            result: result.to_string(),
+        });
+    }
+
+    fn eval_inner(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr) -> Val<'a> {
+        match &e.kind {
+            ExprKind::Int(n) => Val::V(Value::Int(*n as i32)),
+            ExprKind::Real(r) => match Fixed::parse(r) {
+                Some(x) => Val::V(Value::Real(x)),
+                None => self.unknown(e.span),
+            },
+            ExprKind::Duration(d) => Val::V(Value::Duration(d.ticks)),
+            ExprKind::Size(w, d) => Val::V(Value::Size(*w as i32, *d as i32)),
+            ExprKind::Str(s) => Val::V(self.eval_str(cx, s, e.id)),
+            ExprKind::Bool(b) => Val::V(Value::Bool(*b)),
+            ExprKind::None => Val::V(Value::None),
+            ExprKind::Name(_) => self.name(cx, e),
+            ExprKind::Id(i) => Val::V(Value::Ref(Target::Id(i.name.clone()))),
+            ExprKind::List(xs) => {
+                let vals: Vec<Val<'a>> = xs.iter().map(|x| self.eval(cx, x)).collect();
+                if !vals.is_empty() && vals.iter().all(|v| matches!(v, Val::Markup(_))) {
+                    let mut ts = Vec::new();
+                    for v in vals {
+                        if let Val::Markup(t) = v {
+                            ts.extend(t);
+                        }
+                    }
+                    return Val::Markup(ts);
+                }
+                if !vals.is_empty() && vals.iter().all(|v| matches!(v, Val::Styles(_))) {
+                    let mut ss = Vec::new();
+                    for v in vals {
+                        if let Val::Styles(s) = v {
+                            ss.extend(s);
+                        }
+                    }
+                    return Val::Styles(ss);
+                }
+                Val::V(Value::List(
+                    vals.iter().map(|v| self.val_to_value(v)).collect(),
+                ))
+            }
+            ExprKind::Paren(x) => self.eval(cx, x),
+            ExprKind::Member(base, m) => self.member(cx, e, base, m),
+            ExprKind::Call(callee, args) => self.call(cx, e, callee, args),
+            ExprKind::If(c, a, b) => match self.value(cx, c) {
+                Value::Bool(true) => self.eval(cx, a),
+                Value::Bool(false) => self.eval(cx, b),
+                Value::Runtime(r) => {
+                    let (a, b) = (self.value(cx, a), self.value(cx, b));
+                    runtime(Residual::If(
+                        Box::new((*r).clone()),
+                        Box::new(a.residual()),
+                        Box::new(b.residual()),
+                    ))
+                }
+                _ => self.unknown(e.span),
+            },
+            ExprKind::Element(el) => Val::Markup(vec![Rc::new(Thunk {
+                pieces: vec![Piece::Elem(el)],
+                env: cx.env.clone(),
+                from_slot: false,
+            })]),
+            ExprKind::Range { lo, hi, inclusive } => {
+                match (self.value(cx, lo), self.value(cx, hi)) {
+                    (Value::Int(lo), Value::Int(hi)) => Val::V(Value::Range {
+                        lo,
+                        hi,
+                        inclusive: *inclusive,
+                    }),
+                    (a, b) if a.is_runtime() || b.is_runtime() => runtime(Residual::Range(
+                        Box::new(a.residual()),
+                        Box::new(b.residual()),
+                        *inclusive,
+                    )),
+                    _ => self.unknown(e.span),
+                }
+            }
+            ExprKind::Unary(op, x) => match self.value(cx, x) {
+                Value::Runtime(r) => runtime(Residual::Unary(*op, Box::new((*r).clone()))),
+                Value::Unknown(_) => self.unknown(e.span),
+                v => match value::unary(*op, &v) {
+                    Ok(v) => Val::V(v),
+                    Err(m) => {
+                        self.error(e.span, m);
+                        self.unknown(e.span)
+                    }
+                },
+            },
+            ExprKind::Binary(BinOp::Random, a, b) => self.random(cx, e, a, b),
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+                let decides = Value::Bool(*op == BinOp::Or);
+                let va = self.value(cx, a);
+                if va == decides {
+                    return Val::V(va);
+                }
+                if va == Value::Bool(*op != BinOp::Or) {
+                    return self.eval(cx, b);
+                }
+                let vb = self.value(cx, b);
+                match (&va, &vb) {
+                    (Value::Runtime(_), Value::Bool(_)) if vb == decides => Val::V(vb),
+                    (Value::Runtime(_), Value::Bool(_)) => Val::V(va),
+                    (Value::Runtime(_), _) | (_, Value::Runtime(_)) => runtime(Residual::Binary(
+                        *op,
+                        Box::new(va.residual()),
+                        Box::new(vb.residual()),
+                    )),
+                    _ => self.unknown(e.span),
+                }
+            }
+            ExprKind::Binary(op, a, b) => {
+                let (va, vb) = (self.value(cx, a), self.value(cx, b));
+                match (&va, &vb) {
+                    (Value::Unknown(_), _) | (_, Value::Unknown(_)) => self.unknown(e.span),
+                    (Value::Runtime(_), _) | (_, Value::Runtime(_)) => runtime(Residual::Binary(
+                        *op,
+                        Box::new(va.residual()),
+                        Box::new(vb.residual()),
+                    )),
+                    _ => match value::binary(*op, &va, &vb) {
+                        Ok(v) => Val::V(v),
+                        Err(m) => {
+                            self.error(e.span, format!("{m} in `{}`", self.src(e.span)));
+                            self.unknown(e.span)
+                        }
+                    },
+                }
+            }
+            ExprKind::Choice(xs) => {
+                let i = self.draw_rng(cx, "|", e.span).below(xs.len() as u64) as usize;
+                let v = self.eval(cx, &xs[i]);
+                let shown = self.val_to_value(&v);
+                self.pick(e.span, &shown);
+                v
+            }
+            ExprKind::Error => self.unknown(e.span),
+        }
+    }
+
+    /// `a~b`: a uniform value in the inclusive range (ints, reals in 0.01 steps, durations
+    /// in ticks).
+    fn random(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr, a: &'a Expr, b: &'a Expr) -> Val<'a> {
+        let (va, vb) = (self.value(cx, a), self.value(cx, b));
+        let bounds = match (&va, &vb) {
+            (Value::Int(x), Value::Int(y)) => Some((i64::from(*x), i64::from(*y), 0)),
+            (Value::Duration(x), Value::Duration(y)) => Some((*x, *y, 1)),
+            (Value::Real(x), Value::Real(y)) => Some((i64::from(x.0), i64::from(y.0), 2)),
+            (Value::Int(x), Value::Real(y)) => Some((i64::from(*x) * 100, i64::from(y.0), 2)),
+            (Value::Real(x), Value::Int(y)) => Some((i64::from(x.0), i64::from(*y) * 100, 2)),
+            _ => None,
+        };
+        let Some((mut lo, mut hi, unit)) = bounds else {
+            if va.is_runtime() || vb.is_runtime() {
+                return runtime(Residual::Binary(
+                    BinOp::Random,
+                    Box::new(va.residual()),
+                    Box::new(vb.residual()),
+                ));
+            }
+            return self.unknown(e.span);
+        };
+        if lo > hi {
+            self.error(
+                e.span,
+                format!(
+                    "the range `{}` is empty: {va} is above {vb}",
+                    self.src(e.span)
+                ),
+            );
+            std::mem::swap(&mut lo, &mut hi);
+        }
+        let n = self.draw_rng(cx, "~", e.span).below((hi - lo + 1) as u64) as i64 + lo;
+        let v = match unit {
+            0 => Value::Int(n as i32),
+            1 => Value::Duration(n),
+            _ => Value::Real(Fixed(n as i32)),
+        };
+        self.pick(e.span, &v);
+        Val::V(v)
+    }
+
+    /// A string literal: an enum value, a registry id or an event name where the checker
+    /// adapted it (`key` is the node the conversion is recorded under), else text.
+    pub(super) fn eval_str(&mut self, cx: &Cx<'_, 'a>, s: &'a StrLit, key: ast::NodeId) -> Value {
+        match self.ck.table(s.span.file).conversions.get(&key) {
+            Some(Conversion::Enum(en, i)) => {
+                let info = &self.ck.env.enums[en.0 as usize];
+                return Value::Enum {
+                    ty: info.name.clone(),
+                    variant: info.variants[*i].clone(),
+                };
+            }
+            Some(Conversion::Registry(kind, _)) => {
+                return Value::Id {
+                    kind: *kind,
+                    id: s.as_plain().unwrap_or_default(),
+                };
+            }
+            Some(Conversion::Event(ev)) => return Value::Event(ev.clone()),
+            _ => {}
+        }
+        let mut known = String::new();
+        let mut parts: Vec<Residual> = Vec::new();
+        for p in &s.parts {
+            match p {
+                StrPart::Lit(t, _) => {
+                    if s.raw {
+                        known.push_str(t);
+                    } else {
+                        known.push_str(&collapse_whitespace(t));
+                    }
+                }
+                StrPart::Expr(x) => match self.value(cx, x) {
+                    Value::Runtime(r) => {
+                        parts.push(Residual::Const(Value::Text(std::mem::take(&mut known))));
+                        parts.push((*r).clone());
+                    }
+                    v => known.push_str(&v.to_text()),
+                },
+            }
+        }
+        if parts.is_empty() {
+            return Value::Text(known);
+        }
+        parts.push(Residual::Const(Value::Text(known)));
+        let joined = parts
+            .into_iter()
+            .filter(|p| *p != Residual::Const(Value::Text(String::new())))
+            .reduce(|a, b| Residual::Binary(BinOp::Add, Box::new(a), Box::new(b)))
+            .unwrap_or(Residual::Const(Value::Text(String::new())));
+        Value::Runtime(Rc::new(joined))
+    }
+
+    /// A property's value in `cx`; a runtime one is shown by its name.
+    fn property(&self, cx: &Cx<'_, 'a>, key: PropKey, span: Span) -> Val<'a> {
+        match cx.props.get(&key) {
+            Some(p) => match &p.value {
+                Value::Runtime(r) => runtime(Residual::Via {
+                    property: p.name.clone(),
+                    value: Box::new((**r).clone()),
+                }),
+                v => Val::V(v.clone()),
+            },
+            None => self.unknown(span),
+        }
+    }
+
+    fn name(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr) -> Val<'a> {
+        let ExprKind::Name(id) = &e.kind else {
+            return self.unknown(e.span);
+        };
+        let Some(r) = self.ck.table(e.span.file).names.get(&e.id) else {
+            return self.unknown(e.span);
+        };
+        let owner = || cx.env.frame.path.to_string();
+        match r {
+            NameRef::Local => cx
+                .env
+                .local(&id.name)
+                .cloned()
+                .unwrap_or_else(|| self.unknown(e.span)),
+            NameRef::Param(_, n) => cx
+                .env
+                .param(n)
+                .cloned()
+                .unwrap_or_else(|| self.unknown(e.span)),
+            NameRef::State(_, n) => runtime(Residual::State {
+                owner: owner(),
+                name: n.clone(),
+            }),
+            NameRef::Ref(_, n) => Val::V(Value::Ref(Target::Ref {
+                owner: owner(),
+                name: n.clone(),
+            })),
+            NameRef::ItemComponent(c) => {
+                Val::V(Value::ItemComponent(self.ck.env.comp(*c).name.clone()))
+            }
+            NameRef::Style(s) => Val::Styles(vec![*s]),
+            NameRef::Variant(en, i) => Val::V(self.variant(*en, *i)),
+            NameRef::Property(p) => self.property(cx, PropKey::Decl(*p), e.span),
+            NameRef::Native(n) => runtime(Residual::Builtin(n.clone())),
+            NameRef::Id(n) => Val::V(Value::Ref(Target::Id(n.clone()))),
+            NameRef::Fn(_)
+            | NameRef::Enum(_)
+            | NameRef::Alias(_)
+            | NameRef::Step(..)
+            | NameRef::Placeholder => self.unknown(e.span),
+        }
+    }
+
+    fn variant(&self, en: crate::check::types::EnumId, i: usize) -> Value {
+        let info = &self.ck.env.enums[en.0 as usize];
+        Value::Enum {
+            ty: info.name.clone(),
+            variant: info.variants.get(i).cloned().unwrap_or_default(),
+        }
+    }
+
+    fn member(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr, base: &'a Expr, m: &ast::Ident) -> Val<'a> {
+        let r = self.ck.table(e.span.file).names.get(&e.id).cloned();
+        match r {
+            Some(NameRef::Property(p)) => self.property(cx, PropKey::Decl(p), e.span),
+            Some(NameRef::Variant(en, i)) => Val::V(self.variant(en, i)),
+            Some(NameRef::Style(s)) => Val::Styles(vec![s]),
+            Some(NameRef::ItemComponent(c)) => {
+                Val::V(Value::ItemComponent(self.ck.env.comp(c).name.clone()))
+            }
+            Some(NameRef::Step(_, key)) => match self.value(cx, base) {
+                Value::Ref(t) => Val::V(Value::Ref(Target::Step {
+                    quest: Box::new(t),
+                    key,
+                })),
+                _ => self.unknown(e.span),
+            },
+            // Runtime fields: `#lens.started`, `boss.health`; tests reading inner state.
+            Some(NameRef::Native(_) | NameRef::State(..) | NameRef::Ref(..)) => {
+                match self.value(cx, base) {
+                    v @ (Value::Ref(_) | Value::Runtime(_)) => {
+                        runtime(Residual::Member(Box::new(v.residual()), m.name.clone()))
+                    }
+                    _ => self.unknown(e.span),
+                }
+            }
+            _ => self.unknown(e.span),
+        }
+    }
+
+    fn call(
+        &mut self,
+        cx: &Cx<'_, 'a>,
+        e: &'a Expr,
+        callee: &'a Expr,
+        args: &'a [ast::Arg],
+    ) -> Val<'a> {
+        let Some(info) = self.ck.table(e.span.file).calls.get(&e.id).cloned() else {
+            return self.unknown(e.span);
+        };
+        let recv = match &callee.kind {
+            ExprKind::Member(base, _) => Some(base),
+            _ => None,
+        };
+        let (func, param_names) = match &info.target {
+            FnRef::Native(f) => {
+                let nf = &self.ck.env.native_fns[f.0 as usize];
+                let names: Vec<String> = nf.sig.params.iter().map(|p| p.name.clone()).collect();
+                (nf.name.clone(), names)
+            }
+            FnRef::User(c, n) => {
+                let names = self
+                    .ck
+                    .env
+                    .comp(*c)
+                    .fns
+                    .get(n)
+                    .map(|f| f.sig.params.iter().map(|p| p.name.clone()).collect())
+                    .unwrap_or_default();
+                (n.clone(), names)
+            }
+            FnRef::Unknown => return self.unknown(e.span),
+        };
+        // Arguments in source order, with the param each fills.
+        let mut vals: Vec<(String, Value)> = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let name = info
+                .args
+                .get(i)
+                .and_then(|p| param_names.get(*p))
+                .cloned()
+                .unwrap_or_default();
+            vals.push((name, self.value(cx, &a.value)));
+        }
+        let is_native = matches!(info.target, FnRef::Native(_));
+        if is_native && recv.is_none() {
+            match func.as_str() {
+                // `chance(p)`: a seeded draw at compile time, /random at runtime.
+                "chance" => {
+                    let p = match vals.first().map(|(_, v)| v) {
+                        Some(Value::Real(p)) => Some(p.0),
+                        Some(Value::Int(n)) => Some(n.saturating_mul(100)),
+                        _ => None,
+                    };
+                    if let Some(p) = p {
+                        let roll = self.draw_rng(cx, "chance", e.span).below(100) as i32;
+                        let v = Value::Bool(roll < p);
+                        self.pick(e.span, &v);
+                        return Val::V(v);
+                    }
+                }
+                // Compile-time constructors: the value is the call itself.
+                "effect" if vals.iter().all(|(_, v)| !v.is_runtime()) => {
+                    let mut ordered = vals.clone();
+                    ordered.sort_by_key(|(n, _)| {
+                        param_names
+                            .iter()
+                            .position(|p| p == n)
+                            .unwrap_or(usize::MAX)
+                    });
+                    return Val::V(Value::Native {
+                        func,
+                        args: ordered,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let recv_val = recv.map(|b| self.value(cx, b));
+        if func == "List.len" {
+            match &recv_val {
+                Some(Value::List(xs)) => return Val::V(Value::Int(xs.len() as i32)),
+                Some(Value::Markup(n)) => return Val::V(Value::Int(*n as i32)),
+                _ => {}
+            }
+        }
+        if matches!(recv_val, Some(Value::Unknown(_))) {
+            return self.unknown(e.span);
+        }
+        // Everything else runs at runtime: reading inventories, quests, a component's script.
+        runtime(Residual::Call {
+            func,
+            recv: recv_val.map(|v| Box::new(v.residual())),
+            args: vals.into_iter().map(|(_, v)| v.residual()).collect(),
+        })
+    }
+}
+
+fn runtime<'a>(r: Residual) -> Val<'a> {
+    Val::V(Value::Runtime(Rc::new(r)))
+}

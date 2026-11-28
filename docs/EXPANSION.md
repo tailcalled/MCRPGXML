@@ -1,0 +1,190 @@
+# Expansion (components, properties, templating)
+
+`src/expand/` runs after the checker (`rmlc explain <file> [path] [--seed N]`). It turns the
+checked program plus a seed into an **instance tree**: every component use instantiated, every
+`{% for %}`, compile-time `{% if %}` and `<pick>` expanded, every attribute and property
+computed, and every value labelled with where it came from. It is a pure function of the
+sources and the seed. `docs/LANGUAGE.md` is the design; where this file and the design disagree,
+the design wins and the question is listed at the end.
+
+## What it produces
+
+`expand_map(&checked, seed)` starts at the map: the one component in the root file whose kind is
+`Map`. `expand_test(&checked, name, seed)` starts at a test's world markup. Both return an
+`Expansion`: the root `Instance`, expansion diagnostics, and the placeholder components left in
+the tree (by name, with their paths).
+
+Each `Instance` has:
+
+- **`path`**: one segment per level, the element's name for the first sibling of that name and
+  `name#n` for the n-th: `last_lamplighter/map/mirefen/area/wayshrine`. Component instances are
+  levels of their own (the component node, then its root element), so paths show which
+  component made what. `explain` accepts a path or its last segments.
+- **`kind`**: `Component` (a user component; its expansion is its child; `build: true` if it
+  has `fn build`, which the build stage will run), `Native` (`map`, `area`, `room`, `group`,
+  `pick`, `quest`...), `Vanilla` (a block, item or entity id), `Placeholder` (not defined yet:
+  attributes kept as written, children expanded in place), `Text`, `Switch`/`Case` (a reactive
+  `{% if %}`), `Test`.
+- **`attrs`**: params (for components: every param in declaration order, given or defaulted),
+  placements, `layout`, `style`, and the properties set on this element (written or from a
+  style), each with a `Value`, a `Provenance`, the random `Pick`s that made it, and its span.
+  Native and vanilla nodes list only what was written; their defaults are in the prelude.
+- **`props`**: every property in effect here (inherited, set here, or the declared default),
+  with the node that set it. `PropValue::provenance_at(path)` gives "written here", "style x",
+  "inherited from <path> (...)" or "property default".
+- **`owner`**: the component instance whose markup wrote the node. Children passed into a
+  component keep their author as owner (their `ref`s, handlers and events belong there), while
+  their path and properties come from where they are placed (LANGUAGE.md §9).
+- `ref_name`, `id`, `slot` (for children of native/vanilla parents: `<gray_stained_glass
+  slot="head"/>`), `handlers` (`on:use = try_light`, with the owner whose function it is),
+  `states` (each `state`'s initial value, evaluated per instance: `burning = lit`), `note`
+  (e.g. which child a `<pick>` chose), and the source `span`.
+
+## How it works
+
+- **Components.** Params are bound from attributes, then slot children (`slot="sign"` goes to
+  the `sign` param), then the remaining children (the `children` param), then defaults in
+  declaration order. A default is evaluated inside the new instance: it sees earlier params and
+  the properties in effect at the instance (including ones set on the use element). Markup
+  params are *thunks*: the author's elements with the author's environment, expanded where the
+  component writes `{children}` / `{sign}`. A `children: text` param is evaluated eagerly to
+  text. Item components accept `count` without declaring it (CHECKER.md item 7).
+- **Expressions** (`eval.rs`): arithmetic, comparisons, `&&`/`||` (short-circuit), `!`, `-`,
+  `if`-expressions, string interpolation, lists, element values, ranges, names (locals, params,
+  state, refs, `#id`s, properties, enum variants, styles, item components), member access
+  (`palette.wall`, `Ending.bell`, `#biscuit.find`, `.started`), calls. Names, calls and
+  conversions are read from the checker's tables, never re-resolved. A string literal is an enum
+  value, registry id or event name exactly where the checker adapted it.
+- **Numbers.** `int` is 32-bit; `real` is two-decimal fixed point (`Fixed`, hundredths in an
+  `i32`). Both wrap on overflow and round like scoreboards: division and the real product round
+  down (floor, also for negatives), `%` is a floor modulo. Int widens to real where the checker
+  recorded `IntToReal`, and in mixed arithmetic and comparisons. `real * real` is computed
+  exactly in 64 bits, then floored to hundredths. Durations are ticks (`n * d`, `d / n`, `d ~ d`).
+  Division by zero is an error.
+- **Randomness.** `a~b` (ints, reals in 0.01 steps, durations in ticks), `x | y` (uniform; only
+  the picked alternative is evaluated) and `chance(p)` draw from `rng`, forked from the seed by
+  the element's path segments, then a label for the expression, then the operator's byte offset
+  inside the expression. Labels: `@attr` for an attribute, `param:name` for a default,
+  `state:name`, `style:<style>:<key>` for a style entry, `for <var>#k` / `if#k/<branch>` for
+  template conditions (k = occurrence among the parent's children), `{}#k` for `{expr}`
+  children, `pick` for `<pick>`, plus the enclosing `{% for %}` indices. So:
+  - the same sources and seed give the same tree (tested: two runs are equal; seeds differ);
+  - editing one element doesn't reroll another: its siblings' paths and labels don't change
+    (tested: change one rock's attributes, the others keep their picks; and each param of the
+    edited rock keeps its own pick);
+  - a random default is picked once per placed instance, and loop iterations draw separately.
+- **Properties.** An element's properties are: the inherited ones, then each style in
+  `style={[a, b]}` order (a style's `extends` chain first, base before derived), then the
+  properties written on the element. So attributes win over styles, later styles over earlier
+  ones, and a derived style over its base (LANGUAGE.md §6). They flow down the *placed* tree,
+  through components (dynamic scope). An attribute expression or style entry on an element reads
+  the properties inherited *into* that element (its parent's), not the ones it sets itself.
+  Namespaced properties (`palette.wall`) are ordinary properties. Undefined properties (`relief`,
+  `light` in a style) are inherited by name on known elements; on a placeholder component an
+  unknown attribute stays one of its attributes (it may turn out to be a param).
+- **Templating.** `{% for %}` runs over a range or a list (at most 10 000 iterations). `{% if %}`
+  with compile-time conditions picks its branch inline. `<pick>` expands its children and keeps
+  one, uniformly, keyed by its path (the node stays, with a note "picked 2 of 3: <bedroom>").
+- **Reactivity.** A value is *runtime* when it reads component state, a field of a named
+  element (`#lens.started`, `#q.s.done`, a ref's `.health`), a runtime built-in (`party`,
+  `player`, `here`), or calls anything but the compile-time functions (`chance`, `effect`,
+  `List.len`); user functions count as runtime. The result is a `Value::Runtime(Residual)`:
+  the expression with everything known folded (random picks included), and the runtime reads as
+  leaves; `Residual::reads()` lists them and `Residual::eval(lookup)` computes the value for one
+  combination of state values (for the reactive stage). Runtime-ness flows through properties:
+  `<area gloom={if cleansed {0.0} else {1.0}}>` makes `{% if gloom > 0.5 %}` inside every murk
+  shade there reactive, shown as `gloom > 0.50`, reading `cleansed` of the Mirefen. An
+  `{% if %}` whose condition is runtime becomes a `Switch` node with one `Case` per remaining
+  branch (each fully expanded; known-false branches dropped, a known-true one becomes the
+  `else`). `{% for %}`, `style` and `layout` must be compile-time; a runtime one is an error.
+- **Guards** (CLAUDE.md, no unbounded loops): 10 000 iterations per `{% for %}`, 64 nested
+  component instances, 500 000 nodes, 32 `extends` links; each is an error naming the limit.
+- **Seams.** `build` components keep a `Component { build: true }` node with their bound params
+  and the properties in effect: the build stage runs `fn build(box)` there. Layout reads
+  placements and `layout` from `attrs`. The reactive stage enumerates the state each `Switch`
+  and runtime value reads. Runtime scripts (handlers, `on`, `emit`) aren't touched: handler
+  bindings and state initial values are recorded for the script compiler.
+
+The checker gained two table entries for this (`FileTables::names`): a style entry's `NodeId`
+maps to the property it sets, and a style declaration's to the style it `extends`.
+
+## `rmlc explain`
+
+```
+<wayshrine>  // last_lamplighter/map/mirefen/area/wayshrine · mirefen.rml:39 · component
+  lit = false  // default
+  gloom = if cleansed { 0.00 } else { 1.00 }  // inherited from last_lamplighter/map/mirefen/area (written) · reactive: reads state `cleansed` of last_lamplighter/map/mirefen
+  ...
+  on:lit = cleanse  // fn of last_lamplighter/map/mirefen
+  state burning = false  // initial value
+  <plaza>  // .../wayshrine/plaza · lamplight.rml:145 · placeholder: not defined yet, children expanded in place
+    surface = "mud_bricks"  // written, undefined
+    <lamp_column ref="lamp">  // .../plaza/lamp_column · lamplight.rml:147 · component; `fn build` runs in the build stage
+      height = 5  // written
+      lit = burning  // written · reactive: reads state `burning` of last_lamplighter/map/mirefen/area/wayshrine
+```
+
+One attribute per line, provenance in the trailing comment (with random picks: ``default ·
+`3~5` picked 4``). The root of the printed subtree also lists the properties it inherits, like
+devtools' computed styles; below it only what each node sets is shown. Reactive `{% if %}`s print
+as `{% if gloom > 0.50 %} ... {% else %} ... {% endif %}` with what they read.
+
+## Open questions from expansion
+
+Each lists the options and what is implemented now (the narrowest reading).
+
+1. **What an attribute expression sees.** `<area style={ruined} broken={wear * 0.5}>`: does
+   `wear` mean the value inherited into the area, or the one its own style sets? Options:
+   (a) inherited only; (b) after the element's styles, before its own attributes; (c) after
+   everything (circular for `wear={wear + 0.1}`). **Implemented: (a)**, which also makes
+   `wear={wear + 0.1}` mean "a bit more than outside".
+2. **Param defaults and use-site properties.** `component lamp(cap: bool = wear < 0.5)` placed
+   as `<lamp wear={0.9}/>`: the default sees 0.9 (the instance's properties, including those set
+   on the use), because defaults are evaluated inside the instance. The alternative is the
+   properties around the use only.
+3. **Paths and inserted siblings.** A path segment is `name#n` by occurrence, so inserting a
+   `<cottage>` before others rerolls the later cottages (not anything else). Options: (a) keep;
+   (b) use `ref`/`id` as the segment when present (stable under reordering, and more readable);
+   (c) key `{% for %}` iterations as their own level (`for#1[3]/cottage`). **Implemented: (a).**
+4. **`<pick>` weights and candidates.** `<pick>` chooses uniformly among its *expanded*
+   children (so a `{% for %}` inside a pick yields several candidates). Should it honour
+   `weight=` (a placement property for `split` layout today)? Should the `<pick>` node stay in
+   the tree (it does, with one child) or vanish like `contents`?
+5. **Undefined attributes: property or param?** On a known element an undefined attribute
+   (`relief`, `edge`, `trees` on `<area>`; `light`, `cobwebs` in styles) is treated as an
+   inherited property by name; on an undefined component (`<tower shape="round">`) it stays an
+   attribute. When the standard library defines these, each becomes one or the other.
+6. **Joining text children.** `children: text` with several quoted strings (`<notice>"a" "b"
+   </notice>`) is joined with no separator, then whitespace-collapsed. Join with a space instead?
+   Whitespace collapsing applies to every non-raw string literal (attributes included), but not
+   to interpolated values; raw strings are kept as written. LANGUAGE.md §2 says "in `text`
+   values" only.
+7. **User functions in markup.** `lit={shrine.is_lit()}` is treated as runtime (no statement
+   interpreter at compile time yet), even when the function is pure. With the interpreter, a
+   function using neither runtime-only features nor state could run at compile time (§10).
+8. **Random draws with runtime bounds.** `height={1~max}` with `max` a state, or `chance(p)` with
+   runtime `p`, is kept as a residual (it would compile to `/random`). In an attribute that
+   makes a reactive value that changes randomly; it should probably be an error. Not reported
+   yet.
+9. **Overflow and rounding.** Ints and reals wrap like scoreboards instead of erroring at
+   compile time; `real * real` is exact in 64 bits before flooring, but a runtime scoreboard
+   implementation multiplying two hundredths values in 32 bits overflows above about 463 × 463:
+   the script compiler must match (or the language should say products are limited). That
+   scoreboard `/=` floors and `%=` is a floor modulo for negative values is from memory of the
+   server code, **unverified**; it belongs in a research note. An empty random range (`5~3`) is an
+   error, then drawn as `3~5`.
+10. **Slots inside templates.** `<comp>{% if x %}<oak_sign slot="sign"/>{% endif %}</comp>`: the
+    checker accepts it, but only direct children are routed to slot params, so expansion reports
+    an error. Options: route slotted elements from inside `{% for %}`/`{% if %}` (a list param
+    collects one per iteration); or make the checker reject it.
+11. **Reactive reads that aren't few-valued state.** Quest steps' `done={party.has(x)}` and
+    `party.count(glowcap) >= 5` are runtime values (`Read::Call`), watched rather than built
+    per value. In a reactive `{% if %}` or attribute they exceed §9's "state with a few values";
+    nothing checks that yet (the reactive stage should).
+12. **A reactive component root.** `murk_shade`'s root is `{% if gloom > 0.5 %}`: the instance
+    becomes a component node whose only child is a `Switch` (with no `else`), i.e. an `Entity`
+    that is sometimes nothing. Fine for spawners; for something layout must reserve space for,
+    the layout stage has to measure the largest case.
+13. **The test world.** LANGUAGE.md §13 says a test root that isn't a `<map>` is placed on a
+    small flat default area. Expansion makes a `Test` root node with the markup root as its
+    child and leaves the default area to layout.

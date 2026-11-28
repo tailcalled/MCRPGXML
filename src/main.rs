@@ -31,6 +31,16 @@ enum Command {
         /// The root file, e.g. examples/lamplighter/map.rml
         file: PathBuf,
     },
+    /// Expand the map (components, params, properties, styles, templating) and print the
+    /// instance tree, or the subtree at PATH, with where every value came from.
+    Explain {
+        /// The root file, e.g. examples/tiny/map.rml
+        file: PathBuf,
+        /// A path from the tree (`tiny_hollow/map/garden`), or its last segments (`garden`).
+        path: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+    },
     /// Write a small hand-built demo world (tests the world/datapack back end). Prints where
     /// things were placed as KEY=value lines (used by scripts/smoke-test.sh).
     DemoWorld {
@@ -70,6 +80,42 @@ fn main() -> ExitCode {
             let files = checked.program.files.len() - 1;
             eprintln!("checked {files} file(s): {errors} error(s), {warnings} warning(s)");
             if errors > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Command::Explain { file, path, seed } => {
+            let checked = rml::check::check_path(&file);
+            if checked.errors() > 0 {
+                eprint!("{}", checked.program.render_diagnostics());
+                eprintln!(
+                    "explain: {} error(s); fix them first (`rmlc check`)",
+                    checked.errors()
+                );
+                return ExitCode::FAILURE;
+            }
+            let exp = rml::expand::expand_map(&checked, seed);
+            for d in &exp.diagnostics {
+                eprint!("{}", d.render(&checked.program.sources));
+            }
+            match rml::expand::explain::explain(&exp, &checked.program.sources, path.as_deref()) {
+                Ok(text) => print!("{text}"),
+                Err(e) => {
+                    eprintln!("explain: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            let n: usize = exp.placeholders.values().map(Vec::len).sum();
+            if n > 0 {
+                let names: Vec<&str> = exp.placeholders.keys().map(String::as_str).collect();
+                eprintln!(
+                    "{n} placeholder element(s) left unexpanded ({} component(s) not defined yet): {}",
+                    names.len(),
+                    names.join(", ")
+                );
+            }
+            if exp.errors() > 0 {
                 ExitCode::FAILURE
             } else {
                 ExitCode::SUCCESS

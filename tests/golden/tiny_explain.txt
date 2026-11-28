@@ -1,0 +1,47 @@
+<tiny_hollow>  // tiny_hollow · map.rml:49 · component
+  state lamp_lit = false  // initial value
+  <map>  // tiny_hollow/map · map.rml:50
+    title = "Tiny Hollow"  // written
+    style = weathered  // written
+    moss = 0.20  // style weathered
+    wear = 0.40  // style weathered
+    <quest id="first_light">  // tiny_hollow/map/quest · map.rml:51
+      title = "First Light"  // written
+      main = true  // written
+      active = true  // written
+      <step>  // tiny_hollow/map/quest/step · map.rml:52
+        key = "lamp"  // written
+        done = lamp_lit  // written · reactive: reads state `lamp_lit` of tiny_hollow
+        "Light the lamp in the garden."
+    <garden>  // tiny_hollow/map/garden · map.rml:57 · component
+      beds = 2  // default · `2~4` picked 2
+      children = <2 elements>  // children
+      gloom = if lamp_lit { 0.00 } else { 0.80 }  // written · reactive: reads state `lamp_lit` of tiny_hollow
+      <area>  // tiny_hollow/map/garden/area · map.rml:28
+        length = 24  // written · `20~30` picked 24
+        <hay_block>  // tiny_hollow/map/garden/area/hay_block · map.rml:30 · vanilla block
+        <hay_block>  // tiny_hollow/map/garden/area/hay_block#2 · map.rml:30 · vanilla block
+        {% if gloom > 0.50 %}  // reactive: reads state `lamp_lit` of tiny_hollow · tiny_hollow/map/garden/area/if · map.rml:32
+          <cobweb>  // tiny_hollow/map/garden/area/if/case1/cobweb · map.rml:33 · vanilla block
+        {% endif %}
+        <lamp_post>  // tiny_hollow/map/garden/area/lamp_post · map.rml:58 · component; `fn build` runs in the build stage
+          height = 4  // default · `3~5` picked 4
+          lit = lamp_lit  // written · reactive: reads state `lamp_lit` of tiny_hollow
+          on:use = light  // fn of tiny_hollow
+        <pick>  // tiny_hollow/map/garden/area/pick · map.rml:59 · picked 3 of 3: <chest>
+          <chest>  // tiny_hollow/map/garden/area/pick/chest · map.rml:62 · vanilla block
+    <crossroads>  // tiny_hollow/map/crossroads · map.rml:66 · component
+      sign = <1 element>  // slot child
+      children = <1 element>  // children
+      style = stony  // written
+      moss = 0.20  // style stony, from weathered
+      palette.stone = "mossy_cobblestone"  // style stony
+      wear = 0.60  // style stony
+      <area>  // tiny_hollow/map/crossroads/area · map.rml:41
+        length = 11  // written · `10~15` picked 11
+        <oak_sign>  // tiny_hollow/map/crossroads/area/oak_sign · map.rml:67 · vanilla block
+        <group>  // tiny_hollow/map/crossroads/area/group · map.rml:43
+          gloom = 0.30  // written
+          <lamp_post>  // tiny_hollow/map/crossroads/area/group/lamp_post · map.rml:68 · component; `fn build` runs in the build stage
+            height = 6  // written
+            lit = false  // default
