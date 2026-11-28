@@ -456,7 +456,7 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
       --expect 'unless entity @e[type=minecraft:marker,tag=script_probe.frame]'
   # Every generated function loads; Pip's talk starts her quest and Biscuit appears; Bram trades.
   scripts/smoke-test.sh --map examples/lamplighter/map.rml \
-      --call last_lamplighter:last_lamplighter/map/emberwick/area/village/pips_house/pip/talk \
+      --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/plateau/village/area/pips_house/building/floor/room/pip/talk \
       --expect 'if entity @e[type=minecraft:cat,name="Biscuit"]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:iron_sword"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]'
