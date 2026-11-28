@@ -1,0 +1,436 @@
+//! Chunk NBT for 26.3: how the version-neutral world model is serialized.
+//!
+//! Sources: research doc section 5 ([JAR `SerializableChunkData`], [SERVER] loads) and a chunk
+//! saved by the 26.3 server. Choices:
+//! - every section bottom to top is written (as vanilla does), untouched ones as plain air;
+//! - palette entries are `{id, properties?}` compounds (26.3 renamed `Name`/`Properties`);
+//! - no light data, `isLightOn:0b`: the game lights the chunk on load [SERVER];
+//! - no `Heightmaps`: on load the game computes every heightmap the chunk status needs that is
+//!   missing from the file (`SerializableChunkData.read` -> `Heightmap.primeHeightmaps` for
+//!   `status.heightmapsAfter()` minus the saved ones) [JAR], so they are always exact;
+//! - no ticks, `PostProcessing`, `structures`: optional [SERVER].
+
+use crate::nbt::{Compound, Tag};
+use crate::world::grid::{BIOME_CELLS, Chunk, SECTION_VOLUME, Section, World};
+use crate::world::things::{BlockEntity, Entity, ItemStack, SignSide};
+use crate::world::{BlockPos, ChunkPos, WorldError};
+
+use super::{DATA_VERSION, OVERWORLD_MIN_Y};
+
+/// Root key of the chunk status; becomes `status` in 26.4.
+const STATUS_KEY: &str = "Status";
+const STATUS_FULL: &str = "minecraft:full";
+/// Block state palette keys (26.3; `Name`/`Properties` until 26.2).
+const PALETTE_ID: &str = "id";
+const PALETTE_PROPERTIES: &str = "properties";
+/// Block palettes use at least 4 bits per entry; biome palettes have no minimum (26.3).
+const MIN_BLOCK_BITS: u32 = 4;
+
+/// Bits to index a palette of `len` entries: `ceil(log2(len))`, 0 for a single entry.
+fn index_bits(len: usize) -> u32 {
+    if len <= 1 {
+        0
+    } else {
+        usize::BITS - (len - 1).leading_zeros()
+    }
+}
+
+/// Pack `values` low bits first, `bits` each, never spanning two longs (format since 1.16).
+fn pack_bits(values: &[u16], bits: u32) -> Vec<i64> {
+    let per_long = (64 / bits) as usize;
+    let mut out = vec![0u64; values.len().div_ceil(per_long)];
+    for (i, &v) in values.iter().enumerate() {
+        out[i / per_long] |= u64::from(v) << ((i % per_long) as u32 * bits);
+    }
+    out.into_iter().map(|v| v as i64).collect()
+}
+
+/// A paletted container `{palette, data?}` from global ids, palette in first-seen order.
+fn paletted<G: Copy + Eq>(globals: &[G], min_bits: u32, entry: impl Fn(G) -> Tag) -> Compound {
+    let mut palette: Vec<G> = Vec::new();
+    let mut local = Vec::with_capacity(globals.len());
+    for &g in globals {
+        let i = match palette.iter().position(|&p| p == g) {
+            Some(i) => i,
+            None => {
+                palette.push(g);
+                palette.len() - 1
+            }
+        };
+        local.push(i as u16);
+    }
+    let mut c = Compound::new().with(
+        "palette",
+        Tag::List(palette.iter().map(|&g| entry(g)).collect()),
+    );
+    if palette.len() > 1 {
+        let bits = index_bits(palette.len()).max(min_bits);
+        c.insert("data", Tag::LongArray(pack_bits(&local, bits)));
+    }
+    c
+}
+
+fn palette_entry(world: &World, id: crate::world::BlockId) -> Tag {
+    let state = world.block_state(id);
+    let mut c = Compound::new().with(PALETTE_ID, state.id());
+    if !state.properties().is_empty() {
+        let mut props = Compound::new();
+        for (k, v) in state.properties() {
+            props.insert(k, v.as_str());
+        }
+        c.insert(PALETTE_PROPERTIES, props);
+    }
+    c.into()
+}
+
+fn section_nbt(world: &World, y: i8, section: Option<&Section>) -> Compound {
+    let air = [crate::world::BlockId::AIR; 1];
+    let default_biome = [crate::world::BiomeId(0); 1];
+    let (blocks, biomes): (&[_], &[_]) = match section {
+        Some(s) => (s.blocks(), s.biomes()),
+        None => (&air, &default_biome),
+    };
+    debug_assert!(blocks.len() == 1 || blocks.len() == SECTION_VOLUME);
+    debug_assert!(biomes.len() == 1 || biomes.len() == BIOME_CELLS);
+    Compound::new()
+        .with("Y", y)
+        .with(
+            "block_states",
+            paletted(blocks, MIN_BLOCK_BITS, |id| palette_entry(world, id)),
+        )
+        .with(
+            "biomes",
+            paletted(biomes, 0, |b| Tag::from(world.biome_name(b))),
+        )
+}
+
+/// A text component holding plain text. In 26.x NBT a string tag is a literal text component.
+fn text(s: &str) -> Tag {
+    Tag::String(s.to_string())
+}
+
+/// An item stack in 26.3 NBT: `{id, count, components?}` (+ `Slot` in containers) [SERVER].
+pub fn item_nbt(item: &ItemStack) -> Compound {
+    let mut c = Compound::new()
+        .with("id", item.id.as_str())
+        .with("count", i32::from(item.count));
+    let mut components = Compound::new();
+    if let Some(name) = &item.custom_name {
+        components.insert("minecraft:custom_name", text(name));
+    }
+    if !item.lore.is_empty() {
+        components.insert(
+            "minecraft:lore",
+            Tag::List(item.lore.iter().map(|l| text(l)).collect()),
+        );
+    }
+    if !components.is_empty() {
+        c.insert("components", components);
+    }
+    c
+}
+
+/// The block entity type for a block, and how many container slots it has (0 for signs).
+fn block_entity_type(block_id: &str) -> Option<(&'static str, u8)> {
+    let name = block_id.strip_prefix("minecraft:")?;
+    Some(match name {
+        "chest" => ("minecraft:chest", 27),
+        "trapped_chest" => ("minecraft:trapped_chest", 27),
+        "barrel" => ("minecraft:barrel", 27),
+        "hopper" => ("minecraft:hopper", 5),
+        "dispenser" => ("minecraft:dispenser", 9),
+        "dropper" => ("minecraft:dropper", 9),
+        n if n == "shulker_box" || n.ends_with("_shulker_box") => ("minecraft:shulker_box", 27),
+        n if n.ends_with("_hanging_sign") => ("minecraft:hanging_sign", 0),
+        n if n.ends_with("_sign") => ("minecraft:sign", 0),
+        _ => return None,
+    })
+}
+
+fn sign_side_nbt(side: &SignSide) -> Compound {
+    let mut lines: Vec<Tag> = side.lines.iter().take(4).map(|l| text(l)).collect();
+    lines.resize(4, text(""));
+    Compound::new()
+        .with("messages", Tag::List(lines))
+        .with("color", side.color.as_deref().unwrap_or("black"))
+        .with("has_glowing_text", side.glowing)
+}
+
+/// A block entity in chunk NBT: `{id, x, y, z, keepPacked, ...}` with absolute coordinates.
+pub fn block_entity_nbt(
+    pos: BlockPos,
+    block_id: &str,
+    be: &BlockEntity,
+) -> Result<Compound, WorldError> {
+    let mismatch = || WorldError::BlockEntityMismatch {
+        pos,
+        block: block_id.to_string(),
+        kind: be.kind(),
+    };
+    let (type_id, slots) = block_entity_type(block_id).ok_or_else(mismatch)?;
+    let mut c = Compound::new()
+        .with("id", type_id)
+        .with("x", pos.x)
+        .with("y", pos.y)
+        .with("z", pos.z)
+        .with("keepPacked", false);
+    match be {
+        BlockEntity::Container { items, custom_name } => {
+            if slots == 0 {
+                return Err(mismatch());
+            }
+            let mut list = Vec::with_capacity(items.len());
+            for (slot, item) in items {
+                if *slot >= slots {
+                    return Err(WorldError::SlotOutOfRange {
+                        pos,
+                        block: block_id.to_string(),
+                        slot: *slot,
+                        slots,
+                    });
+                }
+                list.push(item_nbt(item).with("Slot", *slot as i8).into());
+            }
+            c.insert("Items", Tag::List(list));
+            if let Some(name) = custom_name {
+                c.insert("CustomName", text(name));
+            }
+        }
+        BlockEntity::Sign { front, back, waxed } => {
+            if slots != 0 {
+                return Err(mismatch());
+            }
+            c.insert("front_text", sign_side_nbt(front));
+            c.insert("back_text", sign_side_nbt(back));
+            c.insert("is_waxed", *waxed);
+        }
+    }
+    Ok(c)
+}
+
+/// A full (finished) block chunk.
+pub fn chunk_nbt(world: &World, pos: ChunkPos, chunk: &Chunk) -> Result<Compound, WorldError> {
+    let min_section = world.min_y() >> 4;
+    let sections: Vec<Tag> = chunk
+        .sections()
+        .iter()
+        .enumerate()
+        .map(|(i, s)| section_nbt(world, (min_section + i as i32) as i8, s.as_deref()).into())
+        .collect();
+    let mut block_entities = Vec::new();
+    for (&p, be) in chunk.block_entities() {
+        let block = world.block_state(world.get_block(p));
+        block_entities.push(block_entity_nbt(p, block.id(), be)?.into());
+    }
+    let mut c = Compound::new()
+        .with("DataVersion", DATA_VERSION)
+        .with("xPos", pos.x)
+        .with("zPos", pos.z)
+        .with("yPos", min_section)
+        .with(STATUS_KEY, STATUS_FULL)
+        .with("LastUpdate", 0i64)
+        .with("InhabitedTime", 0i64)
+        .with("isLightOn", false)
+        .with("sections", Tag::List(sections));
+    if !block_entities.is_empty() {
+        c.insert("block_entities", Tag::List(block_entities));
+    }
+    Ok(c)
+}
+
+/// Java's UUID layout in NBT: four big-endian ints, most significant first.
+pub fn uuid_tag(uuid: u128) -> Tag {
+    Tag::IntArray(
+        (0..4)
+            .map(|i| (uuid >> (96 - 32 * i)) as u32 as i32)
+            .collect(),
+    )
+}
+
+/// An entity in 26.3 NBT. Only fields we set are written; the game fills defaults.
+pub fn entity_nbt(e: &Entity) -> Compound {
+    let mut c = Compound::new()
+        .with("id", e.id.as_str())
+        .with(
+            "Pos",
+            Tag::List(e.pos.iter().map(|&v| Tag::Double(v)).collect()),
+        )
+        .with("Motion", Tag::List(vec![Tag::Double(0.0); 3]))
+        .with(
+            "Rotation",
+            Tag::List(vec![Tag::Float(e.yaw), Tag::Float(e.pitch)]),
+        )
+        .with("UUID", uuid_tag(e.uuid));
+    if let Some(name) = &e.custom_name {
+        c.insert("CustomName", text(name));
+    }
+    let flags = [
+        ("CustomNameVisible", e.name_visible),
+        ("NoAI", e.no_ai),
+        ("Invulnerable", e.invulnerable),
+        ("PersistenceRequired", e.persistent),
+        ("Silent", e.silent),
+    ];
+    for (key, on) in flags {
+        if on {
+            c.insert(key, true);
+        }
+    }
+    if !e.tags.is_empty() {
+        c.insert("Tags", Tag::strings(&e.tags));
+    }
+    c
+}
+
+/// An entity chunk (`entities/r.X.Z.mca`): `{DataVersion, Position:[I;x,z], Entities}`
+/// [SERVER: read from a chunk the 26.3 server saved].
+pub fn entity_chunk_nbt(pos: ChunkPos, entities: &[Entity]) -> Compound {
+    Compound::new()
+        .with("DataVersion", DATA_VERSION)
+        .with("Position", Tag::IntArray(vec![pos.x, pos.z]))
+        .with(
+            "Entities",
+            Tag::List(entities.iter().map(|e| entity_nbt(e).into()).collect()),
+        )
+}
+
+const _: () = assert!(OVERWORLD_MIN_Y % 16 == 0);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{BlockBox, BlockState};
+
+    #[test]
+    fn index_bits_matches_palette_sizes() {
+        let cases = [
+            (1, 0),
+            (2, 1),
+            (3, 2),
+            (4, 2),
+            (5, 3),
+            (16, 4),
+            (17, 5),
+            (64, 6),
+        ];
+        for (len, bits) in cases {
+            assert_eq!(index_bits(len), bits, "len {len}");
+        }
+    }
+
+    #[test]
+    fn packing_does_not_span_longs() {
+        // 5 bits: 12 values per long, the top 4 bits stay unused.
+        let values: Vec<u16> = (0..13).map(|i| (i % 32) as u16).collect();
+        let packed = pack_bits(&values, 5);
+        assert_eq!(packed.len(), 2);
+        assert_eq!(packed[1], 12);
+        assert_eq!((packed[0] as u64) >> 60, 0);
+        assert_eq!((packed[0] as u64 >> 5) & 31, 1);
+    }
+
+    #[test]
+    fn single_entry_palettes_have_no_data() {
+        let w = World::new("plains");
+        let s = section_nbt(&w, -4, None);
+        let bs = match s.get("block_states") {
+            Some(Tag::Compound(c)) => c.clone(),
+            _ => panic!(),
+        };
+        assert!(bs.get("data").is_none());
+        assert_eq!(
+            Tag::from(s).to_snbt(),
+            r#"{Y:-4b,block_states:{palette:[{id:"minecraft:air"}]},biomes:{palette:["minecraft:plains"]}}"#
+        );
+    }
+
+    #[test]
+    fn two_block_section_uses_four_bits() {
+        let mut w = World::new("plains");
+        let stone = w.block(&BlockState::new("stone"));
+        let base = w.min_y();
+        w.set_block(BlockPos::new(1, base, 0), stone).unwrap();
+        let chunk = w.chunk(ChunkPos { x: 0, z: 0 }).unwrap();
+        let s = section_nbt(&w, -4, chunk.sections()[0].as_deref());
+        let Some(Tag::Compound(bs)) = s.get("block_states") else {
+            panic!()
+        };
+        let Some(Tag::LongArray(data)) = bs.get("data") else {
+            panic!()
+        };
+        // 4096 entries at 4 bits = 256 longs; block x=1 is the second nibble.
+        assert_eq!(data.len(), 256);
+        assert_eq!(data[0], 1 << 4);
+        assert!(data[1..].iter().all(|&l| l == 0));
+    }
+
+    #[test]
+    fn chests_need_a_chest_block() {
+        let mut w = World::new("plains");
+        let p = BlockPos::new(0, 64, 0);
+        let stone = w.block(&BlockState::new("stone"));
+        w.set_block(p, stone).unwrap();
+        w.set_block_entity(p, BlockEntity::container([])).unwrap();
+        let chunk = w.chunk(p.chunk()).unwrap();
+        assert!(matches!(
+            chunk_nbt(&w, p.chunk(), chunk),
+            Err(WorldError::BlockEntityMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn chest_and_sign_nbt_match_the_saved_format() {
+        let p = BlockPos::new(1, 2, 3);
+        let chest = BlockEntity::Container {
+            items: vec![(13, ItemStack::new("diamond", 3).named("Gem"))],
+            custom_name: None,
+        };
+        let nbt = block_entity_nbt(p, "minecraft:chest", &chest).unwrap();
+        assert_eq!(
+            Tag::from(nbt).to_snbt(),
+            r#"{id:"minecraft:chest",x:1,y:2,z:3,keepPacked:0b,Items:[{id:"minecraft:diamond",count:3,components:{"minecraft:custom_name":"Gem"},Slot:13b}]}"#
+        );
+        let sign = BlockEntity::sign(["Hi"]);
+        let nbt = block_entity_nbt(p, "minecraft:oak_wall_sign", &sign).unwrap();
+        let snbt = Tag::from(nbt).to_snbt();
+        assert!(snbt.starts_with(r#"{id:"minecraft:sign","#), "{snbt}");
+        assert!(snbt.contains(
+            r#"front_text:{messages:["Hi","","",""],color:"black",has_glowing_text:0b}"#
+        ));
+        assert!(snbt.ends_with("is_waxed:1b}"));
+        let too_far = BlockEntity::Container {
+            items: vec![(27, ItemStack::new("stone", 1))],
+            custom_name: None,
+        };
+        assert!(matches!(
+            block_entity_nbt(p, "minecraft:barrel", &too_far),
+            Err(WorldError::SlotOutOfRange { .. })
+        ));
+    }
+
+    #[test]
+    fn uuid_is_four_big_endian_ints() {
+        let u = 0x0000_0001_ffff_fffe_8000_0000_7fff_ffffu128;
+        assert_eq!(uuid_tag(u), Tag::IntArray(vec![1, -2, i32::MIN, i32::MAX]));
+    }
+
+    #[test]
+    fn chunk_has_all_sections_and_full_status() {
+        let mut w = World::new("plains");
+        let stone = w.block(&BlockState::new("stone"));
+        w.fill(
+            BlockBox::new(BlockPos::new(0, 0, 0), BlockPos::new(15, 15, 15)),
+            stone,
+        )
+        .unwrap();
+        let chunk = w.chunk(ChunkPos { x: 0, z: 0 }).unwrap();
+        let c = chunk_nbt(&w, ChunkPos { x: 0, z: 0 }, chunk).unwrap();
+        let Some(Tag::List(sections)) = c.get("sections") else {
+            panic!()
+        };
+        assert_eq!(sections.len(), 24);
+        assert_eq!(c.get("Status"), Some(&Tag::from("minecraft:full")));
+        assert_eq!(c.get("yPos"), Some(&Tag::Int(-4)));
+        assert!(c.get("Heightmaps").is_none());
+    }
+}

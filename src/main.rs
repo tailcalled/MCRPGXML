@@ -25,6 +25,15 @@ enum Command {
         #[arg(long)]
         dump: bool,
     },
+    /// Write a small hand-built demo world (tests the world/datapack back end). Prints where
+    /// things were placed as KEY=value lines (used by scripts/smoke-test.sh).
+    DemoWorld {
+        /// Output world folder (replaced if it holds an earlier world).
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+    },
 }
 
 fn main() -> ExitCode {
@@ -47,5 +56,15 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
+        Command::DemoWorld { out, seed } => match rml::demo::write(&out, seed) {
+            Ok(report) => {
+                print!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("demo-world: {e}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }

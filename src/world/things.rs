@@ -1,0 +1,175 @@
+//! Version-neutral descriptions of what sits in the world besides plain blocks: block entities
+//! (chest contents, sign text), item stacks, and entities (mobs, NPCs, markers).
+//!
+//! These say *what* is there; `crate::version` turns them into the NBT of the target version.
+//! Text here is plain text (the version layer wraps it as a text component).
+
+/// An item stack, e.g. in a chest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemStack {
+    /// Namespaced item id, e.g. `minecraft:diamond`.
+    pub id: String,
+    pub count: u8,
+    /// Shown instead of the item's normal name.
+    pub custom_name: Option<String>,
+    /// Tooltip lines under the name.
+    pub lore: Vec<String>,
+}
+
+impl ItemStack {
+    /// `count` items of `id` (a bare id gets the `minecraft:` namespace).
+    pub fn new(id: &str, count: u8) -> Self {
+        ItemStack {
+            id: super::block::namespaced(id),
+            count,
+            custom_name: None,
+            lore: Vec::new(),
+        }
+    }
+
+    pub fn named(mut self, name: &str) -> Self {
+        self.custom_name = Some(name.to_string());
+        self
+    }
+
+    pub fn with_lore(mut self, line: &str) -> Self {
+        self.lore.push(line.to_string());
+        self
+    }
+}
+
+/// The text on one side of a sign.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SignSide {
+    /// Up to four lines; missing lines are blank.
+    pub lines: Vec<String>,
+    /// Dye colour name (`black` is the default ink).
+    pub color: Option<String>,
+    pub glowing: bool,
+}
+
+impl SignSide {
+    pub fn lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> Self {
+        SignSide {
+            lines: lines.into_iter().map(|s| s.as_ref().to_string()).collect(),
+            ..SignSide::default()
+        }
+    }
+}
+
+/// Data attached to a block. The block entity *type* follows from the block placed at the same
+/// position (a `Container` on a chest is a chest), so the two cannot disagree.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlockEntity {
+    /// A chest, trapped chest, barrel, shulker box, hopper, dispenser or dropper.
+    Container {
+        /// `(slot, stack)`; slots count from 0, row by row from the top left.
+        items: Vec<(u8, ItemStack)>,
+        /// Title of the container screen.
+        custom_name: Option<String>,
+    },
+    /// Any standing, wall or hanging sign.
+    Sign {
+        front: SignSide,
+        back: SignSide,
+        /// Waxed signs cannot be edited by players (wanted in adventure maps).
+        waxed: bool,
+    },
+}
+
+impl BlockEntity {
+    /// A container holding `items` in slots 0, 1, 2...
+    pub fn container(items: impl IntoIterator<Item = ItemStack>) -> Self {
+        BlockEntity::Container {
+            items: items
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| (i as u8, s))
+                .collect(),
+            custom_name: None,
+        }
+    }
+
+    /// A waxed sign with `lines` on the front.
+    pub fn sign<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> Self {
+        BlockEntity::Sign {
+            front: SignSide::lines(lines),
+            back: SignSide::default(),
+            waxed: true,
+        }
+    }
+
+    /// Short name of the kind, for error messages.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            BlockEntity::Container { .. } => "container",
+            BlockEntity::Sign { .. } => "sign",
+        }
+    }
+}
+
+/// An entity (mob, NPC, display, marker...) placed in the world file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entity {
+    /// Namespaced entity type, e.g. `minecraft:villager`.
+    pub id: String,
+    /// Position in world coordinates (block centre is `x + 0.5`).
+    pub pos: [f64; 3],
+    /// Facing in degrees: yaw 0 = south, 90 = west, 180 = north, -90 = east.
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Every entity needs a unique id; derive it from the element's [`crate::rng::Rng`] path.
+    pub uuid: u128,
+    pub custom_name: Option<String>,
+    /// Show the name above the head even when not looked at.
+    pub name_visible: bool,
+    /// No movement or AI goals (statues, shopkeepers).
+    pub no_ai: bool,
+    pub invulnerable: bool,
+    /// Never despawns.
+    pub persistent: bool,
+    pub silent: bool,
+    /// Scoreboard tags, for selecting the entity from functions.
+    pub tags: Vec<String>,
+}
+
+impl Entity {
+    pub fn new(id: &str, pos: [f64; 3], uuid: u128) -> Self {
+        Entity {
+            id: super::block::namespaced(id),
+            pos,
+            yaw: 0.0,
+            pitch: 0.0,
+            uuid,
+            custom_name: None,
+            name_visible: false,
+            no_ai: false,
+            invulnerable: false,
+            persistent: false,
+            silent: false,
+            tags: Vec::new(),
+        }
+    }
+
+    /// Builder: a visible name.
+    pub fn named(mut self, name: &str) -> Self {
+        self.custom_name = Some(name.to_string());
+        self.name_visible = true;
+        self
+    }
+
+    /// Builder: tag the entity.
+    pub fn tagged(mut self, tag: &str) -> Self {
+        self.tags.push(tag.to_string());
+        self
+    }
+
+    /// The block the entity's feet are in.
+    pub fn block_pos(&self) -> super::BlockPos {
+        super::BlockPos::new(
+            self.pos[0].floor() as i32,
+            self.pos[1].floor() as i32,
+            self.pos[2].floor() as i32,
+        )
+    }
+}

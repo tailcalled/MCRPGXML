@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Smoke test for the world/datapack back end: generate the demo world, load it on the real
+# Minecraft 26.3 dedicated server, check from the server console that our blocks, block
+# entities, biomes, entities, game rules and datapack arrived, then stop the server and fail on
+# any warning or error in its log.
+#
+# The server runs in a scratch directory (a copy of nothing from the repo except the generated
+# world); `server/` only provides server.jar, eula.txt and the bundler's library cache.
+#
+# Usage: scripts/smoke-test.sh
+# Env:   SEED (default 42)
+#        TIMEOUT    hang guard in seconds for each wait (default 300; a wait that times out
+#                   after the machine was suspended means "retry", not "broken")
+#        JAVA       Java 25 binary (default: the Minecraft launcher's bundled runtime)
+#        SERVER_DIR folder with server.jar + eula.txt (default: server/ of this checkout, or of
+#                   the main checkout when run from a git worktree)
+#        PORT       server port (default 25591, away from a play server on 25565)
+#        MIN_FREE_MB RAM that must be available before starting (default 3072)
+#        KEEP=1     keep the scratch directory (world + logs) for inspection
+#
+# Never downloads anything. At most one smoke server runs at a time machine-wide (lock file in
+# the shared git dir).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SEED="${SEED:-42}"
+TIMEOUT="${TIMEOUT:-300}"
+PORT="${PORT:-25591}"
+MIN_FREE_MB="${MIN_FREE_MB:-3072}"
+JAVA="${JAVA:-$HOME/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon/bin/java}"
+GIT_COMMON="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)"
+if [[ -z "${SERVER_DIR:-}" ]]; then
+    SERVER_DIR="$ROOT/server"
+    [[ -f "$SERVER_DIR/server.jar" ]] || SERVER_DIR="$(dirname "$GIT_COMMON")/server"
+fi
+
+fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+
+[[ -f "$SERVER_DIR/server.jar" ]] || fail "missing $SERVER_DIR/server.jar (the user copies it in by hand)"
+grep -qx 'eula=true' "$SERVER_DIR/eula.txt" 2>/dev/null || fail "EULA not accepted in $SERVER_DIR/eula.txt (the user's decision)"
+[[ -x "$JAVA" ]] || fail "Java 25 not found at $JAVA (set JAVA=...)"
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/rml-smoke.XXXXXX")"
+SERVER_PID=
+cleanup() {
+    if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        for _ in $(seq 1 20); do kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 0.5; done
+        kill -9 "$SERVER_PID" 2>/dev/null || true
+    fi
+    exec 3>&- 2>/dev/null || true
+    if [[ "${KEEP:-}" == 1 ]]; then echo "== kept $WORK"; else rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+
+echo "== build and generate (seed $SEED)"
+(cd "$ROOT" && cargo build --offline -q)
+RMLC="$ROOT/target/debug/rmlc"
+"$RMLC" demo-world --out "$WORK/world" --seed "$SEED" >"$WORK/layout.env"
+"$RMLC" demo-world --out "$WORK/world2" --seed "$SEED" >/dev/null
+diff -r "$WORK/world" "$WORK/world2" >/dev/null || fail "two runs with seed $SEED wrote different worlds"
+rm -rf "$WORK/world2"
+# Positions come from the generator, never hardcoded (KEY="x y z" / KEY='text' lines).
+# shellcheck disable=SC1091
+source "$WORK/layout.env"
+cat "$WORK/layout.env"
+
+# Machine-wide guards: one smoke server at a time, and enough free RAM (running the machine out
+# of memory breaks the user's other programs).
+LOCK="$GIT_COMMON/smoke-test.lock"
+exec 9>"$LOCK"
+echo "== waiting for smoke-test lock ($LOCK)"
+flock -w "${LOCK_TIMEOUT:-1800}" 9 || fail "another smoke test held the lock too long"
+free_mb() { awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo; }
+for _ in $(seq 1 90); do
+    (( $(free_mb) >= MIN_FREE_MB )) && break
+    echo "== only $(free_mb) MB RAM available (need $MIN_FREE_MB); waiting"
+    sleep 10
+done
+(( $(free_mb) >= MIN_FREE_MB )) || fail "not enough free RAM ($(free_mb) MB < $MIN_FREE_MB MB); close something and retry"
+
+cp "$SERVER_DIR/eula.txt" "$WORK/eula.txt"
+cat >"$WORK/server.properties" <<EOF
+level-name=world
+gamemode=adventure
+server-ip=127.0.0.1
+server-port=$PORT
+online-mode=false
+enable-rcon=false
+enable-query=false
+max-players=1
+spawn-protection=0
+view-distance=4
+simulation-distance=4
+pause-when-empty-seconds=-1
+EOF
+
+FIFO="$WORK/stdin"
+OUT="$WORK/stdout.log"
+mkfifo "$FIFO"
+echo "== start server in $WORK"
+# bundlerRepoDir: the bundler unpacks its libraries into server/ once instead of every run.
+(cd "$WORK" && exec "$JAVA" -Xmx2G -DbundlerRepoDir="$SERVER_DIR" -jar "$SERVER_DIR/server.jar" nogui <"$FIFO" >"$OUT" 2>&1) &
+SERVER_PID=$!
+exec 3>"$FIFO" # keep the server's stdin open until we close it
+send() { echo "$1" >&3; }
+
+# wait_for <regex>: wait until the server output matches (hang guard: TIMEOUT seconds).
+wait_for() {
+    local i
+    for ((i = 0; i < TIMEOUT * 2; i++)); do
+        grep -qE "$1" "$OUT" && return 0
+        kill -0 "$SERVER_PID" 2>/dev/null || { cat "$OUT"; fail "server exited while waiting for: $1"; }
+        sleep 0.5
+    done
+    cat "$OUT"
+    fail "timed out after ${TIMEOUT}s waiting for: $1 (if the machine was suspended, retry)"
+}
+# check <name> <execute-condition...>: the server says smoke:<name> once the condition holds.
+# Re-sent every half second, so conditions that need loading or game ticks can come true.
+check() {
+    local name="$1" cond="$2" i
+    for ((i = 0; i < TIMEOUT * 2; i++)); do
+        send "execute $cond run say smoke:$name"
+        sleep 0.5
+        # Match only the `say` output: a command error echoes the command text, ending in <--[HERE].
+        grep -qE "\\[Server\\] smoke:$name\$" "$OUT" && { echo "   ok  $name"; return 0; }
+        kill -0 "$SERVER_PID" 2>/dev/null || { cat "$OUT"; fail "server exited during check $name"; }
+    done
+    fail "check $name never passed: execute $cond"
+}
+
+wait_for 'Done \([0-9.]+s\)!'
+echo "== server up; checking"
+
+send "datapack list"
+wait_for 'data pack\(s\) enabled'
+grep -E 'data pack\(s\) enabled' "$OUT" | grep -qF "[$PACK_ID" || { grep -E 'data pack' "$OUT"; fail "datapack $PACK_ID is not enabled"; }
+echo "   ok  datapack enabled"
+grep -qF "Hello from the RML demo datapack (seed $SEED)" "$OUT" || fail "load function did not say hello"
+echo "   ok  load function ran"
+send "seed"
+wait_for 'Seed: \['
+grep -qF "Seed: [$SEED]" "$OUT" || { grep -F 'Seed: [' "$OUT"; fail "world seed is not $SEED"; }
+echo "   ok  seed"
+
+# The tick function counts game ticks (no wall-clock assumption).
+check tick_ok "if score $TICK_HOLDER $TICK_OBJECTIVE matches 20.."
+# Game rules from game_rules.dat (query results: 1 = true, 0 = false).
+send "execute store result score #advance_time $TICK_OBJECTIVE run gamerule advance_time"
+check advance_time_off "if score #advance_time $TICK_OBJECTIVE matches 0"
+
+# Load the platform and one chunk far outside it (generated by the game: must be void).
+read -r PX0 _ PZ0 <<<"$PLATFORM_MIN"
+read -r PX1 _ PZ1 <<<"$PLATFORM_MAX"
+read -r OX _ OZ <<<"$OUTSIDE"
+send "forceload add $PX0 $PZ0 $PX1 $PZ1"
+send "forceload add $OX $OZ"
+check platform_loaded "if loaded $SPAWN if loaded $PLATFORM_MIN if loaded $PLATFORM_MAX"
+check floor_ok "if block $FLOOR $FLOOR_BLOCK if block $SPAWN minecraft:air"
+# Heightmaps are left out of our chunks; the game must have computed them on load.
+check heightmap_ok "positioned $SPAWN positioned over motion_blocking if block ~ ~-1 ~ $FLOOR_BLOCK"
+check chest_ok "if block $CHEST minecraft:chest[facing=west] if data block $CHEST Items[{id:\"$CHEST_ITEM\",Slot:13b}]"
+check sign_ok "if block $SIGN minecraft:oak_sign if data block $SIGN front_text{messages:[\"$SIGN_LINE\"]}"
+check desert_ok "if biome $DESERT minecraft:desert"
+check plains_ok "if biome $PLAINS minecraft:plains"
+check villager_ok "positioned $VILLAGER if entity @e[type=minecraft:villager,tag=$NPC_TAG,name=\"$VILLAGER_NAME\",dx=0,dy=0,dz=0]"
+check void_ok "if loaded $OUTSIDE if biome $OUTSIDE minecraft:the_void if block $OUTSIDE minecraft:air"
+
+send "say smoke:checks_done"
+wait_for 'smoke:checks_done'
+send "stop"
+exec 3>&-
+for ((i = 0; i < TIMEOUT * 2; i++)); do
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    sleep 0.5
+done
+kill -0 "$SERVER_PID" 2>/dev/null && fail "server did not stop within ${TIMEOUT}s"
+wait "$SERVER_PID" || fail "server exited with status $?"
+SERVER_PID=
+
+echo "== scan log"
+# Expected on a local offline test server; "Can't keep up" only reflects machine load.
+IGNORE='OFFLINE/INSECURE MODE|make no attempt to authenticate|hackers to connect|set "online-mode" to "true"|Can.t keep up! Is the server overloaded'
+problems="$(grep -E '/(WARN|ERROR|FATAL)\]' "$OUT" | grep -vE "$IGNORE" || true)"
+[[ -z "$problems" ]] || { echo "$problems" >&2; fail "unexpected warnings or errors in the server log"; }
+if grep -qE 'Falling back to the default|Unable to read|Exception|Couldn.t load|Failed to' "$OUT"; then
+    grep -nE 'Falling back to the default|Unable to read|Exception|Couldn.t load|Failed to' "$OUT" >&2
+    fail "load problem reported"
+fi
+if grep -qF '<--[HERE]' "$OUT"; then
+    grep -nF -B1 '<--[HERE]' "$OUT" >&2
+    fail "a console command did not parse"
+fi
+grep -E 'Hello from|Seed: |data pack\(s\) enabled|Done \(' "$OUT"
+echo "SMOKE OK: seed $SEED, $PACK_ID enabled, blocks/block entities/biomes/entities/game rules present, log clean"
