@@ -1,0 +1,595 @@
+//! Parser tests: precedence, interpolation, statement forms, markup, and error recovery.
+
+use super::super::ast::*;
+use super::super::diag::Diagnostic;
+use super::super::source::FileId;
+use super::super::{lexer, parse_source};
+use super::Parser;
+
+fn expr_with_diags(src: &str) -> (String, Vec<Diagnostic>) {
+    let mut diags = Vec::new();
+    let toks = lexer::lex(FileId(0), src, &mut diags);
+    let mut next_id = 0;
+    let mut p = Parser {
+        toks: &toks,
+        pos: 0,
+        diags: &mut diags,
+        next_id: &mut next_id,
+    };
+    let e = p.expr();
+    let rest_ok = p.at_eof();
+    let s = match e {
+        Ok(e) if rest_ok => e.sexpr(),
+        Ok(e) => format!("{} <trailing>", e.sexpr()),
+        Err(_) => "<err>".into(),
+    };
+    (s, diags)
+}
+
+fn expr(src: &str) -> String {
+    let (s, d) = expr_with_diags(src);
+    assert!(d.is_empty(), "{src}: {d:?}");
+    s
+}
+
+fn parse_ok(src: &str) -> File {
+    let (f, d) = parse_source(FileId(0), src);
+    assert!(d.is_empty(), "unexpected diagnostics: {d:#?}");
+    f
+}
+
+fn errors(src: &str) -> Vec<String> {
+    let (_, d) = parse_source(FileId(0), src);
+    d.into_iter().map(|d| d.message).collect()
+}
+
+/// The statements of the first function of the first component.
+fn fn_body(src: &str) -> Vec<Stmt> {
+    let mut f = parse_ok(src);
+    let Item::Component(c) = f.items.remove(0) else {
+        panic!("not a component")
+    };
+    for m in c.members {
+        if let Member::Fn(f) = m {
+            return f.body.stmts;
+        }
+    }
+    panic!("no fn");
+}
+
+#[test]
+fn random_range_binds_tighter_than_mul() {
+    assert_eq!(expr("2 * 3~5"), "(* 2 (~ 3 5))");
+    assert_eq!(expr("(8~15) * 1s"), "(* (~ 8 15) 1s)");
+    assert_eq!(expr("-3~5"), "(~ (neg 3) 5)");
+}
+
+#[test]
+fn choice_binds_loosest() {
+    assert_eq!(
+        expr(r#""oak" | "birch" | "x""#),
+        r#"(| (str "oak") (str "birch") (str "x"))"#
+    );
+    assert_eq!(expr("a || b | c && d"), "(| (|| a b) (&& c d))");
+    assert_eq!(expr("0..2 | 3..5"), "(| (.. 0 2) (.. 3 5))");
+    assert_eq!(expr("1 + 2 | 3~4"), "(| (+ 1 2) (~ 3 4))");
+}
+
+#[test]
+fn range_is_looser_than_arithmetic() {
+    assert_eq!(expr("0..2~4"), "(.. 0 (~ 2 4))");
+    assert_eq!(expr("0..4~6"), "(.. 0 (~ 4 6))");
+    assert_eq!(
+        expr("-width / 2 ..= width / 2"),
+        "(..= (/ (neg width) 2) (/ width 2))"
+    );
+    assert_eq!(expr("1..height"), "(.. 1 height)");
+}
+
+#[test]
+fn arithmetic_comparison_logic() {
+    assert_eq!(expr("1 + 2 * 3 - 4"), "(- (+ 1 (* 2 3)) 4)");
+    assert_eq!(
+        expr("phase == 1 && boss.health < 160"),
+        "(&& (== phase 1) (< (. boss health) 160))"
+    );
+    assert_eq!(expr("!a || b"), "(|| (! a) b)");
+    assert_eq!(expr("0.3 + gloom * 0.4"), "(+ 0.3 (* gloom 0.4))");
+}
+
+#[test]
+fn chained_comparison_and_range_are_errors() {
+    let (_, d) = expr_with_diags("a < b < c");
+    assert!(d[0].message.contains("comparisons can't be chained"));
+    let (_, d) = expr_with_diags("1..2..3");
+    assert!(d[0].message.contains("ranges can't be chained"));
+}
+
+#[test]
+fn postfix_calls_members_and_named_args() {
+    assert_eq!(
+        expr("party.near(boss, 24).effect(\"darkness\", duration: 6s)"),
+        "(call (. (call (. party near) boss 24) effect) (str \"darkness\") duration=6s)"
+    );
+    assert_eq!(
+        expr("#the_road_dark.lantern.done"),
+        "(. (. #the_road_dark lantern) done)"
+    );
+    assert_eq!(
+        expr("sim.entities(name: \"Murk Shade\").len() == 3"),
+        "(== (call (. (call (. sim entities) name=(str \"Murk Shade\")) len)) 3)"
+    );
+}
+
+#[test]
+fn qualified_names_need_no_spaces() {
+    assert_eq!(expr("f(lamp:hollowmere)"), "(call f lamp:hollowmere)");
+    assert_eq!(expr("f(lamp: hollowmere)"), "(call f lamp=hollowmere)");
+}
+
+#[test]
+fn positional_after_named_is_an_error() {
+    let (_, d) = expr_with_diags("f(a: 1, 2)");
+    assert_eq!(d.len(), 1);
+    assert!(
+        d[0].message
+            .contains("positional argument after a named one")
+    );
+}
+
+#[test]
+fn literals_lists_if_and_elements() {
+    assert_eq!(
+        expr("[\"white\", 7x7, 2s, 10t, none, true,]"),
+        "[(str \"white\") 7x7 2s 10t none true]"
+    );
+    assert_eq!(
+        expr("if phase == 3 { 8s } else { 15s }"),
+        "(if (== phase 3) 8s 15s)"
+    );
+    assert_eq!(
+        expr("if a { 1 } else if b { 2 } else { 3 }"),
+        "(if a 1 (if b 2 3))"
+    );
+    assert_eq!(
+        expr("spawn_near(boss, <murk_shade count={phase}/>)"),
+        "(call spawn_near boss <murk_shade>)"
+    );
+    let (_, d) = expr_with_diags("if a { 1 }");
+    assert!(d[0].message.contains("expected `else`"));
+}
+
+#[test]
+fn string_interpolation_keeps_parts() {
+    assert_eq!(
+        expr(r#""{lamps_lit} of 4 lamps""#),
+        r#"(str "" {lamps_lit} " of 4 lamps")"#
+    );
+    assert_eq!(
+        expr(r#""SLUICE {valve + 1}!""#),
+        r#"(str "SLUICE " {(+ valve 1)} "!")"#
+    );
+    assert_eq!(expr(r#""a \{b\}""#), r#"(str "a {b}")"#);
+    assert_eq!(expr(r#"r"raw {x}""#), r#"(str "raw {x}")"#);
+    let (_, d) = expr_with_diags(r#""bad {1 +}""#);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].message.contains("expected an expression"));
+}
+
+#[test]
+fn dialogue_lines_vs_other_statements() {
+    let stmts = fn_body(
+        r#"component c() {
+            fn f() {
+                mira: "Hello.";
+                #bram: "Huh.";
+                "Oswin's Echo": "Apprentices.";
+                party.say("x");
+                x = 1;
+                lamps_lit += 1;
+                boss.wake();
+                let p = sim.join();
+                emit ending(Ending.bell);
+                emit lit;
+                fork summoning();
+                wait 3s;
+                wait until done;
+                return;
+            }
+        }"#,
+    );
+    let kinds: Vec<&str> = stmts
+        .iter()
+        .map(|s| match &s.kind {
+            StmtKind::Say {
+                speaker: Speaker::Ref(_),
+                ..
+            } => "say-ref",
+            StmtKind::Say {
+                speaker: Speaker::Id(_),
+                ..
+            } => "say-id",
+            StmtKind::Say {
+                speaker: Speaker::Name(_),
+                ..
+            } => "say-name",
+            StmtKind::Expr(_) => "expr",
+            StmtKind::Assign {
+                op: AssignOp::Set, ..
+            } => "set",
+            StmtKind::Assign {
+                op: AssignOp::Add, ..
+            } => "add",
+            StmtKind::Let { .. } => "let",
+            StmtKind::Emit { args: Some(_), .. } => "emit-args",
+            StmtKind::Emit { args: None, .. } => "emit",
+            StmtKind::Fork(_) => "fork",
+            StmtKind::Wait(_) => "wait",
+            StmtKind::WaitUntil(_) => "wait-until",
+            StmtKind::Return(None) => "return",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "say-ref",
+            "say-id",
+            "say-name",
+            "expr",
+            "set",
+            "add",
+            "expr",
+            "let",
+            "emit-args",
+            "emit",
+            "fork",
+            "wait",
+            "wait-until",
+            "return"
+        ]
+    );
+}
+
+#[test]
+fn choose_options_with_conditions_and_single_statements() {
+    let stmts = fn_body(
+        r#"component c() {
+            fn f() {
+                choose {
+                    "A" => { mira: "a"; offer(); },
+                    "B" if party.has(fen_glass) => party.say("b"),
+                    "C" => {},
+                }
+            }
+        }"#,
+    );
+    let StmtKind::Choose(opts) = &stmts[0].kind else {
+        panic!()
+    };
+    assert_eq!(opts.len(), 3);
+    assert_eq!(opts[0].body.stmts.len(), 2);
+    assert!(opts[1].cond.is_some());
+    assert_eq!(opts[1].body.stmts.len(), 1);
+    assert!(opts[2].body.stmts.is_empty());
+}
+
+#[test]
+fn control_flow_statements() {
+    let stmts = fn_body(
+        r#"component c() {
+            fn f() {
+                if a { x(); } else if b { y(); } else { z(); }
+                for k in 0..3 { wait 2s; }
+                while boss.alive { wait if phase == 3 { 8s } else { 15s }; }
+                cutscene { parallel { #bram.walk_to(#square); #mira: "x"; } }
+            }
+        }"#,
+    );
+    assert!(
+        matches!(&stmts[0].kind, StmtKind::If { branches, else_body: Some(_) } if branches.len() == 2)
+    );
+    assert!(matches!(&stmts[1].kind, StmtKind::For { .. }));
+    assert!(matches!(&stmts[2].kind, StmtKind::While { .. }));
+    let StmtKind::Cutscene(b) = &stmts[3].kind else {
+        panic!()
+    };
+    assert!(matches!(&b.stmts[0].kind, StmtKind::Parallel(p) if p.stmts.len() == 2));
+}
+
+#[test]
+fn declarations() {
+    let f = parse_ok(
+        r#"
+        import "lib/lamplight.rml";
+        import "x.rml" as lamp;
+        inherit property palette.lamp: Block = "lantern";
+        enum Ending { beacon, bell, }
+        style fen extends lamp:hollowmere { palette.wall: "mud", wear: 0.1, }
+        component lamp_column(height: int = 3~5, lit: bool = false,) -> Prop {
+            fn build(box: Box) { box.set(0, 0, 0, palette.stone); }
+        }
+        component v(key: ItemType? = none, children: [Prop | Entity] = []) {
+            <chamber size={9x9}/>
+            state done: bool = false;
+            pub fn turn(wheel: Prop) -> bool { return done; }
+            on ending(choice: Ending) { }
+            on lit { }
+            bubble lit;
+        }
+        test "a test" {
+            <wayshrine ref="shrine"/>
+            let p = sim.join();
+            assert(!shrine.burning);
+        }
+        "#,
+    );
+    assert_eq!(f.items.len(), 8);
+    let Item::Import(i) = &f.items[1] else {
+        panic!()
+    };
+    assert_eq!(i.alias.as_ref().unwrap().name, "lamp");
+    let Item::Property(p) = &f.items[2] else {
+        panic!()
+    };
+    assert_eq!(p.name.text(), "palette.lamp");
+    let Item::Style(s) = &f.items[4] else {
+        panic!()
+    };
+    assert_eq!(s.extends.as_ref().unwrap().text(), "lamp:hollowmere");
+    assert_eq!(s.entries.len(), 2);
+    let Item::Component(c) = &f.items[5] else {
+        panic!()
+    };
+    assert!(c.kind.is_some() && c.markup.is_none());
+    let Item::Component(c) = &f.items[6] else {
+        panic!()
+    };
+    let TypeKind::Optional(inner) = &c.params[0].ty.kind else {
+        panic!()
+    };
+    assert!(matches!(&inner.kind, TypeKind::Named(n) if n.text() == "ItemType"));
+    let TypeKind::List(inner) = &c.params[1].ty.kind else {
+        panic!()
+    };
+    assert!(matches!(&inner.kind, TypeKind::Union(alts) if alts.len() == 2));
+    assert_eq!(c.members.len(), 5);
+    assert!(matches!(&c.members[1], Member::Fn(f) if f.public && f.ret.is_some()));
+    let Item::Test(t) = &f.items[7] else { panic!() };
+    assert!(t.markup.is_some());
+    assert_eq!(t.body.stmts.len(), 2);
+}
+
+#[test]
+fn markup_elements_attrs_and_templates() {
+    let f = parse_ok(
+        r#"component c() {
+            {% if gloom > 0.5 %}
+            <lamp:spawner count={2} on:use={try_light} palette.roof="x" locked label="p. {n}">
+                // a comment
+                <item:armor_stand slot="head"/>
+                "Some text"
+                {children}
+                {% for i in 0..2~4 %}<flower_pot/>{% endfor %}
+                {% if a %}<x/>{% elif b %}<y/>{% else %}<z/>{% endif %}
+            </lamp:spawner>
+            {% endif %}
+        }"#,
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    let Some(Node::If(root)) = &c.markup else {
+        panic!()
+    };
+    let Node::Element(el) = &root.branches[0].1[0] else {
+        panic!()
+    };
+    assert_eq!(el.name.text(), "lamp:spawner");
+    let names: Vec<String> = el.attrs.iter().map(|a| a.name.text()).collect();
+    assert_eq!(
+        names,
+        vec!["count", "on:use", "palette.roof", "locked", "label"]
+    );
+    assert!(matches!(el.attrs[3].value, AttrValue::Flag));
+    assert!(matches!(&el.attrs[4].value, AttrValue::Str(s) if s.parts.len() == 2));
+    let kinds: Vec<&str> = el
+        .children
+        .iter()
+        .map(|n| match n {
+            Node::Element(_) => "el",
+            Node::Text(_) => "text",
+            Node::Expr(_) => "expr",
+            Node::For(_) => "for",
+            Node::If(_) => "if",
+        })
+        .collect();
+    assert_eq!(kinds, vec!["el", "text", "expr", "for", "if"]);
+    let Node::If(inner) = &el.children[4] else {
+        panic!()
+    };
+    assert_eq!(inner.branches.len(), 2);
+    assert!(inner.else_body.is_some());
+}
+
+#[test]
+fn node_ids_are_dense_and_unique() {
+    let f = parse_ok(r#"component c(a: int = 1~2) { <x b={a + 1}>"t {a}"</x> fn f() { g(a); } }"#);
+    let mut ids = Vec::new();
+    fn walk_expr(e: &Expr, ids: &mut Vec<u32>) {
+        ids.push(e.id.0);
+        match &e.kind {
+            ExprKind::Binary(_, a, b) => {
+                walk_expr(a, ids);
+                walk_expr(b, ids);
+            }
+            ExprKind::Call(c, args) => {
+                walk_expr(c, ids);
+                for a in args {
+                    walk_expr(&a.value, ids);
+                }
+            }
+            ExprKind::Str(s) => {
+                for p in &s.parts {
+                    if let StrPart::Expr(e) = p {
+                        walk_expr(e, ids);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    ids.push(c.id.0);
+    for p in &c.params {
+        ids.push(p.id.0);
+        ids.push(p.ty.id.0);
+        walk_expr(p.default.as_ref().unwrap(), &mut ids);
+    }
+    let Some(Node::Element(el)) = &c.markup else {
+        panic!()
+    };
+    ids.push(el.id.0);
+    for a in &el.attrs {
+        ids.push(a.id.0);
+        if let AttrValue::Expr(e) = &a.value {
+            walk_expr(e, &mut ids);
+        }
+    }
+    let Node::Text(t) = &el.children[0] else {
+        panic!()
+    };
+    for p in &t.parts {
+        if let StrPart::Expr(e) = p {
+            walk_expr(e, &mut ids);
+        }
+    }
+    let Member::Fn(func) = &c.members[0] else {
+        panic!()
+    };
+    ids.push(func.id.0);
+    for s in &func.body.stmts {
+        ids.push(s.id.0);
+        if let StmtKind::Expr(e) = &s.kind {
+            walk_expr(e, &mut ids);
+        }
+    }
+    ids.sort();
+    let n = ids.len() as u32;
+    assert_eq!(ids, (0..n).collect::<Vec<_>>());
+    assert_eq!(f.node_count, n);
+}
+
+// ---------- error recovery ----------
+
+#[test]
+fn several_independent_errors_in_one_run() {
+    let errs = errors(
+        r#"
+        component a() {
+            fn f() {
+                let x = ;
+                mira: "fine";
+                y = 2
+                z();
+            }
+            fn g() { return 1 +; }
+        }
+        component b() {
+            <room>
+                Hello there
+                <bench at=wall/>
+            </room>
+        }
+        style s { wear: 0.1; moss: 0.2 }
+        "#,
+    );
+    assert_eq!(errs.len(), 6, "{errs:#?}");
+    assert!(errs[0].starts_with("expected an expression, found `;`"));
+    assert!(errs[1].starts_with("expected `;` after the statement, found `z`"));
+    assert!(errs[2].starts_with("expected an expression, found `;`"));
+    assert!(errs[3].starts_with("unquoted text in markup: found `Hello`"));
+    assert!(errs[4].starts_with("unquoted value for attribute `at` on <bench>"));
+    assert!(errs[5].starts_with("style entries are separated by `,`"));
+}
+
+#[test]
+fn unclosed_and_mismatched_tags() {
+    let errs = errors("component a() { <room><bench></room> }");
+    assert_eq!(errs.len(), 2, "{errs:#?}");
+    assert!(errs[0].contains("closing tag </room> doesn't match <bench>"));
+    assert!(errs[1].contains("expected </room>, found `}`"));
+
+    let errs = errors("component a() { {% if x %}<a/>{% endfor %} }");
+    assert!(errs[0].contains("expected `{% endif %}`"), "{errs:#?}");
+}
+
+#[test]
+fn missing_brace_does_not_swallow_the_next_component() {
+    let (f, d) = parse_source(
+        FileId(0),
+        "component a() {\n fn f() { x();\n}\ncomponent b() { fn g() { y(); } }\n",
+    );
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert!(d[0].message.contains("expected `}` to close component `a`"));
+    assert_eq!(f.items.len(), 2);
+}
+
+#[test]
+fn missing_fn_brace_stops_at_next_member() {
+    let (f, d) = parse_source(
+        FileId(0),
+        "component a() {\n fn f() { x();\n fn g() { y(); }\n}\n",
+    );
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert!(d[0].message.contains("expected `}` to close the block"));
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    assert_eq!(c.members.len(), 2);
+}
+
+#[test]
+fn test_inside_component_is_reported() {
+    let errs = errors("component a() { <x/> test \"t\" { } }");
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].contains("`test` is a top-level declaration"));
+}
+
+#[test]
+fn second_markup_root_is_reported() {
+    let errs = errors("component a() { <x/> <y/> }");
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].contains("exactly one markup root"));
+}
+
+#[test]
+fn junk_at_top_level() {
+    let errs = errors("fn f() { }\ncomponent a() { }");
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert!(errs[0].starts_with("expected a declaration, found `fn`"));
+}
+
+#[test]
+fn missing_semicolon_at_line_end_keeps_checking_the_next_line() {
+    let errs = errors("component a() {\n fn f() {\n  mira: \"hi\"\n  wait 2 seconds;\n }\n}\n");
+    assert_eq!(errs.len(), 2, "{errs:#?}");
+    assert!(errs[0].contains("expected `;` after the statement, found `wait`"));
+    assert!(errs[1].contains("expected `;` after the statement, found `seconds`"));
+}
+
+#[test]
+fn wrong_template_closer_closes_the_block() {
+    let errs = errors("component a() { <r>{% for i in 0..3 %}<b/>{% endif %}</r> }");
+    assert_eq!(errs, vec!["expected `{% endfor %}`, found `{% endif %}`"]);
+}
+
+#[test]
+fn missing_paren_in_params_still_parses_the_body() {
+    let errs = errors("component a(x: int = 1 {\n <r><b height=5/></r>\n}\n");
+    assert_eq!(errs.len(), 2, "{errs:#?}");
+    assert!(errs[0].contains("expected `,` or `)` after the parameter"));
+    assert!(errs[1].contains("unquoted value for attribute `height`"));
+}

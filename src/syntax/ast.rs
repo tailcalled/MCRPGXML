@@ -1,0 +1,628 @@
+//! The syntax tree: a faithful record of what was written, with no names resolved and no types
+//! checked. Later passes (resolve, type check) work on this tree.
+//!
+//! Design for the checker:
+//! - Every node has a [`Span`].
+//! - Nodes a checker will annotate (expressions, types, elements, attributes, statements,
+//!   declarations, params, markup nodes) carry a [`NodeId`], dense per file (`0..File::node_count`),
+//!   so a pass can keep its results in a `Vec` indexed by id instead of mutating the tree.
+//! - Types are structured ([`Type`]), not strings.
+//! - Markup attributes ([`Attr`]) are distinct from expressions: an attribute value is a string,
+//!   an `{expression}`, or a bare flag, and which param or property it sets is for the checker.
+//! - Words that may name a vanilla thing (`<chest/>`), a component or a param are kept as
+//!   [`QualName`]s; what they mean depends on the expected type, so the parser doesn't guess.
+
+use super::lexer::DurationUnit;
+use super::source::{FileId, Span};
+
+/// Identifies a node within one file: `(FileId, NodeId)` is unique in a program.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(pub u32);
+
+// Compact, so `--dump` output stays readable.
+impl std::fmt::Debug for NodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct File {
+    pub file: FileId,
+    pub items: Vec<Item>,
+    /// Number of `NodeId`s handed out in this file.
+    pub node_count: u32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+/// `name` or `ns:name` (an import alias like `lamp:wayshrine`, or a registry prefix like
+/// `item:armor_stand`). Written without spaces around the `:`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct QualName {
+    pub ns: Option<Ident>,
+    pub name: Ident,
+    pub span: Span,
+}
+
+impl QualName {
+    pub fn text(&self) -> String {
+        match &self.ns {
+            Some(ns) => format!("{}:{}", ns.name, self.name.name),
+            None => self.name.name.clone(),
+        }
+    }
+}
+
+/// `palette.roof`: a property name with namespace segments.
+#[derive(Clone, PartialEq, Debug)]
+pub struct DottedName {
+    pub parts: Vec<Ident>,
+    pub span: Span,
+}
+
+impl DottedName {
+    pub fn text(&self) -> String {
+        let names: Vec<&str> = self.parts.iter().map(|p| p.name.as_str()).collect();
+        names.join(".")
+    }
+}
+
+// ===================== Declarations =====================
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Item {
+    Import(Import),
+    Component(Component),
+    Property(PropertyDecl),
+    Style(StyleDecl),
+    Enum(EnumDecl),
+    Test(TestDecl),
+}
+
+/// `import "path" [as ns];`
+#[derive(Clone, PartialEq, Debug)]
+pub struct Import {
+    pub id: NodeId,
+    pub path: String,
+    pub path_span: Span,
+    pub alias: Option<Ident>,
+    pub span: Span,
+}
+
+/// `component name(params) [-> Kind] { [markup] members... }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct Component {
+    pub id: NodeId,
+    pub name: Ident,
+    pub params: Vec<Param>,
+    /// The declared kind (`-> Prop`), for components without markup.
+    pub kind: Option<Type>,
+    /// The outermost element, or an `{% if %}` around one.
+    pub markup: Option<Node>,
+    pub members: Vec<Member>,
+    pub span: Span,
+}
+
+/// `name: Type [= default]`
+#[derive(Clone, PartialEq, Debug)]
+pub struct Param {
+    pub id: NodeId,
+    pub name: Ident,
+    pub ty: Type,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+/// `inherit property dotted.name: Type = default;`
+#[derive(Clone, PartialEq, Debug)]
+pub struct PropertyDecl {
+    pub id: NodeId,
+    pub name: DottedName,
+    pub ty: Type,
+    pub default: Expr,
+    pub span: Span,
+}
+
+/// `style name [extends base] { key: value, ... }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct StyleDecl {
+    pub id: NodeId,
+    pub name: Ident,
+    pub extends: Option<QualName>,
+    pub entries: Vec<StyleEntry>,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct StyleEntry {
+    pub id: NodeId,
+    pub key: DottedName,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// `enum Name { a, b }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct EnumDecl {
+    pub id: NodeId,
+    pub name: Ident,
+    pub variants: Vec<Ident>,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Member {
+    State(StateDecl),
+    Fn(FnDecl),
+    On(OnDecl),
+    Bubble(BubbleDecl),
+}
+
+/// `state name: Type = init;`
+#[derive(Clone, PartialEq, Debug)]
+pub struct StateDecl {
+    pub id: NodeId,
+    pub name: Ident,
+    pub ty: Type,
+    pub init: Expr,
+    pub span: Span,
+}
+
+/// `[pub] fn name(params) [-> Type] { body }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct FnDecl {
+    pub id: NodeId,
+    pub public: bool,
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub body: Block,
+    pub span: Span,
+}
+
+/// `on event[(params)] { body }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct OnDecl {
+    pub id: NodeId,
+    pub event: Ident,
+    pub params: Vec<Param>,
+    pub body: Block,
+    pub span: Span,
+}
+
+/// `bubble event;`
+#[derive(Clone, PartialEq, Debug)]
+pub struct BubbleDecl {
+    pub id: NodeId,
+    pub event: Ident,
+    pub span: Span,
+}
+
+/// `test "name" { [markup] statements }`: a top-level declaration. The markup builds a small
+/// test world; the statements then play it in the simulator.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TestDecl {
+    pub id: NodeId,
+    pub name: StrLit,
+    /// The test world: an element, or an `{% if %}` around one.
+    pub markup: Option<Node>,
+    /// The statements after the markup (`span` covers the whole `{ ... }`).
+    pub body: Block,
+    pub span: Span,
+}
+
+// ===================== Types =====================
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Type {
+    pub id: NodeId,
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum TypeKind {
+    /// `int`, `real`, `bool`, `text`, `duration`, or a PascalCase name (`Prop`, `Ending`).
+    /// Built-in and declared names are not told apart here.
+    Named(QualName),
+    /// `[T]`
+    List(Box<Type>),
+    /// `T?`
+    Optional(Box<Type>),
+    /// `A | B | C` (two or more)
+    Union(Vec<Type>),
+}
+
+// ===================== Markup =====================
+
+/// A child in markup.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Node {
+    Element(Element),
+    /// A quoted string: the only text markup has.
+    Text(StrLit),
+    /// `{expr}`, e.g. `{children}`.
+    Expr(Expr),
+    For(ForNode),
+    If(IfNode),
+}
+
+impl Node {
+    pub fn span(&self) -> Span {
+        match self {
+            Node::Element(e) => e.span,
+            Node::Text(s) => s.span,
+            Node::Expr(e) => e.span,
+            Node::For(f) => f.span,
+            Node::If(i) => i.span,
+        }
+    }
+}
+
+/// `<name attrs...>children</name>` or `<name attrs.../>`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Element {
+    pub id: NodeId,
+    /// The tag. Whether it is a component, a vanilla id or a native primitive is decided later.
+    pub name: QualName,
+    pub attrs: Vec<Attr>,
+    pub children: Vec<Node>,
+    pub self_closing: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Attr {
+    pub id: NodeId,
+    pub name: AttrName,
+    pub value: AttrValue,
+    pub span: Span,
+}
+
+/// `side`, `palette.roof`, `on:use`. `prefix` is the part before a `:` (only `on` is meaningful
+/// so far); `path` holds the dot-separated segments.
+#[derive(Clone, PartialEq, Debug)]
+pub struct AttrName {
+    pub prefix: Option<Ident>,
+    pub path: Vec<Ident>,
+    pub span: Span,
+}
+
+impl AttrName {
+    pub fn text(&self) -> String {
+        let path: Vec<&str> = self.path.iter().map(|p| p.name.as_str()).collect();
+        match &self.prefix {
+            Some(p) => format!("{}:{}", p.name, path.join(".")),
+            None => path.join("."),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum AttrValue {
+    /// `name="text"` (may interpolate).
+    Str(StrLit),
+    /// `name={expr}`
+    Expr(Expr),
+    /// A bare `name`, meaning `{true}`.
+    Flag,
+}
+
+/// `{% for var in iter %} body {% endfor %}`
+#[derive(Clone, PartialEq, Debug)]
+pub struct ForNode {
+    pub id: NodeId,
+    pub var: Ident,
+    pub iter: Expr,
+    pub body: Vec<Node>,
+    pub span: Span,
+}
+
+/// `{% if c %} ... {% elif d %} ... {% else %} ... {% endif %}`
+#[derive(Clone, PartialEq, Debug)]
+pub struct IfNode {
+    pub id: NodeId,
+    /// The `if` branch first, then each `elif`.
+    pub branches: Vec<(Expr, Vec<Node>)>,
+    pub else_body: Option<Vec<Node>>,
+    pub span: Span,
+}
+
+// ===================== Statements =====================
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stmt {
+    pub id: NodeId,
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AssignOp {
+    Set,
+    Add,
+    Sub,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum StmtKind {
+    /// `let name [: Type] = value;`
+    Let {
+        name: Ident,
+        ty: Option<Type>,
+        value: Expr,
+    },
+    /// `target = value;`, `+=`, `-=`. Any expression is accepted as the target here.
+    Assign {
+        target: Expr,
+        op: AssignOp,
+        value: Expr,
+    },
+    /// `if c { } else if d { } else { }`
+    If {
+        branches: Vec<(Expr, Block)>,
+        else_body: Option<Block>,
+    },
+    /// `for var in iter { }`
+    For {
+        var: Ident,
+        iter: Expr,
+        body: Block,
+    },
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    Return(Option<Expr>),
+    /// `wait 2s;`
+    Wait(Expr),
+    /// `wait until cond;`
+    WaitUntil(Expr),
+    /// `fork call();`
+    Fork(Expr),
+    Parallel(Block),
+    Cutscene(Block),
+    /// `emit name;` or `emit name(args);`
+    Emit {
+        event: Ident,
+        args: Option<Vec<Arg>>,
+    },
+    /// `speaker: line;`
+    Say {
+        speaker: Speaker,
+        line: Expr,
+    },
+    /// `choose { "text" [if cond] => body, ... }`
+    Choose(Vec<ChooseOption>),
+    Expr(Expr),
+    /// A statement that failed to parse (already reported).
+    Error,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Speaker {
+    /// A ref or local name: `mira`.
+    Ref(Ident),
+    /// A global id: `#bram`.
+    Id(Ident),
+    /// A quoted name with no body: `"Oswin's Echo"`.
+    Name(StrLit),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct ChooseOption {
+    pub text: StrLit,
+    pub cond: Option<Expr>,
+    /// A `{ block }`, or a single statement wrapped in a block.
+    pub body: Block,
+    pub span: Span,
+}
+
+// ===================== Expressions =====================
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct StrLit {
+    pub raw: bool,
+    pub parts: Vec<StrPart>,
+    pub span: Span,
+}
+
+impl StrLit {
+    /// The literal text if the string has no interpolation.
+    pub fn as_plain(&self) -> Option<String> {
+        let mut out = String::new();
+        for p in &self.parts {
+            match p {
+                StrPart::Lit(s, _) => out.push_str(s),
+                StrPart::Expr(_) => return None,
+            }
+        }
+        Some(out)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum StrPart {
+    /// Literal text with escapes already processed (whitespace is kept as written).
+    Lit(String, Span),
+    /// `{expr}`
+    Expr(Expr),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Expr {
+    pub id: NodeId,
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UnOp {
+    Not,
+    Neg,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    /// `a~b`: a random value in the inclusive range.
+    Random,
+}
+
+impl BinOp {
+    pub fn text(self) -> &'static str {
+        use BinOp::*;
+        match self {
+            Add => "+",
+            Sub => "-",
+            Mul => "*",
+            Div => "/",
+            Rem => "%",
+            Eq => "==",
+            Ne => "!=",
+            Lt => "<",
+            Le => "<=",
+            Gt => ">",
+            Ge => ">=",
+            And => "&&",
+            Or => "||",
+            Random => "~",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Arg {
+    /// `Some` for a named argument (`volume: 6.0`).
+    pub name: Option<Ident>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ExprKind {
+    Int(i64),
+    /// As written, e.g. `"0.15"`.
+    Real(String),
+    /// The number as written and its unit: `2s`, `10t`.
+    Duration(String, DurationUnit),
+    /// `7x7`
+    Size(i64, i64),
+    Str(StrLit),
+    Bool(bool),
+    None,
+    /// A name: a local, param, state, ref, property, component, enum... (`lamp:x` qualified).
+    Name(QualName),
+    /// `#id`
+    Id(Ident),
+    /// `[a, b]`
+    List(Vec<Expr>),
+    /// `(e)`: kept so dumps and error spans match the source.
+    Paren(Box<Expr>),
+    /// `target.name`
+    Member(Box<Expr>, Ident),
+    /// `callee(args)`
+    Call(Box<Expr>, Vec<Arg>),
+    /// `if c { a } else { b }`; an `else if` chain nests in `else`.
+    If(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// An element as a value: `<murk_shade count={2}/>`.
+    Element(Box<Element>),
+    /// `a..b` or `a..=b`
+    Range {
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+        inclusive: bool,
+    },
+    Unary(UnOp, Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `a | b | c`: one of the alternatives, flattened.
+    Choice(Vec<Expr>),
+    /// Failed to parse (already reported).
+    Error,
+}
+
+impl Expr {
+    /// A compact S-expression, for tests and debugging: `(| a (~ 1 2))`.
+    pub fn sexpr(&self) -> String {
+        use ExprKind::*;
+        match &self.kind {
+            Int(n) => n.to_string(),
+            Real(r) => r.clone(),
+            Duration(n, DurationUnit::Seconds) => format!("{n}s"),
+            Duration(n, DurationUnit::Ticks) => format!("{n}t"),
+            Size(w, d) => format!("{w}x{d}"),
+            Str(s) => {
+                let parts: Vec<String> = s
+                    .parts
+                    .iter()
+                    .map(|p| match p {
+                        StrPart::Lit(l, _) => format!("{l:?}"),
+                        StrPart::Expr(e) => format!("{{{}}}", e.sexpr()),
+                    })
+                    .collect();
+                format!("(str {})", parts.join(" "))
+            }
+            Bool(b) => b.to_string(),
+            None => "none".into(),
+            Name(q) => q.text(),
+            Id(i) => format!("#{}", i.name),
+            List(xs) => {
+                let xs: Vec<String> = xs.iter().map(Expr::sexpr).collect();
+                format!("[{}]", xs.join(" "))
+            }
+            Paren(e) => e.sexpr(),
+            Member(t, m) => format!("(. {} {})", t.sexpr(), m.name),
+            Call(c, args) => {
+                let mut s = format!("(call {}", c.sexpr());
+                for a in args {
+                    s.push(' ');
+                    if let Some(n) = &a.name {
+                        s.push_str(&format!("{}=", n.name));
+                    }
+                    s.push_str(&a.value.sexpr());
+                }
+                s.push(')');
+                s
+            }
+            If(c, a, b) => format!("(if {} {} {})", c.sexpr(), a.sexpr(), b.sexpr()),
+            Element(e) => format!("<{}>", e.name.text()),
+            Range { lo, hi, inclusive } => format!(
+                "({} {} {})",
+                if *inclusive { "..=" } else { ".." },
+                lo.sexpr(),
+                hi.sexpr()
+            ),
+            Unary(UnOp::Not, e) => format!("(! {})", e.sexpr()),
+            Unary(UnOp::Neg, e) => format!("(neg {})", e.sexpr()),
+            Binary(op, a, b) => format!("({} {} {})", op.text(), a.sexpr(), b.sexpr()),
+            Choice(xs) => {
+                let xs: Vec<String> = xs.iter().map(Expr::sexpr).collect();
+                format!("(| {})", xs.join(" "))
+            }
+            Error => "<error>".into(),
+        }
+    }
+}

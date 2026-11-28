@@ -31,9 +31,21 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Parse { file, dump } => {
-            let _ = (file, dump);
-            eprintln!("parse: not implemented yet");
-            ExitCode::FAILURE
+            let prog = rml::syntax::load(&file);
+            if dump {
+                for f in &prog.files {
+                    println!("== {} ==", prog.sources.get(f.file).path.display());
+                    println!("{:#?}", f.items);
+                }
+            }
+            eprint!("{}", prog.render_diagnostics());
+            let errors = prog.diagnostics.iter().filter(|d| d.is_error()).count();
+            eprintln!("parsed {} file(s): {} error(s)", prog.files.len(), errors);
+            if prog.has_errors() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
         }
     }
 }

@@ -1,0 +1,224 @@
+# Grammar (as implemented)
+
+This is the grammar `src/syntax/` actually parses. `docs/LANGUAGE.md` is the design; this file
+records the concrete syntax and the choices made where the design or the examples left room.
+The parser builds a syntax tree without resolving names or checking types (that is the next
+pass), so several rules below say "any X" where the checker will be stricter.
+
+Notation: `x?` optional, `x*` zero or more, `x+` one or more, `a | b` alternatives, `"..."`
+literal tokens. `,*` means a comma-separated list with an optional trailing comma.
+
+## Lexical
+
+- Whitespace and comments (`// ...`, `/* ... */`, not nested) can go between any two tokens,
+  in markup too.
+- `word = [A-Za-z_][A-Za-z0-9_]*`. Keywords are **contextual**: the parser recognises them by
+  position and shape, so `style`, `on`, `test`, `choose`, `use`, `start`... still work as
+  attribute and member names. Reserved in expression position: `if`, `true`, `false`, `none`.
+- Numbers: `int = [0-9]+`, `real = [0-9]+ "." [0-9]+` (kept as text: `real` is fixed-point and
+  the checker converts it). `1..5` is a range, not a real: the dot must be followed by a digit.
+- `duration = (int | real) ("s" | "t")` with no space: `2s`, `10t`, `1.5s`.
+- `size = int "x" int` with no space: `7x7`. Any other letters straight after a number are an
+  error ("unknown suffix").
+- `#id = "#" word` with no space.
+- `string = '"' (char | escape | "{" expr "}")* '"'`. Strings may span lines. Escapes:
+  `\{ \} \" \\`. The text is kept as written (whitespace collapsing for `text` is semantic, not
+  done here); each `{expr}` is parsed as an expression and kept as a separate part.
+- `raw = 'r"' char* '"'`: no escapes, no interpolation, can't contain `"`.
+- Multi-character punctuation: `{% %} .. ..= == != <= >= += -= -> => || &&`. `</` and `/>` are
+  two tokens each (`<` `/`, `/` `>`).
+
+## Files and declarations
+
+```
+file      = item*
+item      = import | component | property | style | enum | test
+import    = "import" string ("as" word)? ";"          // plain string, no interpolation
+component = "component" word params ("->" type)? "{" markup_root? member* "}"
+property  = "inherit" "property" dotted ":" type "=" expr ";"
+style     = "style" word ("extends" qualname)? "{" (dotted ":" expr),* "}"
+enum      = "enum" word "{" word,* "}"
+test      = "test" string "{" markup_root? stmt* "}"
+
+params    = "(" (word ":" type ("=" expr)?),* ")"
+dotted    = word ("." word)*                           // palette.roof
+qualname  = word | word ":" word                        // lamp:hollowmere (see below)
+
+markup_root = element | tmpl_if                         // exactly one
+member    = "state" word ":" type "=" expr ";"
+          | "pub"? "fn" word params ("->" type)? block
+          | "on" word params? block
+          | "bubble" word ";"
+```
+
+## Types
+
+```
+type      = postfix ("|" postfix)*                      // union, flattened
+postfix   = atom "?"*                                   // optional
+atom      = "[" type "]" | qualname                     // list, or a name
+```
+
+`int`, `real`, `bool`, `text`, `duration` and PascalCase names are all just names here.
+`[Prop | Entity]` is a list of a union; `A | B?` is `A | (B?)`.
+
+## Markup
+
+```
+element   = "<" qualname attr* ("/>" | ">" child* "<" "/" qualname ">")
+attr      = attrname ("=" (string | "{" expr "}"))?    // no value = a flag (true)
+attrname  = word (":" word)? ("." word)*                // on:use, palette.roof
+child     = element | string | "{" expr "}" | tmpl_for | tmpl_if
+tmpl_for  = "{%" "for" word "in" expr "%}" child* "{%" "endfor" "%}"
+tmpl_if   = "{%" "if" expr "%}" child*
+            ("{%" "elif" expr "%}" child*)*
+            ("{%" "else" "%}" child*)?
+            "{%" "endif" "%}"
+```
+
+In a tag, `:` always separates a namespace (`lamp:wayshrine`, `item:armor_stand`), spaces or
+not. The closing tag must repeat the full name.
+
+## Statements
+
+```
+block     = "{" stmt* "}"
+stmt      = "let" word (":" type)? "=" expr ";"
+          | expr ("=" | "+=" | "-=") expr ";"           // any expr as target, for now
+          | "if" expr block ("else" "if" expr block)* ("else" block)?
+          | "for" word "in" expr block
+          | "while" expr block
+          | "return" expr? ";"
+          | "wait" "until" expr ";"                      // from LANGUAGE.md §10
+          | "wait" expr ";"
+          | "fork" expr ";"                              // must be a call
+          | "parallel" block | "cutscene" block
+          | "emit" word args? ";"
+          | speaker ":" expr ";"                         // a dialogue line
+          | "choose" "{" option,* "}"
+          | expr ";"
+          | ";"                                          // empty, ignored
+speaker   = word | #id | string
+option    = string ("if" expr)? "=>" (block | simple_stmt)
+```
+
+`simple_stmt` is any statement with its trailing `;` optional (`"B" => party.say("b"),`).
+`parallel`, `cutscene` and `choose` are keywords only when a `{` follows.
+
+## Expressions
+
+```
+expr      = choice
+primary   = int | real | duration | size | string | raw | #id
+          | "true" | "false" | "none"
+          | qualname
+          | "(" expr ")"
+          | "[" expr,* "]"
+          | "if" expr "{" expr "}" "else" ("{" expr "}" | if_expr)   // else is required
+          | element                                     // <murk_shade count={2}/>
+postfix   = primary ("." word | args)*
+args      = "(" (expr | word ":" expr),* ")"            // positional first, then named
+unary     = ("!" | "-") unary | postfix
+```
+
+Binary operators, loosest first:
+
+| Level | Operators | Associativity |
+|---|---|---|
+| 1 | `\|` random choice | n-ary: `a \| b \| c` is one `Choice` of three |
+| 2 | `..` `..=` | none (`a..b..c` is an error) |
+| 3 | `\|\|` | left |
+| 4 | `&&` | left |
+| 5 | `==` `!=` `<` `<=` `>` `>=` | none (`a < b < c` is an error) |
+| 6 | `+` `-` | left |
+| 7 | `*` `/` `%` | left |
+| 8 | `~` random range | none |
+| 9 | prefix `!` `-` | |
+| 10 | postfix `.name`, `(args)` | |
+
+So `0..2~4` is `0..(2~4)`, `2 * 3~5` is `2 * (3~5)`, `(8~15) * 1s` needs its parentheses,
+`-3~5` is `(-3)~5`, and `"oak" | "birch"` or `0..2 | 3..5` take the whole expression.
+
+`<` at the start of an operand begins an element; after an operand it is less-than.
+
+## Error recovery
+
+One run reports independent errors. Each list recovers on its own: a broken statement skips to
+its `;`; a missing `;` at the end of a line is reported and parsing goes on as if it were there;
+a broken member skips to the next member (`state x:`, `fn f(`, `pub fn`, `on e {`, `bubble e;`);
+a broken declaration skips to the next declaration (`component name`, `style name`, `import "`,
+...), even inside unbalanced braces, so a missing `}` doesn't hide the rest of the file. A
+missing `}` is reported where the next member or declaration starts. In markup, bad attributes
+skip to the tag's end, unquoted text is one error per run of words, mismatched closing tags and
+the wrong `{% endif %}`/`{% endfor %}` are reported and still close the element or block.
+
+## Choices where the design was ambiguous
+
+1. **`ns:name` vs `name: value`.** `lamp:hollowmere` (a qualified name) and `volume: 6.0` (a
+   named argument) or `mira: "..."` (a dialogue line) share the `:`. Rule: in expressions and
+   statements, `a:b` is a qualified name only when **no space** sits on either side of the
+   colon; otherwise it's a named argument or a speaker. Tags and attribute names always read
+   `:` as a namespace. So `f(from:here)` would be read as the name `from:here`. (A different
+   namespace separator in expressions would remove this trap; worth a look.)
+2. **Where `..` sits.** LANGUAGE.md fixes `~` (tighter than `*`) and `|` (loosest), but not
+   `..`. I followed Rust: below `||`, above `|`. Ranges, comparisons and `~` don't chain.
+3. **Unary minus vs `~`.** Prefix operators bind tighter than `~`: `-3~5` is `(-3)~5`, and
+   `-width / 2` is `(-width) / 2`.
+4. **The Rust `{` rule.** No expression starts with `{` (there are no block expressions or
+   struct literals), so `if c {`, `for x in e {` and `while e {` are unambiguous automatically.
+   This needs revisiting only if `{` ever starts an expression.
+5. **Dialogue lines** accept any expression after `speaker:`, not only a string literal (so
+   variables and interpolated strings work). The speaker is a bare word, `#id`, or a string;
+   `#a.b: "x"` (a member as speaker) isn't supported.
+6. **`choose` bodies** are a block or one statement whose `;` is optional; options are
+   separated by `,` (trailing allowed). The option text must be a string literal.
+7. **Markup roots.** A component or test has at most one root: an element or `{% if %}` (a
+   `{% for %}` root is an error). It must come right after `{`, before any member. Whether the
+   `{% if %}` holds exactly one element is left to the checker.
+8. **`if` as a value** must have an `else` (each branch holds one expression).
+9. **`wait until cond;`** comes from LANGUAGE.md §10; the examples don't use it.
+10. **Escapes**: LANGUAGE.md lists `\{ \" \\`; I also accept `\}` for symmetry (an unescaped
+    `}` in a string is already literal). No `\n`.
+11. **Empty statements**: a stray `;` in a block is ignored; a `;` after a top-level
+    declaration is an error.
+12. **Durations** may have a decimal part (`1.5s`); units are only `s` and `t`.
+13. **Old member-form `test`** (inside a component) gets a targeted error saying tests are
+    top-level now.
+14. **Assignment targets** and **`fork` operands** are any expression syntactically; `fork`
+    reports a non-call, assignment target checks are left to the checker.
+
+No example or LANGUAGE.md typos were fixed.
+
+## Notes for the type checker
+
+Every expression, type, element, attribute, statement, param and declaration has a `NodeId`,
+dense per file (`0..File::node_count`), so the checker can store types in side tables. Places
+where the grammar leaves work for type-directed resolution, or makes it awkward:
+
+- **Tag names** (`<chest/>`) are plain `QualName`s: component, vanilla block/item/entity or
+  native primitive is decided by the slot's expected type. `item:`/`block:`/`entity:` prefixes
+  share the syntax of import aliases (`lamp:`), so the checker must reserve those three.
+- **String literals that adapt to the expected type** (enum, block id, sound...) are ordinary
+  `StrLit`s and may contain `{...}` interpolation; the checker must reject interpolation where
+  a registry id or enum is expected.
+- **`Ending.bell`** parses as a member access on a name, the same shape as `boss.health` or
+  `shrine.lamp`; the checker decides enum variant vs field.
+- **Names in several namespaces**: in `component mira() { <villager ref="mira" .../> ...
+  mira: "..." }` the word `mira` is both a component and a ref. The checker needs a lookup
+  order (locals/params, then refs and state, then declarations, probably).
+- **Handler bindings** (`on:use={try_light}`) are just `Name` expressions; binding by signature
+  happens in the checker. `on:defeated={office.unlock_doors}` is a member expression used as a
+  function value.
+- **Named arguments** can only be matched once the callee's signature is known
+  (`party.title(..., subtitle: ...)`, `sim.entities(name: ...)`), and some callees are
+  standard-library builtins.
+- **`emit name(args)`**: the event name is an identifier, not an expression; its argument types
+  come from the matching `on name(params)` handlers, which may be in other components.
+- **`|` means two things**: a union in types, a random choice in expressions. The grammars are
+  separate, so there's no parse ambiguity, but a value like `"oak" | "birch"` must check
+  each alternative against the expected type.
+- **`none`** has no type of its own; it needs an expected `T?`.
+- **Sizes** are literal-only (`7x7`): a computed size (`w x d`) has no syntax. A language
+  question if generated components need it.
+- **Text children**: `"..."` children are `Node::Text`; whether they're allowed depends on the
+  component's `children: text` param.
