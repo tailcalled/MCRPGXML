@@ -114,6 +114,7 @@ one per line), or a single `<path>`; `--depth N|all` widens the default view.
 - `docs/proposals/`: design proposals under discussion (terrain, structures)
 - `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions
 - `docs/RENDER.md`: rendering a `World` to PNG (top-down map, oblique view, overlays) to look at output
+- `docs/BACKLOG.md`: queued play-test findings and follow-ups, by area (read the section for your area before starting)
 - `docs/STYLE.md`: Rust, naming, emission, and test conventions
 - `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
 - `docs/research/`: research notes (`minecraft-tech.md` came from MCFantasyLife; `rpg-runtime.md` covers cutscenes, dialogue, fog, block swaps, NPC talk)
