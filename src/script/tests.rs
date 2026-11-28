@@ -551,12 +551,279 @@ fn script_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(get(&s, "#script_probe.branch"), Some(2));
     assert_eq!(get(&s, "#script_probe/map/probe/step.done"), Some(1));
     assert_eq!(get(&s, "#script_probe.waited"), Some(0));
-    s.run_ticks(60);
-    assert_eq!(get(&s, "#script_probe/map/probe_room.pulls"), Some(102));
-    assert_eq!(get(&s, "#script_probe.waited"), Some(11));
+    // (`said` shows the scores as they are now: check before other functions reuse the
+    // temporaries the line printed.)
     assert!(
         s.said().iter().any(|l| l == "server: total 10, x 2.97"),
         "{:?}",
         s.said()
     );
+    s.run_ticks(60);
+    assert_eq!(get(&s, "#script_probe/map/probe_room.pulls"), Some(102));
+    assert_eq!(get(&s, "#script_probe.waited"), Some(11));
+    // Item checks with nobody online (the smoke test runs check_hands as Mira, which the
+    // interpreter can't: it has no entities, so as the server she holds nothing).
+    s.call("script_probe:script_probe/check_party", None);
+    assert_eq!(get(&s, "#script_probe.seen"), Some(0));
+    assert_eq!(get(&s, "#script_probe.took"), Some(0));
+    s.call("script_probe:script_probe/check_hands", None);
+    assert_eq!(get(&s, "#script_probe.held"), Some(2));
+    // With a player carrying two gems, the polled step completes within a second.
+    let p = s.join("alex");
+    s.give(p, "probe_gem", 2);
+    s.run_ticks(20);
+    let gems = c
+        .report
+        .steps
+        .iter()
+        .find(|(path, _)| path.to_string().contains("gems"))
+        .expect("the gems step");
+    assert_eq!(get(&s, &format!("#{}.done", gems.0)), Some(1));
+}
+
+// --- items --------------------------------------------------------------------------------
+
+/// An item component for the item tests: an emerald tagged `gem`.
+const GEM: &str = "component gem() { <emerald name=\"Gem\"><lore>\"Shiny.\"</lore></emerald> }\n";
+
+/// Every generated command, for checking the syntax the compiler wrote.
+fn all_lines(c: &Compiled) -> Vec<String> {
+    c.pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .collect()
+}
+
+/// Runs the lever's handler as player `who` (or the server).
+fn pull_as(c: &Compiled, s: &mut Sim, who: Option<usize>) {
+    s.call(&c.report.handlers[0].function.to_string(), who);
+}
+
+#[test]
+fn holds_checks_the_hands_and_tells_item_components_from_vanilla_items() {
+    let c = build(
+        &(map(
+            "state n: int = 0;
+    fn go() { if !player.holds(gem) { n = 1; return; } n = 2; }",
+            "",
+        ) + GEM),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    assert!(
+        all_lines(&c).iter().any(|l| l.contains(
+            "unless items entity @s weapon.* *[minecraft:custom_data~{rml:{item:\"gem\"}}]"
+        )),
+        "{:#?}",
+        all_lines(&c)
+    );
+    let mut s = loaded(&c);
+    pull_as(&c, &mut s, Some(0));
+    assert_eq!(st(&s, "n"), Some(1), "empty hands");
+    s.give(0, "minecraft:emerald", 1);
+    pull_as(&c, &mut s, Some(0));
+    assert_eq!(st(&s, "n"), Some(1), "a plain emerald isn't a gem");
+    s.inventories[0].insert(0, ("gem".into(), 1));
+    pull_as(&c, &mut s, Some(0));
+    assert_eq!(st(&s, "n"), Some(2));
+    // As the server (no player), nobody holds anything.
+    pull_as(&c, &mut s, None);
+    assert_eq!(st(&s, "n"), Some(1));
+}
+
+#[test]
+fn has_and_count_read_the_player_or_the_whole_party() {
+    let c = build(&(map(
+        "state a: int = 0;
+    state b: int = 0;
+    state h: bool = false;
+    state v: int = 0;
+    fn go() { a = player.count(gem); b = party.count(gem); h = player.has(gem); v = party.count(emerald); }",
+        "",
+    ) + GEM));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let lines = all_lines(&c);
+    for want in [
+        "run clear @s *[minecraft:custom_data~{rml:{item:\"gem\"}}] 0",
+        "run clear @a *[minecraft:custom_data~{rml:{item:\"gem\"}}] 0",
+        "run clear @a minecraft:emerald[!minecraft:custom_data~{rml:{}}] 0",
+    ] {
+        assert!(lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+    }
+    let mut s = loaded(&c);
+    s.join("sam");
+    s.give(0, "gem", 2);
+    s.give(0, "minecraft:emerald", 1);
+    s.give(1, "gem", 3);
+    pull_as(&c, &mut s, Some(0));
+    assert_eq!(
+        (st(&s, "a"), st(&s, "b"), st(&s, "h"), st(&s, "v")),
+        (Some(2), Some(5), Some(1), Some(1))
+    );
+    // Counting takes nothing.
+    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (2, 3));
+    // As the server: `@s` is nobody, so the player's count is 0 (the command fails).
+    pull_as(&c, &mut s, None);
+    assert_eq!(
+        (st(&s, "a"), st(&s, "b"), st(&s, "h")),
+        (Some(0), Some(5), Some(0))
+    );
+}
+
+#[test]
+fn take_is_all_or_nothing_and_the_party_gives_from_everyone() {
+    let c = build(
+        &(map(
+            "state ok: bool = false;
+    state mine: bool = true;
+    fn go() { ok = party.take(gem, 4); mine = player.take(gem, 3); party.take(emerald); }",
+            "",
+        ) + GEM),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.join("sam");
+    s.give(0, "gem", 2);
+    s.give(1, "gem", 3);
+    s.give(1, "minecraft:emerald", 2);
+    // Sam pulls: he gives his 3 first, then alex the last one.
+    pull_as(&c, &mut s, Some(1));
+    assert_eq!(st(&s, "ok"), Some(1));
+    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (1, 0));
+    assert_eq!(st(&s, "mine"), Some(0), "sam has none left to take 3 of");
+    assert_eq!(s.count(1, "minecraft:emerald"), 1);
+    // Not enough in the party: nothing is taken.
+    pull_as(&c, &mut s, Some(1));
+    assert_eq!(st(&s, "ok"), Some(0));
+    assert_eq!(s.count(0, "gem"), 1);
+    // player.take takes exactly n when there are enough.
+    s.give(0, "gem", 7);
+    pull_as(&c, &mut s, Some(0));
+    assert_eq!(st(&s, "ok"), Some(1), "8 gems, 4 taken");
+    assert_eq!(st(&s, "mine"), Some(1), "4 left, 3 taken");
+    assert_eq!(s.count(0, "gem"), 1);
+}
+
+#[test]
+fn a_party_take_removes_any_split_exactly() {
+    // `clear` takes a literal count, so the helper removes powers of two: check every split.
+    let c = build(
+        &(map(
+            "state ok: bool = false;\n    fn go() { ok = party.take(gem, 13); }",
+            "",
+        ) + GEM),
+    );
+    for first in 0..=13 {
+        let mut s = loaded(&c);
+        s.join("sam");
+        s.give(0, "gem", first);
+        s.give(1, "gem", 20);
+        pull_as(&c, &mut s, Some(0));
+        assert_eq!(st(&s, "ok"), Some(1));
+        assert_eq!(s.count(0, "gem"), 0, "alex gives all {first}");
+        assert_eq!(s.count(1, "gem"), 20 - (13 - first), "sam gives the rest");
+    }
+}
+
+#[test]
+fn item_steps_are_polled_and_rewards_go_by_share() {
+    let c = build(&format!(
+        "component m() {{
+    <map title=\"T\">
+        <quest id=\"q\" title=\"Q\" active>
+            <step key=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
+            <reward><gem share=\"one\"/><emerald count={{3}}/></reward>
+        </quest>
+        <area length={{20}}><lever on:use={{go}}/></area>
+    </map>
+    fn go() {{ }}
+}}
+{GEM}"
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.join("sam");
+    let (step, _) = &c.report.steps[0];
+    let done = |s: &Sim| s.score(&format!("#{step}.done"), "m.state");
+    s.give(1, "gem", 2);
+    s.run_ticks(19);
+    assert_eq!(done(&s), Some(0), "checked once a second");
+    s.run_ticks(1);
+    assert_eq!(done(&s), Some(1));
+    // Everyone gets the emeralds; the gem goes to one player (the poll runs as the server,
+    // so a random one: the first in the test interpreter).
+    assert_eq!(
+        (
+            s.count(0, "minecraft:emerald"),
+            s.count(1, "minecraft:emerald")
+        ),
+        (3, 3)
+    );
+    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (1, 2));
+    // The quest is done: the timer runs on but completes nothing again.
+    s.run_ticks(40);
+    assert_eq!(s.count(0, "minecraft:emerald"), 3);
+}
+
+#[test]
+fn a_share_one_reward_goes_to_the_player_who_completed_the_quest() {
+    let c = build(&format!(
+        "component m() {{
+    <map title=\"T\">
+        <quest id=\"q\" title=\"Q\" active>
+            <step key=\"a\" done={{n >= 1}}>\"Pull.\"</step>
+            <reward><gem share=\"one\" count={{2}}/></reward>
+        </quest>
+        <area length={{20}}><lever on:use={{go}}/></area>
+    </map>
+    state n: int = 0;
+    fn go() {{ n += 1; }}
+}}
+{GEM}"
+    ));
+    let lines = all_lines(&c);
+    assert!(
+        lines.iter().any(|l| l
+            == "execute if entity @s[type=minecraft:player] run give @s minecraft:emerald[minecraft:custom_name=\"Gem\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 2"),
+        "{lines:#?}"
+    );
+    // No step reads inventories: no timer.
+    assert!(!lines.iter().any(|l| l.contains("quests.poll")));
+    let mut s = loaded(&c);
+    s.join("sam");
+    pull_as(&c, &mut s, Some(1));
+    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (0, 2));
+}
+
+#[test]
+fn item_components_are_tagged_in_chests_and_in_hands() {
+    let c = build(
+        &(map(
+            "fn go() { }",
+            "<chest><gem count={2}/><emerald/></chest>
+            <villager ai={false}><gem slot=\"mainhand\"/></villager>",
+        ) + GEM),
+    );
+    let chest = c
+        .world
+        .chunks()
+        .flat_map(|(_, ch)| ch.block_entities().values())
+        .find_map(|b| match b {
+            crate::world::BlockEntity::Container { items, .. } => Some(items.clone()),
+            _ => None,
+        })
+        .expect("a chest");
+    let tags: Vec<(Option<&str>, u8)> = chest
+        .iter()
+        .map(|(_, s)| (s.component.as_deref(), s.count))
+        .collect();
+    assert_eq!(tags, vec![(Some("gem"), 2), (None, 1)]);
+    let villager = c
+        .world
+        .chunks()
+        .flat_map(|(_, ch)| ch.entities().iter())
+        .find(|e| e.id == "minecraft:villager")
+        .expect("a villager");
+    assert_eq!(villager.equipment.len(), 1);
+    assert_eq!(villager.equipment[0].0, "mainhand");
+    assert_eq!(villager.equipment[0].1.component.as_deref(), Some("gem"));
 }

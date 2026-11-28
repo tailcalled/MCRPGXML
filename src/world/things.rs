@@ -14,6 +14,10 @@ pub struct ItemStack {
     pub custom_name: Option<String>,
     /// Tooltip lines under the name.
     pub lore: Vec<String>,
+    /// The item component this stack is (`oswins_lantern`), if any: its identity, which
+    /// `player.has(oswins_lantern)` and the like check (written as `custom_data` by the
+    /// version layer; docs/SCRIPT.md, "Items"). `None` for a plain vanilla item.
+    pub component: Option<String>,
 }
 
 impl ItemStack {
@@ -24,7 +28,14 @@ impl ItemStack {
             count,
             custom_name: None,
             lore: Vec::new(),
+            component: None,
         }
+    }
+
+    /// Builder: this stack is the item component `name`.
+    pub fn of_component(mut self, name: &str) -> Self {
+        self.component = Some(name.to_string());
+        self
     }
 
     pub fn named(mut self, name: &str) -> Self {
@@ -133,6 +144,8 @@ pub struct Entity {
     pub tags: Vec<String>,
     /// For an `interaction` entity: its click box (it swings the player's hand when clicked).
     pub hitbox: Option<Hitbox>,
+    /// Worn and held items, by slot: `head`, `chest`, `legs`, `feet`, `mainhand`, `offhand`.
+    pub equipment: Vec<(String, ItemStack)>,
 }
 
 /// The size of an `interaction` entity's box, centred on its position horizontally and
@@ -159,6 +172,7 @@ impl Entity {
             silent: false,
             tags: Vec::new(),
             hitbox: None,
+            equipment: Vec::new(),
         }
     }
 

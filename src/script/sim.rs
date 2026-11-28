@@ -17,6 +17,9 @@ pub struct Sim {
     pub functions: BTreeMap<String, Vec<String>>,
     pub scores: BTreeMap<(String, String), i32>,
     pub players: Vec<(String, BTreeSet<String>)>,
+    /// Each player's inventory: stacks of (item key, count); the first stack is in the main
+    /// hand. A key is an item component's name or a vanilla id (see [`item_key`]).
+    pub inventories: Vec<Vec<(String, i32)>>,
     pub log: Vec<String>,
     /// (due tick, function).
     pub scheduled: Vec<(u64, String)>,
@@ -46,7 +49,39 @@ impl Sim {
 
     pub fn join(&mut self, name: &str) -> usize {
         self.players.push((name.to_string(), BTreeSet::new()));
+        self.inventories.push(Vec::new());
         self.players.len() - 1
+    }
+
+    /// Puts `n` of an item into a player's inventory (the first stack given is held).
+    pub fn give(&mut self, player: usize, key: &str, n: i32) {
+        self.inventories[player].push((key.to_string(), n));
+    }
+
+    /// How many of an item a player carries.
+    pub fn count(&self, player: usize, key: &str) -> i32 {
+        self.inventories[player]
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    /// `clear` on one player: removes up to `max` matching items (`0`: only counts).
+    fn clear(&mut self, player: usize, key: &str, max: i32) -> i32 {
+        if max == 0 {
+            return self.count(player, key);
+        }
+        let mut taken = 0;
+        for (k, n) in self.inventories[player].iter_mut() {
+            if k == key && taken < max {
+                let t = (*n).min(max - taken);
+                *n -= t;
+                taken += t;
+            }
+        }
+        self.inventories[player].retain(|(_, n)| *n > 0);
+        taken
     }
 
     pub fn score(&self, holder: &str, obj: &str) -> Option<i32> {
@@ -109,6 +144,10 @@ impl Sim {
                 .into_iter()
                 .filter(|&w| self.matches_args(w, rest))
                 .collect();
+        }
+        if sel == "@r" {
+            // "One random player": the first, so tests are repeatable.
+            return (0..self.players.len()).take(1).collect();
         }
         if let Some(rest) = sel.strip_prefix("@a") {
             let mut v: Vec<usize> = (0..self.players.len())
@@ -197,10 +236,32 @@ impl Sim {
                 };
                 Flow::Return(r.unwrap_or(0))
             }
-            ["schedule", "function", id, t, "append"] => {
+            ["schedule", "function", id, t, mode @ ("append" | "replace")] => {
                 let t: u64 = t.trim_end_matches('t').parse().unwrap();
+                if *mode == "replace" {
+                    self.scheduled.retain(|(_, f)| f != id);
+                }
                 self.scheduled.push((self.tick + t, id.to_string()));
                 Flow::Next(Some(1))
+            }
+            ["clear", sel, pred, max] => {
+                let key = item_key(pred);
+                let max: i32 = max.parse().unwrap();
+                let ps = self.selector(sel, who);
+                let total: i32 = ps.into_iter().map(|p| self.clear(p, &key, max)).sum();
+                // No player, or nothing matched: the command fails.
+                Flow::Next((total > 0).then_some(total))
+            }
+            ["give", sel, .., count] => {
+                let item = w[2..w.len() - 1].join(" ");
+                let key = item_key(&item);
+                let n: i32 = count.parse().unwrap();
+                let ps = self.selector(sel, who);
+                let any = !ps.is_empty();
+                for p in ps {
+                    self.give(p, &key, n);
+                }
+                Flow::Next(any.then_some(1))
             }
             ["random", "value", r] => {
                 let (lo, _) = r.split_once("..").unwrap();
@@ -280,6 +341,15 @@ impl Sim {
                             let sel = toks.next().unwrap();
                             !self.selector(sel, who).is_empty()
                         }
+                        "items" => {
+                            assert_eq!(toks.next(), Some("entity"));
+                            let sel = toks.next().unwrap();
+                            assert_eq!(toks.next(), Some("weapon.*"), "only hands are modelled");
+                            let key = item_key(toks.next().unwrap());
+                            self.selector(sel, who).into_iter().any(|p| {
+                                self.inventories[p].first().is_some_and(|(k, _)| *k == key)
+                            })
+                        }
                         k => panic!("execute if {k}"),
                     };
                     if ok == neg {
@@ -326,6 +396,17 @@ impl Sim {
             }
         }
     }
+}
+
+/// The item an item predicate or item argument means: the component name in its
+/// `custom_data` (`*[minecraft:custom_data~{rml:{item:"x"}}]`, `id[...custom_data={rml:{item:
+/// "x"}}]`), else the id before `[` (a vanilla item).
+pub fn item_key(s: &str) -> String {
+    if let Some(i) = s.find("item:\"") {
+        let rest = &s[i + 6..];
+        return rest[..rest.find('"').unwrap()].to_string();
+    }
+    s.split('[').next().unwrap().to_string()
 }
 
 fn in_range(x: i32, r: &str) -> bool {

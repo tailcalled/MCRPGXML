@@ -6,18 +6,53 @@
 //! instance's score; a param or property is the value expansion computed for this instance
 //! (a constant, or a residual reading state); a `ref` or `#id` is an element, known at compile
 //! time; a function's element params are fixed per unit. What the runtime can't hold yet
-//! (text state, lists, entity fields, `party.has`...) is an [`Unsup`], which makes the
+//! (text state, lists, entity fields, `party.near`...) is an [`Unsup`], which makes the
 //! statement using it a warning.
 
-use super::ir::{self, CallIr, Ir, Num};
+use super::ir::{self, CallIr, Inv, Ir, Num, Who};
 use super::text::Piece;
 use super::{Compiler, MemberRef, Slot, UnitKey, Unsup};
 use crate::check::types::{CompId, FnRef, Ty};
 use crate::check::{CallInfo, Conversion, NameRef};
+use crate::datapack::ResourceId;
 use crate::expand::value::{Fixed, Residual, Target, Value};
 use crate::expand::{Kind, Path, PropKey};
 use crate::syntax::ast::{self, BinOp, Expr, ExprKind, StrPart, UnOp};
 use crate::syntax::source::{FileId, Span};
+use crate::version::commands::{self as cmd, ItemMatch};
+use crate::version::registries::RegistryKind;
+
+/// The item built-ins (LANGUAGE.md §11): checks and takes on players' inventories.
+pub fn is_item_fn(name: &str) -> bool {
+    matches!(
+        name,
+        "Party.has"
+            | "Party.count"
+            | "Party.take"
+            | "Player.has"
+            | "Player.holds"
+            | "Player.count"
+            | "Player.take"
+    )
+}
+
+/// The item built-ins that only read (`has`, `count`, `holds`) as IR; `None` for the others.
+/// `has` is "a count of at least one", over the whole inventory (with armour, off hand,
+/// crafting grid and cursor); `holds` is either hand.
+pub fn item_check(name: &str, who: Who, item: &ItemMatch) -> Option<Ir> {
+    let pred = cmd::item_predicate(item);
+    let inv = |i: Inv| Ir::Inv(Box::new(i));
+    Some(match name.rsplit('.').next().unwrap_or(name) {
+        "has" => Ir::Cmp(
+            ir::Cmp::Ge,
+            Box::new(inv(Inv::Count(who, pred))),
+            Box::new(Ir::Const(1, Num::Int)),
+        ),
+        "count" => inv(Inv::Count(who, pred)),
+        "holds" if who == Who::Player => inv(Inv::Holds(pred)),
+        _ => return None,
+    })
+}
 
 /// A name in a function's scope.
 #[derive(Clone, PartialEq, Debug)]
@@ -598,6 +633,44 @@ impl<'a> Compiler<'a> {
                             _ => Ir::Chance(Box::new(p)),
                         }))
                     }
+                    n if is_item_fn(n) => {
+                        let recv = match &callee.kind {
+                            ExprKind::Member(base, _) => self.lower(lx, base)?,
+                            _ => {
+                                return Err(Unsup::new(
+                                    e.span,
+                                    format!("`{n}` without a receiver"),
+                                ));
+                            }
+                        };
+                        let mut by_param: Vec<Option<&Expr>> = vec![None; 2];
+                        for (a, &i) in args.iter().zip(&info.args) {
+                            if let Some(slot) = by_param.get_mut(i) {
+                                *slot = Some(&a.value);
+                            }
+                        }
+                        let item = by_param[0]
+                            .ok_or_else(|| Unsup::new(e.span, format!("`{n}` without an item")))?;
+                        let item = match self.lower(lx, item)? {
+                            RVal::Const(v) => self.item_match(&v, item.span)?,
+                            _ => return Err(Unsup::new(item.span, "an item chosen at runtime")),
+                        };
+                        let count = match by_param[1] {
+                            Some(c) => Some(self.num(lx, c)?),
+                            None => None,
+                        };
+                        let who = match recv {
+                            RVal::Party => Who::Party,
+                            RVal::Player => Who::Player,
+                            _ => {
+                                return Err(Unsup::new(
+                                    callee.span,
+                                    format!("`{}` on this value", self.src(callee.span)),
+                                ));
+                            }
+                        };
+                        self.item_ir(n, who, &item, count, e.span).map(RVal::Num)
+                    }
                     _ => Err(Unsup::new(
                         e.span,
                         format!("`{}` in an expression", self.src(callee.span)),
@@ -606,6 +679,76 @@ impl<'a> Compiler<'a> {
             }
             FnRef::Unknown => Err(Unsup::new(e.span, "a placeholder's function")),
         }
+    }
+
+    /// An item (`oswins_lantern`, `emerald`) as what checks match.
+    pub fn item_match(&self, v: &Value, span: Span) -> Result<ItemMatch, Unsup> {
+        match v {
+            Value::ItemComponent(name) => Ok(ItemMatch::Component(name.clone())),
+            Value::Id {
+                kind: RegistryKind::Item,
+                id,
+            } => Ok(ItemMatch::Vanilla(crate::world::block::namespaced(id))),
+            _ => Err(Unsup::new(span, format!("`{v}` as an item"))),
+        }
+    }
+
+    /// An item built-in (`Party.has`, `Player.take`...; see [`is_item_fn`]) as IR.
+    pub fn item_ir(
+        &mut self,
+        name: &str,
+        who: Who,
+        item: &ItemMatch,
+        count: Option<Ir>,
+        span: Span,
+    ) -> Result<Ir, Unsup> {
+        if let Some(ir) = item_check(name, who, item) {
+            return Ok(ir);
+        }
+        let pred = cmd::item_predicate(item);
+        let inv = |i: Inv| Ir::Inv(Box::new(i));
+        Ok(match name.rsplit('.').next().unwrap_or(name) {
+            "take" => {
+                let n = match count {
+                    None => 1,
+                    Some(Ir::Const(v, Num::Int)) => v,
+                    Some(_) => return Err(Unsup::new(span, "taking a count computed at runtime")),
+                };
+                let helper = match who {
+                    Who::Party if n > 0 => Some(self.take_helper(item, &pred, n)),
+                    _ => None,
+                };
+                inv(Inv::Take {
+                    who,
+                    pred,
+                    n,
+                    helper,
+                })
+            }
+            _ => return Err(Unsup::new(span, format!("`{name}`"))),
+        })
+    }
+
+    /// The function a party's take runs as each player (one per item and size; see
+    /// [`ir::take_helper`]).
+    fn take_helper(&mut self, item: &ItemMatch, pred: &str, n: i32) -> ResourceId {
+        let key = match item {
+            ItemMatch::Component(c) => format!("c.{}", super::names::segment(c)),
+            ItemMatch::Vanilla(id) => format!(
+                "v.{}",
+                super::names::segment(id.strip_prefix("minecraft:").unwrap_or(id))
+            ),
+        };
+        let mut top = 1;
+        while top <= n / 2 {
+            top *= 2;
+        }
+        let id = self.names.id(&format!("rml.take/{key}.{top}"));
+        if !self.out.contains_key(&id) {
+            let f = ir::take_helper(&self.names, pred, top * 2 - 1);
+            self.emit_fn(id.clone(), f);
+        }
+        id
     }
 
     /// A value expansion computed (an attribute, a param, a property, a state's initial
@@ -696,6 +839,25 @@ impl<'a> Compiler<'a> {
             }
             Residual::Builtin(b) => Err(Unsup::new(span, format!("`{b}` here"))),
             Residual::Range(..) => Err(Unsup::new(span, "a range here")),
+            // `party.has(x)` in an attribute (a quest step's `done`).
+            Residual::Call {
+                func,
+                recv: Some(recv),
+                args,
+            } if is_item_fn(func) => {
+                let who = match &**recv {
+                    Residual::Builtin(b) if b == "party" => Who::Party,
+                    Residual::Builtin(b) if b == "player" => Who::Player,
+                    _ => return Err(Unsup::new(span, format!("`{r}`"))),
+                };
+                let item = match args.first() {
+                    Some(Residual::Const(v)) => self.item_match(v, span)?,
+                    _ => return Err(Unsup::new(span, format!("`{r}`"))),
+                };
+                item_check(func, who, &item)
+                    .map(RVal::Num)
+                    .ok_or_else(|| Unsup::new(span, format!("`{r}` in an attribute")))
+            }
             Residual::Call { .. } => Err(Unsup::new(span, format!("`{r}`"))),
         }
     }

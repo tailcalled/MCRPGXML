@@ -14,10 +14,25 @@ component probe_lever() -> Prop {
     }
 }
 
+// An item component: its stacks are tagged with its name (docs/SCRIPT.md, "Items"). The
+// chest holds tagged and plain emeralds, which the smoke test counts with `execute if items
+// block`; Mira holds one, which `player.holds` sees when check_hands runs as her.
+component probe_gem() {
+    <emerald name="Probe Gem">
+        <lore>"For the smoke test."</lore>
+    </emerald>
+}
+
 component probe_room() {
     <area length={20}>
         <probe_lever on:pulled={count}/>
-        <villager ref="mira" name="Mira" ai={false}/>
+        <villager ref="mira" name="Mira" ai={false}>
+            <probe_gem slot="mainhand"/>
+        </villager>
+        <chest>
+            <probe_gem count={2}/>
+            <emerald count={3}/>
+        </chest>
     </area>
 
     state pulls: int = 0;
@@ -35,6 +50,16 @@ component script_probe() {
     <map title="Script Probe">
         <quest id="probe" title="Probe" active>
             <step key="sum" done={total >= 10}>"Sum to ten."</step>
+            // Completed from the console (as the server): `give` fails for want of a player,
+            // but the function must load, which parses the item arguments.
+            <reward>
+                <probe_gem share="one"/>
+                <emerald count={2}/>
+            </reward>
+        </quest>
+        // A step reading inventories is polled once a second while the quest runs.
+        <quest id="gems" title="Gems" active>
+            <step key="two" done={party.count(probe_gem) >= 2}>"Carry two probe gems."</step>
         </quest>
         <probe_room/>
     </map>
@@ -70,5 +95,28 @@ component script_probe() {
     fn slow() {
         wait 10t;
         waited = 10;
+    }
+
+    // Item checks. The smoke test runs check_hands as Mira (`player` is whoever runs it;
+    // `holds` reads any entity's hands) and check_party as the server, with nobody online.
+    state held: int = 0;
+    state seen: int = 99;
+    state took: int = 99;
+
+    pub fn check_hands() {
+        if player.holds(probe_gem) {
+            held = 1;
+        } else {
+            held = 2;
+        }
+    }
+
+    pub fn check_party() {
+        seen = party.count(probe_gem);
+        if party.take(probe_gem, 1) {
+            took = 1;
+        } else {
+            took = 0;
+        }
     }
 }

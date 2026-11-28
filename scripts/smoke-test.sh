@@ -12,8 +12,11 @@
 #   --use          run the function the first `use`/`talk` handler starts (as the server: the
 #                  smoke test can't click as a player)
 #   --call ID      run `function ID` (repeatable; after --use, in the order given)
+#   --run CMD      run a console command (repeatable, in order with --call)
 #   --expect COND  an `execute` condition that must come true (repeatable), e.g.
 #                  'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1'
+# In --run and --expect, `{chest}` is the first container's position from the build report
+# (never a hardcoded coordinate), e.g. 'if items block {chest} container.* minecraft:emerald'.
 # The tiny map's check (light() sets the state and completes the quest step):
 #   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
 #       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
@@ -22,7 +25,7 @@
 # The server runs in a scratch directory (a copy of nothing from the repo except the generated
 # world); `server/` only provides server.jar, eula.txt and the bundler's library cache.
 #
-# Usage: scripts/smoke-test.sh [--map FILE [--use] [--call ID]... [--expect COND]...]
+# Usage: scripts/smoke-test.sh [--map FILE [--use] [--call ID | --run CMD]... [--expect COND]...]
 # Env:   SEED (default 42)
 #        TIMEOUT    hang guard in seconds for each wait (default 300; a wait that times out
 #                   after the machine was suspended means "retry", not "broken")
@@ -46,13 +49,14 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --map) MAP="$(realpath "$2")"; shift 2 ;;
         --use) USE=1; shift ;;
-        --call) CALLS+=("$2"); shift 2 ;;
+        --call) CALLS+=("function $2"); shift 2 ;;
+        --run) CALLS+=("$2"); shift 2 ;;
         --expect) EXPECTS+=("$2"); shift 2 ;;
-        *) echo "usage: $0 [--map FILE [--use] [--call ID]... [--expect COND]...]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--map FILE [--use] [--call ID | --run CMD]... [--expect COND]...]" >&2; exit 2 ;;
     esac
 done
 if [[ -z "$MAP" && ( -n "$USE" || ${#CALLS[@]} -gt 0 || ${#EXPECTS[@]} -gt 0 ) ]]; then
-    echo "--use, --call and --expect need --map" >&2; exit 2
+    echo "--use, --call, --run and --expect need --map" >&2; exit 2
 fi
 SEED="${SEED:-42}"
 TIMEOUT="${TIMEOUT:-300}"
@@ -66,6 +70,11 @@ if [[ -z "${SERVER_DIR:-}" ]]; then
 fi
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+# at_chest <text>: `{chest}` replaced by the first container's position (from the build report).
+at_chest() {
+    if [[ "$1" == *"{chest}"* && -z "${CHEST:-}" ]]; then fail "{chest} used, but the map has no container"; fi
+    printf '%s' "${1//\{chest\}/${CHEST:-}}"
+}
 
 [[ -f "$SERVER_DIR/server.jar" ]] || fail "missing $SERVER_DIR/server.jar (the user copies it in by hand)"
 grep -qx 'eula=true' "$SERVER_DIR/eula.txt" 2>/dev/null || fail "EULA not accepted in $SERVER_DIR/eula.txt (the user's decision)"
@@ -223,13 +232,14 @@ if [[ -n "$MAP" ]]; then
         echo "   ran $USE_FUNCTION ($USE_EVENT on $USE_ELEMENT)"
     fi
     for c in "${CALLS[@]}"; do
-        send "function $c"
+        c="$(at_chest "$c")"
+        send "$c"
         echo "   ran $c"
     done
     i=0
     for cond in "${EXPECTS[@]}"; do
         i=$((i + 1))
-        check "script_$i" "$cond"
+        check "script_$i" "$(at_chest "$cond")"
     done
 else
     grep -qF "Hello from the RML demo datapack (seed $SEED)" "$OUT" || fail "load function did not say hello"

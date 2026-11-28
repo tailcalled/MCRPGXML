@@ -398,8 +398,12 @@ The party shares one world state; inventories, positions and health are per play
 - `player.has(x)`, `player.holds(x)`, `player.take(x, n)`: the player who caused the event.
 - `party.has(x)`: any player has it. `party.count(x)`: the combined total. `party.take(x, n)`:
   taken from across inventories. `party.say`, `party.title`, `party.checkpoint`...
+- `holds` means either hand; `has` and `count` mean anywhere in the inventory. A `take` is all
+  or nothing and says whether it took (`if party.take(glowcap, 5) { ... }`): if the party has
+  fewer than `n`, nothing is taken. (Runtime details: docs/SCRIPT.md, "Items".)
 - Rewards and drops say per item who gets them: `share="each"` (everyone gets a copy, the
-  default) or `share="one"` (only the player who finished the quest or picked it up).
+  default) or `share="one"` (only the player who finished the quest or picked it up; one random
+  player when the quest finished by itself, e.g. a step that watches inventories).
 
 **Dialog screens in multiplayer**: a dialog screen is per player, so it doesn't block anyone else.
 With `pause: false` the game keeps running, which matters because singleplayer would otherwise

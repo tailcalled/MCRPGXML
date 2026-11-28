@@ -989,6 +989,13 @@ impl<'g, 'a> Gen<'g, 'a> {
                 f.cmd(cmd::call(&id.to_string()));
                 Ok(())
             }
+            // `party.take(glowcap, 5);`: the take, its result unused.
+            n if super::lower::is_item_fn(n) => {
+                let ir = self.c.num(&lx!(self), call)?;
+                let mut em = self.emitter(ir.has_call());
+                em.eval(f, &ir);
+                Ok(())
+            }
             other => {
                 let shown = match &call.kind {
                     ExprKind::Call(c, _) => self.c.src(c.span).to_string(),

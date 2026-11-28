@@ -8,8 +8,12 @@
 //! completes the steps whose condition holds (once each) and then the quest when all steps
 //! are done. The quest log is chat for now: a line per completed step and quest.
 //!
-//! A `done` reading something the runtime can't watch yet (`party.has(...)`, a field of an
-//! entity) is a warning: that step never completes by itself.
+//! Inventories change without an assignment, so a quest with a step reading them
+//! (`party.has(x)`, `party.count(x) >= 5`) is polled instead: `<ns>:quests.poll` runs its check
+//! every [`POLL_TICKS`] ticks while it is active. A completed quest gives its `<reward>` items
+//! (`share="each"` to everyone, `"one"` to the completing player). A `done` reading something
+//! the runtime can't watch yet (a field of an entity) is a warning: that step never completes
+//! by itself.
 
 use std::collections::BTreeSet;
 
@@ -49,8 +53,27 @@ fn reads(ir: &Ir, out: &mut BTreeSet<Holder>) {
                 reads(a, out);
             }
         }
+        Ir::Inv(_) => {}
     }
 }
+
+/// Whether an expression reads inventories (which no assignment announces, so a step reading
+/// them is polled).
+fn reads_items(ir: &Ir) -> bool {
+    match ir {
+        Ir::Inv(_) => true,
+        Ir::Const(..) | Ir::Score(..) | Ir::Random(..) => false,
+        Ir::Widen(a) | Ir::Neg(a) | Ir::Not(a) | Ir::Chance(a) => reads_items(a),
+        Ir::Arith(_, a, b, _) | Ir::Cmp(_, a, b) | Ir::And(a, b) | Ir::Or(a, b) => {
+            reads_items(a) || reads_items(b)
+        }
+        Ir::If(c, a, b, _) => reads_items(c) || reads_items(a) || reads_items(b),
+        Ir::Call(c, _) => c.args.iter().any(|(_, a)| reads_items(a)),
+    }
+}
+
+/// How often a quest whose steps read inventories is checked, in ticks, while it runs.
+pub const POLL_TICKS: u32 = 20;
 
 fn text_of(n: &Instance) -> String {
     n.children
@@ -114,6 +137,12 @@ impl<'a> Compiler<'a> {
                 });
             }
             let check = self.names.id(&format!("{}.check", names::fn_path(&q.path)));
+            if steps
+                .iter()
+                .any(|s| s.cond.as_ref().is_some_and(reads_items))
+            {
+                self.polled.push((q.path.clone(), check.clone()));
+            }
             for s in &steps {
                 if let Some(c) = &s.cond {
                     let mut hs = BTreeSet::new();
@@ -235,6 +264,7 @@ impl<'a> Compiler<'a> {
                 TextPart::plain(&title),
             ]),
         ));
+        self.rewards(q, &mut f);
         self.done_handlers(&names, &mut f, &q.path);
         self.watchers_of(&mut f, &done);
         f.cmd(cmd::return_value(1));
@@ -258,6 +288,81 @@ impl<'a> Compiler<'a> {
         f.cmd(cmd::call(&check.to_string()));
         f.cmd(cmd::return_value(1));
         self.emit_fn(names.id(&format!("{qp}.start")), f);
+    }
+
+    /// A quest's `<reward>` items, given when it completes: `share="each"` (the default) to
+    /// every online player, `share="one"` to the player who completed it, or to one random
+    /// player when it completed by itself (a polled step, as the server).
+    fn rewards(&mut self, q: &'a Instance, f: &mut Function) {
+        let rewards: Vec<&'a Instance> = self
+            .initial
+            .children(q)
+            .into_iter()
+            .filter(|c| c.kind == Kind::Native("reward".into()))
+            .collect();
+        for r in rewards {
+            for item in self.initial.children(r) {
+                let Some(stack) = crate::items::stack(&self.initial, item) else {
+                    continue;
+                };
+                let one = matches!(
+                    item.attr("share").map(|a| &a.value),
+                    Some(Value::Enum { variant, .. }) if variant == "one"
+                );
+                let count = u32::from(stack.count);
+                f.comment(&format!(
+                    "reward: {count} x {} ({})",
+                    item.tag,
+                    if one {
+                        "share=\"one\""
+                    } else {
+                        "share=\"each\""
+                    }
+                ));
+                if one {
+                    let is_player = format!("if entity {}", cmd::SELF_PLAYER);
+                    let no_player = format!("unless entity {}", cmd::SELF_PLAYER);
+                    f.cmd(cmd::when(&is_player, &cmd::give(cmd::SELF, &stack, count)));
+                    f.cmd(cmd::when(
+                        &no_player,
+                        &cmd::give(cmd::RANDOM_PLAYER, &stack, count),
+                    ));
+                } else {
+                    f.cmd(cmd::give(cmd::ALL_PLAYERS, &stack, count));
+                }
+            }
+        }
+    }
+
+    /// The timer checking quests whose steps read inventories (`party.has(...)`): every
+    /// [`POLL_TICKS`] ticks, each such quest's check runs if the quest is active. Started on
+    /// load (`replace`, so a `/reload` doesn't start a second timer).
+    pub fn poll_quests(&mut self) {
+        if self.polled.is_empty() {
+            return;
+        }
+        let id = self.names.id("quests.poll");
+        let mut f = Function::new();
+        f.comment(&format!(
+            "Quests with steps reading inventories: checked every {POLL_TICKS} ticks while active."
+        ));
+        for (q, check) in &self.polled {
+            let started = self.names.progress(q, "started");
+            let done = self.names.progress(q, "done");
+            f.cmd(format!(
+                "execute {} {} run {}",
+                cmd::matches(&started.name, &started.obj, "1"),
+                cmd::not_matches(&done.name, &done.obj, "1"),
+                cmd::call(&check.to_string())
+            ));
+        }
+        f.cmd(cmd::schedule_replace(&id.to_string(), POLL_TICKS));
+        f.cmd(cmd::return_value(1));
+        self.load
+            .comment("Start the timer for quests that watch inventories.");
+        self.load
+            .cmd(cmd::schedule_replace(&id.to_string(), POLL_TICKS));
+        self.emit_fn(id, f);
     }
 
     /// `on:done={f}` on a step or quest.

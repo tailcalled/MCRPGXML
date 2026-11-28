@@ -71,6 +71,97 @@ pub struct CallIr {
     pub ret: Holder,
 }
 
+/// Whose inventory an item check or change means (LANGUAGE.md §11).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Who {
+    /// The player who caused the event (`@s`; nobody when the function runs as the server).
+    Player,
+    /// Every online player together.
+    Party,
+}
+
+impl Who {
+    fn selector(self) -> &'static str {
+        match self {
+            Who::Player => cmd::SELF,
+            Who::Party => cmd::ALL_PLAYERS,
+        }
+    }
+}
+
+/// An item check or change on players' inventories (docs/SCRIPT.md, "Items"). `pred` is an
+/// item predicate ([`cmd::item_predicate`]).
+#[derive(Clone, PartialEq, Debug)]
+pub enum Inv {
+    /// How many matching items `who` carry, anywhere in their inventories (an int; the
+    /// party's is the total).
+    Count(Who, String),
+    /// Whether the player holds a matching item in either hand (a bool).
+    Holds(String),
+    /// Takes `n` matching items, all or nothing; whether it took them (a bool). The party's
+    /// take runs `helper` as the player who caused the event, then as each player in turn,
+    /// each giving what they can until `n` are taken.
+    Take {
+        who: Who,
+        pred: String,
+        n: i32,
+        helper: Option<ResourceId>,
+    },
+}
+
+/// Score holders the party's take hands to its helper: how many are still to take, and how
+/// many this player gives. (`.` can't be in a function path or a name, so a holder with two
+/// dots can't collide with a generated one.)
+pub fn take_holders(names: &Names) -> (Holder, Holder) {
+    (
+        Holder {
+            name: "#rml.take.rem".into(),
+            obj: names.var_obj.clone(),
+        },
+        Holder {
+            name: "#rml.take.got".into(),
+            obj: names.var_obj.clone(),
+        },
+    )
+}
+
+/// The body of a party take's helper: run as one player, it takes `min(rem, what they carry)`
+/// of `pred` and lowers `rem` by that. `clear` takes a literal count, so the amount is removed
+/// in powers of two (`n` is the most a take asks for).
+pub fn take_helper(names: &Names, pred: &str, n: i32) -> Function {
+    let (rem, got) = take_holders(names);
+    let mut f = Function::new();
+    f.comment("party.take: take what this player can of what is still to take.");
+    f.cmd(cmd::when(
+        &cmd::matches(&rem.name, &rem.obj, "..0"),
+        &cmd::return_value(0),
+    ));
+    f.cmd(cmd::store_result(
+        &got.name,
+        &got.obj,
+        &cmd::count_items(cmd::SELF, pred),
+    ));
+    f.cmd(cmd::score_op(&got.name, &got.obj, "<", &rem.name, &rem.obj));
+    f.cmd(cmd::score_op(
+        &rem.name, &rem.obj, "-=", &got.name, &got.obj,
+    ));
+    let mut p = 1;
+    while p <= n / 2 {
+        p *= 2;
+    }
+    while p >= 1 {
+        let at_least = cmd::matches(&got.name, &got.obj, &format!("{p}.."));
+        f.cmd(cmd::when(&at_least, &cmd::clear_items(cmd::SELF, pred, p)));
+        f.cmd(cmd::when(
+            &at_least,
+            &cmd::score_add(&got.name, &got.obj, -p),
+        ));
+        p /= 2;
+    }
+    f.cmd(cmd::return_value(1));
+    f
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Ir {
     Const(i32, Num),
@@ -89,11 +180,17 @@ pub enum Ir {
     /// `chance(p)`, `p` in hundredths.
     Chance(Box<Ir>),
     Call(Box<CallIr>, Num),
+    /// An item check or change.
+    Inv(Box<Inv>),
 }
 
 impl Ir {
     pub fn num(&self) -> Num {
         match self {
+            Ir::Inv(i) => match **i {
+                Inv::Count(..) => Num::Int,
+                _ => Num::Bool,
+            },
             Ir::Const(_, n) | Ir::Score(_, n) | Ir::Random(_, _, n) | Ir::Call(_, n) => *n,
             Ir::Widen(_) => Num::Real,
             Ir::Neg(a) => a.num(),
@@ -113,10 +210,12 @@ impl Ir {
         }
     }
 
-    /// Whether computing it calls a user function.
+    /// Whether computing it calls a user function or changes something (`party.take`), so
+    /// it must run exactly where and when the source says.
     pub fn has_call(&self) -> bool {
         match self {
             Ir::Call(..) => true,
+            Ir::Inv(i) => matches!(**i, Inv::Take { .. }),
             Ir::Const(..) | Ir::Score(..) | Ir::Random(..) => false,
             Ir::Widen(a) | Ir::Neg(a) | Ir::Not(a) | Ir::Chance(a) => a.has_call(),
             Ir::Arith(_, a, b, _) | Ir::Cmp(_, a, b) | Ir::And(a, b) | Ir::Or(a, b) => {
@@ -413,6 +512,64 @@ impl<'n> Emitter<'n> {
                 self.call(f, call);
                 Opnd::Score(call.ret.clone())
             }
+            Ir::Inv(inv) => self.inv(f, inv),
+        }
+    }
+
+    /// An item check or change (see [`Inv`]).
+    fn inv(&mut self, f: &mut Function, inv: &Inv) -> Opnd {
+        match inv {
+            Inv::Count(who, pred) => {
+                let t = self.temp();
+                f.cmd(cmd::store_result(
+                    &t.name,
+                    &t.obj,
+                    &cmd::count_items(who.selector(), pred),
+                ));
+                Opnd::Score(t)
+            }
+            Inv::Holds(pred) => {
+                let t = self.temp();
+                f.cmd(cmd::store_success(&t.name, &t.obj, &cmd::holds_item(pred)));
+                Opnd::Score(t)
+            }
+            Inv::Take { n, .. } if *n <= 0 => Opnd::Const(1),
+            Inv::Take {
+                who,
+                pred,
+                n,
+                helper,
+            } => {
+                // All or nothing: count first, take only if there are enough.
+                let have = self.temp();
+                f.cmd(cmd::store_result(
+                    &have.name,
+                    &have.obj,
+                    &cmd::count_items(who.selector(), pred),
+                ));
+                let ok = self.temp();
+                f.cmd(cmd::store_success(
+                    &ok.name,
+                    &ok.obj,
+                    &cmd::matches(&have.name, &have.obj, &format!("{n}..")),
+                ));
+                let if_ok = cmd::matches(&ok.name, &ok.obj, "1");
+                match (who, helper) {
+                    (Who::Party, Some(h)) => {
+                        let (rem, _) = take_holders(self.names);
+                        f.cmd(cmd::when(&if_ok, &cmd::score_set(&rem.name, &rem.obj, *n)));
+                        let run = cmd::call(&h.to_string());
+                        // The player who caused the event gives first, then everyone in turn.
+                        for sel in [cmd::SELF_PLAYER, cmd::ALL_PLAYERS] {
+                            f.cmd(cmd::when(&format!("{if_ok} {}", cmd::as_each(sel)), &run));
+                        }
+                    }
+                    _ => {
+                        f.cmd(cmd::when(&if_ok, &cmd::clear_items(cmd::SELF, pred, *n)));
+                    }
+                }
+                Opnd::Score(ok)
+            }
         }
     }
 
@@ -557,6 +714,9 @@ impl<'n> Emitter<'n> {
             Ir::Score(h, _) => cmd::matches(&h.name, &h.obj, "1"),
             Ir::Not(a) => match &**a {
                 Ir::Score(h, _) => cmd::not_matches(&h.name, &h.obj, "1"),
+                Ir::Inv(i) if matches!(**i, Inv::Holds(_)) => {
+                    self.cond(f, a).replacen("if ", "unless ", 1)
+                }
                 a => {
                     let c = self.cond(f, a);
                     let t = self.temp();
@@ -593,12 +753,19 @@ impl<'n> Emitter<'n> {
                 let pv = self.eval(f, p);
                 self.compare(f, Cmp::Lt, Opnd::Score(r), pv)
             }
-            other => {
-                let v = self.eval(f, other);
-                let h = self.score(f, v);
-                cmd::matches(&h.name, &h.obj, "1")
-            }
+            Ir::Inv(inv) => match &**inv {
+                Inv::Holds(pred) => cmd::holds_item(pred),
+                _ => self.is_one(f, ir),
+            },
+            other => self.is_one(f, other),
         }
+    }
+
+    /// The condition "`ir` computes to 1".
+    fn is_one(&mut self, f: &mut Function, ir: &Ir) -> String {
+        let v = self.eval(f, ir);
+        let h = self.score(f, v);
+        cmd::matches(&h.name, &h.obj, "1")
     }
 
     fn compare(&mut self, f: &mut Function, op: Cmp, x: Opnd, y: Opnd) -> String {
