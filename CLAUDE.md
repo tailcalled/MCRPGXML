@@ -11,8 +11,8 @@ multiplayer with shared quest state (solo must also work).
 
 Status: **design phase.** The language is being worked out against a draft adventure in
 `examples/lamplighter/`; the notes are in `docs/LANGUAGE.md`. The compiler (`src/`) has a
-working parser (`rmlc parse`) and world/datapack writer (`rmlc demo-world`, verified on the
-server); resolution, type checking, expansion and layout come next.
+working parser (`rmlc parse`), resolver and type checker (`rmlc check`), and world/datapack
+writer (`rmlc demo-world`, verified on the server); expansion and layout come next.
 The semantics are provisional and should follow what is natural to implement (user): propose
 language changes when something is awkward. The compiler **does type-check**: types guide
 resolution (what `<chest/>` means in a slot, string literals as enums/block ids). "Lenient"
@@ -77,6 +77,8 @@ cargo build                                  # (add --offline: all approved crat
 cargo test
 cargo clippy --all-targets && cargo fmt
 cargo run -- parse examples/lamplighter/map.rml [--dump]   # parse a map and everything it imports
+cargo run -- check examples/lamplighter/map.rml           # resolve + type-check; non-zero only on errors
+scripts/gen-registries.sh                                 # regenerate data/26.3/ id lists from server.jar
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
 scripts/smoke-test.sh                                     # demo world on the real 26.3 server; non-zero on problems
 ```
@@ -85,6 +87,7 @@ scripts/smoke-test.sh                                     # demo world on the re
 
 - `docs/ARCHITECTURE.md`: compiler pipeline and modules
 - `docs/GRAMMAR.md`: the grammar the parser implements (precedence, decisions, notes for the type checker)
+- `docs/CHECKER.md`: how resolution and type checking work, what is not checked yet, open language questions
 - `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions
 - `docs/STYLE.md`: Rust, naming, emission, and test conventions
 - `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
