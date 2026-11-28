@@ -67,7 +67,7 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 |---|---|
 | `<map>` | `route`: its children one after another eastwards (+x), joined by 6 to 12 blocks of connecting road; each area's road jogs up to 10 blocks north or south of the previous one, and the connector eases between them. The road always advances east, so it never crosses itself. |
 | `<area>` | `route` (below) |
-| `<group>`, `<pick>` | `contents`: the children join the parent's layout. `<group layout="...">` arranges them itself. |
+| `<group>` (and a `{% pick %}`'s chosen branch, which leaves no node) | `contents`: the children join the parent's layout. `<group layout="...">` arranges them itself. |
 | `layout="scatter"` | random spots with a free block between, in a square that grows until they fit (8 growths at most) |
 | `layout="grid"` | equal cells in a square-ish grid; `spacing` free blocks between cells, `jitter` moves each child up to that many blocks inside its cell |
 | `layout="stack"` | on top of each other, centred |
@@ -129,7 +129,7 @@ datapack, and the first block, container, `build` prop, entity and marker drawn)
 ## What `examples/tiny` becomes (seed 0)
 
 Two areas on one road, 10 blocks apart: the garden (24 × 13, its `length` 24 picked from
-`20~30`) with two hay bales, the cobweb, the chest the `<pick>` chose and the unlit lamp post
+`20~30`) with two hay bales, the cobweb, the chest the `{% pick %}` chose and the unlit lamp post
 (5 tall) scattered off the road, and the crossroads (11 × 13) with its sign and the 7-tall lamp
 post. The ground runs 8 blocks past both. The lamplighter map builds too: 5 areas over about
 600 × 120 blocks, about a hundred markers, a few real blocks, lamp columns and villagers.

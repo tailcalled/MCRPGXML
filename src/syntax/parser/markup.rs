@@ -9,13 +9,14 @@ use super::super::lexer::{Punct, Tok};
 use super::super::source::Span;
 use super::{PResult, Parser, Reported};
 
-const CHILD_HELP: &str = "children are elements (`<x/>`), quoted text (`\"...\"`), `{expression}`, `{% for %}` and `{% if %}` blocks";
+const CHILD_HELP: &str = "children are elements (`<x/>`), quoted text (`\"...\"`), `{expression}`, and `{% for %}`, `{% if %}` and `{% pick %}` blocks";
+const TEMPLATE_HELP: &str = "template blocks are `{% for x in e %}...{% endfor %}`, `{% if c %}...{% endif %}` and `{% pick %}...{% or %}...{% endpick %}`";
 
 impl Parser<'_, '_> {
-    /// At `{%` followed by `elif`, `else`, `endif` or `endfor`.
+    /// At `{%` followed by `elif`, `else`, `endif`, `endfor`, `or` or `endpick`.
     pub(crate) fn at_tmpl_closer(&self) -> bool {
         self.at(Punct::LTmpl)
-            && ["elif", "else", "endif", "endfor"]
+            && ["elif", "else", "endif", "endfor", "or", "endpick"]
                 .iter()
                 .any(|w| self.word_at(1, w))
     }
@@ -55,6 +56,12 @@ impl Parser<'_, '_> {
     pub(crate) fn element(&mut self) -> PResult<Element> {
         let start = self.expect(Punct::Lt, "to start an element")?;
         let (name, tag) = self.tag_name("a tag name after `<`", true)?;
+        if tag == "pick" {
+            self.error(
+                Diagnostic::error(name.span, "`<pick>` is a template block, not an element")
+                    .note("write `{% pick %} <a/> {% or %} <b/> {% or weight 3 %} <c/> {% endpick %}`: one branch is chosen; `weight N` makes a branch N times as likely"),
+            );
+        }
         let mut attrs = Vec::new();
         // Attributes, up to `>` or `/>`.
         let self_closing = loop {
@@ -399,10 +406,9 @@ impl Parser<'_, '_> {
         let word = match self.peek() {
             Tok::Ident(w) => w.clone(),
             _ => {
-                return Err(self.expected_with(
-                    "`for` or `if` after `{%`",
-                    &["template blocks are `{% for x in e %}...{% endfor %}` and `{% if c %}...{% endif %}`"],
-                ));
+                return Err(
+                    self.expected_with("`for`, `if` or `pick` after `{%`", &[TEMPLATE_HELP])
+                );
             }
         };
         match word.as_str() {
@@ -437,7 +443,9 @@ impl Parser<'_, '_> {
                         let cond = self.expr()?;
                         self.expect(Punct::RTmpl, "to end `{% elif ... %}`")?;
                         branches.push((cond, self.children()));
-                    } else if self.at(Punct::LTmpl) && self.word_at(1, "else") && else_body.is_none()
+                    } else if self.at(Punct::LTmpl)
+                        && self.word_at(1, "else")
+                        && else_body.is_none()
                     {
                         self.bump();
                         self.bump();
@@ -455,7 +463,34 @@ impl Parser<'_, '_> {
                     span: open.to(self.prev_span()),
                 })))
             }
-            "elif" | "else" | "endif" | "endfor" => {
+            "pick" => {
+                let mut branches = Vec::new();
+                let mut opener = open;
+                loop {
+                    self.bump(); // `pick` or `or`
+                    let word = if branches.is_empty() { "pick" } else { "or" };
+                    let weight = self.pick_weight(word);
+                    self.expect(Punct::RTmpl, &format!("to end `{{% {word} ... %}}`"))?;
+                    let span = opener.to(self.prev_span());
+                    branches.push(PickBranch {
+                        weight,
+                        body: self.children(),
+                        span,
+                    });
+                    if self.at(Punct::LTmpl) && self.word_at(1, "or") {
+                        opener = self.bump().span;
+                    } else {
+                        break;
+                    }
+                }
+                self.tmpl_close(open, "endpick", "{% pick %}");
+                Ok(Some(Node::Pick(PickNode {
+                    id: self.id(),
+                    branches,
+                    span: open.to(self.prev_span()),
+                })))
+            }
+            "elif" | "else" | "endif" | "endfor" | "or" | "endpick" => {
                 self.error(Diagnostic::error(
                     open.to(self.span()),
                     format!("`{{% {word} %}}` without a matching opening block"),
@@ -464,10 +499,45 @@ impl Parser<'_, '_> {
                 self.eat(Punct::RTmpl);
                 Ok(None)
             }
-            _ => Err(self.expected_with(
-                "`for` or `if` after `{%`",
-                &["template blocks are `{% for x in e %}...{% endfor %}` and `{% if c %}...{% endif %}`"],
-            )),
+            _ => Err(self.expected_with("`for`, `if` or `pick` after `{%`", &[TEMPLATE_HELP])),
+        }
+    }
+
+    /// The optional `weight N` of a `{% pick %}` / `{% or %}` branch (a positive int literal;
+    /// default 1). Problems are reported and give weight 1.
+    fn pick_weight(&mut self, word: &str) -> u32 {
+        if !self.at_word("weight") {
+            if !self.at(Punct::RTmpl) {
+                self.expected_with(
+                    &format!("`%}}` or `weight N` after `{{% {word}`"),
+                    &["a branch may give its weight, a positive whole number: `{% or weight 3 %}` (the default is 1)"],
+                );
+                self.skip_until(|p| p.at(Punct::RTmpl));
+            }
+            return 1;
+        }
+        self.bump();
+        let tok = self.token(0);
+        match &tok.tok {
+            Tok::Int(n) if (1..=1_000_000).contains(n) => {
+                let n = *n as u32;
+                self.bump();
+                n
+            }
+            _ => {
+                let found = self.found();
+                self.error(
+                    Diagnostic::error(
+                        tok.span,
+                        format!("a pick weight is a positive whole number, found {found}"),
+                    )
+                    .note("e.g. `{% or weight 3 %}`: that branch is 3 times as likely as a branch of weight 1 (at most 1000000)"),
+                );
+                if !self.at(Punct::RTmpl) {
+                    self.bump();
+                }
+                1
+            }
         }
     }
 
@@ -481,8 +551,10 @@ impl Parser<'_, '_> {
             }
             return;
         }
-        let other = if word == "endif" { "endfor" } else { "endif" };
-        if self.at(Punct::LTmpl) && self.word_at(1, other) {
+        let other = ["endif", "endfor", "endpick"]
+            .into_iter()
+            .find(|w| *w != word && self.at(Punct::LTmpl) && self.word_at(1, w));
+        if let Some(other) = other {
             // The wrong closer: report it, and let it close this block anyway.
             self.error(
                 Diagnostic::error(

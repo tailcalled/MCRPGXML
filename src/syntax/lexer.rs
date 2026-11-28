@@ -627,6 +627,7 @@ impl Lexer<'_, '_> {
         let mut parts = Vec::new();
         let mut lit = String::new();
         let mut lit_start = self.pos;
+        let mut line_break_reported = false;
         let end;
         loop {
             if self.pos >= self.src.len() {
@@ -649,13 +650,17 @@ impl Lexer<'_, '_> {
                             lit.push(c as char);
                             self.pos += 1;
                         }
+                        b'n' => {
+                            lit.push('\n');
+                            self.pos += 1;
+                        }
                         _ => {
                             let ch = self.text[self.pos..].chars().next().unwrap_or('\0');
                             self.pos += ch.len_utf8().max(1);
                             let span = self.span(esc_start);
                             self.diags.push(
                                 Diagnostic::error(span, format!("unknown escape `\\{ch}`"))
-                                    .note("allowed escapes: `\\{`, `\\}`, `\\\"`, `\\\\`"),
+                                    .note("allowed escapes: `\\n` (a line break), `\\{`, `\\}`, `\\\"`, `\\\\`"),
                             );
                         }
                     }
@@ -671,6 +676,19 @@ impl Lexer<'_, '_> {
                     let toks = self.tokens(Some(open_span));
                     parts.push(LexStrPart::Interp(toks, self.span(brace)));
                     lit_start = self.pos;
+                }
+                b'\n' | b'\r' if !line_break_reported => {
+                    // Strings are verbatim, so a line break would become part of the text,
+                    // which is almost never meant. Keep scanning to the closing quote.
+                    line_break_reported = true;
+                    let span = Span::new(self.file, open, self.pos);
+                    self.diags.push(
+                        Diagnostic::error(span, "a string can't contain a line break")
+                            .note("end the string on this line and continue with another string right after it: `\"first half \" \"second half\"` (adjacent text joins with nothing in between)")
+                            .note("for a line break inside the text, write `\\n`"),
+                    );
+                    lit.push(self.peek(0) as char);
+                    self.pos += 1;
                 }
                 _ => {
                     let ch = self.text[self.pos..].chars().next().unwrap_or('\0');
@@ -761,6 +779,24 @@ mod tests {
         let Tok::Str(r) = &t[1] else { panic!() };
         assert!(r.raw);
         assert!(matches!(&r.parts[0], LexStrPart::Lit(l, _) if l == "raw {x}"));
+    }
+
+    #[test]
+    fn strings_are_single_line_with_a_newline_escape() {
+        let (t, d) = toks("\"a\\nb\" r\"raw\nline\"");
+        assert!(d.is_empty(), "{d:?}");
+        let Tok::Str(s) = &t[0] else { panic!() };
+        assert!(matches!(&s.parts[0], LexStrPart::Lit(l, _) if l == "a\nb"));
+        let Tok::Str(r) = &t[1] else { panic!() };
+        assert!(matches!(&r.parts[0], LexStrPart::Lit(l, _) if l == "raw\nline"));
+
+        // One error per string, and the string still ends at its closing quote.
+        let (t, d) = toks("\"one\ntwo\nthree\" x");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].message.contains("can't contain a line break"));
+        assert!(d[0].notes[0].contains("adjacent"));
+        assert!(d[0].notes[1].contains("\\n"));
+        assert_eq!(t.len(), 3, "{t:?}");
     }
 
     #[test]

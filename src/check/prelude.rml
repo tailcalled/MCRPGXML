@@ -74,10 +74,9 @@ inherit property palette.path: Block = "dirt_path";
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Area | Quest] = []) -> Map;
 native component area(children: [Area | Site | Building | Prop | Entity | Quest] = []) -> Area;
-// <group> and <pick> are transparent: their children are checked against what the parent
-// expects, and they take the parent's kind. (Handled by the checker; these give the params.)
+// <group> is transparent: its children are checked against what the parent
+// expects, and it takes the parent's kind. (Handled by the checker; this gives the params.)
 native component group(children: [Element] = []) -> Element;
-native component pick(children: [Element] = []) -> Element;
 native component floor(children: [Room] = []) -> Floor;
 native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
 native component spawner(count: int = 1, respawn: duration? = none, leash: int? = none,

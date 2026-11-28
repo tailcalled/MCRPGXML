@@ -255,24 +255,6 @@ pub fn duration_text(ticks: i64) -> String {
     out
 }
 
-/// Collapses runs of whitespace to one space (LANGUAGE.md §2: text values).
-pub fn collapse_whitespace(t: &str) -> String {
-    let mut out = String::with_capacity(t.len());
-    let mut in_ws = false;
-    for c in t.chars() {
-        if c.is_whitespace() {
-            if !in_ws {
-                out.push(' ');
-            }
-            in_ws = true;
-        } else {
-            out.push(c);
-            in_ws = false;
-        }
-    }
-    out
-}
-
 // ===================== residuals =====================
 
 /// An expression that reads runtime state, with everything compile-time already folded.
@@ -409,7 +391,17 @@ impl Residual {
                 Value::Bool(false) => b.eval(lookup),
                 _ => None,
             },
-            Residual::Binary(op, a, b) => binary(*op, &a.eval(lookup)?, &b.eval(lookup)?).ok(),
+            Residual::Binary(op, a, b) => {
+                let (a, b) = (a.eval(lookup)?, b.eval(lookup)?);
+                let zero = matches!(b, Value::Int(0) | Value::Real(Fixed(0)));
+                if matches!(op, BinOp::Div | BinOp::Rem)
+                    && zero
+                    && matches!(a, Value::Int(_) | Value::Real(_))
+                {
+                    return Some(div_by_zero_runtime(&a));
+                }
+                binary(*op, &a, &b).ok()
+            }
             Residual::If(c, a, b) => match c.eval(lookup)? {
                 Value::Bool(true) => a.eval(lookup),
                 Value::Bool(false) => b.eval(lookup),
@@ -471,13 +463,42 @@ fn paren(r: &Residual) -> String {
 
 // ===================== operators =====================
 
-/// Floor division and modulo, as Minecraft's scoreboard `/=` and `%=` do (`b != 0`).
+/// Floor division, as Minecraft's scoreboard `/=` does (`Math.floorDiv`, verified against the
+/// 26.3 server: docs/research/minecraft-tech.md, "Scoreboard arithmetic"). `b != 0`.
 fn floor_div(a: i64, b: i64) -> i64 {
-    a.div_euclid(b) - if b < 0 && a.rem_euclid(b) != 0 { 1 } else { 0 }
+    let q = a / b;
+    if a % b != 0 && ((a < 0) != (b < 0)) {
+        q - 1
+    } else {
+        q
+    }
 }
 
+/// Floor modulo, as scoreboard `%=` does (`Math.floorMod`: the result has the sign of `b`).
 fn floor_mod(a: i64, b: i64) -> i64 {
     a - b * floor_div(a, b)
+}
+
+/// `real * real` exactly as the runtime computes it in 32-bit scoreboards (the contract for the
+/// script compiler, docs/EXPANSION.md "Numbers"): split both operands into whole and
+/// hundredths parts with floor division (`x = 100*xw + xf`, `0 <= xf < 100`), then
+/// `floor(x*y/100) = x*yw + xw*yf + floor(xf*yf/100)`. Every product but `x*yw` fits in 32
+/// bits, and wrapping `x*yw` wraps the result the same way, so this equals the exact product
+/// floored to hundredths, wrapped to 32 bits. Only 32-bit wrapping operations are used here, as
+/// a check of the contract; [`binary`] computes the same thing in 64 bits.
+pub fn real_mul_32(x: i32, y: i32) -> i32 {
+    let (xw, xf) = (x.div_euclid(100), x.rem_euclid(100));
+    let (yw, yf) = (y.div_euclid(100), y.rem_euclid(100));
+    x.wrapping_mul(yw)
+        .wrapping_add(xw.wrapping_mul(yf))
+        .wrapping_add(xf * yf / 100)
+}
+
+/// What a scoreboard division or modulo by zero leaves: the command fails and the score keeps
+/// the left operand (verified against the 26.3 server). Compile-time evaluation reports a
+/// known division by zero as an error instead; this is for values computed per runtime state.
+fn div_by_zero_runtime(a: &Value) -> Value {
+    a.clone()
 }
 
 /// Wraps to 32 bits, as a scoreboard does.
@@ -668,13 +689,88 @@ mod tests {
     }
 
     #[test]
-    fn text_joins_and_whitespace_collapses() {
+    fn text_joins_verbatim() {
         assert_eq!(
-            binary(Add, &Value::Text("a".into()), &Value::Text("b".into())),
-            Ok(Value::Text("ab".into()))
+            binary(Add, &Value::Text("a  ".into()), &Value::Text("b".into())),
+            Ok(Value::Text("a  b".into()))
         );
-        assert_eq!(collapse_whitespace("a  b\n    c"), "a b c");
         assert_eq!(quote("say \"hi\" {x}"), r#""say \"hi\" \{x}""#);
+    }
+
+    #[test]
+    fn division_and_modulo_match_scoreboards_for_every_sign() {
+        // Math.floorDiv / Math.floorMod, as `scoreboard players operation` uses them.
+        let i = Value::Int;
+        for (a, b, q, m) in [
+            (7, 2, 3, 1),
+            (-7, 2, -4, 1),
+            (7, -2, -4, -1),
+            (-7, -2, 3, -1),
+            (6, -3, -2, 0),
+            (-6, 3, -2, 0),
+        ] {
+            assert_eq!(binary(Div, &i(a), &i(b)), Ok(i(q)), "{a} / {b}");
+            assert_eq!(binary(Rem, &i(a), &i(b)), Ok(i(m)), "{a} % {b}");
+        }
+        // Overflow wraps like the scoreboard's 32-bit ints.
+        assert_eq!(binary(Div, &i(i32::MIN), &i(-1)), Ok(i(i32::MIN)));
+        assert_eq!(binary(Mul, &i(65_536), &i(65_536)), Ok(i(0)));
+        // Known at compile time, division by zero is an error; computed for a runtime state,
+        // it does what the failed scoreboard command does: keeps the left operand.
+        assert!(binary(Rem, &i(5), &i(0)).is_err());
+        let r = Residual::Binary(
+            Div,
+            Box::new(Residual::Const(i(9))),
+            Box::new(Residual::State {
+                owner: "m".into(),
+                name: "n".into(),
+            }),
+        );
+        assert_eq!(r.eval(&|_| Some(i(0))), Some(i(9)));
+        assert_eq!(r.eval(&|_| Some(i(-2))), Some(i(-5)));
+    }
+
+    #[test]
+    fn real_product_in_32_bits_matches_the_exact_product() {
+        let exact =
+            |x: i32, y: i32| match binary(Mul, &Value::Real(Fixed(x)), &Value::Real(Fixed(y))) {
+                Ok(Value::Real(Fixed(v))) => v,
+                other => panic!("{other:?}"),
+            };
+        let edge = [
+            0,
+            1,
+            -1,
+            99,
+            -99,
+            100,
+            -100,
+            12_345,
+            -12_345,
+            46_341,
+            -46_341,
+            46_300,
+            1_000_000,
+            -7_777_777,
+            i32::MAX,
+            i32::MIN,
+            i32::MAX - 1,
+            i32::MIN + 1,
+        ];
+        for &x in &edge {
+            for &y in &edge {
+                assert_eq!(real_mul_32(x, y), exact(x, y), "{x} * {y} hundredths");
+            }
+        }
+        // 463.00 * 463.00 overflows a naive 32-bit hundredths product; the split doesn't.
+        assert_eq!(real_mul_32(46_300, 46_300), 21_436_900);
+        // And a pseudo-random sweep (fixed seed, so the test is deterministic).
+        let mut r = crate::rng::Rng::new(9);
+        for _ in 0..20_000 {
+            let x = r.below(1 << 32) as u32 as i32;
+            let y = r.below(1 << 32) as u32 as i32;
+            assert_eq!(real_mul_32(x, y), exact(x, y), "{x} * {y}");
+        }
     }
 
     #[test]

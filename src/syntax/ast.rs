@@ -324,6 +324,7 @@ pub enum Node {
     Expr(Expr),
     For(ForNode),
     If(IfNode),
+    Pick(PickNode),
 }
 
 impl Node {
@@ -334,6 +335,7 @@ impl Node {
             Node::Expr(e) => e.span,
             Node::For(f) => f.span,
             Node::If(i) => i.span,
+            Node::Pick(p) => p.span,
         }
     }
 }
@@ -404,6 +406,23 @@ pub struct IfNode {
     /// The `if` branch first, then each `elif`.
     pub branches: Vec<(Expr, Vec<Node>)>,
     pub else_body: Option<Vec<Node>>,
+    pub span: Span,
+}
+
+/// `{% pick %} ... {% or weight 3 %} ... {% endpick %}`: one branch is chosen at compile time.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PickNode {
+    pub id: NodeId,
+    pub branches: Vec<PickBranch>,
+    pub span: Span,
+}
+
+/// One branch of a `{% pick %}`: its weight (`weight N`, default 1) and its children.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PickBranch {
+    pub weight: u32,
+    pub body: Vec<Node>,
+    /// The opener (`{% pick %}` or `{% or weight 3 %}`).
     pub span: Span,
 }
 

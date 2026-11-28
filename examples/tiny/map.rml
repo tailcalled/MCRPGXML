@@ -57,11 +57,14 @@ component tiny_hollow() {
         // `{% if gloom > 0.5 %}` is built both ways.
         <garden gloom={if lamp_lit { 0.0 } else { 0.8 }}>
             <lamp_post lit={lamp_lit} on:use={light}/>
-            <pick>
+            // One of these, chosen by the seed; the chest is twice as likely as each other one.
+            {% pick %}
                 <barrel/>
+            {% or %}
                 <composter/>
+            {% or weight 2 %}
                 <chest/>
-            </pick>
+            {% endpick %}
         </garden>
 
         <crossroads style={stony}>

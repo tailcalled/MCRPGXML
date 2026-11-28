@@ -3,8 +3,9 @@
 //! Starting from the map component (or a test's world markup), every component use is
 //! instantiated: params are bound from attributes, slot children and defaults; `children` and
 //! slot params are placed where the component writes `{children}` / `{name}`. `{% for %}`,
-//! compile-time `{% if %}` and `<pick>` are expanded; inherited properties flow down the
-//! *placed* tree (dynamic scope through components); `style={...}` bundles apply where they are
+//! compile-time `{% if %}` and `{% pick %}` are expanded; inherited properties flow down the
+//! *placed* tree (dynamic scope through components), while property names in expressions read
+//! the enclosing component's own values (lexical); `style={...}` bundles apply where they are
 //! written. What's left is a tree of native elements, vanilla ids, placeholder components (not
 //! defined yet; their children are expanded in place) and component instance nodes (kept, so
 //! `rmlc explain` can show params, and so build-only components keep a node for the `build`
@@ -45,8 +46,9 @@ use crate::syntax::source::Span;
 
 pub use value::Value;
 
-/// A node's position in the placed tree: one segment per level, `name` for the first sibling
-/// with that name and `name#n` for the n-th (from 2). Printed with `/`.
+/// A node's position in the placed tree, printed with `/`: one segment per level, the element's
+/// `id` or `ref` if it has one, else its name (`name#n` for the n-th sibling with that
+/// segment), plus `i=3` levels for `{% for %}` iterations and `pick` for a `{% pick %}`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub struct Path(pub Vec<String>);
 
@@ -221,7 +223,7 @@ pub struct Instance {
     pub props: Props,
     pub handlers: Vec<HandlerBinding>,
     pub states: Vec<StateInit>,
-    /// What expansion did here, in words (e.g. which child a `<pick>` chose).
+    /// What expansion did here, in words (e.g. that a `{% pick %}` chose this node's branch).
     pub note: Option<String>,
     pub children: Vec<Instance>,
 }

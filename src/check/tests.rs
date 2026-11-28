@@ -862,3 +862,57 @@ component big_bell() -> Prop { <bell/> }"#,
     regs.sort();
     assert_eq!(regs, vec!["block:bell", "item:lantern"]);
 }
+
+#[test]
+fn slots_inside_templates_are_rejected_with_the_group_form() {
+    let decls =
+        r#"component post(sign: Prop, children: [Prop] = []) { <group>{sign}{children}</group> }"#;
+    for tmpl in [
+        r#"{% if gloom > 0.5 %}<oak_sign slot="sign"/>{% endif %}"#,
+        r#"{% for i in 0..1 %}<oak_sign slot="sign"/>{% endfor %}"#,
+        r#"{% pick %}<oak_sign slot="sign"/>{% or %}<birch_sign slot="sign"/>{% endpick %}"#,
+    ] {
+        let src = format!(
+            "import \"lib.rml\";\n{decls}\ncomponent c() {{ <area><post>{tmpl}</post></area> }}"
+        );
+        let errs = errors(&check_src(&src));
+        assert!(!errs.is_empty(), "{tmpl}: no error");
+        assert!(
+            errs[0].contains("can't be inside a template block"),
+            "{tmpl}: {}",
+            errs[0]
+        );
+        assert!(errs[0].contains("<group slot=\"sign\">"), "{}", errs[0]);
+    }
+    // The suggested form is accepted for a `Prop` slot, and its contents are checked.
+    no_errors(&format!(
+        "import \"lib.rml\";\n{decls}\ncomponent c() {{ <area><post><group slot=\"sign\">{{% if gloom > 0.5 %}}<oak_sign/>{{% else %}}<lamp_column/>{{% endif %}}</group></post></area> }}"
+    ));
+    one_error(
+        &format!(
+            "import \"lib.rml\";\n{decls}\ncomponent c() {{ <area><post><group slot=\"sign\"><zombie/></group></post></area> }}"
+        ),
+        &["`<zombie>`", "can't go here: expected `Prop`"],
+    );
+}
+
+#[test]
+fn pick_is_a_template_block() {
+    no_errors(
+        r#"component c() { <area>{% pick %}<barrel/>{% or weight 3 %}<chest/><barrel/>{% or %}<composter/>{% endpick %}</area> }"#,
+    );
+    let errs = errors(&check_src(
+        r#"component c() { <area><pick><barrel/></pick></area> }"#,
+    ));
+    assert!(
+        errs[0].contains("`<pick>` is a template block") && errs[0].contains("{% pick %}"),
+        "{errs:?}"
+    );
+    let errs = errors(&check_src(
+        r#"component c() { <area>{% pick weight 0 %}<barrel/>{% endpick %}</area> }"#,
+    ));
+    assert!(
+        errs[0].contains("a pick weight is a positive whole number"),
+        "{errs:?}"
+    );
+}

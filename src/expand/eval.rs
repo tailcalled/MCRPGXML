@@ -15,18 +15,24 @@
 use std::rc::Rc;
 
 use super::markup::Expander;
-use super::value::{self, Fixed, Residual, Target, Value, collapse_whitespace};
+use super::value::{self, Fixed, Residual, Target, Value};
 use super::{Path, Pick, PropKey, Props};
-use crate::check::types::{FnRef, StyleId};
+use crate::check::types::{CompId, FnRef, StyleId};
 use crate::check::{Conversion, NameRef};
 use crate::rng::Rng;
 use crate::syntax::ast::{self, BinOp, Element, Expr, ExprKind, Node, StrLit, StrPart};
 use crate::syntax::source::Span;
 
-/// A component instance's script scope: its params (bound) and path (whose state it reads).
+/// A component instance's script scope: its params (bound), path (whose state it reads), and
+/// its properties as they are where it was placed. Property names in the component's markup
+/// read these (lexical per component): inner elements and their styles don't change them.
 pub(super) struct Frame<'a> {
     pub path: Path,
     pub params: Vec<(String, Val<'a>)>,
+    pub props: Props,
+    /// The component (`None` for a test world or a style/property default): its own functions
+    /// can run at compile time when they are pure.
+    pub comp: Option<CompId>,
 }
 
 /// Where an expression is evaluated: the enclosing component instance, the `{% for %}`
@@ -103,7 +109,8 @@ pub(super) enum Val<'a> {
 /// The evaluation context of one root expression.
 pub(super) struct Cx<'c, 'a> {
     pub env: &'c Env<'a>,
-    /// The properties in effect (inherited into the element the expression is on).
+    /// The properties property names read: the enclosing component instance's (where it was
+    /// placed), or a build's with runtime values resolved.
     pub props: &'c Props,
     /// The keyed stream for this expression.
     pub rng: Rng,
@@ -361,13 +368,8 @@ impl<'a> Expander<'a> {
         let mut parts: Vec<Residual> = Vec::new();
         for p in &s.parts {
             match p {
-                StrPart::Lit(t, _) => {
-                    if s.raw {
-                        known.push_str(t);
-                    } else {
-                        known.push_str(&collapse_whitespace(t));
-                    }
-                }
+                // Verbatim: a string is exactly what is between its quotes.
+                StrPart::Lit(t, _) => known.push_str(t),
                 StrPart::Expr(x) => match self.value(cx, x) {
                     Value::Runtime(r) => {
                         parts.push(Residual::Const(Value::Text(std::mem::take(&mut known))));
@@ -576,6 +578,21 @@ impl<'a> Expander<'a> {
         }
         if matches!(recv_val, Some(Value::Unknown(_))) {
             return self.unknown(e.span);
+        }
+        // The component's own function, run at compile time when it can be (no state, no
+        // runtime-only features, known arguments: docs/EXPANSION.md, Q7).
+        if let FnRef::User(c, n) = &info.target
+            && recv.is_none()
+            && cx.env.frame.comp == Some(*c)
+            && vals
+                .iter()
+                .all(|(_, v)| !v.is_runtime() && !matches!(v, Value::Unknown(_)))
+            && self.fn_is_compile_time(*c, n)
+        {
+            let rng = self.draw_rng(cx, "call", e.span);
+            if let Some(v) = self.run_fn(cx, *c, n, &vals, rng, e.span) {
+                return Val::V(v);
+            }
         }
         // Everything else runs at runtime: reading inventories, quests, a component's script.
         runtime(Residual::Call {

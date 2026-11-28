@@ -1,21 +1,27 @@
 //! Markup expansion: elements, component instances, slots, styles, properties, templating.
 //!
-//! Each element is expanded in the environment of whoever wrote it (its author's params and
-//! loop variables), at the position where it is *placed* (its path and the properties in
-//! effect there). For an element written in a component's markup the two coincide; for
-//! children passed into a component they differ: `{children}` places the author's elements
-//! inside the component, so they inherit the component's properties but keep the author's
-//! scope and owner (LANGUAGE.md §6, §9).
+//! Each element is expanded in the environment of whoever wrote it (its author's params, loop
+//! variables and properties), at the position where it is *placed* (its path, and the
+//! properties flowing into it). For an element written in a component's markup the two
+//! coincide; for children passed into a component they differ: `{children}` places the
+//! author's elements inside the component, so they inherit the component's properties but keep
+//! the author's scope and owner (LANGUAGE.md §6, §9).
 //!
-//! An element's properties: the inherited ones, then each `style={...}` in order (a style's
-//! `extends` base first), then the properties written on the element. Attribute expressions
-//! (and style entries) read the properties *inherited into* the element, not the ones it sets.
+//! An element's properties (what flows down to its children): the inherited ones, then each
+//! `style={...}` in order (a style's `extends` base first), then the properties written on the
+//! element. What an *expression* reads is different: inside a component's markup, a property
+//! name means the component's own value where it was placed (lexical per component, like
+//! params), so neither inner elements nor their styles change it (docs/EXPANSION.md, Q1).
+//!
+//! Paths: an element's segment is its `id` or `ref` if it has one, else its name (`name#n` for
+//! the n-th sibling of that name). Each `{% for %}` iteration is a level of its own (`i=3`),
+//! and so is a `{% pick %}` (`pick`); neither leaves a node in the tree.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::eval::{Cx, Env, Frame, Piece, Thunk, Val};
-use super::value::{Residual, Value, collapse_whitespace};
+use super::value::{Residual, Value};
 use super::{
     Attr, HandlerBinding, Instance, Kind, Path, Pick, PropKey, PropValue, Props, Provenance, Role,
     StateInit,
@@ -41,14 +47,19 @@ const MAX_EXTENDS: usize = 32;
 pub(super) struct Siblings(BTreeMap<String, u32>);
 
 impl Siblings {
+    /// The segment for the next sibling called `name`: `name`, then `name#2`, ...
     fn next(&mut self, name: &str) -> String {
+        match self.nth(name) {
+            1 => name.to_string(),
+            n => format!("{name}#{n}"),
+        }
+    }
+
+    /// Counts one more sibling called `name`; returns how many there are now.
+    fn nth(&mut self, name: &str) -> u32 {
         let n = self.0.entry(name.to_string()).or_insert(0);
         *n += 1;
-        if *n == 1 {
-            name.to_string()
-        } else {
-            format!("{name}#{n}")
-        }
+        *n
     }
 }
 
@@ -70,6 +81,10 @@ pub(super) struct Expander<'a> {
     depth: usize,
     /// Every property's declared default.
     defaults: Props,
+    /// Whether each user function can run at compile time (memo for `interp`).
+    pub(super) compile_time_fns: BTreeMap<(CompId, String), bool>,
+    /// Nested compile-time function calls (guard).
+    pub(super) call_depth: usize,
 }
 
 impl<'a> Expander<'a> {
@@ -82,6 +97,8 @@ impl<'a> Expander<'a> {
             count: 0,
             depth: 0,
             defaults: Rc::new(BTreeMap::new()),
+            compile_time_fns: BTreeMap::new(),
+            call_depth: 0,
         };
         ex.defaults = ex.property_defaults();
         ex
@@ -102,17 +119,12 @@ impl<'a> Expander<'a> {
         self.seed.fork_path(path.segments()).fork(label)
     }
 
-    fn cx<'c>(
-        &self,
-        env: &'c Env<'a>,
-        props: &'c Props,
-        path: &Path,
-        label: &str,
-        root: Span,
-    ) -> Cx<'c, 'a> {
+    /// The context of one expression written in `env`'s markup: property names read the
+    /// enclosing component instance's properties (`env.frame.props`).
+    fn cx<'c>(&self, env: &'c Env<'a>, path: &Path, label: &str, root: Span) -> Cx<'c, 'a> {
         Cx {
             env,
-            props,
+            props: &env.frame.props,
             rng: self.key(path, &format!("{label}{}", env.loop_key)),
             root: root.start,
         }
@@ -122,11 +134,14 @@ impl<'a> Expander<'a> {
         std::mem::take(&mut self.picks)
     }
 
-    /// An environment outside any component (style entries, property defaults, the map root).
-    fn bare_env(path: Path) -> Env<'a> {
+    /// An environment outside any component (style entries, property defaults, the map root),
+    /// reading `props`.
+    fn bare_env(path: Path, props: Props) -> Env<'a> {
         Env::new(Frame {
             path,
             params: Vec::new(),
+            props,
+            comp: None,
         })
     }
 
@@ -145,7 +160,7 @@ impl<'a> Expander<'a> {
             }
         }
         let root = Path::default();
-        let env = Self::bare_env(root.clone());
+        let env = Self::bare_env(root.clone(), Rc::new(BTreeMap::new()));
         for (i, d) in decls.into_iter().enumerate() {
             let name = d.name.text();
             let props: Props = Rc::new(map.clone());
@@ -189,7 +204,7 @@ impl<'a> Expander<'a> {
             [c] => {
                 let comp = self.ck.env.comp(*c);
                 let p = Path(vec![comp.name.clone()]);
-                let env = Self::bare_env(Path::default());
+                let env = Self::bare_env(Path::default(), self.defaults.clone());
                 let props = self.defaults.clone();
                 Some(self.component(
                     *c,
@@ -240,11 +255,8 @@ impl<'a> Expander<'a> {
             return None;
         };
         let path = Path(vec!["test".into()]);
-        let env = Env::new(Frame {
-            path: path.clone(),
-            params: Vec::new(),
-        });
         let props = self.defaults.clone();
+        let env = Self::bare_env(path.clone(), props.clone());
         let mut children = Vec::new();
         if let Some(m) = &decl.markup {
             self.node(
@@ -316,14 +328,14 @@ impl<'a> Expander<'a> {
             }
             Node::Text(s) => {
                 let path = parent.child(sibs.next("text"));
-                let cx = self.cx(env, props, &path, "text", s.span);
+                let cx = self.cx(env, &path, "text", s.span);
                 let v = self.eval_str(&cx, s, ast::NodeId(u32::MAX));
                 self.take_picks();
                 out.push(self.leaf(path, Kind::Text(v), "text", s.span, env, props));
             }
             Node::Expr(x) => {
                 let label = sibs.next("{}");
-                let cx = self.cx(env, props, parent, &label, x.span);
+                let cx = self.cx(env, parent, &label, x.span);
                 match self.eval(&cx, x) {
                     Val::Markup(thunks) => {
                         for t in thunks {
@@ -350,6 +362,7 @@ impl<'a> Expander<'a> {
             }
             Node::For(f) => self.for_node(f, env, parent, props, sibs, out),
             Node::If(i) => self.if_node(i, env, parent, props, sibs, out),
+            Node::Pick(p) => self.pick_node(p, env, parent, props, sibs, out),
         }
     }
 
@@ -392,9 +405,10 @@ impl<'a> Expander<'a> {
         out: &mut Vec<Instance>,
     ) {
         let label = format!("for {}#{}", f.var.name, sibs.next("%for"));
-        let cx = self.cx(env, props, parent, &label, f.iter.span);
+        let cx = self.cx(env, parent, &label, f.iter.span);
         let iter = self.value(&cx, &f.iter);
         self.take_picks();
+        let is_range = matches!(iter, Value::Range { .. });
         let items: Vec<Value> = match iter {
             Value::Range { lo, hi, inclusive } => {
                 let hi = if inclusive {
@@ -436,11 +450,78 @@ impl<'a> Expander<'a> {
             );
             return;
         }
+        // Each iteration is a path level of its own (`i=3`; `i#2=3` for the second loop over
+        // `i` among the same siblings), so adding iterations or siblings after the loop never
+        // renames what an iteration holds.
+        let var = &f.var.name;
+        let seg = match sibs.nth(&format!("%for {var}")) {
+            1 => var.to_string(),
+            k => format!("{var}#{k}"),
+        };
         for (i, item) in items.into_iter().enumerate() {
-            let env2 = env.with_local(&f.var.name, Val::V(item), i);
+            // A range loop names the iteration by its value (`i=2` in `2..=floors`), a list
+            // loop by its index.
+            let key = match (&item, is_range) {
+                (Value::Int(n), true) => n.to_string(),
+                _ => i.to_string(),
+            };
+            let ipath = parent.child(format!("{seg}={key}"));
+            let env2 = env.with_local(var, Val::V(item), i);
+            let mut isibs = Siblings::default();
             for n in &f.body {
-                self.node(n, &env2, parent, props, sibs, out);
+                self.node(n, &env2, &ipath, props, &mut isibs, out);
             }
+        }
+    }
+
+    /// `{% pick %}`: one branch, chosen by weight, keyed by the pick's path. The pick is a path
+    /// level (`pick`) but no node: the chosen branch's nodes go to the parent, each with a note
+    /// saying where it was picked.
+    #[allow(clippy::too_many_arguments)]
+    fn pick_node(
+        &mut self,
+        p: &'a ast::PickNode,
+        env: &Env<'a>,
+        parent: &Path,
+        props: &Props,
+        sibs: &mut Siblings,
+        out: &mut Vec<Instance>,
+    ) {
+        let ppath = parent.child(sibs.next("pick"));
+        let total: u64 = p.branches.iter().map(|b| u64::from(b.weight)).sum();
+        if total == 0 {
+            return;
+        }
+        let mut roll = self.key(&ppath, "pick").below(total);
+        let mut chosen = 0;
+        for (i, b) in p.branches.iter().enumerate() {
+            if roll < u64::from(b.weight) {
+                chosen = i;
+                break;
+            }
+            roll -= u64::from(b.weight);
+        }
+        let start = out.len();
+        let mut psibs = Siblings::default();
+        for n in &p.branches[chosen].body {
+            self.node(n, env, &ppath, props, &mut psibs, out);
+        }
+        let weights = if p.branches.iter().all(|b| b.weight == 1) {
+            String::new()
+        } else {
+            format!(", weight {} of {total}", p.branches[chosen].weight)
+        };
+        let note = format!(
+            "from `{{% pick %}}` at {}: branch {} of {}{weights}",
+            super::explain::location(&self.ck.program.sources, p.span),
+            chosen + 1,
+            p.branches.len()
+        );
+        for inst in &mut out[start..] {
+            inst.note = Some(match inst.note.take() {
+                Some(old) => format!("{note}; {old}"),
+                None => note.clone(),
+            });
         }
     }
 
@@ -460,7 +541,7 @@ impl<'a> Expander<'a> {
         let mut cases: Vec<(Option<Value>, &'a [Node])> = Vec::new();
         let mut decided: Option<&'a [Node]> = None;
         for (bi, (cond, body)) in node.branches.iter().enumerate() {
-            let cx = self.cx(env, props, parent, &format!("{seg}/{bi}"), cond.span);
+            let cx = self.cx(env, parent, &format!("{seg}/{bi}"), cond.span);
             let v = self.value(&cx, cond);
             self.take_picks();
             match v {
@@ -543,10 +624,27 @@ impl<'a> Expander<'a> {
             }
             return None;
         }
-        let path = parent.child(sibs.next(&name));
+        // The path segment: the element's `id` or `ref` if it has one (stable when siblings
+        // move), else its name. They share one counter, so two siblings never get one path.
+        let named = el
+            .attrs
+            .iter()
+            .find_map(|a| match self.ck.table(file).attrs.get(&a.id) {
+                Some(AttrTarget::Id(i)) => Some(i.clone()),
+                _ => None,
+            });
+        let named = named.or_else(|| {
+            el.attrs
+                .iter()
+                .find_map(|a| match self.ck.table(file).attrs.get(&a.id) {
+                    Some(AttrTarget::Ref(r)) => Some(r.clone()),
+                    _ => None,
+                })
+        });
+        let path = parent.child(sibs.next(named.as_deref().unwrap_or(&name)));
         let placeholder = matches!(info.target, TagTarget::Placeholder(_));
 
-        // Attributes, evaluated with the properties inherited into this element.
+        // Attributes, evaluated in the author's environment (its component's properties).
         let mut attrs: Vec<Attr> = Vec::new();
         let mut given: BTreeMap<String, Given<'a>> = BTreeMap::new();
         let mut set: Vec<(PropKey, String, Value, Vec<Pick>, Span)> = Vec::new();
@@ -575,7 +673,7 @@ impl<'a> Expander<'a> {
                     });
                 }
                 AttrTarget::Style => {
-                    let (v, _) = self.attr_val(a, env, props, &path, &aname);
+                    let (v, _) = self.attr_val(a, env, &path, &aname);
                     match v {
                         Val::Styles(s) => {
                             styles.extend(s.iter().copied());
@@ -598,7 +696,7 @@ impl<'a> Expander<'a> {
                     }
                 }
                 AttrTarget::Layout | AttrTarget::Param(_) | AttrTarget::Placement(_) => {
-                    let (v, span) = self.attr_val(a, env, props, &path, &aname);
+                    let (v, span) = self.attr_val(a, env, &path, &aname);
                     let picks = self.take_picks();
                     let role = match target {
                         AttrTarget::Layout => Role::Layout,
@@ -633,13 +731,13 @@ impl<'a> Expander<'a> {
                     }
                 }
                 AttrTarget::Property(p) => {
-                    let (v, span) = self.attr_val(a, env, props, &path, &aname);
+                    let (v, span) = self.attr_val(a, env, &path, &aname);
                     let picks = self.take_picks();
                     let pname = self.ck.env.props[p.0 as usize].name.clone();
                     set.push((PropKey::Decl(p), pname, self.val_to_value(&v), picks, span));
                 }
                 AttrTarget::Placeholder(n) => {
-                    let (v, span) = self.attr_val(a, env, props, &path, &aname);
+                    let (v, span) = self.attr_val(a, env, &path, &aname);
                     let picks = self.take_picks();
                     let value = self.val_to_value(&v);
                     if placeholder {
@@ -663,7 +761,7 @@ impl<'a> Expander<'a> {
         let mut map: Option<BTreeMap<PropKey, PropValue>> = None;
         let mut prop_attrs: BTreeMap<String, Attr> = BTreeMap::new();
         for s in &styles {
-            let entries = self.style_entries(*s, env, props, &path);
+            let entries = self.style_entries(*s, env, &path);
             let style = self.ck.env.styles[s.0 as usize].name.clone();
             for (key, pname, value, declared_in, picks, span) in entries {
                 let how = Provenance::Style {
@@ -746,18 +844,10 @@ impl<'a> Expander<'a> {
                 for n in &el.children {
                     self.node(n, env, &path, &here, &mut csibs, &mut kids);
                 }
-                let mut note = None;
-                if kind == Kind::Native("pick".into()) && !kids.is_empty() {
-                    let n = kids.len();
-                    let i = self.key(&path, "pick").below(n as u64) as usize;
-                    let chosen = kids.swap_remove(i);
-                    note = Some(format!("picked {} of {n}: <{}>", i + 1, chosen.tag));
-                    kids = vec![chosen];
-                }
+                join_text(&mut kids);
                 let mut inst = self.leaf(path, kind, &el.name.text(), el.name.span, env, &here);
                 inst.attrs = attrs;
                 inst.children = kids;
-                inst.note = note;
                 inst
             }
         };
@@ -777,17 +867,16 @@ impl<'a> Expander<'a> {
         &mut self,
         a: &'a ast::Attr,
         env: &Env<'a>,
-        props: &Props,
         path: &Path,
         name: &str,
     ) -> (Val<'a>, Span) {
         match &a.value {
             AttrValue::Str(s) => {
-                let cx = self.cx(env, props, path, &format!("@{name}"), s.span);
+                let cx = self.cx(env, path, &format!("@{name}"), s.span);
                 (Val::V(self.eval_str(&cx, s, a.id)), s.span)
             }
             AttrValue::Expr(e) => {
-                let cx = self.cx(env, props, path, &format!("@{name}"), e.span);
+                let cx = self.cx(env, path, &format!("@{name}"), e.span);
                 (self.eval(&cx, e), e.span)
             }
             AttrValue::Flag => (Val::V(Value::Bool(true)), a.span),
@@ -812,7 +901,6 @@ impl<'a> Expander<'a> {
         &mut self,
         s: StyleId,
         env: &Env<'a>,
-        props: &Props,
         path: &Path,
     ) -> Vec<(PropKey, String, Value, String, Vec<Pick>, Span)> {
         // The chain, base first.
@@ -841,7 +929,8 @@ impl<'a> Expander<'a> {
             else {
                 continue;
             };
-            let senv = Self::bare_env(env.frame.path.clone());
+            // A style entry reads the properties of the component whose markup applies it.
+            let senv = Self::bare_env(env.frame.path.clone(), env.frame.props.clone());
             for e in &decl.entries {
                 let key_text = e.key.text();
                 let key = match self.ck.table(info.file).names.get(&e.id) {
@@ -850,7 +939,6 @@ impl<'a> Expander<'a> {
                 };
                 let cx = self.cx(
                     &senv,
-                    props,
                     path,
                     &format!("style:{sname}:{key_text}"),
                     e.value.span,
@@ -916,10 +1004,8 @@ impl<'a> Expander<'a> {
                         }
                         _ => rest.push(Piece::Node(n)),
                     },
-                    n => {
-                        self.nested_slot_check(n, file);
-                        rest.push(Piece::Node(n));
-                    }
+                    // `slot=` inside a template is a checker error (wrap it in a `<group slot>`).
+                    n => rest.push(Piece::Node(n)),
                 }
             }
             for (name, pieces) in slots {
@@ -941,7 +1027,7 @@ impl<'a> Expander<'a> {
                 let text = matches!(&comp.param("children").map(|p| &p.ty), Some(Ty::Text))
                     || matches!(&comp.param("children").map(|p| &p.ty), Some(Ty::Opt(t)) if **t == Ty::Text);
                 let val = if text {
-                    Val::V(self.text_children(&rest, env, &props, &path))
+                    Val::V(self.text_children(&rest, env, &path))
                 } else {
                     Val::Markup(vec![Rc::new(Thunk {
                         pieces: rest,
@@ -973,9 +1059,10 @@ impl<'a> Expander<'a> {
                         let fenv = Env::new(Frame {
                             path: path.clone(),
                             params: params.clone(),
+                            props: props.clone(),
+                            comp: Some(c),
                         });
-                        let cx =
-                            self.cx(&fenv, &props, &path, &format!("param:{}", p.name), d.span);
+                        let cx = self.cx(&fenv, &path, &format!("param:{}", p.name), d.span);
                         let val = self.eval(&cx, d);
                         Given {
                             val,
@@ -1021,19 +1108,17 @@ impl<'a> Expander<'a> {
         param_attrs.append(&mut attrs);
         inst.attrs = param_attrs;
 
+        // The instance's scope: its params, and its properties as they are where it was
+        // placed (what property names in its markup and state initialisers read).
         let cenv = Env::new(Frame {
             path: path.clone(),
             params,
+            props: props.clone(),
+            comp: Some(c),
         });
         for m in &decl.members {
             if let Member::State(s) = m {
-                let cx = self.cx(
-                    &cenv,
-                    &props,
-                    &path,
-                    &format!("state:{}", s.name.name),
-                    s.init.span,
-                );
+                let cx = self.cx(&cenv, &path, &format!("state:{}", s.name.name), s.init.span);
                 let init = self.value(&cx, &s.init);
                 inst.states.push(StateInit {
                     name: s.name.name.clone(),
@@ -1070,17 +1155,11 @@ impl<'a> Expander<'a> {
     }
 
     /// `children: text`: the text and `{value}` children joined, evaluated where written.
-    fn text_children(
-        &mut self,
-        pieces: &[Piece<'a>],
-        env: &Env<'a>,
-        props: &Props,
-        path: &Path,
-    ) -> Value {
+    fn text_children(&mut self, pieces: &[Piece<'a>], env: &Env<'a>, path: &Path) -> Value {
         let mut out = String::new();
         for (i, p) in pieces.iter().enumerate() {
             let Piece::Node(n) = p else { continue };
-            let cx = self.cx(env, props, path, &format!("children#{i}"), n.span());
+            let cx = self.cx(env, path, &format!("children#{i}"), n.span());
             let v = match n {
                 Node::Text(s) => self.eval_str(&cx, s, ast::NodeId(u32::MAX)),
                 Node::Expr(x) => self.value(&cx, x),
@@ -1092,39 +1171,33 @@ impl<'a> Expander<'a> {
             }
             out.push_str(&v.to_text());
         }
-        Value::Text(collapse_whitespace(&out))
+        Value::Text(out)
     }
+}
 
-    /// `slot=` inside `{% for %}` or `{% if %}` among a component's children isn't routed to
-    /// the param (only direct children are).
-    fn nested_slot_check(&mut self, n: &'a Node, file: FileId) {
-        let bodies: Vec<&'a [Node]> = match n {
-            Node::For(f) => vec![&f.body],
-            Node::If(i) => {
-                let mut v: Vec<&'a [Node]> = i.branches.iter().map(|(_, b)| b.as_slice()).collect();
-                if let Some(e) = &i.else_body {
-                    v.push(e);
-                }
-                v
-            }
-            _ => return,
-        };
-        for b in bodies {
-            for c in b {
-                if let Node::Element(ce) = c
-                    && let Some(s) = self.ck.table(file).child_slots.get(&ce.id)
-                    && s != "children"
-                {
-                    let s = s.clone();
-                    self.diags.push(
-                        Diagnostic::error(ce.span, format!("`slot=\"{s}\"` inside `{{% for %}}`/`{{% if %}}` isn't passed to the component's `{s}` param"))
-                            .note("put the slotted element directly between the component's tags"),
-                    );
-                }
-                self.nested_slot_check(c, file);
-            }
+/// Adjacent text children become one text node, joined with nothing in between (strings are
+/// verbatim, so long text is written as adjacent strings). A runtime part makes the joined
+/// text runtime. The joined node keeps the first one's path and span.
+fn join_text(kids: &mut Vec<Instance>) {
+    let mut out: Vec<Instance> = Vec::with_capacity(kids.len());
+    for k in kids.drain(..) {
+        if let (Some(prev), Kind::Text(b)) = (out.last_mut(), &k.kind)
+            && let Kind::Text(a) = &prev.kind
+        {
+            let joined = match (a, b) {
+                (Value::Text(x), Value::Text(y)) => Value::Text(format!("{x}{y}")),
+                (a, b) => Value::Runtime(Rc::new(Residual::Binary(
+                    ast::BinOp::Add,
+                    Box::new(a.residual()),
+                    Box::new(b.residual()),
+                ))),
+            };
+            prev.kind = Kind::Text(joined);
+            continue;
         }
+        out.push(k);
     }
+    *kids = out;
 }
 
 fn prop_role(k: &PropKey) -> Role {

@@ -453,6 +453,59 @@ fn declarations() {
 }
 
 #[test]
+fn pick_blocks_parse_with_weights() {
+    let f = parse_ok(
+        r#"component c() { <area>
+            {% pick %}<a/>{% or weight 3 %}<b/>"t"{% for i in 0..2 %}<c/>{% endfor %}{% or %}{% endpick %}
+        </area> }"#,
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    let Some(Node::Element(area)) = &c.markup else {
+        panic!()
+    };
+    let Node::Pick(p) = &area.children[0] else {
+        panic!("{:?}", area.children[0])
+    };
+    let shape: Vec<(u32, usize)> = p
+        .branches
+        .iter()
+        .map(|b| (b.weight, b.body.len()))
+        .collect();
+    assert_eq!(shape, [(1, 1), (3, 3), (1, 0)]);
+
+    for (src, msg) in [
+        (
+            "{% pick weight 0 %}<a/>{% endpick %}",
+            "a pick weight is a positive whole number",
+        ),
+        (
+            "{% pick weight x %}<a/>{% endpick %}",
+            "a pick weight is a positive whole number",
+        ),
+        (
+            "{% pick heavy %}<a/>{% endpick %}",
+            "`weight N` after `{% pick`",
+        ),
+        (
+            "{% pick %}<a/>{% endif %}",
+            "expected `{% endpick %}`, found `{% endif %}`",
+        ),
+        ("<pick><a/></pick>", "`<pick>` is a template block"),
+    ] {
+        let errs = errors(&format!("component c() {{ <area>{src}</area> }}"));
+        assert_eq!(errs.len(), 1, "{src}: {errs:#?}");
+        assert!(errs[0].contains(msg), "{src}: {}", errs[0]);
+    }
+    let errs = errors("component c() { {% pick %}<a/>{% endpick %} }");
+    assert!(
+        errs[0].contains("markup root can't be a `{% pick %}`"),
+        "{errs:#?}"
+    );
+}
+
+#[test]
 fn markup_elements_attrs_and_templates() {
     let f = parse_ok(
         r#"component c() {
@@ -494,6 +547,7 @@ fn markup_elements_attrs_and_templates() {
             Node::Expr(_) => "expr",
             Node::For(_) => "for",
             Node::If(_) => "if",
+            Node::Pick(_) => "pick",
         })
         .collect();
     assert_eq!(kinds, vec!["el", "text", "expr", "for", "if"]);

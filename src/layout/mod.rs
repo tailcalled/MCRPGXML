@@ -9,7 +9,7 @@
 //! Layouts: `route` for `<map>` (areas one after another along a gently winding road that
 //! never crosses itself, because it always advances east) and `<area>` (children in order
 //! along the road, by `side`; loose props anchored by `at` or scattered); `contents` (children
-//! join the parent's layout; `<group>`'s and `<pick>`'s default); `scatter`, `grid`, `stack`.
+//! join the parent's layout; `<group>`'s default); `scatter`, `grid`, `stack`.
 //! Layouts not implemented yet (`anchor`, `split`, `cluster`, `overlay`) pack their children in
 //! rows, with one warning per layout. Placeholders pack their children too, next to a marker.
 //!
@@ -320,7 +320,6 @@ impl<'c> Measurer<'c> {
                 )],
             },
             Kind::Native(n) if NON_SPATIAL.contains(&n.as_str()) => Vec::new(),
-            Kind::Native(n) if n == "pick" => self.children_items(inst),
             Kind::Native(n) if n == "spawner" || n == "pickup" => {
                 let lines = inst
                     .children

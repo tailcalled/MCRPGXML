@@ -31,9 +31,11 @@ component mirefen() {
 
         <ruined_chapel side="left" style={ruined}>
             <murk_shade count={3} respawn={45s}/>
-            <journal_page n={2} at="altar">"The fen was dry land once. There's a chapel here with
-                drowned pews. I heard a bell ringing under the water. No bell's rung in Hollowmere
-                since the flood."</journal_page>
+            <journal_page n={2} at="altar">
+                "The fen was dry land once. There's a chapel here with drowned pews. "
+                "I heard a bell ringing under the water. "
+                "No bell's rung in Hollowmere since the flood."
+            </journal_page>
         </ruined_chapel>
 
         <wayshrine on:lit={cleanse}/>

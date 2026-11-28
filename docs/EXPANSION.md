@@ -2,7 +2,7 @@
 
 `src/expand/` runs after the checker (`rmlc explain <file> [path] [--seed N]`). It turns the
 checked program plus a seed into an **instance tree**: every component use instantiated, every
-`{% for %}`, compile-time `{% if %}` and `<pick>` expanded, every attribute and property
+`{% for %}`, compile-time `{% if %}` and `{% pick %}` expanded, every attribute and property
 computed, and every value labelled with where it came from. It is a pure function of the
 sources and the seed. `docs/LANGUAGE.md` is the design; where this file and the design disagree,
 the design wins and the question is listed at the end.
@@ -16,13 +16,18 @@ the tree (by name, with their paths).
 
 Each `Instance` has:
 
-- **`path`**: one segment per level, the element's name for the first sibling of that name and
-  `name#n` for the n-th: `last_lamplighter/map/mirefen/area/wayshrine`. Component instances are
-  levels of their own (the component node, then its root element), so paths show which
-  component made what. `explain` accepts a path or its last segments.
+- **`path`**: one segment per level: the element's `id` or `ref` if it has one (`id` first),
+  else its name; `name#n` for the n-th sibling with that segment:
+  `last_lamplighter/map/mirefen/area/wayshrine`, `.../plaza/lamp` for `<lamp_column ref="lamp">`.
+  Each `{% for %}` iteration is a level of its own, named by the loop variable and the value
+  (range loops: `i=2` in `2..=floors`) or the index (list loops); a second loop over the same
+  variable among the same siblings is `i#2=0`. A `{% pick %}` is a level `pick`. Neither leaves a
+  node: their elements are children of the enclosing element, with the longer path. Component
+  instances are levels of their own (the component node, then its root element), so paths show
+  which component made what. `explain` accepts a path or its last segments.
 - **`kind`**: `Component` (a user component; its expansion is its child; `build: true` if it
   has `fn build`, which the build stage will run), `Native` (`map`, `area`, `room`, `group`,
-  `pick`, `quest`...), `Vanilla` (a block, item or entity id), `Placeholder` (not defined yet:
+  `quest`...), `Vanilla` (a block, item or entity id), `Placeholder` (not defined yet:
   attributes kept as written, children expanded in place), `Text`, `Switch`/`Case` (a reactive
   `{% if %}`), `Test`.
 - **`attrs`**: params (for components: every param in declaration order, given or defaulted),
@@ -38,7 +43,8 @@ Each `Instance` has:
 - `ref_name`, `id`, `slot` (for children of native/vanilla parents: `<gray_stained_glass
   slot="head"/>`), `handlers` (`on:use = try_light`, with the owner whose function it is),
   `states` (each `state`'s initial value, evaluated per instance: `burning = lit`), `note`
-  (e.g. which child a `<pick>` chose), and the source `span`.
+  (e.g. "from `{% pick %}` at gulls_tooth.rml:85: branch 1 of 3, weight 2 of 4" on each node of
+  a chosen branch), and the source `span`.
 
 ## How it works
 
@@ -56,39 +62,84 @@ Each `Instance` has:
   conversions are read from the checker's tables, never re-resolved. A string literal is an enum
   value, registry id or event name exactly where the checker adapted it.
 - **Numbers.** `int` is 32-bit; `real` is two-decimal fixed point (`Fixed`, hundredths in an
-  `i32`). Both wrap on overflow and round like scoreboards: division and the real product round
-  down (floor, also for negatives), `%` is a floor modulo. Int widens to real where the checker
-  recorded `IntToReal`, and in mixed arithmetic and comparisons. `real * real` is computed
-  exactly in 64 bits, then floored to hundredths. Durations are ticks (`n * d`, `d / n`, `d ~ d`).
-  Division by zero is an error.
+  `i32`). Compile-time arithmetic is defined to be exactly what the runtime scoreboards compute
+  (user decision; Q9), so a value never depends on when it was computed:
+  - `+ - *` wrap at 32 bits. `/` is floor division (`-7 / 2 == -4`, `7 / -2 == -4`) and `%` a
+    floor modulo with the sign of the divisor (`-7 % 2 == 1`, `7 % -2 == -1`), which is what
+    scoreboard `/=` and `%=` do (`Math.floorDiv`/`Math.floorMod`, verified against the 26.3
+    server jar: docs/research/minecraft-tech.md, "Scoreboard arithmetic").
+  - Division or modulo by zero: a scoreboard `/=`/`%=` by zero *fails* and leaves the score
+    unchanged. Known at compile time it is an error (the source is wrong); computed for a
+    runtime state value (`Residual::eval`) it gives the left operand, which is what the
+    compiled command leaves behind. The script compiler must compute into a temporary holding
+    the left operand, so `x / 0 == x` and `x % 0 == x` at runtime too.
+  - Int widens to real (×100, exact) where the checker recorded `IntToReal`, and in mixed
+    arithmetic and comparisons. Durations are ticks (`n * d`, `d / n`, `d ~ d`).
+  - `real * real` is the exact product floored to hundredths, wrapped to 32 bits. The runtime
+    must get the same in 32-bit scoreboards, where multiplying two hundredths values directly
+    overflows above about 463 × 463. **The contract for the script compiler**: split both
+    operands with floor division and modulo by 100 (`x = 100·xw + xf`, `0 ≤ xf < 100`, likewise
+    `y`), then `floor(x·y / 100) = x·yw + xw·yf + floor(xf·yf / 100)`. `xw·yf` (at most
+    21 474 837 × 99) and `xf·yf` (at most 9 801) fit in 32 bits; `x·yw` may wrap, and wrapping it
+    wraps the sum the same way, so the result is exact modulo 2³². In scoreboard operations:
+    `t = x; t *= yw`, `u = xw; u *= yf`, `v = xf; v *= yf; v /= 100`, `r = t + u + v` (`xw`, `xf`,
+    `yw`, `yf` from `/= 100` and `%= 100` with a constant-100 score). `value::real_mul_32`
+    implements exactly these 32-bit steps and is tested against the exact product on edge
+    values and 20 000 random pairs.
+  - `real / real` is `floor(100·x / y)`. At runtime: `q = x / y`, `r = x % y` (floor, so `r` has
+    the sign of `y` and `|r| < |y|`), then `100·q + floor(100·r / y)`; `100·r` fits in 32 bits
+    while `|y| ≤ 21 474 836` hundredths (214 748.36). Beyond that the script compiler needs two
+    `×10` steps; not needed by anything yet.
 - **Randomness.** `a~b` (ints, reals in 0.01 steps, durations in ticks), `x | y` (uniform; only
   the picked alternative is evaluated) and `chance(p)` draw from `rng`, forked from the seed by
   the element's path segments, then a label for the expression, then the operator's byte offset
   inside the expression. Labels: `@attr` for an attribute, `param:name` for a default,
   `state:name`, `style:<style>:<key>` for a style entry, `for <var>#k` / `if#k/<branch>` for
   template conditions (k = occurrence among the parent's children), `{}#k` for `{expr}`
-  children, `pick` for `<pick>`, plus the enclosing `{% for %}` indices. So:
+  children, `pick` for `{% pick %}` (at its `pick` path level), plus the enclosing
+  `{% for %}` indices. A compile-time function call draws from its call site's stream (forked by
+  `call@<offset>`, then `fn@<offset in the body>`). So:
   - the same sources and seed give the same tree (tested: two runs are equal; seeds differ);
   - editing one element doesn't reroll another: its siblings' paths and labels don't change
     (tested: change one rock's attributes, the others keep their picks; and each param of the
     edited rock keeps its own pick);
+  - elements with a `ref` or `id` keep their picks when siblings move (tested: reordering);
+  - adding a loop iteration, or a sibling after the loop, rerolls nothing else (tested);
   - a random default is picked once per placed instance, and loop iterations draw separately.
 - **Properties.** An element's properties are: the inherited ones, then each style in
   `style={[a, b]}` order (a style's `extends` chain first, base before derived), then the
   properties written on the element. So attributes win over styles, later styles over earlier
   ones, and a derived style over its base (LANGUAGE.md §6). They flow down the *placed* tree,
-  through components (dynamic scope). An attribute expression or style entry on an element reads
-  the properties inherited *into* that element (its parent's), not the ones it sets itself.
+  through components (dynamic scope). **What an expression reads is lexical per component**
+  (Q1): a property name in a component's markup (attributes, style entries applied there,
+  `{% %}` conditions and loops, `{expr}` and text children), its state initial values, its
+  `build` and its compile-time functions means the component's own value where it was placed:
+  the properties at the component node (inherited plus those set on the use). Inner elements
+  and their styles don't change it. Each `Frame` carries these properties; children passed
+  into a component are evaluated in their author's frame, so they read the author's. Param
+  defaults are evaluated in the new instance's frame, so they see its properties (Q2). In
+  `component c() { <outer p="1"><inner style={sets_p_to_2} x={p}/></outer> }` placed as
+  `<c p="0"/>`, `x` is 0, while `<inner>`'s children inherit `p = 2` (tested).
   Namespaced properties (`palette.wall`) are ordinary properties. Undefined properties (`relief`,
   `light` in a style) are inherited by name on known elements; on a placeholder component an
   unknown attribute stays one of its attributes (it may turn out to be a param).
 - **Templating.** `{% for %}` runs over a range or a list (at most 10 000 iterations). `{% if %}`
-  with compile-time conditions picks its branch inline. `<pick>` expands its children and keeps
-  one, uniformly, keyed by its path (the node stays, with a note "picked 2 of 3: <bedroom>").
+  with compile-time conditions picks its branch inline. `{% pick %}` chooses one branch by
+  weight (a draw below the total weight, keyed by its path) and expands only that one; the pick
+  leaves no node, and every node of the chosen branch gets the note "from `{% pick %}` at
+  file:line: branch i of n" (plus ", weight w of total" when weights differ). Adjacent text
+  children of an element join into one text node with nothing in between, as do the pieces of a
+  `children: text` param. Strings are verbatim (no whitespace collapsing).
 - **Reactivity.** A value is *runtime* when it reads component state, a field of a named
   element (`#lens.started`, `#q.s.done`, a ref's `.health`), a runtime built-in (`party`,
   `player`, `here`), or calls anything but the compile-time functions (`chance`, `effect`,
-  `List.len`); user functions count as runtime. The result is a `Value::Runtime(Residual)`:
+  `List.len`) and the component's own compile-time functions. A user function called from
+  markup (without a receiver: the component's own) runs at compile time, in the interpreter
+  `build` uses (`interp.rs`), when it and every function it calls read and write no state, use
+  no runtime built-ins or runtime-only statements, call no other native functions, make no
+  element values and take no `Box`, and its arguments are known (Q7). If it meets a runtime
+  value anyway (a reactive property, a param bound to state) the call stays runtime. Calls on
+  another element (`shrine.is_lit()`) stay runtime. The result is a `Value::Runtime(Residual)`:
   the expression with everything known folded (random picks included), and the runtime reads as
   leaves; `Residual::reads()` lists them and `Residual::eval(lookup)` computes the value for one
   combination of state values (for the reactive stage). Runtime-ness flows through properties:
@@ -119,7 +170,7 @@ maps to the property it sets, and a style declaration's to the style it `extends
   state burning = false  // initial value
   <plaza>  // .../wayshrine/plaza · lamplight.rml:145 · placeholder: not defined yet, children expanded in place
     surface = "mud_bricks"  // written, undefined
-    <lamp_column ref="lamp">  // .../plaza/lamp_column · lamplight.rml:147 · component; `fn build` runs in the build stage
+    <lamp_column ref="lamp">  // .../plaza/lamp · lamplight.rml:147 · component; `fn build` runs in the build stage
       height = 5  // written
       lit = burning  // written · reactive: reads state `burning` of last_lamplighter/map/mirefen/area/wayshrine
 ```
@@ -129,10 +180,28 @@ One attribute per line, provenance in the trailing comment (with random picks: `
 devtools' computed styles; below it only what each node sets is shown. Reactive `{% if %}`s print
 as `{% if gloom > 0.50 %} ... {% else %} ... {% endif %}` with what they read.
 
+**Big maps.** LLM tools paste the output straight into their context, so it stays small by
+default: `DEFAULT_DEPTH` (4) levels below each printed root, and at most `MAX_CHILDREN` (25)
+children per node. What is cut becomes one line naming its size and the command that shows it:
+
+```
+<village>  // last_lamplighter/map/emberwick/area/village · emberwick.rml:21 · placeholder: ...
+  walls = "palisade"  // written, undefined
+  … 80 more nodes: rmlc explain examples/lamplighter/map.rml last_lamplighter/map/emberwick/area/village
+```
+
+(one or two leaf children past the limit are printed instead, as they take no more room).
+Options: `--depth N` / `--depth all` (no limits at all); `--find <name>` lists the paths of the
+nodes whose name, tag, component, `ref` or `id` is `name`, one per line with what each is (at
+most 100); `--summary` counts the nodes in total, per kind, per component and per placeholder
+(most first, at most 30 rows each). `--find` and `--summary` work on the subtree at the path,
+if one is given. The way in on a big map: `--summary`, then `--find <component>`, then
+`rmlc explain <file> <path>`.
+
 ## Open questions from expansion
 
 **Answered by the user on 2026-11-29**; the decisions are under each question, marked "Decided".
-Not all are implemented yet; see the decision log in LANGUAGE.md.
+All are implemented (2026-11-29); notes on how are marked "Implemented".
 
 Each lists the options and what is implemented now (the narrowest reading).
 
@@ -145,6 +214,7 @@ Each lists the options and what is implemented now (the narrowest reading).
    *component's own* value, as it is where the component was placed: neither inner elements nor
    their styles affect it. In `component c() { <outer p="1"><inner style={sets_p_to_2} x={p}/></outer> }`
    placed as `<c p="0"/>`, `x` is 0. Properties are read lexically per component, like params.
+   **Implemented:** each `Frame` carries the instance's properties; see "Properties" above.
 
 2. **Param defaults and use-site properties.** `component lamp(cap: bool = wear < 0.5)` placed
    as `<lamp wear={0.9}/>`: the default sees 0.9 (the instance's properties, including those set
@@ -158,14 +228,31 @@ Each lists the options and what is implemented now (the narrowest reading).
    (c) key `{% for %}` iterations as their own level (`for#1[3]/cottage`). **Implemented: (a).**
    **Decided: (b) and (c).** `ref`/`id` name the path segment when present, and `{% for %}`
    iterations are their own level.
+   **Implemented:** `id` (else `ref`) is the segment; iterations are `i=2` levels (see `path`
+   above). They share the sibling counter with names, so a ref equal to a sibling's tag name
+   becomes `name#2` rather than giving two nodes one path.
 
 4. **`<pick>` weights and candidates.** `<pick>` chooses uniformly among its *expanded*
    children (so a `{% for %}` inside a pick yields several candidates). Should it honour
    `weight=` (a placement property for `split` layout today)? Should the `<pick>` node stay in
    the tree (it does, with one child) or vanish like `contents`?
-   **Decided:** weights are written `pick:weight={3}` on the candidates. A `:` in an attribute
-   name means "read by the enclosing element", like `on:`. `<pick>` vanishes from the tree, and
-   `explain` notes on the chosen child that it was picked from a `<pick>` (and where).
+   **Decided (revised the same day):** `<pick>` becomes a Jinja-style template block, and
+   there is no `pick:weight` attribute (nor any `prefix:` attribute besides `on:`):
+   ```
+   {% pick %}
+       <storeroom/>
+   {% or weight 3 %}
+       <bedroom/>
+       <chest/>
+   {% or %}
+       <study/>
+   {% endpick %}
+   ```
+   Each branch holds any number of children; any opener may say `weight N` (a positive int,
+   default 1). One branch is chosen, seeded by tree path. `<pick>` as an element is a parse
+   error suggesting this form. `explain` notes on the chosen branch's nodes that they came from
+   a `{% pick %}`, and where. `pick`, `or` and `endpick` join the markup template keywords.
+   **Implemented** as decided; see "Templating" above.
 
 5. **Undefined attributes: property or param?** On a known element an undefined attribute
    (`relief`, `edge`, `trees` on `<area>`; `light`, `cobwebs` in styles) is treated as an
@@ -181,11 +268,15 @@ Each lists the options and what is implemented now (the narrowest reading).
    **Decided:** join with no separator, and **no whitespace collapsing at all**. A string is
    exactly what's between the quotes, and can't contain a raw line break (error: use adjacent
    strings or `\n`). Long text is written as adjacent strings.
+   **Implemented:** the lexer reports the line break (and gained `\n`); adjacent text children
+   join into one text node; the examples' journal pages are adjacent strings now.
 
 7. **User functions in markup.** `lit={shrine.is_lit()}` is treated as runtime (no statement
    interpreter at compile time yet), even when the function is pure. With the interpreter, a
    function using neither runtime-only features nor state could run at compile time (§10).
    **Decided:** run at compile time when feasible (the function uses no state and no runtime-only features).
+   **Implemented** for the component's own functions (no receiver); see "Reactivity" above.
+   `build` can call them too.
 
 8. **Random draws with runtime bounds.** `height={1~max}` with `max` a state, or `chance(p)` with
    runtime `p`, is kept as a residual (it would compile to `/random`). In an attribute that
@@ -204,12 +295,17 @@ Each lists the options and what is implemented now (the narrowest reading).
    **Decided:** runtime and compile time must match exactly. `real * real` at runtime splits an
    operand into whole and hundredths parts so the result is exact within 32 bits. Verify
    scoreboard division and modulo rounding against the jar.
+   **Implemented:** verified (floorDiv / floorMod; division by zero fails and leaves the score);
+   the evaluator follows it, and the runtime contract is under "Numbers" above.
 
 10. **Slots inside templates.** `<comp>{% if x %}<oak_sign slot="sign"/>{% endif %}</comp>`: the
     checker accepts it, but only direct children are routed to slot params, so expansion reports
     an error. Options: route slotted elements from inside `{% for %}`/`{% if %}` (a list param
     collects one per iteration); or make the checker reject it.
     **Decided: the checker rejects it.** Wrap the template in `<group slot="sign">...</group>`.
+    **Implemented** for `{% if %}`, `{% for %}` and `{% pick %}` among the children of any
+    non-transparent element; a `<group slot="x">` takes the slot's type and its contents are
+    checked against it.
 
 11. **Reactive reads that aren't few-valued state.** Quest steps' `done={party.has(x)}` and
     `party.count(glowcap) >= 5` are runtime values (`Read::Call`), watched rather than built

@@ -522,6 +522,13 @@ impl<'a> Checker<'a> {
                         todo.push((ch, m));
                     }
                 }
+                Node::Pick(p) => {
+                    for b in &p.branches {
+                        for ch in b.body.iter().rev() {
+                            todo.push((ch, m));
+                        }
+                    }
+                }
                 Node::Text(_) | Node::Expr(_) => {}
             }
         }
