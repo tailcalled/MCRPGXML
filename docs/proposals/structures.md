@@ -44,14 +44,17 @@ composition only where it is *structural* (more or other volumes), not cosmetic.
    <building>
        <floor>...</floor>
        <roof kind="gable"/>
-       <planter at="window" each chance={0.5}/>   // inverted stairs + pots under some windows
+       <window_sill at="window" flowers={0.5}/>   // inverted stairs under every window, pots on some
        <woodshed at="side_wall"/>                 // today's `lean_to`
        <gallery at="floor_edge"/>                 // the lighthouse balcony, on any floor
        <chimney at="ridge"/>
    </building>
    ```
 
-   `each` places one at every matching mark. What the generator hard-codes today (planters,
+   A mark that exists several times (one per window, one per door) places the attachment at
+   **every** one; a single mark (`ridge`) places it once. No `each` attribute and no `{% for %}`:
+   per-instance variety is the attachment's own business (`flowers={0.5}`, `chance`). What the
+   generator hard-codes today (window sills,
    woodshed, gallery, chimney, door hood) moves into `std/` as attachment components, and the
    templates include them with today's odds, so the default look is unchanged. New details
    (shutters, a porch, a hanging sign, a dormer) are a few lines of RML.
@@ -85,5 +88,5 @@ So: `side` + `align="start|center|end"` (default center), `corner="..."` for tow
 1. ~~`<roof>` as the top story for every roof kind?~~ Yes (user).
 2. ~~Wings: side plus an offset?~~ Answered by the brainstorm above: `side` + `align`, `corner`,
    `to="<room>"`; no offsets.
-3. Attachments that need more room than a small box (a porch spanning the front, a wraparound
-   gallery): measured by layout like a wing, or limited to what fits beside the shell?
+3. ~~Attachments needing more room (a porch, a wraparound gallery)?~~ Measured by layout like a
+   wing: an attachment's box adds to the building's footprint, so the building gets the space (user).
