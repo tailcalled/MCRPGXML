@@ -162,6 +162,11 @@ pub struct AreaInfo {
     pub edge: Edge,
     /// The road block (`palette.path`).
     pub road_block: String,
+    /// Bridges: the deck (`palette.floor`), rails (`palette.post`) and supports
+    /// (`palette.frame`).
+    pub deck_block: String,
+    pub rail_block: String,
+    pub support_block: String,
 }
 
 /// What keeps players near the route, past the playable strip (the inherited `edge`).
@@ -169,8 +174,23 @@ pub struct AreaInfo {
 pub enum Edge {
     /// Dense forest: a band of undergrowth and trees too high to climb.
     Forest,
-    /// Natural cliffs rising into mountains.
+    /// Mountains: steep, broken slopes rising from the valley.
     Cliffs,
+    /// Open sea: the land runs down to the water.
+    Sea,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 3] = [Edge::Cliffs, Edge::Forest, Edge::Sea];
+
+    /// Index into a per-edge weight array (`[cliffs, forest, sea]`).
+    pub fn index(self) -> usize {
+        match self {
+            Edge::Cliffs => 0,
+            Edge::Forest => 1,
+            Edge::Sea => 2,
+        }
+    }
 }
 
 /// Everything the terrain needs from the laid-out tree.
@@ -331,9 +351,11 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>) -> AreaInfo {
     .clamp(0.0, 1.0);
     let edge = match text(prop("edge")).as_deref() {
         Some("cliffs") => Edge::Cliffs,
+        Some("sea") => Edge::Sea,
         _ => Edge::Forest,
     };
     let road_block = text(prop("palette.path")).unwrap_or_else(|| "dirt_path".into());
+    let role = |name: &str, default: &str| text(prop(name)).unwrap_or_else(|| default.into());
     let m = a.max();
     AreaInfo {
         path: a.path.clone(),
@@ -343,5 +365,8 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>) -> AreaInfo {
         roughness,
         edge,
         road_block,
+        deck_block: role("palette.floor", "oak_planks"),
+        rail_block: role("palette.post", "oak_fence"),
+        support_block: role("palette.frame", "oak_log"),
     }
 }

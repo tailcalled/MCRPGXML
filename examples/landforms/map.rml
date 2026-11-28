@@ -1,8 +1,9 @@
 // Landforms: a short walk past every standard landform (std/landforms.rml), for looking at
 // the terrain engine. `cargo run -- render examples/landforms/map.rml --out out/landforms`.
 //
-// The road climbs a hill to a hamlet, drops to a lake, crosses a marsh and a river, runs
-// through a forest-edged valley under a mountain, and ends on a coast at a sea stack.
+// The road climbs a hill to a hamlet, drops to a lake, crosses a marsh, bridges a river in a
+// meadow, runs through woods and a valley under a mountain, and ends on a coast where a
+// bridge crosses to a sea stack.
 
 import "std/landforms.rml";
 
@@ -24,8 +25,11 @@ component landforms() {
             </area>
         </marsh>
 
-        <area length={60} biome="forest" edge="forest">
-            <river width={5}/>
+        <area length={50} biome="plains" edge="forest">
+            <river width={6}/>
+        </area>
+
+        <area length={50} biome="forest" edge="forest">
             <chest side="left"/>
         </area>
 
@@ -38,7 +42,7 @@ component landforms() {
         <shore sea="right">
             <area length={80} biome="stony_shore" roughness={0.5}>
                 <chest side="left"/>
-                <sea_stack height={18} side="right">
+                <sea_stack height={18} side="right" size={11x10}>
                     <lantern/>
                 </sea_stack>
             </area>

@@ -8,7 +8,7 @@
 // climbs to meet it (at most 1 block per 3 of road; too steep is an error).
 //
 //     <hill rise={10}><village/></hill>          a village on a hill beside the road
-//     <sea_stack><lighthouse/></sea_stack>       a lighthouse on a sea stack
+//     <sea_stack><lighthouse/></sea_stack>       a lighthouse on a sea stack, a bridge to it
 //     <marsh><area>...</area></marsh>            a whole area of marsh, pools and reeds
 //     <shore sea="right"><area>...</area></shore> an area along the coast, the sea on its right
 //     <lake size={18x12}/>                        a lake beside the road
@@ -26,7 +26,8 @@ component mountain(height: int = 40, size: Size? = none,
     <peak height={height} size={size}>{children}</peak>
 }
 
-// A sea stack: a sheer rock column standing out of the shallows, `height` above the sea.
+// A sea stack: a broken rock column standing out in the water, `height` above the sea. By the
+// sea, water separates it from the road and a bridge (palette.floor, palette.post) crosses to it.
 component sea_stack(height: int = 20, size: Size? = none,
           children: [Area | Site | Building | Prop | Entity] = []) {
     <pillar height={height} size={size}>{children}</pillar>
@@ -49,7 +50,7 @@ component lake(depth: int = 3, size: Size = 16x12) {
     <basin depth={depth} size={size}/>
 }
 
-// A river across the road: it springs from the land on one side and runs to the other,
+// A river across the road: it winds down a valley from the scenery on one side to the other,
 // stepping down in pools, under a bridge where the road crosses.
 component river(width: int = 5, depth: int = 2) {
     <channel width={width} depth={depth}/>

@@ -135,11 +135,7 @@ pub fn biome_at(s: &Shaped, i: usize) -> &str {
 }
 
 fn edge_of(s: &Shaped, i: usize) -> Edge {
-    if s.cliffness.v[i] >= 0.5 {
-        Edge::Cliffs
-    } else {
-        Edge::Forest
-    }
+    super::shape::edge_of(&s.edges.v[i])
 }
 
 /// How steep the land is around a column, smoothed over a 5x5 square: the height range
@@ -237,6 +233,27 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         })
         .collect();
     let fallback_road = (b.gravel, b.stone);
+    // Bridges, per area: deck, rails, supports (palette roles).
+    let bridge_blocks: Vec<(BlockId, BlockId, BlockId)> = s
+        .areas
+        .iter()
+        .map(|a| {
+            let mut get = |id: &str, or: BlockId| world.block_str(id).unwrap_or(or);
+            (
+                get(&a.deck_block, b.planks),
+                get(&a.rail_block, b.fence),
+                get(&a.support_block, b.planks),
+            )
+        })
+        .collect();
+    let bridge_of = |i: usize| {
+        let (a, _, _) = s.area_blend.v[i];
+        bridge_blocks
+            .get(a as usize)
+            .copied()
+            .unwrap_or((b.planks, b.fence, b.planks))
+    };
+    let barrier = world.block_str("barrier")?;
 
     for i in 0..w * d {
         let (x, z) = g.xz(i);
@@ -408,10 +425,36 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         }
         if s.deck.v[i] != NO_WATER {
             let y = s.deck.v[i];
-            world.set_block(BlockPos::new(x, y, z), b.planks)?;
+            let (deck, rail, _) = bridge_of(i);
+            world.set_block(BlockPos::new(x, y, z), deck)?;
             if s.road.v[i] != 1 {
-                world.set_block(BlockPos::new(x, y + 1, z), b.fence)?;
+                world.set_block(BlockPos::new(x, y + 1, z), rail)?;
             }
+        }
+        if s.posts.v[i] != NO_WATER && s.posts.v[i] > top {
+            let (_, _, support) = bridge_of(i);
+            world.fill(
+                BlockBox::new(
+                    BlockPos::new(x, top + 1, z),
+                    BlockPos::new(x, s.posts.v[i], z),
+                ),
+                support,
+            )?;
+        }
+        if s.barrier.v[i] != NO_WATER && s.barrier.v[i] > top {
+            world.fill(
+                BlockBox::new(
+                    BlockPos::new(x, top + 1, z),
+                    BlockPos::new(x, s.barrier.v[i], z),
+                ),
+                barrier,
+            )?;
+        }
+    }
+    // Rock jutting out from under a sea stack's lip.
+    for &(x, y, z) in &s.overhang {
+        if world.get_block(BlockPos::new(x, y, z)) == BlockId::AIR {
+            world.set_block(BlockPos::new(x, y, z), b.stone)?;
         }
     }
 
@@ -432,7 +475,7 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             }
             continue;
         }
-        if !land || s.occupied.v[i] {
+        if !land || s.occupied.v[i] || s.barrier.v[i] != NO_WATER {
             continue;
         }
         let forest_edge = edge_of(s, i) == Edge::Forest;
@@ -442,7 +485,12 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         }
         // In front of a forest wall, a fringe of low bushes (two blocks at most, so they never
         // make a stair up the wall, which is at least four).
-        if forest_edge && ds >= d0 - 2.5 && ds < d0 && noise::unit(k_plant ^ 8, x, z) < 0.45 {
+        if forest_edge
+            && ds >= d0 - 2.5
+            && ds < d0
+            && slope(g, i) <= 1
+            && noise::unit(k_plant ^ 8, x, z) < 0.45
+        {
             let h = 1 + (noise::hash(k_plant ^ 9, x, z) % 2) as i32;
             world.fill(
                 BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, top + h, z)),
@@ -554,7 +602,11 @@ fn tree_spot_ok(s: &Shaped, i: usize, x: i32, z: i32) -> bool {
     for dz in -3..=3 {
         for dx in -3..=3 {
             if let Some(j) = s.surface.idx(x + dx, z + dz) {
-                if s.occupied.v[j] || s.road.v[j] != 0 || s.deck.v[j] != NO_WATER {
+                if s.occupied.v[j]
+                    || s.road.v[j] != 0
+                    || s.deck.v[j] != NO_WATER
+                    || s.barrier.v[j] != NO_WATER
+                {
                     return false;
                 }
                 let ds = s.strip.v[j];

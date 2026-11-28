@@ -212,6 +212,54 @@ pub fn standard_views(world: &World, overlays: &[Overlay]) -> Result<Views, Rend
     Ok(views)
 }
 
+/// A close-up of the square of radius `r` around column `(x, z)` from all four corners
+/// (`look<k>_<facing>.png`), from a little below the lowest ground there to well above it.
+pub fn look_views(world: &World, k: usize, x: i32, z: i32, r: i32) -> Result<Views, RenderError> {
+    let mut views = Views::default();
+    // The highest and lowest tops of the columns there (sampled every other column).
+    let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+    for cz in (z - r..=z + r).step_by(2) {
+        for cx in (x - r..=x + r).step_by(2) {
+            let top = (world.min_y()..world.max_y())
+                .rev()
+                .find(|&y| world.get_block(BlockPos::new(cx, y, cz)) != BlockId::AIR);
+            if let Some(y) = top {
+                lo = lo.min(y);
+                hi = hi.max(y);
+            }
+        }
+    }
+    if lo > hi {
+        (lo, hi) = (world.min_y(), world.min_y() + 1);
+    }
+    let area = BlockBox::new(
+        BlockPos::new(x - r, (lo - 4).max(world.min_y()), z - r),
+        BlockPos::new(x + r, hi, z + r),
+    );
+    for facing in [
+        Facing::SouthEast,
+        Facing::SouthWest,
+        Facing::NorthWest,
+        Facing::NorthEast,
+    ] {
+        let mut o = Oblique::of(area);
+        o.facing = facing;
+        views.add(
+            &format!("look{k}_{}.png", facing.short()),
+            oblique(world, &o, &[])?,
+        );
+    }
+    let t = TopDown {
+        area: Some(area),
+        scale: (720 / (2 * r + 1)).clamp(2, 16) as u32,
+        grid: true,
+        coords: true,
+        entities: true,
+    };
+    views.add(&format!("look{k}_top.png"), top_down(world, &t, &[])?);
+    Ok(views)
+}
+
 /// Close-ups of sites (buildings, villages): an oblique view of each from the south-east
 /// and one from the north-west, and for a building a plan cut away just above its ground
 /// floor (to see the rooms). At most `max` sites; names are `site_<n>_<name>_<view>.png`.

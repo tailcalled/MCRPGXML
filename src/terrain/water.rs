@@ -14,8 +14,10 @@
 //!    beside the sea), that neighbour's ground is raised to the level. A river's steps become
 //!    rock ledges (weirs) this way. Raising ground only ever removes water, so one pass in a
 //!    fixed order settles everything.
-//! 4. The world's rim and the coasts of the scenery are made too high to climb out of the
-//!    water onto (the playable strip's barrier must not have a way round by sea).
+//! 4. The world's rim is raised so no water touches the end of the written world, and the
+//!    coasts of the scenery (beyond `wild`) are made too high to climb out of the water onto,
+//!    so nobody swims round the edge. (Invisible barriers can't stand in water: barrier
+//!    blocks can't be waterlogged, so they would leave a seam in the surface.)
 
 use super::features::SEA_LEVEL;
 use super::grid::Grid;
@@ -32,9 +34,11 @@ pub fn fill(
     plan: &Grid<i32>,
     plan_kind: &Grid<WaterKind>,
     road: &Grid<u8>,
-    strip: &Grid<f32>,
-    band_start: &Grid<f32>,
+    deck: &Grid<i32>,
+    wild: &Grid<bool>,
 ) -> (Grid<i32>, Grid<WaterKind>) {
+    // Road columns stay dry, except under a bridge.
+    let dry = |i: usize| road.v[i] == 1 && deck.v[i] == NO_WATER;
     let n = hi.v.len();
     let (w, d) = (hi.w, hi.d);
     // The rim: no water may touch the end of the written world.
@@ -51,7 +55,7 @@ pub fn fill(
     let mut water = hi.like(NO_WATER);
     let mut kind = hi.like(WaterKind::None);
     for i in 0..n {
-        if plan.v[i] != NO_WATER && hi.v[i] < plan.v[i] && road.v[i] != 1 {
+        if plan.v[i] != NO_WATER && hi.v[i] < plan.v[i] && !dry(i) {
             water.v[i] = plan.v[i];
             kind.v[i] = plan_kind.v[i];
         }
@@ -66,7 +70,7 @@ pub fn fill(
             break;
         }
         for j in hi.neighbours(i).collect::<Vec<_>>() {
-            if water.v[j] == NO_WATER && hi.v[j] < SEA_LEVEL && road.v[j] != 1 {
+            if water.v[j] == NO_WATER && hi.v[j] < SEA_LEVEL && !dry(j) {
                 water.v[j] = SEA_LEVEL;
                 kind.v[j] = WaterKind::Sea;
                 queue.push_back(j);
@@ -89,9 +93,9 @@ pub fn fill(
             }
         }
     }
-    // Coasts of the scenery: nobody climbs out of the water beyond the barrier.
+    // Coasts of the scenery: nobody climbs out of the water beyond the edge.
     for i in 0..n {
-        if water.v[i] != NO_WATER || strip.v[i] <= band_start.v[i] {
+        if water.v[i] != NO_WATER || !wild.v[i] {
             continue;
         }
         let top = hi
@@ -161,9 +165,9 @@ mod tests {
         // A gap in the west bank, lower than the lake.
         hi.set(4, 5, 61);
         let road = hi.like(0u8);
-        let strip = hi.like(0.0f32);
-        let band = hi.like(100.0f32);
-        let (water, _) = fill(&mut hi, &plan, &kind, &road, &strip, &band);
+        let deck = hi.like(NO_WATER);
+        let wild = hi.like(false);
+        let (water, _) = fill(&mut hi, &plan, &kind, &road, &deck, &wild);
         assert_eq!(water.at(6, 5), 64);
         assert_eq!(hi.at(4, 5), 64, "the gap was banked up");
         assert_eq!(hi.at(10, 5), 64, "the lower pool's first row is a ledge");

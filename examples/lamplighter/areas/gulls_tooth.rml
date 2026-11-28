@@ -15,10 +15,11 @@ import "../lib/lamplight.rml";
 import "../lib/quests.rml";   // the echo gives a hint for #the_road_dark
 
 component gulls_tooth() {
-    // A coast: the sea on the right of the road. The lighthouse stands on a sea stack, and
-    // the road climbs the cliff path to its top.
+    // A coast: the sea on the right of the road, and beyond the headland on the left too
+    // (`edge="sea"`). The lighthouse stands on a sea stack out in the water; the road climbs
+    // the headland and a bridge crosses to the stack.
     <shore sea="right">
-    <area biome="stony_shore" roughness={0.6} length={90~110}
+    <area biome="stony_shore" roughness={0.6} length={90~110} edge="sea"
           gloom={if laid_to_rest { 0.0 } else { 1.0 }}
           weather={if laid_to_rest { "clear" } else { "rain" }}>
 

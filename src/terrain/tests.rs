@@ -245,8 +245,18 @@ fn no_way_out(o: &Out) {
                 let i = s.surface.idx(xx, zz).unwrap();
                 let f = walk::feet_at(&o.terrain, &o.world, xx, zz).unwrap_or(0);
                 let band = s.strip.v[i] - s.band_start.v[i];
+                // What stands there: a barrier, a forest wall, water.
+                let what = if s.barrier.v[i] != shape::NO_WATER {
+                    'B'
+                } else if s.wall.v[i] != shape::NO_WATER {
+                    'W'
+                } else if s.water.v[i] != shape::NO_WATER {
+                    '~'
+                } else {
+                    ' '
+                };
                 map.push_str(&format!(
-                    "{f:4}{}",
+                    "{f:4}{}{what}",
                     if band > 0.0 {
                         if band > shape::BAND_WIDTH { '#' } else { '+' }
                     } else {
@@ -433,4 +443,104 @@ fn an_edit_far_away_leaves_this_end_alone() {
         changed * 100 <= total,
         "{changed} of {total} columns changed near the plateau"
     );
+}
+
+#[test]
+fn the_route_winds_without_crossing_itself() {
+    let o = sample();
+    let route = &o.terrain.shaped().route;
+    for w in route.windows(2) {
+        assert_eq!(w[1].0, w[0].0 + 1, "one road point per x, eastwards");
+        assert!((w[1].1 - w[0].1).abs() <= 1, "no sharp kinks: {w:?}");
+    }
+    // It bends: over every 80 blocks of road its z changes, and it turns both ways.
+    for chunk in route.chunks(80).filter(|c| c.len() == 80) {
+        let lo = chunk.iter().map(|r| r.1).min().unwrap();
+        let hi = chunk.iter().map(|r| r.1).max().unwrap();
+        assert!(hi - lo >= 3, "a straight stretch of 80 blocks: {lo}..{hi}");
+    }
+    let signs: Vec<i32> = route
+        .windows(2)
+        .map(|w| (w[1].1 - w[0].1).signum())
+        .filter(|&s| s != 0)
+        .collect();
+    let turns = signs.windows(2).filter(|s| s[0] != s[1]).count();
+    assert!(
+        turns >= 3,
+        "the road should bend back and forth, turned {turns} times"
+    );
+}
+
+#[test]
+fn slabs_mark_only_the_steps_of_the_road() {
+    let o = sample();
+    let route = &o.terrain.shaped().route;
+    let y: Vec<i32> = route.iter().map(|r| r.2 / 2).collect();
+    for (k, r) in route.iter().enumerate() {
+        let step = (k + 1 < y.len() && y[k + 1] > y[k]) || (k > 0 && y[k - 1] > y[k]);
+        assert_eq!(
+            r.2 % 2 != 0,
+            step,
+            "slab at route point {k} ({}, {})",
+            r.0,
+            r.1
+        );
+    }
+    // Neighbouring standing heights never differ by a full block (no jumps).
+    for w in route.windows(2) {
+        assert!((w[1].2 - w[0].2).abs() <= 1, "{w:?}");
+    }
+}
+
+#[test]
+fn a_sea_stack_stands_in_water_and_a_bridge_reaches_it() {
+    let o = sample();
+    let s = o.terrain.shaped();
+    let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("pillar")).unwrap();
+    // Between the road and the stack, along the bridge: a deck, over water.
+    let cx = (lo.0 + hi.0) / 2;
+    let rz = s.route.iter().find(|r| r.0 == cx).unwrap().1;
+    let (mut deck, mut wet) = (0, 0);
+    for z in rz + 2..lo.1 {
+        if s.deck.get(cx, z).is_some_and(|d| d != shape::NO_WATER) {
+            deck += 1;
+        }
+        if s.water.get(cx, z).is_some_and(|w| w != shape::NO_WATER) {
+            wet += 1;
+        }
+    }
+    assert!(deck >= 4, "a bridge of {deck} blocks");
+    assert!(wet >= 2, "only {wet} blocks of water under the bridge");
+    // The stack's middle stays at its full height.
+    let (mx, mz) = ((lo.0 + hi.0) / 2, (lo.1 + hi.1) / 2);
+    assert_eq!(s.surface.at(mx, mz), SEA_LEVEL + 18);
+}
+
+#[test]
+fn sea_forest_and_cliff_edges_keep_players_in() {
+    let src = r#"
+component tmap() {
+    <map title="T" edge="sea">
+        <area length={60} biome="beach"><chest side="left"/></area>
+        <area length={60} biome="forest" edge="forest"><chest side="right"/></area>
+        <area length={60} biome="meadow" edge="cliffs"><chest side="left"/></area>
+    </map>
+}
+"#;
+    for seed in 0..3 {
+        let o = run(src, seed).unwrap();
+        no_way_out(&o);
+        o.terrain.water_is_stable().unwrap();
+        let s = o.terrain.shaped();
+        // Beyond the sea edge's band, the land is under the sea.
+        let (x, z, _) = s.route[20];
+        let off = (1..120)
+            .map(|d| z - d)
+            .find(|&zz| s.strip.get(x, zz).is_some_and(|d| d > 30.0))
+            .unwrap();
+        assert!(
+            s.water.get(x, off).is_some_and(|w| w != shape::NO_WATER),
+            "no sea beyond the sea edge at ({x}, {off})"
+        );
+    }
 }
