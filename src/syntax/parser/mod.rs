@@ -16,7 +16,7 @@ mod tests;
 
 use super::ast::*;
 use super::diag::Diagnostic;
-use super::lexer::{LexStr, LexStrPart, Punct, Tok, Token, describe};
+use super::lexer::{LexStr, LexStrPart, Punct, Tok, Token, describe, is_script_keyword};
 use super::source::{FileId, Span};
 
 /// An error was already reported; the caller should recover.
@@ -188,7 +188,32 @@ impl<'t, 'd> Parser<'t, 'd> {
         }
     }
 
+    /// An identifier in a script position: script keywords are reserved there (LANGUAGE.md §2).
+    /// A keyword is reported and still returned, so parsing goes on.
     fn ident(&mut self, what: &str) -> PResult<Ident> {
+        let id = self.markup_ident(what)?;
+        self.check_not_keyword(&id);
+        Ok(id)
+    }
+
+    /// Reports a script keyword used as a name.
+    fn check_not_keyword(&mut self, id: &Ident) {
+        if is_script_keyword(&id.name) {
+            self.error(
+                Diagnostic::error(
+                    id.span,
+                    format!("`{}` is a keyword and can't be used as a name", id.name),
+                )
+                .note(format!(
+                    "script keywords are reserved; rename it, e.g. `{}_`",
+                    id.name
+                )),
+            );
+        }
+    }
+
+    /// A word in a markup position (tag or attribute name), where script keywords are allowed.
+    fn markup_ident(&mut self, what: &str) -> PResult<Ident> {
         match self.peek() {
             Tok::Ident(name) => {
                 let span = self.bump().span;
@@ -238,6 +263,7 @@ impl<'t, 'd> Parser<'t, 'd> {
             "component" | "style" | "enum" => self.is_ident_at(1),
             "inherit" => self.word_at(1, "property"),
             "import" | "test" => matches!(self.peek_at(1), Tok::Str(_)),
+            "native" => self.is_ident_at(1) && self.is_ident_at(2),
             _ => false,
         }
     }
@@ -485,8 +511,57 @@ impl<'t, 'd> Parser<'t, 'd> {
             "style" => self.style().map(Item::Style),
             "enum" => self.enum_decl().map(Item::Enum),
             "test" => self.test().map(Item::Test),
+            "native" => self.native().map(Item::Native),
             _ => Err(self.expected("a declaration")),
         }
+    }
+
+    /// `native component|vanilla|fn|let|placement|kind|type ...;` (the checker's prelude).
+    fn native(&mut self) -> PResult<NativeDecl> {
+        let start = self.bump().span; // native
+        let what = match self.peek() {
+            Tok::Ident(w) => match w.as_str() {
+                "component" => NativeKind::Component,
+                "vanilla" => NativeKind::Vanilla,
+                "fn" => NativeKind::Fn,
+                "let" => NativeKind::Let,
+                "placement" => NativeKind::Placement,
+                "kind" => NativeKind::ElementKind,
+                "type" => NativeKind::Type,
+                _ => {
+                    return Err(self.expected(
+                        "`component`, `vanilla`, `fn`, `let`, `placement`, `kind` or `type` after `native`",
+                    ));
+                }
+            },
+            _ => return Err(self.expected("a word after `native`")),
+        };
+        self.bump();
+        let name = self.dotted_name("a name")?;
+        let mut params = Vec::new();
+        let mut ty = None;
+        match what {
+            NativeKind::Component | NativeKind::Vanilla | NativeKind::Fn => {
+                params = self.params("after the name")?;
+                if self.eat(Punct::Arrow) {
+                    ty = Some(self.ty()?);
+                }
+            }
+            NativeKind::Let | NativeKind::Placement => {
+                self.expect(Punct::Colon, "and a type")?;
+                ty = Some(self.ty()?);
+            }
+            NativeKind::ElementKind | NativeKind::Type => {}
+        }
+        let end = self.expect(Punct::Semi, "after the native declaration")?;
+        Ok(NativeDecl {
+            id: self.id(),
+            what,
+            name,
+            params,
+            ty,
+            span: start.to(end),
+        })
     }
 
     fn import(&mut self) -> PResult<Import> {

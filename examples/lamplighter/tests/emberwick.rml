@@ -2,6 +2,8 @@
 
 import "../lib/lamplight.rml";
 import "../areas/emberwick.rml";
+// Emberwick's gate and Mira talk about the main quest (#the_road_dark), which the map declares.
+import "../map.rml";
 
 test "Biscuit's reward: emeralds for everyone, cookies for the finder" {
     <emberwick/>
@@ -19,8 +21,8 @@ test "Biscuit's reward: emeralds for everyone, cookies for the finder" {
     b.talk(#pip);
 
     assert(#biscuit.done);
-    assert(a.count(emerald) == 3 && b.count(emerald) == 3);   // share="each"
-    assert(b.count(cookie) == 6 && a.count(cookie) == 0);     // share="one": the finisher
+    assert(a.count("emerald") == 3 && b.count("emerald") == 3);   // share="each"
+    assert(b.count("cookie") == 6 && a.count("cookie") == 0);     // share="one": the finisher
 }
 
 test "the cat stays hidden until Pip asks" {

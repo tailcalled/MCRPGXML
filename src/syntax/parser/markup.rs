@@ -149,7 +149,7 @@ impl Parser<'_, '_> {
     /// Returns the name and its text as written. A colon prefix other than a registry
     /// (`<lamp:wayshrine/>`) is an error, reported if `report`, and read as `lamp.wayshrine`.
     fn tag_name(&mut self, what: &str, report: bool) -> PResult<(TagName, String)> {
-        let first = self.ident(what)?;
+        let first = self.markup_ident(what)?;
         if !(self.at(Punct::Colon) && self.is_ident_at(1)) {
             let path = self.dotted_rest(first)?;
             let written = path.text();
@@ -164,7 +164,7 @@ impl Parser<'_, '_> {
             ));
         }
         self.bump(); // `:`
-        let second = self.ident(what)?;
+        let second = self.markup_ident(what)?;
         let path = self.dotted_rest(second)?;
         let span = first.span.to(path.span);
         let written = format!("{}:{}", first.name, path.text());
@@ -220,7 +220,7 @@ impl Parser<'_, '_> {
         let mut parts = vec![first];
         while self.at(Punct::Dot) && self.is_ident_at(1) {
             self.bump();
-            parts.push(self.ident("a name after `.`")?);
+            parts.push(self.markup_ident("a name after `.`")?);
         }
         let span = parts[0].span.to(parts[parts.len() - 1].span);
         Ok(DottedName { parts, span })
@@ -245,17 +245,17 @@ impl Parser<'_, '_> {
 
     /// `name`, `palette.roof` or `on:use`, then `="text"`, `={expr}` or nothing (a flag).
     fn attr(&mut self, tag: &str) -> PResult<Attr> {
-        let first = self.ident("an attribute name")?;
+        let first = self.markup_ident("an attribute name")?;
         let mut prefix = None;
         let mut path = vec![first];
         loop {
             if self.at(Punct::Colon) && prefix.is_none() && path.len() == 1 && self.is_ident_at(1) {
                 self.bump();
                 prefix = path.pop();
-                path.push(self.ident("an attribute name after `:`")?);
+                path.push(self.markup_ident("an attribute name after `:`")?);
             } else if self.at(Punct::Dot) && self.is_ident_at(1) {
                 self.bump();
-                path.push(self.ident("an attribute name after `.`")?);
+                path.push(self.markup_ident("an attribute name after `.`")?);
             } else {
                 break;
             }

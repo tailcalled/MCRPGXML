@@ -14,7 +14,7 @@
 //!   the expected type and on what the first segment of a dotted name is, so the parser doesn't
 //!   guess.
 
-use super::lexer::DurationUnit;
+use super::lexer::DurationLit;
 use super::source::{FileId, Span};
 
 /// Identifies a node within one file: `(FileId, NodeId)` is unique in a program.
@@ -119,6 +119,42 @@ pub enum Item {
     Style(StyleDecl),
     Enum(EnumDecl),
     Test(TestDecl),
+    /// `native ...;`: a built-in's signature. Only the checker's prelude may declare these.
+    Native(NativeDecl),
+}
+
+/// What a `native` declaration declares.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NativeKind {
+    /// `native component room(params) -> Room;`: a native element.
+    Component,
+    /// `native vanilla block(params) -> Prop;`: the signature shared by every vanilla id of
+    /// one registry (`block`, `item` or `entity`).
+    Vanilla,
+    /// `native fn sound(params);` or a method `native fn Party.say(line: text);`.
+    Fn,
+    /// `native let party: Party;` or a field `native let Entity.health: int;`.
+    Let,
+    /// `native placement side: Side;`: a placement property, allowed on every element.
+    Placement,
+    /// `native kind Room;`: an element kind.
+    ElementKind,
+    /// `native type Party;`: an opaque built-in type.
+    Type,
+}
+
+/// `native <what> name[(params)] [-> T | : T];`
+#[derive(Clone, PartialEq, Debug)]
+pub struct NativeDecl {
+    pub id: NodeId,
+    pub what: NativeKind,
+    /// `sound`, or `Party.say` for a method / field of a built-in type.
+    pub name: DottedName,
+    /// For components, vanilla signatures and functions.
+    pub params: Vec<Param>,
+    /// The kind (`-> Room`), the return type (`-> bool`), or the value type (`: Party`).
+    pub ty: Option<Type>,
+    pub span: Span,
 }
 
 /// `import "path" [as ns];`
@@ -565,8 +601,8 @@ pub enum ExprKind {
     Int(i64),
     /// As written, e.g. `"0.15"`.
     Real(String),
-    /// The number as written and its unit: `2s`, `10t`.
-    Duration(String, DurationUnit),
+    /// `2s`, `10t`, `1m30s`: as written, and its length in ticks.
+    Duration(DurationLit),
     /// `7x7`
     Size(i64, i64),
     Str(StrLit),
@@ -610,8 +646,7 @@ impl Expr {
         match &self.kind {
             Int(n) => n.to_string(),
             Real(r) => r.clone(),
-            Duration(n, DurationUnit::Seconds) => format!("{n}s"),
-            Duration(n, DurationUnit::Ticks) => format!("{n}t"),
+            Duration(d) => d.text.clone(),
             Size(w, d) => format!("{w}x{d}"),
             Str(s) => {
                 let parts: Vec<String> = s

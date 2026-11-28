@@ -1,0 +1,1709 @@
+//! Expressions and statements: bidirectional checking with an expected type.
+//!
+//! `check_expr(e, Some(T))` checks `e` against `T` and reports a mismatch; the expected type
+//! also flows into literals: a string literal becomes an enum value, a registry id or an event
+//! name where one is expected (validated, recorded as a [`Conversion`]), `none` needs an
+//! expected `T?`, `[]` takes its element type, and an element value (`<murk_shade/>`)
+//! resolves its tag by it. Inside an operator the expected type is only a *hint* (`synth`),
+//! so `choice == "bell"` adapts `"bell"` to `choice`'s enum without reporting anything twice.
+//!
+//! Names are looked up innermost first: locals, then the component's params, state, refs and
+//! functions, then declarations (own file, plain imports, prelude), then built-in values. A
+//! dotted name's first segment decides what it is (LANGUAGE.md §7): an import alias
+//! (`lamp.hollowmere`), an enum (`Ending.bell`), a property namespace (`palette.wall`), or a
+//! value whose member follows (`shrine.lamp`).
+
+use std::collections::BTreeMap;
+
+use super::env::{DeclRef, FnSig, Origin};
+use super::suggest;
+use super::types::*;
+use super::{CallInfo, Checker, Conversion, NameRef, TagTarget};
+use crate::syntax::ast::{
+    self, AssignOp, BinOp, Expr, ExprKind, Ident, Item, Member, Node, Speaker, StmtKind, StrLit,
+    StrPart, UnOp,
+};
+use crate::syntax::diag::Diagnostic;
+use crate::syntax::source::{FileId, Span};
+use crate::version::registries::RegistryKind;
+
+#[derive(Clone, Debug)]
+struct Local {
+    ty: Ty,
+    mutable: bool,
+}
+
+/// Where an expression is: whose script, which locals, what `return` expects.
+pub(super) struct Scope {
+    pub owner: Option<CompId>,
+    pub file: FileId,
+    pub in_test: bool,
+    /// The enclosing function's return type (`None` outside functions).
+    pub ret: Option<Ty>,
+    frames: Vec<BTreeMap<String, Local>>,
+}
+
+impl Scope {
+    pub fn new(owner: Option<CompId>, file: FileId, in_test: bool) -> Scope {
+        Scope {
+            owner,
+            file,
+            in_test,
+            ret: None,
+            frames: vec![BTreeMap::new()],
+        }
+    }
+
+    pub fn push(&mut self) {
+        self.frames.push(BTreeMap::new());
+    }
+
+    pub fn pop(&mut self) {
+        self.frames.pop();
+    }
+
+    pub fn define(&mut self, name: &str, ty: Ty, mutable: bool) {
+        if let Some(f) = self.frames.last_mut() {
+            f.insert(name.to_string(), Local { ty, mutable });
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<&Local> {
+        self.frames.iter().rev().find_map(|f| f.get(name))
+    }
+
+    fn local_names(&self) -> Vec<String> {
+        self.frames.iter().flat_map(|f| f.keys().cloned()).collect()
+    }
+}
+
+/// The names of a dotted path `a.b.c` written as plain names (no calls, ids or indexing).
+fn static_path(e: &Expr) -> Option<Vec<&Ident>> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(vec![n]),
+        ExprKind::Member(base, m) => {
+            let mut p = static_path(base)?;
+            p.push(m);
+            Some(p)
+        }
+        _ => None,
+    }
+}
+
+fn is_numeric(t: &Ty) -> bool {
+    matches!(t, Ty::Int | Ty::Real)
+}
+
+/// Values that can be written into text (`"{lamps_lit} of 4"`).
+fn printable(t: &Ty) -> bool {
+    match t {
+        Ty::Int | Ty::Real | Ty::Bool | Ty::Text | Ty::Duration | Ty::Enum(_) | Ty::Id(_) => true,
+        Ty::Opt(t) => printable(t),
+        t => t.is_lenient(),
+    }
+}
+
+impl<'a> Checker<'a> {
+    // ===================== entry: pass 4b =====================
+
+    pub(super) fn check_all_scripts(&mut self) {
+        let nfiles = self.prog.files.len();
+        let mut prop_i = 0usize;
+        for f in 0..nfiles {
+            let file = FileId(f as u32);
+            for item in &self.file(file).items {
+                match item {
+                    Item::Property(p) => {
+                        let ty = self.env.props[prop_i].ty.clone();
+                        prop_i += 1;
+                        let mut sc = Scope::new(None, file, false);
+                        self.check_expr(&mut sc, &p.default, Some(&ty));
+                    }
+                    Item::Style(s) => self.check_style(file, s),
+                    _ => {}
+                }
+            }
+        }
+        for c in self.user_comps() {
+            self.check_comp_script(c);
+        }
+        for n in &self.prog.files[self.prelude.0 as usize].items {
+            // Defaults of native params (e.g. `difficulty: Difficulty = Difficulty.normal`).
+            if let Item::Native(n) = n {
+                let mut sc = Scope::new(None, self.prelude, false);
+                for p in &n.params {
+                    if let Some(d) = &p.default {
+                        let ty = self.tables[self.prelude.0 as usize]
+                            .types
+                            .get(&p.ty.id)
+                            .cloned()
+                            .unwrap_or(Ty::Unknown);
+                        self.check_expr(&mut sc, d, Some(&ty));
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_style(&mut self, file: FileId, s: &'a ast::StyleDecl) {
+        if let Some(base) = &s.extends {
+            let parts = &base.parts;
+            let found = if parts.len() == 1 {
+                match self.lookup_decl(file, &parts[0].name, |d| matches!(d, DeclRef::Style(_))) {
+                    Ok(d) => d,
+                    Err(c) => {
+                        self.report_ambiguous(base.span, &parts[0].name, &c);
+                        return;
+                    }
+                }
+            } else {
+                self.env.scopes[file.0 as usize]
+                    .aliases
+                    .get(&parts[0].name)
+                    .copied()
+                    .and_then(|(t, _)| {
+                        self.lookup_own(t, &parts[1].name, |d| matches!(d, DeclRef::Style(_)))
+                    })
+            };
+            if found.is_none() {
+                let names = self.visible_names(file, |d| matches!(d, DeclRef::Style(_)));
+                let mut d =
+                    Diagnostic::error(base.span, format!("unknown style `{}`", base.text()));
+                if let Some(x) =
+                    suggest::did_you_mean(&base.text(), names.iter().map(String::as_str))
+                {
+                    d = d.note(x);
+                }
+                self.error(d.note(format!("styles here: {}", suggest::list(&names, 20))));
+            }
+        }
+        let mut seen: BTreeMap<String, Span> = BTreeMap::new();
+        for e in &s.entries {
+            let key = e.key.text();
+            if let Some(prev) = seen.get(&key) {
+                let prev = *prev;
+                self.error(
+                    Diagnostic::error(
+                        e.key.span,
+                        format!("`{key}` is set twice in style `{}`", s.name.name),
+                    )
+                    .label(prev, "first set here"),
+                );
+            }
+            seen.insert(key.clone(), e.key.span);
+            let mut sc = Scope::new(None, file, false);
+            let ty = self.property_by_name(file, &key, e.key.span);
+            self.check_expr(&mut sc, &e.value, Some(&ty));
+        }
+    }
+
+    /// A property named in a style or read as `palette.wall`: its type, a placeholder warning
+    /// for an undefined one, or an error for a near-miss.
+    fn property_by_name(&mut self, file: FileId, key: &str, span: Span) -> Ty {
+        match self.lookup_decl(file, key, |d| matches!(d, DeclRef::Prop(_))) {
+            Ok(Some(DeclRef::Prop(p))) => return self.env.props[p.0 as usize].ty.clone(),
+            Err(c) => {
+                self.report_ambiguous(span, key, &c);
+                return Ty::Error;
+            }
+            _ => {}
+        }
+        let names = self.visible_names(file, |d| matches!(d, DeclRef::Prop(_)));
+        if let Some(near) = suggest::nearest(key, names.iter().map(String::as_str)) {
+            self.error(
+                Diagnostic::error(span, format!("unknown property `{key}`"))
+                    .note(format!("did you mean `{near}`?")),
+            );
+            return Ty::Error;
+        }
+        self.placeholder(
+            format!("property `{key}`"),
+            span,
+            format!("property `{key}`"),
+        );
+        Ty::Unknown
+    }
+
+    fn comp_ast(&self, c: CompId) -> Option<&'a ast::Item> {
+        let comp = self.env.comp(c);
+        comp.item.map(|i| &self.file(comp.file).items[i])
+    }
+
+    fn check_comp_script(&mut self, c: CompId) {
+        let file = self.env.comp(c).file;
+        match self.comp_ast(c) {
+            Some(Item::Component(comp)) => {
+                let mut sc = Scope::new(Some(c), file, false);
+                for (i, p) in comp.params.iter().enumerate() {
+                    if let Some(d) = &p.default {
+                        let ty = self
+                            .env
+                            .comp(c)
+                            .params
+                            .get(i)
+                            .map(|p| p.ty.clone())
+                            .unwrap_or(Ty::Error);
+                        self.check_expr(&mut sc, d, Some(&ty));
+                    }
+                }
+                for m in &comp.members {
+                    match m {
+                        Member::State(s) => {
+                            let ty = self
+                                .env
+                                .comp(c)
+                                .states
+                                .get(&s.name.name)
+                                .map(|s| s.ty.clone());
+                            let ty = ty.unwrap_or(Ty::Error);
+                            self.check_expr(&mut sc, &s.init, Some(&ty));
+                        }
+                        Member::Fn(f) => {
+                            let Some(sig) = self
+                                .env
+                                .comp(c)
+                                .fns
+                                .get(&f.name.name)
+                                .map(|f| f.sig.clone())
+                            else {
+                                continue;
+                            };
+                            let mut fsc = Scope::new(Some(c), file, false);
+                            fsc.ret = Some(sig.ret.clone());
+                            for p in &sig.params {
+                                fsc.define(&p.name, p.ty.clone(), true);
+                            }
+                            for (i, p) in f.params.iter().enumerate() {
+                                if let Some(d) = &p.default {
+                                    let ty = sig
+                                        .params
+                                        .get(i)
+                                        .map(|p| p.ty.clone())
+                                        .unwrap_or(Ty::Error);
+                                    self.check_expr(&mut fsc, d, Some(&ty));
+                                }
+                            }
+                            self.check_block(&mut fsc, &f.body);
+                        }
+                        Member::On(o) => {
+                            let params = self
+                                .env
+                                .comp(c)
+                                .ons
+                                .iter()
+                                .find(|x| x.span == o.event.span)
+                                .map(|x| x.params.clone())
+                                .unwrap_or_default();
+                            let mut fsc = Scope::new(Some(c), file, false);
+                            fsc.ret = Some(Ty::Unit);
+                            for p in &params {
+                                fsc.define(&p.name, p.ty.clone(), true);
+                            }
+                            self.check_block(&mut fsc, &o.body);
+                        }
+                        Member::Bubble(_) => {}
+                    }
+                }
+            }
+            Some(Item::Test(t)) => {
+                let mut sc = Scope::new(Some(c), file, true);
+                sc.ret = Some(Ty::Unit);
+                self.check_block(&mut sc, &t.body);
+            }
+            _ => {}
+        }
+    }
+
+    // ===================== statements =====================
+
+    pub(super) fn check_block(&mut self, sc: &mut Scope, b: &'a ast::Block) {
+        sc.push();
+        for s in &b.stmts {
+            self.check_stmt(sc, s);
+        }
+        sc.pop();
+    }
+
+    fn check_stmt(&mut self, sc: &mut Scope, s: &'a ast::Stmt) {
+        match &s.kind {
+            StmtKind::Let { name, ty, value } => {
+                let t = match ty {
+                    Some(t) => {
+                        let t = self.resolve_type(t, sc.file);
+                        self.check_expr(sc, value, Some(&t));
+                        t
+                    }
+                    None => {
+                        let t = self.check_expr(sc, value, None);
+                        match t {
+                            Ty::NoneLit => {
+                                self.error(
+                                    Diagnostic::error(value.span, "`none` needs a type here")
+                                        .note(format!("write `let {}: T? = none;`", name.name)),
+                                );
+                                Ty::Error
+                            }
+                            Ty::Unit => {
+                                self.error(Diagnostic::error(
+                                    value.span,
+                                    "this call returns nothing, so there is no value to bind",
+                                ));
+                                Ty::Error
+                            }
+                            t => t,
+                        }
+                    }
+                };
+                sc.define(&name.name, t, true);
+            }
+            StmtKind::Assign { target, op, value } => self.check_assign(sc, target, *op, value),
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
+                for (c, b) in branches {
+                    self.check_expr(sc, c, Some(&Ty::Bool));
+                    self.check_block(sc, b);
+                }
+                if let Some(b) = else_body {
+                    self.check_block(sc, b);
+                }
+            }
+            StmtKind::For { var, iter, body } => {
+                let it = self.check_expr(sc, iter, None);
+                let vt = match it {
+                    Ty::Range => Ty::Int,
+                    Ty::List(t) => *t,
+                    t if t.is_lenient() => Ty::Unknown,
+                    t => {
+                        let shown = self.env.show(&t);
+                        self.error(
+                            Diagnostic::error(
+                                iter.span,
+                                format!("`for` needs a range or a list, found `{shown}`"),
+                            )
+                            .note("e.g. `for i in 0..3 { }` or `for x in -w / 2 ..= w / 2 { }`"),
+                        );
+                        Ty::Error
+                    }
+                };
+                sc.push();
+                sc.define(&var.name, vt, false);
+                self.check_block(sc, body);
+                sc.pop();
+            }
+            StmtKind::While { cond, body } => {
+                self.check_expr(sc, cond, Some(&Ty::Bool));
+                self.check_block(sc, body);
+            }
+            StmtKind::Return(v) => {
+                let ret = sc.ret.clone().unwrap_or(Ty::Unit);
+                match (v, &ret) {
+                    (None, Ty::Unit) => {}
+                    (None, t) => {
+                        let shown = self.env.show(t);
+                        self.error(Diagnostic::error(
+                            s.span,
+                            format!("`return` needs a value (`{shown}`)"),
+                        ));
+                    }
+                    (Some(v), Ty::Unit) => {
+                        self.check_expr(sc, v, None);
+                        self.error(
+                            Diagnostic::error(
+                                v.span,
+                                "this function returns nothing, so `return` takes no value",
+                            )
+                            .note("declare the return type: `fn f() -> T { ... }`"),
+                        );
+                    }
+                    (Some(v), t) => {
+                        let t = t.clone();
+                        self.check_expr(sc, v, Some(&t));
+                    }
+                }
+            }
+            StmtKind::Wait(e) => {
+                self.check_expr(sc, e, Some(&Ty::Duration));
+            }
+            StmtKind::WaitUntil(e) => {
+                self.check_expr(sc, e, Some(&Ty::Bool));
+            }
+            StmtKind::Fork(e) => {
+                self.check_expr(sc, e, None);
+            }
+            StmtKind::Parallel(b) | StmtKind::Cutscene(b) => self.check_block(sc, b),
+            StmtKind::Emit { event, args } => {
+                let mut tys = Vec::new();
+                for a in args.iter().flatten() {
+                    if let Some(n) = &a.name {
+                        self.error(Diagnostic::error(
+                            n.span,
+                            "`emit` takes positional values only",
+                        ));
+                    }
+                    let t = self.check_expr(sc, &a.value, None);
+                    tys.push(t);
+                }
+                if let Some(c) = sc.owner {
+                    if self.env.comp(c).origin == Origin::Test {
+                        self.error(Diagnostic::error(
+                            event.span,
+                            "a test can't `emit`; fire events through `sim` and players",
+                        ));
+                    } else {
+                        self.env.comps[c.0 as usize]
+                            .emits
+                            .push(super::env::EmitInfo {
+                                event: event.name.clone(),
+                                args: tys,
+                                span: event.span,
+                            });
+                    }
+                }
+            }
+            StmtKind::Say { speaker, line } => {
+                match speaker {
+                    Speaker::Ref(id) => {
+                        let t = self.name(sc, id, None);
+                        self.check_speaker(&t, id.span);
+                    }
+                    Speaker::Id(id) => {
+                        let t = self.id_ref(id, None);
+                        self.check_speaker(&t, id.span);
+                    }
+                    Speaker::Name(s) => {
+                        self.check_interpolations(sc, s);
+                    }
+                }
+                self.check_expr(sc, line, Some(&Ty::Text));
+            }
+            StmtKind::Choose(opts) => {
+                for o in opts {
+                    self.check_interpolations(sc, &o.text);
+                    if let Some(c) = &o.cond {
+                        self.check_expr(sc, c, Some(&Ty::Bool));
+                    }
+                    self.check_block(sc, &o.body);
+                }
+            }
+            StmtKind::Expr(e) => {
+                self.check_expr(sc, e, None);
+                if !matches!(e.kind, ExprKind::Call(..) | ExprKind::Error) {
+                    self.error(
+                        Diagnostic::error(e.span, "this expression does nothing as a statement")
+                            .note("a statement is a call, an assignment (`x = v;`), `let`, `if`, `for`, `while`, `wait`, `emit`, a dialogue line..."),
+                    );
+                }
+            }
+            StmtKind::Error => {}
+        }
+    }
+
+    fn check_speaker(&mut self, t: &Ty, span: Span) {
+        let entity = self.env.kind_named("Entity");
+        if !fits(t, &entity) {
+            let shown = self.env.show(t);
+            self.error(
+                Diagnostic::error(span, format!("a speaker must be an entity, found `{shown}`"))
+                    .note("speakers are refs or ids of entities (`mira: \"...\"`, `#bram: \"...\"`), or a quoted name with no body (`\"Oswin's Echo\": \"...\"`)"),
+            );
+        }
+    }
+
+    fn check_assign(&mut self, sc: &mut Scope, target: &'a Expr, op: AssignOp, value: &'a Expr) {
+        let tt = self.check_expr(sc, target, None);
+        let what = self.tables[sc.file.0 as usize]
+            .names
+            .get(&target.id)
+            .cloned();
+        let ok = match (&target.kind, &what) {
+            (ExprKind::Name(n), Some(NameRef::Local)) => match sc.lookup(&n.name) {
+                Some(l) if l.mutable => true,
+                _ => {
+                    self.error(Diagnostic::error(
+                        target.span,
+                        format!("`{}` is a loop variable and can't be assigned", n.name),
+                    ));
+                    return;
+                }
+            },
+            (_, Some(NameRef::State(..))) => true,
+            (_, Some(NameRef::Placeholder)) => true,
+            (_, Some(NameRef::Param(..))) => {
+                self.error(
+                    Diagnostic::error(target.span, "params can't be assigned")
+                        .note("keep a changing value in `state x: T = param;`"),
+                );
+                return;
+            }
+            _ if tt.is_lenient() => true,
+            _ => false,
+        };
+        if !ok {
+            self.error(
+                Diagnostic::error(target.span, "this can't be assigned")
+                    .note("only `state` and `let` variables can be assigned"),
+            );
+            return;
+        }
+        match op {
+            AssignOp::Set => {
+                self.check_expr(sc, value, Some(&tt));
+            }
+            AssignOp::Add | AssignOp::Sub => {
+                if !(is_numeric(&tt) || tt == Ty::Duration || tt.is_lenient()) {
+                    let shown = self.env.show(&tt);
+                    self.error(Diagnostic::error(
+                        target.span,
+                        format!("`+=`/`-=` need a number or a duration, found `{shown}`"),
+                    ));
+                    return;
+                }
+                self.check_expr(sc, value, Some(&tt));
+            }
+        }
+    }
+
+    // ===================== expressions =====================
+
+    /// Checks `e`, against `exp` if given (reporting a mismatch). Records its type.
+    pub(super) fn check_expr(&mut self, sc: &mut Scope, e: &'a Expr, exp: Option<&Ty>) -> Ty {
+        let t = self.synth(sc, e, exp);
+        if let Some(x) = exp {
+            self.report_mismatch(&t, x, e.span, "this value");
+            if t == Ty::Int
+                && !x.alternatives().contains(&&Ty::Int)
+                && x.alternatives().contains(&&Ty::Real)
+            {
+                self.tab(sc.file)
+                    .conversions
+                    .insert(e.id, Conversion::IntToReal);
+            }
+        }
+        self.tab(sc.file).expr_types.insert(e.id, t.clone());
+        t
+    }
+
+    /// Synthesises a type using `hint` for literals, without reporting a mismatch; records it.
+    fn synth_rec(&mut self, sc: &mut Scope, e: &'a Expr, hint: Option<&Ty>) -> Ty {
+        let t = self.synth(sc, e, hint);
+        self.tab(sc.file).expr_types.insert(e.id, t.clone());
+        t
+    }
+
+    /// Reports `found` not fitting `expected`. Returns whether it fit.
+    pub(super) fn report_mismatch(
+        &mut self,
+        found: &Ty,
+        expected: &Ty,
+        span: Span,
+        what: &str,
+    ) -> bool {
+        if fits(found, expected) {
+            return true;
+        }
+        let mut d = Diagnostic::error(
+            span,
+            format!(
+                "expected `{}`, found {what} of type `{}`",
+                self.env.show(expected),
+                self.env.show(found)
+            ),
+        );
+        match (found, expected) {
+            (Ty::Real, Ty::Int) => d = d.note("a `real` never becomes an `int` implicitly"),
+            (Ty::NoneLit, _) => d = d.note("`none` only fits an optional type (`T?`)"),
+            (_, Ty::Enum(e)) => {
+                let en = &self.env.enums[e.0 as usize];
+                d = d.note(format!(
+                    "write `{}.variant` or a string literal; variants: {}",
+                    en.name,
+                    suggest::list(&en.variants, 20)
+                ));
+            }
+            (_, Ty::Id(r)) => {
+                d = d.note(format!(
+                    "a `{}` is a string literal naming a vanilla {} (`\"...\"`)",
+                    super::env::id_type_name(*r),
+                    r.noun()
+                ))
+            }
+            _ => {}
+        }
+        self.error(d);
+        false
+    }
+
+    fn synth(&mut self, sc: &mut Scope, e: &'a Expr, hint: Option<&Ty>) -> Ty {
+        match &e.kind {
+            ExprKind::Int(n) => {
+                if *n > i32::MAX as i64 {
+                    self.error(Diagnostic::error(
+                        e.span,
+                        format!("{n} is too large for an `int` (32-bit)"),
+                    ));
+                    return Ty::Error;
+                }
+                Ty::Int
+            }
+            ExprKind::Real(r) => {
+                let decimals = r.split_once('.').map(|(_, f)| f.len()).unwrap_or(0);
+                if decimals > 2 {
+                    self.error(
+                        Diagnostic::error(e.span, format!("`{r}` has more than two decimals"))
+                            .note("`real` is fixed-point with two decimals (0.01 steps)"),
+                    );
+                    return Ty::Error;
+                }
+                let whole: f64 = r.parse().unwrap_or(0.0);
+                if whole > 21_000_000.0 {
+                    self.error(Diagnostic::error(
+                        e.span,
+                        format!("`{r}` is too large for a `real` (about ±21 million)"),
+                    ));
+                    return Ty::Error;
+                }
+                Ty::Real
+            }
+            ExprKind::Duration(_) => Ty::Duration,
+            ExprKind::Size(..) => Ty::Size,
+            ExprKind::Str(s) => self.check_str(sc, s, hint, e.id),
+            ExprKind::Bool(_) => Ty::Bool,
+            ExprKind::None => Ty::NoneLit,
+            ExprKind::Name(n) => self.name(sc, n, Some(e.id)),
+            ExprKind::Id(n) => self.id_ref(n, Some((sc.file, e.id))),
+            ExprKind::List(xs) => {
+                let elem_hint = match hint {
+                    Some(Ty::List(t)) => Some((**t).clone()),
+                    Some(Ty::Union(ts)) => ts.iter().find_map(|t| match t {
+                        Ty::List(t) => Some((**t).clone()),
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                if let Some(h) = &elem_hint {
+                    for x in xs {
+                        self.check_expr(sc, x, Some(h));
+                    }
+                    return Ty::List(Box::new(h.clone()));
+                }
+                let mut t = Ty::Unknown;
+                for x in xs {
+                    let xt = self.synth_rec(sc, x, None);
+                    match join(&t, &xt) {
+                        Some(j) => t = j,
+                        None => {
+                            let (a, b) = (self.env.show(&t), self.env.show(&xt));
+                            self.error(Diagnostic::error(
+                                x.span,
+                                format!("list items have different types: `{a}` and `{b}`"),
+                            ));
+                            return Ty::Error;
+                        }
+                    }
+                }
+                Ty::List(Box::new(t))
+            }
+            ExprKind::Paren(x) => self.synth_rec(sc, x, hint),
+            ExprKind::Member(base, m) => self.member_expr(sc, e, base, m),
+            ExprKind::Call(callee, args) => self.call(sc, e, callee, args),
+            ExprKind::If(c, a, b) => {
+                self.check_expr(sc, c, Some(&Ty::Bool));
+                let ta = self.synth_rec(sc, a, hint);
+                let tb = self.synth_rec(sc, b, hint);
+                self.join_or_report(&ta, &tb, e.span, "the branches of this `if`")
+            }
+            ExprKind::Element(el) => self.element_value(sc, el, hint),
+            ExprKind::Range { lo, hi, .. } => {
+                self.check_expr(sc, lo, Some(&Ty::Int));
+                self.check_expr(sc, hi, Some(&Ty::Int));
+                Ty::Range
+            }
+            ExprKind::Unary(UnOp::Not, x) => {
+                self.check_expr(sc, x, Some(&Ty::Bool));
+                Ty::Bool
+            }
+            ExprKind::Unary(UnOp::Neg, x) => {
+                let t = self.synth_rec(sc, x, hint);
+                if !(is_numeric(&t) || t == Ty::Duration || t.is_lenient()) {
+                    let shown = self.env.show(&t);
+                    self.error(Diagnostic::error(
+                        e.span,
+                        format!("`-` needs a number, found `{shown}`"),
+                    ));
+                    return Ty::Error;
+                }
+                t
+            }
+            ExprKind::Binary(op, a, b) => self.binary(sc, e, *op, a, b, hint),
+            ExprKind::Choice(xs) => {
+                let mut t = Ty::Unknown;
+                for x in xs {
+                    let xt = self.synth_rec(sc, x, hint);
+                    t = self.join_or_report(&t, &xt, x.span, "the alternatives of this `|`");
+                }
+                t
+            }
+            ExprKind::Error => Ty::Error,
+        }
+    }
+
+    fn join_or_report(&mut self, a: &Ty, b: &Ty, span: Span, what: &str) -> Ty {
+        match join(a, b) {
+            Some(t) => t,
+            None => {
+                let (x, y) = (self.env.show(a), self.env.show(b));
+                self.error(Diagnostic::error(
+                    span,
+                    format!("{what} have different types: `{x}` and `{y}`"),
+                ));
+                Ty::Error
+            }
+        }
+    }
+
+    fn binary(
+        &mut self,
+        sc: &mut Scope,
+        e: &'a Expr,
+        op: BinOp,
+        a: &'a Expr,
+        b: &'a Expr,
+        hint: Option<&Ty>,
+    ) -> Ty {
+        use BinOp::*;
+        match op {
+            And | Or => {
+                self.check_expr(sc, a, Some(&Ty::Bool));
+                self.check_expr(sc, b, Some(&Ty::Bool));
+                Ty::Bool
+            }
+            Eq | Ne => {
+                // A string literal on the left adapts to the right side's type, and vice versa.
+                let (ta, tb) = if matches!(a.kind, ExprKind::Str(_)) {
+                    let tb = self.synth_rec(sc, b, None);
+                    (self.synth_rec(sc, a, Some(&tb)), tb)
+                } else {
+                    let ta = self.synth_rec(sc, a, None);
+                    let tb = self.synth_rec(sc, b, Some(&ta));
+                    (ta, tb)
+                };
+                if !(fits(&ta, &tb) || fits(&tb, &ta)) {
+                    let (x, y) = (self.env.show(&ta), self.env.show(&tb));
+                    self.error(Diagnostic::error(
+                        e.span,
+                        format!("can't compare `{x}` with `{y}`"),
+                    ));
+                }
+                Ty::Bool
+            }
+            Lt | Le | Gt | Ge => {
+                let ta = self.synth_rec(sc, a, None);
+                let tb = self.synth_rec(sc, b, Some(&ta));
+                let ok = (is_numeric(&ta) && is_numeric(&tb))
+                    || (ta == Ty::Duration && tb == Ty::Duration)
+                    || ta.is_lenient()
+                    || tb.is_lenient();
+                if !ok {
+                    let (x, y) = (self.env.show(&ta), self.env.show(&tb));
+                    self.error(Diagnostic::error(
+                        e.span,
+                        format!(
+                            "`{}` needs two numbers or two durations, found `{x}` and `{y}`",
+                            op.text()
+                        ),
+                    ));
+                }
+                self.widen(sc.file, a, &ta, b, &tb);
+                Ty::Bool
+            }
+            Add | Sub | Mul | Div | Rem | Random => {
+                let num_hint = hint.filter(|h| is_numeric(h) || **h == Ty::Duration);
+                let ta = self.synth_rec(sc, a, num_hint);
+                let tb = self.synth_rec(sc, b, num_hint);
+                if ta.is_lenient() || tb.is_lenient() {
+                    return if ta.is_lenient() { tb } else { ta };
+                }
+                let t = match (op, &ta, &tb) {
+                    (_, Ty::Int, Ty::Int) => Some(Ty::Int),
+                    (Rem, _, _) => None,
+                    (_, x, y) if is_numeric(x) && is_numeric(y) => {
+                        self.widen(sc.file, a, &ta, b, &tb);
+                        Some(Ty::Real)
+                    }
+                    (Add | Sub | Random, Ty::Duration, Ty::Duration) => Some(Ty::Duration),
+                    (Add, Ty::Text, Ty::Text) => Some(Ty::Text),
+                    (Mul, x, Ty::Duration) if is_numeric(x) => Some(Ty::Duration),
+                    (Mul | Div, Ty::Duration, y) if is_numeric(y) => Some(Ty::Duration),
+                    _ => None,
+                };
+                match t {
+                    Some(t) => t,
+                    None => {
+                        let (x, y) = (self.env.show(&ta), self.env.show(&tb));
+                        let allowed = match op {
+                            Rem => "`%` works on two ints",
+                            Random => "`~` picks between two numbers or two durations",
+                            Add => "`+` adds numbers or durations, or joins text",
+                            Mul => "`*` multiplies numbers, or a duration by a number",
+                            Div => "`/` divides numbers, or a duration by a number",
+                            _ => "`-` subtracts numbers or durations",
+                        };
+                        self.error(
+                            Diagnostic::error(
+                                e.span,
+                                format!("`{}` can't combine `{x}` and `{y}`", op.text()),
+                            )
+                            .note(allowed),
+                        );
+                        Ty::Error
+                    }
+                }
+            }
+        }
+    }
+
+    /// In mixed `int`/`real` arithmetic the int side is widened: record it.
+    fn widen(&mut self, file: FileId, a: &Expr, ta: &Ty, b: &Expr, tb: &Ty) {
+        if *ta == Ty::Int && *tb == Ty::Real {
+            self.tab(file)
+                .conversions
+                .insert(a.id, Conversion::IntToReal);
+        }
+        if *ta == Ty::Real && *tb == Ty::Int {
+            self.tab(file)
+                .conversions
+                .insert(b.id, Conversion::IntToReal);
+        }
+    }
+
+    // ===================== strings =====================
+
+    pub(super) fn check_interpolations(&mut self, sc: &mut Scope, s: &'a StrLit) {
+        for p in &s.parts {
+            if let StrPart::Expr(x) = p {
+                let t = self.check_expr(sc, x, None);
+                if !printable(&t) {
+                    let shown = self.env.show(&t);
+                    self.error(
+                        Diagnostic::error(
+                            x.span,
+                            format!("a `{shown}` can't be written into text"),
+                        )
+                        .note("interpolate numbers, durations, bools, text, enum values or ids"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// A string literal: text, or (where expected) an enum value, a registry id or an event.
+    /// `key` is the node the conversion is recorded under (the expression or attribute).
+    pub(super) fn check_str(
+        &mut self,
+        sc: &mut Scope,
+        s: &'a StrLit,
+        hint: Option<&Ty>,
+        key: ast::NodeId,
+    ) -> Ty {
+        self.check_interpolations(sc, s);
+        let Some(hint) = hint else { return Ty::Text };
+        let alts = hint.alternatives();
+        if alts.iter().any(|t| matches!(t, Ty::Text) || t.is_lenient()) {
+            return Ty::Text;
+        }
+        let adaptable: Vec<Ty> = alts
+            .iter()
+            .filter(|t| matches!(t, Ty::Enum(_) | Ty::Id(_) | Ty::Event))
+            .map(|t| (*t).clone())
+            .collect();
+        if adaptable.is_empty() {
+            return Ty::Text;
+        }
+        let Some(text) = s.as_plain() else {
+            let shown = self.env.show(&adaptable[0]);
+            self.error(
+                Diagnostic::error(
+                    s.span,
+                    format!("a `{shown}` must be a plain string, without `{{...}}`"),
+                )
+                .note("ids and enum values are checked at compile time, so they can't be computed"),
+            );
+            return Ty::Error;
+        };
+        // The first alternative the text is valid for wins; otherwise report against the first.
+        for t in &adaptable {
+            if let Some(conv) = self.adapt_str(&text, t, s.span, false) {
+                self.tab(sc.file).conversions.insert(key, conv);
+                return t.clone();
+            }
+        }
+        self.adapt_str(&text, &adaptable[0], s.span, true);
+        Ty::Error
+    }
+
+    fn adapt_str(&mut self, text: &str, t: &Ty, span: Span, report: bool) -> Option<Conversion> {
+        match t {
+            Ty::Enum(e) => {
+                let en = &self.env.enums[e.0 as usize];
+                if let Some(i) = en.variants.iter().position(|v| v == text) {
+                    return Some(Conversion::Enum(*e, i));
+                }
+                if report {
+                    let en = en.clone();
+                    let mut d = Diagnostic::error(
+                        span,
+                        format!("`\"{text}\"` is not a variant of enum `{}`", en.name),
+                    );
+                    if let Some(s) =
+                        suggest::did_you_mean(text, en.variants.iter().map(String::as_str))
+                    {
+                        d = d.note(s);
+                    }
+                    self.error(d.note(format!(
+                        "variants of `{}`: {}",
+                        en.name,
+                        suggest::list(&en.variants, 30)
+                    )));
+                }
+                None
+            }
+            Ty::Id(r) => {
+                if r.contains(text) {
+                    return Some(Conversion::Registry(*r, r.base_id(text).to_string()));
+                }
+                if report {
+                    let base = r.base_id(text);
+                    let mut d = Diagnostic::error(
+                        span,
+                        format!(
+                            "unknown {} `{base}`: not in the 26.3 `{}` registry",
+                            r.noun(),
+                            r.noun()
+                        ),
+                    );
+                    if let Some(s) = suggest::did_you_mean(base, r.ids().iter().copied()) {
+                        d = d.note(s);
+                    }
+                    if *r != RegistryKind::Block && RegistryKind::Block.contains(base) {
+                        d = d.note(format!(
+                            "`{base}` is a block; a `{}` is expected here",
+                            super::env::id_type_name(*r)
+                        ));
+                    } else if *r == RegistryKind::Block && RegistryKind::Item.contains(base) {
+                        d = d.note(format!("`{base}` is an item, not a block"));
+                    }
+                    self.error(d);
+                }
+                None
+            }
+            Ty::Event => {
+                self.pending_events.push((text.to_string(), span));
+                Some(Conversion::Event(text.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    // ===================== names =====================
+
+    fn record(&mut self, file: FileId, node: Option<ast::NodeId>, r: NameRef) {
+        if let Some(n) = node {
+            self.tab(file).names.insert(n, r);
+        }
+    }
+
+    /// The type of an element reference (a ref's or an id's element).
+    fn element_ty(&self, r: ElementRef) -> Ty {
+        self.tables[r.file.0 as usize]
+            .elements
+            .get(&r.node)
+            .map(|i| i.ty.clone())
+            .unwrap_or(Ty::Error)
+    }
+
+    /// A plain name in an expression.
+    pub(super) fn name(&mut self, sc: &mut Scope, id: &Ident, node: Option<ast::NodeId>) -> Ty {
+        let file = sc.file;
+        let n = id.name.as_str();
+        if let Some(l) = sc.lookup(n) {
+            let t = l.ty.clone();
+            self.record(file, node, NameRef::Local);
+            return t;
+        }
+        if let Some(c) = sc.owner {
+            let comp = self.env.comp(c);
+            if let Some(p) = comp.param(n) {
+                let t = p.ty.clone();
+                self.record(file, node, NameRef::Param(c, n.to_string()));
+                return t;
+            }
+            if let Some(s) = comp.states.get(n) {
+                let t = s.ty.clone();
+                self.record(file, node, NameRef::State(c, n.to_string()));
+                return t;
+            }
+            if let Some(r) = comp.refs.get(n) {
+                let t = self.element_ty(r.el);
+                self.record(file, node, NameRef::Ref(c, n.to_string()));
+                return t;
+            }
+            if comp.fns.contains_key(n) {
+                self.record(file, node, NameRef::Fn(FnRef::User(c, n.to_string())));
+                return Ty::Fn(FnRef::User(c, n.to_string()));
+            }
+        }
+        match self.lookup_decl(file, n, |d| !matches!(d, DeclRef::Enum(_))) {
+            Ok(Some(d)) => return self.decl_value(file, d, id.span, node),
+            Err(c) => {
+                self.report_ambiguous(id.span, n, &c);
+                return Ty::Error;
+            }
+            Ok(None) => {}
+        }
+        if let Ok(Some(DeclRef::Enum(_))) =
+            self.lookup_decl(file, n, |d| matches!(d, DeclRef::Enum(_)))
+        {
+            self.error(
+                Diagnostic::error(id.span, format!("`{n}` is an enum type, not a value"))
+                    .note(format!("write `{n}.variant`")),
+            );
+            return Ty::Error;
+        }
+        if let Some(l) = self.env.native_let(n) {
+            let t = l.ty.clone();
+            if matches!(&t, Ty::Opaque(i) if self.env.opaque[*i as usize] == "Sim") && !sc.in_test {
+                self.error(Diagnostic::error(
+                    id.span,
+                    format!("`{n}` (the simulator) is only available in tests"),
+                ));
+                return Ty::Error;
+            }
+            self.record(file, node, NameRef::Native(n.to_string()));
+            return t;
+        }
+        if let Some(f) = self.env.native_fn(n) {
+            self.record(file, node, NameRef::Fn(FnRef::Native(f)));
+            return Ty::Fn(FnRef::Native(f));
+        }
+        if self.env.scopes[file.0 as usize].aliases.contains_key(n) {
+            self.error(
+                Diagnostic::error(id.span, format!("`{n}` is an import alias, not a value"))
+                    .note(format!("write `{n}.name` for something that file declares")),
+            );
+            return Ty::Error;
+        }
+        // Unknown.
+        let mut cands = sc.local_names();
+        if let Some(c) = sc.owner {
+            let comp = self.env.comp(c);
+            cands.extend(comp.params.iter().map(|p| p.name.clone()));
+            cands.extend(comp.states.keys().cloned());
+            cands.extend(comp.refs.keys().cloned());
+            cands.extend(comp.fns.keys().cloned());
+        }
+        cands.extend(self.visible_names(file, |_| true));
+        cands.extend(
+            self.env
+                .native_lets
+                .iter()
+                .filter(|l| !l.name.contains('.'))
+                .map(|l| l.name.clone()),
+        );
+        cands.extend(
+            self.env
+                .native_fns
+                .iter()
+                .filter(|f| !f.name.contains('.'))
+                .map(|f| f.name.clone()),
+        );
+        let mut d = Diagnostic::error(id.span, format!("unknown name `{n}`"));
+        if let Some(s) = suggest::did_you_mean(n, cands.iter().map(String::as_str)) {
+            d = d.note(s);
+        }
+        if RegistryKind::Item.contains(n) {
+            d = d.note(format!("a vanilla item as a value is a string: `\"{n}\"`"));
+        }
+        self.error(d);
+        Ty::Error
+    }
+
+    /// A top-level declaration used as a value.
+    fn decl_value(
+        &mut self,
+        file: FileId,
+        d: DeclRef,
+        span: Span,
+        node: Option<ast::NodeId>,
+    ) -> Ty {
+        match d {
+            DeclRef::Comp(c) => {
+                let comp = self.env.comp(c);
+                if comp.kind.is_lenient() {
+                    self.record(file, node, NameRef::ItemComponent(c));
+                    return Ty::Unknown;
+                }
+                if self.is_item_kind(&comp.kind) {
+                    self.record(file, node, NameRef::ItemComponent(c));
+                    return Ty::Id(RegistryKind::Item);
+                }
+                let (name, kind) = (comp.name.clone(), self.env.show(&comp.kind));
+                self.error(
+                    Diagnostic::error(span, format!("component `{name}` ({kind}) is not a value"))
+                        .note("only item components are values (as an `ItemType`); place other components in markup, or name a placed one with `ref`/`id`"),
+                );
+                Ty::Error
+            }
+            DeclRef::Style(s) => {
+                self.record(file, node, NameRef::Style(s));
+                Ty::Style
+            }
+            DeclRef::Prop(p) => {
+                self.record(file, node, NameRef::Property(p));
+                self.env.props[p.0 as usize].ty.clone()
+            }
+            DeclRef::Enum(e) => {
+                self.record(file, node, NameRef::Enum(e));
+                Ty::Error
+            }
+        }
+    }
+
+    /// `#id`.
+    pub(super) fn id_ref(&mut self, id: &Ident, node: Option<(FileId, ast::NodeId)>) -> Ty {
+        match self.ids.get(&id.name) {
+            Some((r, _)) => {
+                let r = *r;
+                if let Some((f, n)) = node {
+                    self.tab(f).names.insert(n, NameRef::Id(id.name.clone()));
+                }
+                self.element_ty(r)
+            }
+            None => {
+                let names: Vec<&str> = self.ids.keys().map(String::as_str).collect();
+                let mut d = Diagnostic::error(id.span, format!("unknown id `#{}`", id.name));
+                if let Some(s) = suggest::nearest(&id.name, names.iter().copied()) {
+                    d = d.note(format!("did you mean `#{s}`?"));
+                }
+                self.error(d.note(
+                    "an id is declared on an element in markup: `<cottage id=\"pips_house\"/>`",
+                ));
+                Ty::Error
+            }
+        }
+    }
+
+    /// Whether a plain name is a value here (so a dotted path starting with it is a member).
+    fn is_value_name(&self, sc: &Scope, n: &str) -> bool {
+        if sc.lookup(n).is_some() {
+            return true;
+        }
+        if let Some(c) = sc.owner {
+            let comp = self.env.comp(c);
+            if comp.param(n).is_some()
+                || comp.states.contains_key(n)
+                || comp.refs.contains_key(n)
+                || comp.fns.contains_key(n)
+            {
+                return true;
+            }
+        }
+        if matches!(
+            self.lookup_decl(sc.file, n, |d| matches!(
+                d,
+                DeclRef::Comp(_) | DeclRef::Style(_) | DeclRef::Prop(_)
+            )),
+            Ok(Some(_))
+        ) {
+            return true;
+        }
+        self.env.native_let(n).is_some() || self.env.native_fn(n).is_some()
+    }
+
+    fn member_expr(&mut self, sc: &mut Scope, e: &'a Expr, base: &'a Expr, m: &Ident) -> Ty {
+        if let Some(path) = static_path(e)
+            && !self.is_value_name(sc, &path[0].name)
+            && let Some(t) = self.static_member(sc, e, &path)
+        {
+            return t;
+        }
+        let bt = self.synth_rec(sc, base, None);
+        self.member_of(sc, &bt, m, Some(e.id))
+    }
+
+    /// `alias.x`, `Enum.variant` or `ns.property`, decided by the first segment. `None` if the
+    /// first segment is none of those (then it's an unknown name, reported by the caller).
+    fn static_member(&mut self, sc: &mut Scope, e: &Expr, path: &[&Ident]) -> Option<Ty> {
+        let file = sc.file;
+        let root = path[0].name.as_str();
+        let alias = self.env.scopes[file.0 as usize].aliases.get(root).copied();
+        let en = match self.lookup_decl(file, root, |d| matches!(d, DeclRef::Enum(_))) {
+            Ok(Some(DeclRef::Enum(x))) => Some(x),
+            _ => None,
+        };
+        let ns = self.is_property_namespace(file, root);
+        let meanings: Vec<&str> = [
+            alias.map(|_| "an import alias"),
+            en.map(|_| "an enum"),
+            ns.then_some("a property namespace"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if meanings.len() > 1 {
+            self.error(
+                Diagnostic::error(path[0].span, format!("`{root}` is ambiguous: it is {}", meanings.join(" and ")))
+                    .note("a dotted name's first segment must mean one thing; rename the import alias (`import \"x.rml\" as other;`)"),
+            );
+            return Some(Ty::Error);
+        }
+        let (mut t, rest) = if let Some((target, _)) = alias {
+            self.record(file, Some(e.id), NameRef::Alias(target));
+            let seg = path[1];
+            let d = self.lookup_own(target, &seg.name, |_| true);
+            match d {
+                Some(DeclRef::Enum(x)) => {
+                    let Some(v) = path.get(2) else {
+                        self.error(Diagnostic::error(
+                            seg.span,
+                            format!(
+                                "`{}.{}` is an enum type; write `{0}.{1}.variant`",
+                                root, seg.name
+                            ),
+                        ));
+                        return Some(Ty::Error);
+                    };
+                    (self.variant(file, Some(e.id), x, v), &path[3..])
+                }
+                Some(d) => (self.decl_value(file, d, seg.span, Some(e.id)), &path[2..]),
+                None => {
+                    let names: Vec<String> = self.env.scopes[target.0 as usize]
+                        .own
+                        .keys()
+                        .cloned()
+                        .collect();
+                    let mut d = Diagnostic::error(
+                        seg.span,
+                        format!(
+                            "`{}` declares no `{}`",
+                            self.prog.sources.get(target).path.display(),
+                            seg.name
+                        ),
+                    );
+                    if let Some(s) =
+                        suggest::did_you_mean(&seg.name, names.iter().map(String::as_str))
+                    {
+                        d = d.note(s);
+                    }
+                    self.error(d);
+                    return Some(Ty::Error);
+                }
+            }
+        } else if let Some(x) = en {
+            (self.variant(file, Some(e.id), x, path[1]), &path[2..])
+        } else if ns {
+            // The longest declared property that the path starts with.
+            let mut found = None;
+            for k in (2..=path.len()).rev() {
+                let key = path[..k]
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                if let Ok(Some(DeclRef::Prop(p))) =
+                    self.lookup_decl(file, &key, |d| matches!(d, DeclRef::Prop(_)))
+                {
+                    found = Some((p, k));
+                    break;
+                }
+            }
+            match found {
+                Some((p, k)) => {
+                    self.record(file, Some(e.id), NameRef::Property(p));
+                    (self.env.props[p.0 as usize].ty.clone(), &path[k..])
+                }
+                None => {
+                    let key = format!("{root}.{}", path[1].name);
+                    let span = path[0].span.to(path[1].span);
+                    (self.property_by_name(file, &key, span), &path[2..])
+                }
+            }
+        } else {
+            return None;
+        };
+        for m in rest {
+            t = self.member_of(sc, &t, m, None);
+        }
+        Some(t)
+    }
+
+    fn variant(&mut self, file: FileId, node: Option<ast::NodeId>, en: EnumId, v: &Ident) -> Ty {
+        let info = self.env.enums[en.0 as usize].clone();
+        match info.variants.iter().position(|x| *x == v.name) {
+            Some(i) => {
+                self.record(file, node, NameRef::Variant(en, i));
+                Ty::Enum(en)
+            }
+            None => {
+                let mut d = Diagnostic::error(
+                    v.span,
+                    format!("`{}` is not a variant of enum `{}`", v.name, info.name),
+                );
+                if let Some(s) =
+                    suggest::did_you_mean(&v.name, info.variants.iter().map(String::as_str))
+                {
+                    d = d.note(s);
+                }
+                self.error(d.note(format!(
+                    "variants of `{}`: {}",
+                    info.name,
+                    suggest::list(&info.variants, 30)
+                )));
+                Ty::Error
+            }
+        }
+    }
+
+    /// `base.m` for a value of type `bt`.
+    fn member_of(&mut self, sc: &mut Scope, bt: &Ty, m: &Ident, node: Option<ast::NodeId>) -> Ty {
+        let file = sc.file;
+        let name = m.name.as_str();
+        if bt.is_lenient() {
+            self.record(file, node, NameRef::Placeholder);
+            return Ty::Unknown;
+        }
+        let mut cands: Vec<String> = Vec::new();
+        let mut user_comp = None;
+        if let Ty::Elem(et) = bt {
+            if let Some(c) = et.comp
+                && self.env.comp(c).origin == Origin::User
+            {
+                user_comp = Some(c);
+                let comp = self.env.comp(c).clone();
+                if let Some(f) = comp.fns.get(name) {
+                    if !f.public && !sc.in_test {
+                        self.error(
+                            Diagnostic::error(m.span, format!("`{name}` is not `pub` in component `{}`", comp.name))
+                                .label(f.span, "declared here")
+                                .note("only `pub fn`s can be called from outside a component (tests may reach anything)"),
+                        );
+                        return Ty::Error;
+                    }
+                    self.record(file, node, NameRef::Fn(FnRef::User(c, name.to_string())));
+                    return Ty::Fn(FnRef::User(c, name.to_string()));
+                }
+                let inside = comp
+                    .states
+                    .get(name)
+                    .map(|s| (s.ty.clone(), NameRef::State(c, name.to_string())))
+                    .or_else(|| {
+                        comp.refs
+                            .get(name)
+                            .map(|r| (self.element_ty(r.el), NameRef::Ref(c, name.to_string())))
+                    });
+                if let Some((t, r)) = inside {
+                    if !sc.in_test {
+                        self.error(
+                            Diagnostic::error(m.span, format!("`{name}` is inside component `{}`; only tests can reach it", comp.name))
+                                .note("expose it with a `pub fn` (e.g. `pub fn is_lit() -> bool { return burning; }`)"),
+                        );
+                        return Ty::Error;
+                    }
+                    self.record(file, node, r);
+                    return t;
+                }
+                cands.extend(
+                    comp.fns
+                        .iter()
+                        .filter(|(_, f)| f.public || sc.in_test)
+                        .map(|(n, _)| n.clone()),
+                );
+                if sc.in_test {
+                    cands.extend(comp.states.keys().cloned());
+                    cands.extend(comp.refs.keys().cloned());
+                }
+            }
+            // Quest steps by key: `#biscuit.find`.
+            if let Some(r) = et.el
+                && let Some(step) = self.quest_step(r, name)
+            {
+                self.record(file, node, NameRef::Step(r, name.to_string()));
+                return step;
+            }
+            if let Some(r) = et.el {
+                cands.extend(self.quest_step_keys(r));
+            }
+        }
+        let mut receivers = self.env.receivers(bt);
+        if matches!(bt, Ty::List(_)) {
+            receivers.push("List".into());
+        }
+        for recv in &receivers {
+            let full = format!("{recv}.{name}");
+            if let Some(l) = self.env.native_let(&full) {
+                let t = l.ty.clone();
+                self.record(file, node, NameRef::Native(full));
+                return t;
+            }
+            if let Some(f) = self.env.native_fn(&full) {
+                self.record(file, node, NameRef::Fn(FnRef::Native(f)));
+                return Ty::Fn(FnRef::Native(f));
+            }
+            let prefix = format!("{recv}.");
+            cands.extend(
+                self.env
+                    .native_lets
+                    .iter()
+                    .filter_map(|l| l.name.strip_prefix(&prefix).map(String::from)),
+            );
+            cands.extend(
+                self.env
+                    .native_fns
+                    .iter()
+                    .filter_map(|f| f.name.strip_prefix(&prefix).map(String::from)),
+            );
+        }
+        let shown = self.env.show(bt);
+        if let Some(near) = suggest::nearest(name, cands.iter().map(String::as_str)) {
+            self.error(
+                Diagnostic::error(m.span, format!("`{shown}` has no member `{name}`"))
+                    .note(format!("did you mean `{near}`?")),
+            );
+            return Ty::Error;
+        }
+        if receivers.is_empty() || user_comp.is_some() {
+            cands.sort();
+            let mut d = Diagnostic::error(m.span, format!("`{shown}` has no member `{name}`"));
+            if !cands.is_empty() {
+                d = d.note(format!("its members: {}", suggest::list(&cands, 20)));
+            }
+            self.error(d);
+            return Ty::Error;
+        }
+        // A member of the built-in API that isn't defined yet.
+        let recv = receivers[0].clone();
+        self.placeholder(
+            format!("API `{recv}.{name}`"),
+            m.span,
+            format!("built-in `{recv}.{name}`"),
+        );
+        self.record(file, node, NameRef::Placeholder);
+        Ty::Unknown
+    }
+
+    /// The `<step key="...">` children of a quest element.
+    fn quest_steps(&self, r: ElementRef) -> Vec<(String, &'a ast::Element)> {
+        let Some(el) = self.elements.get(&r).copied() else {
+            return Vec::new();
+        };
+        let is_quest = matches!(
+            self.tables[r.file.0 as usize].elements.get(&r.node).map(|i| &i.target),
+            Some(TagTarget::Native(n)) if self.env.comp(*n).name == "quest"
+        );
+        if !is_quest {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut stack: Vec<&'a Node> = el.children.iter().collect();
+        while let Some(n) = stack.pop() {
+            match n {
+                Node::Element(c) => {
+                    let is_step = matches!(
+                        self.tables[r.file.0 as usize].elements.get(&c.id).map(|i| &i.target),
+                        Some(TagTarget::Native(s)) if self.env.comp(*s).name == "step"
+                    );
+                    if is_step
+                        && let Some(k) = c.attrs.iter().find(|a| a.name.text() == "key")
+                        && let ast::AttrValue::Str(s) = &k.value
+                        && let Some(key) = s.as_plain()
+                    {
+                        out.push((key, c));
+                    }
+                }
+                Node::For(f) => stack.extend(f.body.iter()),
+                Node::If(i) => {
+                    for (_, b) in &i.branches {
+                        stack.extend(b.iter());
+                    }
+                    stack.extend(i.else_body.iter().flatten());
+                }
+                _ => {}
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    fn quest_step_keys(&self, r: ElementRef) -> Vec<String> {
+        self.quest_steps(r).into_iter().map(|(k, _)| k).collect()
+    }
+
+    fn quest_step(&self, r: ElementRef, key: &str) -> Option<Ty> {
+        let (_, el) = self.quest_steps(r).into_iter().find(|(k, _)| k == key)?;
+        Some(self.element_ty(ElementRef {
+            file: r.file,
+            node: el.id,
+        }))
+    }
+
+    // ===================== calls =====================
+
+    pub(super) fn sig_of(&self, f: &FnRef) -> Option<FnSig> {
+        match f {
+            FnRef::User(c, n) => self.env.comp(*c).fns.get(n).map(|f| f.sig.clone()),
+            FnRef::Native(i) => Some(self.env.native_fns[i.0 as usize].sig.clone()),
+            FnRef::Unknown => None,
+        }
+    }
+
+    pub(super) fn fn_name(&self, f: &FnRef) -> String {
+        match f {
+            FnRef::User(_, n) => n.clone(),
+            FnRef::Native(i) => self.env.native_fns[i.0 as usize].name.clone(),
+            FnRef::Unknown => "?".into(),
+        }
+    }
+
+    pub(super) fn show_sig(&self, name: &str, sig: &FnSig) -> String {
+        let ps: Vec<String> = sig
+            .params
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}: {}{}",
+                    p.name,
+                    self.env.show(&p.ty),
+                    if p.has_default { " = ..." } else { "" }
+                )
+            })
+            .collect();
+        let ret = match &sig.ret {
+            Ty::Unit => String::new(),
+            t => format!(" -> {}", self.env.show(t)),
+        };
+        format!("{name}({}){ret}", ps.join(", "))
+    }
+
+    fn call(&mut self, sc: &mut Scope, e: &'a Expr, callee: &'a Expr, args: &'a [ast::Arg]) -> Ty {
+        let ct = self.synth_rec(sc, callee, None);
+        let f = match ct {
+            Ty::Fn(f) => f,
+            t => {
+                if !t.is_lenient() {
+                    let shown = self.env.show(&t);
+                    self.error(Diagnostic::error(
+                        callee.span,
+                        format!("this is a `{shown}`, not a function"),
+                    ));
+                }
+                for a in args {
+                    self.check_expr(sc, &a.value, None);
+                }
+                return if t.is_lenient() {
+                    Ty::Unknown
+                } else {
+                    Ty::Error
+                };
+            }
+        };
+        let Some(sig) = self.sig_of(&f) else {
+            for a in args {
+                self.check_expr(sc, &a.value, None);
+            }
+            return Ty::Unknown;
+        };
+        let name = self.fn_name(&f);
+        let mut filled: Vec<Option<Span>> = vec![None; sig.params.len()];
+        let mut arg_params = Vec::new();
+        let mut positional = 0usize;
+        for a in args {
+            let idx = match &a.name {
+                None => {
+                    let i = positional;
+                    positional += 1;
+                    if i >= sig.params.len() {
+                        self.error(
+                            Diagnostic::error(a.span, format!("too many arguments to `{name}`"))
+                                .note(format!("it takes {}", self.show_sig(&name, &sig))),
+                        );
+                        self.check_expr(sc, &a.value, None);
+                        continue;
+                    }
+                    i
+                }
+                Some(n) => match sig.params.iter().position(|p| p.name == n.name) {
+                    Some(i) => i,
+                    None => {
+                        let mut d = Diagnostic::error(
+                            n.span,
+                            format!("`{name}` has no param `{}`", n.name),
+                        );
+                        if let Some(s) = suggest::did_you_mean(
+                            &n.name,
+                            sig.params.iter().map(|p| p.name.as_str()),
+                        ) {
+                            d = d.note(s);
+                        }
+                        self.error(d.note(format!("it takes {}", self.show_sig(&name, &sig))));
+                        self.check_expr(sc, &a.value, None);
+                        continue;
+                    }
+                },
+            };
+            if let Some(prev) = filled[idx] {
+                self.error(
+                    Diagnostic::error(a.span, format!("`{}` is given twice", sig.params[idx].name))
+                        .label(prev, "first given here"),
+                );
+            }
+            filled[idx] = Some(a.span);
+            arg_params.push(idx);
+            let pt = sig.params[idx].ty.clone();
+            self.check_expr(sc, &a.value, Some(&pt));
+        }
+        for (i, p) in sig.params.iter().enumerate() {
+            if filled[i].is_none() && !p.has_default {
+                self.error(
+                    Diagnostic::error(
+                        e.span,
+                        format!(
+                            "`{name}` is missing argument `{}` (`{}`)",
+                            p.name,
+                            self.env.show(&p.ty)
+                        ),
+                    )
+                    .note(format!("it takes {}", self.show_sig(&name, &sig))),
+                );
+            }
+        }
+        self.tab(sc.file).calls.insert(
+            e.id,
+            CallInfo {
+                target: f,
+                args: arg_params,
+            },
+        );
+        sig.ret
+    }
+
+    // ===================== element values =====================
+
+    fn element_value(&mut self, sc: &mut Scope, el: &'a ast::Element, hint: Option<&Ty>) -> Ty {
+        let Some(owner) = sc.owner else {
+            self.error(Diagnostic::error(
+                el.span,
+                "an element value can only be written inside a component or test",
+            ));
+            return Ty::Error;
+        };
+        let errors_before = self.diags.iter().filter(|d| d.is_error()).count();
+        let t = self.resolve_element(owner, sc.file, el, hint, true);
+        let mismatch = hint.is_some_and(|h| !fits(&t, h));
+        self.check_element(sc, el);
+        if mismatch && self.diags.iter().filter(|d| d.is_error()).count() > errors_before {
+            return Ty::Error; // already reported by resolve_element
+        }
+        t
+    }
+}

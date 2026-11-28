@@ -68,8 +68,11 @@ component lighthouse(floors: int = 4~5) {
     <tower shape="round" radius={5} stairs="spiral" style={[lighthouse_white, ruined]}>
         <floor>
             <room>
-                <journal_page n={4} at="floor">"The beacon won't take oil any more. It wants
-                    something else. I can feel the fog pressing on the glass. I think it's crying."</journal_page>
+                // An item lying in the world is a <pickup>; a room holds props and entities.
+                <pickup at="floor">
+                    <journal_page n={4}>"The beacon won't take oil any more. It wants
+                        something else. I can feel the fog pressing on the glass. I think it's crying."</journal_page>
+                </pickup>
             </room>
         </floor>
 
@@ -81,21 +84,26 @@ component lighthouse(floors: int = 4~5) {
                     <bedroom/>
                     <study/>
                 </pick>
-                <murk_shade count={i / 2}/>
-                {% if i == floors %}
-                    // Only the top floor below the lamp room has the clapper.
-                    <pedestal at="center">
-                        <pickup><bell_clapper share="one"/></pickup>
-                    </pedestal>
-                {% endif %}
+                // A floor holds rooms; the landing around the stairs is the second room.
+                <room>
+                    <murk_shade count={i / 2}/>
+                    {% if i == floors %}
+                        // Only the top floor below the lamp room has the clapper.
+                        <pedestal at="center">
+                            <pickup><bell_clapper share="one"/></pickup>
+                        </pedestal>
+                    {% endif %}
+                </room>
             </floor>
         {% endfor %}
 
         // The lamp room is the boss arena. `enter` fires whenever a player steps in;
         // the `woken` state makes it a one-shot.
         <floor ref="lamp_room" open_sides gallery on:enter={wake_warden}>
-            <great_beacon ref="beacon" at="center"/>
-            <murk_warden ref="warden" at="edge" on:fallen={warden_down}/>
+            <room>
+                <great_beacon ref="beacon" at="center"/>
+                <murk_warden ref="warden" at="edge" on:fallen={warden_down}/>
+            </room>
         </floor>
     </tower>
 
@@ -131,7 +139,7 @@ component great_beacon() {
 }
 
 component drowned_bell() {
-    <bell ref="bell" half_buried on:use={ring}/>
+    <block:bell ref="bell" half_buried on:use={ring}/>
 
     state has_clapper: bool = false;
 

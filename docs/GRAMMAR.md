@@ -12,12 +12,24 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
 
 - Whitespace and comments (`// ...`, `/* ... */`, not nested) can go between any two tokens,
   in markup too.
-- `word = [A-Za-z_][A-Za-z0-9_]*`. Keywords are **contextual**: the parser recognises them by
-  position and shape, so `style`, `on`, `test`, `choose`, `use`, `start`... still work as
-  attribute and member names. Reserved in expression position: `if`, `true`, `false`, `none`.
+- `word = [A-Za-z_][A-Za-z0-9_]*`. **Script keywords are reserved** (user decision, LANGUAGE.md
+  §2): `import as component fn pub state let if else for in while return wait until fork
+  parallel cutscene emit on bubble test style extends enum inherit property choose true false
+  none native` can't be a name in any script position: declarations, params, state, functions,
+  locals, loop variables, member names after `.`, named arguments, event names, speakers, types.
+  The error says so and suggests a rename; the parser then goes on as if it were a name.
+  **Markup names are not affected**: tag names and attribute names may be any word
+  (`<area style={...} for="x">`). `{% %}` template words are only special inside `{% %}`.
+  The fixed-meaning attributes (`ref id slot style layout`, `on:`) are a checker rule: no
+  component may declare a param with those names.
 - Numbers: `int = [0-9]+`, `real = [0-9]+ "." [0-9]+` (kept as text: `real` is fixed-point and
   the checker converts it). `1..5` is a range, not a real: the dot must be followed by a digit.
-- `duration = (int | real) ("s" | "t")` with no space: `2s`, `10t`, `1.5s`.
+- `duration = part+` with no spaces, `part = (int | real) unit`, `unit = "h" | "m" | "s" | "t"`
+  (72000, 1200, 20 and 1 ticks). Units go from largest to smallest, each at most once, and only
+  the last part may have decimals: `10t`, `2s`, `1.5s`, `5m`, `1h`, `1m30s`, `1h15m`, `2s10t`,
+  `1m2.5s`. The token keeps the text and its length in ticks; a value that isn't a whole number
+  of ticks (`0.01s`) is an error, as are a wrong order (`30s1m`), a repeated unit (`1s2s`),
+  decimals before the last part and a part with no unit (`1m30`). Each error notes the rule.
 - `size = int "x" int` with no space: `7x7`. Any other letters straight after a number are an
   error ("unknown suffix").
 - `#id = "#" word` with no space.
@@ -32,13 +44,19 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
 
 ```
 file      = item*
-item      = import | component | property | style | enum | test
+item      = import | component | property | style | enum | test | native
 import    = "import" string ("as" word)? ";"          // plain string, no interpolation
 component = "component" word params ("->" type)? "{" markup_root? member* "}"
 property  = "inherit" "property" dotted ":" type "=" expr ";"
 style     = "style" word ("extends" dotted)? "{" (dotted ":" expr),* "}"
 enum      = "enum" word "{" word,* "}"
 test      = "test" string "{" markup_root? stmt* "}"
+
+// Built-in signatures. Only the checker's prelude (src/check/prelude.rml) may use these.
+native    = "native" ( ("component" | "vanilla") word params "->" type
+                     | "fn" dotted params ("->" type)?          // sound(...), Party.say(...)
+                     | ("let" | "placement") dotted ":" type    // party: Party, Entity.health: int
+                     | ("kind" | "type") word ) ";"
 
 params    = "(" (word ":" type ("=" expr)?),* ")"
 dotted    = word ("." word)*                           // palette.roof, lamp.hollowmere
@@ -107,7 +125,7 @@ option    = string ("if" expr)? "=>" (block | simple_stmt)
 ```
 
 `simple_stmt` is any statement with its trailing `;` optional (`"B" => party.say("b"),`).
-`parallel`, `cutscene` and `choose` are keywords only when a `{` follows.
+`parallel`, `cutscene` and `choose` are always keywords and must be followed by `{`.
 
 ## Expressions
 
@@ -195,6 +213,9 @@ the wrong `{% endif %}`/`{% endfor %}` are reported and still close the element 
 No example or LANGUAGE.md typos were fixed.
 
 ## Notes for the type checker
+
+(The checker exists now: `src/check/`, described in `docs/CHECKER.md`, which also lists the
+language questions it raised.)
 
 Every expression, type, element, attribute, statement, param and declaration has a `NodeId`,
 dense per file (`0..File::node_count`), so the checker can store types in side tables. Places

@@ -39,7 +39,7 @@ component last_lamplighter() {
         <area length={50~70} approach="cobble_road" gloom={1.0}>
             <milestone side="right">"Mirefen, 2 leagues"</milestone>
             <dead_orchard side="left"/>
-            <wrecked_cart side="on"/>
+            <wrecked_cart side="center"/>
         </area>
 
         <mirefen/>

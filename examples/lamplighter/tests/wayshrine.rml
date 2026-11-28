@@ -17,7 +17,7 @@ test "the lantern lights a cold shrine" {
     p.use(shrine.lamp);
     sim.run(2s);
     assert(shrine.burning);
-    assert(sim.emitted(shrine, lit));
+    assert(sim.emitted(shrine, "lit"));
 }
 
 test "a cold wick needs the lantern" {

@@ -69,10 +69,10 @@ style ruined    { wear: 0.85, clutter: 0.15, light: "none", moss: 0.5, broken: 0
 // one with its component name, which is what player.holds(oswins_lantern) checks.
 
 component oswins_lantern() {
-    <lantern name="Oswin's Lantern" rarity="rare" glint>
+    <item:lantern name="Oswin's Lantern" rarity="rare" glint>
         <lore>"Its flame doesn't gutter in the Murk."</lore>
         <lore>"Use it on a cold wayshrine."</lore>
-    </lantern>
+    </item:lantern>
 }
 
 component lamp_oil() {
@@ -94,9 +94,9 @@ component fen_glass() {
 }
 
 component sluice_key() {
-    <tripwire_hook name="Sluice Key">
+    <item:tripwire_hook name="Sluice Key">
         <lore>"Stamped: UNDERDELVE WATERWORKS, No. 3"</lore>
-    </tripwire_hook>
+    </item:tripwire_hook>
 }
 
 component bell_clapper() {

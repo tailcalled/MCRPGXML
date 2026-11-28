@@ -8,8 +8,9 @@ the code around it (see CLAUDE.md, "Status").
 
 ```
 .rml files ─► syntax (lex, parse; spans, diagnostics)            [done: rmlc parse]
-           ─► resolve + type-check (imports per file, namespaces, #ids, refs; types drive
+           ─► check: resolve + type-check (imports per file, namespaces, #ids, refs; types drive
               resolution of vanilla element names, enum/id string literals, handler binding)
+                                                                 [done: rmlc check]
            ─► expand (components, params, inherited props, styles, {% %}, seeded ~ and |)
            ─► build + measure (run `build` scripts in local boxes)
            ─► layout (route / cluster / stack / split / anchor / grid / scatter / overlay / contents)
@@ -27,20 +28,25 @@ reroll the rest.
 | Module | Responsibility |
 |---|---|
 | `main.rs` | `rmlc` CLI (`clap`). Thin: each subcommand calls one library function. |
-| `syntax` | Lexer, parser and AST for both halves of the language (declarations/script and markup), source spans, diagnostics. Builds a faithful tree; resolution and type checking are the next pass (type-checking is required: it drives resolution). Errors give file:line:col and what was expected; the grammar is in `docs/GRAMMAR.md`. |
+| `syntax` | Lexer, parser and AST for both halves of the language (declarations/script and markup), source spans, diagnostics. Builds a faithful tree with a `NodeId` on every node; resolution and type checking are the next pass. `native ...;` declarations exist only for the checker's prelude. Errors give file:line:col and what was expected; the grammar is in `docs/GRAMMAR.md`. |
 | `world` | Sparse, version-neutral world model the layout stage draws into: `block` (states, coordinates), `grid` (`World`: 16³ sections of interned block/biome ids, `fill` writes whole sections/rows), `things` (chests, signs, items, entities), `level` (spawn, game mode, game rules), `region` (Anvil container). `world::render` assembles the whole world folder as a `FileTree`. |
 | `datapack` | Datapack model (`pack.mcmeta`, functions built line by line with comments, function tags incl. `#minecraft:load`/`#minecraft:tick`, structure templates) and its files. No registry content (it triggers the "Experimental Settings" warning). |
 | `files` | `FileTree`: output files in memory (sorted paths), and the one thin layer that writes them to disk. |
 | `nbt` | NBT tag model, big-endian writer (Java modified UTF-8), SNBT formatter for commands. |
 | `compress` | gzip/zlib helpers (`flate2`). |
 | `rng` | Seeded SplitMix64 PRNG; `fork(label)` derives child streams from the *key* (not the draw count), so each element's randomness is keyed by its tree path. |
-| `version` | **All** Minecraft-version-specific constants and schemas (26.3): DataVersion, pack format, folder names, game rule names (`mod.rs`); chunk/entity NBT (`chunk.rs`); `level.dat`, `world_gen_settings.dat` (void overworld), `game_rules.dat` (`level.rs`); the recommended `server.properties` for hosts, written as `server.properties.example` in the world folder (`server.rs`). |
+| `check` | Name resolution and type checking (`rmlc check`), one pass because types drive resolution. `prelude.rml` declares the built-ins (element kinds, native elements, vanilla signatures, script API); `env` collects declarations and per-file scopes; `markup` computes component kinds, resolves tags by expected type, `ref`/`#id`/`slot`, attributes and children; `expr` checks expressions and statements bidirectionally (string literals adapt to enums and registry ids); `events` checks `on`/`bubble`/handler signatures and `#id` placement. Output: `Checked`, with per-file tables keyed by `NodeId` (types, tag targets, attribute targets, slots, name refs, calls, handlers, conversions) for expansion. Undefined standard components and properties are placeholder warnings. Details and open language questions: `docs/CHECKER.md`. |
+| `version` | **All** Minecraft-version-specific constants and schemas (26.3): DataVersion, pack format, folder names, game rule names (`mod.rs`); chunk/entity NBT (`chunk.rs`); `level.dat`, `world_gen_settings.dat` (void overworld), `game_rules.dat` (`level.rs`); the recommended `server.properties` for hosts, written as `server.properties.example` in the world folder (`server.rs`); the vanilla registry ids (blocks, items, entity types, sounds, particles, effects, biomes) compiled in from `data/26.3/*.txt` (`registries.rs`, regenerated from the server jar by `scripts/gen-registries.sh`). |
 | `demo` | Hand-built demo world (`rmlc demo-world`) exercising the back end; used by the smoke test until the layout stage exists. |
 
 ## Testing
 
 - Unit tests in each module; reference bytes for NBT, region headers and the PRNG.
-- `tests/`: every file under `examples/` must parse; golden output for small examples later.
+- `tests/`: every file under `examples/` must parse; the lamplighter map and each of its test
+  files check with zero errors and exactly the expected placeholder warnings (`check_examples.rs`);
+  golden output for small examples later.
+- `scripts/gen-registries.sh`: regenerates `data/26.3/*.txt` with the data generator of the local
+  server jar (no download; same one-JVM-at-a-time lock and free-RAM check as the smoke test).
 - `scripts/smoke-test.sh`: generate the demo world (twice, checking the bytes match), load it on
   the 26.3 server from `server/` in a scratch directory, check blocks, block entities, biomes,
   entities, game rules and the datapack from the console, and fail on warnings or errors in the

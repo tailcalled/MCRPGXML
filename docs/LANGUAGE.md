@@ -352,7 +352,7 @@ Tests are part of the language, so an LLM can check its own map before anyone pl
   `p.talk(#mira)` fires the event as if the player had walked over. That keeps tests fast and
   free of Minecraft. Several `sim.join()`s test multiplayer (shared quests, separate inventories).
   API sketch: `sim.join()`, `sim.run(2s)`, `sim.skip_cutscene()`, `sim.emitted(x, event)`,
-  `sim.exists(x)`, `sim.entities(name: ...)`, `p.give/use/talk/choose/take_all/has/count`,
+  `sim.exists(x)`, `sim.entities(name: ...)`, `p.give/use/talk/answer/take_all/has/count`,
   `p.saw_actionbar(text)`, `assert(c)`.
 - Static checks double as tests: `rmlc check` should fail on a quest step nothing can complete,
   or a `#id` nobody declares.
