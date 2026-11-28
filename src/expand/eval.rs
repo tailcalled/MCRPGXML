@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use super::markup::Expander;
 use super::value::{self, Fixed, Residual, Target, Value};
-use super::{Path, Pick, PropKey, Props};
+use super::{Path, Pick, PropKey, Props, Provenance};
 use crate::check::types::{CompId, FnRef, StyleId};
 use crate::check::{Conversion, NameRef};
 use crate::rng::Rng;
@@ -33,6 +33,21 @@ pub(super) struct Frame<'a> {
     /// The component (`None` for a test world or a style/property default): its own functions
     /// can run at compile time when they are pure.
     pub comp: Option<CompId>,
+    /// The attributes the component's use forwarded through `..rest`, for the element that
+    /// spreads them (`{..rest}`).
+    pub rest: Vec<Forwarded<'a>>,
+}
+
+/// One attribute forwarded through `..rest`: evaluated where it was written (the use), and
+/// set on the element that spreads it.
+#[derive(Clone)]
+pub(super) struct Forwarded<'a> {
+    pub name: String,
+    pub val: Val<'a>,
+    /// `Provenance::Forwarded`, naming the use it was written on.
+    pub from: Provenance,
+    pub picks: Vec<Pick>,
+    pub span: Span,
 }
 
 /// Where an expression is evaluated: the enclosing component instance, the `{% for %}`

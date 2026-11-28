@@ -413,13 +413,69 @@ impl<'t, 'd> Parser<'t, 'd> {
 
     /// `( [param {, param} [,]] )` where param is `name: Type [= default]`.
     fn params(&mut self, context: &str) -> PResult<Vec<Param>> {
+        let (params, rest) = self.params_rest(context)?;
+        if let Some(r) = rest {
+            self.error(
+                Diagnostic::error(r.span, format!("only a component can take `..{}`", r.name.name))
+                    .note("`..rest` forwards a component's extra attributes to one element of its markup; functions, handlers and natives take named params only"),
+            );
+        }
+        Ok(params)
+    }
+
+    /// Params, possibly ending with `..rest` (components only; `params` rejects it).
+    fn params_rest(&mut self, context: &str) -> PResult<(Vec<Param>, Option<RestParam>)> {
         self.expect(Punct::LParen, context)?;
         let mut params = Vec::new();
+        let mut rest: Option<RestParam> = None;
         loop {
             if self.eat(Punct::RParen) {
-                return Ok(params);
+                return Ok((params, rest));
+            }
+            if self.at(Punct::DotDot) {
+                let start = self.bump().span;
+                let name = self.ident("a name after `..` (`..rest`)")?;
+                let r = RestParam {
+                    id: self.id(),
+                    span: start.to(name.span),
+                    name,
+                };
+                if self.at(Punct::Colon) {
+                    self.error(
+                        Diagnostic::error(self.span(), format!("`..{}` has no type", r.name.name))
+                            .note("its type is the params of the element it is spread onto (`{..rest}`), minus this component's own"),
+                    );
+                    self.skip_until(|p| {
+                        p.at(Punct::Comma) || p.at(Punct::RParen) || p.at(Punct::LBrace)
+                    });
+                }
+                if let Some(prev) = &rest {
+                    self.error(
+                        Diagnostic::error(r.span, "a component takes at most one `..rest`")
+                            .label(prev.span, "the first one"),
+                    );
+                } else {
+                    rest = Some(r);
+                }
+                if !self.eat(Punct::Comma) && !self.at(Punct::RParen) {
+                    let e = self.expected("`)` after the `..rest` parameter");
+                    if self.at(Punct::LBrace) || self.at(Punct::Arrow) {
+                        return Ok((params, rest));
+                    }
+                    return Err(e);
+                }
+                continue;
             }
             let name = self.ident("a parameter name or `)`")?;
+            if let Some(r) = &rest {
+                self.error(
+                    Diagnostic::error(
+                        name.span,
+                        format!("`..{}` must be the last parameter", r.name.name),
+                    )
+                    .label(r.span, "the rest param"),
+                );
+            }
             if !self.at(Punct::Colon) {
                 return Err(self.expected_with(
                     &format!("`:` and a type after parameter `{}`", name.name),
@@ -445,7 +501,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                 let e = self.expected("`,` or `)` after the parameter");
                 // A forgotten `)` before the body: keep going so the body is still checked.
                 if self.at(Punct::LBrace) || self.at(Punct::Arrow) {
-                    return Ok(params);
+                    return Ok((params, rest));
                 }
                 return Err(e);
             }
@@ -713,7 +769,7 @@ impl<'t, 'd> Parser<'t, 'd> {
     fn component(&mut self) -> PResult<Component> {
         let start = self.bump().span;
         let name = self.ident("a component name")?;
-        let params = self.params(&format!("after `component {}`", name.name))?;
+        let (params, rest) = self.params_rest(&format!("after `component {}`", name.name))?;
         let kind = if self.eat(Punct::Arrow) {
             Some(self.ty()?)
         } else {
@@ -744,6 +800,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                     span: start.to(self.prev_span()),
                     name,
                     params,
+                    rest,
                     kind,
                     markup,
                     members,
@@ -766,6 +823,7 @@ impl<'t, 'd> Parser<'t, 'd> {
             id: self.id(),
             name,
             params,
+            rest,
             kind,
             markup,
             members,

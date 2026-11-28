@@ -116,6 +116,9 @@ pub enum Provenance {
     PropertyDefault,
     /// Set on an ancestor (at `from`), as `how` says.
     Inherited { from: Path, how: Box<Provenance> },
+    /// Written on a use of component `from` (at `at`, `file:line`) and forwarded by its
+    /// `..rest` to this element. Through a chain of rests, the use where it was written.
+    Forwarded { from: String, at: String },
 }
 
 /// One random draw made while computing a value: the expression and what it gave.

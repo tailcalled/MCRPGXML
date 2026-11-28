@@ -855,3 +855,76 @@ fn find_output_is_capped() {
         "{found}"
     );
 }
+
+// ===================== `..rest` forwarding =====================
+
+#[test]
+fn rest_forwards_values_with_their_provenance_and_picks() {
+    let decls = r#"
+component locker(sealed: bool = false, children: [Item] = [], ..rest) -> Prop {
+    <chest locked={sealed} {..rest}>{children}</chest>
+}
+component crate_of(..more) -> Prop { <locker sealed {..more}/> }
+style s { wear: 0.5 }
+"#;
+    let body = r#"<locker loot={"a" | "b"} count={2} style={s}/>
+<crate_of loot="tower"/>
+<locker/>"#;
+    let root = expand(&map_with(decls, body));
+    let chest = node(&root, "m/map/area/locker/chest");
+    assert_eq!(attr(chest, "count"), Value::Int(2));
+    let loot = chest.attr("loot").expect("loot");
+    assert_eq!(
+        loot.from,
+        Provenance::Forwarded {
+            from: "locker".into(),
+            at: "main.rml:11".into()
+        }
+    );
+    assert_eq!(loot.role, Role::Param);
+    // The pick was made at the use, keyed by the use's path and attribute.
+    assert_eq!(loot.picks.len(), 1);
+    assert_eq!(loot.picks[0].expr, r#""a" | "b""#);
+    // `style` applies at the use, not on the target.
+    let locker = node(&root, "m/map/area/locker");
+    assert_eq!(attr(locker, "wear"), real("0.5"));
+    assert!(
+        locker.attr("loot").is_none(),
+        "forwarded values aren't the locker's params"
+    );
+    assert!(chest.attr("style").is_none());
+    // Through a chain, the value keeps the use where it was written.
+    let chained = node(&root, "m/map/area/crate_of/locker/chest");
+    assert_eq!(attr(chained, "loot"), text("tower"));
+    assert_eq!(attr(chained, "locked"), Value::Bool(true));
+    assert_eq!(
+        chained.attr("loot").map(|a| a.from.clone()),
+        Some(Provenance::Forwarded {
+            from: "crate_of".into(),
+            at: "main.rml:12".into()
+        })
+    );
+    // Nothing forwarded: the target has only what the component wrote.
+    let plain = node(&root, "m/map/area/locker#2/chest");
+    let names: Vec<&str> = plain.attrs.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["locked"]);
+    // An empty `children` default places nothing.
+    assert!(plain.children.is_empty());
+}
+
+#[test]
+fn rest_forwarding_is_deterministic_and_keyed_by_the_use() {
+    let decls = "component locker(..rest) -> Prop { <chest {..rest}/> }";
+    let body = r#"<locker loot={"a" | "b" | "c" | "d"}/><locker loot={"a" | "b" | "c" | "d"}/>"#;
+    let src = map_with(decls, body);
+    let pick = |root: &Instance, p: &str| attr(node(root, p), "loot");
+    let a = expand_seed(&src, 7);
+    let b = expand_seed(&src, 7);
+    assert_eq!(a, b);
+    // Each use draws its own value: over a few seeds the two lockers differ at least once.
+    let differs = (0..8u64).any(|s| {
+        let r = expand_seed(&src, s);
+        pick(&r, "m/map/area/locker/chest") != pick(&r, "m/map/area/locker#2/chest")
+    });
+    assert!(differs);
+}

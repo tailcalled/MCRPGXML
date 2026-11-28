@@ -55,6 +55,15 @@ Each `Instance` has:
   params are *thunks*: the author's elements with the author's environment, expanded where the
   component writes `{children}` / `{sign}`. A `children: text` param is evaluated eagerly to
   text. Item components accept `count` without declaring it (CHECKER.md item 7).
+- **Forwarding** (`..rest`). Attributes the checker marked `Forwarded` are evaluated at the
+  use, in the author's environment and keyed by the use's path and `@name` (so their random
+  picks belong to the use), and carried in the new instance's `Frame::rest`. The element
+  with `{..rest}` in the component's markup gets them as params, with
+  `Provenance::Forwarded { from: "<component>", at: "file:line" }` (`explain` prints
+  "forwarded from <workshop> at emberwick.rml:89"). When the target is a component with a
+  `..rest` of its own, the values that aren't its declared params travel on in its frame,
+  keeping the provenance of the use where they were written. The component node itself
+  doesn't list them.
 - **Expressions** (`eval.rs`): arithmetic, comparisons, `&&`/`||` (short-circuit), `!`, `-`,
   `if`-expressions, string interpolation, lists, element values, ranges, names (locals, params,
   state, refs, `#id`s, properties, enum variants, styles, item components), member access

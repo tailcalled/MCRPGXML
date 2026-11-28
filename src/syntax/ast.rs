@@ -173,6 +173,8 @@ pub struct Component {
     pub id: NodeId,
     pub name: Ident,
     pub params: Vec<Param>,
+    /// `..rest` after the params: attributes forwarded to one element of the markup.
+    pub rest: Option<RestParam>,
     /// The declared kind (`-> Prop`), for components without markup.
     pub kind: Option<Type>,
     /// The outermost element, or an `{% if %}` around one.
@@ -188,6 +190,23 @@ pub struct Param {
     pub name: Ident,
     pub ty: Type,
     pub default: Option<Expr>,
+    pub span: Span,
+}
+
+/// `..name`, the last param of a component: the attributes of a use that the component
+/// forwards, unopened, to the one element of its markup that spreads them (`{..name}`).
+#[derive(Clone, PartialEq, Debug)]
+pub struct RestParam {
+    pub id: NodeId,
+    pub name: Ident,
+    pub span: Span,
+}
+
+/// `{..name}` among an element's attributes: forwards a component's `..name` param here.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Spread {
+    pub id: NodeId,
+    pub name: Ident,
     pub span: Span,
 }
 
@@ -347,6 +366,8 @@ pub struct Element {
     /// The tag. Whether it is a component, a vanilla id or a native primitive is decided later.
     pub name: TagName,
     pub attrs: Vec<Attr>,
+    /// `{..rest}`s among the attributes (at most one is valid; the checker says so).
+    pub spreads: Vec<Spread>,
     pub children: Vec<Node>,
     pub self_closing: bool,
     pub span: Span,

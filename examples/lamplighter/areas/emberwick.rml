@@ -86,7 +86,7 @@ component chandlery() {
                 <shelf at="wall" count={2~3} contents="candles"/>
                 <candle_cluster count={5~8} colors={["white", "yellow", "orange"]}/>
             </room>
-            <workshop>
+            <workshop door="yard">
                 <chest id="oswins_chest" at="corner" locked>
                     <oswins_lantern share="one"/>
                     <journal_page n={1}>
@@ -105,9 +105,10 @@ component chandlery() {
 }
 
 // A room component: "what a workshop is" lives here instead of in a purpose="workshop" attribute.
-// `children` receives the elements written inside <workshop>...</workshop>.
-component workshop(weight: int = 1, children: [Prop | Entity] = []) {
-    <room weight={weight}>
+// `children` receives the elements written inside <workshop>...</workshop>. `..rest` forwards the
+// other attributes of a use to the <room> (`<workshop door="yard">` sets the room's `door`).
+component workshop(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
+    <room weight={weight} {..rest}>
         <cauldron at="wall"/>
         <crafting_table at="wall"/>
         <barrel at="corner" count={1~3}/>

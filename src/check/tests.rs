@@ -916,3 +916,194 @@ fn pick_is_a_template_block() {
         "{errs:?}"
     );
 }
+
+// ===================== `..rest` forwarding =====================
+
+/// A component forwarding to a vanilla chest, and one chaining through it.
+const REST: &str = r#"
+component locker(sealed: bool = false, ..rest) -> Prop { <chest locked={sealed} {..rest}/> }
+component crate_of(..more) -> Prop { <locker sealed {..more}/> }
+"#;
+
+#[test]
+fn rest_forwards_the_targets_params_and_chains() {
+    let c = no_errors(&format!(
+        r#"{REST}
+component c() {{ <area>
+    <locker loot="village" count={{2}} style={{s}} side="left"/>
+    <crate_of loot="tower"/>
+    <locker sealed loot="x" ref="l"/>
+</area> }}
+style s {{ wear: 0.5 }}"#
+    ));
+    let tab = c.table(FileId(0));
+    let mut forwarded: Vec<String> = tab
+        .attrs
+        .values()
+        .filter_map(|t| match t {
+            AttrTarget::Forwarded(n) => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    forwarded.sort();
+    assert_eq!(forwarded, ["count", "loot", "loot", "loot"]);
+    // `style`, `side` and `ref` stay on the use; `sealed` is the locker's own.
+    for t in [
+        AttrTarget::Style,
+        AttrTarget::Placement("side".into()),
+        AttrTarget::Ref("l".into()),
+        AttrTarget::Param("sealed".into()),
+    ] {
+        assert!(tab.attrs.values().any(|x| *x == t), "missing {t:?}");
+    }
+}
+
+#[test]
+fn rest_misspelt_attribute_suggests_the_targets_params() {
+    one_error(
+        &format!("{REST}\ncomponent c() {{ <area><crate_of lot=\"x\"/></area> }}"),
+        &[
+            "unknown attribute `lot` on `<crate_of>`",
+            "did you mean `loot`?",
+            "forwards to its `<locker>`: count: int, loot: text?",
+        ],
+    );
+}
+
+#[test]
+fn rest_attribute_written_on_the_target_is_not_forwarded() {
+    // `locked` is set by the locker on its chest, so it can't come from the use; the chain
+    // reports it too.
+    let main =
+        format!("{REST}\ncomponent c() {{ <area><locker locked/><crate_of locked/></area> }}");
+    let errs = errors(&check_src(&main));
+    assert_eq!(errs.len(), 2, "{}", errs.join("\n"));
+    assert!(
+        errs[0]
+            .contains("`<locker>` can't take `locked`: it sets `locked` on its `<chest>` itself"),
+        "{}",
+        errs[0]
+    );
+    assert!(
+        errs[1]
+            .contains("`<crate_of>` can't take `locked`: it sets `locked` on its `<chest>` itself"),
+        "{}",
+        errs[1]
+    );
+}
+
+#[test]
+fn rest_must_be_spread_exactly_once_outside_loops() {
+    one_error(
+        "component c(..rest) { <area/> }",
+        &[
+            "`..rest` is never spread",
+            "write `{..rest}` among the attributes",
+        ],
+    );
+    one_error(
+        "component c(..rest) { <area><chest {..rest}/><barrel {..rest}/></area> }",
+        &[
+            "`..rest` is spread twice: it forwards to exactly one element",
+            "first spread here",
+        ],
+    );
+    one_error(
+        "component c(..rest) { <area>{% for i in 0..2 %}<chest {..rest}/>{% endfor %}</area> }",
+        &["`{..rest}` can't be inside a `{% for %}`"],
+    );
+    one_error(
+        "component c(..rest) { <area {..other}><chest {..rest}/></area> }",
+        &[
+            "`{..other}`: component `c` has no `..other` param",
+            "write `{..rest}`",
+        ],
+    );
+    one_error(
+        "component c() { <area {..rest}/> }",
+        &[
+            "`{..rest}`: component `c` has no `..rest` param",
+            "component c(..., ..rest)",
+        ],
+    );
+    one_error(
+        "component c(..rest) { <area><group {..rest}/></area> }",
+        &["`<group>` takes no attributes to forward"],
+    );
+    one_error(
+        "component c(x: int = 1, ..x) { <area {..x}/> }",
+        &["`x` is already declared in this component"],
+    );
+}
+
+#[test]
+fn rest_is_opaque() {
+    one_error(
+        "component c(..rest) { <area {..rest}><chest loot={rest}/></area> }",
+        &["`rest` holds forwarded attributes and can only be spread"],
+    );
+    one_error(
+        "component c(..rest) { <area {..rest}>{rest}</area> }",
+        &["`rest` holds forwarded attributes and can only be spread"],
+    );
+    one_error(
+        "component c(..rest) { <area {..rest}/> fn f() { let w = <witch {..rest}/>; } }",
+        &["an element written as a value can't spread `..rest`"],
+    );
+}
+
+#[test]
+fn rest_required_params_are_required_at_the_use() {
+    // `<quest>` needs a `title`; forwarded, the use must give it (the quest itself doesn't).
+    let decls = "component job(..rest) { <quest {..rest}/> }";
+    no_errors(&format!(
+        "{decls}\ncomponent c() {{ <area><job title=\"Errand\"/></area> }}"
+    ));
+    one_error(
+        &format!("{decls}\ncomponent c() {{ <area><job/></area> }}"),
+        &[
+            "`<job>` is missing `title` (`text`), which it forwards to its `<quest>` and has no default",
+        ],
+    );
+    // Slots aren't forwarded: only attributes are.
+    let errs = errors(&check_src(
+        "component deal(..rest) { <trade result={<bread/>} {..rest}/> }\ncomponent c() { <area><villager><deal><emerald slot=\"cost\"/></deal></villager></area> }",
+    ));
+    assert_eq!(errs.len(), 2, "{}", errs.join("\n"));
+    assert!(errs[0].contains("has no param `cost`"), "{}", errs[0]);
+    assert!(
+        errs[0].contains("`..rest` forwards attributes only, not slot children"),
+        "{}",
+        errs[0]
+    );
+    assert!(
+        errs[1].contains("`<deal>` is missing `cost`"),
+        "{}",
+        errs[1]
+    );
+}
+
+#[test]
+fn rest_onto_a_placeholder_forwards_anything() {
+    let c = check_src(
+        "component hut(..rest) { <stilt_hut {..rest}/> }\ncomponent c() { <area><hut legs={4}/></area> }",
+    );
+    assert!(errors(&c).is_empty(), "{:?}", errors(&c));
+    assert_eq!(placeholder_names(&c), ["component <stilt_hut>"]);
+}
+
+#[test]
+fn style_is_accepted_everywhere_and_never_a_param() {
+    no_errors(
+        r#"style s { wear: 0.5 }
+component k() -> Prop { fn build(box: Box) { } }
+component c() { <area style={s}><group style={s}><chest style={s}/><k style={s}/></group><hut><floor style={s}><room style={s}/></floor></hut></area> }"#,
+    );
+    // `style` is also a script keyword, which the parser reports first.
+    let errs = errors(&check_src("component c(style: int = 1) { <area/> }"));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("a component can't declare a param named `style`")),
+        "{errs:?}"
+    );
+}

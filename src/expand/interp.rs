@@ -210,6 +210,7 @@ impl<'a> Expander<'a> {
                 params,
                 props: props.clone(),
                 comp: Some(*comp),
+                rest: Vec::new(),
             }),
             props,
             scopes: vec![Vec::new()],

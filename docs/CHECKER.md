@@ -32,8 +32,29 @@ where this file and the design disagree, the design wins and this file lists the
   the block (the group takes the slot's type, and its contents are checked against it).
   `{% pick %}` branches are checked like the children around them.
 - **Attributes**: fixed (`ref id slot style layout`, `on:`), then a param, then a placement
-  property, then a declared inherited property. No component may declare a param named like a
-  fixed attribute; a `ref` script must name can't be a script keyword.
+  property, then a declared inherited property, then (on a use of a component with `..rest`) a
+  forwarded param. No component may declare a param named like a fixed attribute; a `ref`
+  script must name can't be a script keyword. `style=` is accepted on every element (native,
+  vanilla, component, `<group>`, placeholder); `style` is also a script keyword, so a param
+  named `style` gets the parser's keyword error and the checker's fixed-attribute error.
+- **Forwarding** (`..rest`, user decision 2026-11-29; `src/check/rest.rs`). After tags are
+  resolved, each component's `{..rest}` is found: exactly one, of the component's own rest
+  name, not inside a `{% for %}`, not on an element written as a value and not on `<group>`
+  (each an error; a declared rest that is never spread too). `rest`'s type is the target's
+  params minus the component's own, minus `children`, the fixed attributes and placements, and
+  minus what the component writes on the target itself (attributes and slot children); for an
+  item component target it includes `count`, and a component target's own forwarded params
+  chain through (with a cycle guard). A placeholder target forwards anything. At a use, an
+  attribute that is none of the above but one of these is recorded as
+  `AttrTarget::Forwarded` and checked against the target param's type. An attribute the
+  component already writes on its target is an error at the use ("`<locker>` can't take
+  `locked`: it sets `locked` on its `<chest>` itself"); the written one is never silently
+  overridden. A forwarded param without a default is required at the use (and not at the
+  target). Slot children are not forwarded (only attributes); the slot error says so. A
+  misspelt attribute's "did you mean" and the `params_note` include the forwarded params; an
+  unknown attribute that is no near-miss stays a placeholder property (one warning), as on any
+  element, since the standard properties aren't all declared yet.
+  Using `rest` as a value (`{rest}`, `loot={rest}`) is an error: it can only be spread.
 - **Names**: locals, then the component's params, state, refs and functions, then declarations,
   then built-ins. A dotted name's first segment decides: import alias, enum, property namespace,
   or a value whose member follows; a first segment that is two of the first three is an error.

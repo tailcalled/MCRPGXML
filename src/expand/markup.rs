@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use super::eval::{Cx, Env, Frame, Piece, Thunk, Val};
+use super::eval::{Cx, Env, Forwarded, Frame, Piece, Thunk, Val};
 use super::value::{Residual, Value};
 use super::{
     Attr, HandlerBinding, Instance, Kind, Path, Pick, PropKey, PropValue, Props, Provenance, Role,
@@ -142,6 +142,7 @@ impl<'a> Expander<'a> {
             params: Vec::new(),
             props,
             comp: None,
+            rest: Vec::new(),
         })
     }
 
@@ -214,6 +215,7 @@ impl<'a> Expander<'a> {
                     p,
                     props,
                     BTreeMap::new(),
+                    Vec::new(),
                     Vec::new(),
                 ))
             }
@@ -349,6 +351,8 @@ impl<'a> Expander<'a> {
                         }
                     }
                     Val::V(Value::Unknown(_)) => {}
+                    // An empty list (a `children: [Prop] = []` default) places nothing.
+                    Val::V(Value::List(xs)) if xs.is_empty() => {}
                     Val::V(v) => {
                         let path = parent.child(sibs.next("text"));
                         out.push(self.leaf(path, Kind::Text(v), "text", x.span, env, props));
@@ -651,6 +655,8 @@ impl<'a> Expander<'a> {
         let mut styles: Vec<StyleId> = Vec::new();
         let (mut ref_name, mut id, mut slot) = (None, None, None);
         let mut handlers = Vec::new();
+        // Attributes for the `..rest` of the component this element is a use of.
+        let mut fwd: Vec<Forwarded<'a>> = Vec::new();
         for a in &el.attrs {
             let Some(target) = self.ck.table(file).attrs.get(&a.id).cloned() else {
                 continue;
@@ -730,6 +736,20 @@ impl<'a> Expander<'a> {
                         });
                     }
                 }
+                AttrTarget::Forwarded(_) => {
+                    let (val, span) = self.attr_val(a, env, &path, &aname);
+                    let picks = self.take_picks();
+                    fwd.push(Forwarded {
+                        name: aname,
+                        val,
+                        from: Provenance::Forwarded {
+                            from: name.clone(),
+                            at: super::explain::location(&self.ck.program.sources, a.span),
+                        },
+                        picks,
+                        span,
+                    });
+                }
                 AttrTarget::Property(p) => {
                     let (v, span) = self.attr_val(a, env, &path, &aname);
                     let picks = self.take_picks();
@@ -752,6 +772,45 @@ impl<'a> Expander<'a> {
                     } else {
                         // An undefined property on a known element: inherited by name.
                         set.push((PropKey::Placeholder(n.clone()), n, value, picks, span));
+                    }
+                }
+            }
+        }
+
+        // `{..rest}`: what the enclosing component's use forwarded is set here, as params
+        // (or, for a component with a `..rest` of its own, forwarded on).
+        if !el.spreads.is_empty() {
+            for f in env.frame.rest.iter().cloned() {
+                match &info.target {
+                    TagTarget::Component(d) => {
+                        let dc = self.ck.env.comp(*d);
+                        if dc.param(&f.name).is_some() || dc.rest.is_none() {
+                            given.insert(
+                                f.name,
+                                Given {
+                                    val: f.val,
+                                    from: f.from,
+                                    picks: f.picks,
+                                    span: Some(f.span),
+                                },
+                            );
+                        } else {
+                            fwd.push(f);
+                        }
+                    }
+                    target => {
+                        let role = match target {
+                            TagTarget::Placeholder(_) => Role::Placeholder,
+                            _ => Role::Param,
+                        };
+                        attrs.push(Attr {
+                            name: f.name,
+                            role,
+                            value: self.val_to_value(&f.val),
+                            from: f.from,
+                            picks: f.picks,
+                            span: Some(f.span),
+                        });
                     }
                 }
             }
@@ -829,6 +888,7 @@ impl<'a> Expander<'a> {
                 here.clone(),
                 given,
                 attrs,
+                fwd,
             ),
             _ => {
                 let kind = match &info.target {
@@ -955,7 +1015,8 @@ impl<'a> Expander<'a> {
 
     /// Instantiates component `c` at `path`. `el` is the use (`None` for the map root);
     /// `env` is its author's environment; `props` the properties at the instance (inherited
-    /// plus those set on the use); `given` the params written as attributes.
+    /// plus those set on the use); `given` the params written as attributes; `rest` the
+    /// attributes its `..rest` forwards.
     #[allow(clippy::too_many_arguments)]
     fn component(
         &mut self,
@@ -967,6 +1028,7 @@ impl<'a> Expander<'a> {
         props: Props,
         mut given: BTreeMap<String, Given<'a>>,
         mut attrs: Vec<Attr>,
+        rest: Vec<Forwarded<'a>>,
     ) -> Instance {
         let comp = self.ck.env.comp(c);
         let decl =
@@ -1061,6 +1123,7 @@ impl<'a> Expander<'a> {
                             params: params.clone(),
                             props: props.clone(),
                             comp: Some(c),
+                            rest: Vec::new(),
                         });
                         let cx = self.cx(&fenv, &path, &format!("param:{}", p.name), d.span);
                         let val = self.eval(&cx, d);
@@ -1115,6 +1178,7 @@ impl<'a> Expander<'a> {
             params,
             props: props.clone(),
             comp: Some(c),
+            rest,
         });
         for m in &decl.members {
             if let Member::State(s) = m {

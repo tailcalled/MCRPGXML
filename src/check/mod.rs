@@ -9,7 +9,8 @@
 //! 1. [`env`]: the prelude (`prelude.rml`) and every declaration; per-file scopes (own
 //!    declarations, then plain imports, then the prelude; `import ... as x` only as `x.name`).
 //! 2. [`markup`] kinds: each component's kind from its root element (or `-> Kind`).
-//! 3. [`markup`] resolution: every tag, by the type its slot expects; `ref`s, `#id`s, slots.
+//! 3. [`markup`] resolution: every tag, by the type its slot expects; `ref`s, `#id`s, slots;
+//!    then [`rest`]: where each `..rest` is spread and what it forwards.
 //! 4. [`markup`] attributes and children, then [`expr`] scripts: params, state, functions,
 //!    handlers, tests, styles and property defaults.
 //! 5. [`events`]: handler signatures, `on`/`bubble` against what can arrive, `#id` placement
@@ -25,6 +26,7 @@ mod env;
 mod events;
 mod expr;
 mod markup;
+mod rest;
 mod suggest;
 pub mod types;
 
@@ -146,6 +148,9 @@ pub enum AttrTarget {
     Layout,
     /// `on:event`; the bound function is in `handlers`.
     Handler(String),
+    /// A param of the element the component spreads its `..rest` onto (`door` on
+    /// `<workshop>`, forwarded to its `<room>`).
+    Forwarded(String),
     /// An undefined property or param (warned once).
     Placeholder(String),
 }
@@ -302,6 +307,7 @@ impl<'a> Checker<'a> {
         self.collect();
         self.compute_kinds();
         self.resolve_all_markup();
+        self.resolve_rests();
         self.check_all_markup();
         self.check_all_scripts();
         self.check_events();
