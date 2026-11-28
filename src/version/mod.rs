@@ -6,10 +6,12 @@
 //!
 //! - this file: version numbers, folder and file names, pack.mcmeta, game rule names;
 //! - [`chunk`]: how the version-neutral world model becomes chunk / entity-chunk NBT;
-//! - [`level`]: `level.dat`, `world_gen_settings.dat`, `game_rules.dat`.
+//! - [`level`]: `level.dat`, `world_gen_settings.dat`, `game_rules.dat`;
+//! - [`server`]: the recommended `server.properties` for dedicated servers.
 
 pub mod chunk;
 pub mod level;
+pub mod server;
 
 /// Human-readable target version.
 pub const MC_VERSION: &str = "26.3";

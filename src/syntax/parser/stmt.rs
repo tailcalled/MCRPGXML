@@ -211,10 +211,7 @@ impl Parser<'_, '_> {
         // Dialogue line: `mira: "..."`, `#bram: "..."`, `"Oswin's Echo": "..."`.
         if self.at_p(1, Punct::Colon) {
             let speaker = match self.peek() {
-                // `lamp:x` (no spaces) is a qualified name, not a speaker.
-                Tok::Ident(name)
-                    if !(self.adjacent(0) && self.adjacent(1) && self.is_ident_at(2)) =>
-                {
+                Tok::Ident(name) => {
                     let span = self.bump().span;
                     Some(Speaker::Ref(Ident {
                         name: name.clone(),

@@ -123,9 +123,100 @@ fn postfix_calls_members_and_named_args() {
 }
 
 #[test]
-fn qualified_names_need_no_spaces() {
-    assert_eq!(expr("f(lamp:hollowmere)"), "(call f lamp:hollowmere)");
-    assert_eq!(expr("f(lamp: hollowmere)"), "(call f lamp=hollowmere)");
+fn colon_in_arguments_is_always_a_named_argument() {
+    assert_eq!(expr("f(from:here)"), "(call f from=here)");
+    assert_eq!(expr("f(from: here)"), "(call f from=here)");
+    assert_eq!(expr("f(from :here)"), "(call f from=here)");
+    assert_eq!(expr("f(a, from:here.x)"), "(call f a from=(. here x))");
+}
+
+#[test]
+fn alias_qualified_names_are_members() {
+    // The checker decides whether `lamp` is an import alias (LANGUAGE.md §7).
+    assert_eq!(expr("lamp.hollowmere"), "(. lamp hollowmere)");
+}
+
+#[test]
+fn colon_qualified_name_in_expression_says_use_a_dot() {
+    let (s, d) = expr_with_diags("lamp:hollowmere");
+    assert_eq!(s, "(. lamp hollowmere)");
+    assert_eq!(d.len(), 1);
+    assert!(d[0].message.contains("uses `:` in an expression"));
+    assert!(d[0].notes.iter().any(|n| n.contains("`lamp.hollowmere`")));
+}
+
+#[test]
+fn dialogue_speaker_ignores_spacing() {
+    let stmts = fn_body(r#"component c() { fn f() { mira:"hi"; mira : "ho"; } }"#);
+    assert_eq!(stmts.len(), 2);
+    assert!(
+        stmts
+            .iter()
+            .all(|s| matches!(&s.kind, StmtKind::Say { .. }))
+    );
+}
+
+fn first_element(src: &str) -> (Element, Vec<Diagnostic>) {
+    let (mut f, d) = parse_source(FileId(0), src);
+    let Item::Component(c) = f.items.remove(0) else {
+        panic!("not a component")
+    };
+    let Some(Node::Element(el)) = c.markup else {
+        panic!("no element root")
+    };
+    (el, d)
+}
+
+#[test]
+fn registry_prefixed_tags() {
+    for (src, reg, id) in [
+        ("<item:armor_stand/>", Registry::Item, "armor_stand"),
+        ("<block:chest></block:chest>", Registry::Block, "chest"),
+        ("<entity : armor_stand/>", Registry::Entity, "armor_stand"),
+    ] {
+        let (el, d) = first_element(&format!("component c() {{ {src} }}"));
+        assert!(d.is_empty(), "{src}: {d:?}");
+        assert_eq!(el.name.registry.as_ref().map(|r| r.registry), Some(reg));
+        assert_eq!(el.name.path.text(), id);
+        assert_eq!(el.name.text(), format!("{}:{id}", reg.prefix()));
+    }
+}
+
+#[test]
+fn dotted_tags_keep_their_segments() {
+    let (el, d) = first_element("component c() { <lamp.wayshrine><x/></lamp.wayshrine> }");
+    assert!(d.is_empty(), "{d:?}");
+    assert!(el.name.registry.is_none());
+    let parts: Vec<&str> = el.name.path.parts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(parts, ["lamp", "wayshrine"]);
+    assert_eq!(el.children.len(), 1);
+    let (el, _) = first_element("component c() { <chest/> }");
+    assert_eq!(el.name.path.parts.len(), 1);
+}
+
+#[test]
+fn colon_alias_tag_says_use_a_dot() {
+    let (el, d) = first_element(r#"component c() { <lamp:wayshrine>"x"</lamp:wayshrine> }"#);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].message, "`lamp:` is not a registry prefix");
+    assert!(d[0].notes.iter().any(|n| n.contains("<lamp.wayshrine/>")));
+    // Recovered as the dotted name it now means.
+    assert!(el.name.registry.is_none());
+    assert_eq!(el.name.path.text(), "lamp.wayshrine");
+    assert_eq!(el.children.len(), 1);
+}
+
+#[test]
+fn registry_id_is_one_word() {
+    let (_, d) = first_element("component c() { <item:a.b/> }");
+    assert_eq!(d.len(), 1);
+    assert!(d[0].message.contains("is not a vanilla id"));
+}
+
+#[test]
+fn mismatched_dotted_closing_tag() {
+    let errs = errors("component c() { <lamp.a></lamp.b> }");
+    assert_eq!(errs, ["closing tag </lamp.b> doesn't match <lamp.a>"]);
 }
 
 #[test]
@@ -306,7 +397,7 @@ fn declarations() {
         import "x.rml" as lamp;
         inherit property palette.lamp: Block = "lantern";
         enum Ending { beacon, bell, }
-        style fen extends lamp:hollowmere { palette.wall: "mud", wear: 0.1, }
+        style fen extends lamp.hollowmere { palette.wall: "mud", wear: 0.1, }
         component lamp_column(height: int = 3~5, lit: bool = false,) -> Prop {
             fn build(box: Box) { box.set(0, 0, 0, palette.stone); }
         }
@@ -337,7 +428,7 @@ fn declarations() {
     let Item::Style(s) = &f.items[4] else {
         panic!()
     };
-    assert_eq!(s.extends.as_ref().unwrap().text(), "lamp:hollowmere");
+    assert_eq!(s.extends.as_ref().unwrap().text(), "lamp.hollowmere");
     assert_eq!(s.entries.len(), 2);
     let Item::Component(c) = &f.items[5] else {
         panic!()
@@ -366,14 +457,14 @@ fn markup_elements_attrs_and_templates() {
     let f = parse_ok(
         r#"component c() {
             {% if gloom > 0.5 %}
-            <lamp:spawner count={2} on:use={try_light} palette.roof="x" locked label="p. {n}">
+            <lamp.spawner count={2} on:use={try_light} palette.roof="x" locked label="p. {n}">
                 // a comment
                 <item:armor_stand slot="head"/>
                 "Some text"
                 {children}
                 {% for i in 0..2~4 %}<flower_pot/>{% endfor %}
                 {% if a %}<x/>{% elif b %}<y/>{% else %}<z/>{% endif %}
-            </lamp:spawner>
+            </lamp.spawner>
             {% endif %}
         }"#,
     );
@@ -386,7 +477,7 @@ fn markup_elements_attrs_and_templates() {
     let Node::Element(el) = &root.branches[0].1[0] else {
         panic!()
     };
-    assert_eq!(el.name.text(), "lamp:spawner");
+    assert_eq!(el.name.text(), "lamp.spawner");
     let names: Vec<String> = el.attrs.iter().map(|a| a.name.text()).collect();
     assert_eq!(
         names,

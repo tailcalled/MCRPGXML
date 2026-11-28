@@ -9,7 +9,7 @@
 //! becomes its own token list, which the parser parses as an expression.
 //!
 //! Each token records whether whitespace or a comment came right before it. The parser uses that
-//! to tell a qualified name `lamp:hollowmere` from a named argument `volume: 6.0`.
+//! only for diagnostics (e.g. spotting the old `lamp:hollowmere` syntax in an expression).
 
 use super::diag::Diagnostic;
 use super::source::{FileId, Span};

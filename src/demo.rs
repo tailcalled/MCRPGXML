@@ -259,10 +259,10 @@ fn demo_pack(seed: u64) -> Result<Datapack, WorldError> {
     Ok(pack)
 }
 
-/// Build and render the demo world folder in memory.
-pub fn render(seed: u64) -> Result<(FileTree, DemoLayout), WorldError> {
+/// Build and render the demo world folder in memory, for a folder called `folder_name`.
+pub fn render(seed: u64, folder_name: &str) -> Result<(FileTree, DemoLayout), WorldError> {
     let (world, level, pack, layout) = build(seed)?;
-    let files = crate::world::render(&world, &level, &[pack])?;
+    let files = crate::world::render(&world, &level, &[pack], folder_name)?;
     Ok((files, layout))
 }
 
@@ -305,7 +305,11 @@ impl DemoLayout {
 /// Write the demo world to `out` (replacing an earlier world there) and return
 /// [`DemoLayout::report`].
 pub fn write(out: &std::path::Path, seed: u64) -> Result<String, Box<dyn std::error::Error>> {
-    let (files, layout) = render(seed)?;
+    let folder_name = out
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("--out {} must end in a folder name", out.display()))?;
+    let (files, layout) = render(seed, folder_name)?;
     files.replace_dir(out, crate::version::LEVEL_DAT_FILE)?;
     Ok(layout.report())
 }
@@ -316,11 +320,11 @@ mod tests {
 
     #[test]
     fn same_seed_gives_byte_identical_worlds() {
-        let (a, la) = render(7).unwrap();
-        let (b, lb) = render(7).unwrap();
+        let (a, la) = render(7, "w").unwrap();
+        let (b, lb) = render(7, "w").unwrap();
         assert_eq!(la, lb);
         assert_eq!(a, b);
-        let (c, _) = render(8).unwrap();
+        let (c, _) = render(8, "w").unwrap();
         assert_ne!(a, c, "the seed changes the output");
     }
 
@@ -328,7 +332,7 @@ mod tests {
     fn same_seed_writes_identical_folders() {
         let base = std::env::temp_dir().join(format!("rml-demo-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let (files, _) = render(3).unwrap();
+        let (files, _) = render(3, "w").unwrap();
         for d in ["a", "b"] {
             files.write_into(&base.join(d)).unwrap();
         }

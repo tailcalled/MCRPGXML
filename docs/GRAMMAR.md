@@ -36,13 +36,14 @@ item      = import | component | property | style | enum | test
 import    = "import" string ("as" word)? ";"          // plain string, no interpolation
 component = "component" word params ("->" type)? "{" markup_root? member* "}"
 property  = "inherit" "property" dotted ":" type "=" expr ";"
-style     = "style" word ("extends" qualname)? "{" (dotted ":" expr),* "}"
+style     = "style" word ("extends" dotted)? "{" (dotted ":" expr),* "}"
 enum      = "enum" word "{" word,* "}"
 test      = "test" string "{" markup_root? stmt* "}"
 
 params    = "(" (word ":" type ("=" expr)?),* ")"
-dotted    = word ("." word)*                           // palette.roof
-qualname  = word | word ":" word                        // lamp:hollowmere (see below)
+dotted    = word ("." word)*                           // palette.roof, lamp.hollowmere
+tagname   = registry ":" word | dotted                  // item:armor_stand, lamp.wayshrine
+registry  = "item" | "block" | "entity"
 
 markup_root = element | tmpl_if                         // exactly one
 member    = "state" word ":" type "=" expr ";"
@@ -56,7 +57,7 @@ member    = "state" word ":" type "=" expr ";"
 ```
 type      = postfix ("|" postfix)*                      // union, flattened
 postfix   = atom "?"*                                   // optional
-atom      = "[" type "]" | qualname                     // list, or a name
+atom      = "[" type "]" | dotted                       // list, or a name (lamp.Ending)
 ```
 
 `int`, `real`, `bool`, `text`, `duration` and PascalCase names are all just names here.
@@ -65,7 +66,7 @@ atom      = "[" type "]" | qualname                     // list, or a name
 ## Markup
 
 ```
-element   = "<" qualname attr* ("/>" | ">" child* "<" "/" qualname ">")
+element   = "<" tagname attr* ("/>" | ">" child* "<" "/" tagname ">")
 attr      = attrname ("=" (string | "{" expr "}"))?    // no value = a flag (true)
 attrname  = word (":" word)? ("." word)*                // on:use, palette.roof
 child     = element | string | "{" expr "}" | tmpl_for | tmpl_if
@@ -76,8 +77,11 @@ tmpl_if   = "{%" "if" expr "%}" child*
             "{%" "endif" "%}"
 ```
 
-In a tag, `:` always separates a namespace (`lamp:wayshrine`, `item:armor_stand`), spaces or
-not. The closing tag must repeat the full name.
+A colon in a tag name is only ever a Minecraft registry prefix (`<item:armor_stand/>`,
+`<block:chest/>`, `<entity:armor_stand/>`), spaces or not, followed by one word. Any other
+prefix (`<lamp:wayshrine/>`) is an error whose note says import aliases use a dot
+(`<lamp.wayshrine/>`); the parser then reads it as the dotted name. The closing tag must repeat
+the full name as written. In attribute names, `on:` (event bindings) is the only colon.
 
 ## Statements
 
@@ -111,7 +115,7 @@ option    = string ("if" expr)? "=>" (block | simple_stmt)
 expr      = choice
 primary   = int | real | duration | size | string | raw | #id
           | "true" | "false" | "none"
-          | qualname
+          | word
           | "(" expr ")"
           | "[" expr,* "]"
           | "if" expr "{" expr "}" "else" ("{" expr "}" | if_expr)   // else is required
@@ -154,12 +158,13 @@ the wrong `{% endif %}`/`{% endfor %}` are reported and still close the element 
 
 ## Choices where the design was ambiguous
 
-1. **`ns:name` vs `name: value`.** `lamp:hollowmere` (a qualified name) and `volume: 6.0` (a
-   named argument) or `mira: "..."` (a dialogue line) share the `:`. Rule: in expressions and
-   statements, `a:b` is a qualified name only when **no space** sits on either side of the
-   colon; otherwise it's a named argument or a speaker. Tags and attribute names always read
-   `:` as a namespace. So `f(from:here)` would be read as the name `from:here`. (A different
-   namespace separator in expressions would remove this trap; worth a look.)
+1. **No colons in expression names** (user decision 2026-11-29, LANGUAGE.md §7). `word :` in
+   an argument list is always a named argument and at the start of a statement always a
+   dialogue line, whatever the spacing (`f(from:here)` is `from = here`). Import aliases use a
+   dot, so `lamp.hollowmere` in an expression is an ordinary member access on the name `lamp`;
+   the checker decides what the first segment is. The old form `lamp:hollowmere` elsewhere in
+   an expression (no spaces) is an error saying to write `lamp.hollowmere`, and parses as that.
+   Whitespace is used only for that diagnostic.
 2. **Where `..` sits.** LANGUAGE.md fixes `~` (tighter than `*`) and `|` (loosest), but not
    `..`. I followed Rust: below `||`, above `|`. Ranges, comparisons and `~` don't chain.
 3. **Unary minus vs `~`.** Prefix operators bind tighter than `~`: `-3~5` is `(-3)~5`, and
@@ -195,9 +200,15 @@ Every expression, type, element, attribute, statement, param and declaration has
 dense per file (`0..File::node_count`), so the checker can store types in side tables. Places
 where the grammar leaves work for type-directed resolution, or makes it awkward:
 
-- **Tag names** (`<chest/>`) are plain `QualName`s: component, vanilla block/item/entity or
-  native primitive is decided by the slot's expected type. `item:`/`block:`/`entity:` prefixes
-  share the syntax of import aliases (`lamp:`), so the checker must reserve those three.
+- **Tag names** are `TagName`s: an optional `registry` (`item`/`block`/`entity`, then `path`
+  is one word, the vanilla id) and a dotted `path`. Without a registry, `<chest/>` may be a
+  component, a vanilla block/item/entity or a native primitive, decided by the slot's expected
+  type. A dotted tag (`<lamp.wayshrine/>`) keeps its segments; the first is normally an import
+  alias. The checker resolves the first segment (LANGUAGE.md §7: alias, property namespace,
+  member, enum) and reports a name that could mean two of them.
+- **Dotted names in expressions and types** aren't special either: `lamp.hollowmere` is
+  `Member(Name(lamp), hollowmere)`, a style's `extends` and a named type are `DottedName`s.
+  The same "first segment decides" rule applies.
 - **String literals that adapt to the expected type** (enum, block id, sound...) are ordinary
   `StrLit`s and may contain `{...}` interpolation; the checker must reject interpolation where
   a registry id or enum is expected.

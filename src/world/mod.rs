@@ -139,15 +139,22 @@ fn regions(chunks: BTreeMap<ChunkPos, Vec<u8>>) -> Result<BTreeMap<String, Vec<u
 }
 
 /// Build the complete world folder: `level.dat`, the `data/minecraft/*.dat` files we own,
-/// region and entity files for every chunk written to, and each datapack under `datapacks/`.
+/// region and entity files for every chunk written to, each datapack under `datapacks/`, and a
+/// recommended `server.properties` for dedicated servers (as an `.example` the game ignores).
+/// `folder_name` is the name the world folder will have; the server finds the world by it.
 ///
 /// Pure and deterministic: the same inputs give byte-identical files.
 pub fn render(
     world: &World,
     level: &LevelSettings,
     packs: &[Datapack],
+    folder_name: &str,
 ) -> Result<FileTree, WorldError> {
     let mut files = FileTree::new();
+    files.insert(
+        version::server::SERVER_PROPERTIES_EXAMPLE_FILE,
+        version::server::server_properties(level, folder_name),
+    );
 
     let mut pack_ids = Vec::new();
     for pack in packs {
@@ -210,7 +217,7 @@ mod tests {
         w.add_entity(Entity::new("pig", [0.5, 1.0, 0.5], 7))
             .unwrap();
         let level = LevelSettings::adventure("t", 0, BlockPos::new(0, 1, 0));
-        let files = render(&w, &level, &[Datapack::new("p", "")]).unwrap();
+        let files = render(&w, &level, &[Datapack::new("p", "")], "w").unwrap();
         let paths: Vec<&str> = files.paths().collect();
         assert_eq!(
             paths,
@@ -222,6 +229,7 @@ mod tests {
                 "dimensions/minecraft/overworld/region/r.-1.0.mca",
                 "dimensions/minecraft/overworld/region/r.0.0.mca",
                 "level.dat",
+                "server.properties.example",
             ]
         );
         // r.-1.0 holds chunk (-1, 0) at index 31.
@@ -237,7 +245,7 @@ mod tests {
         let level = LevelSettings::adventure("t", 0, BlockPos::new(0, 1, 0));
         let packs = [Datapack::new("p", ""), Datapack::new("p", "")];
         assert!(matches!(
-            render(&w, &level, &packs),
+            render(&w, &level, &packs, "w"),
             Err(WorldError::DuplicatePack(_))
         ));
     }
