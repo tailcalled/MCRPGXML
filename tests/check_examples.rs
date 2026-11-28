@@ -59,7 +59,6 @@ const EXPECTED_PLACEHOLDERS: &[&str] = &[
     "component <wrecked_cart>",
     "property broken",
     "property cobwebs",
-    "property edge",
     "property flowers",
     "property gallery",
     "property half_buried",
@@ -67,12 +66,10 @@ const EXPECTED_PLACEHOLDERS: &[&str] = &[
     "property light",
     "property open_sides",
     "property path",
-    "property relief",
     "property spacing",
     "property time",
     "property trees",
     "property underground",
-    "property water",
     "property weather",
 ];
 

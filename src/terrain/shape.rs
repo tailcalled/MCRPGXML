@@ -1,0 +1,955 @@
+//! Shaping the heightfield: background solve, landforms, detail, the route, sites, barriers.
+//!
+//! In order (docs/TERRAIN.md has the reasoning):
+//!
+//! 1. the route's height profile from the landforms along it ([`super::profile`]);
+//! 2. **background targets**, composited in priority order: the edge's mountains or forest
+//!    hills beyond the playable strip, the sea, wetlands, the route corridor; plus a weak pull
+//!    everywhere toward the route's level nearby;
+//! 3. the **membrane solve** through them ([`super::solve`]) at a quarter resolution, so land
+//!    between and beyond features blends smoothly; where a target is strong it is kept exactly;
+//! 4. **landforms** blended in locally (plateaus, peaks, pillars, ridges, basins, wetland
+//!    pools), each with its own falloff beyond its footprint;
+//! 5. **detail**: eroded-looking noise scaled by the areas' `roughness`, none near the road;
+//! 6. **rivers** carved, the **route** laid exactly (graded in half blocks), **sites** given a
+//!    soft local level, the route laid again;
+//! 7. the **barrier band** raised where the edge is cliffs, scenery coasts made unclimbable;
+//! 8. **water** ([`super::water`]).
+
+use std::collections::BTreeMap;
+
+use crate::expand::Path;
+use crate::syntax::diag::Diagnostic;
+
+use super::features::{AreaInfo, Edge, Form, LAND, Landform, SEA_LEVEL, Skeleton};
+use super::grid::{self, Grid, lerp, smoothstep};
+use super::noise;
+use super::{SiteGround, SiteIn};
+
+/// Scenery beyond the playable strip, in blocks (the proposal's 64 to 128).
+pub const MARGIN: i32 = 80;
+/// Where the barrier band starts, beyond the playable strip (plus up to `BAND_WOBBLE`).
+pub const BAND_START: f32 = 3.0;
+const BAND_WOBBLE: f32 = 14.0;
+/// The road's own reach: the playable strip is at least this far either side of it.
+const ROAD_REACH: f32 = 9.0;
+/// The barrier band's width.
+pub const BAND_WIDTH: f32 = 7.0;
+/// Blocks of road on each side of the centre line (the road is 3 wide).
+pub const ROAD_HALF: f32 = 1.0;
+/// Shoulders beside the road ease from its level to the land over this many blocks.
+const SHOULDER: f32 = 5.0;
+/// Solve resolution: one cell per `CELL` x `CELL` blocks.
+const CELL: usize = 4;
+/// Pull toward the local route level everywhere (per solve cell); its reach is about
+/// `CELL / sqrt(SCREEN)` blocks.
+const SCREEN: f32 = 0.01;
+/// Pull of a full-strength target (per solve cell).
+const STRONG: f32 = 50.0;
+/// Cliff barrier: at least this far above the walkable land behind it (a two-block step
+/// can't be jumped), and up to this much more where the rock juts up.
+const CLIFF_RISE: f32 = 2.0;
+const CLIFF_CRAG: f32 = 9.0;
+/// No water level marker.
+pub const NO_WATER: i32 = i32::MIN;
+
+/// What kind of water a column holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaterKind {
+    None,
+    Sea,
+    Lake,
+    Marsh,
+    River,
+}
+
+/// The shaped terrain: everything painting and layout need, per column.
+#[derive(Clone, Debug)]
+pub struct Shaped {
+    /// The top solid block (the ground's surface).
+    pub surface: Grid<i32>,
+    /// The surface before sites were levelled.
+    pub natural: Grid<i32>,
+    /// The top water block, or [`NO_WATER`].
+    pub water: Grid<i32>,
+    pub water_kind: Grid<WaterKind>,
+    /// The road: 0 none, 1 road (painted), 2 shoulder.
+    pub road: Grid<u8>,
+    /// Road columns with a bottom slab on top of the surface (a half step).
+    pub slab: Grid<bool>,
+    /// Bridge deck y (on road columns over a river), or [`NO_WATER`].
+    pub deck: Grid<i32>,
+    /// Distance from the playable strip (0 inside).
+    pub strip: Grid<f32>,
+    /// Where the barrier band starts for this column.
+    pub band_start: Grid<f32>,
+    /// Index into `areas` of the nearest area along the route, and the next one with a blend
+    /// weight toward it (0..1).
+    pub area_blend: Grid<(u8, u8, f32)>,
+    /// Site footprints (vegetation keeps off them).
+    pub occupied: Grid<bool>,
+    pub areas: Vec<AreaInfo>,
+    pub sites: BTreeMap<Path, SiteGround>,
+    /// The route: (x, z, surface in half blocks).
+    pub route: Vec<(i32, i32, i32)>,
+    pub seed: u64,
+}
+
+/// Shapes the terrain for a skeleton and the sites standing on it.
+pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<Diagnostic>> {
+    let half = super::profile::profile(&sk.route, &sk.landforms)?;
+    let ((ex0, ez0), (ex1, ez1)) = sk.extent;
+    let (x0, z0) = (ex0 - MARGIN, ez0 - MARGIN);
+    let w = (ex1 - ex0 + 1 + 2 * MARGIN) as usize;
+    let d = (ez1 - ez0 + 1 + 2 * MARGIN) as usize;
+    let base: Grid<f32> = Grid::new(x0, z0, w, d, LAND as f32);
+
+    // --- The route: centre cells labelled with their index, distance and nearest point.
+    let mut labels = base.like(-1i32);
+    let route: Vec<(i32, i32, i32)> = sk
+        .route
+        .iter()
+        .zip(&half)
+        .map(|(&(x, z), &h)| (x, z, h))
+        .collect();
+    for (k, &(x, z, _)) in route.iter().enumerate() {
+        // Join steps in z, as the painted road does.
+        let pz = if k > 0 && (route[k - 1].0 - x).abs() <= 1 {
+            route[k - 1].1
+        } else {
+            z
+        };
+        for zz in pz.min(z)..=pz.max(z) {
+            labels.set(x, zz, k as i32);
+        }
+    }
+    let (dr, near) = grid::distance_labelled(&labels);
+    let route_surf = |i: usize| -> f32 {
+        let k = near.v[i];
+        if k < 0 {
+            LAND as f32
+        } else {
+            (route[k as usize].2 / 2) as f32
+        }
+    };
+    // The ambient land level: the road's level without its local climbs (a lower envelope,
+    // smoothed), so a hill the road climbs over still stands above the land around it.
+    let ambient = ambient_levels(&route);
+    let k_valley = noise::sub(seed, "valley");
+    let reference: Vec<f32> = (0..w * d)
+        .map(|i| {
+            let k = near.v[i];
+            let a = if k < 0 {
+                LAND as f32
+            } else {
+                ambient[k as usize]
+            };
+            // The land rises gently away from the road, as in a valley.
+            let (x, z) = base.xz(i);
+            let slope = 0.12 + 0.1 * noise::fbm(k_valley, x as f32, z as f32, 80.0, 2);
+            a + slope * (dr.v[i] - 10.0).max(0.0)
+        })
+        .collect();
+
+    // --- The playable strip: room either side of the road, about as wide as the area but
+    // opening into bays and narrowing between them, plus whatever stands beside the road.
+    let area_blend = blend_by_x(&base, &sk.areas);
+    let k_reach = noise::sub(seed, "reach");
+    let mut inside = base.like(false);
+    for (i, v) in inside.v.iter_mut().enumerate() {
+        let (a, _, _) = area_blend.v[i];
+        let half = sk
+            .areas
+            .get(a as usize)
+            .map_or(ROAD_REACH, |a| (a.max.1 - a.min.1) as f32 / 2.0);
+        let (x, z) = base.xz(i);
+        let n = noise::fbm(k_reach, x as f32, z as f32, 70.0, 3) * 0.5 + 0.5;
+        if dr.v[i] <= ROAD_REACH.max(half * (0.5 + 0.7 * n)) {
+            *v = true;
+        }
+    }
+    // ...and whatever stands beside it.
+    for st in sites {
+        let pad = if st.single { 2 } else { 4 };
+        for z in st.min.1 - pad..=st.max.1 + pad {
+            for x in st.min.0 - pad..=st.max.0 + pad {
+                inside.set(x, z, true);
+            }
+        }
+    }
+    let strip = grid::distance(&inside);
+    let k_band = noise::sub(seed, "band");
+    let mut band_start = base.like(0.0f32);
+    for i in 0..w * d {
+        let (x, z) = base.xz(i);
+        let n = noise::fbm(k_band, x as f32, z as f32, 50.0, 3) * 0.5 + 0.5;
+        band_start.v[i] = BAND_START + BAND_WOBBLE * n;
+    }
+
+    // --- Areas along the route, for ambience (roughness, edge, biome).
+    let rough = |i: usize| -> f32 {
+        let (a, b, t) = area_blend.v[i];
+        lerp(
+            sk.areas.get(a as usize).map_or(0.3, |a| a.roughness),
+            sk.areas.get(b as usize).map_or(0.3, |a| a.roughness),
+            t,
+        )
+    };
+    let edge_at = |i: usize| -> Edge {
+        let (a, b, t) = area_blend.v[i];
+        let pick = if t < 0.5 { a } else { b };
+        sk.areas.get(pick as usize).map_or(Edge::Forest, |a| a.edge)
+    };
+
+    // --- Background targets, alpha-composited (later wins where it is strong).
+    let mut tgt = base.like(0.0f32);
+    let mut wgt = base.like(0.0f32);
+    let over = |tgt: &mut Grid<f32>, wgt: &mut Grid<f32>, i: usize, t: f32, a: f32| {
+        if a <= 0.0 {
+            return;
+        }
+        tgt.v[i] = if wgt.v[i] <= 0.0 {
+            t
+        } else {
+            lerp(tgt.v[i], t, a)
+        };
+        wgt.v[i] += a * (1.0 - wgt.v[i]);
+    };
+    let k_mtn = noise::sub(seed, "mountains");
+    let k_hill = noise::sub(seed, "hills");
+    for (i, &r) in reference.iter().enumerate() {
+        let (x, z) = base.xz(i);
+        let (fx, fz) = (x as f32, z as f32);
+        let ds = strip.v[i];
+        let d0 = band_start.v[i];
+        match edge_at(i) {
+            Edge::Cliffs => {
+                let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
+                let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
+                // Mountains rising at once behind the cliffs, gentler further up.
+                let t = ((ds - d0) / 70.0).clamp(0.0, 1.0);
+                let rise = 1.0 - (1.0 - t) * (1.0 - t);
+                let t = r + 3.0 + 5.0 * body + rise * (16.0 + 44.0 * crest);
+                over(&mut tgt, &mut wgt, i, t, smoothstep(d0 - 3.0, d0 + 1.0, ds));
+            }
+            Edge::Forest => {
+                let body = noise::eroded(k_hill, fx, fz, 70.0, 4) * 0.5 + 0.5;
+                let t = r + 1.0 + smoothstep(d0 + 4.0, d0 + 60.0, ds) * (6.0 + 16.0 * body);
+                over(
+                    &mut tgt,
+                    &mut wgt,
+                    i,
+                    t,
+                    0.7 * smoothstep(d0, d0 + 25.0, ds),
+                );
+            }
+        }
+    }
+    let seas: Vec<&Landform> = sk
+        .landforms
+        .iter()
+        .filter(|l| l.form == Form::Sea)
+        .collect();
+    let mut sea_side = base.like(f32::MIN);
+    for lf in &seas {
+        let last = sk.route.last().map_or(lf.max.0, |p| p.0);
+        let first = sk.route.first().map_or(lf.min.0, |p| p.0);
+        for i in 0..w * d {
+            let (x, z) = base.xz(i);
+            let s = sea_distance(lf, &sk.route, x, z, first, last);
+            if s > sea_side.v[i] {
+                sea_side.v[i] = s;
+            }
+        }
+    }
+    for i in 0..w * d {
+        let s = sea_side.v[i];
+        if s > -10.0 {
+            let t = SEA_LEVEL as f32 - 1.0 - (1.0 + 0.3 * s.max(0.0)).min(10.0);
+            over(&mut tgt, &mut wgt, i, t, smoothstep(-3.0, 4.0, s));
+        }
+    }
+    let k_pool = noise::sub(seed, "pools");
+    for lf in sk.landforms.iter().filter(|l| l.form == Form::Wetland) {
+        for_near(&base, lf, 16, |i, x, z| {
+            let sd = rect_sd(lf, x, z);
+            let a = 1.0 - smoothstep(0.0, 16.0, sd);
+            let _ = k_pool;
+            over(&mut tgt, &mut wgt, i, lf.top as f32, a);
+        });
+    }
+    for i in 0..w * d {
+        let a = 1.0 - smoothstep(3.0, 14.0, dr.v[i]);
+        over(&mut tgt, &mut wgt, i, route_surf(i), a);
+    }
+
+    // --- The solve, at a quarter resolution.
+    let (cw, cd) = (w.div_ceil(CELL), d.div_ceil(CELL));
+    let mut ca = Grid::new(0, 0, cw, cd, 0.0f32);
+    let mut ct = Grid::new(0, 0, cw, cd, 0.0f32);
+    for cz in 0..cd {
+        for cx in 0..cw {
+            let (mut sw, mut swt, mut sr, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for z in cz * CELL..((cz + 1) * CELL).min(d) {
+                for x in cx * CELL..((cx + 1) * CELL).min(w) {
+                    let i = z * w + x;
+                    sw += wgt.v[i];
+                    swt += wgt.v[i] * tgt.v[i];
+                    sr += reference[i];
+                    n += 1.0;
+                }
+            }
+            let a = STRONG * sw / n;
+            let j = cz * cw + cx;
+            ca.v[j] = a + SCREEN;
+            ct.v[j] = (STRONG * swt / n + SCREEN * sr / n) / (a + SCREEN);
+        }
+    }
+    let solved = super::solve::membrane(&ca, &ct);
+    let mut h = base.clone();
+    for i in 0..w * d {
+        let (x, z) = ((i % w) as f32, (i / w) as f32);
+        let b = solved.sample((x + 0.5) / CELL as f32 - 0.5, (z + 0.5) / CELL as f32 - 0.5);
+        let a = wgt.v[i];
+        h.v[i] = lerp(b, tgt.v[i], a * a);
+    }
+
+    // --- Landforms, blended in locally.
+    let mut plan = base.like(NO_WATER); // the water level each column is meant to have
+    let mut plan_kind = base.like(WaterKind::None);
+    let mut tops = base.like(0.0f32); // how much a column is a landform's top (less detail)
+    for i in 0..w * d {
+        if sea_side.v[i] > 0.0 {
+            plan.v[i] = SEA_LEVEL;
+            plan_kind.v[i] = WaterKind::Sea;
+        }
+    }
+    let mut ordered: Vec<&Landform> = sk.landforms.iter().collect();
+    ordered.sort_by_key(|l| (l.form == Form::Basin, l.top, l.min));
+    for lf in ordered {
+        match lf.form {
+            Form::Plateau | Form::Peak | Form::Pillar => {
+                raise(&mut h, &mut tops, lf, &reference, &base)
+            }
+            Form::Ridge => ridge(&mut h, lf, &sk.route, &reference, &base),
+            Form::Wetland => wetland(&mut h, &mut plan, &mut plan_kind, lf, &base, k_pool),
+            Form::Basin => basin(&mut h, &mut plan, &mut plan_kind, lf, &route, &base),
+            Form::Sea | Form::Channel => {}
+        }
+    }
+
+    // --- Detail: eroded-looking noise, scaled by roughness, none near the road or on tops.
+    let k_detail = noise::sub(seed, "detail");
+    let k_fine = noise::sub(seed, "fine");
+    for i in 0..w * d {
+        let (x, z) = base.xz(i);
+        let (fx, fz) = (x as f32, z as f32);
+        let near_road = smoothstep(4.0, 18.0, dr.v[i]);
+        let wild = smoothstep(band_start.v[i], band_start.v[i] + 30.0, strip.v[i]);
+        let wet = if plan.v[i] != NO_WATER && plan_kind.v[i] != WaterKind::Sea {
+            0.2
+        } else {
+            1.0
+        };
+        let amp = (1.5 + 7.0 * rough(i)) * near_road * (1.0 - 0.75 * tops.v[i]) * wet + 5.0 * wild;
+        let n =
+            noise::eroded(k_detail, fx, fz, 56.0, 5) + 0.25 * noise::fbm(k_fine, fx, fz, 9.0, 2);
+        h.v[i] += amp * n;
+    }
+
+    // --- Rivers.
+    let mut deck = base.like(NO_WATER);
+    let mut channel = base.like(NO_WATER); // river water level per channel column
+    for lf in sk.landforms.iter().filter(|l| l.form == Form::Channel) {
+        river(&mut h, &mut channel, lf, &route, &strip, &band_start, &base);
+    }
+    for i in 0..w * d {
+        if channel.v[i] != NO_WATER {
+            plan.v[i] = channel.v[i];
+            plan_kind.v[i] = WaterKind::River;
+        }
+    }
+
+    // --- The route, exactly.
+    let mut road = base.like(0u8);
+    let mut slab = base.like(false);
+    lay_road(
+        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route,
+    );
+
+    // --- Sites: each gets a level that disturbs least, blended in softly.
+    let mut hi: Grid<i32> = Grid {
+        x0,
+        z0,
+        w,
+        d,
+        v: h.v.iter().map(|v| v.round() as i32).collect(),
+    };
+    let natural = hi.clone();
+    let mut occupied = base.like(false);
+    let site_grounds = level_sites(
+        &mut h,
+        &hi,
+        &plan,
+        &road,
+        &channel,
+        &mut occupied,
+        sites,
+        seed,
+    );
+    lay_road(
+        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route,
+    );
+    for (i, v) in hi.v.iter_mut().enumerate() {
+        *v = h.v[i].round() as i32;
+    }
+    // Inside a site's footprint the ground is exactly its level.
+    for sg in sites
+        .iter()
+        .filter(|s| !s.single)
+        .filter_map(|s| site_grounds.get(&s.path))
+    {
+        for z in sg.min.1..=sg.max.1 {
+            for x in sg.min.0..=sg.max.0 {
+                if let Some(i) = hi.idx(x, z)
+                    && road.v[i] == 0
+                    && channel.v[i] == NO_WATER
+                {
+                    hi.v[i] = sg.floor_y - 1;
+                }
+            }
+        }
+    }
+
+    // --- Barriers: cliffs rise above anything walkable behind them.
+    let mut inner = base.like(f32::MIN);
+    for i in 0..w * d {
+        if strip.v[i] < band_start.v[i] {
+            inner.v[i] = hi.v[i] as f32;
+        }
+    }
+    let behind = grid::max_filter(&inner, 5);
+    let k_cliff = noise::sub(seed, "cliff");
+    for i in 0..w * d {
+        let (ds, d0) = (strip.v[i], band_start.v[i]);
+        if ds < d0 || ds > d0 + BAND_WIDTH || behind.v[i] == f32::MIN {
+            continue;
+        }
+        // Land in the band (not what will be water) becomes cliff, sea cliffs included.
+        let wet = plan.v[i] != NO_WATER && hi.v[i] < plan.v[i];
+        if edge_at(i) == Edge::Cliffs && !wet {
+            let (x, z) = base.xz(i);
+            let n = noise::fbm(k_cliff, x as f32, z as f32, 16.0, 2) * 0.5 + 0.5;
+            let top = (behind.v[i] + CLIFF_RISE + CLIFF_CRAG * n * n).round() as i32;
+            hi.v[i] = hi.v[i].max(top);
+        }
+    }
+
+    // --- Water.
+    let (water, water_kind) =
+        super::water::fill(&mut hi, &plan, &plan_kind, &road, &strip, &band_start);
+
+    Ok(Shaped {
+        surface: hi,
+        natural,
+        water,
+        water_kind,
+        road,
+        slab,
+        deck,
+        strip,
+        band_start,
+        area_blend,
+        occupied,
+        areas: sk.areas.clone(),
+        sites: site_grounds,
+        route,
+        seed,
+    })
+}
+
+/// The ambient land level per route point: a lower envelope of the road's surface over about
+/// a hundred blocks, smoothed, never below the sea.
+fn ambient_levels(route: &[(i32, i32, i32)]) -> Vec<f32> {
+    const REACH: usize = 48;
+    const SMOOTH: usize = 32;
+    let n = route.len();
+    let surf: Vec<f32> = route.iter().map(|r| (r.2 / 2) as f32).collect();
+    let env: Vec<f32> = (0..n)
+        .map(|i| {
+            surf[i.saturating_sub(REACH)..=(i + REACH).min(n.saturating_sub(1))]
+                .iter()
+                .copied()
+                .fold(f32::MAX, f32::min)
+        })
+        .collect();
+    (0..n)
+        .map(|i| {
+            let (lo, hi) = (i.saturating_sub(SMOOTH), (i + SMOOTH).min(n - 1));
+            let avg = env[lo..=hi].iter().sum::<f32>() / (hi - lo + 1) as f32;
+            avg.min(surf[i]).max(SEA_LEVEL as f32 + 1.0)
+        })
+        .collect()
+}
+
+/// For each column: the area it belongs to along the route (by x), the next one, and how far
+/// it is toward the next (0 inside an area, ramping across the road between two).
+fn blend_by_x(base: &Grid<f32>, areas: &[AreaInfo]) -> Grid<(u8, u8, f32)> {
+    let mut out = base.like((0u8, 0u8, 0.0f32));
+    if areas.is_empty() {
+        return out;
+    }
+    let mut order: Vec<usize> = (0..areas.len()).collect();
+    order.sort_by_key(|&i| areas[i].min.0);
+    let per_x: Vec<(u8, u8, f32)> = (0..base.w as i32)
+        .map(|i| {
+            let x = base.x0 + i;
+            let mut res = (order[0] as u8, order[0] as u8, 0.0);
+            for (k, &a) in order.iter().enumerate() {
+                let ar = &areas[a];
+                if x < ar.min.0 {
+                    if k > 0 {
+                        let p = order[k - 1];
+                        let (e, s) = (areas[p].max.0, ar.min.0);
+                        let t = ((x - e) as f32 / (s - e).max(1) as f32).clamp(0.0, 1.0);
+                        res = (p as u8, a as u8, t);
+                    }
+                    break;
+                }
+                res = (a as u8, a as u8, 0.0);
+            }
+            res
+        })
+        .collect();
+    for (i, v) in out.v.iter_mut().enumerate() {
+        *v = per_x[i % base.w];
+    }
+    out
+}
+
+/// Calls `f(index, x, z)` for every column within `reach` of a landform's footprint.
+fn for_near(base: &Grid<f32>, lf: &Landform, reach: i32, mut f: impl FnMut(usize, i32, i32)) {
+    for z in lf.min.1 - reach..=lf.max.1 + reach {
+        for x in lf.min.0 - reach..=lf.max.0 + reach {
+            if let Some(i) = base.idx(x, z) {
+                f(i, x, z);
+            }
+        }
+    }
+}
+
+/// Signed distance from a landform's footprint with rounded corners (negative inside).
+fn rect_sd(lf: &Landform, x: i32, z: i32) -> f32 {
+    let (fx, fz) = (x as f32, z as f32);
+    let (x0, z0) = (lf.min.0 as f32, lf.min.1 as f32);
+    let (x1, z1) = (lf.max.0 as f32, lf.max.1 as f32);
+    // Round the corners by a quarter of the shorter side.
+    let r = ((x1 - x0).min(z1 - z0) / 4.0).clamp(0.0, 8.0);
+    let (cx, cz) = ((x0 + x1) / 2.0, (z0 + z1) / 2.0);
+    let (hx, hz) = ((x1 - x0) / 2.0 - r + 0.5, (z1 - z0) / 2.0 - r + 0.5);
+    let (qx, qz) = ((fx - cx).abs() - hx, (fz - cz).abs() - hz);
+    let outside = (qx.max(0.0) * qx.max(0.0) + qz.max(0.0) * qz.max(0.0)).sqrt();
+    outside + qx.max(qz).min(0.0) - r
+}
+
+/// A landform's outline wobble at a column: a low-frequency offset in blocks.
+fn wobble(lf: &Landform, x: i32, z: i32, amp: f32) -> f32 {
+    amp * noise::fbm(lf.key, x as f32, z as f32, 14.0, 2)
+}
+
+/// Plateaus, peaks and pillars: the top at `lf.top` over the footprint, falling off beyond.
+fn raise(
+    h: &mut Grid<f32>,
+    tops: &mut Grid<f32>,
+    lf: &Landform,
+    reference: &[f32],
+    base: &Grid<f32>,
+) {
+    let (cx, cz) = lf.centre();
+    let around = base
+        .idx(cx as i32, cz as i32)
+        .map_or(LAND as f32, |i| reference[i])
+        .min(lf.top as f32);
+    let rise = (lf.top as f32 - around).max(0.0);
+    let reach = match lf.form {
+        Form::Plateau => (2.4 * rise).clamp(8.0, 40.0),
+        Form::Peak => (1.6 * rise + 6.0).clamp(10.0, 70.0),
+        _ => 3.0,
+    };
+    for_near(base, lf, reach.ceil() as i32 + 4, |i, x, z| {
+        let sd = rect_sd(lf, x, z) + wobble(lf, x, z, if lf.wraps_area { 4.0 } else { 2.5 });
+        let t = (sd / reach).clamp(0.0, 1.0);
+        let f = match lf.form {
+            Form::Plateau => 1.0 - smoothstep(0.0, 1.0, t),
+            Form::Peak => (1.0 - t) * (1.0 - t),
+            // A pillar: sheer sides, a short apron of scree.
+            _ => {
+                if sd <= 0.0 {
+                    1.0
+                } else {
+                    (1.0 - smoothstep(0.0, reach, sd)) * 0.85
+                }
+            }
+        };
+        if f <= 0.0 {
+            return;
+        }
+        let top = lf.top as f32;
+        // Never dig a landform's slope into higher ground around it.
+        let v = lerp(h.v[i], top, f);
+        h.v[i] = if top >= h.v[i] { v.max(h.v[i]) } else { v };
+        if sd <= 0.0 {
+            tops.v[i] = tops.v[i].max(1.0 - smoothstep(-6.0, 0.0, sd));
+        }
+    });
+}
+
+/// A ridge along its area's side, beyond the lanes.
+fn ridge(
+    h: &mut Grid<f32>,
+    lf: &Landform,
+    route: &[(i32, i32)],
+    reference: &[f32],
+    base: &Grid<f32>,
+) {
+    let sign = lf.toward.sign() as f32;
+    let width = (lf.max.1 - lf.min.1) as f32;
+    let len = (lf.max.0 - lf.min.0) as f32;
+    let fade = 30.0;
+    for z in base.z0..base.z0 + base.d as i32 {
+        for x in lf.min.0 - fade as i32..=lf.max.0 + fade as i32 {
+            let Some(i) = base.idx(x, z) else { continue };
+            let rz = route_z(route, x) as f32;
+            let crest =
+                rz + sign * (width / 2.0 + 14.0 + 6.0 * noise::fbm(lf.key, x as f32, 0.0, 40.0, 2));
+            let top = lf.top as f32 + 4.0 * noise::ridged(lf.key, x as f32, z as f32, 30.0, 3);
+            let rise = (top - reference[i]).max(4.0);
+            let reach = 0.9 * rise + 10.0;
+            let across = (z as f32 - crest).abs();
+            let mid = (lf.min.0 + lf.max.0) as f32 / 2.0;
+            let along = 1.0 - smoothstep(len / 2.0, len / 2.0 + fade, (x as f32 - mid).abs());
+            let f = (1.0 - smoothstep(0.0, reach, across)) * along;
+            if f > 0.0 {
+                h.v[i] = h.v[i].max(lerp(h.v[i], top, f));
+            }
+        }
+    }
+}
+
+/// The route's z at x (clamped to its ends).
+pub fn route_z(route: &[(i32, i32)], x: i32) -> i32 {
+    match route.first() {
+        None => 0,
+        Some(&(x0, _)) => route[(x - x0).clamp(0, route.len() as i32 - 1) as usize].1,
+    }
+}
+
+/// How far a column is into the sea (positive) or inland (negative), for a sea landform.
+fn sea_distance(lf: &Landform, route: &[(i32, i32)], x: i32, z: i32, first: i32, last: i32) -> f32 {
+    let sign = lf.toward.sign() as f32;
+    let shore = |x: i32| -> f32 {
+        let rz = route_z(route, x) as f32;
+        rz + sign * (ROAD_HALF + 10.0 + 5.0 * noise::fbm(lf.key, x as f32, 0.0, 30.0, 2))
+    };
+    let (a, b) = (lf.min.0, lf.max.0);
+    // Coves and points along the coast.
+    let wiggle = 12.0 * noise::fbm(lf.key ^ 1, x as f32, z as f32, 40.0, 3);
+    let s = if x < a && a > first {
+        // Before the area: the shore curves away into the sea.
+        let dx = (a - x) as f32;
+        sign * (z as f32 - shore(a)) - dx * dx / 40.0
+    } else if x > b && b < last {
+        let dx = (x - b) as f32;
+        sign * (z as f32 - shore(b)) - dx * dx / 40.0
+    } else {
+        sign * (z as f32 - shore(x.clamp(a, b)))
+    };
+    // Coves never reach the road.
+    let from_road = (z - route_z(route, x)).abs() as f32;
+    s + wiggle * smoothstep(5.0, 12.0, from_road)
+}
+
+/// A wetland: ground at its water level with pools below it and hummocks above.
+fn wetland(
+    h: &mut Grid<f32>,
+    plan: &mut Grid<i32>,
+    plan_kind: &mut Grid<WaterKind>,
+    lf: &Landform,
+    base: &Grid<f32>,
+    k_pool: u64,
+) {
+    let level = lf.top as f32;
+    for_near(base, lf, 8, |i, x, z| {
+        let sd = rect_sd(lf, x, z) + wobble(lf, x, z, 5.0);
+        let f = 1.0 - smoothstep(-4.0, 6.0, sd);
+        if f <= 0.0 {
+            return;
+        }
+        let n = noise::fbm(k_pool, x as f32, z as f32, 11.0, 3);
+        h.v[i] = lerp(h.v[i], level - 0.2 + 2.2 * n, f);
+        if sd <= 2.0 {
+            plan.v[i] = plan.v[i].max(lf.top);
+            plan_kind.v[i] = WaterKind::Marsh;
+        }
+    });
+}
+
+/// A basin beside the road: a bowl whose water sits two blocks below the road.
+fn basin(
+    h: &mut Grid<f32>,
+    plan: &mut Grid<i32>,
+    plan_kind: &mut Grid<WaterKind>,
+    lf: &Landform,
+    route: &[(i32, i32, i32)],
+    base: &Grid<f32>,
+) {
+    let (cx, _) = lf.centre();
+    let road = route
+        .first()
+        .map(|&(x0, _, _)| {
+            let k = (cx as i32 - x0).clamp(0, route.len() as i32 - 1) as usize;
+            route[k].2 / 2
+        })
+        .unwrap_or(LAND);
+    let level = road - 2;
+    let depth = lf.depth as f32;
+    let half = ((lf.max.0 - lf.min.0).min(lf.max.1 - lf.min.1) as f32 / 2.0).max(2.0);
+    for_near(base, lf, 9, |i, x, z| {
+        let sd = rect_sd(lf, x, z) + wobble(lf, x, z, 2.0);
+        if sd <= 0.0 {
+            let bowl = smoothstep(0.0, half.min(2.0 + 2.0 * depth), -sd);
+            h.v[i] = level as f32 - 1.0 - (depth - 1.0) * bowl;
+            if lf.water {
+                plan.v[i] = plan.v[i].max(level);
+                plan_kind.v[i] = WaterKind::Lake;
+            }
+        } else {
+            let f = 1.0 - smoothstep(0.0, 8.0, sd);
+            h.v[i] = lerp(h.v[i], level as f32 + 1.0, f);
+        }
+    });
+}
+
+/// A river crossing the road at its footprint: a meandering channel from one barrier band to
+/// the other, its water stepping down in pools toward the lower end, under a bridge at the road.
+#[allow(clippy::too_many_arguments)]
+fn river(
+    h: &mut Grid<f32>,
+    channel: &mut Grid<i32>,
+    lf: &Landform,
+    route: &[(i32, i32, i32)],
+    strip: &Grid<f32>,
+    band_start: &Grid<f32>,
+    base: &Grid<f32>,
+) {
+    let (cx, _) = lf.centre();
+    let cx = cx.round() as i32;
+    let (rx0, k) = match route.first() {
+        Some(&(x0, _, _)) => (x0, (cx - x0).clamp(0, route.len() as i32 - 1) as usize),
+        None => return,
+    };
+    let _ = rx0;
+    let (rz, road_surf) = (route[k].1, route[k].2 / 2);
+    let half_w = lf.width / 2;
+    // The channel's centre x at each z, and how far it runs each way (inside the strip).
+    let centre = |z: i32| -> i32 {
+        let away = (z - rz).abs() as f32;
+        let amp = 7.0 * smoothstep(8.0, 40.0, away);
+        cx + (amp * noise::fbm(lf.key, 0.0, z as f32, 36.0, 2)).round() as i32
+    };
+    let inside = |z: i32| -> bool {
+        base.idx(centre(z), z)
+            .is_some_and(|i| strip.v[i] < band_start.v[i] - 1.0)
+    };
+    let (mut za, mut zb) = (rz, rz);
+    for _ in 0..base.d {
+        if !inside(za - 1) {
+            break;
+        }
+        za -= 1;
+    }
+    for _ in 0..base.d {
+        if !inside(zb + 1) {
+            break;
+        }
+        zb += 1;
+    }
+    if zb - za < 4 {
+        return;
+    }
+    // Bank height along it, then the water level: never rising downstream, a block below the
+    // banks, and low enough to pass under the road.
+    let bank: Vec<f32> = (za..=zb)
+        .map(|z| {
+            let c = centre(z);
+            (c - half_w - 1..=c + half_w + 1)
+                .filter_map(|x| base.idx(x, z).map(|i| h.v[i]))
+                .fold(f32::MAX, f32::min)
+        })
+        .collect();
+    let downstream_south = bank.last() <= bank.first();
+    let order: Vec<usize> = if downstream_south {
+        (0..bank.len()).collect()
+    } else {
+        (0..bank.len()).rev().collect()
+    };
+    let cross = (rz - za) as usize;
+    let mut level = vec![0i32; bank.len()];
+    let mut cur = i32::MAX;
+    for &j in &order {
+        let mut l = (bank[j].floor() as i32 - 1).min(cur);
+        if j == cross || (j as i32 - cross as i32).abs() <= half_w + 2 {
+            l = l.min(road_surf - 1);
+        }
+        l = l.max(SEA_LEVEL);
+        cur = l;
+        level[j] = l;
+    }
+    for (j, z) in (za..=zb).enumerate() {
+        let c = centre(z);
+        let l = level[j];
+        for x in c - half_w - 2..=c + half_w + 2 {
+            let Some(i) = base.idx(x, z) else { continue };
+            let off = (x - c).abs();
+            if off <= half_w {
+                let edge = smoothstep(0.0, half_w as f32 + 0.5, off as f32);
+                h.v[i] = h.v[i].min(l as f32 - lf.depth as f32 + (lf.depth as f32 - 1.0) * edge);
+                channel.v[i] = l;
+            } else {
+                h.v[i] = h.v[i].max(l as f32);
+            }
+        }
+    }
+}
+
+/// Lays the road exactly: its columns at the profile's level (with a slab on half steps), a
+/// deck over river columns, and shoulders easing into the land beside it.
+#[allow(clippy::too_many_arguments)]
+fn lay_road(
+    h: &mut Grid<f32>,
+    road: &mut Grid<u8>,
+    slab: &mut Grid<bool>,
+    deck: &mut Grid<i32>,
+    channel: &Grid<i32>,
+    dr: &Grid<f32>,
+    near: &Grid<i32>,
+    route: &[(i32, i32, i32)],
+) {
+    for i in 0..h.v.len() {
+        let k = near.v[i];
+        let dist = dr.v[i];
+        if k < 0 || dist > ROAD_HALF + 1.0 + SHOULDER {
+            continue;
+        }
+        let half = route[k as usize].2;
+        let surf = (half / 2) as f32;
+        if dist <= ROAD_HALF + 0.5 {
+            road.v[i] = 1;
+            slab.v[i] = half % 2 != 0;
+        } else if road.v[i] == 0 {
+            road.v[i] = 2;
+        }
+        if channel.v[i] != NO_WATER && dist <= ROAD_HALF + 1.5 {
+            // A bridge: the river keeps its bed; the deck is the road's surface.
+            deck.v[i] = half / 2;
+            slab.v[i] = false;
+            continue;
+        }
+        if dist <= ROAD_HALF + 1.0 {
+            h.v[i] = surf;
+        } else {
+            let t = smoothstep(ROAD_HALF + 1.0, ROAD_HALF + 1.0 + SHOULDER, dist);
+            h.v[i] = lerp(surf, h.v[i], t);
+        }
+    }
+}
+
+/// Gives each site a ground level and blends the land to it softly: the level that disturbs
+/// least (the median of the ground under it), never under water; a rounded, noisy outline a
+/// little beyond the footprint; a smooth falloff, longer where the level differs more.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn level_sites(
+    h: &mut Grid<f32>,
+    hi: &Grid<i32>,
+    plan: &Grid<i32>,
+    road: &Grid<u8>,
+    channel: &Grid<i32>,
+    occupied: &mut Grid<bool>,
+    sites: &[SiteIn],
+    seed: u64,
+) -> BTreeMap<Path, SiteGround> {
+    let mut out = BTreeMap::new();
+    // The strongest pull on each column, and toward which level.
+    let mut pull = h.like((0.0f32, 0.0f32));
+    for s in sites {
+        let mut under: Vec<i32> = Vec::new();
+        let mut wet = NO_WATER;
+        for z in s.min.1..=s.max.1 {
+            for x in s.min.0..=s.max.0 {
+                if let Some(i) = hi.idx(x, z) {
+                    under.push(hi.v[i]);
+                    wet = wet.max(plan.v[i]);
+                    occupied.v[i] = true;
+                }
+            }
+        }
+        if under.is_empty() {
+            continue;
+        }
+        under.sort_unstable();
+        let (lo, top) = (under[0], under[under.len() - 1]);
+        let median = under[under.len() / 2];
+        let floor = if wet != NO_WATER {
+            median.max(wet)
+        } else {
+            median
+        };
+        out.insert(
+            s.path.clone(),
+            SiteGround {
+                floor_y: floor + 1,
+                min: s.min,
+                max: s.max,
+                natural_min: lo,
+                natural_max: top,
+                wet: wet != NO_WATER && lo < wet,
+            },
+        );
+        if s.single && floor == median {
+            continue;
+        }
+        let key = noise::sub(seed, &s.path.to_string());
+        let spread = (top - lo).max((floor - lo).abs()) as f32;
+        let fall = (1.5 * spread).clamp(3.0, 10.0);
+        let (fx0, fz0, fx1, fz1) = (
+            s.min.0 as f32,
+            s.min.1 as f32,
+            s.max.0 as f32,
+            s.max.1 as f32,
+        );
+        let reach = (fall + 4.0) as i32;
+        for z in s.min.1 - reach..=s.max.1 + reach {
+            for x in s.min.0 - reach..=s.max.0 + reach {
+                let Some(i) = h.idx(x, z) else { continue };
+                if road.v[i] == 1 || channel.v[i] != NO_WATER {
+                    continue;
+                }
+                let (px, pz) = (x as f32, z as f32);
+                let dx = (fx0 - px).max(px - fx1).max(0.0);
+                let dz = (fz0 - pz).max(pz - fz1).max(0.0);
+                let r = (dx * dx + dz * dz).sqrt();
+                let core = 1.0 + 0.75 * (noise::fbm(key, px, pz, 6.0, 2) + 1.0);
+                let m = 1.0 - smoothstep(core, core + fall, r);
+                if m > pull.v[i].0 {
+                    pull.v[i] = (m, floor as f32);
+                }
+            }
+        }
+    }
+    for (i, &(m, f)) in pull.v.iter().enumerate() {
+        if m > 0.0 {
+            h.v[i] = lerp(h.v[i], f, m);
+        }
+    }
+    out
+}

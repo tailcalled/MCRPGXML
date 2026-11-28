@@ -107,7 +107,7 @@ impl<'a> Checker<'a> {
         let k = match self.resolve_tag(file, &root.name, None, false) {
             TagTarget::Component(d) => self.kind_of(d, visiting),
             TagTarget::Native(n) => {
-                if self.is_transparent(n) {
+                if self.is_transparent(n) || self.is_landform(n) {
                     Ty::Unknown
                 } else {
                     self.env.comp(n).kind.clone()
@@ -123,6 +123,19 @@ impl<'a> Checker<'a> {
     pub(super) fn is_transparent(&self, c: CompId) -> bool {
         let comp = self.env.comp(c);
         comp.origin == Origin::Native && comp.name == "group"
+    }
+
+    /// A native terrain feature (kind `Landform`): it takes the kind of what it holds, so
+    /// `<pillar><lighthouse/></pillar>` goes wherever a lighthouse may, and a component whose
+    /// root is a landform (`hill`, `marsh`) goes wherever its contents may. Its own params and
+    /// children are checked as usual.
+    pub(super) fn is_landform(&self, c: CompId) -> bool {
+        let comp = self.env.comp(c);
+        comp.origin == Origin::Native
+            && match (self.env.kind_id("Landform"), &comp.kind) {
+                (Some(k), Ty::Elem(e)) => e.kind == k,
+                _ => false,
+            }
     }
 
     // ===================== tag resolution =====================
@@ -344,10 +357,12 @@ impl<'a> Checker<'a> {
         };
         match t {
             TagTarget::Component(c) => elem(&self.env.comp(*c).kind, Some(*c)),
-            TagTarget::Native(n) if self.is_transparent(*n) => match expected {
-                Some(e) => e.slot_elem(),
-                None => Ty::Unknown,
-            },
+            TagTarget::Native(n) if self.is_transparent(*n) || self.is_landform(*n) => {
+                match expected {
+                    Some(e) => e.slot_elem(),
+                    None => Ty::Unknown,
+                }
+            }
             TagTarget::Native(n) => elem(&self.env.comp(*n).kind, Some(*n)),
             TagTarget::Vanilla { registry, sig, .. } => {
                 elem(&self.env.kind_named(registry_kind(*registry).1), Some(*sig))

@@ -47,7 +47,12 @@ fn tiny_report_matches_the_world() {
     let r = &c.report;
     let w = &c.world;
     let id = |p| w.block_state(w.get_block(p)).id().to_string();
-    assert_eq!(id(r.floor), "minecraft:gravel", "spawn is on the road");
+    // The road is `palette.path` (dirt path by default), with a slab where it climbs half a block.
+    let floor = id(r.floor);
+    assert!(
+        floor == "minecraft:dirt_path" || floor.ends_with("_slab"),
+        "spawn is on the road: {floor}"
+    );
     assert_eq!(id(r.spawn), "minecraft:air");
     assert_eq!(c.level.spawn, r.spawn);
     assert_eq!(r.areas.len(), 2, "garden and crossroads");

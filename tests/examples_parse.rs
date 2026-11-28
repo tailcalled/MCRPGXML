@@ -59,6 +59,7 @@ fn lamplighter_map_imports_reach_every_area() {
             "emberwick.rml",
             "gulls_tooth.rml",
             "lamplight.rml",
+            "landforms.rml",
             "map.rml",
             "mirefen.rml",
             "quests.rml",

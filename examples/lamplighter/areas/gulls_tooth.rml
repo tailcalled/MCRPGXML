@@ -8,11 +8,15 @@
 // The bell option only appears for parties carrying the Fen-Glass Lens: only people who have
 // seen the shades for what they are know to ask for it.
 
+import "std/landforms.rml";
 import "../lib/lamplight.rml";
 import "../lib/quests.rml";   // the echo gives a hint for #the_road_dark
 
 component gulls_tooth() {
-    <area biome="stony_shore" relief="sea_stack" water="sea" length={90~110}
+    // A coast: the sea on the right of the road. The lighthouse stands on a sea stack, and
+    // the road climbs the cliff path to its top.
+    <shore sea="right">
+    <area biome="stony_shore" roughness={0.6} length={90~110}
           gloom={if laid_to_rest { 0.0 } else { 1.0 }}
           weather={if laid_to_rest { "clear" } else { "rain" }}>
 
@@ -20,15 +24,18 @@ component gulls_tooth() {
             <murk_shade count={3} respawn={40s}/>
         </causeway>
 
-        <beach side="left" size={24x12}>
+        <beach side="right" size={24x12}>
             <drowned_bell on:rung={laid_to_rest_now}/>
             <shipwreck size="small" style={ruined}>
                 <chest loot="shipwreck_supply"/>
             </shipwreck>
         </beach>
 
-        <lighthouse ref="lighthouse" on:warden_fallen={after_fight}/>
+        <sea_stack side="right" height={16}>
+            <lighthouse ref="lighthouse" on:warden_fallen={after_fight}/>
+        </sea_stack>
     </area>
+    </shore>
 
     state laid_to_rest: bool = false;
 

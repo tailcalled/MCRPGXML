@@ -1,9 +1,11 @@
-//! The ground everything stands on. For now a **flat stand-in**: one height, grass, a gravel
-//! road along the route, and a low wall around the edge so nobody walks off into the void.
+//! The ground everything stands on, behind the [`Ground`] trait: layout and structures ask it
+//! where things stand, realize asks it to paint itself.
 //!
-//! The terrain engine (docs/proposals/terrain.md) will replace [`FlatGround`] behind the
-//! [`Ground`] trait: layout asks it where things stand, realize asks it to paint itself.
+//! The real ground is the terrain engine (`crate::terrain::Terrain`, docs/TERRAIN.md), built
+//! from the laid-out tree. [`FlatGround`] is the stand-in tests use: one height, grass, a gravel
+//! road along the route, and a low wall around the edge so nobody walks off into the void.
 
+use crate::expand::Path;
 use crate::world::{BlockBox, BlockPos, World, WorldError};
 
 /// The surface y of the flat stand-in ground (the grass layer). Things stand one above it.
@@ -12,10 +14,58 @@ pub const FLAT_SURFACE_Y: i32 = 64;
 /// Blocks of open ground between the outermost thing and the edge wall.
 pub const EDGE_MARGIN: i32 = 8;
 
-/// What layout and realize need from the ground.
+/// What the ground did for one site (a building, a prop, anything laid out as one rigid
+/// piece): the level it chose and what the natural ground under it was like, so a structure
+/// can meet the real ground (foundations stepping down a slope, stilts over water, a retaining
+/// wall where it cuts in). docs/proposals/terrain.md, "Ground contact".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiteGround {
+    /// The y the site's floor stands at (one above the ground level chosen for it). Inside the
+    /// footprint the ground's surface is exactly `floor_y - 1`; around it, the land blends
+    /// back to its natural height from a rounded, noisy outline.
+    pub floor_y: i32,
+    /// The footprint (x, z, inclusive).
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+    /// The lowest and highest natural surface under the footprint before levelling: how far
+    /// a foundation must step down, or how much the site cut into a slope.
+    pub natural_min: i32,
+    pub natural_max: i32,
+    /// Water was meant to be under part of it (a marsh, the sea): stilts look right here.
+    pub wet: bool,
+}
+
+/// What layout, realize and structures need from the ground.
 pub trait Ground {
-    /// The y where something placed at column `(x, z)` stands (one above the surface).
+    /// The y where something placed at column `(x, z)` stands (one above the surface; on
+    /// water, one above the water; on a bridge, one above its deck).
     fn stand_y(&self, x: i32, z: i32) -> i32;
+
+    /// The top solid block of the ground at a column (after sites were levelled).
+    fn surface_y(&self, x: i32, z: i32) -> i32 {
+        self.stand_y(x, z) - 1
+    }
+
+    /// The surface before any site levelled it: what was there naturally.
+    fn natural_y(&self, x: i32, z: i32) -> i32 {
+        self.surface_y(x, z)
+    }
+
+    /// The top water block at a column, if it holds water.
+    fn water_y(&self, _x: i32, _z: i32) -> Option<i32> {
+        None
+    }
+
+    /// What the ground did for the site laid out at `path` (`None`: the ground knows no such
+    /// site, e.g. the flat stand-in, where every floor is at [`Ground::stand_y`]).
+    fn site(&self, _path: &Path) -> Option<SiteGround> {
+        None
+    }
+
+    /// Whether [`Ground::paint`] writes biomes itself (realize then leaves them alone).
+    fn paints_biomes(&self) -> bool {
+        false
+    }
 
     /// Paints the ground over `area` (x/z; y ignored) and each road (centre points, one per
     /// step along it, at stand level), `half_width` blocks to each side of the centre.

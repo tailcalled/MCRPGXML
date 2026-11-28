@@ -197,13 +197,13 @@ pub fn realize_with(
     }
     let nodes = layout.root.walk();
     for p in &nodes {
-        if p.thing == Thing::Area && !std::ptr::eq(*p, &layout.root) {
+        if p.thing == Thing::Area && !std::ptr::eq(*p, &layout.root) && !ground.paints_biomes() {
             r.biome(p);
         }
     }
     for p in &nodes {
         if let Thing::Reserved { name } = &p.thing {
-            r.outline(p, name);
+            r.outline(p, name, ground);
         }
     }
     for p in &nodes {
@@ -318,8 +318,8 @@ impl Realizer<'_> {
         }
     }
 
-    /// A carpet ring around a placeholder's reserved footprint, at stand level.
-    fn outline(&mut self, p: &Placed<'_>, name: &str) {
+    /// A carpet ring around a placeholder's reserved footprint, on the ground.
+    fn outline(&mut self, p: &Placed<'_>, name: &str, ground: &dyn Ground) {
         let Ok(carpet) = self
             .world
             .block_str(&format!("{}_carpet", marker_colour(name)))
@@ -327,14 +327,15 @@ impl Realizer<'_> {
             return;
         };
         let (lo, hi) = (p.min, p.max());
-        let y = lo.y;
         for x in lo.x..=hi.x {
             for z in [lo.z, hi.z] {
+                let y = ground.stand_y(x, z);
                 let _ = self.world.set_block(BlockPos::new(x, y, z), carpet);
             }
         }
         for z in lo.z..=hi.z {
             for x in [lo.x, hi.x] {
+                let y = ground.stand_y(x, z);
                 let _ = self.world.set_block(BlockPos::new(x, y, z), carpet);
             }
         }

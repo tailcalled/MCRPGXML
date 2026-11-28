@@ -23,6 +23,9 @@ native kind Drop;
 native kind Trade;
 native kind Lore;
 native kind Page;
+// A terrain feature. It takes the kind of what it holds: `<pillar><lighthouse/></pillar>`
+// goes wherever the lighthouse may (the checker treats it as transparent for kinds).
+native kind Landform;
 
 // ===================== Opaque built-in types =====================
 native type Party;      // everyone (party.*), or a group of players (party.near(...))
@@ -40,6 +43,7 @@ enum Share { each, one }
 enum Difficulty { peaceful, easy, normal, hard }
 enum Rarity { common, uncommon, rare, epic }
 enum SpawnTrigger { always, near }
+enum Edge { forest, cliffs }   // what keeps players near the route: dense forest or natural cliffs
 
 // ===================== Placement properties =====================
 // Allowed on every element, read by the parent's layout or by the compiler. `ref`, `id`,
@@ -60,6 +64,10 @@ inherit property wear: real = 0.0;
 inherit property moss: real = 0.0;
 inherit property clutter: real = 0.0;
 inherit property biome: Biome = "plains";
+// Terrain ambience (docs/TERRAIN.md): how rough the land is (0 smooth .. 1 rugged), and what
+// keeps players near the route beyond the playable strip.
+inherit property roughness: real = 0.3;
+inherit property edge: Edge = Edge.forest;
 inherit property palette.wall: Block = "oak_planks";
 inherit property palette.roof: Block = "oak_stairs";
 inherit property palette.post: Block = "oak_fence";
@@ -76,7 +84,7 @@ native component map(title: text, difficulty: Difficulty = Difficulty.normal,
 native component area(children: [Area | Site | Building | Prop | Entity | Quest] = []) -> Area;
 // <group> is transparent: its children are checked against what the parent
 // expects, and it takes the parent's kind. (Handled by the checker; this gives the params.)
-native component group(children: [Element] = []) -> Element;
+native component group(children: [Area | Site | Building | Prop | Entity] = []) -> Element;
 native component floor(children: [Room] = []) -> Floor;
 native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
 native component spawner(count: int = 1, respawn: duration? = none, leash: int? = none,
@@ -91,6 +99,25 @@ native component trade(cost: Item, cost2: Item? = none, result: Item) -> Trade;
 native component pickup(look: Block? = none, children: [Item]) -> Prop;
 native component lore(children: text) -> Lore;
 native component page(children: text) -> Page;
+
+// ===================== Terrain features (docs/TERRAIN.md) =====================
+// Landforms. Heights are above sea level (the sea's surface; ordinary land is 3 above it).
+// With children, a landform is a container and its children stand on its top; around an
+// `<area>` it shapes the whole area. `std/landforms.rml` wraps these as hill, sea_stack...
+native component plateau(height: int = 12, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component peak(height: int = 40, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component pillar(height: int = 20, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A hollow beside the road; its water sits 2 below the road (`water={false}`: a dry dell).
+native component basin(depth: int = 3, water: bool = true, size: Size? = none,
+                       children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// Low wet ground with pools; its water `level` above the sea. Childless: the whole area.
+native component wetland(level: int = 1, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// The sea on one side of the road (`toward`), behind a shoreline. Childless: along the area.
+native component sea(toward: Side = Side.right, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A long crest on one side of its area, beyond its lanes.
+native component ridge(height: int = 30, toward: Side = Side.left) -> Landform;
+// A river across the road (a bridge carries the road over it).
+native component channel(width: int = 5, depth: int = 2) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 native vanilla block(count: int = 1, locked: bool = false, loot: text? = none,

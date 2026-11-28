@@ -289,10 +289,7 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                     match rml::compile::compile(&checked, seed) {
-                        Ok(c) => {
-                            let overlays = c.report.overlays(&c.world);
-                            rml::render::standard_views(&c.world, &overlays)
-                        }
+                        Ok(c) => c.views(),
                         Err(diags) => {
                             for d in &diags {
                                 eprint!("{}", d.render(&checked.program.sources));

@@ -1,0 +1,291 @@
+//! The terrain engine (v1): real landscape under the laid-out map (docs/TERRAIN.md; the design
+//! is docs/proposals/terrain.md).
+//!
+//! Layout places everything in 2D first. Then:
+//!
+//! 1. [`features`]: the terrain skeleton is read from the laid-out tree: landforms (native
+//!    elements with kind `Landform`: `plateau`, `peak`, `pillar`, `basin`, `wetland`, `sea`,
+//!    `ridge`, `channel`; `std/landforms.rml` wraps them as `hill`, `sea_stack`, `marsh`...),
+//!    the areas' ambience (`biome`, `roughness`, `edge`, `palette.path`) and the route;
+//! 2. [`profile`]: the route's height from the landforms along it, with a gradient check;
+//! 3. [`shape`]: a membrane solve ([`solve`]) through the features' targets, landforms blended
+//!    in locally, eroded-looking noise ([`noise`]), rivers, the route laid exactly, each site's
+//!    soft level, barriers, and water ([`water`]);
+//! 4. [`Terrain::settle`] moves every site to the level the ground chose for it;
+//! 5. [`paint`] writes rock, soil, water, the road, biomes, plants and trees.
+//!
+//! Everything random is keyed by the seed and a position or a tree path, never a shared stream;
+//! every loop is bounded. The result implements [`Ground`].
+
+pub mod features;
+pub mod grid;
+pub mod noise;
+pub mod paint;
+pub mod profile;
+pub mod shape;
+pub mod solve;
+pub mod walk;
+pub mod water;
+
+#[cfg(test)]
+mod tests;
+
+use crate::expand::{Kind, Path};
+use crate::layout::ground::{Ground, SiteGround};
+use crate::layout::{Attrs, Layout, Placed, Thing};
+use crate::reactive::Initial;
+use crate::syntax::diag::Diagnostic;
+use crate::world::{BlockBox, BlockPos, World, WorldError};
+
+pub use features::{LAND, SEA_LEVEL};
+use shape::{NO_WATER, Shaped};
+
+/// A site as the terrain sees it: one rigid piece of the laid-out tree.
+#[derive(Clone, Debug)]
+pub struct SiteIn {
+    pub path: Path,
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+    /// One column (a block, an entity, a marker): it stands on whatever is there.
+    pub single: bool,
+}
+
+/// The shaped terrain of one map.
+#[derive(Clone, Debug)]
+pub struct Terrain {
+    shaped: Shaped,
+}
+
+/// Builds the terrain for a laid-out map. `Err` holds the route's gradient errors.
+pub fn build(
+    layout: &Layout<'_>,
+    initial: &Initial,
+    seed: u64,
+) -> Result<Terrain, Vec<Diagnostic>> {
+    let attrs = Attrs { initial };
+    let seed = noise::sub(seed, "terrain");
+    let skeleton = features::skeleton(layout, &attrs, seed);
+    let sites: Vec<SiteIn> = units(&layout.root)
+        .into_iter()
+        .map(|p| {
+            let m = p.max();
+            SiteIn {
+                path: p.path.clone(),
+                min: (p.min.x, p.min.z),
+                max: (m.x, m.z),
+                single: p.size.w <= 1 && p.size.d <= 1,
+            }
+        })
+        .collect();
+    let shaped = shape::shape(&skeleton, &sites, seed)?;
+    Ok(Terrain { shaped })
+}
+
+/// Whether a placed node is split into its children for grounding (each child finds its own
+/// ground), rather than standing as one rigid piece: areas, landforms, placeholders (their
+/// contents are stand-ins), groups and spread-out layouts (`scatter`, `grid`, `cluster`), and
+/// component wrappers around one of those.
+fn splits(p: &Placed<'_>) -> bool {
+    match &p.thing {
+        Thing::Area | Thing::Reserved { .. } => true,
+        Thing::Container => match &p.inst.kind {
+            Kind::Native(n) => {
+                features::form(n).is_some()
+                    || n == "group"
+                    || matches!(
+                        p.inst.attr("layout").map(|a| &a.value),
+                        Some(crate::expand::Value::Text(t))
+                            if ["scatter", "grid", "cluster"].contains(&t.as_str())
+                    )
+            }
+            Kind::Component { .. } | Kind::Switch | Kind::Case { .. } => {
+                matches!(p.children.as_slice(), [c] if c.path != p.path && (splits(c) || c.thing == Thing::Area))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The rigid pieces of a placed tree, in tree order.
+pub fn units<'a, 't>(p: &'a Placed<'t>) -> Vec<&'a Placed<'t>> {
+    let mut out = Vec::new();
+    fn walk<'a, 't>(p: &'a Placed<'t>, out: &mut Vec<&'a Placed<'t>>) {
+        if !p.thing.is_leaf() && splits(p) {
+            for c in &p.children {
+                walk(c, out);
+            }
+        } else if p.thing.is_leaf() || !p.children.is_empty() {
+            out.push(p);
+        }
+    }
+    walk(p, &mut out);
+    out
+}
+
+impl Terrain {
+    /// Moves every site of the layout to the ground level chosen for it, and the roads, the
+    /// spawn and the ground's extent with it. Layout placed everything at one stand level;
+    /// each rigid piece moves as a whole, and something standing at a mark of a `build`
+    /// (`at="hearth"`) moves with that build.
+    pub fn settle(&self, layout: &mut Layout<'_>) {
+        let base = layout.spawn.y;
+        // Each unit's shift, by path.
+        let mut shifts: Vec<(Path, i32)> = Vec::new();
+        for u in units(&layout.root) {
+            let to = match self.shaped.sites.get(&u.path) {
+                Some(sg) => sg.floor_y,
+                None => self.stand_y(u.min.x, u.min.z),
+            };
+            shifts.push((u.path.clone(), to - base));
+        }
+        let owner_shift = |owner: &Path| -> Option<i32> {
+            shifts
+                .iter()
+                .filter(|(p, _)| owner.0.starts_with(&p.0))
+                .max_by_key(|(p, _)| p.0.len())
+                .map(|(_, s)| *s)
+        };
+        let resolved: Vec<i32> = units(&layout.root)
+            .iter()
+            .zip(&shifts)
+            .map(|(u, (_, s))| u.at_owner.as_ref().and_then(&owner_shift).unwrap_or(*s))
+            .collect();
+        let mut k = 0;
+        apply(&mut layout.root, &resolved, &mut k);
+        fit_containers(&mut layout.root);
+        // Roads at their graded level.
+        fn roads(p: &mut Placed<'_>, t: &Terrain) {
+            for q in &mut p.road {
+                q.y = t.stand_y(q.x, q.z);
+            }
+            for c in &mut p.children {
+                roads(c, t);
+            }
+        }
+        roads(&mut layout.root, self);
+        let start = layout.root.road.first().copied().unwrap_or(layout.spawn);
+        layout.spawn = BlockPos::new(start.x, self.stand_y(start.x, start.z), start.z);
+        let g = &self.shaped.surface;
+        let (x1, z1) = g.xz(g.v.len() - 1);
+        layout.ground = (
+            BlockPos::new(g.x0, layout.spawn.y, g.z0),
+            BlockPos::new(x1, layout.spawn.y, z1),
+        );
+    }
+
+    /// The water check of docs/research/minecraft-tech.md §11: every water column is held by
+    /// water or ground at least as high on all four sides.
+    pub fn water_is_stable(&self) -> Result<(), String> {
+        water::is_stable(&self.shaped.surface, &self.shaped.water)
+    }
+
+    /// The shaped fields (for tests and renders).
+    pub fn shaped(&self) -> &Shaped {
+        &self.shaped
+    }
+
+    /// The world box the terrain covers (x/z; y from the lowest surface to the highest).
+    pub fn extent(&self) -> BlockBox {
+        let g = &self.shaped.surface;
+        let (x1, z1) = g.xz(g.v.len() - 1);
+        let lo = g.v.iter().copied().min().unwrap_or(SEA_LEVEL);
+        let hi = g.v.iter().copied().max().unwrap_or(SEA_LEVEL);
+        BlockBox::new(BlockPos::new(g.x0, lo, g.z0), BlockPos::new(x1, hi, z1))
+    }
+}
+
+/// Shifts each unit's subtree by its resolved shift (in [`units`] order).
+fn apply(p: &mut Placed<'_>, shifts: &[i32], k: &mut usize) {
+    if !p.thing.is_leaf() && splits(p) {
+        for c in &mut p.children {
+            apply(c, shifts, k);
+        }
+    } else if p.thing.is_leaf() || !p.children.is_empty() {
+        let s = shifts.get(*k).copied().unwrap_or(0);
+        *k += 1;
+        shift(p, s);
+    }
+}
+
+fn shift(p: &mut Placed<'_>, dy: i32) {
+    p.min.y += dy;
+    for q in &mut p.road {
+        q.y += dy;
+    }
+    for c in &mut p.children {
+        shift(c, dy);
+    }
+}
+
+/// Containers span their children again after the children moved.
+fn fit_containers(p: &mut Placed<'_>) {
+    for c in &mut p.children {
+        fit_containers(c);
+    }
+    if p.thing.is_leaf() || p.children.is_empty() {
+        return;
+    }
+    let lo = p.children.iter().map(|c| c.min.y).min().unwrap_or(p.min.y);
+    let hi = p
+        .children
+        .iter()
+        .map(|c| c.max().y)
+        .max()
+        .unwrap_or(p.max().y);
+    p.min.y = lo;
+    p.size.h = hi - lo + 1;
+}
+
+impl Ground for Terrain {
+    fn stand_y(&self, x: i32, z: i32) -> i32 {
+        let s = &self.shaped;
+        let i = match s.surface.idx(x, z) {
+            Some(i) => i,
+            None => return s.surface.at(x, z) + 1,
+        };
+        if s.deck.v[i] != NO_WATER {
+            return s.deck.v[i] + 1;
+        }
+        if s.water.v[i] != NO_WATER {
+            return s.water.v[i] + 1;
+        }
+        s.surface.v[i]
+            + if s.road.v[i] == 1 && s.slab.v[i] {
+                2
+            } else {
+                1
+            }
+    }
+
+    fn surface_y(&self, x: i32, z: i32) -> i32 {
+        self.shaped.surface.at(x, z)
+    }
+
+    fn natural_y(&self, x: i32, z: i32) -> i32 {
+        self.shaped.natural.at(x, z)
+    }
+
+    fn water_y(&self, x: i32, z: i32) -> Option<i32> {
+        self.shaped.water.get(x, z).filter(|&w| w != NO_WATER)
+    }
+
+    fn site(&self, path: &Path) -> Option<SiteGround> {
+        self.shaped.sites.get(path).copied()
+    }
+
+    fn paints_biomes(&self) -> bool {
+        true
+    }
+
+    fn paint(
+        &self,
+        world: &mut World,
+        _area: BlockBox,
+        _roads: &[Vec<BlockPos>],
+        _half_width: i32,
+    ) -> Result<(), WorldError> {
+        paint::paint(&self.shaped, world)?;
+        paint::biomes(&self.shaped, world)
+    }
+}
