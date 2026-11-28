@@ -89,6 +89,11 @@ scripts/play.sh [MAP] [--creative]                         # user play-testing: 
 cargo run -- render examples/tiny/map.rml --out out/render/  # build a map in memory and draw it (top.png, oblique.png); or --demo; look with Read
 ```
 
+**Exploring a big map (for agents):** `rmlc explain` output goes straight into context, so it is
+cut to 4 levels by default. Start with `cargo run -- explain <map> --summary` (node counts per
+component and placeholder), then `--find <name>` (matching paths, one per line), then
+`cargo run -- explain <map> <path>` for one subtree; `--depth N|all` widens it.
+
 ## Doc map
 
 - `docs/ARCHITECTURE.md`: compiler pipeline and modules
