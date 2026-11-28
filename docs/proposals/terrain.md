@@ -1,6 +1,6 @@
 # Proposal: the terrain system
 
-Status: **for discussion** (2026-11-29). Nothing here is decided. It starts from two questions:
+Status: **for discussion** (2026-11-29). Partly decided, see "Answers so far" at the end. It starts from two questions:
 what terrain control does an RPG adventure map actually need, and what terrain generators are
 realistic for us to write? The design then tries to connect the two.
 
@@ -119,3 +119,15 @@ and one engine turns all of them into a single landscape.
 4. Erosion: worth it for the first version, or a later polish?
 5. Which features first? A minimal useful set might be: route corridor, pad, ridge (edges),
    basin and sea, pillar, river, tunnel.
+
+## Answers so far (user, 2026-11-29)
+
+1. The core ("features anchored by layout, solved into a heightfield") is accepted for now.
+2. Route height: discussed with an example. Claude's recommendation is (b), where landforms carry
+   heights (`<hill rise={12}>`, `<sea_stack height={35}>`), the route profile is derived from them
+   with a gradient check, and `climb` is only an optional override. Waiting for the user.
+3. Scenery: a margin outside the route (about 64 to 128 blocks), then the `edge` barrier.
+4. Erosion: the user prefers something cheap, since terrain cost interferes with iterating on a
+   map. Plan: start with noise tricks that look eroded, add simulated erosion later as an
+   optional pass, cache terrain per tile by a hash of its inputs, and add a `--quick` switch.
+5. First features: no strong opinion; start with the minimal set in question 5.

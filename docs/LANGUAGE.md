@@ -442,13 +442,16 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
   their tag) and probably entity types (entity components like `murk_shade`). Kinds with a fixed
   vanilla registry (blocks, sounds, particles, biomes, effects) stay string literals. A component
   name doubling as a type is like a class name in OOP, which is both a constructor and a type.
-  Entity types aren't decided yet.
+  Entity types: accepted too (see below).
 - Event names as values are bare names, consistently: `sim.emitted(shrine, lit)`. (Not yet applied.)
 - Terrain: needs a "big think" about what RPGs need versus what generators are realistic; see
   `docs/proposals/terrain.md`. `<sea_stack><lighthouse/></sea_stack>` reads right; a general
   `<terrain>` element seems inflexible.
-- Tests: worry that a position-free simulator is too weak for scripts that deal with player
-  positions, while real-server tests need a simulated client. Trade-off open.
+- Tests: tier 1 now: the simulator gets coarse positions from layout (players are points,
+  `walk_to` teleports, `near`/`within` and `enter` are geometric; no physics, no pathfinding).
+  Tier 2 (real-server tests that drive the compiled datapack from the console) is parked for later.
+- Bare-name principle accepted, so entity types too: entity components like `murk_shade` and
+  vanilla entity types are bare names where an entity type is expected.
 
 2026-11-28, follow-ups (user):
 - `layout="contents"` flattens an element's children into the parent's layout; `<group>`'s default.
