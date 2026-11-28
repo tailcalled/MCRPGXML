@@ -1201,3 +1201,61 @@ and `Xp` load as written (`data get entity` shows them; fields equal to their de
 them); `execute in minecraft:overworld run summon <id> <x y z> <data>` with `Tags`, `CustomName`,
 `NoAI`; `execute in minecraft:overworld if loaded <x y z>`; `kill @e[tag=...]` (a named mob's
 death is logged as "<name> was killed", hence the move below the world first).
+
+
+## 20. Entities at runtime: health, riders, boss bars, spawned mobs (2026-11-28) [JAR, SERVER]
+
+For docs/SCRIPT.md, "Entities" and "Spawners". [JAR]: read-only `javap -c -p` of the 26.3
+server classes; [SERVER]: `scripts/smoke-test.sh` with `tests/maps/entity_probe.rml` (and ad-hoc
+console commands on the same map), clean log.
+
+- **A selector doesn't find a dying mob.** [SERVER] Right after `damage @e[type=zombie,limit=1]
+  1000` (or `kill`), `execute if entity @e[type=minecraft:zombie]` counts 0, though the mob stays
+  in the world for 20 more ticks [JAR `LivingEntity.tickDeath` removes it at `deathTime` 20]. Where
+  the selector filters it out was not found (`EntitySelector`, `EntitySelectorParser` and
+  `ServerLevel.getEntities` have no `isAlive` check; something else does). So polling a mob's
+  health can't see it reach 0 through a selector.
+- **A marker can ride a mob, and `on vehicle` reaches it while it dies.** [SERVER] `summon
+  minecraft:zombie ~ ~ ~ {Passengers:[{id:"minecraft:marker",Tags:["pm"]}]}` makes the marker ride
+  it (`execute as @e[type=minecraft:marker,tag=pm] on vehicle if entity @s[type=zombie]` succeeds);
+  after the zombie's death, `execute as <marker> on vehicle run data get entity @s Health 100`
+  succeeds and gives 0. The same `Passengers` list in chunk NBT is loaded by the same code
+  (`EntityType.loadEntityRecursive`), and a vehicle teleported with `tp` takes its passengers
+  along [JAR `Entity.teleportPassengers`; UNVERIFIED in game]. `Marker` refuses passengers of its
+  own (`canAddPassenger`), not riding.
+- **Mob settings load as written** [SERVER: `data get entity` on the probe's mobs]:
+  `attributes:[{id:"minecraft:scale",base:1.5d}]` (and `max_health`, `knockback_resistance`) with
+  `Health:30f` (read after the attributes, so it can exceed the default maximum), `active_effects:
+  [{id,amplifier:0b,duration:-1,show_particles:0b,show_icon:0b}]`, `Sitting:1b` on a cat (with
+  `NoAI` it keeps the pose), a cat's `variant:"minecraft:calico"` [JAR `VariantUtils`],
+  `DeathLootTable`, `NoAI`/`Invulnerable`. [JAR] `AttributeInstance.Packed`: `base` is
+  "optional, always present" with default 0, so an attribute entry without `base` sets the base
+  to 0: write only absolute values. `drop_chances` is a map of equipment slot names to floats
+  [JAR `Mob`, `DropChances.CODEC`].
+- **Speed as a factor**: `attribute @s minecraft:movement_speed modifier add <ns>:speed 0.2
+  add_multiplied_base` [JAR `AttributeCommand`; SERVER: the modifier shows in the mob's
+  `attributes`].
+- **Waking**: `data merge entity @s {NoAI:0b,Invulnerable:0b}` [SERVER: `damage` on the dormant
+  mob says "Target is invulnerable to the given damage type"; after the merge it is hurt].
+- **Boss bars**: `bossbar add <ns>:<path> "<name>"` (fails harmlessly when it exists),
+  `bossbar set <id> color|max|visible|players ...`, `execute store result bossbar <id>
+  value|max run ...`, `bossbar get <id> max` [JAR `BossBarCommands`; SERVER]. Colours: pink blue red
+  green yellow purple white.
+- `damage <target> <amount>` from the console, `kill` (a named mob's death is logged at INFO:
+  "<name> was killed"), `effect give <targets> <effect> <seconds>|infinite <amplifier>
+  <hideParticles>` [JAR `EffectCommands`; SERVER], `@a[x=,y=,z=,dx=,dy=,dz=]` (the box spans `[x,
+  x+dx+1)` [JAR `EntitySelectorParser.createAabb`]), `execute on vehicle|passengers` [SERVER].
+- **Sun**: an undead mob burns in daylight unless something is worn in its sun-protection slot
+  (the head); a damageable item there takes the damage instead [JAR `Mob.burnUndead`, entity type
+  tag `burn_in_daylight`]. There is no per-mob switch.
+- **Loot**: a `DeathLootTable` that names no loot table drops nothing, without a warning [JAR
+  `ReloadableServerRegistries.Holder.getLootTable` falls back to `LootTable.EMPTY`].
+- **Item entities**: `summon minecraft:item ~ ~ ~ {Item:{id,count,components},PickupDelay:10s}`
+  [SERVER: the probe's dropped gem matches its `custom_data`]. `Owner` (only that entity may pick
+  it up) set with `data modify entity <item> Owner set from entity @s UUID` [JAR `ItemEntity` keys
+  `Item`, `PickupDelay`, `Owner`, `Thrower`]: **UNVERIFIED in a client** (that only the owner can
+  pick it up).
+- **UNVERIFIED without a client**: fighting with a real player (hits seen by the poll, the boss's
+  phases), players entering a box (`enter`/`leave`), boss bars on screen, `effect` on players
+  (`party.near(...).effect`), dialogue heard near the speaking mob, the click box following a
+  roaming or teleported entity.

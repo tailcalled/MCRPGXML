@@ -261,8 +261,10 @@ Naming a template anywhere else is a warning. Every command on an entity runs `a
 (`execute as <entity> at @s run ...`), so effects play where it is *now*.
 
 **Events.** Handlers of entity events run *as the entity* (a handler that waits runs on its
-frame, as the server); `player` means nobody there (`player.holds` is false: item checks only
-look at players).
+frame, as the server); `player` means nobody there: player-only commands do nothing, and
+inventory checks find nothing, except `player.holds`, which looks at the hands of whoever runs
+it (a mob's own, in a handler that doesn't wait; the script probe relies on that to check a
+villager's main hand).
 - `hurt` and `death` are noticed by **the health poll** (`sys/ent/watch`, every 5 ticks, a
   `schedule` loop started on load): it reads each watched entity's `Health` (in hundredths, into
   `<ns>.hp` on the entity). Less than at the last poll is `hurt` (any cause: a hit, a fall,
@@ -334,13 +336,14 @@ The health poll sets its value and shows it to players within 48 blocks; `wake()
 
 ## Spawners
 
-`src/script/spawners.rs`. A `<spawner>` is a zone layout gives 3x3 cells of floor
-(`layout::SPAWNER_ZONE`, a `Zone` that draws nothing); its entity children are templates, made
+`src/script/spawners.rs`. A `<spawner>` is a zone layout gives a cell of floor, like a mob's
+(`layout::SPAWNER_ZONE`, a `Zone` that draws nothing: a bigger zone didn't fit the lighthouse's
+landings, and mobs spread out by themselves); its entity children are templates, made
 by the datapack (not the vanilla spawner block). Every 20 ticks `sys/spawners` checks each
 spawner whose chunk is loaded (with `trigger="near"`, only while a player is within `radius`,
 default 8):
 - `leash={16}`: its mobs further away than that are teleported back to its middle.
-- The first time, `count` of each template appear, one per cell in turn (`count` may read state;
+- The first time, `count` of each template appear on its cell (`count` may read state;
   at most 16 at once).
 - `respawn={40s}`: when fewer than `count` are left, one more appears `respawn` after the
   spawner noticed (then the next, and so on). Without `respawn` the dead stay dead.
@@ -585,10 +588,22 @@ can't watch yet (an entity's `health`) is a warning: that step never completes b
       --expect 'if score #script_probe.par script_probe.state matches 222' \
       --expect 'if score #sys.frames script_probe.var matches 0' \
       --expect 'unless entity @e[type=minecraft:marker,tag=script_probe.frame]'
-  # Every generated function loads; Pip's talk starts her quest and Biscuit appears; Bram trades.
+  # Every generated function loads; Pip's talk starts her quest and Biscuit appears (sitting,
+  # still); Bram trades; the shades' spawners have spawned; the finale from the console: the lamp
+  # room's `enter` wakes the warden (its bar's maximum is its health), a hit sends it to phase 2,
+  # and its death is noticed.
   scripts/smoke-test.sh --map examples/lamplighter/map.rml \
       --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/plateau/village/area/pips_house/building/floor/room/pip/talk \
+      --run 'execute store result score #barmax last_lamplighter.var run bossbar get last_lamplighter:last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden/boss max' \
+      --call last_lamplighter:last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room.enter \
+      --run 'damage @e[type=minecraft:wither_skeleton,name="The Murk Warden",limit=1] 100' \
+      --run 'kill @e[type=minecraft:wither_skeleton,name="The Murk Warden"]' \
       --expect 'if entity @e[type=minecraft:cat,name="Biscuit"]' \
+      --expect 'if data entity @e[type=minecraft:cat,name="Biscuit",limit=1] {NoAI:1b,Sitting:1b}' \
+      --expect 'if score #barmax last_lamplighter.var matches 24000' \
+      --expect 'if entity @e[type=minecraft:zombie,name="Murk Shade"]' \
+      --expect 'if score #last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden.phase last_lamplighter.state matches 2' \
+      --expect 'if score #last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden/boss.dead last_lamplighter.state matches 1' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:iron_sword"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]'
   # Reactive entities, nested switch state, trades and give (tests/maps/reactive_probe.rml).

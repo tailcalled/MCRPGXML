@@ -600,10 +600,9 @@ pub fn clear_items(targets: &str, predicate: &str, n: i32) -> String {
     format!("clear {targets} {predicate} {n}")
 }
 
-/// The `execute` condition "the executor is a player holding a matching item in either hand"
-/// (false for any other entity: a mob running its own event handler isn't `player`).
+/// The `execute` condition "the executor holds a matching item in either hand".
 pub fn holds_item(predicate: &str) -> String {
-    format!("if items entity {SELF_PLAYER} weapon.* {predicate}")
+    format!("if items entity @s weapon.* {predicate}")
 }
 
 /// An item stack as a command item argument: `minecraft:lantern[minecraft:custom_name="..",
@@ -707,10 +706,7 @@ mod tests {
         );
         assert_eq!(count_items("@a", "p"), "clear @a p 0");
         assert_eq!(clear_items("@s", "p", 5), "clear @s p 5");
-        assert_eq!(
-            holds_item("p"),
-            "if items entity @s[type=minecraft:player] weapon.* p"
-        );
+        assert_eq!(holds_item("p"), "if items entity @s weapon.* p");
     }
 
     #[test]

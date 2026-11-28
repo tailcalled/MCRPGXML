@@ -71,8 +71,9 @@ pub struct Size3 {
     pub d: i32,
 }
 
-/// The floor a `<spawner>` reserves: its mobs appear on these cells.
-pub const SPAWNER_ZONE: Size3 = Size3 { w: 3, h: 2, d: 3 };
+/// The floor a `<spawner>` reserves: its mobs appear on these cells (one, like an entity's:
+/// a spawner fits wherever a mob does, and its mobs spread out by themselves).
+pub const SPAWNER_ZONE: Size3 = Size3 { w: 1, h: 2, d: 1 };
 
 /// What a placed node is, for realize.
 #[derive(Clone, PartialEq, Debug)]

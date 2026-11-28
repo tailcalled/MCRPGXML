@@ -967,7 +967,7 @@ fn holds_checks_the_hands_and_tells_item_components_from_vanilla_items() {
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     assert!(
         all_lines(&c).iter().any(|l| l.contains(
-            "unless items entity @s[type=minecraft:player] weapon.* *[minecraft:custom_data~{rml:{item:\"gem\"}}]"
+            "unless items entity @s weapon.* *[minecraft:custom_data~{rml:{item:\"gem\"}}]"
         )),
         "{:#?}",
         all_lines(&c)
