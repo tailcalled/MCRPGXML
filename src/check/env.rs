@@ -15,7 +15,6 @@ use super::{Checker, PRELUDE_PATH};
 use crate::syntax::ast::{self, Item, Member, NativeKind, Registry, TypeKind};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::lexer::is_script_keyword;
-use crate::syntax::loader::normalize;
 use crate::syntax::source::{FileId, Span};
 use crate::version::registries::RegistryKind;
 
@@ -552,7 +551,7 @@ impl<'a> Checker<'a> {
             if imp.path.is_empty() {
                 continue;
             }
-            let target = normalize(&dir.join(&imp.path));
+            let target = crate::syntax::loader::resolve_import(&dir, &imp.path);
             let Some(target) = self.prog.sources.find(&target) else {
                 continue; // the loader reported it
             };

@@ -79,7 +79,7 @@ pub fn load_with(root: &Path, read: &mut dyn FnMut(&Path) -> io::Result<String>)
                 if imp.path.is_empty() {
                     continue; // already reported
                 }
-                let target = normalize(&dir.join(&imp.path));
+                let target = resolve_import(&dir, &imp.path);
                 if seen.insert(target.clone()) {
                     queue.push_back((target, Some(imp.path_span)));
                 }
@@ -88,6 +88,24 @@ pub fn load_with(root: &Path, read: &mut dyn FnMut(&Path) -> io::Result<String>)
         prog.files.push(file);
     }
     prog
+}
+
+/// The folder `import "std/..."` resolves to: the standard library that ships with the compiler.
+/// `RMLC_STD` overrides it (useful when testing a changed library or running an installed binary).
+pub fn std_dir() -> PathBuf {
+    match std::env::var_os("RMLC_STD") {
+        Some(d) => PathBuf::from(d),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("std"),
+    }
+}
+
+/// Where an `import` written in a file in `dir` points. Paths starting with the reserved prefix
+/// `std/` go to [`std_dir`]; all others are relative to the importing file.
+pub fn resolve_import(dir: &Path, import: &str) -> PathBuf {
+    match import.strip_prefix("std/") {
+        Some(rest) => normalize(&std_dir().join(rest)),
+        None => normalize(&dir.join(import)),
+    }
 }
 
 /// Resolves `.` and `..` components without touching the file system.
@@ -125,6 +143,19 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
         }
+    }
+
+    #[test]
+    fn std_imports_resolve_to_the_bundled_library() {
+        let dir = Path::new("/maps/x/areas");
+        assert_eq!(
+            resolve_import(dir, "std/buildings.rml"),
+            normalize(&std_dir().join("buildings.rml"))
+        );
+        assert_eq!(
+            resolve_import(dir, "../lib/a.rml"),
+            PathBuf::from("/maps/x/lib/a.rml")
+        );
     }
 
     #[test]
