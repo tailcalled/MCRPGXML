@@ -714,3 +714,71 @@ fn forgotten_close_tag_closes_at_the_outer_tag() {
     assert!(errs[0].starts_with("<bench> is never closed"));
     assert!(errs[1].starts_with("expected `;` after the state declaration"));
 }
+
+#[test]
+fn script_keywords_are_reserved_in_script() {
+    let errs = errors(
+        "component c(in: int) { state wait: bool = false; fn f() { let for = 1; x.choose(); } }",
+    );
+    assert_eq!(errs.len(), 4, "{errs:?}");
+    for (e, kw) in errs.iter().zip(["in", "wait", "for", "choose"]) {
+        assert!(
+            e.contains(&format!("`{kw}` is a keyword and can't be used as a name")),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn markup_names_may_be_script_keywords() {
+    let f = parse_ok(r#"component c() { <area style={s} for="x" in={1}><test_dummy/></area> }"#);
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    let Some(Node::Element(e)) = &c.markup else {
+        panic!()
+    };
+    let names: Vec<String> = e.attrs.iter().map(|a| a.name.text()).collect();
+    assert_eq!(names, vec!["style", "for", "in"]);
+}
+
+#[test]
+fn native_declarations_for_the_prelude() {
+    let f = parse_ok(
+        "native kind Room;\n\
+         native type Party;\n\
+         native component room(weight: int = 1) -> Room;\n\
+         native vanilla block(count: int = 1) -> Prop;\n\
+         native fn Party.say(line: text);\n\
+         native fn chance(p: real) -> bool;\n\
+         native let party: Party;\n\
+         native placement side: Side;\n",
+    );
+    let kinds: Vec<(NativeKind, String, usize, bool)> = f
+        .items
+        .iter()
+        .map(|i| match i {
+            Item::Native(n) => (n.what, n.name.text(), n.params.len(), n.ty.is_some()),
+            _ => panic!("not native"),
+        })
+        .collect();
+    use NativeKind::*;
+    assert_eq!(
+        kinds,
+        vec![
+            (ElementKind, "Room".into(), 0, false),
+            (Type, "Party".into(), 0, false),
+            (Component, "room".into(), 1, true),
+            (Vanilla, "block".into(), 1, true),
+            (Fn, "Party.say".into(), 1, false),
+            (Fn, "chance".into(), 1, true),
+            (Let, "party".into(), 0, true),
+            (Placement, "side".into(), 0, true),
+        ]
+    );
+}
+
+#[test]
+fn duration_literals_keep_their_text() {
+    assert_eq!(expr("1m30s + 2s10t"), "(+ 1m30s 2s10t)");
+}

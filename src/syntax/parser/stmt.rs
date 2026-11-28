@@ -105,7 +105,6 @@ impl Parser<'_, '_> {
             Tok::Ident(w) => Some(w.as_str()),
             _ => None,
         };
-        let brace_next = self.at_p(1, Punct::LBrace);
         match word {
             Some("let") => {
                 self.bump();
@@ -155,7 +154,7 @@ impl Parser<'_, '_> {
             }
             Some("wait") => {
                 self.bump();
-                let until = self.at_word("until") && !self.at_p(1, Punct::Semi);
+                let until = self.at_word("until");
                 if until {
                     self.bump();
                 }
@@ -180,17 +179,17 @@ impl Parser<'_, '_> {
                 self.end_stmt(require_semi)?;
                 return Ok(self.mk(StmtKind::Fork(e), start));
             }
-            Some("parallel") if brace_next => {
+            Some("parallel") => {
                 self.bump();
                 let b = self.block("the `parallel` block")?;
                 return Ok(self.mk(StmtKind::Parallel(b), start));
             }
-            Some("cutscene") if brace_next => {
+            Some("cutscene") => {
                 self.bump();
                 let b = self.block("the `cutscene` block")?;
                 return Ok(self.mk(StmtKind::Cutscene(b), start));
             }
-            Some("choose") if brace_next => {
+            Some("choose") => {
                 self.bump();
                 return self.choose(start);
             }
@@ -213,10 +212,12 @@ impl Parser<'_, '_> {
             let speaker = match self.peek() {
                 Tok::Ident(name) => {
                     let span = self.bump().span;
-                    Some(Speaker::Ref(Ident {
+                    let id = Ident {
                         name: name.clone(),
                         span,
-                    }))
+                    };
+                    self.check_not_keyword(&id);
+                    Some(Speaker::Ref(id))
                 }
                 Tok::HashId(name) => {
                     let span = self.bump().span;

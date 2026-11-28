@@ -2,8 +2,9 @@
 //!
 //! One token set serves both halves because markup has no free text: prose is always a quoted
 //! string, so a tag like `<lamp_column height={5}/>` lexes into ordinary punctuation and words.
-//! Keywords are not distinguished here; the parser recognises them by context, so words like
-//! `style`, `on`, `test` or `choose` stay usable as attribute and member names.
+//! Keywords are lexed as ordinary words: script keywords ([`SCRIPT_KEYWORDS`]) are reserved in
+//! script positions only, and markup tag and attribute names may use them (`<area style={...}>`),
+//! so the parser decides by position.
 //!
 //! Strings are lexed with their `{expr}` interpolations already split out: each interpolation
 //! becomes its own token list, which the parser parses as an expression.
@@ -16,13 +17,13 @@ use super::source::{FileId, Span};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Tok {
-    /// A word: identifier or (contextual) keyword.
+    /// A word: identifier or keyword (reserved in script positions only).
     Ident(String),
     Int(i64),
     /// A decimal number, kept as written (`real` is fixed-point; the checker converts it).
     Real(String),
-    /// `2s`, `1.5s`, `10t`: the number as written, and the unit.
-    Duration(String, DurationUnit),
+    /// `2s`, `1.5s`, `10t`, `1m30s`: as written, and its length in ticks.
+    Duration(DurationLit),
     /// `7x7`: width x depth.
     Size(i64, i64),
     Str(LexStr),
@@ -34,11 +35,57 @@ pub enum Tok {
     Eof,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DurationUnit {
-    Seconds,
-    Ticks,
+/// A duration literal: the text as written (`1m30s`) and its exact length in game ticks.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DurationLit {
+    pub text: String,
+    pub ticks: i64,
 }
+
+/// Script keywords (LANGUAGE.md §2): never identifiers in script. Markup tag and attribute names
+/// are not affected. `native` is only used by the checker's prelude but is reserved everywhere.
+pub const SCRIPT_KEYWORDS: &[&str] = &[
+    "import",
+    "as",
+    "component",
+    "fn",
+    "pub",
+    "state",
+    "let",
+    "if",
+    "else",
+    "for",
+    "in",
+    "while",
+    "return",
+    "wait",
+    "until",
+    "fork",
+    "parallel",
+    "cutscene",
+    "emit",
+    "on",
+    "bubble",
+    "test",
+    "style",
+    "extends",
+    "enum",
+    "inherit",
+    "property",
+    "choose",
+    "true",
+    "false",
+    "none",
+    "native",
+];
+
+pub fn is_script_keyword(w: &str) -> bool {
+    SCRIPT_KEYWORDS.contains(&w)
+}
+
+/// Duration units, largest first, with their length in ticks.
+const DURATION_UNITS: [(u8, i64); 4] = [(b'h', 72_000), (b'm', 1_200), (b's', 20), (b't', 1)];
+const DURATION_HELP: &str = "durations are written with units from largest to smallest, each at most once: `10t`, `2s`, `5m`, `1h`, `1m30s`, `1h15m`, `2s10t`; only the last part may have decimals (`1m2.5s`)";
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct LexStr {
@@ -155,8 +202,7 @@ pub fn describe(tok: &Tok) -> String {
         Tok::Ident(w) => format!("`{w}`"),
         Tok::Int(n) => format!("number `{n}`"),
         Tok::Real(r) => format!("number `{r}`"),
-        Tok::Duration(n, DurationUnit::Seconds) => format!("duration `{n}s`"),
-        Tok::Duration(n, DurationUnit::Ticks) => format!("duration `{n}t`"),
+        Tok::Duration(d) => format!("duration `{}`", d.text),
         Tok::Size(w, d) => format!("size `{w}x{d}`"),
         Tok::Str(_) => "a string".into(),
         Tok::HashId(id) => format!("`#{id}`"),
@@ -188,6 +234,10 @@ struct Lexer<'a, 'd> {
 
 fn is_ident_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_duration_unit(b: u8) -> bool {
+    DURATION_UNITS.iter().any(|(c, _)| *c == b)
 }
 
 fn is_ident_continue(b: u8) -> bool {
@@ -427,18 +477,12 @@ impl Lexer<'_, '_> {
             };
             return Tok::Size(w, d);
         }
+        if is_duration_unit(self.peek(0))
+            && (!is_ident_continue(self.peek(1)) || self.peek(1).is_ascii_digit())
+        {
+            return self.duration(start, num_end, is_real);
+        }
         if is_ident_start(self.peek(0)) {
-            let unit = match self.peek(0) {
-                b's' => Some(DurationUnit::Seconds),
-                b't' => Some(DurationUnit::Ticks),
-                _ => None,
-            };
-            if let Some(unit) = unit
-                && !is_ident_continue(self.peek(1))
-            {
-                self.pos += 1;
-                return Tok::Duration(num, unit);
-            }
             return self.bad_suffix(start, num_end);
         }
         if is_real {
@@ -451,6 +495,96 @@ impl Lexer<'_, '_> {
         }
     }
 
+    /// A duration, at the unit after its first number (`start..num_end`): `2s`, `1m30s`, `2s10t`.
+    fn duration(&mut self, start: usize, num_end: usize, first_real: bool) -> Tok {
+        // (number text, has decimals, unit index into DURATION_UNITS)
+        let mut parts: Vec<(String, bool, usize)> = Vec::new();
+        let mut num = (start, num_end, first_real);
+        loop {
+            let unit = self.peek(0);
+            let Some(u) = DURATION_UNITS.iter().position(|(c, _)| *c == unit) else {
+                // A number with no unit inside a duration (`1m30`).
+                return self.bad_duration(start, "each part of a duration needs a unit");
+            };
+            self.pos += 1;
+            parts.push((self.text[num.0..num.1].to_string(), num.2, u));
+            if !self.peek(0).is_ascii_digit() {
+                break;
+            }
+            let s = self.digits();
+            let mut real = false;
+            if self.peek(0) == b'.' && self.peek(1).is_ascii_digit() {
+                self.pos += 1;
+                self.digits();
+                real = true;
+            }
+            num = (s, self.pos, real);
+        }
+        if is_ident_continue(self.peek(0)) {
+            return self.bad_suffix(start, num_end);
+        }
+        let text = self.text[start..self.pos].to_string();
+        for w in parts.windows(2) {
+            let (a, b) = (w[0].2, w[1].2);
+            let (ua, ub) = (DURATION_UNITS[a].0 as char, DURATION_UNITS[b].0 as char);
+            if a == b {
+                return self.bad_duration(start, format!("unit `{ua}` appears twice in `{text}`"));
+            }
+            if a > b {
+                return self.bad_duration(
+                    start,
+                    format!(
+                        "in `{text}`, `{ub}` comes after `{ua}`: units go from largest to smallest"
+                    ),
+                );
+            }
+        }
+        if parts[..parts.len() - 1].iter().any(|p| p.1) {
+            return self.bad_duration(
+                start,
+                format!("in `{text}`, only the last part may have decimals"),
+            );
+        }
+        let mut ticks: i64 = 0;
+        for (n, _, u) in &parts {
+            let per = DURATION_UNITS[*u].1;
+            // n is `digits` or `digits.digits`: compute n * per exactly.
+            let (whole, frac) = n.split_once('.').unwrap_or((n, ""));
+            let scale = 10i64.checked_pow(frac.len() as u32);
+            let value = format!("{whole}{frac}").parse::<i64>().ok();
+            let part = match (value, scale) {
+                (Some(v), Some(scale)) => v.checked_mul(per).map(|x| (x, scale)),
+                _ => None,
+            };
+            let Some((scaled, scale)) = part else {
+                let span = self.span(start);
+                self.error(span, format!("duration `{text}` is too large"));
+                return Tok::Error;
+            };
+            if scaled % scale != 0 {
+                return self.bad_duration(
+                    start,
+                    format!("`{text}` is not a whole number of ticks (1t = 0.05s)"),
+                );
+            }
+            ticks = ticks.saturating_add(scaled / scale);
+        }
+        Tok::Duration(DurationLit { text, ticks })
+    }
+
+    /// Reports a malformed duration (skipping the rest of it) and returns an error token.
+    fn bad_duration(&mut self, start: usize, msg: impl Into<String>) -> Tok {
+        while is_ident_continue(self.peek(0))
+            || (self.peek(0) == b'.' && self.peek(1).is_ascii_digit())
+        {
+            self.pos += 1;
+        }
+        let span = self.span(start);
+        self.diags
+            .push(Diagnostic::error(span, msg).note(DURATION_HELP));
+        Tok::Error
+    }
+
     fn bad_suffix(&mut self, start: usize, num_end: usize) -> Tok {
         while is_ident_continue(self.peek(0)) {
             self.pos += 1;
@@ -458,8 +592,9 @@ impl Lexer<'_, '_> {
         let span = self.span(start);
         let suffix = self.text[num_end..self.pos].to_string();
         self.diags.push(
-            Diagnostic::error(span, format!("unknown suffix `{suffix}` on a number"))
-                .note("allowed: `s` (seconds, `2s`), `t` (ticks, `10t`), or a size like `7x7`"),
+            Diagnostic::error(span, format!("unknown suffix `{suffix}` on a number")).note(
+                "allowed: a duration (`10t`, `2s`, `5m`, `1h`, `1m30s`) or a size like `7x7`",
+            ),
         );
         Tok::Error
     }
@@ -578,8 +713,8 @@ mod tests {
                 Tok::P(Tilde),
                 Tok::Int(4),
                 Tok::Real("1.25".into()),
-                Tok::Duration("2".into(), DurationUnit::Seconds),
-                Tok::Duration("10".into(), DurationUnit::Ticks),
+                dur("2s", 40),
+                dur("10t", 10),
                 Tok::Size(7, 7),
                 Tok::Int(1),
                 Tok::P(DotDotEq),
@@ -637,12 +772,58 @@ mod tests {
         assert_eq!(s.parts.len(), 3);
     }
 
+    fn dur(text: &str, ticks: i64) -> Tok {
+        Tok::Duration(DurationLit {
+            text: text.into(),
+            ticks,
+        })
+    }
+
+    #[test]
+    fn durations_combine_units_largest_first() {
+        let (t, d) = toks("5m 1h 1m30s 1h15m 2s10t 1m2.5s 1.5s 0.05s 3t");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(
+            t,
+            vec![
+                dur("5m", 6_000),
+                dur("1h", 72_000),
+                dur("1m30s", 1_800),
+                dur("1h15m", 90_000),
+                dur("2s10t", 50),
+                dur("1m2.5s", 1_250),
+                dur("1.5s", 30),
+                dur("0.05s", 1),
+                dur("3t", 3),
+                Tok::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn duration_errors_say_what_is_allowed() {
+        for (src, msg) in [
+            ("30s1m", "`m` comes after `s`"),
+            ("1s2s", "unit `s` appears twice"),
+            ("1.5m30s", "only the last part may have decimals"),
+            ("0.01s", "not a whole number of ticks"),
+            ("1m30", "needs a unit"),
+        ] {
+            let (t, d) = toks(src);
+            assert_eq!(d.len(), 1, "{src}: {d:?}");
+            assert!(d[0].message.contains(msg), "{src}: {}", d[0].message);
+            assert!(d[0].notes[0].contains("largest to smallest"), "{src}");
+            assert_eq!(t, vec![Tok::Error, Tok::Eof], "{src}");
+        }
+    }
+
     #[test]
     fn errors_bad_suffix_and_unclosed_string() {
-        let (_, d) = toks("5m \"open");
-        assert_eq!(d.len(), 2);
-        assert!(d[0].message.contains("unknown suffix `m`"));
-        assert!(d[1].message.contains("unclosed string"));
+        let (_, d) = toks("5q 2sx \"open");
+        assert_eq!(d.len(), 3);
+        assert!(d[0].message.contains("unknown suffix `q`"));
+        assert!(d[1].message.contains("unknown suffix `sx`"));
+        assert!(d[2].message.contains("unclosed string"));
     }
 
     #[test]

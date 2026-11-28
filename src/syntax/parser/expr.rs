@@ -241,9 +241,9 @@ impl Parser<'_, '_> {
                 self.bump();
                 ExprKind::Real(r.clone())
             }
-            Tok::Duration(n, u) => {
+            Tok::Duration(d) => {
                 self.bump();
-                ExprKind::Duration(n.clone(), *u)
+                ExprKind::Duration(d.clone())
             }
             Tok::Size(w, d) => {
                 self.bump();
