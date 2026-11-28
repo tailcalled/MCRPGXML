@@ -582,3 +582,9 @@ see §8):
   params that **every** spread target accepts (minus the component's own); each target gets a copy
   of each value. A forwarded param with no default is required at the use if any target requires it.
 
+2026-11-29, named spots (user; **not yet applied**; see `docs/LAYOUT.md` questions 9 and 10):
+- `at=` and `facing=` can name spots of two kinds: `box.mark`s, and spots a layout or native
+  element offers itself (`at="road_exit"` on a village, a door to face). `facing` accepts a spot
+  (face toward it) as well as a direction.
+- The anchor names (`center`, `edge`, `corner`...) are reserved: naming a mark after one is an error.
+
