@@ -89,6 +89,65 @@ fn ent(s: &Sim, path: &str) -> usize {
 }
 
 #[test]
+fn hurt_and_death_say_who_did_it_and_run_as_an_attacking_player() {
+    use super::sim::Who;
+    let c = build(&map(
+        "state lost: real = 0.0;
+    state hits: int = 0;
+    state by_mob: int = 0;
+    state unknown: int = 0;
+    state burnt: int = 0;
+    fn hit(z: Entity, by: Entity?, amount: real) {
+        lost = amount;
+        hits += 1;
+        if by == none { unknown += 1; }
+        player.give(emerald);
+    }
+    fn died(by: Entity?) { if by != none { burnt += 1; } }",
+        "<zombie ref=\"z\" name=\"Z\" health={20} on:hurt={hit} on:death={died}/>
+         <wolf ref=\"w\" name=\"W\"/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let z = ent(&s, "z");
+    let w = ent(&s, "w");
+    s.run_ticks(u64::from(WATCH_TICKS));
+    // Hurt by the player: `player` is them (the emerald), `by` is them, `amount` the loss.
+    s.attackers.insert(z, Who::Player(0));
+    s.health[z] = 16.5;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "hits"), Some(1));
+    assert_eq!(
+        st(&s, "lost"),
+        Some(350),
+        "3.5 hearts' worth, in hundredths"
+    );
+    assert_eq!(st(&s, "unknown"), Some(0));
+    assert_eq!(s.count(0, "minecraft:emerald"), 1);
+    assert!(
+        s.players[0].1.contains("m.known"),
+        "the attacker gets an id"
+    );
+    // Hurt by a wolf: `by` is the wolf, `player` is nobody.
+    s.attackers.insert(z, Who::Entity(w));
+    s.health[z] = 10.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "hits"), Some(2));
+    assert_eq!(s.count(0, "minecraft:emerald"), 1, "no player to give to");
+    assert!(s.entities[w].0.contains("m.known"));
+    assert_eq!(st(&s, "unknown"), Some(0));
+    // Nobody: `by == none`.
+    s.attackers.remove(&z);
+    s.health[z] = 5.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "unknown"), Some(1));
+    s.attackers.insert(z, Who::Entity(w));
+    s.health[z] = 0.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "burnt"), Some(1), "death says who did it too");
+}
+
+#[test]
 fn hurt_and_death_are_noticed_by_the_health_poll() {
     let c = build(&map(
         "state hurts: int = 0;

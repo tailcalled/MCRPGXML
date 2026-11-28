@@ -148,18 +148,18 @@ impl<'a> Compiler<'a> {
         values: &[Ir],
         span: Span,
     ) -> Result<(UnitKey, Vec<(super::Holder, Ir)>), Unsup> {
-        self.receiver_call_as(r, values, span, false)
+        self.receiver_call_as(r, values, span, None)
     }
 
-    /// [`Self::receiver_call`]; `entity_event`: the dispatch runs as the entity the event
-    /// happened to (its own `hurt`, `death`, `tick`, `spawn`), so an entity param of a
-    /// spawner's mob gets its id from `@s`.
+    /// [`Self::receiver_call`]; `own_eid`: the event happened to an entity (its own `hurt`,
+    /// `death`, `tick`, `spawn`), whose id this is, so an entity param of a spawner's mob gets
+    /// it.
     pub fn receiver_call_as(
         &mut self,
         r: &Receiver,
         values: &[Ir],
         span: Span,
-        entity_event: bool,
+        own_eid: Option<Ir>,
     ) -> Result<(UnitKey, Vec<(super::Holder, Ir)>), Unsup> {
         let (inst, member, firing, at) = match r {
             Receiver::Bound {
@@ -201,18 +201,26 @@ impl<'a> Compiler<'a> {
         for (name, slot) in &unit.params {
             match slot {
                 Slot::Elem => {}
-                // The entity the event happened to runs the dispatch: its id is `@s`'s.
-                Slot::Ent(h) if entity_event => {
-                    args.push((h.clone(), self.eid_of_self()));
-                }
-                Slot::Ent(_) => {
-                    return Err(Unsup::new(
-                        at,
-                        format!(
-                            "a handler param `{name}` naming one of a spawner's mobs, outside that mob's own event"
-                        ),
-                    ));
-                }
+                Slot::Ent(h) => match &own_eid {
+                    Some(e) => args.push((h.clone(), e.clone())),
+                    None => {
+                        return Err(Unsup::new(
+                            at,
+                            format!(
+                                "a handler param `{name}` naming one of a spawner's mobs, outside that mob's own event"
+                            ),
+                        ));
+                    }
+                },
+                Slot::AnyEnt(h) => match vals.next() {
+                    Some(v) => args.push((h.clone(), v.clone())),
+                    None => {
+                        return Err(Unsup::new(
+                            at,
+                            format!("a handler param `{name}` the event doesn't send"),
+                        ));
+                    }
+                },
                 Slot::Var(h, num) => match vals.next() {
                     Some(v) => args.push((h.clone(), ir::coerce(v.clone(), *num))),
                     None => {

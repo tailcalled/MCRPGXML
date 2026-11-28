@@ -43,6 +43,8 @@ pub struct Sim {
     steps: usize,
     /// Triggers a player may run (`scoreboard players enable`): (player, objective).
     pub enabled: BTreeSet<(String, String)>,
+    /// Who last hurt each entity (`execute on attacker`), by entity index; tests set it.
+    pub attackers: BTreeMap<usize, Who>,
 }
 
 /// Who runs a command.
@@ -646,6 +648,20 @@ impl Sim {
                     whos = whos.iter().flat_map(|w| self.selector(sel, *w)).collect();
                 }
                 "on" => match toks.next() {
+                    Some("attacker") => {
+                        whos = whos
+                            .iter()
+                            .filter_map(|w| match w {
+                                Who::Entity(e) => self.attackers.get(e).copied(),
+                                _ => None,
+                            })
+                            .filter(|w| match w {
+                                Who::Player(p) => !self.left.contains(p),
+                                Who::Entity(e) => self.entities[*e].1,
+                                Who::Server => false,
+                            })
+                            .collect();
+                    }
                     Some("vehicle") => {
                         whos = whos
                             .iter()

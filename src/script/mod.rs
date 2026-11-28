@@ -197,6 +197,9 @@ pub struct UnitKey {
 pub enum Slot {
     /// An element, fixed per unit (see [`UnitKey::elems`]).
     Elem,
+    /// Any entity, or none (`by: Entity?`, a value of `hurt` and `death`): its `<ns>.eid` in a
+    /// score, 0 for none.
+    AnyEnt(Holder),
     /// An element with many entities (a spawner's mob): fixed per unit, and which of its
     /// entities is in a score (its `<ns>.eid`), passed like a number.
     Ent(Holder),
@@ -630,6 +633,9 @@ impl<'a> Compiler<'a> {
                     _ => Slot::Elem,
                 },
                 (_, Some(num)) => Slot::Var(self.names.var(&path, &p.name.name), num),
+                (Ty::Opt(inner), _) if matches!(**inner, Ty::Elem(_)) => {
+                    Slot::AnyEnt(self.names.var(&path, &format!("{}.eid", p.name.name)))
+                }
                 _ => Slot::Other(self.ck.env.show(&t)),
             };
             params.push((p.name.name.clone(), slot));
@@ -664,7 +670,7 @@ impl<'a> Compiler<'a> {
         args.iter()
             .map(|(h, ir)| {
                 let name = unit.params.iter().find_map(|(n, s)| match s {
-                    Slot::Var(p, _) | Slot::Ent(p) if p == h => Some(n.as_str()),
+                    Slot::Var(p, _) | Slot::Ent(p) | Slot::AnyEnt(p) if p == h => Some(n.as_str()),
                     _ => None,
                 });
                 match name {

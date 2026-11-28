@@ -28,6 +28,30 @@ pub const QUEST_EVENTS: [&str; 2] = ["started", "done"];
 /// Broadcast to every component with an `on start`.
 pub const BROADCAST_EVENTS: [&str; 1] = ["start"];
 
+/// The values a built-in event sends after the element it happened to, in order (user,
+/// 2026-11-29): `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`. `by` is whoever
+/// attacked (a player or not; `none` if nobody did), `amount` the health lost. A handler may
+/// take the element, then any prefix of these, like the values of a custom event.
+pub fn builtin_values(event: &str) -> &'static [(&'static str, BuiltinValue)] {
+    match event {
+        "hurt" => &[
+            ("by", BuiltinValue::Attacker),
+            ("amount", BuiltinValue::Real),
+        ],
+        "death" => &[("by", BuiltinValue::Attacker)],
+        _ => &[],
+    }
+}
+
+/// The type of a value a built-in event sends.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BuiltinValue {
+    /// `Entity?`.
+    Attacker,
+    /// `real`.
+    Real,
+}
+
 fn is_builtin_event(e: &str) -> bool {
     ELEMENT_EVENTS.contains(&e) || QUEST_EVENTS.contains(&e) || BROADCAST_EVENTS.contains(&e)
 }
@@ -119,14 +143,20 @@ impl<'a> Checker<'a> {
             let comp = self.env.comp(c).clone();
             for on in &comp.ons {
                 if is_builtin_event(&on.event) {
-                    if on.params.len() > 1 {
-                        self.error(Diagnostic::error(
-                            on.span,
-                            format!(
-                                "`on {}` takes at most one param (the element that fired it)",
-                                on.event
-                            ),
-                        ));
+                    let values = self.builtin_tys(&on.event);
+                    let elem_first = |q: &ParamSig| matches!(q.ty, Ty::Elem(_));
+                    if !Self::takes(&on.params, Some(&elem_first), &values) {
+                        self.error(
+                            Diagnostic::error(
+                                on.span,
+                                format!("`on {}` doesn't take these params", on.event),
+                            )
+                            .note(self.allowed_note(
+                                &on.event,
+                                "the element that fired it",
+                                &values,
+                            )),
+                        );
                     }
                     continue;
                 }
@@ -228,8 +258,55 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Params taking an event's values: any prefix of them, in order (a handler may ignore
+    /// the values it doesn't need).
     fn params_fit(params: &[ParamSig], args: &[Ty]) -> bool {
-        params.len() == args.len() && params.iter().zip(args).all(|(p, a)| fits(a, &p.ty))
+        params.len() <= args.len() && params.iter().zip(args).all(|(p, a)| fits(a, &p.ty))
+    }
+
+    /// Handler params for an event: optionally the element first (a param `el` accepts),
+    /// then a prefix of the event's values.
+    fn takes(params: &[ParamSig], el: Option<&dyn Fn(&ParamSig) -> bool>, values: &[Ty]) -> bool {
+        if Self::params_fit(params, values) {
+            return true;
+        }
+        match (params.first(), el) {
+            (Some(q), Some(is_element)) => is_element(q) && Self::params_fit(&params[1..], values),
+            _ => false,
+        }
+    }
+
+    /// The types of a built-in event's values.
+    fn builtin_tys(&self, event: &str) -> Vec<Ty> {
+        let entity = self
+            .env
+            .kind_id("Entity")
+            .map(Ty::kind)
+            .unwrap_or(Ty::Unknown);
+        builtin_values(event)
+            .iter()
+            .map(|(_, v)| match v {
+                BuiltinValue::Attacker => Ty::opt(entity.clone()),
+                BuiltinValue::Real => Ty::Real,
+            })
+            .collect()
+    }
+
+    /// "a handler takes ..." for a built-in event.
+    fn allowed_note(&self, event: &str, element: &str, values: &[Ty]) -> String {
+        let mut s = format!("it takes no params, or {element} first");
+        if !values.is_empty() {
+            let shown: Vec<String> = builtin_values(event)
+                .iter()
+                .zip(values)
+                .map(|((n, _), t)| format!("{n}: {}", self.env.show(t)))
+                .collect();
+            s.push_str(&format!(
+                ", then any of `{event}`'s values from the start, in order: ({})",
+                shown.join(", ")
+            ));
+        }
+        s
     }
 
     fn show_types(&self, ts: &[Ty]) -> String {
@@ -302,17 +379,13 @@ impl<'a> Checker<'a> {
             return;
         };
         let p = &sig.params;
-        let el_fits = |q: &ParamSig| fits(&el_ty, &q.ty);
-        let ok_basic = p.is_empty() || (p.len() == 1 && el_fits(&p[0]));
+        // The element param is never optional (`by: Entity?` is a value of `hurt`).
+        let elem_first = |q: &ParamSig| !matches!(q.ty, Ty::Opt(_)) && fits(&el_ty, &q.ty);
+        let el = Some(&elem_first as &dyn Fn(&ParamSig) -> bool);
+        let builtin = self.builtin_tys(&h.event);
         let ok = match &custom {
-            None => ok_basic,
-            Some(sends) => sends.iter().all(|(args, _)| {
-                ok_basic
-                    || Self::params_fit(p, args)
-                    || (p.len() == args.len() + 1
-                        && el_fits(&p[0])
-                        && Self::params_fit(&p[1..], args))
-            }),
+            None => Self::takes(p, el, &builtin),
+            Some(sends) => sends.iter().all(|(args, _)| Self::takes(p, el, args)),
         };
         if ok {
             return;
@@ -328,9 +401,17 @@ impl<'a> Checker<'a> {
             && !args.is_empty()
         {
             allowed.push_str(&format!(
-                ", or the event's values ({}), optionally after the element",
+                ", or the event's values ({}) from the start, optionally after the element",
                 self.show_types(args)
             ));
+        }
+        if custom.is_none() && !builtin.is_empty() {
+            allowed = self.allowed_note(
+                &h.event,
+                &format!("one param that `<{}>` ({el_shown}) fits", h.tag),
+                &builtin,
+            );
+            allowed = allowed.trim_start_matches("it takes ").to_string();
         }
         self.error(
             Diagnostic::error(

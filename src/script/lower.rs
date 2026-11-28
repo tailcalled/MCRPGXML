@@ -66,6 +66,9 @@ pub enum Local {
     /// One entity of an element with many (a spawner's mob, in its handler): the element, and
     /// the score holding which one (its `<ns>.eid`).
     Ent(Path, super::Holder),
+    /// Any entity or none (`by` in a `hurt` handler): the score holding its `<ns>.eid` (0:
+    /// none).
+    AnyEnt(super::Holder),
 }
 
 /// What an expression lowers to.
@@ -83,6 +86,8 @@ pub enum RVal {
     Near(super::entities::Place, u32),
     /// Spots to choose one of at runtime (`room.random_edge()`).
     Spots(Vec<[f64; 3]>),
+    /// Any entity or none (an `Entity?` param): its id's score, 0 for none.
+    AnyEnt(super::Holder),
 }
 
 /// Where an expression is lowered: the component instance, the file (for the checker's
@@ -259,6 +264,30 @@ impl<'a> Compiler<'a> {
                             return Err(Unsup::new(
                                 span,
                                 format!("passing `{pname}` (one of a spawner's mobs) from here"),
+                            ));
+                        }
+                    }
+                }
+                // The same entity (or none) the caller has.
+                Slot::AnyEnt(h) => {
+                    let src = by_param
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .and_then(|a| match &a.kind {
+                            ExprKind::Name(n) => match lx.local(&n.name) {
+                                Some(Local::AnyEnt(src)) => Some(Ir::Score(src.clone(), Num::Int)),
+                                _ => None,
+                            },
+                            ExprKind::None => Some(Ir::Const(0, Num::Int)),
+                            _ => None,
+                        });
+                    match src {
+                        Some(ir) => out.push((h.clone(), ir)),
+                        None => {
+                            return Err(Unsup::new(
+                                span,
+                                format!("passing `{pname}` (an `Entity?`) from here"),
                             ));
                         }
                     }
@@ -451,6 +480,15 @@ impl<'a> Compiler<'a> {
             (RVal::Elem(x), RVal::Elem(y)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
                 Ok(RVal::Num(Ir::bool((x == y) == (op == BinOp::Eq))))
             }
+            // `by == none`: no id.
+            (RVal::AnyEnt(h), RVal::Const(Value::None))
+            | (RVal::Const(Value::None), RVal::AnyEnt(h))
+                if matches!(op, BinOp::Eq | BinOp::Ne) =>
+            {
+                ir::binary(op, Ir::Score(h, Num::Int), Ir::Const(0, Num::Int))
+                    .map(RVal::Num)
+                    .map_err(|m| Unsup::new(span, m))
+            }
             _ => Err(Unsup::new(span, format!("`{}` on these values", op.text()))),
         }
     }
@@ -487,6 +525,7 @@ impl<'a> Compiler<'a> {
             Some(NameRef::Local) => match lx.local(name) {
                 Some(Local::Elem(p) | Local::Ent(p, _)) => Ok(RVal::Elem(p.clone())),
                 Some(Local::Var(h, n)) => Ok(RVal::Num(Ir::Score(h.clone(), *n))),
+                Some(Local::AnyEnt(h)) => Ok(RVal::AnyEnt(h.clone())),
                 Some(Local::Text(t)) => Ok(RVal::Text(vec![Piece::Lit(t.clone())])),
                 None => Err(Unsup::new(e.span, format!("the local `{name}`"))),
             },

@@ -56,12 +56,17 @@ pub enum EntRef {
     /// One of the entities of an element with many (a spawner's mob): the one whose
     /// `<ns>.eid` is in the holder.
     Many(Path, Holder),
+    /// Any entity the runtime gave an id (`by`, the attacker in `hurt`/`death`): the one
+    /// whose `<ns>.eid` is in the holder (0: none, which names nothing).
+    Id(Holder),
 }
 
 impl EntRef {
-    pub fn path(&self) -> &Path {
+    /// The element whose entity this is (none for [`EntRef::Id`]).
+    pub fn path(&self) -> Option<&Path> {
         match self {
-            EntRef::One(p) | EntRef::Many(p, _) => p,
+            EntRef::One(p) | EntRef::Many(p, _) => Some(p),
+            EntRef::Id(_) => None,
         }
     }
 }
@@ -162,8 +167,14 @@ impl<'a> Compiler<'a> {
     /// their effects where it fell.
     pub fn ent_context(&self, r: &EntRef) -> String {
         let eid = self.names.frame_obj("eid");
-        let watched = self.ents.watched.contains(r.path());
+        let watched = r.path().is_some_and(|p| self.ents.watched.contains(p));
         match (r, watched) {
+            (EntRef::Id(h), _) => format!(
+                "as @e[tag={}] if score @s {eid} = {} {}",
+                self.names.frame_tag("known"),
+                h.name,
+                h.obj
+            ),
             (EntRef::One(p), false) => format!("as @e[tag={},limit=1]", self.tag_of(p)),
             (EntRef::One(p), true) => format!(
                 "as @e[type=minecraft:marker,tag={},limit=1] on vehicle",
@@ -199,15 +210,18 @@ impl<'a> Compiler<'a> {
 
     /// The entity an expression names at runtime.
     pub fn ent_ref(&self, lx: &Lx<'_>, e: &Expr) -> Result<EntRef, Unsup> {
-        if let ExprKind::Name(n) = &e.kind
-            && let Some(Local::Ent(p, h)) = lx
+        if let ExprKind::Name(n) = &e.kind {
+            match lx
                 .scope
                 .iter()
                 .rev()
                 .find(|(x, _)| x == &n.name)
                 .map(|(_, l)| l)
-        {
-            return Ok(EntRef::Many(p.clone(), h.clone()));
+            {
+                Some(Local::Ent(p, h)) => return Ok(EntRef::Many(p.clone(), h.clone())),
+                Some(Local::AnyEnt(h)) => return Ok(EntRef::Id(h.clone())),
+                _ => {}
+            }
         }
         let p = self.elem_of(lx, e)?;
         let p = self
@@ -309,7 +323,7 @@ impl<'a> Compiler<'a> {
                 let h = self.names.progress(p, "dead");
                 super::ir::not(Ir::Score(h, Num::Bool))
             }
-            EntRef::Many(..) => Ir::Inv(Box::new(Inv::Test(format!(
+            EntRef::Many(..) | EntRef::Id(_) => Ir::Inv(Box::new(Inv::Test(format!(
                 "{} unless entity @s[tag={}]",
                 self.ent_context(r),
                 self.names.frame_tag("dead")
@@ -403,12 +417,31 @@ impl<'a> Compiler<'a> {
         let elem = names::fn_path(&n.path);
         let id = self.names.id(&format!("{elem}.on.{event}"));
         let mut f = Function::new();
+        let attacked = event == "hurt" || event == "death";
         f.comment(&format!(
             "`{event}` of <{}> ({}): runs as the {}.",
             n.tag,
             self.loc(n.span),
-            if entity_event { "entity" } else { "player" }
+            if attacked {
+                "attacker if it is a player, else the entity (`sys/ent/attacker` set `by`)"
+            } else if entity_event {
+                "entity"
+            } else {
+                "player"
+            }
         ));
+        // What the handlers may take after the element (check::events::builtin_values).
+        let (own, values) = if attacked {
+            let mut v = vec![Ir::Score(self.names.sys("by"), Num::Int)];
+            if event == "hurt" {
+                v.push(Ir::Score(self.names.sys("hp_lost"), Num::Real));
+            }
+            (Some(Ir::Score(self.names.sys("ent_eid"), Num::Int)), v)
+        } else if entity_event {
+            (Some(self.eid_of_self()), Vec::new())
+        } else {
+            (None, Vec::new())
+        };
         let names = self.names.clone();
         for b in bs {
             let r = Receiver::Bound {
@@ -417,7 +450,7 @@ impl<'a> Compiler<'a> {
                 firing: n.path.clone(),
                 span: b.span,
             };
-            match self.receiver_call_as(&r, &[], b.span, entity_event) {
+            match self.receiver_call_as(&r, &values, b.span, own.clone()) {
                 Ok((key, args)) => {
                     f.comment(&format!(
                         "on:{event}={{{}}}  ({})",
@@ -483,7 +516,7 @@ impl<'a> Compiler<'a> {
     /// `x.wake()`: AI on and hurtable (unless written `ai={false}`, `invulnerable`), its boss
     /// bar shown.
     pub fn wake_cmds(&self, r: &EntRef) -> Vec<String> {
-        let n = self.tree.node(r.path());
+        let n = r.path().and_then(|p| self.tree.node(p));
         let flag = |a: &str| {
             n.and_then(|n| n.attr(a))
                 .map(|a| self.initial.value(&a.value))
@@ -491,7 +524,7 @@ impl<'a> Compiler<'a> {
         let no_ai = flag("ai") == Some(Value::Bool(false));
         let invulnerable = flag("invulnerable") == Some(Value::Bool(true));
         let mut out = vec![self.ent_run(r, &cmd::wake_self(no_ai, invulnerable))];
-        if let Some((id, _)) = self.ents.bossbars.get(r.path()) {
+        if let Some((id, _)) = r.path().and_then(|p| self.ents.bossbars.get(p)) {
             out.push(cmd::bossbar_set(id, "visible", "true"));
         }
         out
@@ -505,7 +538,7 @@ impl<'a> Compiler<'a> {
                 .iter()
                 .find(|i| &i.path == p)
                 .map(|i| i.tag.clone()),
-            EntRef::Many(..) => None,
+            EntRef::Many(..) | EntRef::Id(_) => None,
         };
         let one = |c: &Compiler<'_>, at: [f64; 3]| {
             let mut v = vec![c.ent_run(r, &cmd::tp("@s", at))];
@@ -678,10 +711,25 @@ impl<'a> Compiler<'a> {
             &cmd::unset("@s", &hp),
             &cmd::score_op("@s", &hp, "=", &now.name, &now.obj),
         ));
-        if let Some(d) = self.ents.dispatch.get(&(p.clone(), "hurt".into())) {
+        if let Some(d) = self.ents.dispatch.get(&(p.clone(), "hurt".into())).cloned() {
+            let hurt = self.names.id(&format!("{elem}.hurt"));
+            let lost = self.names.sys("hp_lost");
+            let mut g = Function::new();
+            g.comment(&format!(
+                "<{p}> lost health: how much (`amount`), who did it (`by`), then `hurt`."
+            ));
+            g.cmd(cmd::score_op(&lost.name, &lost.obj, "=", "@s", &hp));
+            g.cmd(cmd::score_op(
+                &lost.name, &lost.obj, "-=", &now.name, &now.obj,
+            ));
+            for line in self.as_attacker(&d) {
+                g.cmd(line);
+            }
+            g.cmd(cmd::return_value(1));
+            self.emit_fn(hurt.clone(), g);
             f.cmd(cmd::when(
                 &cmd::compare(&now.name, &now.obj, "<", "@s", &hp),
-                &cmd::call(&d.to_string()),
+                &cmd::call(&hurt.to_string()),
             ));
         }
         f.cmd(cmd::score_op("@s", &hp, "=", &now.name, &now.obj));
@@ -708,6 +756,74 @@ impl<'a> Compiler<'a> {
         id
     }
 
+    /// As an entity that was hurt: who attacked it (`by`; `sys/ent/attacker`), then `dispatch`
+    /// as the attacker if it is a player (so `player` is them), else as the entity.
+    fn as_attacker(&mut self, dispatch: &ResourceId) -> Vec<String> {
+        let attacker = self.attacker_fn();
+        let is_player = self.names.sys("by_player");
+        vec![
+            cmd::call(&attacker.to_string()),
+            format!(
+                "execute {} on attacker run {}",
+                cmd::matches(&is_player.name, &is_player.obj, "1"),
+                cmd::call(&dispatch.to_string())
+            ),
+            cmd::when(
+                &cmd::not_matches(&is_player.name, &is_player.obj, "1"),
+                &cmd::call(&dispatch.to_string()),
+            ),
+        ]
+    }
+
+    /// `sys/ent/attacker`, as an entity that was hurt: its own id into `#sys.ent_eid`, and its
+    /// attacker's (`execute on attacker`: the last mob or player that hurt it, for a while
+    /// after) into `#sys.by`, 0 for none; `#sys.by_player` says whether that is a player. The
+    /// attacker gets an id if it has none, and the tag `<ns>.known` that `by` is found by.
+    fn attacker_fn(&mut self) -> ResourceId {
+        let id = self.names.id("sys/ent/attacker");
+        if self.out.contains_key(&id) {
+            return id;
+        }
+        let eid = self.names.frame_obj("eid");
+        let (by, by_player, own, eids) = (
+            self.names.sys("by"),
+            self.names.sys("by_player"),
+            self.names.sys("ent_eid"),
+            self.names.sys("eids"),
+        );
+        let mut f = Function::new();
+        f.comment("As an entity that was hurt: its id, and who attacked it (`by`; 0: nobody).");
+        f.cmd(cmd::score_set(&by.name, &by.obj, 0));
+        f.cmd(cmd::score_set(&by_player.name, &by_player.obj, 0));
+        f.cmd(cmd::score_op(&own.name, &own.obj, "=", "@s", &eid));
+        let mark = self.names.id("sys/ent/attacker_id");
+        f.cmd(format!(
+            "execute on attacker run {}",
+            cmd::call(&mark.to_string())
+        ));
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), f);
+        let mut g = Function::new();
+        g.comment("As the attacker: an id if it has none, the tag `by` is found by.");
+        g.cmd(cmd::when(
+            &cmd::unset("@s", &eid),
+            &cmd::score_add(&eids.name, &eids.obj, 1),
+        ));
+        g.cmd(cmd::when(
+            &cmd::unset("@s", &eid),
+            &cmd::score_op("@s", &eid, "=", &eids.name, &eids.obj),
+        ));
+        g.cmd(cmd::tag_add("@s", &self.names.frame_tag("known")));
+        g.cmd(cmd::score_op(&by.name, &by.obj, "=", "@s", &eid));
+        g.cmd(cmd::when(
+            &format!("if entity {}", cmd::SELF_PLAYER),
+            &cmd::score_set(&by_player.name, &by_player.obj, 1),
+        ));
+        g.cmd(cmd::return_value(1));
+        self.emit_fn(mark, g);
+        id
+    }
+
     /// `<element>.died`, as one of its entities when its health runs out: marked dead, its
     /// boss bar hidden, its drops, then the `death` handlers.
     fn died_fn(&mut self, p: &Path) -> ResourceId {
@@ -726,8 +842,15 @@ impl<'a> Compiler<'a> {
         for line in self.drops(p) {
             f.cmd(line);
         }
-        if let Some(d) = self.ents.dispatch.get(&(p.clone(), "death".into())) {
-            f.cmd(cmd::call(&d.to_string()));
+        if let Some(d) = self
+            .ents
+            .dispatch
+            .get(&(p.clone(), "death".into()))
+            .cloned()
+        {
+            for line in self.as_attacker(&d) {
+                f.cmd(line);
+            }
         }
         f.cmd(cmd::return_value(1));
         self.emit_fn(id.clone(), f);

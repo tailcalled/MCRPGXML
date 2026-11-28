@@ -83,6 +83,52 @@ fn prelude_checks_clean() {
 }
 
 #[test]
+fn built_in_event_handlers_take_the_element_then_a_prefix_of_its_values() {
+    no_errors(
+        r#"component m() {
+    <map title="T"><area>
+        <zombie on:hurt={a} on:death={b}/><zombie on:hurt={c} on:death={d}/>
+        <zombie on:hurt={e}/><villager on:talk={f}/>
+    </area></map>
+    fn a(z: Entity, by: Entity?, amount: real) { }
+    fn b(by: Entity?) { }
+    fn c() { }
+    fn d(z: Entity) { }
+    fn e(by: Entity?) { if by == none { } }
+    fn f(v: Entity) { }
+}"#,
+    );
+    one_error(
+        r#"component m() {
+    <map title="T"><area><zombie on:death={b}/></area></map>
+    fn b(amount: real) { }
+}"#,
+        &[
+            "handler `b` doesn't fit `on:death` on `<zombie>`",
+            "then any of `death`'s values from the start, in order: (by: Entity?)",
+        ],
+    );
+    one_error(
+        r#"component m() {
+    <map title="T"><area><villager on:talk={f}/></area></map>
+    fn f(n: int) { }
+}"#,
+        &["handler `f` doesn't fit `on:talk` on `<villager>`"],
+    );
+}
+
+#[test]
+fn custom_event_handlers_may_take_a_prefix_of_the_values() {
+    no_errors(
+        r#"component b() { <block:lever on:use={go}/> fn go() { emit rung(3, "loud"); } }
+component m() {
+    <map title="T"><area><b on:rung={heard}/></area></map>
+    fn heard(n: int) { }
+}"#,
+    );
+}
+
+#[test]
 fn reward_and_drop_items_must_say_who_gets_them() {
     one_error(
         r#"component m() {
