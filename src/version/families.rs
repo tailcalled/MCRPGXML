@@ -25,6 +25,43 @@ pub fn base(id: &str) -> &str {
     RegistryKind::Block.base_id(id)
 }
 
+/// The sixteen dye colours, the longest names first (so `light_gray` isn't read as `gray`).
+const DYES: [&str; 16] = [
+    "light_blue",
+    "light_gray",
+    "magenta",
+    "orange",
+    "yellow",
+    "purple",
+    "white",
+    "black",
+    "brown",
+    "green",
+    "lime",
+    "pink",
+    "gray",
+    "cyan",
+    "blue",
+    "red",
+];
+
+/// `block` (with any state) in the dye colour `color`: its colour prefix replaced, or added
+/// (`candle` -> `red_candle`). Unchanged if no such block exists.
+pub fn dyed(block: &str, color: &str) -> String {
+    let id = block.strip_prefix("minecraft:").unwrap_or(block);
+    let (name, state) = id.split_at(id.find('[').unwrap_or(id.len()));
+    let plain = DYES
+        .iter()
+        .find_map(|d| name.strip_prefix(&format!("{d}_")))
+        .unwrap_or(name);
+    let made = format!("{color}_{plain}");
+    if RegistryKind::Block.contains(&made) {
+        format!("{made}{state}")
+    } else {
+        id.to_string()
+    }
+}
+
 /// The material a block is a form of, with the form's suffix removed: `oak_stairs` -> `oak`,
 /// `stone_brick_slab` -> `stone_brick`, `stone_bricks` -> `stone_brick`, `oak_planks` -> `oak`.
 fn stem(id: &str) -> &str {

@@ -5,6 +5,7 @@
 
 import "std/landforms.rml";
 import "std/buildings.rml";
+import "std/places.rml";
 import "../lib/lamplight.rml";
 
 component mirefen() {

@@ -50,6 +50,9 @@ enum Roof { gable, steep, hip, shed, flat, cone, open }
 enum Outline { rect, round }
 enum Stairs { auto, flight, spiral, ladder }
 enum Enclosure { open, palisade, fence, wall }
+// The sixteen dye colours (beds, candles, wool, carpets, glass).
+enum Color { white, orange, magenta, light_blue, yellow, lime, pink, gray, light_gray, cyan,
+             purple, blue, brown, green, red, black }
 // What a building's outer walls are: `auto` picks plain, stone_base or timber per building.
 enum Walls { auto, plain, timber, stone, stone_base }
 enum Windows { plain, arched, slit }
@@ -146,23 +149,37 @@ native component lore(children: text) -> Lore;
 native component page(children: text) -> Page;
 
 // ===================== Terrain features (docs/TERRAIN.md) =====================
-// Landforms. Heights are above sea level (the sea's surface; ordinary land is 3 above it).
-// With children, a landform is a container and its children stand on its top; around an
-// `<area>` it shapes the whole area. `std/landforms.rml` wraps these as hill, sea_stack...
-native component plateau(height: int = 12, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-native component peak(height: int = 40, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-native component pillar(height: int = 20, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-// A hollow beside the road; its water sits 2 below the road (`water={false}`: a dry dell).
-native component basin(depth: int = 3, water: bool = true, size: Size? = none,
-                       children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-// Low wet ground with pools; its water `level` above the sea. Childless: the whole area.
-native component wetland(level: int = 1, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-// The sea on one side of the road (`toward`), behind a shoreline. Childless: along the area.
-native component sea(toward: Side = Side.right, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-// A long crest on one side of its area, beyond its lanes.
+// Landforms: named shapes of land. Heights are in blocks above the sea (ordinary land is 3
+// above it), except a hill's `rise`. With children, a landform is a container: its children
+// stand on its top, and its shape blends out into the land beyond its footprint. Around an
+// `<area>` it shapes the whole area. The road beside a hill, a sea stack or a mountain runs at
+// its top, so the road climbs to meet it (at most 1 block per 3 of road; too steep is an error).
+//     <hill rise={10}><village/></hill>          a village on a hill beside the road
+//     <sea_stack><lighthouse/></sea_stack>       a lighthouse on a sea stack, a bridge to it
+//     <marsh><area>...</area></marsh>            a whole area of marsh, pools and reeds
+//     <shore sea="right"><area>...</area></shore> an area along the coast, the sea on its right
+// A broad, rounded hill whose top is `rise` blocks above the ordinary land.
+native component hill(rise: int = 10, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A mountain: a summit `height` blocks above the sea, with long steep slopes.
+native component mountain(height: int = 40, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A sea stack: a broken rock column standing out in the water, `height` above the sea. By
+// the sea, water separates it from the road and a bridge (palette.floor, palette.post)
+// crosses to it.
+native component sea_stack(height: int = 20, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A lake beside the road, its water two blocks below the road (`water={false}`: a dry dell).
+native component lake(depth: int = 3, water: bool = true, size: Size? = none,
+                      children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// Marsh: low wet ground at the water's `level` above the sea, full of pools. Around an area
+// (or childless) it fills the area.
+native component marsh(level: int = 1, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A coast: the sea on one side of the road (`sea`), behind a wavering shoreline. Childless:
+// along the area.
+native component shore(sea: Side = Side.right, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A long crest on one side of its area (`toward`), beyond its lanes.
 native component ridge(height: int = 30, toward: Side = Side.left) -> Landform;
-// A river across the road (a bridge carries the road over it).
-native component channel(width: int = 5, depth: int = 2) -> Landform;
+// A river across the road: it winds down a valley from the scenery on one side to the other,
+// stepping down in pools, under a bridge where the road crosses.
+native component river(width: int = 5, depth: int = 2) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 native vanilla block(count: int = 1, locked: bool = false, loot: text? = none,
@@ -196,6 +213,9 @@ native fn chance(p: real) -> bool;
 native fn stairs(block: Block, top: bool = false) -> Block;
 native fn slab(block: Block, top: bool = false) -> Block;
 native fn wall_of(block: Block) -> Block;
+// A dyed block in another colour: `dyed("red_bed", Color.blue)` is a blue bed,
+// `dyed("candle", c)` a candle of colour `c` (states are kept).
+native fn dyed(block: Block, color: Color) -> Block;
 native fn sound(at: Element, id: Sound, volume: real = 1.0, pitch: real = 1.0);
 native fn particles(at: Element, id: Particle, count: int = 1, spread: real = 0.0);
 native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
@@ -272,6 +292,8 @@ native fn Room.unlock_doors();
 native fn Room.random_edge() -> Element;
 native fn Floor.lock_doors();
 native fn Floor.unlock_doors();
+native fn Building.lock_doors();
+native fn Building.unlock_doors();
 
 native let Quest.started: bool;
 native let Quest.active: bool;

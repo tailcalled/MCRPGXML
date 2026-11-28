@@ -61,8 +61,9 @@ pub const MAX_BLOCKS: usize = 200_000;
 pub const BOX_LIMIT: i32 = 256;
 
 /// The native functions a compile-time function may call (the evaluator computes them).
-const COMPILE_TIME_NATIVES: [&str; 6] =
-    ["chance", "effect", "List.len", "stairs", "slab", "wall_of"];
+const COMPILE_TIME_NATIVES: [&str; 7] = [
+    "chance", "effect", "List.len", "stairs", "slab", "wall_of", "dyed",
+];
 
 /// A local box position: `(x, y, z)`, `(0, 0, 0)` is the bottom centre.
 pub type BoxPos = (i32, i32, i32);

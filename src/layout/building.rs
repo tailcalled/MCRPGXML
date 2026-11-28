@@ -2248,7 +2248,11 @@ fn stairs(
                     {
                         continue;
                     }
-                    let score = -i64::from(c.1) * 3 + r.below(40) as i64;
+                    let crowd = (needs.0.get(ri).copied().unwrap_or(0)
+                        + needs.1.get(up).copied().unwrap_or(0))
+                        as i64
+                        * 6;
+                    let score = -i64::from(c.1) * 3 + crowd + r.below(40) as i64;
                     if best.as_ref().is_none_or(|(b, _)| score < *b) {
                         best = Some((
                             score,

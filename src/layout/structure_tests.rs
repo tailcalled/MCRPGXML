@@ -474,3 +474,142 @@ fn doors_have_a_way_down_to_the_ground() {
         }
     });
 }
+
+/// Walks every flight of stairs (and climbs every ladder) of a drawn building: straight onto
+/// the first step, each step entered from its low front, landings level with the step before,
+/// two blocks of headroom all the way, and straight off the last step onto the floor above.
+fn walk_stairs(plan: &Plan, b: &crate::structure::Blocks, what: &str) {
+    use crate::structure::Dir;
+    use crate::version::families;
+    let solid = |p: (i32, i32, i32)| b.solid(p) && !b.get(p).is_some_and(|s| s.contains("door"));
+    let prop = |s: &str, k: &str| -> Option<String> {
+        let i = s.find(&format!("{k}="))?;
+        Some(s[i + k.len() + 1..].split([',', ']']).next()?.to_string())
+    };
+    for body in plan.bodies() {
+        for st in &body.stairs {
+            let y0 = body.level_y(st.from);
+            let up = body.level_y(st.from + 1);
+            let at = format!(
+                "{what}: the stairs from level {} at {:?}",
+                st.from, st.approach
+            );
+            if st.kind == StairKind::Ladder {
+                let (x, z) = st.steps[0];
+                for y in y0..up {
+                    assert!(
+                        b.get((x, y, z)).is_some_and(|s| s.starts_with("ladder")),
+                        "{at}: a ladder at {y}"
+                    );
+                }
+                continue;
+            }
+            let (ax, az) = st.approach;
+            assert!(solid((ax, y0 - 1, az)), "{at}: floor under the approach");
+            for y in y0..y0 + 2 {
+                assert!(!solid((ax, y, az)), "{at}: headroom at the approach");
+            }
+            let mut prev = st.approach;
+            let mut surface = 0;
+            for (&c, (h, dir)) in st.steps.iter().zip(st.rises()) {
+                let m = Dir::of_step(c.0 - prev.0, c.1 - prev.1).expect("next to the last");
+                let y = y0 + h - 1;
+                match dir {
+                    Some(d) => {
+                        assert_eq!(h, surface + 1, "{at}: a step rises one block");
+                        let s = b.get((c.0, y, c.1)).unwrap_or("nothing");
+                        assert!(families::is_stairs(s), "{at}: stairs at {c:?}, found {s}");
+                        assert_eq!(d, m, "{at}: the step at {c:?} is entered from its front");
+                        assert_eq!(
+                            prop(s, "facing").as_deref(),
+                            Some(m.name()),
+                            "{at}: the step at {c:?} faces the way up ({s})"
+                        );
+                        assert_ne!(
+                            prop(s, "half").as_deref(),
+                            Some("top"),
+                            "{at}: right side up"
+                        );
+                    }
+                    None => {
+                        assert_eq!(h, surface, "{at}: a landing is level with the step before");
+                        assert!(solid((c.0, y, c.1)), "{at}: the landing at {c:?} is solid");
+                    }
+                }
+                for yy in y + 1..y + 3 {
+                    assert!(!solid((c.0, yy, c.1)), "{at}: headroom over {c:?} at {yy}");
+                }
+                surface = h;
+                prev = c;
+            }
+            assert_eq!(y0 + surface, up, "{at}: the flight reaches the floor above");
+            let last = *st.steps.last().unwrap();
+            let (lx, lz) = st.landing;
+            let m = Dir::of_step(lx - last.0, lz - last.1).expect("next to the last step");
+            let s = b.get((last.0, up - 1, last.1)).unwrap_or("nothing");
+            assert_eq!(
+                prop(s, "facing").as_deref(),
+                Some(m.name()),
+                "{at}: straight off the top"
+            );
+            assert!(solid((lx, up - 1, lz)), "{at}: floor at the top");
+            for y in up..up + 2 {
+                assert!(!solid((lx, y, lz)), "{at}: headroom at the top");
+            }
+        }
+    }
+}
+
+/// Every stair of every building in a layout, walked on its drawn shell (flat ground).
+fn walk_all(l: &Layout<'_>, initial: &Initial, seed: u64) -> usize {
+    let mut n = 0;
+    for (p, plan) in shells(l) {
+        let style = crate::structure::style_of(p.inst, &|v| initial.value(v));
+        let key = crate::rng::Rng::new(seed).fork_path(p.path.segments());
+        let d = crate::structure::shell::draw(plan, &style, &|_, _| -1, &key);
+        walk_stairs(plan, &d.blocks, &p.path.to_string());
+        n += plan.bodies().iter().map(|b| b.stairs.len()).sum::<usize>();
+    }
+    n
+}
+
+/// Lays out an example map (on flat ground) and walks every stair of every building in it.
+fn walk_example(path: &str, seed: u64) -> usize {
+    let checked = crate::check::check_path(std::path::Path::new(path));
+    assert_eq!(checked.errors(), 0, "{path}");
+    let exp = crate::expand::expand_map(&checked, seed);
+    let root = exp.root.expect("a map");
+    let initial = Initial::new(&root);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).expect("a map");
+    walk_all(&l, &initial, seed)
+}
+
+#[test]
+fn every_stair_in_every_example_building_is_walkable() {
+    let mut n = 0;
+    for seed in [0, 1] {
+        for ex in ["village", "lamplighter"] {
+            n += walk_example(
+                &format!("{}/examples/{ex}/map.rml", env!("CARGO_MANIFEST_DIR")),
+                seed,
+            );
+        }
+    }
+    assert!(n > 10, "only {n} stairs walked");
+}
+
+#[test]
+fn every_stair_in_the_test_town_is_walkable() {
+    for seed in [0, 7, 42] {
+        let checked = check_with_std(&format!("{STD}{TOWN}"));
+        let exp = crate::expand::expand_map(&checked, seed);
+        let root = exp.root.expect("a map");
+        let initial = Initial::new(&root);
+        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
+        let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).unwrap();
+        walk_all(&l, &initial, seed);
+    }
+}

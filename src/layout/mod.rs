@@ -21,7 +21,7 @@
 //! its variants (docs/LAYOUT.md).
 //!
 //! Everything random is keyed by tree path; every search has a hard cap; things that don't fit
-//! are errors saying how much is missing. Landforms (`<pillar>`, `<wetland>`...) are containers
+//! are errors saying how much is missing. Landforms (`<sea_stack>`, `<marsh>`...) are containers
 //! whose children stand on their top ([`landform`]). Layout is 2D: everything is placed at one
 //! stand level, and the terrain (`crate::terrain`) later moves each site to its ground. The
 //! ground is behind [`ground::Ground`]. Only the initial state is placed ([`Initial`], the
@@ -859,7 +859,8 @@ impl<'c> Measurer<'c> {
     }
 
     /// A component with `fn build` whose markup is `<group layout="anchor">`: its children
-    /// anchored in the build's footprint (cells the build fills above ground are taken).
+    /// anchored in the build's footprint (cells the build fills where things stand, its two
+    /// lowest courses, are taken; a beam or a roof overhead takes nothing).
     fn anchored_build<'t>(
         &mut self,
         inst: &'t Instance,
@@ -873,7 +874,7 @@ impl<'c> Measurer<'c> {
             self.builds.extent(&inst.path),
         ) {
             for (&(x, y, z), b) in &bx.blocks {
-                if y >= 0 && crate::version::families::base(&b.block) != "air" {
+                if (0..=1).contains(&y) && crate::version::families::base(&b.block) != "air" {
                     space.blocked.push((x - lo.0, z - lo.2));
                 }
             }

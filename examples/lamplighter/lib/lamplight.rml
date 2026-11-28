@@ -220,9 +220,9 @@ component murk_shade(
 
 // A roadside dead orchard. Children of <fenced> share its whole footprint. Each <group> lays out
 // its own children in that space: the trees on a loose grid, the hay bales scattered between them.
-component dead_orchard(trees: int = 6~9) {
-    <fenced size={20x14} broken={0.3 + gloom * 0.4}>
-        <group layout="grid" spacing={4} jitter={1}>
+component dead_orchard(trees: int = 4~6) {
+    <fenced size={34x18} broken={0.3 + gloom * 0.4}>
+        <group layout="grid" spacing={2} jitter={1} at="center">
             {% for i in 0..trees %}
                 <tree species={"oak" | "birch"} shape="gnarled" leaves={1.0 - gloom}/>
             {% endfor %}
@@ -262,5 +262,267 @@ component pipe_run(count: int = 3) -> Prop {
         }
         box.set(0, 0, 0, "copper_block");
         box.set(0, 1, 0, "lightning_rod[facing=up]");
+    }
+}
+
+// Where the players arrive: a little paved place at the start of the road.
+component arrival(children: [Prop | Entity] = []) {
+    <plaza size={7x5} shape="square" surface={palette.path}>{children}</plaza>
+}
+
+// The spot the players start from: a waystone with a lantern. (The map's spawn itself is at
+// the start of the road, beside it.)
+component spawn_point() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, palette.stone);
+        box.set(0, 1, 0, wall_of(palette.stone));
+        box.set(0, 2, 0, palette.lamp);
+    }
+}
+
+// The Great Beacon: a brazier on a stone drum, iron bars round it; its fire burns while `lit`.
+component beacon_lamp(size: Size = 3x3, lit: bool = false) -> Prop {
+    fn build(box: Box) {
+        for x in 0..size.w {
+            for z in 0..size.d {
+                let edge = x == 0 || z == 0 || x == size.w - 1 || z == size.d - 1;
+                box.set(x, 0, z, palette.stone);
+                if edge {
+                    box.set(x, 1, z, "iron_bars");
+                } else {
+                    box.set(x, 1, z, if lit { "campfire[lit=true,signal_fire=true]" }
+                        else { "campfire[lit=false,signal_fire=false]" });
+                    box.set(x, 2, z, if lit { "glowstone" } else { "tinted_glass" });
+                }
+            }
+        }
+    }
+}
+
+// A causeway: a raised stone path `length` long over the shallows, broken here and there;
+// what's on it is anchored along it.
+component causeway(length: int = 30, surface: Block = "cobblestone", broken: real = 0.2,
+                   children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        for x in 0..length {
+            for z in 0..3 {
+                if !chance(broken) || z == 1 {
+                    box.set(x, -1, z, if chance(0.2) { "mossy_cobblestone" } else { surface });
+                    box.set(x, -2, z, palette.stone);
+                }
+            }
+            if x % 6 == 0 && chance(0.6) {
+                box.set(x, 0, 0, slab(palette.stone));
+            }
+        }
+    }
+}
+
+// A wreck on the sand: the broken hull of a small boat lying on its side, a snapped mast;
+// what's inside lies in it.
+component shipwreck(size: text = "small", children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        let len = if size == "small" { 9 } else { 13 };
+        for x in 0..len {
+            // The hull narrows to the bow and the stern; the near side has rotted away.
+            let half = if x == 0 || x == len - 1 { 1 } else if x == 1 || x == len - 2 { 2 } else { 3 };
+            for z in 0..2 * half + 1 {
+                box.set(x, -1, z + 3 - half, "dark_oak_planks");
+            }
+            if !chance(0.4) {
+                box.set(x, 0, 3 + half, "dark_oak_planks");
+                if half >= 2 && chance(0.6) {
+                    box.set(x, 1, 3 + half, "dark_oak_stairs[facing=north,half=top]");
+                }
+            }
+            if x % 3 == 1 {
+                box.set(x, 0, 3 - half, "dark_oak_fence");
+            }
+        }
+        // The mast, snapped and lying across the hull.
+        for z in 0..5 {
+            box.set(len / 2, 0, z + 1, "stripped_dark_oak_log[axis=z]");
+        }
+    }
+}
+
+// An abandoned cart in the road: a bed of planks, one wheel off, its load spilled.
+component wrecked_cart() -> Prop {
+    fn build(box: Box) {
+        for x in 0..3 {
+            box.set(x, 0, 0, slab(palette.floor, top: true));
+            box.set(x, 0, 1, slab(palette.floor, top: true));
+        }
+        box.set(0, 0, -1, "dark_oak_trapdoor[facing=north,half=bottom,open=true]");
+        box.set(2, 0, 2, "dark_oak_trapdoor[facing=south,half=bottom,open=true]");
+        box.set(3, 0, 0, "oak_fence");
+        box.set(1, 1, 1, "barrel[facing=up]");
+        box.set(4, 0, 1, "hay_block[axis=x]");
+        box.set(-1, 0, 2, "dark_oak_trapdoor[facing=north,half=bottom,open=false]");
+    }
+}
+
+// A trail of will-o'-wisps leading off the road: soft lights over stepping stones, `length`
+// long, to a clearing at its end where what's inside lies.
+component wisp_trail(length: int = 25, children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        let z = 3;
+        let clearing = length - 9;
+        for x in 0..length {
+            if x < clearing && chance(0.25) {
+                z = z + (1 | -1);
+                z = if z < 1 { 1 } else if z > 5 { 5 } else { z };
+            }
+            if chance(0.7) {
+                box.set(x, -1, z, "moss_block" | "mud" | "packed_mud");
+            }
+            // The wisps hang above the trail, out of the way.
+            if x < clearing && x % 5 == 2 {
+                box.set(x, 2, z, "soul_lantern[hanging=false]");
+            }
+        }
+        box.set(0, -1, 0, "mud");
+        box.set(0, -1, 6, "mud");
+    }
+}
+
+// ===================== The Underdelve =====================
+// The dwarven works under the mountain. (Underground areas are laid on the surface for now,
+// docs/TERRAIN.md: these stand in the open.)
+
+// The way in: a rock face round a dark arch; what's inside stands before it.
+component tunnel_mouth(children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        // Rubble and gravel before it.
+        for x in -5..6 {
+            for z in 0..4 {
+                box.set(x, -1, z, if chance(0.3) { "gravel" } else { palette.path });
+            }
+        }
+        for x in -5..6 {
+            for y in 0..9 {
+                let inside = x > -3 && x < 3 && y < 5 - (if x == -2 || x == 2 { 1 } else { 0 });
+                if inside {
+                    box.set(x, y, 4, "air");
+                    box.set(x, y, 5, "black_concrete");
+                } else if chance(0.9) {
+                    box.set(x, y, 4, palette.stone);
+                    box.set(x, y, 5, palette.stone);
+                }
+            }
+        }
+        for x in -2..3 {
+            box.set(x, 5, 3, palette.trim);
+        }
+    }
+}
+
+// A mine gallery: a path `length` long under timber frames (or stone arches), rising if it
+// climbs; what's inside lines it.
+component tunnel(length: int = 20, width: int = 9, supports: text = "timber",
+                 climb: text = "level", children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        let e = width - 1;
+        for x in 0..length {
+            for z in 0..width {
+                box.set(x, -1, z, if chance(0.3) { "gravel" } else { palette.path });
+            }
+            if x % 4 == 0 {
+                let post = if supports == "timber" { palette.frame } else { palette.stone };
+                for y in 0..4 {
+                    box.set(x, y, 0, post);
+                    box.set(x, y, e, post);
+                }
+                for z in 0..width {
+                    box.set(x, 4, z, if supports == "timber" { palette.floor } else { palette.stone });
+                }
+                box.set(x, 3, width / 2, "lantern[hanging=true]");
+            }
+        }
+    }
+}
+
+// Old mine rails along a tunnel, `broken` of them missing.
+component minecart_track(length: int = 10, broken: real = 0.3) -> Prop {
+    fn build(box: Box) {
+        for x in 0..length {
+            if !chance(broken) {
+                box.set(x, 0, 0, "rail[shape=east_west]");
+            }
+        }
+    }
+}
+
+// A chamber of the works: a stone room `size` with walls `height` high and a flat roof;
+// what's inside furnishes it.
+component chamber(size: Size = 9x9, height: int = 5, children: [Prop | Entity] = []) {
+    <building size={size} story={height} walls="stone" windows="slit">
+        <floor><room door="street">{children}</room></floor>
+        <roof kind="flat"/>
+    </building>
+}
+
+// A heavy door set in a stone frame against a wall: iron while `locked` (its `key` opens it).
+component door(locked: bool = false, key: ItemType? = none) -> Prop {
+    fn build(box: Box) {
+        for y in 0..3 {
+            box.set(-1, y, 0, palette.stone);
+            box.set(1, y, 0, palette.stone);
+        }
+        box.set(0, 2, 0, palette.trim);
+        if locked {
+            box.set(0, 0, 0, "iron_door[facing=north,half=lower]");
+            box.set(0, 1, 0, "iron_door[facing=north,half=upper]");
+        } else {
+            box.set(0, 0, 0, "spruce_door[facing=north,half=lower]");
+            box.set(0, 1, 0, "spruce_door[facing=north,half=upper]");
+        }
+    }
+}
+
+// The Great Hall: a pillared stone floor `size` (`pillars` across and along), flooded while
+// `flooded`; its side passages (the areas inside) lead off it.
+component hall(size: Size = 21x15, height: int = 10, pillars: Size = 2x3, flooded: bool = false,
+               children: [Area | Prop | Entity] = []) {
+    <group>
+        <hall_floor size={size} height={height} pillars={pillars} flooded={flooded}/>
+        {children}
+    </group>
+}
+
+// The hall's floor and pillars.
+component hall_floor(size: Size = 21x15, height: int = 10, pillars: Size = 2x3,
+                     flooded: bool = false) -> Prop {
+    fn build(box: Box) {
+        let w = size.w;
+        let d = size.d;
+        for x in 0..w {
+            for z in 0..d {
+                let edge = x == 0 || z == 0 || x == w - 1 || z == d - 1;
+                box.set(x, -1, z, if edge { palette.trim } else { palette.floor });
+                if flooded && !edge {
+                    box.set(x, 0, z, "water");
+                }
+            }
+        }
+        for i in 0..pillars.w {
+            for j in 0..pillars.d {
+                let px = (i + 1) * w / (pillars.w + 1);
+                let pz = (j + 1) * d / (pillars.d + 1);
+                for y in 0..height {
+                    box.set(px, y, pz, if y == 0 || y == height - 1 { palette.trim } else { palette.wall });
+                }
+            }
+        }
     }
 }

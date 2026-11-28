@@ -593,6 +593,20 @@ impl<'a> Expander<'a> {
                         }
                     }
                 }
+                // `dyed("red_bed", Color.blue)`: the block in another dye colour.
+                "dyed" => {
+                    if let (
+                        Some(Value::Id { id, .. } | Value::Text(id)),
+                        Some(Value::Enum { variant, .. }),
+                    ) = (vals.first().map(|(_, v)| v), vals.get(1).map(|(_, v)| v))
+                    {
+                        let id = crate::version::families::dyed(id, variant);
+                        return Val::V(Value::Id {
+                            kind: crate::version::registries::RegistryKind::Block,
+                            id,
+                        });
+                    }
+                }
                 // Compile-time constructors: the value is the call itself.
                 "effect" if vals.iter().all(|(_, v)| !v.is_runtime()) => {
                     let mut ordered = vals.clone();

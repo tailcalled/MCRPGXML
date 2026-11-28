@@ -49,14 +49,14 @@ pub enum Form {
 
 /// The native terrain-feature elements (`src/check/prelude.rml`, kind `Landform`).
 pub const NATIVES: [(&str, Form); 8] = [
-    ("plateau", Form::Plateau),
-    ("peak", Form::Peak),
-    ("pillar", Form::Pillar),
-    ("basin", Form::Basin),
-    ("wetland", Form::Wetland),
-    ("sea", Form::Sea),
+    ("hill", Form::Plateau),
+    ("mountain", Form::Peak),
+    ("sea_stack", Form::Pillar),
+    ("lake", Form::Basin),
+    ("marsh", Form::Wetland),
+    ("shore", Form::Sea),
     ("ridge", Form::Ridge),
-    ("channel", Form::Channel),
+    ("river", Form::Channel),
 ];
 
 /// The landform a native element name stands for.
@@ -76,7 +76,7 @@ impl Form {
             Form::Plateau => (14, 12),
             Form::Peak => (5, 5),
             Form::Pillar => (7, 7),
-            Form::Basin => (14, 10),
+            Form::Basin => (16, 12),
             _ => (1, 1),
         }
     }
@@ -84,7 +84,8 @@ impl Form {
     /// Default height of the top above sea level (surface y = [`SEA_LEVEL`] + height).
     fn default_height(self) -> i32 {
         match self {
-            Form::Plateau => 12,
+            // A hill's default `rise` (10) above the ordinary land (3 above the sea).
+            Form::Plateau => 13,
             Form::Peak => 40,
             Form::Pillar => 20,
             Form::Ridge => 30,
@@ -305,8 +306,17 @@ fn int_attr(attrs: &Attrs<'_>, inst: &Instance, name: &str, default: i32) -> i32
 }
 
 fn landform(inst: &Instance, f: Form, attrs: &Attrs<'_>, seed: u64) -> Landform {
-    let height = int_attr(attrs, inst, "height", f.default_height());
-    let toward = match attrs.text(inst, "toward").as_deref() {
+    // A hill says how far it rises above the ordinary land; the others their height above
+    // the sea.
+    let height = match f {
+        Form::Plateau => attrs
+            .int(inst, "rise")
+            .map_or(f.default_height(), |r| r + LAND - SEA_LEVEL),
+        _ => int_attr(attrs, inst, "height", f.default_height()),
+    };
+    // The shore names the side the sea is on.
+    let side = if f == Form::Sea { "sea" } else { "toward" };
+    let toward = match attrs.text(inst, side).as_deref() {
         Some("left") => Toward::Left,
         Some("right") => Toward::Right,
         _ if f == Form::Ridge => Toward::Left,
