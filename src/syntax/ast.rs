@@ -10,7 +10,9 @@
 //! - Markup attributes ([`Attr`]) are distinct from expressions: an attribute value is a string,
 //!   an `{expression}`, or a bare flag, and which param or property it sets is for the checker.
 //! - Words that may name a vanilla thing (`<chest/>`), a component or a param are kept as
-//!   [`QualName`]s; what they mean depends on the expected type, so the parser doesn't guess.
+//!   plain names ([`TagName`], [`DottedName`], [`ExprKind::Name`]); what they mean depends on
+//!   the expected type and on what the first segment of a dotted name is, so the parser doesn't
+//!   guess.
 
 use super::lexer::DurationUnit;
 use super::source::{FileId, Span};
@@ -40,21 +42,56 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// `name` or `ns:name` (an import alias like `lamp:wayshrine`, or a registry prefix like
-/// `item:armor_stand`). Written without spaces around the `:`.
+/// A tag name: `chest`, `lamp.wayshrine` (dotted), or `item:armor_stand` (registry-prefixed).
+///
+/// A dotted path is not resolved here: its first segment may be an import alias, a component,
+/// or something the checker rejects (LANGUAGE.md §7, "Dots are resolved by the checker").
+/// With a registry prefix, `path` has exactly one segment (the vanilla id).
 #[derive(Clone, PartialEq, Debug)]
-pub struct QualName {
-    pub ns: Option<Ident>,
-    pub name: Ident,
+pub struct TagName {
+    pub registry: Option<RegistryPrefix>,
+    pub path: DottedName,
     pub span: Span,
 }
 
-impl QualName {
+impl TagName {
+    /// The name as written: `lamp.wayshrine`, `item:armor_stand`.
     pub fn text(&self) -> String {
-        match &self.ns {
-            Some(ns) => format!("{}:{}", ns.name, self.name.name),
-            None => self.name.name.clone(),
+        match &self.registry {
+            Some(r) => format!("{}:{}", r.registry.prefix(), self.path.text()),
+            None => self.path.text(),
         }
+    }
+}
+
+/// `item:`, `block:` or `entity:` before a tag name.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RegistryPrefix {
+    pub registry: Registry,
+    pub span: Span,
+}
+
+/// The Minecraft registries a tag name can be prefixed with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Registry {
+    Item,
+    Block,
+    Entity,
+}
+
+impl Registry {
+    pub const ALL: [Registry; 3] = [Registry::Item, Registry::Block, Registry::Entity];
+
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Registry::Item => "item",
+            Registry::Block => "block",
+            Registry::Entity => "entity",
+        }
+    }
+
+    pub fn from_prefix(s: &str) -> Option<Registry> {
+        Registry::ALL.into_iter().find(|r| r.prefix() == s)
     }
 }
 
@@ -133,7 +170,7 @@ pub struct PropertyDecl {
 pub struct StyleDecl {
     pub id: NodeId,
     pub name: Ident,
-    pub extends: Option<QualName>,
+    pub extends: Option<DottedName>,
     pub entries: Vec<StyleEntry>,
     pub span: Span,
 }
@@ -228,8 +265,9 @@ pub struct Type {
 #[derive(Clone, PartialEq, Debug)]
 pub enum TypeKind {
     /// `int`, `real`, `bool`, `text`, `duration`, or a PascalCase name (`Prop`, `Ending`).
-    /// Built-in and declared names are not told apart here.
-    Named(QualName),
+    /// Built-in and declared names are not told apart here; `lamp.Ending` may go through an
+    /// import alias.
+    Named(DottedName),
     /// `[T]`
     List(Box<Type>),
     /// `T?`
@@ -269,7 +307,7 @@ impl Node {
 pub struct Element {
     pub id: NodeId,
     /// The tag. Whether it is a component, a vanilla id or a native primitive is decided later.
-    pub name: QualName,
+    pub name: TagName,
     pub attrs: Vec<Attr>,
     pub children: Vec<Node>,
     pub self_closing: bool,
@@ -534,8 +572,9 @@ pub enum ExprKind {
     Str(StrLit),
     Bool(bool),
     None,
-    /// A name: a local, param, state, ref, property, component, enum... (`lamp:x` qualified).
-    Name(QualName),
+    /// A name: a local, param, state, ref, property, component, enum, import alias... An
+    /// alias-qualified name (`lamp.hollowmere`) is a `Member` on a `Name`; the checker decides.
+    Name(Ident),
     /// `#id`
     Id(Ident),
     /// `[a, b]`
@@ -587,7 +626,7 @@ impl Expr {
             }
             Bool(b) => b.to_string(),
             None => "none".into(),
-            Name(q) => q.text(),
+            Name(n) => n.name.clone(),
             Id(i) => format!("#{}", i.name),
             List(xs) => {
                 let xs: Vec<String> = xs.iter().map(Expr::sexpr).collect();

@@ -57,9 +57,10 @@ echo "== build and generate (seed $SEED)"
 (cd "$ROOT" && cargo build --offline -q)
 RMLC="$ROOT/target/debug/rmlc"
 "$RMLC" demo-world --out "$WORK/world" --seed "$SEED" >"$WORK/layout.env"
-"$RMLC" demo-world --out "$WORK/world2" --seed "$SEED" >/dev/null
-diff -r "$WORK/world" "$WORK/world2" >/dev/null || fail "two runs with seed $SEED wrote different worlds"
-rm -rf "$WORK/world2"
+# Same folder name both times: it is part of the output (server.properties' level-name).
+"$RMLC" demo-world --out "$WORK/again/world" --seed "$SEED" >/dev/null
+diff -r "$WORK/world" "$WORK/again/world" >/dev/null || fail "two runs with seed $SEED wrote different worlds"
+rm -rf "$WORK/again"
 # Positions come from the generator, never hardcoded (KEY="x y z" / KEY='text' lines).
 # shellcheck disable=SC1091
 source "$WORK/layout.env"
@@ -80,20 +81,26 @@ done
 (( $(free_mb) >= MIN_FREE_MB )) || fail "not enough free RAM ($(free_mb) MB < $MIN_FREE_MB MB); close something and retry"
 
 cp "$SERVER_DIR/eula.txt" "$WORK/eula.txt"
-cat >"$WORK/server.properties" <<EOF
-level-name=world
-gamemode=adventure
-server-ip=127.0.0.1
+# The server.properties the compiler recommends, used the way a host would (copied next to
+# server.jar), plus test-only settings. The world folder is `world`, so level-name must match.
+EXAMPLE="$WORK/world/server.properties.example"
+[[ -f "$EXAMPLE" ]] || fail "the world has no server.properties.example"
+grep -qx 'level-name=world' "$EXAMPLE" || { cat "$EXAMPLE"; fail "server.properties.example: level-name is not the world folder"; }
+grep -qx 'gamemode=adventure' "$EXAMPLE" || { cat "$EXAMPLE"; fail "server.properties.example: gamemode is not adventure"; }
+TEST_ONLY="server-ip=127.0.0.1
 server-port=$PORT
 online-mode=false
 enable-rcon=false
 enable-query=false
 max-players=1
-spawn-protection=0
 view-distance=4
 simulation-distance=4
-pause-when-empty-seconds=-1
-EOF
+pause-when-empty-seconds=-1"
+# A test-only line must not override a recommended one, or the test checks something hosts don't get.
+while IFS='=' read -r key _; do
+    if grep -q "^$key=" "$EXAMPLE"; then fail "test-only setting $key overrides the recommended one"; fi
+done <<<"$TEST_ONLY"
+{ cat "$EXAMPLE"; printf '\n# Smoke test only:\n%s\n' "$TEST_ONLY"; } >"$WORK/server.properties"
 
 FIFO="$WORK/stdin"
 OUT="$WORK/stdout.log"

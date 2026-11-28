@@ -348,7 +348,11 @@ files inspected):
   Slot:<byte>}]` and `CustomName` load and match `execute if data block`.
 - **A dedicated server overwrites `level.dat` `GameType`** with `gamemode` from `server.properties`
   (default survival), as it does for difficulty. Singleplayer uses ours (adventure); a server
-  needs `gamemode=adventure`.
+  needs `gamemode=adventure` (`force-gamemode=true` also resets players on join [WIKI]).
+- **Spawn protection blocks using blocks, not just breaking them** [JAR, 26.3]: `ServerGamePacketListenerImpl.handleUseItemOn`
+  checks `MinecraftServer.isUnderSpawnProtection` and `ServerLevel.mayInteract` before `useItemOn`, so non-operators
+  can't open chests or press buttons within `spawn-protection` (default 16) of spawn. Adventure maps want `spawn-protection=0`.
+  All of `level-name`, `gamemode`, `force-gamemode`, `difficulty`, `spawn-protection` are keys of 26.3's `DedicatedServerProperties` [JAR].
 - The server bundler accepts `-DbundlerRepoDir=<dir>` (read from `net/minecraft/bundler/Main`), so
   one unpacked library cache serves runs from any working directory.
 

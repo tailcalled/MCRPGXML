@@ -318,30 +318,6 @@ impl<'t, 'd> Parser<'t, 'd> {
         }
     }
 
-    /// `name` or `ns:name` (no spaces around `:` unless `loose_colon`, as in tags).
-    fn qual_name(&mut self, what: &str, loose_colon: bool) -> PResult<QualName> {
-        let first = self.ident(what)?;
-        if self.at(Punct::Colon)
-            && self.is_ident_at(1)
-            && (loose_colon || (!self.token(0).space_before && self.adjacent(0)))
-        {
-            self.bump();
-            let name = self.ident(what)?;
-            let span = first.span.to(name.span);
-            return Ok(QualName {
-                ns: Some(first),
-                name,
-                span,
-            });
-        }
-        let span = first.span;
-        Ok(QualName {
-            ns: None,
-            name: first,
-            span,
-        })
-    }
-
     fn dotted_name(&mut self, what: &str) -> PResult<DottedName> {
         let mut parts = vec![self.ident(what)?];
         while self.at(Punct::Dot) && self.is_ident_at(1) {
@@ -401,7 +377,7 @@ impl<'t, 'd> Parser<'t, 'd> {
         if !self.is_ident_at(0) {
             return Err(self.expected_with("a type", &[Self::TYPE_HELP]));
         }
-        let name = self.qual_name("a type", false)?;
+        let name = self.dotted_name("a type")?;
         Ok(Type {
             id: self.id(),
             span: name.span,
@@ -576,7 +552,7 @@ impl<'t, 'd> Parser<'t, 'd> {
         let start = self.bump().span;
         let name = self.ident("a style name")?;
         let extends = if self.eat_word("extends") {
-            Some(self.qual_name("the name of the style to extend", false)?)
+            Some(self.dotted_name("the name of the style to extend")?)
         } else {
             None
         };

@@ -15,7 +15,7 @@ the code around it (see CLAUDE.md, "Status").
            ─► layout (route / cluster / stack / split / anchor / grid / scatter / overlay / contents)
            ─► realize (blocks, entities, reactive variants and their diffs)
            ─► script compile (handlers → mcfunction state machines)
-           ─► write: world folder (level.dat, region .mca) + datapack     [done: rmlc demo-world]
+           ─► write: world folder (level.dat, region .mca, server.properties.example) + datapack  [done: rmlc demo-world]
 ```
 
 Every stage is a pure function of the sources plus the seed; only the last step touches the
@@ -34,7 +34,7 @@ reroll the rest.
 | `nbt` | NBT tag model, big-endian writer (Java modified UTF-8), SNBT formatter for commands. |
 | `compress` | gzip/zlib helpers (`flate2`). |
 | `rng` | Seeded SplitMix64 PRNG; `fork(label)` derives child streams from the *key* (not the draw count), so each element's randomness is keyed by its tree path. |
-| `version` | **All** Minecraft-version-specific constants and schemas (26.3): DataVersion, pack format, folder names, game rule names (`mod.rs`); chunk/entity NBT (`chunk.rs`); `level.dat`, `world_gen_settings.dat` (void overworld), `game_rules.dat` (`level.rs`). |
+| `version` | **All** Minecraft-version-specific constants and schemas (26.3): DataVersion, pack format, folder names, game rule names (`mod.rs`); chunk/entity NBT (`chunk.rs`); `level.dat`, `world_gen_settings.dat` (void overworld), `game_rules.dat` (`level.rs`); the recommended `server.properties` for hosts, written as `server.properties.example` in the world folder (`server.rs`). |
 | `demo` | Hand-built demo world (`rmlc demo-world`) exercising the back end; used by the smoke test until the layout stage exists. |
 
 ## Testing

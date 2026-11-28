@@ -30,11 +30,12 @@ impl Parser<'_, '_> {
     fn closes_outer_element(&self, tag: &str) -> bool {
         let mut look = self.pos + 2;
         let mut name = String::new();
-        // A qualified name is `ident (: ident)*` with no spaces; rebuild it from the tokens.
+        // Rebuild the tag name as written (`lamp.x`, `item:x`) from the tokens.
         while let Some(t) = self.toks.get(look) {
             match &t.tok {
                 Tok::Ident(s) => name.push_str(s),
                 Tok::P(Punct::Colon) => name.push(':'),
+                Tok::P(Punct::Dot) => name.push('.'),
                 _ => break,
             }
             look += 1;
@@ -53,8 +54,7 @@ impl Parser<'_, '_> {
     /// `<name attrs.../>` or `<name attrs...> children </name>`.
     pub(crate) fn element(&mut self) -> PResult<Element> {
         let start = self.expect(Punct::Lt, "to start an element")?;
-        let name = self.qual_name("a tag name after `<`", true)?;
-        let tag = name.text();
+        let (name, tag) = self.tag_name("a tag name after `<`", true)?;
         let mut attrs = Vec::new();
         // Attributes, up to `>` or `/>`.
         let self_closing = loop {
@@ -103,14 +103,15 @@ impl Parser<'_, '_> {
             } else if self.at_closing_tag() {
                 let close_start = self.bump().span;
                 self.bump(); // `/`
-                let close = self.qual_name(&format!("`{tag}` in the closing tag"), true);
-                if let Ok(close) = &close
-                    && close.text() != tag
+                // A bad prefix was already reported on the opening tag; a mismatch still is.
+                let close = self.tag_name(&format!("`{tag}` in the closing tag"), false);
+                if let Ok((close, written)) = &close
+                    && *written != tag
                 {
                     self.error(
                         Diagnostic::error(
                             close.span,
-                            format!("closing tag </{}> doesn't match <{tag}>", close.text()),
+                            format!("closing tag </{written}> doesn't match <{tag}>"),
                         )
                         .label(name.span, format!("<{tag}> is opened here")),
                     );
@@ -142,6 +143,87 @@ impl Parser<'_, '_> {
             self_closing,
             span: start.to(self.prev_span()),
         })
+    }
+
+    /// `chest`, `lamp.wayshrine` or `item:armor_stand` (spaces around `:` and `.` are allowed).
+    /// Returns the name and its text as written. A colon prefix other than a registry
+    /// (`<lamp:wayshrine/>`) is an error, reported if `report`, and read as `lamp.wayshrine`.
+    fn tag_name(&mut self, what: &str, report: bool) -> PResult<(TagName, String)> {
+        let first = self.ident(what)?;
+        if !(self.at(Punct::Colon) && self.is_ident_at(1)) {
+            let path = self.dotted_rest(first)?;
+            let written = path.text();
+            let span = path.span;
+            return Ok((
+                TagName {
+                    registry: None,
+                    path,
+                    span,
+                },
+                written,
+            ));
+        }
+        self.bump(); // `:`
+        let second = self.ident(what)?;
+        let path = self.dotted_rest(second)?;
+        let span = first.span.to(path.span);
+        let written = format!("{}:{}", first.name, path.text());
+        let Some(registry) = Registry::from_prefix(&first.name) else {
+            if report {
+                let dotted = format!("{}.{}", first.name, path.text());
+                self.error(
+                    Diagnostic::error(
+                        first.span,
+                        format!("`{}:` is not a registry prefix", first.name),
+                    )
+                    .note(format!(
+                        "import aliases use a dot: <{dotted}/>; a colon only marks a Minecraft registry (`item:`, `block:`, `entity:`)"
+                    )),
+                );
+            }
+            let mut parts = vec![first];
+            parts.extend(path.parts);
+            return Ok((
+                TagName {
+                    registry: None,
+                    path: DottedName { parts, span },
+                    span,
+                },
+                written,
+            ));
+        };
+        if report && path.parts.len() > 1 {
+            self.error(
+                Diagnostic::error(path.span, format!("`{written}` is not a vanilla id")).note(
+                    format!(
+                        "after `{}:` comes one vanilla id, like `{}:{}`",
+                        first.name, first.name, path.parts[0].name
+                    ),
+                ),
+            );
+        }
+        Ok((
+            TagName {
+                registry: Some(RegistryPrefix {
+                    registry,
+                    span: first.span,
+                }),
+                path,
+                span,
+            },
+            written,
+        ))
+    }
+
+    /// `.b.c` after an already-parsed `a`.
+    fn dotted_rest(&mut self, first: Ident) -> PResult<DottedName> {
+        let mut parts = vec![first];
+        while self.at(Punct::Dot) && self.is_ident_at(1) {
+            self.bump();
+            parts.push(self.ident("a name after `.`")?);
+        }
+        let span = parts[0].span.to(parts[parts.len() - 1].span);
+        Ok(DottedName { parts, span })
     }
 
     /// After a broken attribute: skips to the tag's `>` or `/>`. Returns whether the element

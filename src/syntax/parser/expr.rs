@@ -188,9 +188,7 @@ impl Parser<'_, '_> {
             if self.eat(Punct::RParen) {
                 return Ok(args);
             }
-            let named = self.is_ident_at(0)
-                && self.at_p(1, Punct::Colon)
-                && !(self.adjacent(0) && self.adjacent(1) && self.is_ident_at(2));
+            let named = self.is_ident_at(0) && self.at_p(1, Punct::Colon);
             let arg = if named {
                 let name = self.ident("an argument name")?;
                 self.bump(); // `:`
@@ -272,7 +270,7 @@ impl Parser<'_, '_> {
                     ExprKind::None
                 }
                 "if" => return self.if_expr(),
-                _ => ExprKind::Name(self.qual_name("a name", false)?),
+                _ => return self.name_expr(),
             },
             Tok::P(Punct::LParen) => {
                 self.bump();
@@ -320,6 +318,44 @@ impl Parser<'_, '_> {
             kind,
             span,
         })
+    }
+
+    /// A bare name. Named arguments and dialogue lines (`volume: 6.0`, `mira: "..."`) are
+    /// recognised before getting here, so a name followed by a touching `:` and another name
+    /// (`lamp:hollowmere`) is the old qualified-name syntax: report it and read it as
+    /// `lamp.hollowmere`, which is what it means now.
+    fn name_expr(&mut self) -> PResult<Expr> {
+        let first = self.ident("a name")?;
+        let mut e = Expr {
+            id: self.id(),
+            span: first.span,
+            kind: ExprKind::Name(first),
+        };
+        if self.at(Punct::Colon)
+            && self.is_ident_at(1)
+            && !self.token(0).space_before
+            && self.adjacent(0)
+        {
+            self.bump();
+            let member = self.ident("a name")?;
+            let ExprKind::Name(alias) = &e.kind else {
+                unreachable!()
+            };
+            let (alias, span) = (alias.name.clone(), e.span.to(member.span));
+            self.error(
+                Diagnostic::error(span, format!("`{alias}:{}` uses `:` in an expression", member.name))
+                    .note(format!(
+                        "import aliases use a dot: `{alias}.{}`; a colon only marks a Minecraft registry in a tag name (`<item:armor_stand/>`)",
+                        member.name
+                    )),
+            );
+            e = Expr {
+                id: self.id(),
+                kind: ExprKind::Member(Box::new(e), member),
+                span,
+            };
+        }
+        Ok(e)
     }
 
     /// `if c { a } else { b }`, with `else if` chains.
