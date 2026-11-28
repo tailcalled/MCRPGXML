@@ -27,16 +27,21 @@ reroll the rest.
 |---|---|
 | `main.rs` | `rmlc` CLI (`clap`). Thin: each subcommand calls one library function. |
 | `syntax` | Lexer, parser and AST for both halves of the language (declarations/script and markup), source spans, diagnostics. Lenient for now: parse what the examples use; report errors with file:line:col and what was expected. |
-| `world` | Version-neutral chunk model, block placement in world coordinates, Anvil region writer, `level.dat`, output folder. |
-| `datapack` | Datapack model (`pack.mcmeta`, functions, tags, structure templates later) and writer. |
-| `nbt` | NBT tag model and big-endian writer (Java modified UTF-8). |
+| `world` | Sparse, version-neutral world model the layout stage draws into: `block` (states, coordinates), `grid` (`World`: 16³ sections of interned block/biome ids, `fill` writes whole sections/rows), `things` (chests, signs, items, entities), `level` (spawn, game mode, game rules), `region` (Anvil container). `world::render` assembles the whole world folder as a `FileTree`. |
+| `datapack` | Datapack model (`pack.mcmeta`, functions built line by line with comments, function tags incl. `#minecraft:load`/`#minecraft:tick`, structure templates) and its files. No registry content (it triggers the "Experimental Settings" warning). |
+| `files` | `FileTree`: output files in memory (sorted paths), and the one thin layer that writes them to disk. |
+| `nbt` | NBT tag model, big-endian writer (Java modified UTF-8), SNBT formatter for commands. |
 | `compress` | gzip/zlib helpers (`flate2`). |
-| `rng` | Seeded PRNG (SplitMix64-style) with `fork(label)` / path keys. |
-| `version` | **All** Minecraft-version-specific constants and syntax (26.3: DataVersion, pack format...). |
+| `rng` | Seeded SplitMix64 PRNG; `fork(label)` derives child streams from the *key* (not the draw count), so each element's randomness is keyed by its tree path. |
+| `version` | **All** Minecraft-version-specific constants and schemas (26.3): DataVersion, pack format, folder names, game rule names (`mod.rs`); chunk/entity NBT (`chunk.rs`); `level.dat`, `world_gen_settings.dat` (void overworld), `game_rules.dat` (`level.rs`). |
+| `demo` | Hand-built demo world (`rmlc demo-world`) exercising the back end; used by the smoke test until the layout stage exists. |
 
 ## Testing
 
 - Unit tests in each module; reference bytes for NBT, region headers and the PRNG.
 - `tests/`: every file under `examples/` must parse; golden output for small examples later.
-- `scripts/smoke-test.sh`: generate a world, load it on the 26.3 server in `server/`, fail on
-  errors in the log. No wall-clock dependence beyond generous hang guards (CLAUDE.md).
+- `scripts/smoke-test.sh`: generate the demo world (twice, checking the bytes match), load it on
+  the 26.3 server from `server/` in a scratch directory, check blocks, block entities, biomes,
+  entities, game rules and the datapack from the console, and fail on warnings or errors in the
+  log. No wall-clock dependence beyond generous hang guards (CLAUDE.md); one server at a time
+  (lock file in the shared git dir), and only with >= 3 GB RAM free.

@@ -326,8 +326,31 @@ From `scripts/smoke-test.sh` runs and a reference world the server created itsel
 - `forceload add|remove <from> <to>` covers at most 256 chunks per command (26.3 jar,
   `ForceLoadCommand`, message `commands.forceload.toobig`); larger areas fail. Forcing is a per-chunk
   flag, not a counter: one `forceload remove` unforces a chunk whoever forced it.
-- Still untested: auto-enable of a pack *not* listed in `DataPacks` (we list ours), singleplayer prompts,
-  omitting heightmaps, and entity region files.
+- Still untested: auto-enable of a pack *not* listed in `DataPacks` (we list ours) and singleplayer
+  prompts. (Omitting heightmaps and entity region files: see 8b.)
+
+### 8b. Verified for MCRPGXML's back end (2026-11-28) [JAR, SERVER]
+
+From `scripts/smoke-test.sh` in this repo (demo world loaded on the 26.3 server, then the saved
+files inspected):
+- **Heightmaps can be omitted.** [JAR] `SerializableChunkData.read` sets the saved heightmaps, then
+  calls `Heightmap.primeHeightmaps` for every type in `status.heightmapsAfter()` that was missing.
+  [SERVER] Our chunks have no `Heightmaps`; `execute positioned over motion_blocking` found the
+  right surface, and the re-saved chunks have all four types (37 longs each).
+- **Entity chunks** (`dimensions/minecraft/overworld/entities/r.X.Z.mca`) as
+  `{DataVersion, Position:[I;cx,cz], Entities:[...]}` load: a villager written with only `id`,
+  `Pos`, `Motion`, `Rotation`, `UUID`, `CustomName` (plain string), `CustomNameVisible`, `NoAI`,
+  `Invulnerable`, `PersistenceRequired`, `Tags` was found by `@e[...,name=...]`; the game filled
+  in `VillagerData` (`minecraft:none`, plains) and the rest.
+- **`data/minecraft/game_rules.dat` may be partial**: `{data:{"minecraft:advance_time":0b,...},
+  DataVersion}` with only the rules we set; `gamerule advance_time` reported false, no warnings.
+- Chest `Items:[{id, count:<int>, components:{"minecraft:custom_name":..., "minecraft:lore":[...]},
+  Slot:<byte>}]` and `CustomName` load and match `execute if data block`.
+- **A dedicated server overwrites `level.dat` `GameType`** with `gamemode` from `server.properties`
+  (default survival), as it does for difficulty. Singleplayer uses ours (adventure); a server
+  needs `gamemode=adventure`.
+- The server bundler accepts `-DbundlerRepoDir=<dir>` (read from `net/minecraft/bundler/Main`), so
+  one unpacked library cache serves runs from any working directory.
 
 ## 9. Datapack commands verified for Milestone 1 (2026-11-23)
 

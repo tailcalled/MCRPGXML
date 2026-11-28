@@ -1,0 +1,141 @@
+//! The version layer: **every** Minecraft-version-specific number, name and schema.
+//!
+//! Target: Minecraft Java Edition 26.3. Retargeting another version should only touch this
+//! module (and its tests). Sources for every value are in `docs/research/minecraft-tech.md`;
+//! tags there: [JAR] read from the 26.3 jar, [SERVER] confirmed on the 26.3 dedicated server.
+//!
+//! - this file: version numbers, folder and file names, pack.mcmeta, game rule names;
+//! - [`chunk`]: how the version-neutral world model becomes chunk / entity-chunk NBT;
+//! - [`level`]: `level.dat`, `world_gen_settings.dat`, `game_rules.dat`.
+
+pub mod chunk;
+pub mod level;
+
+/// Human-readable target version.
+pub const MC_VERSION: &str = "26.3";
+
+/// `DataVersion` stamped on level.dat, SavedData files and every chunk [JAR `version.json`].
+pub const DATA_VERSION: i32 = 5023;
+
+/// Anvil marker in level.dat `version` [JAR].
+pub const ANVIL_VERSION: i32 = 19133;
+
+/// Data pack format range for pack.mcmeta (26.3 = format 121.0) [JAR, SERVER]. Since 1.21.9
+/// `min_format`/`max_format` replace `pack_format`; an int `max_format` means any minor of 121.
+pub const PACK_MIN_FORMAT: u32 = 121;
+pub const PACK_MAX_FORMAT: u32 = 121;
+
+/// Overworld vertical extent (dimension type `minecraft:overworld`).
+pub const OVERWORLD_MIN_Y: i32 = -64;
+pub const OVERWORLD_HEIGHT: i32 = 384;
+
+// --- World folder layout (26.1 restructure) [WIKI, SERVER] -----------------------------------
+
+pub const LEVEL_DAT_FILE: &str = "level.dat";
+/// Seed and dimension generators (moved out of level.dat in 26.1). Without it the game falls
+/// back to vanilla terrain with a random seed for every chunk we did not write.
+pub const WORLD_GEN_SETTINGS_FILE: &str = "data/minecraft/world_gen_settings.dat";
+/// Game rules (moved out of level.dat in 26.1).
+pub const GAME_RULES_FILE: &str = "data/minecraft/game_rules.dat";
+/// Overworld block chunks (`r.X.Z.mca`). Was `region/` before 26.1.
+pub const OVERWORLD_REGION_DIR: &str = "dimensions/minecraft/overworld/region";
+/// Overworld entity chunks (`r.X.Z.mca`), separate from blocks since 1.17.
+pub const OVERWORLD_ENTITIES_DIR: &str = "dimensions/minecraft/overworld/entities";
+/// World-local datapacks, enabled automatically on load.
+pub const DATAPACKS_DIR: &str = "datapacks";
+
+/// Region file name for region `(rx, rz)`.
+pub fn region_file_name(rx: i32, rz: i32) -> String {
+    format!("r.{rx}.{rz}.mca")
+}
+
+// --- Datapack layout [WIKI, SERVER] ----------------------------------------------------------
+
+pub const PACK_MCMETA_FILE: &str = "pack.mcmeta";
+/// Folder names inside `data/<namespace>/` (singular since 1.21).
+pub const FUNCTION_DIR: &str = "function";
+pub const FUNCTION_EXT: &str = "mcfunction";
+pub const FUNCTION_TAG_DIR: &str = "tags/function";
+/// Structure templates (`.nbt`, gzipped), placeable with `/place template`. Not a dynamic
+/// registry, so it does not trigger the "experimental settings" warning (research section 2).
+pub const STRUCTURE_DIR: &str = "structure";
+/// Function tags the game runs on (re)load and every tick.
+pub const LOAD_TAG: (&str, &str) = ("minecraft", "load");
+pub const TICK_TAG: (&str, &str) = ("minecraft", "tick");
+
+/// How the game names a pack in `<world>/datapacks/<dir>` (in level.dat and `/datapack list`).
+pub fn world_pack_id(dir_name: &str) -> String {
+    format!("file/{dir_name}")
+}
+
+/// The built-in pack every world enables.
+pub const VANILLA_PACK: &str = "vanilla";
+
+/// Built-in packs that need experimental features; a new 26.3 world lists them as disabled
+/// [SERVER], and so do we.
+pub const BUILTIN_DISABLED_PACKS: [&str; 3] = [
+    "minecart_improvements",
+    "redstone_experiments",
+    "trade_rebalance",
+];
+
+/// `pack.mcmeta` contents for a 26.3 data pack.
+pub fn pack_mcmeta(description: &str) -> String {
+    format!(
+        "{{\n  \"pack\": {{\n    \"description\": {},\n    \"min_format\": {PACK_MIN_FORMAT},\n    \"max_format\": {PACK_MAX_FORMAT}\n  }}\n}}\n",
+        json_string(description)
+    )
+}
+
+/// A JSON string literal (quoted, escaped).
+pub fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+// --- Game rules ------------------------------------------------------------------------------
+
+/// Game rule names (snake_case since 1.21.11) [JAR `GameRules`, SERVER].
+pub mod rules {
+    /// Day/night cycle (was `doDaylightCycle`).
+    pub const ADVANCE_TIME: &str = "advance_time";
+    /// Weather changes (was `doWeatherCycle`).
+    pub const ADVANCE_WEATHER: &str = "advance_weather";
+    pub const MOB_GRIEFING: &str = "mob_griefing";
+    pub const SPAWN_PHANTOMS: &str = "spawn_phantoms";
+    pub const SPAWN_PATROLS: &str = "spawn_patrols";
+    pub const SPAWN_WANDERING_TRADERS: &str = "spawn_wandering_traders";
+    /// Integer; 0 = fire never spreads (research section 5).
+    pub const FIRE_SPREAD_RADIUS: &str = "fire_spread_radius_around_player";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_mcmeta_uses_the_format_range() {
+        assert_eq!(
+            pack_mcmeta("Demo \"pack\""),
+            "{\n  \"pack\": {\n    \"description\": \"Demo \\\"pack\\\"\",\n    \"min_format\": 121,\n    \"max_format\": 121\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn json_strings_escape_control_characters() {
+        assert_eq!(json_string("a\u{1}b\\"), "\"a\\u0001b\\\\\"");
+    }
+}
