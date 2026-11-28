@@ -90,9 +90,13 @@ cargo run -- render examples/tiny/map.rml --out out/render/  # build a map in me
 ```
 
 **Exploring a big map (for agents):** `rmlc explain` output goes straight into context, so it is
-cut to 4 levels by default. Start with `cargo run -- explain <map> --summary` (node counts per
-component and placeholder), then `--find <name>` (matching paths, one per line), then
-`cargo run -- explain <map> <path>` for one subtree; `--depth N|all` widens it.
+cut to 4 levels by default. For anything beyond a small subtree, write the whole tree to a file
+and search it instead: `cargo run -- explain <map> --out <scratch file>` (or `--outline --out`
+for structure only: tag, path, source line, kind), then Grep the file for a name or path
+(`<wayshrine`, `/wayshrine`) and Read around the matching lines (offset + limit). Every element
+line carries its full path, which `cargo run -- explain <map> <path>` accepts back. For quick
+looks: `--summary` (node counts per component and placeholder), `--find <name>` (matching paths,
+one per line), or a single `<path>`; `--depth N|all` widens the default view.
 
 ## Doc map
 

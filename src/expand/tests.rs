@@ -738,6 +738,7 @@ fn explain_selects_subtrees_by_path_suffix() {
         query: Some(q),
         depth: Some(explain::DEFAULT_DEPTH),
         file: "main.rml",
+        outline: false,
     };
     let out = explain::explain(&e, &c.program.sources, &opts("group/reader")).expect("found");
     assert!(
@@ -772,6 +773,7 @@ fn explain_cuts_deep_subtrees_with_the_command_that_shows_them() {
             query: None,
             depth,
             file: "main.rml",
+            outline: false,
         };
         explain::explain(&e, &c.program.sources, &o).expect("explain")
     };
@@ -784,6 +786,7 @@ fn explain_cuts_deep_subtrees_with_the_command_that_shows_them() {
         query: Some("m/map/area/group/group"),
         depth: Some(4),
         file: "main.rml",
+        outline: false,
     };
     let more = explain::explain(&e, &c.program.sources, &o).expect("hint path");
     assert!(more.contains("<barrel>") && !more.contains('…'), "{more}");
@@ -801,6 +804,7 @@ fn explain_cuts_deep_subtrees_with_the_command_that_shows_them() {
         query: Some("m/map/area/group"),
         depth: Some(0),
         file: "main.rml",
+        outline: false,
     };
     let out = explain::explain(&e2, &c2.program.sources, &o).expect("explain");
     assert!(out.contains("<barrel>") && !out.contains('…'), "{out}");
@@ -813,6 +817,7 @@ fn explain_caps_the_children_shown_per_node() {
         query: Some("area"),
         depth: Some(explain::DEFAULT_DEPTH),
         file: "main.rml",
+        outline: false,
     };
     let out = explain::explain(&e, &c.program.sources, &o).expect("explain");
     assert_eq!(

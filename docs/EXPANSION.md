@@ -195,8 +195,25 @@ Options: `--depth N` / `--depth all` (no limits at all); `--find <name>` lists t
 nodes whose name, tag, component, `ref` or `id` is `name`, one per line with what each is (at
 most 100); `--summary` counts the nodes in total, per kind, per component and per placeholder
 (most first, at most 30 rows each). `--find` and `--summary` work on the subtree at the path,
-if one is given. The way in on a big map: `--summary`, then `--find <component>`, then
-`rmlc explain <file> <path>`.
+if one is given.
+
+**Files instead of context.** `--out FILE` writes the whole tree with no limits (the same text
+as `--depth all`, unless `--depth` is given) to FILE and prints only its line and node counts and
+how to search it. An agent then Greps the file for a tag or path segment and Reads around the
+hit; every element line ends in its full path, so a hit says where it is and the path works as
+`rmlc explain <file> <path>`. `--outline` prints the structure only, one line per node:
+
+```
+<main_quest ref="quest">  // last_lamplighter/map/quest · map.rml:29 · component
+  <quest id="the_road_dark">  // last_lamplighter/map/quest/the_road_dark · quests.rml:17 · native
+    <step>  // last_lamplighter/map/quest/the_road_dark/step · quests.rml:18 · native
+      "Ask Mira the chandler about Oswin."  // last_lamplighter/map/quest/the_road_dark/step/text · quests.rml:18 · text
+```
+
+(text nodes show their first 40 characters). It obeys the same limits as the default view,
+and with `--out` writes the full outline. The way in on a big map: `--out` (or `--outline
+--out`) to a scratch file, then Grep and Read; `--summary`, `--find <component>` and
+`rmlc explain <file> <path>` for quick looks.
 
 ## Open questions from expansion
 

@@ -61,6 +61,7 @@ fn default_explain_is_small_and_its_hints_work() {
         query: q,
         depth: Some(explain::DEFAULT_DEPTH),
         file: "map.rml",
+        outline: false,
     };
     let out = explain::explain(&exp, &checked.program.sources, &opts(None)).expect("explain");
     assert_eq!(out, explain_tiny(0));
@@ -190,4 +191,78 @@ fn lamplighter_test_worlds_expand() {
         }
     }
     assert!(n >= 5, "found {n} tests");
+}
+
+#[test]
+fn out_and_outline_cover_the_whole_tree_and_their_paths_work() {
+    let checked = check_path(&example("examples/lamplighter/map.rml"));
+    let exp = expand_map(&checked, 0);
+    let sources = &checked.program.sources;
+    let all = explain::Options::all("map.rml");
+
+    // `--out` writes what `--depth all` prints (`main` gives it `depth: None`), and the
+    // summary counts that file's lines and every node.
+    let full = explain::explain(&exp, sources, &all).expect("explain");
+    let nodes = exp.root.as_ref().expect("root").walk().len();
+    let said = explain::out_summary(&exp, &all, &full, "tree.txt").expect("summary");
+    assert!(
+        said.starts_with(&format!(
+            "wrote the tree to tree.txt: {} lines, {nodes} nodes\n",
+            full.lines().count()
+        )),
+        "{said}"
+    );
+    assert!(!full.contains("… "), "nothing is cut");
+
+    // The outline: one line per node, no attribute, state or handler lines, nothing cut.
+    let outline_opts = explain::Options {
+        outline: true,
+        ..all.clone()
+    };
+    let outline = explain::explain(&exp, sources, &outline_opts).expect("outline");
+    assert_eq!(outline.lines().count(), nodes, "{outline}");
+    for l in outline.lines() {
+        let (head, notes) = l.split_once("  // ").unwrap_or_else(|| panic!("{l}"));
+        let head = head.trim_start();
+        assert!(
+            !head.starts_with("on:") && !head.starts_with("state "),
+            "{l}"
+        );
+        if head.starts_with('<') {
+            assert!(!head.contains(" = "), "{l}");
+        }
+        assert!(
+            notes.split(" · ").count() >= 3,
+            "path · file:line · kind: {l}"
+        );
+    }
+
+    // Every element path in the outline explains back to a subtree starting at that node.
+    let paths: Vec<&str> = outline
+        .lines()
+        .filter(|l| l.trim_start().starts_with('<'))
+        .filter_map(|l| l.split_once("  // ")?.1.split(" · ").next())
+        .collect();
+    assert!(paths.len() > 100);
+    for p in paths.iter().step_by(7) {
+        let one = explain::Options {
+            query: Some(p),
+            depth: Some(0),
+            file: "map.rml",
+            outline: false,
+        };
+        let sub = explain::explain(&exp, sources, &one).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let first = sub.lines().next().unwrap_or("");
+        let notes = first.split_once("  // ").map_or("", |(_, n)| n);
+        assert!(notes.split(" · ").any(|s| s == *p), "{p}: {first}");
+    }
+
+    // With the default limits the outline is cut like the default view.
+    let cut = explain::Options {
+        depth: Some(explain::DEFAULT_DEPTH),
+        ..outline_opts
+    };
+    let short = explain::explain(&exp, sources, &cut).expect("outline");
+    assert!(short.lines().count() < nodes, "{short}");
+    assert!(short.contains(" --outline\n"), "{short}");
 }
