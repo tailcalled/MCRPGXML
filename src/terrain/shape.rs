@@ -510,7 +510,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             // behind it (at least 4 blocks, and 3 above the land within reach).
             let (x, z) = base.xz(i);
             let n = noise::fbm(k_cliff ^ 1, x as f32, z as f32, 6.0, 2) * 0.5 + 0.5;
-            let top = (hi.v[i] + 4).max(behind.v[i].round() as i32 + 3) + (n * 3.5) as i32;
+            let top = (hi.v[i] + 4).max(behind.v[i].round() as i32 + 4) + (n * 3.5) as i32;
             wall.v[i] = top;
         }
     }

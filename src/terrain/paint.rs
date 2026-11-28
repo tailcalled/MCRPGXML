@@ -485,7 +485,12 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         }
         // In front of a forest wall, a fringe of low bushes (two blocks at most, so they never
         // make a stair up the wall, which is at least four).
-        if forest_edge && ds >= d0 - 2.5 && ds < d0 && noise::unit(k_plant ^ 8, x, z) < 0.45 {
+        if forest_edge
+            && ds >= d0 - 2.5
+            && ds < d0
+            && slope(g, i) <= 1
+            && noise::unit(k_plant ^ 8, x, z) < 0.45
+        {
             let h = 1 + (noise::hash(k_plant ^ 9, x, z) % 2) as i32;
             world.fill(
                 BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, top + h, z)),
