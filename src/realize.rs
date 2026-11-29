@@ -767,7 +767,14 @@ impl Realizer<'_> {
             match BlockState::parse(&b.block) {
                 Ok(state) => {
                     let state = rotate(&state, turn);
-                    let w = at(pos);
+                    let mut w = at(pos);
+                    // `box.pave`: the ground's own top block, wherever the ground is.
+                    if pos.1 == -1 && bx.paves.contains(&(pos.0, pos.2)) {
+                        if self.ground.water_y(w.x, w.z).is_some() {
+                            continue;
+                        }
+                        w.y = self.ground.surface_y(w.x, w.z);
+                    }
                     // Overhead (a beam, a lintel), the build gives way to what stands in it.
                     if pos.1 >= 2
                         && clear.iter().any(|(a, c)| {
@@ -793,7 +800,8 @@ impl Realizer<'_> {
             };
             let state = rotate(&state, turn);
             let top = at((x, *y, z));
-            let g = self.ground.stand_y(top.x, top.z);
+            // Down to the ground itself (through water, to its bed).
+            let g = self.ground.surface_y(top.x, top.z) + 1;
             for yy in (g - 1).max(top.y - 48)..top.y {
                 self.set(p.inst, BlockPos::new(top.x, yy, top.z), &state);
             }

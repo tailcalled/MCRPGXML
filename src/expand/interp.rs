@@ -32,7 +32,7 @@
 //! Every loop has a hard cap ([`MAX_LOOP`] iterations per loop, [`MAX_STEPS`] statements per
 //! run, [`MAX_CALL_DEPTH`] nested calls), and the box is bounded ([`BOX_LIMIT`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::bags::Bags;
@@ -87,6 +87,10 @@ pub struct BuildBox {
     /// `box.footing`: columns filled from `(x, y, z)` down to the ground at realize, by
     /// `(x, z)`: the top y and the block.
     pub footings: BTreeMap<(i32, i32), (i32, String)>,
+    /// `box.pave`: columns whose ground block is replaced at realize, wherever the ground is
+    /// there (paving follows the ground instead of making a platform). Also in `blocks` at
+    /// y -1, so the build's extent covers them.
+    pub paves: BTreeSet<(i32, i32)>,
 }
 
 impl BuildBox {
@@ -929,7 +933,7 @@ impl<'a> Expander<'a> {
                 Flow::Next
             }
             "Box.fill" | "Box.wall" | "Box.roof" | "Box.door" | "Box.window" | "Box.sign"
-            | "Box.footing"
+            | "Box.footing" | "Box.pave"
                 if matches!(run.mode, Mode::Build { .. }) =>
             {
                 self.box_helper(run, e, &func, &arg)
@@ -996,6 +1000,7 @@ impl<'a> Expander<'a> {
             "Box.fill" => 6,
             "Box.wall" => 6,
             "Box.roof" => 5,
+            "Box.pave" => 2,
             _ => 3,
         };
         let first = usize::from(func == "Box.roof");
@@ -1108,6 +1113,13 @@ impl<'a> Expander<'a> {
                 let p = (ints[0], ints[1], ints[2]);
                 b.set(p, block.clone());
                 run.out.footings.insert((p.0, p.2), (p.1, block));
+            }
+            "Box.pave" => {
+                let Some(block) = arg(2).and_then(|a| self.block_value(run, a)) else {
+                    return Flow::Abort;
+                };
+                b.set((ints[0], -1, ints[1]), block);
+                run.out.paves.insert((ints[0], ints[1]));
             }
             _ => {
                 b.set((ints[0], ints[1], ints[2]), style.glass.clone());

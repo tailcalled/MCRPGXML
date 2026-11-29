@@ -188,6 +188,11 @@ native component ridge(height: int = 30, toward: Side = Side.left) -> Landform;
 // A river across the road: it winds down a valley from the scenery on one side to the other,
 // stepping down in pools, under a bridge where the road crosses.
 native component river(width: int = 5, depth: int = 2) -> Landform;
+// Shallows: tidal flats round the road, water `depth` deep a little below it on both sides.
+// Written on the road (`side="center"`, its children along it), the road crosses on what it
+// holds: a causeway (`std/landforms.rml`).
+native component shallows(depth: int = 1, size: Size? = none,
+                          children: [Site | Building | Prop | Entity] = []) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 native vanilla block(count: int = 1, locked: bool = false, loot: text? = none,
@@ -277,6 +282,9 @@ native fn Box.window(x: int, y: int, z: int);
 native fn Box.sign(x: int, y: int, z: int, text: text, wall: bool = false);
 // From (x, y, z) down to the ground, at realize: posts, plinths and props on uneven ground.
 native fn Box.footing(x: int, y: int, z: int, block: Block);
+// The ground's top block at column (x, z) becomes `block`, at realize, wherever the ground is
+// there: paving that follows the ground (a square on a slope), not a flat platform.
+native fn Box.pave(x: int, z: int, block: Block);
 // An attachment's mark (docs/STRUCTURES.md, "Attachments"): `size.w` along the mark (a wall's
 // length; 1 for a window or a door), `size.d` across it (a floor edge: the building's depth),
 // `height` up to the eaves above it, `round` for a round building's floor edge. Outside an

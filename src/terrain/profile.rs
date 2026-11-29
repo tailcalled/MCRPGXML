@@ -58,9 +58,15 @@ pub fn profile(
             Form::Sea if lf.wraps_area => (false, LAND as f32),
             _ => continue,
         };
+        // Shallows hold the road low only on what they carry (not their margin).
+        let m = if lf.form == Form::Flats {
+            crate::layout::landform::MARGIN
+        } else {
+            0
+        };
         needs.push(Need {
-            from: index(lf.min.0),
-            to: index(lf.max.0),
+            from: index(lf.min.0 + m),
+            to: index(lf.max.0 - m),
             level,
             hard,
             form: lf.form,
@@ -203,6 +209,7 @@ fn describe(f: Form) -> &'static str {
         Form::Sea => "shore",
         Form::Ridge => "ridge",
         Form::Channel => "river",
+        Form::Flats => "shallows",
     }
 }
 

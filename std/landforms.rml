@@ -22,3 +22,42 @@ component pool(size: Size = 10x8 | 12x8 | 9x9, depth: int = 3,
 component beach(size: Size = 20x10 | 24x12, children: [Site | Building | Prop | Entity] = []) {
     <lake size={size} depth={1} water={false}>{children}</lake>
 }
+
+// A causeway: the road carried `length` blocks across shallow water on a raised stone
+// embankment (`surface` on top, `palette.stone` down its sides), a little wider than the road,
+// its edges broken away here and there (`broken`), and the flats round it under a block of
+// water. It goes on the road; what's inside is anchored along it.
+component causeway(length: int = 30, surface: Block = "cobblestone", broken: real = 0.2,
+                   children: [Prop | Entity] = []) {
+    <shallows side="center">
+        <causeway_bed length={length} surface={surface} broken={broken}>{children}</causeway_bed>
+    </shallows>
+}
+
+// The causeway's embankment, written along the road (front to back): five wide, the road in
+// the middle three, the outer stones stepping down to the ground beside it.
+component causeway_bed(length: int = 30, surface: Block = "cobblestone", broken: real = 0.2,
+                       children: [Prop | Entity] = []) -> Prop {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        for z in 0..length {
+            for x in 0..5 {
+                let edge = x == 0 || x == 4;
+                if !edge || !chance(broken) {
+                    box.set(x, -1, z, if chance(0.2) { "mossy_cobblestone" } else { surface });
+                    box.footing(x, -2, z, palette.stone);
+                }
+            }
+            // A stone fallen or set beside it, here and there.
+            if chance(0.15) {
+                let x = if chance(0.5) { -1 } else { 5 };
+                box.footing(x, -2, z, palette.stone);
+            }
+            if z % 7 == 3 && chance(0.5) {
+                box.set(if chance(0.5) { 0 } else { 4 }, 0, z, slab(palette.stone));
+            }
+        }
+    }
+}
+

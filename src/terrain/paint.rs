@@ -842,12 +842,13 @@ fn tree(
     Ok(())
 }
 
-/// The forest edge at one column: part of a treeline packed so tight that no player gets
-/// through. Trunks stand about three blocks apart (one per 3x3 cell, jittered), and the leaves
-/// come down to one block above the ground everywhere between them, so the only gap is a
-/// block high: a player (1.8 blocks) can't pass under, and the leaves rise far above anything
-/// they could climb from. Each trunk carries a round crown above the canopy, so it reads as a
-/// row of trees, not a hedge.
+/// The forest edge at one column: part of a treeline of separate trees that still keeps
+/// players in. Low down it is dense: undergrowth and low boughs from two blocks above the
+/// ground to the **understorey** top, so the only gap is a block high (a player is 1.8
+/// tall), and that top is at least two above anything walkable nearby (nobody climbs onto
+/// it). Above it each tree has its own crown: trunks about four blocks apart (one per 4x4
+/// cell, jittered), oak, dark oak, birch and spruce of different heights, round domes and
+/// cones with sky between them, so from the meadow it reads as a row of trees, not a hedge.
 fn forest_wall(
     world: &mut World,
     b: &Blocks,
@@ -858,52 +859,103 @@ fn forest_wall(
     z: i32,
 ) -> Result<(), WorldError> {
     let k = noise::sub(s.seed, "forest_wall");
-    // The trunk of a 3x3 cell (jittered in it), its kind (mostly oak, some dark oak) and how
-    // high its crown swells above the canopy.
-    let tree_of = |cx: i32, cz: i32| -> (i32, i32, usize, f32) {
-        let h = noise::hash(k, cx, cz);
-        let (jx, jz) = ((h % 3) as i32, ((h >> 4) % 3) as i32);
-        let kind = if (h >> 8) % 100 < 35 { 3 } else { 0 };
-        let swell = 2.0 + ((h >> 12) % 3) as f32;
-        (cx * 3 + jx, cz * 3 + jz, kind, swell)
+    let under = |x: i32, z: i32| -> Option<(i32, i32)> {
+        let i = s.surface.idx(x, z)?;
+        let t = s.wall.v[i];
+        if t == NO_WATER {
+            return None;
+        }
+        let g = s.surface.v[i];
+        // Low at the front (boughs three blocks up), rising behind to two under the planned
+        // top (which is four above anything walkable within reach).
+        let front = smoothstep(0.0, 3.5, s.strip.v[i] - s.band_start.v[i]);
+        let full = (t - 2 - g).max(3) as f32;
+        let bump = i32::from(noise::unit(k ^ 5, x, z) < 0.3);
+        Some((g, g + (3.0 + front * (full - 3.0)).round() as i32 + bump))
     };
-    let (cx, cz) = (x.div_euclid(3), z.div_euclid(3));
-    // The canopy here: a little under the planned top between trees, swelling into a round
-    // crown over each trunk, so the top is a row of domes and the front is ragged.
-    let (mut bump, mut nearest, mut kind) = (0.0f32, i32::MAX, 0usize);
-    let mut trunk = false;
+    let Some((_, u)) = under(x, z) else {
+        return Ok(());
+    };
+    debug_assert!(top != NO_WATER);
+    // The trees whose crowns might reach this column: trunk, species, crown top.
+    let (cx, cz) = (x.div_euclid(4), z.div_euclid(4));
+    let mut spans: Vec<(i32, i32)> = vec![(ground + 2, u)];
+    let mut trunk: Option<(usize, i32)> = None;
     for dz in -1..=1 {
         for dx in -1..=1 {
-            let (tx, tz, tk, swell) = tree_of(cx + dx, cz + dz);
-            let d2 = (tx - x) * (tx - x) + (tz - z) * (tz - z);
-            bump = bump.max(swell * (1.0 - d2 as f32 / 10.0));
-            if d2 < nearest {
-                nearest = d2;
-                kind = tk;
+            let h = noise::hash(k, cx + dx, cz + dz);
+            let (tx, tz) = (
+                (cx + dx) * 4 + (h % 4) as i32,
+                (cz + dz) * 4 + ((h >> 3) % 4) as i32,
+            );
+            let Some((tg, tu)) = under(tx, tz) else {
+                continue;
+            };
+            // Oak, dark oak, birch, spruce.
+            let kind = [0, 0, 0, 3, 3, 1, 1, 2][((h >> 6) % 8) as usize];
+            let tall = ((h >> 10) % 4) as i32
+                + match kind {
+                    1 => 2,
+                    2 => 3,
+                    _ => 0,
+                };
+            let t = tu + 2 + tall;
+            let (ddx, ddz) = (x - tx, z - tz);
+            let d2 = ddx * ddx + ddz * ddz;
+            if d2 == 0 {
+                trunk = Some((kind, t));
+                spans.push((t, t));
+                continue;
             }
-            trunk |= d2 == 0;
+            let jag = ((h >> (14 + (ddx + 3 + 7 * (ddz + 3)) as u64 % 40)) & 1) as i32;
+            match kind {
+                // Spruce: a cone down to the understorey.
+                2 => {
+                    let d = (d2 as f32).sqrt();
+                    if d <= 2.9 {
+                        spans.push((tu.max(tg + 2), t - (1.6 * d).round() as i32));
+                    }
+                }
+                // Birch: a narrow, tall crown.
+                1 => {
+                    if d2 <= 2 {
+                        spans.push((t - 4, t - i32::from(d2 == 2) - jag));
+                    } else if d2 <= 5 && jag == 0 {
+                        spans.push((t - 3, t - 2));
+                    }
+                }
+                // Dark oak: broad and flat.
+                3 => {
+                    if d2 <= 8 + jag {
+                        spans.push((t - 2, t - i32::from(d2 > 4)));
+                    }
+                }
+                // Oak: a round dome.
+                _ => {
+                    if d2 <= 5 + jag {
+                        spans.push((t - 3, t - i32::from(d2 > 1) - i32::from(d2 > 4)));
+                    }
+                }
+            }
         }
     }
-    // Low boughs at the front (the leaves three blocks up), the canopy rising behind them, so
-    // from the meadow the treeline is rounded crowns over a shadowy gap, not a sheer face.
-    let i = s.surface.idx(x, z).unwrap_or(0);
-    let front = smoothstep(0.0, 3.5, s.strip.v[i] - s.band_start.v[i]);
-    let full = (top - 2 - ground).max(3) as f32;
-    let crown = ground + (3.0 + front * (full - 3.0 + bump)).round() as i32;
+    let kind = trunk.map_or_else(
+        || [0, 3, 1, 0][(noise::hash(k ^ 9, x, z) % 4) as usize],
+        |(kd, _)| kd,
+    );
     let leaf = b.leaves[kind];
-    if trunk {
+    for &(lo, hi) in &spans {
+        if hi >= lo {
+            world.fill(
+                BlockBox::new(BlockPos::new(x, lo, z), BlockPos::new(x, hi, z)),
+                leaf,
+            )?;
+        }
+    }
+    if let Some((kd, t)) = trunk {
         world.fill(
-            BlockBox::new(
-                BlockPos::new(x, ground + 1, z),
-                BlockPos::new(x, crown - 1, z),
-            ),
-            b.logs[kind],
-        )?;
-        world.set_block(BlockPos::new(x, crown, z), leaf)?;
-    } else {
-        world.fill(
-            BlockBox::new(BlockPos::new(x, ground + 2, z), BlockPos::new(x, crown, z)),
-            leaf,
+            BlockBox::new(BlockPos::new(x, ground + 1, z), BlockPos::new(x, t - 1, z)),
+            b.logs[kd],
         )?;
     }
     Ok(())

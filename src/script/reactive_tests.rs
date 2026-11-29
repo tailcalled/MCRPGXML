@@ -826,7 +826,7 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
         assert_eq!(l[0], "minecraft:soul_lantern", "{shrine}");
         assert_ne!(l[1], "minecraft:soul_lantern", "{shrine}");
     }
-    // The beacon's fire, and the hall's water and its low wall going.
+    // The beacon's fire, and the hall's water and its grate going.
     assert_eq!(swap("beacon/beacon_lamp").positions.len(), 2);
     let hall = swap("great_hall/group/hall_floor");
     assert_eq!(hall.results.len(), 2);
@@ -848,6 +848,57 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
             );
         }
     }
+    // Drained, the cistern is walkable: along the road through the hall, down the steps,
+    // across the basin's floor and up the other side, never more than a block at a step.
+    let mut drained = c.world.clone();
+    for (i, p) in hall.positions.iter().enumerate() {
+        let id = drained.block(&hall.results[1][i].state);
+        drained.set_block(*p, id).unwrap();
+    }
+    let wet: Vec<_> = hall
+        .positions
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| water(&hall.results[0][*i].state))
+        .map(|(_, p)| *p)
+        .collect();
+    let (x0, x1) = (
+        wet.iter().map(|p| p.x).min().unwrap(),
+        wet.iter().map(|p| p.x).max().unwrap(),
+    );
+    let (z0, z1) = (
+        wet.iter().map(|p| p.z).min().unwrap(),
+        wet.iter().map(|p| p.z).max().unwrap(),
+    );
+    let (y0, y1) = (
+        wet.iter().map(|p| p.y).min().unwrap(),
+        wet.iter().map(|p| p.y).max().unwrap(),
+    );
+    let solid = |p: crate::world::BlockPos| {
+        crate::terrain::walk::solid(drained.block_state(drained.get_block(p)).id())
+    };
+    let z = (z0 + z1) / 2;
+    let stand = |x: i32| -> i32 {
+        (y0 - 2..=y1 + 3)
+            .rev()
+            .find(|&y| solid(crate::world::BlockPos::new(x, y - 1, z)))
+            .expect("a floor")
+    };
+    let mut prev = stand(x0 - 3);
+    let top = prev;
+    let mut lowest = prev;
+    for x in x0 - 2..=x1 + 3 {
+        let f = stand(x);
+        assert!(
+            (f - prev).abs() <= 1,
+            "drained, the way across steps {} at x {x}",
+            f - prev
+        );
+        lowest = lowest.min(f);
+        prev = f;
+    }
+    assert!(lowest < top - 2, "the way across goes down into the basin");
+    assert_eq!(prev, top, "and up to the far doorway");
     // The Mirefen's tangles (cobwebs and dead bushes) flower when the gloom lifts.
     let tangles: Vec<_> = c
         .swaps

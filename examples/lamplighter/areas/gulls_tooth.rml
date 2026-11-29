@@ -19,7 +19,7 @@ component gulls_tooth() {
     // (`edge="sea"`). The lighthouse stands on a sea stack out in the water; the road climbs
     // the headland and a bridge crosses to the stack.
     <shore sea="right">
-    <area biome="stony_shore" roughness={0.6} length={90~110} edge="sea"
+    <area biome="stony_shore" roughness={0.6} length={120~140} edge="sea"
           gloom={if laid_to_rest { 0.0 } else { 1.0 }}
           weather={if laid_to_rest { "clear" } else { "rain" }}>
 
@@ -36,7 +36,7 @@ component gulls_tooth() {
             </shipwreck>
         </beach>
 
-        <sea_stack side="right" height={16}>
+        <sea_stack side="right" height={10}>
             <lighthouse ref="lighthouse" on:warden_fallen={after_fight}/>
         </sea_stack>
     </area>

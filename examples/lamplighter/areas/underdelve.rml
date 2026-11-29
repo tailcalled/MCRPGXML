@@ -15,7 +15,6 @@ component underdelve() {
           gloom={if cleansed { 0.2 } else { 1.0 }}>
 
         <tunnel_mouth style={abandoned}>
-            <carved_face/>
             // Oswin left a little behind for whoever came after him.
             <chest>
                 <bread count={2}/>
@@ -57,6 +56,9 @@ component underdelve() {
         <tunnel length={15~20} climb="rising">
             <wayshrine on:lit={cleanse}/>
         </tunnel>
+
+        // The way out, onto the coast.
+        <tunnel_mouth exit at="road_exit" style={abandoned}/>
     </area>
 
     bubble lit;
@@ -161,21 +163,5 @@ component foreman() {
 
     fn died() {
         emit defeated;
-    }
-}
-
-// The dwarven face carved over the tunnel mouth: a purely generated prop.
-// Layout reads its size from the blocks it places.
-component carved_face(width: int = 9) -> Prop {
-    fn build(box: Box) {
-        // A crude face in the rock: two eye sockets, a brow, and a mouth that is the tunnel itself.
-        box.set(-2, 6, 0, palette.trim);
-        box.set(2, 6, 0, palette.trim);
-        for x in -width / 2 ..= width / 2 {
-            box.set(x, 8, 0, palette.frame);
-        }
-        if chance(0.5) {
-            box.set(0, 5, 0, palette.trim);    // sometimes a nose
-        }
     }
 }

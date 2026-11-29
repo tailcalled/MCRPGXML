@@ -32,7 +32,7 @@ pub mod building;
 mod cluster;
 pub mod ground;
 pub mod hills;
-mod landform;
+pub mod landform;
 mod marks;
 pub mod pack;
 mod route;
@@ -1249,6 +1249,13 @@ fn layout_passes<'t, 'c>(
     building::settle(&mut out.root, ground);
     check_overlaps(&mut out);
     Ok(out)
+}
+
+/// Puts every building's floor where it meets `ground` (the upper quartile of the ground
+/// under its walls, plus a plinth course; `building::settle`): run again once the real ground
+/// is known, since the terrain leaves the ground under buildings as it was.
+pub fn settle_buildings(root: &mut Placed<'_>, ground: &dyn Ground) {
+    building::settle(root, ground);
 }
 
 /// A guard: leaves must never overlap (layouts place them apart by construction), except

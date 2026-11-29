@@ -31,6 +31,9 @@ pub mod water;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
+
+use crate::build::Builds;
 use crate::expand::{Kind, Path};
 use crate::layout::ground::{Ground, SiteGround};
 use crate::layout::{Attrs, Layout, Placed, Thing};
@@ -51,17 +54,36 @@ pub struct SiteIn {
     pub single: bool,
     /// Underground (inside an `<area underground>`'s mountain): the space carved for it.
     pub room: Option<cave::Room>,
+    /// How it meets the ground.
+    pub contact: Contact,
+}
+
+/// How a site meets the ground (docs/TERRAIN.md, "Ground contact").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contact {
+    /// The ground is levelled softly under it (a prop, a well, a stand-in).
+    Level,
+    /// A building: the ground stays as it is, and the building meets it (its plinth steps
+    /// down the slope, steps lead from its doors; `layout::building::settle`).
+    Building,
+    /// Paving (`box.pave`: a square, a plaza): the ground under it is only eased, and the
+    /// paving follows it.
+    Paved,
 }
 
 /// The shaped terrain of one map.
 #[derive(Clone, Debug)]
 pub struct Terrain {
     shaped: Shaped,
+    /// The builds that are nothing but paving (`box.pave`), by path: they follow the ground,
+    /// and what is anchored on them finds its own ground.
+    paved: BTreeSet<Path>,
 }
 
 /// Builds the terrain for a laid-out map. `Err` holds the route's gradient errors.
 pub fn build(
     layout: &Layout<'_>,
+    builds: &Builds,
     initial: &Initial,
     seed: u64,
 ) -> Result<Terrain, Vec<Diagnostic>> {
@@ -69,7 +91,19 @@ pub fn build(
     let seed = noise::sub(seed, "terrain");
     let skeleton = features::skeleton(layout, &attrs, seed);
     let base = layout.spawn.y;
-    let sites: Vec<SiteIn> = units(&layout.root)
+    let paved: BTreeSet<Path> = builds
+        .boxes
+        .iter()
+        .filter(|(_, bx)| {
+            !bx.paves.is_empty()
+                && bx
+                    .blocks
+                    .keys()
+                    .all(|p| p.1 == -1 && bx.paves.contains(&(p.0, p.2)))
+        })
+        .map(|(p, _)| p.clone())
+        .collect();
+    let sites: Vec<SiteIn> = units(&layout.root, &paved)
         .into_iter()
         .map(|p| {
             let m = p.max();
@@ -84,18 +118,40 @@ pub fn build(
                 max: (m.x, m.z),
                 single: p.size.w <= 1 && p.size.d <= 1,
                 room,
+                contact: if paved.contains(&p.path) && p.thing == Thing::Built {
+                    Contact::Paved
+                } else if has_shell(p) {
+                    Contact::Building
+                } else {
+                    Contact::Level
+                },
             }
         })
         .collect();
     let shaped = shape::shape(&skeleton, &sites, seed)?;
-    Ok(Terrain { shaped })
+    Ok(Terrain { shaped, paved })
+}
+
+/// Whether a piece holds a building's shell (it meets the ground by itself).
+fn has_shell(p: &Placed<'_>) -> bool {
+    matches!(p.thing, Thing::Shell(_)) || p.children.iter().any(has_shell)
 }
 
 /// Whether a placed node is split into its children for grounding (each child finds its own
 /// ground), rather than standing as one rigid piece: areas, landforms, placeholders (their
 /// contents are stand-ins), groups and spread-out layouts (`scatter`, `grid`, `cluster`), and
 /// component wrappers around one of those.
-fn splits(p: &Placed<'_>) -> bool {
+fn splits(p: &Placed<'_>, paved: &BTreeSet<Path>) -> bool {
+    // Paving with things anchored on it (a square): the paving follows the ground and each
+    // thing on it finds its own.
+    if p.thing == Thing::Container
+        && p.children
+            .first()
+            .is_some_and(|c| c.thing == Thing::Built && c.path == p.path)
+        && paved.contains(&p.path)
+    {
+        return true;
+    }
     match &p.thing {
         // A cluster's paving holds its buildings: each stands on its own ground.
         Thing::Area | Thing::Reserved { .. } | Thing::Paving(_) => true,
@@ -111,7 +167,7 @@ fn splits(p: &Placed<'_>) -> bool {
                     )
             }
             Kind::Component { .. } | Kind::Switch | Kind::Case { .. } => {
-                matches!(p.children.as_slice(), [c] if c.path != p.path && (splits(c) || c.thing == Thing::Area))
+                matches!(p.children.as_slice(), [c] if c.path != p.path && (splits(c, paved) || c.thing == Thing::Area))
             }
             _ => false,
         },
@@ -127,18 +183,18 @@ fn rigid(p: &Placed<'_>) -> bool {
 }
 
 /// The rigid pieces of a placed tree, in tree order.
-pub fn units<'a, 't>(p: &'a Placed<'t>) -> Vec<&'a Placed<'t>> {
+pub fn units<'a, 't>(p: &'a Placed<'t>, paved: &BTreeSet<Path>) -> Vec<&'a Placed<'t>> {
     let mut out = Vec::new();
-    fn walk<'a, 't>(p: &'a Placed<'t>, out: &mut Vec<&'a Placed<'t>>) {
-        if !p.thing.is_leaf() && splits(p) {
+    fn walk<'a, 't>(p: &'a Placed<'t>, paved: &BTreeSet<Path>, out: &mut Vec<&'a Placed<'t>>) {
+        if !p.thing.is_leaf() && splits(p, paved) {
             for c in &p.children {
-                walk(c, out);
+                walk(c, paved, out);
             }
         } else if rigid(p) {
             out.push(p);
         }
     }
-    walk(p, &mut out);
+    walk(p, paved, &mut out);
     out
 }
 
@@ -151,7 +207,7 @@ impl Terrain {
         let base = layout.spawn.y;
         // Each unit's shift, by path.
         let mut shifts: Vec<(Path, i32)> = Vec::new();
-        for u in units(&layout.root) {
+        for u in units(&layout.root, &self.paved) {
             let to = match self.shaped.sites.get(&u.path) {
                 Some(sg) => sg.floor_y,
                 None => self.stand_y(u.min.x, u.min.z),
@@ -165,13 +221,24 @@ impl Terrain {
                 .max_by_key(|(p, _)| p.0.len())
                 .map(|(_, s)| *s)
         };
-        let resolved: Vec<i32> = units(&layout.root)
+        // Something at a mark of a build moves with it; what stands on paving finds its own
+        // ground.
+        let resolved: Vec<i32> = units(&layout.root, &self.paved)
             .iter()
             .zip(&shifts)
-            .map(|(u, (_, s))| u.at_owner.as_ref().and_then(&owner_shift).unwrap_or(*s))
+            .map(|(u, (_, s))| {
+                u.at_owner
+                    .as_ref()
+                    .filter(|o| !self.paved.contains(o))
+                    .and_then(&owner_shift)
+                    .unwrap_or(*s)
+            })
             .collect();
         let mut k = 0;
-        apply(&mut layout.root, &resolved, &mut k);
+        apply(&mut layout.root, &resolved, &mut k, &self.paved);
+        // Buildings meet the real ground themselves (the upper quartile of the ground under
+        // their walls, a plinth stepping down the slope): the terrain left it as it was.
+        crate::layout::settle_buildings(&mut layout.root, self);
         fit_containers(&mut layout.root);
         // Roads at their graded level.
         fn roads(p: &mut Placed<'_>, t: &Terrain) {
@@ -232,10 +299,10 @@ impl Terrain {
 }
 
 /// Shifts each unit's subtree by its resolved shift (in [`units`] order).
-fn apply(p: &mut Placed<'_>, shifts: &[i32], k: &mut usize) {
-    if !p.thing.is_leaf() && splits(p) {
+fn apply(p: &mut Placed<'_>, shifts: &[i32], k: &mut usize, paved: &BTreeSet<Path>) {
+    if !p.thing.is_leaf() && splits(p, paved) {
         for c in &mut p.children {
-            apply(c, shifts, k);
+            apply(c, shifts, k, paved);
         }
     } else if rigid(p) {
         let s = shifts.get(*k).copied().unwrap_or(0);

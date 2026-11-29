@@ -330,27 +330,6 @@ component beacon_lamp(size: Size = 3x3, lit: bool = false) -> Prop {
     }
 }
 
-// A causeway: a raised stone path `length` long over the shallows, broken here and there;
-// what's on it is anchored along it.
-component causeway(length: int = 30, surface: Block = "cobblestone", broken: real = 0.2,
-                   children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
-
-    fn build(box: Box) {
-        for x in 0..length {
-            for z in 0..3 {
-                if !chance(broken) || z == 1 {
-                    box.set(x, -1, z, if chance(0.2) { "mossy_cobblestone" } else { surface });
-                    box.set(x, -2, z, palette.stone);
-                }
-            }
-            if x % 6 == 0 && chance(0.6) {
-                box.set(x, 0, 0, slab(palette.stone));
-            }
-        }
-    }
-}
-
 // A wreck on the sand: the broken hull of a small boat lying on its side, a snapped mast;
 // what's inside lies in it.
 component shipwreck(size: text = "small", children: [Prop | Entity] = []) {
@@ -429,32 +408,45 @@ component wisp_trail(length: int = 25, children: [Prop | Entity] = []) {
 // (docs/TERRAIN.md, "Underground"). Things on the road are written with the road running
 // from their front (-z, where you arrive) to their back.
 
-// The way in: a dressed face round an arch, set into the cliff where the tunnel starts (the
-// mountain begins at its back rows); what's inside stands before it.
-component tunnel_mouth(children: [Prop | Entity] = []) {
+// A tunnel mouth: a dressed portal (`palette.stone`, a `palette.trim` lintel) round an arch,
+// set into the cliff where the tunnel starts, with rubble and gravel on the forecourt; what's
+// inside stands on the forecourt. The way in (first along an underground area's road) has the
+// portal at its back, the mountain beginning at its back rows; the way out (`exit`, last) has
+// it at its front, the forecourt outside.
+component tunnel_mouth(exit: bool = false, children: [Prop | Entity] = []) {
     <group layout="anchor">{children}</group>
 
     fn build(box: Box) {
-        // Rubble and gravel before it.
+        // The portal's row and the forecourt's rows.
+        let face = if exit { 1 } else { 4 };
+        let inner = if exit { 0 } else { 5 };
+        let court = if exit { 2 } else { 0 };
         for x in -5..6 {
-            for z in 0..4 {
+            for z in court..court + 4 {
                 box.set(x, -1, z, if chance(0.3) { "gravel" } else { palette.path });
             }
         }
         for x in -5..6 {
             for y in 0..9 {
-                let inside = x > -3 && x < 3 && y < 5 - (if x == -2 || x == 2 { 1 } else { 0 });
+                // The arch: 5 wide and 5 high, its corners cut.
+                let corner = (x == -2 || x == 2) && y == 4;
+                let inside = x > -3 && x < 3 && y < 5 && !corner;
+                // The dressed stones: a frame two blocks round the arch, ragged at its edge
+                // where the rock takes over.
+                let frame = x > -5 && x < 5 && y < 7;
                 if inside {
-                    box.set(x, y, 4, "air");
-                    box.set(x, y, 5, "air");
-                } else if chance(0.9) {
-                    box.set(x, y, 4, palette.stone);
+                    box.set(x, y, face, "air");
+                    box.set(x, y, inner, "air");
+                } else if frame && (x > -4 && x < 4 && y < 6 || chance(0.6)) {
+                    box.set(x, y, face, palette.stone);
                 }
             }
         }
+        // The lintel and its keystone.
         for x in -2..3 {
-            box.set(x, 5, 3, palette.trim);
+            box.set(x, 5, face, palette.trim);
         }
+        box.set(0, 6, face, palette.trim);
     }
 }
 
@@ -523,8 +515,8 @@ component door(locked: bool = false, key: ItemType? = none) -> Prop {
     }
 }
 
-// The Great Hall: a pillared stone floor `size` (`pillars` across and along), flooded while
-// `flooded`; its side passages (the areas inside) lead off it.
+// The Great Hall: a cistern `size` under a vault, `pillars` across and along standing in its
+// sunken basin, flooded while `flooded`; its side passages (the areas inside) lead off it.
 component hall(size: Size = 21x15, height: int = 10, pillars: Size = 2x3, flooded: bool = false,
                children: [Area | Prop | Entity] = []) {
     // Laid out along the road: the floor on it (the road runs through the hall, in dressed
@@ -536,36 +528,72 @@ component hall(size: Size = 21x15, height: int = 10, pillars: Size = 2x3, floode
     </group>
 }
 
-// The hall's floor and pillars.
+// The hall's floor: a cistern. A walkway at the doorways' level runs round it (landings at
+// both ends, a ledge along the sides, where the side passages come in); the basin lies
+// `depth` below it, with steps down from each doorway and the pillars standing in it.
+// Flooded, the water fills the basin to a block under the walkway, held by its dressed walls
+// (still water: every water block has water or a solid block beside and below it), and a
+// grate closes the far doorway; drained, both are gone and the way on is down the steps,
+// across the floor between the pillars and up the other side.
 component hall_floor(size: Size = 21x15, height: int = 10, pillars: Size = 2x3,
-                     flooded: bool = false) -> Prop {
+                     depth: int = 4, flooded: bool = false) -> Prop {
     fn build(box: Box) {
         let w = size.w;
         let d = size.d;
+        let c = w / 2;
+        let bottom = -1 - depth;
         for x in 0..w {
             for z in 0..d {
-                let edge = x == 0 || z == 0 || x == w - 1 || z == d - 1;
-                box.set(x, -1, z, if edge { palette.trim } else { palette.floor });
-                // Flooded, a low wall round the edge holds the water (still water: every water
-                // block has water or a solid block beside and below it, so it never flows).
-                // Draining swaps both away, and the floor is level again.
-                if flooded {
-                    box.set(x, 0, z, if edge { palette.wall } else { "water" });
+                let landing = z < 2 || z > d - 3;
+                let ledge = x == 0 || x == w - 1;
+                if landing || ledge {
+                    // The walkway, its edge in trim; dressed wall under it down to the
+                    // basin's floor.
+                    let edge = x == 0 || z == 0 || x == w - 1 || z == d - 1;
+                    box.set(x, -1, z, if edge { palette.trim } else { palette.floor });
+                    for y in bottom..-1 {
+                        box.set(x, y, z, palette.wall);
+                    }
+                } else {
+                    box.set(x, bottom, z, palette.floor);
+                    for y in bottom + 1..0 {
+                        box.set(x, y, z, if flooded && y < -1 { "water" } else { "air" });
+                    }
                 }
+            }
+        }
+        // Steps down from each doorway (3 wide), the last one onto the basin's floor.
+        for k in 0..depth - 1 {
+            for x in c - 1..c + 2 {
+                for y in bottom..-2 - k {
+                    box.set(x, y, 2 + k, palette.wall);
+                    box.set(x, y, d - 3 - k, palette.wall);
+                }
+                box.set(x, -2 - k, 2 + k, stairs(palette.wall), facing: "north");
+                box.set(x, -2 - k, d - 3 - k, stairs(palette.wall), facing: "south");
             }
         }
         for i in 0..pillars.w {
             for j in 0..pillars.d {
                 let px = (i + 1) * w / (pillars.w + 1);
                 let pz = (j + 1) * d / (pillars.d + 1);
-                for y in 0..height {
-                    box.set(px, y, pz, if y == 0 || y == height - 1 { palette.trim } else { palette.wall });
+                for y in bottom + 1..height {
+                    let end = y == bottom + 1 || y == height - 1;
+                    box.set(px, y, pz, if end { palette.trim } else { palette.wall });
                 }
                 // A lamp on a chain from the vault beside every pillar.
                 for y in height - 3..height {
                     box.set(px + 1, y, pz, "iron_chain");
                 }
                 box.set(px + 1, height - 4, pz, "lantern[hanging=true]");
+            }
+        }
+        // The sluice grate across the far doorway, down while the hall is flooded.
+        if flooded {
+            for x in c - 2..c + 3 {
+                for y in 0..4 {
+                    box.set(x, y, d - 1, palette.post);
+                }
             }
         }
     }

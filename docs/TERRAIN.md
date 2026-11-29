@@ -1,4 +1,4 @@
-# Terrain (v3)
+# Terrain (v4)
 
 `src/terrain/` turns a laid-out map into a landscape: hills, a marsh, a coast, a river, the
 valley the road runs along, and mountains, forest or open sea beyond it. The design and its
@@ -22,6 +22,20 @@ again; the sea stack has a ragged plan, ledged faces, an undercut and rubble, an
 **arch** and joined rails; **rivers fall** from pool to pool (stable falling and flowing water),
 run on under bridges, and have soft banks you can climb out of; no water sits in a biome where
 it would **freeze**.
+
+v4 (the play-test of v3 and of the underground work): **buildings meet the ground as it is**
+(their plinths step down the slope; the terrain no longer raises pads under them) and squares
+are **paved ground** that follows it (`box.pave`); the sea stack's **land side** has the same
+ledged faces as its sea side and the sea has **undercut** it all round; **mountains ease down to
+the sea** (a low, rocky shore instead of a wall); the Underdelve's mountain is the **same
+mountain** as the edge's, its mouths are **portals set in rock faces** (an exit portal too),
+the road keeps one level through them, and the side chambers are **carved to their passages**;
+the **treeline** is separate trees (trunks, domes and cones with sky between them) over a dense
+understorey; the playable strip no longer reaches up mountain flanks (the barrier gaps); a
+**causeway** carries the road over **shallows** (a new landform); the Great Hall is a
+**cistern**. Measured on Emberwick (the village and 6 blocks round it, road excluded): v3
+changed 1679 of 5510 columns (sum of changes 1793, raised up to 2, cut up to 2); v4 changes
+125 (each by one block: the square eased toward its level), buildings none.
 
 Underground (the first local 3D pass): an `<area underground>` runs its road through a **tunnel
 inside a mountain**, with carved rooms for what stands along it and side passages to the areas
@@ -55,6 +69,7 @@ the forms by those names, `terrain::features::Form`).
 | `shore(sea)` | sea | region (its edge is the shoreline curve) | the sea on one side of the road |
 | `ridge(height, toward)` | ridge | curve | a crest along its area's side, beyond the lanes |
 | `river(width, depth)` | channel | curve | a river across the road, under a bridge |
+| `shallows(depth, size?)` | flats | region (on the road) | tidal flats round the road, `depth` deep; the road crosses on what it holds |
 
 The route itself is the fourth curve (below). How each is laid out (`src/layout/landform.rs`):
 
@@ -67,8 +82,10 @@ The route itself is the fourth curve (below). How each is laid out (`src/layout/
   their `size` beside the road.
 
 **`std/landforms.rml`** keeps only compositions of them: `islet` (a low hill in a marsh or a
-lake), `pool` (a small deep lake) and `beach` (a dry hollow just above the water line).
-`examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v3/`).
+lake), `pool` (a small deep lake), `beach` (a dry hollow just above the water line) and
+`causeway(length, surface, broken)` (shallows on the road holding a raised stone embankment the
+road crosses on, its edges broken here and there; what's inside is anchored along it).
+`examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v3/`; v3 and v4 side by side: `out/terrain-v4/`).
 
 **Ambience** comes from inherited properties of the areas: `biome`, `roughness` (0 smooth to 1
 rugged, default 0.3), `edge` (`forest`, `cliffs` or `sea`, default `forest`; set per area, e.g.
@@ -109,13 +126,18 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    by cascadic multigrid (fixed sweep counts per level). Where a target is strong it is kept
    exactly (`lerp(solve, target, weight²)`); between and beyond targets the land interpolates
    smoothly, so terrain blends between areas and continues outside them.
-   Where the edge is cliffs the target is **v1's mountains** (rising at once and gentler
-   further up, `1 - (1 - u)²` over 70 blocks, with ridged crests up to 60 above the valley),
-   but eased in: the rise and a band of rolling foothills (3 to 9 blocks) start over the first
-   ten to twenty blocks past the band's start, and the target's weight ramps in over fifteen,
-   so meadow runs into hills and hills into mountains with no seam. Rock shows only where the
-   land is steep, so the lower slopes stay green. (v2 added a tiered "foot" of up to 22 blocks
-   on top of everything behind the band: sheer and grey; the user preferred v1.)
+   Where the edge is cliffs the target is **v1's mountains** (`shape::mountain`: rising at
+   once and gentler further up, `1 - (1 - u)²` over 70 blocks, with ridged crests up to 60
+   above the valley), but eased in: the rise and a band of rolling foothills (3 to 9 blocks)
+   start over the first ten to twenty blocks past the band's start, and the target's weight
+   ramps in over fifteen, so meadow runs into hills and hills into mountains with no seam.
+   Rock shows only where the land is steep, so the lower slopes stay green. (v2 added a tiered
+   "foot" of up to 22 blocks on top of everything behind the band: sheer and grey; the user
+   preferred v1.) **By the sea** (v4) mountains ease down: their height above the land scales
+   with the distance to the sea (none at the shore, all of it about 55 blocks inland, concave,
+   the line wandering), and the land's own level sinks toward a low shore over the last 30
+   blocks, so a mountain meets the sea (or a beach) in a low rocky shore with sand and gravel
+   at the water, not a cliff.
 5. **Landforms** are then blended in *locally*, each with its own falloff beyond its outline:
    plateaus a smoothstep skirt (reach 2.4 × its rise) and a top that swells gently toward the
    middle and rolls a little (not a table), peaks a concave one, pillars a broken superellipse
@@ -171,24 +193,38 @@ and painting carves it out of the rock.
   its floor on the road, its four side areas beside it).
 - **Where the mountain is**: from the back of the area's first thing along the road (if it
   starts within 12 blocks of the area's start: a tunnel mouth, whose back two rows are set into
-  the cliff) to two blocks before the area's end (`features::Underground`, `x_in..x_out`).
+  the cliff) to the front of its last (if it ends within 12 blocks of the area's end: an exit,
+  `at="road_exit"`, whose front rows are set into the cliff), else two blocks before the area's
+  end (`features::Underground`, `x_in..x_out`). The lamplighter's `tunnel_mouth(exit)` is a
+  dressed portal (`palette.stone`, a `palette.trim` lintel and keystone) round a 5 x 5 arch,
+  ragged where the rock takes over, with a forecourt of rubble; `exit` puts it at the front.
 - **The road** inside keeps one level (the mean of the land's levels at the mouths; the
-  profile's gradient rule still holds), is left out of the land's road corridor, and is laid
-  on the tunnel's floor instead (road block, slab on a half step).
+  profile's gradient rule still holds), and **through the mouths** too (12 blocks out of each),
+  so what stands at a mouth is level with the road through it; it is left out of the land's
+  road corridor and laid on the tunnel's floor instead (road block, slab on a half step). A
+  site standing on the road takes the road's level (v3 gave the mouth the median of the ground
+  under it, and the road stepped a block down, two up and one up through it: play-test).
 - **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high, its sides
   and vault ragged by noise; a **room** for every site in the stretch (`SiteIn::room`): its
   footprint up to its highest block; a building's walls meet the rock, a site whose inherited
   `cave` is `worked` gets dressed walls (`palette.wall`) and vault (`palette.stone`), others hewn
   rock a block larger with a lumpy ceiling; each **side area** gets a 3-wide passage along its
-  own road and a straight passage from its middle to what it leads off.
+  own road and a straight passage from its middle to what it leads off, and whatever stands
+  within 10 blocks of a road inside gets the rock between it and the road carved (a
+  forecourt), so a side chamber's door opens onto its passage (play-test: the chambers stood
+  sealed in rock).
 - **Cover** (`cave::cover`): the land is raised over every carved column to at least `COVER`
   (4) blocks above its air: a cone from each carved column falling away at 2.2 blocks per block
   (steep: a cliff around a mouth), roughened, never flat over a room (a level top would show
   its outline), blended in with a smooth maximum, and notched outside each mouth for the road
-  (a cutting). Under it, the stretch is a **mountain** in its own right: excluded from the
-  playable strip and given the edge mountains' ridged crests (rising over 30 blocks from each
-  mouth, fading 60 to 110 blocks from the road), so the mountain stands whatever the map's
-  `edge` is (a forest map gets one too). If it isn't high enough, the cone raises it.
+  (a cutting, its sides rising 1.1 per block; within 8 blocks of the mouth they close in, 9
+  blocks higher beyond the portal's width, so the portal is set into a rock face instead of
+  standing out of a notch). Under it, the stretch is a **mountain** in its own right: excluded
+  from the playable strip and given the edge's mountains (`shape::mountain`, the same
+  foothills and crests, v4), their foot 16 blocks before each mouth (`cave::MOUNTAIN_LEAD`),
+  fading 60 to 110 blocks from the road and easing down to the sea like the others, so the
+  mountain stands whatever the map's `edge` is (a forest map gets one too). If it isn't high
+  enough, the cone raises it.
 - **Paint**: air over each carved floor; the rock just over the air is stone (no subsoil in a
   ceiling); hewn walls and vaults in a mix of stone, andesite, tuff, cobblestone and mossy
   cobblestone with glow lichen here and there (light 7); dressed walls where asked. Only rock
@@ -196,8 +232,17 @@ and painting carves it out of the rock.
 - **Ground**: `stand_y`, `surface_y` and `natural_y` answer with the carved floor where a column
   is carved; sites inside stand on it (`SiteGround` with the floor's level).
 - **Keeping players in**: the walker reads carved columns from their floor; places in the
-  carved air are part of the way, the mountain over them is past the ring: the barrier flood
-  and the 3D fallback seal anything that climbs onto it.
+  carved air are part of the way, the mountain over them is past the ring, and so is its foot
+  off the road (16 blocks before and after the mouths): the barrier flood and the 3D fallback
+  seal anything that climbs onto it. An underground area's playable strip outside the mountain
+  is only the road's reach, and things near a mouth keep 3 blocks of room, not 9 (v3 let its
+  154-block width open a wide strip at both ends: the play-test's ways up the mountain beside
+  the mouth and beside the treeline).
+- **The Great Hall** (lamplighter, `hall_floor`) is a cistern: a walkway at the doorways'
+  level round it (landings at both ends, a ledge along the sides where the side passages come
+  in), the basin 4 below with steps down from each doorway and the pillars standing in it.
+  Flooded, the water stands a block under the walkway, held by the basin's dressed walls, and a
+  grate (`palette.post`) closes the far doorway; draining swaps both away (about 1600 blocks).
 - **Supports keep clear**: a build's blocks overhead (a gallery's beams) take the floor cells
   under them for anything too tall to stand there; what doesn't fit between them stands anyway,
   and the build's overhead blocks inside its box are left out (`realize::anchored_in_builds`).
@@ -207,38 +252,51 @@ Tests (`terrain::tests`): on a small map with a mouth, a worked vault with a bui
 chest in side areas, and a gallery (cliffs and forest edges), and on the lamplighter: from the
 middle of the road inside, the walker gets out of the carved space only at the mouths; every
 carved column has `COVER` blocks over its air and they are solid; the road inside is carved,
-has headroom in the tunnel and steps at most a block; nobody can walk onto the mountain over
-the carved space; the road past the exit can be walked to from the spawn; same seed, same
-bytes; supports give way to a shrine too deep to fit between them.
+has headroom in the tunnel and steps at most a block, and so does the road through every
+mouth; everything standing inside can be walked to from the road (the side chambers); nobody
+can walk onto the mountain over the carved space or anywhere more than 12 blocks above the
+road outside what is placed (`no_climbing_the_mountains`; v3 failed it in 13 places on the
+lamplighter); the road past the exit can be walked to from the spawn; same seed, same bytes;
+supports give way to a shrine too deep to fit between them. The drained cistern is walked
+across (`script::reactive_tests`): down the steps, over the floor and up, a block at a time.
 
 Renders: `rmlc render <map> --look X,Z,R --cut Y` cuts the close-ups away above y (a plan of
 the tunnels from above, a cross-section from the corners); `out/underground/`.
 
 ## Ground contact
 
-The proposal's rules (docs/proposals/terrain.md, "Ground contact"), as built:
+The proposal's rules (docs/proposals/terrain.md, "Ground contact"), as built in v4. Each
+rigid piece (`terrain::units`) meets the ground by its `Contact`:
 
-- A site's level is the one that disturbs least: the **median** of the ground under its footprint,
-  never below water planned there (a site in a marsh or the sea gets an islet).
-- The reshaping is **soft and local**: inside a rounded, noisy outline half a block to 2 blocks
-  beyond the footprint the land is at the level; beyond it the pull drops to 80% at once and
-  eases off with a smoothstep over 3 to 10 blocks (longer where the level differs more), so
-  the land around never fully flattens. Nothing beyond that is touched. Inside the footprint
-  the ground is exactly the level (so nothing pokes into a floor).
+- **A building** (a piece holding a shell): the ground stays as it is. The building settles
+  itself on the real ground (`layout::settle_buildings` after the terrain: the upper quartile
+  of the ground under its walls plus a plinth course), its stone plinth steps down the slope,
+  its walls retain the ground on the high side, and steps lead from each door to the ground
+  (docs/STRUCTURES.md, "Ground contact"). Only a building over planned water (a marsh, the
+  sea) still gets an islet levelled under it. (v3 levelled a pad at the median and blended it
+  out: buildings and the square sat on platforms up to 2 above the land round them.)
+- **Paving** (a build made of nothing but `box.pave`: `square`, `plaza`): the ground under it
+  is only eased toward its level (55%, blending out softly), and the paving replaces the
+  ground's top block wherever the ground is, so a square on a slope is paved ground. What is
+  anchored on it (a well, a notice board) stands as a piece of its own, on its own ground.
+- **Anything else** (a prop, a well, a stand-in): its level is the one that disturbs least,
+  the **median** of the ground under its footprint, never below water planned there (a site in
+  a marsh or the sea gets an islet); on the road (a gate, a portal), the road's level. The
+  reshaping is soft and local: inside a rounded, noisy outline half a block to 2 blocks beyond
+  the footprint the land is at the level; beyond it the pull drops to 80% at once and eases
+  off with a smoothstep over 3 to 10 blocks. Inside the footprint the ground is exactly the
+  level (so nothing pokes into a floor).
 - Every site keeps 9 blocks of playable room around it before the edge can begin (3 for a
-  single block), so slopes up to the mountains start well away from buildings.
+  single block, or near a mountain over an underground area), so slopes up to the mountains
+  start well away from buildings.
 - Trees and plants keep off the footprint only, so they reach the walls.
 - A **cluster** (`<village>`) is split into its pieces, so each building finds its own level.
-  (v2 missed this: `layout` had become an enum value, so the whole 70 x 71 village was one
-  site levelled to one height: 4076 of the hill's 5700 columns changed, mean 0.99 blocks, the
-  hilltop's 72..78 flattened to 73..74. Split, 1806 change, mean 0.35, and it keeps 72..77.
-  Test: `a_village_stands_on_the_ground_building_by_building`.)
-- What a structure needs is on the `Ground` trait (`layout/ground.rs`), for the structure
-  library: `stand_y`, `surface_y`, `natural_y` (before levelling), `water_y`, and
-  `site(path) -> SiteGround` with the chosen `floor_y`, the footprint, the natural ground's
-  `natural_min`/`natural_max` under it (how far a foundation must step down, how deep it cut in)
-  and `wet` (stilts look right). Exposure (a plinth on the downhill side, a raised doorstep) is
-  the structure's job; the terrain doesn't hide it.
+- What a structure needs is on the `Ground` trait (`layout/ground.rs`): `stand_y`,
+  `surface_y`, `natural_y` (before levelling), `water_y`, and `site(path) -> SiteGround` with
+  the chosen `floor_y`, the footprint, the natural ground's `natural_min`/`natural_max` under it
+  and `wet`. `box.footing` fills down to the ground's surface, through water to its bed.
+- Test: `village_keeps_its_ground` (on the lamplighter): no column round Emberwick's village
+  is raised more than a block, and under a fifth of them change.
 
 ## Water
 
@@ -279,19 +337,23 @@ the ice seen in the play-test may have had another cause; the margin rules it ou
 ## Boundaries and scenery
 
 The **playable strip** is the road's reach (9 blocks), the area's own width around the road
-(opening into bays and narrowing by noise), and 9 blocks around every site. Beyond it, after 6 to
+(at most 32 blocks either side; opening into bays and narrowing by noise; only the road's
+reach at an underground area's ends), and 9 blocks around every site. Beyond it, after 6 to
 20 blocks (a wobbling start), comes the **band** where the edge begins, then **scenery** to 80
 blocks from everything placed.
 
 - **Cliffs**: the mountains' broken foot rises from the band (above) and the mountains behind
   it. No wall: where the foot is steep, it stops players by itself.
-- **Forest**: the band is a **treeline**: trunks about three apart (one per 3x3 cell,
-  jittered), and leaves everywhere between them from one block above the ground up, so the only
-  gap is a block high (a player is 1.8 tall). Low boughs at the front (leaves at 2 and 3 above
-  the ground), the canopy rising behind them to at least 4 above anything walkable nearby, a
-  round crown swelling over each trunk; oak with some dark oak; dense forest behind. Trees in
-  front keep four blocks clear of it (their crowns would be a way up onto the canopy).
-  Test: `a_forest_treeline_alone_keeps_a_player_in` (no barriers at all).
+- **Forest**: the band is a **treeline** of separate trees. Low down it is dense: undergrowth
+  and low boughs from two blocks above the ground to the understorey's top, so the only gap is
+  a block high (a player is 1.8 tall); that top is three above the ground at the front and
+  rises behind to at least two above anything walkable within reach (nobody climbs onto it).
+  Above it each tree has its own crown: trunks about four apart (one per 4x4 cell, jittered),
+  oak (round domes), dark oak (broad and flat), birch (narrow and tall) and spruce (cones down
+  to the understorey), each 2 to 8 above the understorey, with sky between the crowns; dense
+  forest behind. Trees in front keep four blocks clear of it (their crowns would be a way up).
+  Tests: `a_forest_treeline_alone_keeps_a_player_in` (no barriers at all), and the canopy
+  dips at least two blocks under the crowns around in over a quarter of the band's columns.
 - **Marsh** areas dry out toward the edge: from 9 blocks before the band their ground rises a
   little above the water and no pool is planned, so the treeline stands on dry ground and no
   water runs out under it (v2 had pools reach into the band, walled in by cliffs).
@@ -331,9 +393,12 @@ layout). Its plan is a blob between a circle and a square, broken by noise at tw
 bays, buttresses and spurs; its faces drop 1.5 to 11.5 blocks per block (here sheer, there a
 steep slope) and stick at ledges every 3 to 6 blocks, flaring into a talus at the foot. Along
 the waterline the sea has cut a **notch** under it in stretches (the face's rock overhangs a
-two-block gap above the water), fallen **rubble** lies around the foot, a few blocks breaking
-the surface, and its lip juts out here and there. By the sea, the strait between the stack and
-the road's shoulder (only on the stack's road side) drops to the sea floor and fills with sea,
+two-block gap above the water) nearly all round, and behind it a lower notch a block further
+in, so the stack leans out over the water, wider above than at the waterline (`\/`); fallen
+**rubble** lies around the foot, a few blocks breaking the surface, and its lip juts out here
+and there. By the sea, the strait between the stack and the road's shoulder (only on the
+stack's road side) drops to the sea floor and fills with sea, but the stack keeps its own
+ledged face on that side too (`shape::pillar_face`; v3 cut it sheer along the strait),
 and a **bridge** spans it straight out from the road at the stack's middle: a 3-wide deck at
 the road's level (`palette.floor`), rails (`palette.post`) joined to each other and to the
 solid blocks beside them (fences, walls and panes alike), and under the open span a single
@@ -380,18 +445,18 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
   passage runs over another; everything inside a mountain is at about one level (a room's
   floor is level where the road may climb a little near a mouth).
 - Underground: a side area's road is as long as its own area (it reserves room on both sides,
-  so its passage is ~20 blocks long); the flooded hall's water is placed by its structure and
-  isn't held in on its edge ring (as before); `climb` on a gallery is ignored; the exit is a
-  plain opening (no portal component there).
+  so its passage is ~20 blocks long); `climb` on a gallery is ignored; an exit portal needs
+  `at="road_exit"` (else the mountain ends two blocks before the area's end in a plain
+  opening).
+- **Shallows** go on the road and hold the road a block above the sea along what they carry,
+  so a causeway and a tall sea stack need room between them (1 block of climb per 3 of road;
+  the lamplighter's stack is 10 high, its area 120 to 140 long).
 - **No `<scenery>`** element yet (features placed beyond the strip on purpose); the scenery is
   generated from the edge.
 - `climb` (the optional override of the route's height) isn't read; there are no explicit stairs.
 - Rivers are cascades of still pools with falls between them (see Water), not long sloped
   flowing runs; they always cross the road north-south, and end in the scenery (spring and
   sink) unless they reach the sea.
-- The treeline is leaves from one block above the ground to its canopy everywhere in the band:
-  seen from the meadow it is a wall of foliage with trunks under it, rounder than v2's hedge
-  but still a wall.
 - The road still runs at a stack's top along its whole stretch (a headland); a causeway at low
   tide isn't modelled. The bridge goes straight out from the stack's middle, wherever the
   lighthouse's door is.
@@ -416,12 +481,9 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
    of entrances.
 4. **Sea stacks** now stand apart with a bridge (above); the road still runs at their top beside
    them. Only the bridge's start (one point) needs the stack's height (question 3).
-5. **Fill under a footprint.** Inside a site's footprint the ground is exactly its level: cut
-   on the uphill side, filled with soil on the downhill side, so nothing floats or pokes into a
-   floor even before structures handle it. The rules prefer exposure (a plinth on the downhill
-   side) to moving the ground: a structure can still draw its plinth over the fill, since
-   `natural_y` and `SiteGround::natural_min` say where the natural ground was. Should the
-   terrain leave the downhill gap open instead, once the structure library draws foundations?
+5. **Fill under a footprint** (answered in v4 for buildings: the ground stays and the
+   building's plinth meets it). Props and stand-ins still get their footprint levelled; a
+   `build` could say it meets the ground itself (as `box.pave` does for paving).
 6. **Locality** (above): accept that an edit changes the road's climb up to the neighbouring hard
    landforms, or pin the road's level at area borders (each area gets a fixed entry/exit level,
    at the cost of more climbs)?

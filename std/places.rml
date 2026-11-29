@@ -17,7 +17,8 @@ component village(walls: Enclosure = "open",
     <area layout="cluster" walls={walls}>{children}</area>
 }
 
-// A paved square; what's inside stands on it (anchored: `at="center"`, `"edge"`...).
+// A paved square; what's inside stands on it (anchored: `at="center"`, `"edge"`...). The
+// paving follows the ground (`box.pave`): a square on a slope is paved ground, not a platform.
 component square(size: Size = 15x13, surface: Block = palette.path,
                  children: [Prop | Entity] = []) {
     <group layout="anchor">{children}</group>
@@ -30,11 +31,11 @@ component square(size: Size = 15x13, surface: Block = palette.path,
                 if !corner {
                     // Worn at the edges: the paving gives way to the path here and there.
                     if edge && chance(0.35) {
-                        box.set(x, -1, z, palette.path);
+                        box.pave(x, z, palette.path);
                     } else if chance(0.12) {
-                        box.set(x, -1, z, palette.stone);
+                        box.pave(x, z, palette.stone);
                     } else {
-                        box.set(x, -1, z, surface);
+                        box.pave(x, z, surface);
                     }
                 }
             }
@@ -57,7 +58,7 @@ component plaza(size: Size = 7x7, surface: Block = palette.stone, shape: PlazaSh
                 let dx = 2 * x - size.w + 1;
                 let dz = 2 * z - size.d + 1;
                 if shape == PlazaShape.square || dx * dx + dz * dz <= r2 {
-                    box.set(x, -1, z, if chance(0.1) { palette.path } else { surface });
+                    box.pave(x, z, if chance(0.1) { palette.path } else { surface });
                 }
             }
         }
