@@ -1,5 +1,6 @@
-//! Reactive entities: the entities of a reactive `{% if %}` appear and disappear as the state
-//! its conditions read changes (LANGUAGE.md §9; docs/SCRIPT.md, "Reactive entities").
+//! Reactive entities and blocks: the entities of a reactive `{% if %}` appear and disappear,
+//! and the blocks of reactive `{% if %}`s and reactive builds change, as the state they read
+//! changes (LANGUAGE.md §9; docs/SCRIPT.md, "Reactive entities" and "Reactive blocks").
 //!
 //! Every case of each switch is placed beforehand ([`crate::switches`]). At runtime each
 //! switch with entities has two scores in `<ns>.state`: `#<switch>.shown` (the case whose
@@ -15,18 +16,81 @@
 //! waits until every chunk the switch's entities stand in is loaded: the update marks the
 //! switch pending and `<ns>:sys/reactive/retry` tries again every second while any is.
 //! Entities of the initial case are drawn into the world by realize, with the same tags.
+//!
+//! **Blocks** change per chunk, without waiting for the others ([`swap_functions`]): a unit
+//! (a switch with blocks, a reactive build) has `#<unit>.blocks`, the variant its chunks
+//! should show; when `want` differs, `<unit>.place` sets it and `<unit>.blocks` runs every
+//! marker of the unit (one per chunk it changes, written by realize, found only while its
+//! chunk is loaded), which places its chunk's template of that variant. A chunk that isn't
+//! loaded keeps its marker's old variant, and the unit stays pending for the retry.
 
 use std::collections::BTreeSet;
 
 use super::Compiler;
 use super::ir::{Emitter, Num};
-use super::names;
+use super::names::{self, Names};
 use crate::datapack::{Function, ResourceId};
-use crate::expand::Kind;
+use crate::expand::value::{Read, Residual, Value};
+use crate::expand::{Kind, Path};
+use crate::swaps::Swap;
 use crate::version::commands as cmd;
+use crate::version::structure as st;
 
 /// How often a pending change is retried, in ticks.
 pub const RETRY_TICKS: u32 = 20;
+
+/// The retry timer's function path.
+const RETRY: &str = "sys/reactive/retry";
+
+/// A runtime read as a value the script compiler can lower.
+fn read_value(r: &Read) -> Option<Value> {
+    let res = match r {
+        Read::State { owner, name } => Residual::State {
+            owner: owner.clone(),
+            name: name.clone(),
+        },
+        Read::Field { of, field } => Residual::Member(
+            Box::new(Residual::Const(Value::Ref(of.clone()))),
+            field.clone(),
+        ),
+        Read::Builtin(_) | Read::Call(_) => return None,
+    };
+    Some(Value::Runtime(std::rc::Rc::new(res)))
+}
+
+/// The scores of a unit whose blocks change.
+struct BlockScores {
+    want: names::Holder,
+    blocks: names::Holder,
+    pending: names::Holder,
+    left: names::Holder,
+}
+
+fn block_scores(names: &Names, path: &Path) -> BlockScores {
+    BlockScores {
+        want: names.progress(path, "want"),
+        blocks: names.progress(path, "blocks"),
+        pending: names.progress(path, "bpending"),
+        left: names.progress(path, "left"),
+    }
+}
+
+/// `<unit>.place`: the variant in `#want` is the one its chunks show from now on.
+fn place_fn(names: &Names, unit: &str, b: &BlockScores) -> Function {
+    let mut f = Function::new();
+    f.comment("Reactive blocks: the variant in #want shows from now on, chunk by chunk.");
+    f.cmd(cmd::score_op(
+        &b.blocks.name,
+        &b.blocks.obj,
+        "=",
+        &b.want.name,
+        &b.want.obj,
+    ));
+    f.cmd(cmd::return_run(&cmd::call(
+        &names.id(&format!("{unit}.blocks")).to_string(),
+    )));
+    f
+}
 
 impl<'a> Compiler<'a> {
     fn switch_path(&self, i: usize) -> String {
@@ -37,6 +101,11 @@ impl<'a> Compiler<'a> {
         self.names.id(&format!("{}.update", self.switch_path(i)))
     }
 
+    fn build_update(&self, j: usize) -> ResourceId {
+        let p = names::fn_path(&self.switches.builds[j].path);
+        self.names.id(&format!("{p}.update"))
+    }
+
     /// The tags of an element in switches: one per switch around it.
     pub(super) fn switch_tags(&self, within: &[(usize, usize)]) -> Vec<String> {
         within
@@ -45,13 +114,15 @@ impl<'a> Compiler<'a> {
             .collect()
     }
 
-    /// Whether switch `i` has anything the runtime changes (an entity or a click box).
+    /// Whether switch `i` has anything the runtime changes (an entity, blocks, or a click box
+    /// on one of them).
     pub(super) fn switch_live(&self, i: usize) -> bool {
-        !self.switches.list[i].anchors.is_empty()
+        !self.switches.list[i].anchors.is_empty() || self.switches.has_blocks(i)
     }
 
-    /// Lowers every live switch's conditions and registers its update as a watcher of the
-    /// scores they read. Runs before anything that assigns is compiled.
+    /// Lowers every live switch's conditions and every reactive build's reads, and registers
+    /// their updates as watchers of the scores they read. Runs before anything that assigns
+    /// is compiled.
     pub fn reactive_watch(&mut self) {
         for i in 0..self.switches.list.len() {
             let sw = &self.switches.list[i];
@@ -80,30 +151,69 @@ impl<'a> Compiler<'a> {
                         "this reactive `{{% if %}}` reads {}, which the runtime can't watch yet",
                         u.what
                     ),
-                    Some("its entities stay as the initial world has them".into()),
+                    Some("its entities and blocks stay as the initial world has them".into()),
                 );
                 self.switch_conds.push(None);
                 continue;
             }
             let update = self.switch_update(i);
-            let mut hs = BTreeSet::new();
-            let mut items = false;
-            for c in conds.iter().flatten() {
-                super::quest::reads(c, &mut hs);
-                items |= super::quest::reads_items(c);
-            }
-            for h in hs {
-                self.watchers.entry(h).or_default().insert(update.clone());
-            }
-            if items {
-                self.polled_switches.push(update);
-            }
+            self.watch(&update, conds.iter().flatten());
             self.switch_conds.push(Some(conds));
+        }
+        for j in 0..self.switches.builds.len() {
+            let b = &self.switches.builds[j];
+            let reads = b.reads.clone();
+            let span = b.inst.span;
+            let mut conds = Vec::new();
+            let mut failed = None;
+            for r in &reads {
+                let lowered = read_value(r)
+                    .ok_or(None)
+                    .and_then(|v| self.value_ir(&v, Num::Bool, span).map_err(Some));
+                match lowered {
+                    Ok(ir) => conds.push(ir),
+                    Err(u) => {
+                        failed = Some(u.map_or_else(|| r.to_string(), |u| u.what));
+                        break;
+                    }
+                }
+            }
+            if let Some(what) = failed {
+                self.warn(
+                    span,
+                    format!("this build reads {what}, which the runtime can't watch yet"),
+                    Some("its blocks stay as the initial world has them".into()),
+                );
+                self.build_conds.push(None);
+                continue;
+            }
+            let update = self.build_update(j);
+            self.watch(&update, conds.iter());
+            self.build_conds.push(Some(conds));
         }
     }
 
-    /// The update and apply functions of every live switch, the retry timer, the tags realize
-    /// puts on the initial entities, and the load lines.
+    /// Registers `update` as a watcher of every score `conds` read (polled when they read
+    /// inventories).
+    fn watch<'i>(&mut self, update: &ResourceId, conds: impl Iterator<Item = &'i super::ir::Ir>) {
+        let mut hs = BTreeSet::new();
+        let mut items = false;
+        for c in conds {
+            super::quest::reads(c, &mut hs);
+            items |= super::quest::reads_items(c);
+        }
+        for h in hs {
+            self.watchers.entry(h).or_default().insert(update.clone());
+        }
+        if items {
+            self.polled_switches.push(update.clone());
+        }
+    }
+
+    /// The update and apply functions of every live switch and reactive build, the retry
+    /// timer, the tags realize puts on the initial entities, and the load lines. The block
+    /// sweeps themselves come after realize ([`swap_functions`]); stand-ins (no change) are
+    /// emitted here, so every update has its `place`.
     pub fn reactive(&mut self) {
         let names = self.names.clone();
         // Tags on the entities the initial world has.
@@ -119,9 +229,11 @@ impl<'a> Compiler<'a> {
                 self.entity_tags.entry(p.clone()).or_default().extend(tags);
             }
         }
-        let retry = names.id("sys/reactive/retry");
+        let retry = names.id(RETRY);
         let mut retry_f = Function::new();
-        retry_f.comment("Reactive `{% if %}`s whose entities wait for their chunks to load.");
+        retry_f.comment(
+            "Reactive `{% if %}`s and builds whose entities or blocks wait for their chunks to load.",
+        );
         let mut load = Function::new();
         for i in 0..self.switches.list.len() {
             let Some(conds) = self.switch_conds[i].clone() else {
@@ -134,11 +246,34 @@ impl<'a> Compiler<'a> {
             let pending = names.progress(&sw.inst.path, "pending");
             let none = sw.cases.len() as i32;
             let loc = self.loc(sw.inst.span);
+            let blocks = self
+                .switches
+                .has_blocks(i)
+                .then(|| block_scores(&names, &sw.inst.path));
+            // Where its entities and click boxes stand: they change once all those chunks
+            // are loaded.
+            let mut anchors = sw.anchors.clone();
+            for (w, b) in &self.reactive_clicks {
+                if w.iter().any(|&(s, _)| s == i) {
+                    let p = crate::world::BlockPos::new(
+                        b.pos[0].floor() as i32,
+                        b.pos[1].floor() as i32,
+                        b.pos[2].floor() as i32,
+                    );
+                    if !anchors.iter().any(|a| {
+                        a.x.div_euclid(16) == p.x.div_euclid(16)
+                            && a.z.div_euclid(16) == p.z.div_euclid(16)
+                    }) {
+                        anchors.push(p);
+                    }
+                }
+            }
+            let entities = !anchors.is_empty();
 
             // update
             let mut f = Function::new();
             f.comment(&format!(
-                "Reactive `{{% if %}}` ({loc}): which case shows; its entities change once their chunks are loaded."
+                "Reactive `{{% if %}}` ({loc}): which case shows; its blocks change chunk by chunk, its entities once their chunks are loaded."
             ));
             f.cmd(cmd::score_set(&want.name, &want.obj, none));
             let mut em = Emitter::new(&names);
@@ -155,64 +290,129 @@ impl<'a> Compiler<'a> {
                     }
                 }
             }
-            f.cmd(cmd::when(
-                &cmd::compare(&want.name, &want.obj, "=", &shown.name, &shown.obj),
-                &cmd::return_value(1),
-            ));
-            let apply = names.id(&format!("{sp}.apply"));
-            let loaded: Vec<String> = sw.anchors.iter().map(|a| cmd::if_loaded(*a)).collect();
-            f.cmd(format!(
-                "execute {} run {}",
-                loaded.join(" "),
-                cmd::return_run(&cmd::call(&apply.to_string()))
-            ));
-            f.comment("Not loaded yet: try again later.");
-            f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-            f.cmd(cmd::schedule_replace(&retry.to_string(), RETRY_TICKS));
+            if let Some(b) = &blocks {
+                f.cmd(cmd::when(
+                    &cmd::not_compare(&want.name, &want.obj, "=", &b.blocks.name, &b.blocks.obj),
+                    &cmd::call(&names.id(&format!("{sp}.place")).to_string()),
+                ));
+            }
+            if entities {
+                f.cmd(cmd::when(
+                    &cmd::compare(&want.name, &want.obj, "=", &shown.name, &shown.obj),
+                    &cmd::return_value(1),
+                ));
+                let apply = names.id(&format!("{sp}.apply"));
+                let loaded: Vec<String> = anchors.iter().map(|a| cmd::if_loaded(*a)).collect();
+                f.cmd(format!(
+                    "execute {} run {}",
+                    loaded.join(" "),
+                    cmd::return_run(&cmd::call(&apply.to_string()))
+                ));
+                f.comment("Not loaded yet: try again later.");
+                f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
+                f.cmd(cmd::schedule_replace(&retry.to_string(), RETRY_TICKS));
+            }
             f.cmd(cmd::return_value(1));
             self.emit_fn(self.switch_update(i), f);
 
-            // apply
-            let mut f = Function::new();
-            f.comment(&format!(
-                "Reactive `{{% if %}}` ({loc}): the case in #want shows now."
-            ));
-            f.cmd(cmd::score_set(&pending.name, &pending.obj, 0));
-            f.cmd(cmd::score_op(
-                &shown.name,
-                &shown.obj,
-                "=",
-                &want.name,
-                &want.obj,
-            ));
-            // Marked dead first, so the entity polls don't take the removal for a death.
-            f.cmd(cmd::tag_add(
-                &format!("@e[tag={}]", names.switch_tag(&sp)),
-                &names.frame_tag("dead"),
-            ));
-            for line in cmd::remove_tagged(&names.switch_tag(&sp)) {
-                f.cmd(line);
+            if entities {
+                // apply
+                let mut f = Function::new();
+                f.comment(&format!(
+                    "Reactive `{{% if %}}` ({loc}): the entities of the case in #want show now."
+                ));
+                f.cmd(cmd::score_set(&pending.name, &pending.obj, 0));
+                f.cmd(cmd::score_op(
+                    &shown.name,
+                    &shown.obj,
+                    "=",
+                    &want.name,
+                    &want.obj,
+                ));
+                // Marked dead first, so the entity polls don't take the removal for a death.
+                f.cmd(cmd::tag_add(
+                    &format!("@e[tag={}]", names.switch_tag(&sp)),
+                    &names.frame_tag("dead"),
+                ));
+                for line in cmd::remove_tagged(&names.switch_tag(&sp)) {
+                    f.cmd(line);
+                }
+                for line in self.spawner_resets(i) {
+                    f.cmd(line);
+                }
+                for line in self.summons(i) {
+                    f.cmd(line);
+                }
+                f.cmd(cmd::return_value(1));
+                self.emit_fn(names.id(&format!("{sp}.apply")), f);
+                retry_f.cmd(format!(
+                    "execute {} run {}",
+                    cmd::matches(&pending.name, &pending.obj, "1"),
+                    cmd::call(&self.switch_update(i).to_string())
+                ));
             }
-            for line in self.spawner_resets(i) {
-                f.cmd(line);
-            }
-            for line in self.summons(i) {
-                f.cmd(line);
-            }
-            f.cmd(cmd::return_value(1));
-            self.emit_fn(apply, f);
-
-            retry_f.cmd(format!(
-                "execute {} run {}",
-                cmd::matches(&pending.name, &pending.obj, "1"),
-                cmd::call(&self.switch_update(i).to_string())
-            ));
             let init = sw.initial.map_or(none, |k| k as i32);
             if load.is_empty() {
-                load.comment("Reactive `{% if %}`s: the case shown (set on first load only), then any change.");
+                load.comment("Reactive `{% if %}`s and builds: the case or variant shown (set on first load only), then any change.");
             }
-            load.cmd(cmd::score_init(&shown.name, &shown.obj, init));
+            if entities {
+                load.cmd(cmd::score_init(&shown.name, &shown.obj, init));
+            }
+            if let Some(b) = &blocks {
+                self.block_stand_ins(&sp, b, &mut retry_f);
+                load.cmd(cmd::score_init(&b.blocks.name, &b.blocks.obj, init));
+            }
             load.cmd(cmd::call(&self.switch_update(i).to_string()));
+        }
+        for j in 0..self.switches.builds.len() {
+            let Some(conds) = self.build_conds[j].clone() else {
+                continue;
+            };
+            let b = &self.switches.builds[j];
+            let bp = names::fn_path(&b.path);
+            let s = block_scores(&names, &b.path);
+            let loc = self.loc(b.inst.span);
+            let mut f = Function::new();
+            f.comment(&format!(
+                "Reactive build ({loc}): which variant shows (bit i: read i); its blocks change chunk by chunk."
+            ));
+            f.cmd(cmd::score_set(&s.want.name, &s.want.obj, 0));
+            let mut em = Emitter::new(&names);
+            for (i, c) in conds.iter().enumerate() {
+                let add = cmd::score_add(&s.want.name, &s.want.obj, 1 << i);
+                match c.as_const() {
+                    Some(1..) => {
+                        f.cmd(add);
+                    }
+                    Some(_) => {}
+                    None => {
+                        let cond = em.cond(&mut f, c);
+                        f.cmd(cmd::when(&cond, &add));
+                    }
+                }
+            }
+            f.cmd(cmd::when(
+                &cmd::not_compare(
+                    &s.want.name,
+                    &s.want.obj,
+                    "=",
+                    &s.blocks.name,
+                    &s.blocks.obj,
+                ),
+                &cmd::call(&names.id(&format!("{bp}.place")).to_string()),
+            ));
+            f.cmd(cmd::return_value(1));
+            self.emit_fn(self.build_update(j), f);
+            self.block_stand_ins(&bp, &s, &mut retry_f);
+            if load.is_empty() {
+                load.comment("Reactive `{% if %}`s and builds: the case or variant shown (set on first load only), then any change.");
+            }
+            load.cmd(cmd::score_init(
+                &s.blocks.name,
+                &s.blocks.obj,
+                b.initial as i32,
+            ));
+            load.cmd(cmd::call(&self.build_update(j).to_string()));
         }
         if load.is_empty() {
             return;
@@ -220,6 +420,26 @@ impl<'a> Compiler<'a> {
         retry_f.cmd(cmd::return_value(1));
         self.emit_fn(retry, retry_f);
         self.load.extend(&load);
+    }
+
+    /// A block unit's `place` and a stand-in `blocks` (nothing changes; [`swap_functions`]
+    /// replaces it when the unit's variants differ), and its retry line.
+    fn block_stand_ins(&mut self, unit: &str, b: &BlockScores, retry_f: &mut Function) {
+        let names = self.names.clone();
+        self.emit_fn(
+            names.id(&format!("{unit}.place")),
+            place_fn(&names, unit, b),
+        );
+        let mut f = Function::new();
+        f.comment("Reactive blocks: every variant looks alike, so nothing changes.");
+        f.cmd(cmd::score_set(&b.pending.name, &b.pending.obj, 0));
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(names.id(&format!("{unit}.blocks")), f);
+        retry_f.cmd(format!(
+            "execute {} run {}",
+            cmd::matches(&b.pending.name, &b.pending.obj, "1"),
+            cmd::call(&names.id(&format!("{unit}.blocks")).to_string())
+        ));
     }
 
     /// The summon commands of switch `i`'s entities and click boxes (any case, nested ones
@@ -291,4 +511,129 @@ impl<'a> Compiler<'a> {
         }
         out
     }
+}
+
+/// The template id of result `r` of a swap in one of its pieces.
+pub fn template_id(
+    names: &Names,
+    swap: &Swap,
+    r: usize,
+    piece: &crate::swaps::Piece,
+) -> ResourceId {
+    names.id(&format!(
+        "swap/{}/{r}.{}",
+        names::fn_path(&swap.path),
+        piece.name()
+    ))
+}
+
+/// The block sweep of every swap (after realize, which found what changes and placed the
+/// markers): `<unit>.blocks` runs every marker of the unit that is loaded, `<unit>.chunk`
+/// (as a marker) finds its piece, and `<unit>.<piece>` places the piece's template of the
+/// variant in `#<unit>.blocks` (when every chunk the template covers is loaded) and notes it on
+/// the marker. The caller passes the units the scripts change (those with an update).
+pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Function)> {
+    let mut out = Vec::new();
+    let retry = names.id(RETRY);
+    for &s in swaps {
+        let unit = names::fn_path(&s.path);
+        let b = block_scores(names, &s.path);
+        let tag = names.swap_tag(&unit);
+        let pieces = s.pieces();
+        let obj = &b.blocks.obj;
+        let chunk_id = names.id(&format!("{unit}.chunk"));
+
+        let mut f = Function::new();
+        f.comment(&format!(
+            "Reactive blocks: every loaded chunk of {unit} shows the variant in #blocks ({} blocks in {} chunks).",
+            s.positions.len(),
+            pieces.len()
+        ));
+        f.cmd(cmd::score_set(&b.left.name, obj, pieces.len() as i32));
+        f.cmd(cmd::when(
+            &cmd::as_each(&format!("@e[type=minecraft:marker,tag={tag}]")),
+            &cmd::call(&chunk_id.to_string()),
+        ));
+        let some_left = cmd::matches(&b.left.name, obj, "1..");
+        f.comment("A chunk not loaded yet: try again later.");
+        f.cmd(cmd::when(
+            &some_left,
+            &cmd::score_set(&b.pending.name, obj, 1),
+        ));
+        f.cmd(cmd::when(
+            &some_left,
+            &cmd::schedule_replace(&retry.to_string(), RETRY_TICKS),
+        ));
+        f.cmd(cmd::when(
+            &cmd::matches(&b.left.name, obj, "..0"),
+            &cmd::score_set(&b.pending.name, obj, 0),
+        ));
+        f.cmd(cmd::return_value(1));
+        out.push((names.id(&format!("{unit}.blocks")), f));
+
+        // As a marker: its piece, unless it shows the variant already.
+        let mut f = Function::new();
+        f.comment("As a marker of a chunk this unit changes (a marker seen for the first time shows the initial variant).");
+        f.cmd(cmd::when(
+            &cmd::unset("@s", obj),
+            &cmd::score_set("@s", obj, s.initial as i32),
+        ));
+        let same = cmd::compare("@s", obj, "=", &b.blocks.name, obj);
+        f.cmd(cmd::when(&same, &cmd::score_add(&b.left.name, obj, -1)));
+        f.cmd(cmd::when(&same, &cmd::return_value(1)));
+        for piece in &pieces {
+            f.cmd(cmd::when(
+                &format!("if entity @s[tag={tag}.{}]", piece.name()),
+                &cmd::return_run(&cmd::call(
+                    &names.id(&format!("{unit}.{}", piece.name())).to_string(),
+                )),
+            ));
+        }
+        f.cmd(cmd::return_value(0));
+        out.push((chunk_id, f));
+
+        for piece in &pieces {
+            let mut f = Function::new();
+            f.comment(&format!(
+                "Reactive blocks of {unit} in chunk {} ({} blocks at {}).",
+                piece.name(),
+                piece.cells.len(),
+                piece.min
+            ));
+            // `place template` needs every chunk the template box reaches loaded.
+            let loaded: Vec<String> = st::other_chunks_needed(piece.min, piece.size)
+                .into_iter()
+                .map(cmd::if_loaded)
+                .collect();
+            if !loaded.is_empty() {
+                f.cmd(cmd::when(
+                    &loaded.join(" "),
+                    &cmd::return_run(&cmd::call(
+                        &names.id(&format!("{unit}.{}.go", piece.name())).to_string(),
+                    )),
+                ));
+                f.cmd(cmd::return_value(0));
+                out.push((names.id(&format!("{unit}.{}", piece.name())), f));
+                f = Function::new();
+                f.comment("Every chunk the template reaches is loaded.");
+            }
+            for v in 0..s.variants {
+                let id = template_id(names, s, s.result_of[v], piece);
+                f.cmd(cmd::when(
+                    &cmd::matches(&b.blocks.name, obj, &v.to_string()),
+                    &st::place_template(&id.to_string(), piece.min),
+                ));
+            }
+            f.cmd(cmd::score_op("@s", obj, "=", &b.blocks.name, obj));
+            f.cmd(cmd::score_add(&b.left.name, obj, -1));
+            f.cmd(cmd::return_value(1));
+            let id = if loaded.is_empty() {
+                names.id(&format!("{unit}.{}", piece.name()))
+            } else {
+                names.id(&format!("{unit}.{}.go", piece.name()))
+            };
+            out.push((id, f));
+        }
+    }
+    out
 }

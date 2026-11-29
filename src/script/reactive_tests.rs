@@ -58,13 +58,16 @@ fn loaded(c: &Compiled) -> Sim {
     let mut s = Sim::new(&c.pack);
     for (_, ch) in c.world.chunks() {
         for e in ch.entities() {
-            if e.tags.iter().any(|t| t.contains(".case.")) {
+            if e.tags
+                .iter()
+                .any(|t| t.contains(".case.") || t.contains(".swap."))
+            {
                 s.add_entity(&e.id, &e.tags, e.custom_name.as_deref().unwrap_or(""));
             }
         }
     }
     s.join("alex");
-    s.call("m:load", None);
+    s.call(&format!("{}:load", c.report.namespace), None);
     s
 }
 
@@ -234,10 +237,7 @@ fn nested_switches_need_both_cases() {
     assert_eq!(named(&s, "minecraft:cat", "Inner"), 0);
 }
 
-#[test]
-fn blocks_in_a_reactive_if_warn_that_they_keep_their_look() {
-    let c = build(
-        "component m() {
+const COBWEB: &str = "component m() {
     <map title=\"T\">
         <area length={20}>
             <lever on:use={go}/>
@@ -245,20 +245,175 @@ fn blocks_in_a_reactive_if_warn_that_they_keep_their_look() {
         </area>
     </map>
     state lit: bool = false;
-    fn go() { lit = true; }
+    fn go() { lit = !lit; }
 }
-",
+";
+
+/// The `place template` commands the sim ran (template ids), and clears the log.
+fn placed(s: &mut Sim) -> Vec<String> {
+    let out = s
+        .log
+        .iter()
+        .filter_map(|l| l.split_once("place template ").map(|(_, r)| r))
+        .map(|r| r.split(' ').next().unwrap_or("").to_string())
+        .collect();
+    s.log.clear();
+    out
+}
+
+/// The template ids of variant `v` of the swap at `path`.
+fn templates_of(c: &Compiled, path_end: &str, v: usize) -> Vec<String> {
+    let names = super::names::Names::new(&c.report.namespace);
+    let s = c
+        .swaps
+        .iter()
+        .find(|s| s.path.to_string().ends_with(path_end))
+        .unwrap_or_else(|| panic!("no swap at {path_end}"));
+    s.pieces()
+        .iter()
+        .map(|p| super::reactive::template_id(&names, s, s.result_of[v], p).to_string())
+        .collect()
+}
+
+#[test]
+fn blocks_in_a_reactive_if_swap_when_the_state_changes() {
+    let c = build(COBWEB);
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    // One block, one chunk: two templates (with and without the cobweb).
+    assert_eq!(c.swaps.len(), 1);
+    let sw = &c.swaps[0];
+    assert_eq!(
+        (sw.variants, sw.initial, sw.result_of.clone()),
+        (2, 1, vec![0, 1])
     );
-    let w = warnings(&c);
-    assert!(
-        w.iter()
-            .any(|m| m == "not yet: blocks in a reactive `{% if %}` keep their initial look"),
-        "{w:?}"
+    assert_eq!(sw.positions.len(), 1);
+    assert_eq!(sw.results[0][0].state.id(), "minecraft:cobweb");
+    assert_eq!(sw.results[1][0].state.id(), "minecraft:air");
+    assert_eq!(c.pack.structures().count(), 2);
+    // The initial world has no cobweb, and a marker in its chunk.
+    assert_ne!(
+        c.world.block_state(c.world.get_block(sw.positions[0])).id(),
+        "minecraft:cobweb"
     );
-    // Nothing changes at runtime, and nothing breaks.
     let mut s = loaded(&c);
+    assert!(placed(&mut s).is_empty(), "nothing changes on load");
     use_lever(&c, &mut s);
-    assert_eq!(s.score("#m.lit", "m.state"), Some(1));
+    assert_eq!(placed(&mut s), templates_of(&c, "/if", 0));
+    assert_eq!(s.score("#m/map/area/if.bpending", "m.state"), Some(0));
+    // Back again; and a state change that keeps the case places nothing.
+    use_lever(&c, &mut s);
+    assert_eq!(placed(&mut s), templates_of(&c, "/if", 1));
+    s.call("m:m/map/area/if.update", None);
+    assert!(placed(&mut s).is_empty());
+}
+
+#[test]
+fn a_chunk_that_isnt_loaded_changes_when_it_loads() {
+    let c = build(COBWEB);
+    // Loaded without the marker: its chunk isn't loaded.
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    use_lever(&c, &mut s);
+    assert!(placed(&mut s).is_empty());
+    assert_eq!(s.score("#m/map/area/if.bpending", "m.state"), Some(1));
+    s.run_ticks(45);
+    assert!(placed(&mut s).is_empty(), "still not loaded");
+    // The chunk loads: the next retry places its template, once.
+    for (_, ch) in c.world.chunks() {
+        for e in ch.entities() {
+            if e.tags.iter().any(|t| t.contains(".swap.")) {
+                s.add_entity(&e.id, &e.tags, "");
+            }
+        }
+    }
+    s.run_ticks(25);
+    assert_eq!(placed(&mut s), templates_of(&c, "/if", 0));
+    assert_eq!(s.score("#m/map/area/if.bpending", "m.state"), Some(0));
+    s.run_ticks(45);
+    assert!(placed(&mut s).is_empty(), "no retries once applied");
+}
+
+/// Every block (and block entity) where two worlds differ.
+fn world_diff(a: &crate::world::World, b: &crate::world::World) -> Vec<String> {
+    use std::collections::BTreeSet;
+    let mut chunks: BTreeSet<(i32, i32, usize)> = BTreeSet::new();
+    for w in [a, b] {
+        for (cp, ch) in w.chunks() {
+            for (si, sec) in ch.sections().iter().enumerate() {
+                if sec.is_some() {
+                    chunks.insert((cp.x, cp.z, si));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (cx, cz, si) in chunks {
+        let y0 = a.min_y() + 16 * si as i32;
+        for y in y0..y0 + 16 {
+            for z in cz * 16..cz * 16 + 16 {
+                for x in cx * 16..cx * 16 + 16 {
+                    let p = crate::world::BlockPos::new(x, y, z);
+                    let (sa, sb) = (a.block_state(a.get_block(p)), b.block_state(b.get_block(p)));
+                    if sa != sb || a.get_block_entity(p) != b.get_block_entity(p) {
+                        out.push(format!("{p}: {sa} vs {sb}"));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn placing_a_variants_templates_gives_that_variants_world() {
+    // The tiny map with the lamp unlit (the gloomy garden has its cobweb) and lit: applying
+    // the lit variant's cells to the unlit world gives the lit world, block for block.
+    let tiny = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/tiny/map.rml"),
+    )
+    .unwrap();
+    let flat = |src: &str| {
+        let checked = check_str(src);
+        assert_eq!(checked.errors(), 0);
+        crate::compile::compile_flat(&checked, 3).unwrap_or_else(|_| panic!("build failed"))
+    };
+    let unlit = flat(&tiny);
+    let lit_src = tiny.replace(
+        "state lamp_lit: bool = false;",
+        "state lamp_lit: bool = true;",
+    );
+    assert_ne!(lit_src, tiny);
+    let lit = flat(&lit_src);
+    assert_eq!(unlit.swaps.len(), 2, "the cobweb and the lamp");
+    let mut world = unlit.world.clone();
+    for s in &unlit.swaps {
+        let target = lit
+            .swaps
+            .iter()
+            .find(|t| t.path == s.path)
+            .expect("the same unit")
+            .initial;
+        assert_ne!(target, s.initial);
+        let r = s.result_of[target];
+        for (i, p) in s.positions.iter().enumerate() {
+            let c = &s.results[r][i];
+            let id = world.block(&c.state);
+            world.set_block(*p, id).unwrap();
+            if let Some(be) = &c.entity {
+                world.set_block_entity(*p, be.clone()).unwrap();
+            }
+        }
+    }
+    let d = world_diff(&world, &lit.world);
+    assert!(
+        d.is_empty(),
+        "{} differences: {:?}",
+        d.len(),
+        &d[..d.len().min(10)]
+    );
+    // And the swaps of either world are each other's reverse.
+    assert!(!world_diff(&unlit.world, &lit.world).is_empty());
 }
 
 #[test]
@@ -489,7 +644,10 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
     let mut s = Sim::new(&c.pack);
     for (_, ch) in c.world.chunks() {
         for e in ch.entities() {
-            if e.tags.iter().any(|t| t.contains(".case.")) {
+            if e.tags
+                .iter()
+                .any(|t| t.contains(".case.") || t.contains(".swap."))
+            {
                 s.add_entity(&e.id, &e.tags, e.custom_name.as_deref().unwrap_or(""));
             }
         }
@@ -504,6 +662,18 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(named(&s, "minecraft:cat", "Probe Cat"), 1);
     assert_eq!(named(&s, "minecraft:wolf", "Probe Wolf"), 0);
     assert_eq!(named(&s, "minecraft:fox", "Probe Fox"), 1);
+    // The glowstone comes and goes with the fox (three toggles: placed, removed, placed).
+    let glow = templates_of(&c, "/area/if#2", 0);
+    assert_eq!(glow.len(), 1);
+    let places: Vec<&String> = s
+        .log
+        .iter()
+        .filter(|l| l.contains("place template"))
+        .collect();
+    assert_eq!(places.len(), 3, "{places:?}");
+    assert!(places[2].contains(&glow[0]), "{places:?}");
+    let probe = c.report.swaps[0].probe.as_ref().unwrap();
+    assert_eq!(probe.1[0], "minecraft:glowstone");
     let boxes = s.living("minecraft:interaction");
     assert_eq!(boxes.len(), 1, "the cat's click box");
     assert!(boxes[0].contains("reactive_probe.case.reactive_probe.map.area.if\""));
@@ -624,5 +794,104 @@ fn lamplighter_biscuit_appears_once_pip_asks() {
             .iter()
             .any(|(p, _, _)| p.ends_with("/bram/bram")),
         "no click box over a trader"
+    );
+}
+
+#[test]
+fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
+    let checked = crate::check::check_path(&path);
+    let c = compile(&checked, 0).unwrap_or_else(|d| panic!("{d:?}"));
+    let swap = |end: &str| {
+        c.swaps
+            .iter()
+            .find(|s| s.path.to_string().ends_with(end))
+            .unwrap_or_else(|| panic!("no swap at {end}"))
+    };
+    let looks = |end: &str| -> Vec<String> {
+        swap(end)
+            .results
+            .iter()
+            .map(|r| r[0].state.id().to_string())
+            .collect()
+    };
+    // Every wayshrine's lamp: a soul lantern until lit.
+    for shrine in [
+        "village_square/group/wayshrine/plaza/group/lamp",
+        "mirefen/marsh/area/wayshrine/plaza/group/lamp",
+        "tunnel#2/group/wayshrine/plaza/group/lamp",
+    ] {
+        let l = looks(shrine);
+        assert_eq!(l[0], "minecraft:soul_lantern", "{shrine}");
+        assert_ne!(l[1], "minecraft:soul_lantern", "{shrine}");
+    }
+    // The beacon's fire, and the hall's water and its low wall going.
+    assert_eq!(swap("beacon/beacon_lamp").positions.len(), 2);
+    let hall = swap("great_hall/group/hall_floor");
+    assert_eq!(hall.results.len(), 2);
+    let water = |s: &crate::world::BlockState| s.id() == "minecraft:water";
+    assert!(hall.results[0].iter().any(|c| water(&c.state)));
+    assert!(hall.results[1].iter().all(|c| c.state.is_air()));
+    // The flooded hall's water is still water: every water block has water or a solid block
+    // on its four sides and below (docs/research/minecraft-tech.md §11).
+    let w = &c.world;
+    for (i, p) in hall.positions.iter().enumerate() {
+        if !water(&hall.results[0][i].state) {
+            continue;
+        }
+        for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)] {
+            let q = p.offset(dx, dy, dz);
+            assert!(
+                !w.block_state(w.get_block(q)).is_air(),
+                "water at {p} spills into {q}"
+            );
+        }
+    }
+    // The Mirefen's tangles (cobwebs and dead bushes) flower when the gloom lifts.
+    let tangles: Vec<_> = c
+        .swaps
+        .iter()
+        .filter(|s| s.path.to_string().ends_with("/murk_tangle"))
+        .collect();
+    assert!(tangles.len() >= 4);
+    for t in &tangles {
+        assert!(
+            t.results[0]
+                .iter()
+                .all(|c| matches!(c.state.id(), "minecraft:cobweb" | "minecraft:dead_bush"))
+        );
+    }
+
+    // Lighting the Mirefen's shrine from the console: its lamp, then (after its `lit` lifts
+    // the gloom) every tangle; the village's lamp stays as it is.
+    let mut s = loaded(&c);
+    s.log.clear();
+    s.call(
+        "last_lamplighter:last_lamplighter/map/mirefen/marsh/area/wayshrine/kindle",
+        None,
+    );
+    s.run_ticks(40);
+    let done = placed(&mut s);
+    let names = super::names::Names::new("last_lamplighter");
+    let changed_to = |sw: &crate::swaps::Swap| -> Vec<String> {
+        let v = (0..sw.variants)
+            .find(|&v| sw.result_of[v] != sw.result_of[sw.initial])
+            .expect("a variant that looks different");
+        sw.pieces()
+            .iter()
+            .map(|p| super::reactive::template_id(&names, sw, sw.result_of[v], p).to_string())
+            .collect()
+    };
+    let lamp = changed_to(swap("mirefen/marsh/area/wayshrine/plaza/group/lamp"));
+    assert!(lamp.iter().all(|i| done.contains(i)), "{done:?}");
+    for t in &tangles {
+        for id in changed_to(t) {
+            assert!(done.contains(&id), "{} not placed: {done:?}", t.path);
+        }
+    }
+    assert!(
+        !done.iter().any(|i| i.contains("village_square")),
+        "{done:?}"
     );
 }

@@ -172,6 +172,12 @@ component wayshrine(lit: bool = false) {
             player.actionbar("The wick is cold. It needs a flame the Murk can't drown.");
             return;
         }
+        kindle();
+    }
+
+    // Lights the shrine (`try_light` checks the player brought the flame first). The lamp's
+    // blocks swap from the soul lantern to the lit one as `burning` changes.
+    pub fn kindle() {
         burning = true;
         sound(lamp, "block.fire.ambient");
         particles(lamp, "flame", count: 40, spread: 1.5);
@@ -217,6 +223,28 @@ component murk_shade(
             shade.show_name(true_name);
         } else {
             shade.show_name("Murk Shade");
+        }
+    }
+}
+
+// Murk-choked reeds: cobwebs and dead bushes while the gloom lies on the land, flowers once it
+// lifts. `gloom` is read in `build`, so where it depends on runtime state the compiler builds
+// both looks and swaps the blocks when it changes. Both looks make the same random draws, so
+// the flowers grow exactly where the cobwebs were.
+component murk_tangle(size: int = 4~6) -> Prop {
+    fn build(box: Box) {
+        for x in 0..size {
+            for z in 0..size {
+                let here = chance(0.45);
+                let kind = 0~2;
+                if here {
+                    if gloom > 0.5 {
+                        box.set(x, 0, z, if kind == 0 { "cobweb" } else { "dead_bush" });
+                    } else {
+                        box.set(x, 0, z, if kind == 0 { "blue_orchid" } else { "lily_of_the_valley" });
+                    }
+                }
+            }
         }
     }
 }
@@ -513,8 +541,11 @@ component hall_floor(size: Size = 21x15, height: int = 10, pillars: Size = 2x3,
             for z in 0..d {
                 let edge = x == 0 || z == 0 || x == w - 1 || z == d - 1;
                 box.set(x, -1, z, if edge { palette.trim } else { palette.floor });
-                if flooded && !edge {
-                    box.set(x, 0, z, "water");
+                // Flooded, a low wall round the edge holds the water (still water: every water
+                // block has water or a solid block beside and below it, so it never flows).
+                // Draining swaps both away, and the floor is level again.
+                if flooded {
+                    box.set(x, 0, z, if edge { palette.wall } else { "water" });
                 }
             }
         }

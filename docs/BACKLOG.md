@@ -24,9 +24,12 @@ it came from. Remove items when they're done (the commit message says so).
   has no mark.
 
 ## Reactive blocks
-- Blocks in reactive cases keep their initial look (warned). Needed for: the beacon and wayshrine
-  lamps lighting up, gloom lifting, the Underdelve hall draining. Plan: per-chunk "diff" structure
-  templates placed with `/place template` when the state flips (`docs/research/rpg-runtime.md` §4).
+- Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:
+  - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,
+    change only with the outermost one (warned); needs variants per combination of switches.
+  - reads that aren't true/false (an `int` state with a few values) don't make build variants.
+  - play-test with a client: a chunk visible before its markers load (old blocks for up to a
+    second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
 - Underground areas (the Underdelve): 3D carving for tunnels and halls inside the mountain,

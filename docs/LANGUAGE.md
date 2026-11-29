@@ -382,9 +382,10 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   once per possible value and swaps blocks or entities when the state changes. Limits:
   - only state with a few values (bools, enums, small int ranges) can drive it;
   - terrain *shape* is never reactive; decor, light, water, blocks inside sites, entities and spawners can be;
-  - the compiler reports each swap's size and errors over a budget.
-  Research says the swaps can be cheap: one "diff" structure template per chunk per state,
-  placed when the chunk loads (`docs/research/rpg-runtime.md` §4, timing still to test).
+  - the compiler reports each swap's size (a warning over 10 000 blocks, an error over 100 000).
+  Blocks swap through one "diff" structure template per chunk per distinct look, placed when
+  the state changes, or when the chunk loads if it wasn't loaded (docs/SCRIPT.md, "Reactive
+  blocks"). Blocks of an `{% if %}` inside another change only with the outer one, for now.
 
 ## 10. The script language
 

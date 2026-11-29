@@ -19,9 +19,11 @@ component reactive_probe() {
             {% else %}
             <wolf name="Probe Wolf" ai={false}/>
             {% endif %}
-            // State: the fox comes and goes with every toggle.
+            // State: the fox comes and goes with every toggle, and a glowstone with it (blocks
+            // and entities of one `{% if %}` change together).
             {% if lit %}
             <fox name="Probe Fox" ai={false}/>
+            <glowstone/>
             {% endif %}
             // A trader: clicked on directly (no click box), so the trade screen opens.
             <villager name="Trader" profession="toolsmith" ai={false} invulnerable on:talk={hello}>

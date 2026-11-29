@@ -289,10 +289,12 @@ The tools:
 `strict` (since 25w02a) skips block and shape updates. It is faster and keeps water and gravel frozen, but it can leave
 split doors and unconnected fences (`minecraft-tech.md` 15.7).
 
-**Recommendation: per-chunk "diff" templates.**
+**Recommendation: per-chunk "diff" templates.** (Built, 2026-11-29: docs/SCRIPT.md "Reactive blocks". What was
+checked against the 26.3 jar and the server is in `minecraft-tech.md` §24.)
 - A structure template only contains the blocks listed in its `blocks` array. **Positions not listed are left
-  untouched** (that is what `structure_void` means in a saved structure) [CODE-MEMORY; consistent with the format
-  in `minecraft-tech.md` section 6]. The compiler builds a reactive subtree in both states, diffs them, and writes
+  untouched** (that is what `structure_void` means in a saved structure) [**JAR, 2026-11-29**: `placeInWorld`
+  iterates the block list only and `/place template` sets no bounding box; listed air is placed; SERVER: the tiny
+  map's cobweb turns to air]. The compiler builds a reactive subtree in both states, diffs them, and writes
   only the changed blocks (including air, where something disappears) into the template. The cost then scales with what
   changes, not with the area.
 - Split each reactive swap into **one template per chunk column** (16x16 footprint) per state. `place template`
@@ -303,9 +305,12 @@ split doors and unconnected fences (`minecraft-tech.md` 15.7).
   Markers are only in `@e` while their chunk is loaded, so far-away chunks update when a player comes near.
   Players do not see an unloaded chunk anyway. **UNVERIFIED:** whether entities load at the same chunk level as blocks
   (whether a chunk can be visible to a player while its markers are not yet loaded).
+  (Built as a marker per (unit, chunk) with its applied variant in a score, but polled only while a unit is
+  pending, every 20 ticks, not every tick.)
 - Template size: the 48x48x48 limit is the structure-block UI's, and no size limit for `/place template` was found.
-  Per-chunk pieces stay small anyway. **UNVERIFIED:** whether `place template` is subject to
-  `max_block_modifications` (probably not; test with a >32768-block template).
+  Per-chunk pieces stay small anyway. `place template` is **not** subject to `max_block_modifications` [JAR: no
+  such check in `PlaceCommand.placeTemplate`]. It needs every chunk from `pos` to `pos + size` (one past the far
+  corner) loaded, so a piece reaching its chunk's last column needs the next chunk too [JAR].
 - `.nbt` files must use `DataVersion` 5023 and the `id`/`properties` palette (`minecraft-tech.md` section 6).
 
 **`/clone` from a hidden copy** works too, but it doubles the blocks the generator writes. It also needs the source

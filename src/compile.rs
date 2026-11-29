@@ -51,6 +51,8 @@ pub struct BuildReport {
     pub sites: Vec<Site>,
     /// Placed elements with an `#id`, in tree order: the id and the box (min, max inclusive).
     pub ids: Vec<(String, BlockPos, BlockPos)>,
+    /// What each reactive unit changes at runtime (docs/SCRIPT.md, "Reactive blocks").
+    pub swaps: Vec<crate::swaps::SwapReport>,
 }
 
 /// A building or village, for `rmlc render`'s close-ups.
@@ -179,6 +181,7 @@ impl BuildReport {
             var_objective: script.var_objective.clone(),
             sites: sites(layout),
             ids: id_boxes(layout),
+            swaps: r.swaps.iter().map(crate::swaps::SwapReport::new).collect(),
         }
     }
 
@@ -295,6 +298,16 @@ impl BuildReport {
                 hi.z - lo.z
             );
         }
+        // `SWAP_<i>`: a reactive unit's path, the first position it changes and that block in
+        // each result, for the smoke test's `{swap:<path suffix>}`.
+        let _ = writeln!(s, "SWAPS={}", self.swaps.len());
+        for (i, w) in self.swaps.iter().enumerate() {
+            text(&mut s, &format!("SWAP_{i}"), &w.path);
+            if let Some((p, states)) = &w.probe {
+                pos(&mut s, &format!("SWAP_{i}_AT"), *p);
+                text(&mut s, &format!("SWAP_{i}_STATES"), &states.join(" "));
+            }
+        }
         s
     }
 
@@ -324,6 +337,13 @@ impl BuildReport {
             count(DrawnKind::Entity),
             count(DrawnKind::Marker)
         );
+        for w in &self.swaps {
+            let _ = writeln!(
+                s,
+                "  reactive {} {}: {} variant(s), {} look(s), {} block(s) in {} chunk(s), {} template(s)",
+                w.kind, w.path, w.variants, w.results, w.blocks, w.chunks, w.templates
+            );
+        }
         s
     }
 }
@@ -335,6 +355,8 @@ pub struct Compiled {
     pub level: crate::world::LevelSettings,
     pub pack: crate::datapack::Datapack,
     pub report: BuildReport,
+    /// What reactive units change at runtime (their templates are in `pack`).
+    pub swaps: Vec<crate::swaps::Swap>,
     /// Warnings from every stage.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -522,8 +544,10 @@ fn compile_on(
         &script.interactions,
         &script.entity_tags,
         &script.riders,
+        &switches,
     );
     diags.extend(r.diagnostics.iter().cloned());
+    diags.extend(crate::swaps::budget(&r.swaps));
     if errors(&diags) {
         return Err(diags);
     }
@@ -540,11 +564,47 @@ fn compile_on(
             return Err(diags);
         }
     }
+    // Reactive blocks: the templates and the sweeps placing them (units whose state the
+    // scripts watch, i.e. those with an update).
+    let names = crate::script::names::Names::new(&ns);
+    let live: Vec<&crate::swaps::Swap> = r
+        .swaps
+        .iter()
+        .filter(|s| {
+            pack.has_function(&names.id(&format!(
+                "{}.update",
+                crate::script::names::fn_path(&s.path)
+            )))
+        })
+        .collect();
+    for (f_id, f) in crate::script::reactive::swap_functions(&names, &live) {
+        pack.add_function(f_id, f);
+    }
+    for s in &live {
+        for piece in s.pieces() {
+            for res in 0..s.results.len() {
+                match s.template(&piece, res) {
+                    Ok(t) => pack.add_structure(
+                        crate::script::reactive::template_id(&names, s, res, &piece),
+                        t,
+                    ),
+                    Err(e) => diags.push(Diagnostic::error(
+                        s.span,
+                        format!("can't write a reactive change of this to a template: {e}"),
+                    )),
+                }
+            }
+        }
+    }
+    if errors(&diags) {
+        return Err(diags);
+    }
     Ok(Compiled {
         world: r.world,
         level: r.level,
         pack,
         report,
+        swaps: r.swaps,
         diagnostics: diags,
     })
 }

@@ -36,6 +36,11 @@ component mirefen() {
             <glowcap_patch side={"left" | "right"}/>
         {% endfor %}
 
+        // Cobwebs and dead reeds by the boardwalk; flowers once the gloom lifts.
+        {% for i in 0..4~6 %}
+            <murk_tangle side={"left" | "right"}/>
+        {% endfor %}
+
         <ruined_chapel side="left" style={ruined}>
             <murk_shade count={3} respawn={45s}/>
             // An item on the ground needs a <pickup>; the altar marks `altar`.

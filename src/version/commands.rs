@@ -136,6 +136,11 @@ pub fn compare(a: &str, a_obj: &str, cmp: &str, b: &str, b_obj: &str) -> String 
     format!("if score {a} {a_obj} {cmp} {b} {b_obj}")
 }
 
+/// `unless score a obj <cmp> b obj`.
+pub fn not_compare(a: &str, a_obj: &str, cmp: &str, b: &str, b_obj: &str) -> String {
+    format!("unless score {a} {a_obj} {cmp} {b} {b_obj}")
+}
+
 /// `execute store success score holder obj <conditions>`: 1 if every condition holds, else 0.
 pub fn store_success(holder: &str, obj: &str, conditions: &str) -> String {
     format!("execute store success score {holder} {obj} {conditions}")

@@ -51,6 +51,11 @@ execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state = #t
 execute unless score #tiny_hollow/map/first_light.done tiny_hollow.state = #tiny_hollow/map/first_light.done tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.done tiny_hollow.state 0
 execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state = #tiny_hollow/map/first_light/step.done tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light/step.done tiny_hollow.state 0
 function tiny_hollow:tiny_hollow/map/first_light.check
+# Reactive `{% if %}`s and builds: the case or variant shown (set on first load only), then any change.
+execute unless score #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state = #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state run scoreboard players set #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state 0
+function tiny_hollow:tiny_hollow/map/garden/area/if.update
+execute unless score #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state run scoreboard players set #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state 0
+function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.update
 === data/tiny_hollow/function/quests/journal/check.mcfunction
 # As a player: exactly one quest journal (docs/SCRIPT.md, "Quests").
 # A spent copy outside the hands (moved before the swap) is replaced too.
@@ -88,6 +93,11 @@ execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 
 execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run tellraw @s ["",{"text":"  [x] Light the lamp in the garden.","color":"gray"}]
 execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run tellraw @s "  [ ] Light the lamp in the garden."
 return 1
+=== data/tiny_hollow/function/sys/reactive/retry.mcfunction
+# Reactive `{% if %}`s and builds whose entities or blocks wait for their chunks to load.
+execute if score #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/garden/area/if.blocks
+execute if score #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.blocks
+return 1
 === data/tiny_hollow/function/tick.mcfunction
 # Runs every tick (#minecraft:tick). Cheap: one selector over online players.
 execute as @a[tag=!tiny_hollow.placed] run function tiny_hollow:player/place
@@ -101,6 +111,8 @@ execute as @a if items entity @s weapon.* *[minecraft:custom_data~{rml:{journal:
 # lamp_lit = true;  (map.rml:86)
 scoreboard players set #tiny_hollow.lamp_lit tiny_hollow.state 1
 function tiny_hollow:tiny_hollow/map/first_light.check
+function tiny_hollow:tiny_hollow/map/garden/area/if.update
+function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.update
 # party.say("The lamp catches.");  (map.rml:87)
 tellraw @a "The lamp catches."
 return 1
@@ -142,9 +154,77 @@ tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Done: ","color"
 # The next step may already hold; the quest may be done.
 function tiny_hollow:tiny_hollow/map/first_light.check
 return 1
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/if.blocks.mcfunction
+# Reactive blocks: every loaded chunk of tiny_hollow/map/garden/area/if shows the variant in #blocks (1 blocks in 1 chunks).
+scoreboard players set #tiny_hollow/map/garden/area/if.left tiny_hollow.state 1
+execute as @e[type=minecraft:marker,tag=tiny_hollow.swap.tiny_hollow.map.garden.area.if] run function tiny_hollow:tiny_hollow/map/garden/area/if.chunk
+# A chunk not loaded yet: try again later.
+execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches 1.. run scoreboard players set #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state 1
+execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches 1.. run schedule function tiny_hollow:sys/reactive/retry 20t replace
+execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches ..0 run scoreboard players set #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state 0
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/if.c0_0.mcfunction
+# Reactive blocks of tiny_hollow/map/garden/area/if in chunk c0_0 (1 blocks at 12 66 0).
+execute if score #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state matches 0 run place template tiny_hollow:swap/tiny_hollow/map/garden/area/if/0.c0_0 12 66 0 none none 1 0 strict
+execute if score #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state matches 1 run place template tiny_hollow:swap/tiny_hollow/map/garden/area/if/1.c0_0 12 66 0 none none 1 0 strict
+scoreboard players operation @s tiny_hollow.state = #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state
+scoreboard players remove #tiny_hollow/map/garden/area/if.left tiny_hollow.state 1
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/if.chunk.mcfunction
+# As a marker of a chunk this unit changes (a marker seen for the first time shows the initial variant).
+execute unless score @s tiny_hollow.state = @s tiny_hollow.state run scoreboard players set @s tiny_hollow.state 0
+execute if score @s tiny_hollow.state = #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state run scoreboard players remove #tiny_hollow/map/garden/area/if.left tiny_hollow.state 1
+execute if score @s tiny_hollow.state = #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state run return 1
+execute if entity @s[tag=tiny_hollow.swap.tiny_hollow.map.garden.area.if.c0_0] run return run function tiny_hollow:tiny_hollow/map/garden/area/if.c0_0
+return 0
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/if.place.mcfunction
+# Reactive blocks: the variant in #want shows from now on, chunk by chunk.
+scoreboard players operation #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state = #tiny_hollow/map/garden/area/if.want tiny_hollow.state
+return run function tiny_hollow:tiny_hollow/map/garden/area/if.blocks
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/if.update.mcfunction
+# Reactive `{% if %}` (map.rml:33): which case shows; its blocks change chunk by chunk, its entities once their chunks are loaded.
+scoreboard players set #tiny_hollow/map/garden/area/if.want tiny_hollow.state 1
+scoreboard players set #t0 tiny_hollow.var 80
+execute if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 run scoreboard players set #t0 tiny_hollow.var 0
+execute if score #t0 tiny_hollow.var matches 51.. run scoreboard players set #tiny_hollow/map/garden/area/if.want tiny_hollow.state 0
+execute unless score #tiny_hollow/map/garden/area/if.want tiny_hollow.state = #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state run function tiny_hollow:tiny_hollow/map/garden/area/if.place
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.blocks.mcfunction
+# Reactive blocks: every loaded chunk of tiny_hollow/map/garden/area/lamp_post shows the variant in #blocks (1 blocks in 1 chunks).
+scoreboard players set #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state 1
+execute as @e[type=minecraft:marker,tag=tiny_hollow.swap.tiny_hollow.map.garden.area.lamp_post] run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.chunk
+# A chunk not loaded yet: try again later.
+execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches 1.. run scoreboard players set #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state 1
+execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches 1.. run schedule function tiny_hollow:sys/reactive/retry 20t replace
+execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches ..0 run scoreboard players set #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state 0
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.c0_0.mcfunction
+# Reactive blocks of tiny_hollow/map/garden/area/lamp_post in chunk c0_0 (1 blocks at 7 70 11).
+execute if score #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state matches 0 run place template tiny_hollow:swap/tiny_hollow/map/garden/area/lamp_post/0.c0_0 7 70 11 none none 1 0 strict
+execute if score #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state matches 1 run place template tiny_hollow:swap/tiny_hollow/map/garden/area/lamp_post/1.c0_0 7 70 11 none none 1 0 strict
+scoreboard players operation @s tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state
+scoreboard players remove #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state 1
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.chunk.mcfunction
+# As a marker of a chunk this unit changes (a marker seen for the first time shows the initial variant).
+execute unless score @s tiny_hollow.state = @s tiny_hollow.state run scoreboard players set @s tiny_hollow.state 0
+execute if score @s tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state run scoreboard players remove #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state 1
+execute if score @s tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state run return 1
+execute if entity @s[tag=tiny_hollow.swap.tiny_hollow.map.garden.area.lamp_post.c0_0] run return run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.c0_0
+return 0
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.click.mcfunction
 # A player right-clicked <lamp_post> (map.rml:65); runs as that player.
 advancement revoke @s only tiny_hollow:tiny_hollow/map/garden/area/lamp_post
 # on:use={light}  (map.rml:65)
 function tiny_hollow:tiny_hollow/light
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.place.mcfunction
+# Reactive blocks: the variant in #want shows from now on, chunk by chunk.
+scoreboard players operation #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state
+return run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.blocks
+=== data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.update.mcfunction
+# Reactive build (map.rml:65): which variant shows (bit i: read i); its blocks change chunk by chunk.
+scoreboard players set #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state 0
+execute if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 run scoreboard players add #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state 1
+execute unless score #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.place
 return 1

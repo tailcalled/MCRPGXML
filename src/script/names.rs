@@ -143,6 +143,12 @@ impl Names {
         format!("{}.case.{}", self.ns, tag_safe(switch_fn_path))
     }
 
+    /// The tag on the markers of a reactive unit whose blocks change (one per chunk it
+    /// changes; each also carries `<this tag>.c<x>_<z>`): `<ns>.swap.<unit path with dots>`.
+    pub fn swap_tag(&self, unit_fn_path: &str) -> String {
+        format!("{}.swap.{}", self.ns, tag_safe(unit_fn_path))
+    }
+
     /// Where a call of a waiting function receives its argument for param `name` (the
     /// param's own score is the running call's, which another call may be using).
     pub fn arg(&self, fn_path: &str, name: &str) -> Holder {

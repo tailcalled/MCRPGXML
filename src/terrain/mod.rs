@@ -109,6 +109,13 @@ fn splits(p: &Placed<'_>) -> bool {
     }
 }
 
+/// Whether a node that doesn't split moves as one piece: a leaf, a container with something
+/// in it, or a reactive `{% if %}` whose initial case is empty (its other cases appear in its
+/// room at runtime, so the room must stand on the ground too).
+fn rigid(p: &Placed<'_>) -> bool {
+    p.thing.is_leaf() || !p.children.is_empty() || p.inst.kind == Kind::Switch
+}
+
 /// The rigid pieces of a placed tree, in tree order.
 pub fn units<'a, 't>(p: &'a Placed<'t>) -> Vec<&'a Placed<'t>> {
     let mut out = Vec::new();
@@ -117,7 +124,7 @@ pub fn units<'a, 't>(p: &'a Placed<'t>) -> Vec<&'a Placed<'t>> {
             for c in &p.children {
                 walk(c, out);
             }
-        } else if p.thing.is_leaf() || !p.children.is_empty() {
+        } else if rigid(p) {
             out.push(p);
         }
     }
@@ -209,7 +216,7 @@ fn apply(p: &mut Placed<'_>, shifts: &[i32], k: &mut usize) {
         for c in &mut p.children {
             apply(c, shifts, k);
         }
-    } else if p.thing.is_leaf() || !p.children.is_empty() {
+    } else if rigid(p) {
         let s = shifts.get(*k).copied().unwrap_or(0);
         *k += 1;
         shift(p, s);

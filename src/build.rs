@@ -10,9 +10,10 @@
 //! properties read runtime state may build differently in another state. For every boolean
 //! read (initially `true` or `false`; at most [`MAX_VARIANT_READS`] of them), the build runs
 //! once per combination, and [`Builds::extent`] is the union of all their bounding boxes, so
-//! layout reserves room for every variant. The box kept is the initial one (realize draws only
-//! the initial state). Builds inside every case of a reactive `{% if %}` run too, so layout can
-//! measure each case.
+//! layout reserves room for every variant. The box kept is the initial one; every variant's box
+//! is kept too ([`Builds::variants`]), so realize can draw each and diff it against the initial
+//! world (reactive blocks, docs/SCRIPT.md). Builds inside every case of a reactive `{% if %}`
+//! run too, so layout can measure each case.
 
 use std::collections::BTreeMap;
 
@@ -35,10 +36,23 @@ pub struct Builds {
     /// For reactive builds: the union of every variant's bounds (min, max), when it is larger
     /// than the initial box's.
     pub reserved: BTreeMap<Path, (BoxPos, BoxPos)>,
+    /// For reactive builds: the box of every combination of their runtime true/false reads.
+    pub variants: BTreeMap<Path, Variants>,
     pub diagnostics: Vec<Diagnostic>,
     /// The shuffle bags after the stage, for the builds layout runs later (attachments at a
     /// building's marks: [`attachment_builder`]).
     pub bags: Option<Bags>,
+}
+
+/// A reactive build in every state it can be in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Variants {
+    /// The runtime true/false values it reads (sorted; at most [`MAX_VARIANT_READS`]).
+    pub reads: Vec<Read>,
+    /// One box per combination: bit `i` of the index is the value of `reads[i]`.
+    pub boxes: Vec<BuildBox>,
+    /// The combination of the initial state.
+    pub initial: usize,
 }
 
 /// Runs attachments' builds during layout, at their marks (`box.size`, `box.height`...),
@@ -92,11 +106,14 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
             out.diagnostics.extend(diags);
             if let Some(before) = before {
                 let after = builder.snapshot();
-                let ext =
+                let (ext, variants) =
                     variant_extent(&mut builder, n, initial, &bx, &before, &mut out.diagnostics);
                 builder.restore(after);
                 if let Some(ext) = ext {
                     out.reserved.insert(n.path.clone(), ext);
+                }
+                if let Some(v) = variants {
+                    out.variants.insert(n.path.clone(), v);
                 }
             }
             out.boxes.insert(n.path.clone(), bx);
@@ -124,10 +141,10 @@ fn bool_reads(inst: &Instance, initial: &Initial) -> Vec<Read> {
     reads
 }
 
-/// Runs the other variants of a reactive build: the union of all bounds, if it is larger
-/// than the initial box's. Only the initial run reports errors (the variants only measure).
-/// Each variant starts from `before`, the bags the initial run started from, so it makes the
-/// same random draws (the caller restores the bags afterwards).
+/// Runs every variant of a reactive build: the union of all bounds, if it is larger than the
+/// initial box's, and every variant's box. Only the initial run reports errors (the variants
+/// only measure). Each variant starts from `before`, the bags the initial run started from, so
+/// it makes the same random draws (the caller restores the bags afterwards).
 fn variant_extent(
     builder: &mut Builder<'_>,
     inst: &Instance,
@@ -135,10 +152,10 @@ fn variant_extent(
     first: &BuildBox,
     before: &Bags,
     diags: &mut Vec<Diagnostic>,
-) -> Option<(BoxPos, BoxPos)> {
+) -> (Option<(BoxPos, BoxPos)>, Option<Variants>) {
     let mut reads = bool_reads(inst, initial);
     if reads.is_empty() {
-        return None;
+        return (None, None);
     }
     if reads.len() > MAX_VARIANT_READS {
         diags.push(
@@ -154,6 +171,13 @@ fn variant_extent(
         reads.truncate(MAX_VARIANT_READS);
     }
     let mut ext = first.bounds();
+    let mut boxes = Vec::new();
+    let mut init = 0;
+    for (i, r) in reads.iter().enumerate() {
+        if matches!(initial.lookup(r), Some(Value::Bool(true))) {
+            init |= 1 << i;
+        }
+    }
     for combo in 0u32..(1 << reads.len()) {
         let set = |r: &Read| {
             reads
@@ -171,8 +195,14 @@ fn variant_extent(
             )),
             (a, b) => a.or(b),
         };
+        boxes.push(bx);
     }
-    ext.filter(|e| Some(*e) != first.bounds())
+    let variants = Variants {
+        reads,
+        boxes,
+        initial: init,
+    };
+    (ext.filter(|e| Some(*e) != first.bounds()), Some(variants))
 }
 
 #[cfg(test)]
