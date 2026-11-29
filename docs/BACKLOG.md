@@ -80,6 +80,15 @@ it came from. Remove items when they're done (the commit message says so).
   (and check other examples for the same assumption).
 
 ## Layout
+- **`<turn dir="left|right" angle={90}/>`** (user idea, 2026-11-29; agreed in principle): changes the
+  route's heading for everything after it (between areas, or between sites in an area's route), with
+  a natural curve; zero size otherwise. Allows switchbacks, a road curling round a lake, maps that
+  come back toward their start (today the route only bends ~30° and always heads one way).
+  Self-intersection is checked after layout (two legs' corridors, side lanes and terrain margins
+  must not overlap; parallel legs need terrain between them). **The error draws an ASCII sketch of
+  the route** with the overlap marked and says how much is missing ("make the road before the turn
+  12 blocks longer, or turn the other way"). Terrain follows automatically (edges along each leg's
+  outer side, a ridge or scenery between parallel legs). Do it together with asymmetric widths.
 - **Areas are symmetric around the road** (user: Emberwick has lots of empty space to the left):
   `route.rs` sets `half = max(left depth, right depth)` for both sides, so the village's ~70-block
   depth on one side gives the other side 70 blocks too. Give the two sides independent widths;
