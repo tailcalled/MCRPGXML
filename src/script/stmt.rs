@@ -499,6 +499,9 @@ impl<'g, 'a> Gen<'g, 'a> {
             return false;
         };
         let Some(info) = self.c.ck.table(self.decl.file).calls.get(&e.id).cloned() else {
+            // The checker couldn't resolve it (a member of a placeholder): never drop it silently.
+            let shown = format!("`{}`", self.c.src(callee.span));
+            self.skip(f, &Unsup::new(callee.span, shown));
             return false;
         };
         match &info.target {
@@ -1389,6 +1392,19 @@ impl<'g, 'a> Gen<'g, 'a> {
                 Ok(())
             }
             "Entity.show_name" => {
+                if let EntRef::One(p) | EntRef::Many(p, _) = r
+                    && self.c.invisible(p)
+                {
+                    self.c.warn(
+                        span,
+                        "this mob is invisible, so its name never shows".into(),
+                        Some(
+                            "the game hides the name tag of an invisible mob; drop the \
+                             `invisibility` effect to show it"
+                                .into(),
+                        ),
+                    );
+                }
                 let pieces = self.c.text(&lx!(self), need(0, "name")?)?;
                 let t = Piece::plain(&pieces)
                     .ok_or_else(|| Unsup::new(span, "a name with runtime values in it"))?;

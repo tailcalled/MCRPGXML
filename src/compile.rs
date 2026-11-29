@@ -49,6 +49,8 @@ pub struct BuildReport {
     /// Buildings and villages (clusters), for close-up renders: a name, the box (the
     /// building's footprint from its foundation's top to its roof), and its floor's y.
     pub sites: Vec<Site>,
+    /// Placed elements with an `#id`, in tree order: the id and the box (min, max inclusive).
+    pub ids: Vec<(String, BlockPos, BlockPos)>,
 }
 
 /// A building or village, for `rmlc render`'s close-ups.
@@ -86,6 +88,19 @@ fn sites(layout: &Layout<'_>) -> Vec<Site> {
                 }
             }
             _ => {}
+        }
+    }
+    out
+}
+
+/// The boxes of placed elements with an `#id` (the first placement of each id).
+fn id_boxes(layout: &Layout<'_>) -> Vec<(String, BlockPos, BlockPos)> {
+    let mut out: Vec<(String, BlockPos, BlockPos)> = Vec::new();
+    for p in layout.root.walk() {
+        if let Some(id) = &p.inst.id
+            && !out.iter().any(|(i, _, _)| i == id)
+        {
+            out.push((id.clone(), p.min, p.max()));
         }
     }
     out
@@ -163,6 +178,7 @@ impl BuildReport {
             state_objective: script.state_objective.clone(),
             var_objective: script.var_objective.clone(),
             sites: sites(layout),
+            ids: id_boxes(layout),
         }
     }
 
@@ -265,6 +281,20 @@ impl BuildReport {
         let steps: Vec<&str> = self.steps.iter().map(|(_, h)| h.as_str()).collect();
         text(&mut s, "STEP_HOLDERS", &steps.join(","));
         let _ = writeln!(s, "AREAS={}", self.areas.len());
+        // `BOX_<id>`: an `#id`'d element's box as selector arguments (`x=..,dx=..`), for the
+        // smoke test's `{box:<id>}`.
+        for (id, lo, hi) in &self.ids {
+            let _ = writeln!(
+                s,
+                "BOX_{id}='x={},y={},z={},dx={},dy={},dz={}'",
+                lo.x,
+                lo.y,
+                lo.z,
+                hi.x - lo.x,
+                hi.y - lo.y,
+                hi.z - lo.z
+            );
+        }
         s
     }
 

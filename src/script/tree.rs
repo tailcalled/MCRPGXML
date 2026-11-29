@@ -4,12 +4,14 @@
 //! Positions come from the layout (the initial world). A node that layout didn't place (a
 //! quest, a component around non-spatial things) takes its nearest placed ancestor's box.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::expand::value::Target;
 use crate::expand::{Instance, Kind, Path};
 use crate::layout::{Layout, Size3, Thing};
-use crate::world::BlockPos;
+use crate::structure::plan::Plan;
+use crate::world::{BlockPos, Turn};
 
 pub struct Tree<'t> {
     pub root: &'t Instance,
@@ -26,6 +28,8 @@ pub struct Tree<'t> {
     pub roads: BTreeMap<Path, Vec<BlockPos>>,
     /// Whether layout placed the node as a leaf (block, build, entity, marker).
     pub leaves: BTreeMap<Path, Thing>,
+    /// Buildings' shells (`<building>/shell`): min corner, turn and plan (stairs, doors).
+    pub shells: BTreeMap<Path, (BlockPos, Turn, Rc<Plan>)>,
     pub spawn: BlockPos,
 }
 
@@ -40,6 +44,7 @@ impl<'t> Tree<'t> {
             boxes: BTreeMap::new(),
             roads: BTreeMap::new(),
             leaves: BTreeMap::new(),
+            shells: BTreeMap::new(),
             spawn: layout.spawn,
         };
         t.index(root, None);
@@ -65,6 +70,11 @@ impl<'t> Tree<'t> {
             }
             if p.thing.is_leaf() {
                 t.leaves.entry(p.path.clone()).or_insert(p.thing.clone());
+            }
+            if let Thing::Shell(plan) = &p.thing {
+                t.shells
+                    .entry(p.path.clone())
+                    .or_insert((p.min, p.turn, plan.clone()));
             }
         }
         t
@@ -235,6 +245,132 @@ impl<'t> Tree<'t> {
             cur = self.parent.get(&at).cloned();
         }
         self.spawn
+    }
+
+    /// The rooms (native `<room>`s with a box) at or under `p`, in tree order.
+    pub fn rooms_under(&self, p: &Path) -> Vec<Path> {
+        self.nodes
+            .range(p.clone()..)
+            .take_while(|(q, _)| q.0.starts_with(&p.0))
+            .filter(|(q, n)| n.kind == Kind::Native("room".into()) && self.boxes.contains_key(q))
+            .map(|(q, _)| q.clone())
+            .collect()
+    }
+
+    /// The shell of the building a node is in (or is): its plan, placement and floor 0's
+    /// stand level.
+    fn shell_of(&self, p: &Path) -> Option<&(BlockPos, Turn, Rc<Plan>)> {
+        let mut cur = Some(p.clone());
+        while let Some(c) = cur {
+            if let Some(s) = self.shells.get(&c.child("shell")) {
+                return Some(s);
+            }
+            cur = self.parent.get(&c).cloned();
+        }
+        None
+    }
+
+    /// World cells of a building that are no floor to stand on: stairs (their steps, and the
+    /// holes above them) and what lies outside the walls' outline (a round tower's corners).
+    fn shell_blocked(&self, shell: &(BlockPos, Turn, Rc<Plan>)) -> BTreeSet<(i32, i32)> {
+        let (min, turn, plan) = shell;
+        let (w, d) = plan.size;
+        let world = |x: i32, z: i32| {
+            let (cx, cz) = turn.cell(x, z, w, d);
+            (min.x + cx, min.z + cz)
+        };
+        let mut out = BTreeSet::new();
+        for x in 0..w {
+            for z in 0..d {
+                if !plan.is_inside(x, z) {
+                    out.insert(world(x, z));
+                }
+            }
+        }
+        for s in &plan.stairs {
+            for &(x, z) in s.steps.iter().chain(s.holes().iter()) {
+                out.insert(world(x, z));
+            }
+        }
+        out
+    }
+
+    /// A free cell to stand on in `rooms` (feet level, the cell's corner), nearest `near` (then
+    /// the smallest x, z): on the room's floor, not under a placed thing (a prop, a block, an
+    /// entity, a marker) at feet or head height, not on stairs. Only the lowest of the rooms
+    /// count (a building's ground floor). `None` when every cell is taken.
+    pub fn free_spot(&self, rooms: &[Path], near: [f64; 3]) -> Option<BlockPos> {
+        let boxed: Vec<(&Path, BlockPos, Size3)> = rooms
+            .iter()
+            .filter_map(|r| self.boxes.get(r).map(|(m, s)| (r, *m, *s)))
+            .collect();
+        let low = boxed.iter().map(|(_, m, _)| m.y).min()?;
+        let mut best: Option<((i64, i32, i32), BlockPos)> = None;
+        for (room, min, s) in boxed.iter().filter(|(_, m, _)| m.y == low) {
+            let blocked = self
+                .shell_of(room)
+                .map(|sh| self.shell_blocked(sh))
+                .unwrap_or_default();
+            let (x1, z1) = (min.x + s.w - 1, min.z + s.d - 1);
+            // Things standing in this room's space at feet or head height.
+            let things: Vec<(BlockPos, BlockPos)> = self
+                .leaves
+                .iter()
+                .filter(|(_, t)| !matches!(t, Thing::Shell(_) | Thing::Zone | Thing::Paving(_)))
+                .filter_map(|(q, _)| self.boxes.get(q))
+                .map(|(m, s)| (*m, m.offset(s.w - 1, s.h - 1, s.d - 1)))
+                .filter(|(lo, hi)| {
+                    lo.x <= x1
+                        && hi.x >= min.x
+                        && lo.z <= z1
+                        && hi.z >= min.z
+                        && lo.y <= min.y + 1
+                        && hi.y >= min.y
+                })
+                .collect();
+            for x in min.x..=x1 {
+                for z in min.z..=z1 {
+                    if blocked.contains(&(x, z))
+                        || things.iter().any(|(lo, hi)| {
+                            (lo.x..=hi.x).contains(&x) && (lo.z..=hi.z).contains(&z)
+                        })
+                    {
+                        continue;
+                    }
+                    let (dx, dz) = (f64::from(x) + 0.5 - near[0], f64::from(z) + 0.5 - near[2]);
+                    // Squared distance in hundredths of a block, to compare exactly.
+                    let key = (((dx * dx + dz * dz) * 100.0).round() as i64, x, z);
+                    if best.is_none_or(|(k, _)| key < k) {
+                        best = Some((key, BlockPos::new(x, min.y, z)));
+                    }
+                }
+            }
+        }
+        best.map(|(_, b)| b)
+    }
+
+    /// The cell just inside a building's front door, on its ground floor (layout keeps it
+    /// free), if `p` is or is in a building with an outside door.
+    pub fn door_spot(&self, p: &Path) -> Option<BlockPos> {
+        let (min, turn, plan) = self.shell_of(p)?;
+        let door = plan.floors.first()?.doors.iter().find(|d| d.exterior)?;
+        let (sx, sz) = door.dir.step();
+        let (w, d) = plan.size;
+        let (cx, cz) = turn.cell(door.x - sx, door.z - sz, w, d);
+        let (x, z) = (min.x + cx, min.z + cz);
+        // Feet level: the ground-floor room that holds the cell, else the shell's stand level.
+        let y = self
+            .boxes
+            .iter()
+            .filter(|(q, _)| {
+                self.node(q)
+                    .is_some_and(|n| n.kind == Kind::Native("room".into()))
+            })
+            .filter(|(_, (m, s))| (m.x..m.x + s.w).contains(&x) && (m.z..m.z + s.d).contains(&z))
+            .map(|(_, (m, _))| m.y)
+            .min()
+            .unwrap_or(min.y + 1 + plan.lift);
+        Some(BlockPos::new(x, y, z))
     }
 }
 

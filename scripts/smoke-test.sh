@@ -16,7 +16,8 @@
 #   --expect COND  an `execute` condition that must come true (repeatable), e.g.
 #                  'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1'
 # In --run and --expect, `{chest}` is the first container's position from the build report
-# (never a hardcoded coordinate), e.g. 'if items block {chest} container.* minecraft:emerald'.
+# (never a hardcoded coordinate), e.g. 'if items block {chest} container.* minecraft:emerald',
+# and `{box:ID}` the box of the element with `id="ID"`, e.g. 'if entity @e[{box:pips_house}]'.
 # The tiny map's check (light() sets the state and completes the quest step):
 #   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
 #       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
@@ -71,10 +72,18 @@ if [[ -z "${SERVER_DIR:-}" ]]; then
 fi
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
-# at_chest <text>: `{chest}` replaced by the first container's position (from the build report).
+# at_chest <text>: `{chest}` replaced by the first container's position, and `{box:ID}` by the
+# box of the element with `id="ID"` as selector arguments (`x=..,y=..,z=..,dx=..,dy=..,dz=..`),
+# both from the build report.
 at_chest() {
     if [[ "$1" == *"{chest}"* && -z "${CHEST:-}" ]]; then fail "{chest} used, but the map has no container"; fi
-    printf '%s' "${1//\{chest\}/${CHEST:-}}"
+    local t="${1//\{chest\}/${CHEST:-}}"
+    while [[ "$t" =~ \{box:([A-Za-z0-9_]+)\} ]]; do
+        local id="${BASH_REMATCH[1]}" var="BOX_${BASH_REMATCH[1]}"
+        [[ -n "${!var:-}" ]] || fail "{box:$id} used, but the build report has no element with id=\"$id\""
+        t="${t//\{box:$id\}/${!var}}"
+    done
+    printf '%s' "$t"
 }
 
 [[ -f "$SERVER_DIR/server.jar" ]] || fail "missing $SERVER_DIR/server.jar (the user copies it in by hand)"

@@ -9,7 +9,7 @@ use super::spawners::SPAWNER_TICKS;
 use crate::check::check_str;
 use crate::compile::{Compiled, compile};
 use crate::syntax::diag::Severity;
-use crate::world::Entity;
+use crate::world::{BlockPos, Entity};
 
 fn build(src: &str) -> Compiled {
     let checked = check_str(src);
@@ -545,7 +545,8 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
         .filter(|&e| s.entities[e].1 && s.kinds[e].1.contains("Murk Shade"))
         .count();
     assert!(shades > 0, "the warden summons shades");
-    // It falls: the echo speaks four seconds later (its `choose` is another agent's).
+    // Alex lands the last blow: the echo speaks four seconds later, to them.
+    s.attackers.insert(boss, super::sim::Who::Player(0));
     s.health[boss] = 0.0;
     s.run_ticks(u64::from(WATCH_TICKS) + 100);
     assert!(
@@ -554,6 +555,49 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
             .any(|l| l.contains("You climbed all this way")),
         "{:?}",
         s.said()
+    );
+    // The echo's lines take a while; then Alex chooses the beacon.
+    let mut answered = false;
+    for _ in 0..60 {
+        s.run_ticks(20);
+        if s.answer(0, "Light the beacon.") {
+            answered = true;
+            break;
+        }
+    }
+    assert!(answered, "the beacon option is offered: {:?}", s.said());
+    s.run_ticks(20 * 15);
+    let beacon = "last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/beacon";
+    assert_eq!(
+        s.score(&format!("#{beacon}.burning"), &format!("{ns}.state")),
+        Some(1),
+        "lighthouse.light_beacon() calls the beacon's light()"
+    );
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("playsound minecraft:block.beacon.activate")),
+        "the beacon's sound"
+    );
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("particle minecraft:end_rod")),
+        "the beacon's particles"
+    );
+    // `emit ending(Ending.beacon)` reaches the map: the quest ends and the beacon titles show.
+    assert!(
+        s.said().iter().any(|l| l.contains("The Beacon Burns")),
+        "{:?}",
+        s.said()
+    );
+    assert!(!s.said().iter().any(|l| l.contains("The Bell Rings")));
+    assert_eq!(
+        s.score(
+            "#last_lamplighter/map/quest.ending_chosen",
+            &format!("{ns}.state")
+        ),
+        Some(1)
     );
 }
 
@@ -616,4 +660,199 @@ fn entity_probe_runs_like_the_smoke_test_expects() {
         s.all_tagged("entity_probe.frame").is_empty(),
         "no frame left"
     );
+}
+
+/// Checks and compiles a one-file program that imports the standard library.
+fn build_std(src: &str) -> Compiled {
+    let src = format!(
+        "import \"std/buildings.rml\";\nimport \"std/rooms.rml\";\nimport \"std/places.rml\";\n{src}"
+    );
+    let mut read = |p: &std::path::Path| {
+        if p == std::path::Path::new("main.rml") {
+            Ok(src.clone())
+        } else {
+            std::fs::read_to_string(p)
+        }
+    };
+    let checked = crate::check::check(crate::syntax::load_with(
+        std::path::Path::new("main.rml"),
+        &mut read,
+    ));
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    compile(&checked, 0).unwrap_or_else(|d| {
+        panic!(
+            "{}",
+            d.iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>()
+        )
+    })
+}
+
+/// The `tp @s x y z` positions the sim ran, in order.
+fn teleports(s: &Sim) -> Vec<[f64; 3]> {
+    s.log
+        .iter()
+        .filter(|l| l.contains(": tp @s "))
+        .map(|l| {
+            let w: Vec<f64> = l
+                .rsplit(' ')
+                .take(3)
+                .map(|n| n.parse::<f64>().unwrap())
+                .collect();
+            [w[2], w[1], w[0]]
+        })
+        .collect()
+}
+
+#[test]
+fn teleport_to_a_building_lands_on_a_free_floor_cell_inside_it() {
+    let c = build_std(&map(
+        "fn home() { cat.teleport_to(#home); }
+         fn tall() { cat.teleport_to(#tall); }
+         fn bed() { cat.teleport_to(#bed); }",
+        "<cat ref=\"cat\" name=\"C\" ai={false} invulnerable on:talk={home} on:use={tall}/>
+         <cottage id=\"home\"><villager name=\"P\" ai={false} invulnerable at=\"bed\"/></cottage>
+         <house id=\"tall\"><floor><room><barrel id=\"bed\" at=\"center\"/></room></floor><floor><room/></floor></house>
+         <lever on:use={bed}/>",
+    ));
+    let mut s = loaded(&c);
+    for ev in ["talk", "use"] {
+        for h in c.report.handlers.iter().filter(|h| h.event == ev) {
+            s.call(&h.function.to_string(), Some(0));
+        }
+    }
+    let tps = teleports(&s);
+    assert_eq!(tps.len(), 3, "{tps:?}");
+    let boxed = |id: &str| {
+        c.report
+            .ids
+            .iter()
+            .find(|(i, _, _)| i == id)
+            .map(|(_, lo, hi)| (*lo, *hi))
+            .unwrap()
+    };
+    let block = |p: BlockPos| c.world.block_state(c.world.get_block(p)).clone();
+    for (i, (id, at)) in [("home", tps[0]), ("tall", tps[1]), ("tall", tps[2])]
+        .into_iter()
+        .enumerate()
+    {
+        let (lo, hi) = boxed(id);
+        let b = BlockPos::new(at[0].floor() as i32, at[1] as i32, at[2].floor() as i32);
+        assert!(
+            (lo.x..=hi.x).contains(&b.x)
+                && (lo.y..=hi.y).contains(&b.y)
+                && (lo.z..=hi.z).contains(&b.z),
+            "teleport {i} to {b} is outside #{id} ({lo} .. {hi})"
+        );
+        assert!(block(b).is_air(), "feet at {b}: {:?}", block(b).id());
+        assert!(block(b.offset(0, 1, 0)).is_air(), "head at {b}");
+        assert!(!block(b.offset(0, -1, 0)).is_air(), "floor under {b}");
+    }
+    // Sent to a prop in a room: the free cell nearest it, not the prop's own cell.
+    let (prop, _) = boxed("bed");
+    let p = tps[2];
+    assert!(p[0].floor() as i32 != prop.x || p[2].floor() as i32 != prop.z);
+    assert!(
+        (p[0] - f64::from(prop.x)).abs() <= 2.0 && (p[2] - f64::from(prop.z)).abs() <= 2.0,
+        "{p:?} near {prop}"
+    );
+}
+
+#[test]
+fn party_any_near_holding_reveals_a_shades_name() {
+    let c = build(
+        &(map(
+            "fn reveal(shade: Entity) {
+        if party.any(near: shade, within: 10, holding: lens) {
+            shade.show_name(\"Agnes\");
+        } else {
+            shade.show_name(\"Shade\");
+        }
+    }",
+            "<spawner count={1}>
+            <zombie name=\"Shade\" silent tick={1s} on:tick={reveal}>
+                <gray_stained_glass slot=\"head\"/>
+            </zombie>
+         </spawner>",
+        ) + "component lens() { <amethyst_shard name=\"Lens\"/> }\n"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.run_ticks(u64::from(SPAWNER_TICKS) + 20);
+    let m = s.all_tagged("m.e.m.map.area.spawner.zombie")[0];
+    assert!(
+        s.kinds[m].1.contains("CustomName:\"Shade\""),
+        "{}",
+        s.kinds[m].1
+    );
+    // The player (in range: the sim ignores distance) takes the lens in hand.
+    s.give(0, "lens", 1);
+    s.run_ticks(20);
+    assert!(
+        s.kinds[m].1.contains("CustomName:\"Agnes\""),
+        "{}",
+        s.kinds[m].1
+    );
+    s.inventories[0].clear();
+    s.run_ticks(20);
+    assert!(
+        s.kinds[m].1.contains("CustomName:\"Shade\""),
+        "{}",
+        s.kinds[m].1
+    );
+}
+
+#[test]
+fn a_name_over_an_invisible_mob_is_a_warning() {
+    let c = build(&map(
+        "fn named(m: Entity) { m.show_name(\"N\"); }",
+        "<spawner count={1}>
+            <zombie name=\"Z\" effects={[effect(\"invisibility\", hidden: true)]} on:spawn={named}>
+                <gray_stained_glass slot=\"head\"/>
+            </zombie>
+         </spawner>",
+    ));
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("invisible, so its name never shows")),
+        "{:?}",
+        warnings(&c)
+    );
+}
+
+#[test]
+fn a_pub_fn_of_a_component_with_a_placeholder_root_is_called_through_its_ref() {
+    // `beacon_lamp` isn't defined: the component's kind is unknown, but its `pub fn` is known.
+    let c = build(
+        &(map(
+            "state lit: int = 0;
+    fn go() { beacon.light(); beacon.glimmer(); }",
+            "<great ref=\"beacon\"/>
+         <lever on:use={go}/>",
+        ) + "component great() {
+    <beacon_lamp size={3x3}/>
+    state burning: bool = false;
+    pub fn light() { burning = true; }
+}
+"),
+    );
+    // The unknown member is a warning (left out), never dropped silently.
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("`beacon.glimmer` isn't supported")),
+        "{:?}",
+        warnings(&c)
+    );
+    let mut s = loaded(&c);
+    let h = c.report.handlers.iter().find(|h| h.event == "use").unwrap();
+    s.call(&h.function.to_string(), Some(0));
+    assert_eq!(s.score("#m/map/area/beacon.burning", "m.state"), Some(1));
 }
