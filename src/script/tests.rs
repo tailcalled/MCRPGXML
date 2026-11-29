@@ -185,7 +185,7 @@ fn wait_resumes_later_as_the_player_who_started() {
         n = 1;
         wait 1s;
         n = 2;
-        player.actionbar(\"done\");
+        player?.actionbar(\"done\");
     }",
         "",
     ));
@@ -418,7 +418,7 @@ fn a_call_goes_on_without_its_player_when_they_leave() {
         "state n: int = 0;
     fn go() {
         wait 10t;
-        player.actionbar(\"still here\");
+        player?.actionbar(\"still here\");
         n += 1;
     }",
         "",

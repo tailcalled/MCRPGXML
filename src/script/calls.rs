@@ -258,7 +258,10 @@ impl<'a> Compiler<'a> {
                     }
                 }
             }
-            ExprKind::Paren(x) | ExprKind::Unary(_, x) | ExprKind::Member(x, _) => sub.push(x),
+            ExprKind::Paren(x)
+            | ExprKind::Opt(x)
+            | ExprKind::Unary(_, x)
+            | ExprKind::Member(x, _) => sub.push(x),
             ExprKind::Binary(_, a, b) => sub.extend([&**a, &**b]),
             ExprKind::If(c, a, b) => sub.extend([&**c, &**a, &**b]),
             ExprKind::Range { lo, hi, .. } => sub.extend([&**lo, &**hi]),

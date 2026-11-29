@@ -104,6 +104,33 @@ and `death` the attacker when it is a player (see Entities); nobody for `tick`, 
 
 Events *start* their handlers: the event (or `emit`, or `fork`) doesn't wait for them.
 
+Where `player` may be nobody the checker types it `Player?` (CHECKER.md, "Optional values"):
+the handlers above without a player, `hurt`/`death`, and anywhere after a wait (the player may
+have left), so an action on it is written `player?.give(x)`.
+
+## Optional values
+
+`src/script/lower.rs`, `src/script/stmt.rs`. The checker marks every member access or call that
+may not run (`FileTables::guarded`); for one, the compiler collects what it tests (the `x` of
+each `x?` before `.` or among the arguments, and the optional a read reads through) and
+lowers each to a presence test:
+- an `Entity?` (an id score): the selector finds it, `as @e[tag=<ns>.known] if score @s
+  <ns>.eid = <id>` (the same test that runs commands on it; id 0, none, matches nothing);
+- `player`: `if entity @s[type=minecraft:player]` (a frame resumed after its player left runs
+  as the marker, so this fails);
+- an optional number: its "set" score; `none`: never; anything else known at compile time:
+  always (a constant test is folded: never there skips the statement with a comment).
+
+A **call statement** (`by?.effect(...)`, `mark(by?)`) compiles like an `if` around it: the
+call goes into a block function run with `execute if <tests> run return run function ...`,
+so a call that waits still resumes the rest. A **value** (`by.health`, `player?.holds(x)`) is
+an optional number: its presence and its value. It works with `x ?? d` (an `if` of the
+two; no calls inside), `x == none` / `x != none`, `x == 3` (equal only when there), as a
+condition (`if by.alive`: present and true), and in a `let` (`let h = by.health;` keeps the
+value and a `<name>.set` score, saved on the frame like any local). Where the checker
+narrowed it, its value is used directly. Text, elements and lists that may be none at
+runtime aren't supported (a warning, like other unsupported values).
+
 ## Statements and continuations
 
 A function compiles to a tree of small functions in continuation-passing style. Every
@@ -820,7 +847,9 @@ console goes on without a choice.
   (first batch, ids, the param naming one mob, respawn, drops, removal with a reactive `{% if %}`),
   `spawn_near` with a runtime count, `ai`/`invulnerable` only as written and the NPC warning,
   `hurt`/`death` naming the attacker (`by`, `amount`, `player` as an attacking player, nobody
-  for a mob or no attacker), `teleport_to` with the click box and to a building (a free floor
+  for a mob or no attacker), optional values at runtime (`by?.effect`, `mark(by?)`, `by.health
+  ?? -1`, `if by.alive`, an optional `let`, an early `return`, with and without an attacker),
+  `teleport_to` with the click box and to a building (a free floor
   cell inside it, checked against the built world), `party.any(near:, within:, holding:)`
   revealing a shade's name, the invisible-name warning, `party.size()` and
   `set_max_health`, a `pub fn` called through a ref to a component with a placeholder root, the
@@ -1006,6 +1035,8 @@ console goes on without a choice.
       --expect 'if score #entity_probe.hurts entity_probe.state matches 1..' \
       --expect 'if score #entity_probe.low entity_probe.state matches 1' \
       --expect 'if score #entity_probe.deaths entity_probe.state matches 1' \
+      --expect 'if score #entity_probe.by_hp entity_probe.state matches -1' \
+      --expect 'if score #entity_probe.attributed entity_probe.state matches 0' \
       --expect 'if score #entity_probe.up entity_probe.state matches 0' \
       --expect 'if score #entity_probe.losses entity_probe.state matches 2' \
       --expect 'if score #entity_probe.births entity_probe.state matches 3..' \
@@ -1098,8 +1129,8 @@ console goes on without a choice.
    5-tick poll sees (several hits between polls are one, and `amount` is their total); `by` is
    `execute on attacker`, the last mob or player that hurt it (the game keeps that for a while,
    so a fall soon after a hit still names the hitter); `spawn` fires only for entities the
-   runtime makes (spawners, `spawn_near`), not the initial world's. `by` can only be compared
-   with `none` so far (the checker doesn't narrow `Entity?` after `if by != none`): should it?
+   runtime makes (spawners, `spawn_near`), not the initial world's. `by` is an optional value
+   (see Optional values): `by?.effect(...)`, `by.health ?? 0`, `if by != none { ... }`.
 9. **Drops**: `share="each"` drops one item per player within 32 blocks, each only its player
    can pick up; `share="one"` a single item. Mobs with `<drop>`s lose their vanilla loot.
 10. **`spawn_near`'s mobs** belong to no spawner, so nothing removes them (a reactive `{% if %}`

@@ -144,13 +144,40 @@ impl<'a> Expander<'a> {
 
     pub(super) fn eval(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr) -> Val<'a> {
         let v = self.eval_inner(cx, e);
-        let widen = matches!(
-            self.ck.table(e.span.file).conversions.get(&e.id),
-            Some(Conversion::IntToReal)
-        );
-        match v {
-            Val::V(Value::Int(n)) if widen => Val::V(Value::Real(Fixed::from_int(n))),
-            v => v,
+        match (self.ck.table(e.span.file).conversions.get(&e.id), v) {
+            (Some(Conversion::IntToReal), Val::V(Value::Int(n))) => {
+                Val::V(Value::Real(Fixed::from_int(n)))
+            }
+            // A `bool?` read as a condition (`if by.alive`): none is false.
+            (Some(Conversion::AbsentFalse), Val::V(Value::None)) => Val::V(Value::Bool(false)),
+            (_, v) => v,
+        }
+    }
+
+    /// Whether a guarded member access or call (docs/CHECKER.md, "Optional values") doesn't
+    /// run because something in its chain is none: the receiver of `.` (an `x?`, a guarded
+    /// link, or an optional read), or an `x?` argument. The parts tested are evaluated again
+    /// when the chain runs; they are names or reads in practice.
+    pub(super) fn absent(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr) -> bool {
+        let guarded = |s: &Self, x: &Expr| s.ck.table(x.span.file).guarded.contains(&x.id);
+        if !guarded(self, e) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Member(base, _) => self.value(cx, base) == Value::None,
+            ExprKind::Call(callee, args) => {
+                if let ExprKind::Member(base, _) = &callee.kind
+                    && guarded(self, callee)
+                    && self.value(cx, base) == Value::None
+                {
+                    return true;
+                }
+                args.iter().any(|a| match &a.value.kind {
+                    ExprKind::Opt(x) => self.value(cx, x) == Value::None,
+                    _ => false,
+                })
+            }
+            _ => false,
         }
     }
 
@@ -204,6 +231,9 @@ impl<'a> Expander<'a> {
                 ))
             }
             ExprKind::Paren(x) => self.eval(cx, x),
+            // Its own presence is tested by the chain or call it is in (`absent`).
+            ExprKind::Opt(x) => self.eval(cx, x),
+            ExprKind::Member(..) | ExprKind::Call(..) if self.absent(cx, e) => Val::V(Value::None),
             ExprKind::Member(base, m) => self.member(cx, e, base, m),
             ExprKind::Call(callee, args) => self.call(cx, e, callee, args),
             ExprKind::If(c, a, b) => match self.value(cx, c) {
@@ -251,6 +281,19 @@ impl<'a> Expander<'a> {
                 },
             },
             ExprKind::Binary(BinOp::Random, a, b) => self.random(cx, e, a, b),
+            // The fallback is only evaluated (and drawn) when it is needed.
+            ExprKind::Binary(BinOp::Coalesce, a, b) => match self.value(cx, a) {
+                Value::None => self.eval(cx, b),
+                Value::Runtime(r) => {
+                    let vb = self.value(cx, b);
+                    runtime(Residual::Binary(
+                        BinOp::Coalesce,
+                        Box::new((*r).clone()),
+                        Box::new(vb.residual()),
+                    ))
+                }
+                v => Val::V(v),
+            },
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
                 let decides = Value::Bool(*op == BinOp::Or);
                 let va = self.value(cx, a);

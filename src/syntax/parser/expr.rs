@@ -7,11 +7,12 @@
 //! | 3 | `\|\|` | left |
 //! | 4 | `&&` | left |
 //! | 5 | `==` `!=` `<` `<=` `>` `>=` | none |
-//! | 6 | `+` `-` | left |
-//! | 7 | `*` `/` `%` | left |
-//! | 8 | `~` (random range) | none |
-//! | 9 | prefix `!` `-` | |
-//! | 10 | postfix `.name`, `(args)` | |
+//! | 6 | `??` (fallback) | right |
+//! | 7 | `+` `-` | left |
+//! | 8 | `*` `/` `%` | left |
+//! | 9 | `~` (random range) | none |
+//! | 10 | prefix `!` `-` | |
+//! | 11 | postfix `.name`, `(args)`, `?` | |
 
 use super::super::ast::*;
 use super::super::diag::Diagnostic;
@@ -23,9 +24,10 @@ const RANGE: u8 = 2;
 const OR: u8 = 3;
 const AND: u8 = 4;
 const CMP: u8 = 5;
-const ADD: u8 = 6;
-const MUL: u8 = 7;
-const RANDOM: u8 = 8;
+const COALESCE: u8 = 6;
+const ADD: u8 = 7;
+const MUL: u8 = 8;
+const RANDOM: u8 = 9;
 
 enum Infix {
     Choice,
@@ -55,6 +57,7 @@ fn infix(tok: &Tok) -> Option<(Infix, u8)> {
         Slash => (Infix::Bin(BinOp::Div), MUL),
         Percent => (Infix::Bin(BinOp::Rem), MUL),
         Tilde => (Infix::Bin(BinOp::Random), RANDOM),
+        QuestionQuestion => (Infix::Bin(BinOp::Coalesce), COALESCE),
         _ => return None,
     })
 }
@@ -109,7 +112,9 @@ impl Parser<'_, '_> {
                     };
                 }
                 Infix::Bin(op) => {
-                    let rhs = self.expr_bp(level + 1)?;
+                    // `??` groups to the right: `a ?? b ?? c` is `a ?? (b ?? c)`.
+                    let next = if level == COALESCE { level } else { level + 1 };
+                    let rhs = self.expr_bp(next)?;
                     let span = lhs.span.to(rhs.span);
                     lhs = Expr {
                         id: self.id(),
@@ -164,6 +169,16 @@ impl Parser<'_, '_> {
                 e = Expr {
                     id: self.id(),
                     kind: ExprKind::Member(Box::new(e), name),
+                    span,
+                };
+            } else if self.at(Punct::Question) {
+                // `x?`: only meaningful before `.` or as a call argument; the checker says so
+                // anywhere else.
+                let q = self.bump().span;
+                let span = e.span.to(q);
+                e = Expr {
+                    id: self.id(),
+                    kind: ExprKind::Opt(Box::new(e)),
                     span,
                 };
             } else if self.at(Punct::LParen) {

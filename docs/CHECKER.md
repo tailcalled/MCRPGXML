@@ -109,6 +109,60 @@ where this file and the design disagree, the design wins and this file lists the
   references, calls with their argument-to-param mapping, handler bindings, resolved type
   annotations, and the conversions applied.
 
+### Optional values
+
+Decided (user, 2026-11-29; `src/check/expr.rs`, `src/check/flow.rs`). A value of type `T?`
+may be none.
+
+- **Reads give optionals without ceremony**: `by.health` (with `by: Entity?`) is `int?`, and a
+  read through that is optional too (`by.room` is `Room?`).
+- **Actions are explicit**: any method call on a value that may be none (`by.effect(...)`,
+  `by.room.lock_doors()`, `player.give(x)` where `player` may be none) is an error: "`by` may be
+  none, so calling `effect` on it needs `?.`", suggesting `by?.effect(...)` and checking it
+  first. The arguments are still checked.
+- **`x?`** goes only before `.` (`by?.effect(...)`) or as a call argument (`hurt_it(by?)`,
+  `f(amount: x?)`); anywhere else it is an error suggesting `x ?? default`. It strips one `?`
+  from `x`'s type. Once written, the whole chain after it runs only if `x` is there
+  (`by?.room.lock_doors()`), like Swift. The outermost link of a chain is optional
+  (`count(h?)` is `int?`); an action stays without a value. `?` on a value that is never none
+  is a warning ("(it was checked above)" when narrowing made it so).
+- **`x ?? d`**: `x`'s inner type; `d` must have it (`int`/`real` widen as in arithmetic); a
+  fallback that may be none keeps the result optional. `??` on a value that is never none is
+  a warning.
+- **Mismatch notes**: an optional where its inner type is expected gets notes. As a call
+  argument, the three ways: `x?`, `x ?? default`, or check it first. Elsewhere (assignment,
+  `let` with a type, operands of `<`/`+`, text interpolation, which no longer accepts an
+  optional): `x ?? default` or checking first.
+- **Conditions** (`if`, `else if`, `while`, `wait until`, `choose` option conditions, both
+  sides of `&&`/`||`): a `bool`, or a `bool?` from a chain (`if by.alive`, `if
+  player?.holds(x)`), where none counts as false (recorded as `Conversion::AbsentFalse`). A
+  `bool?` variable or one under `!` is an error.
+- **Narrowing**: inside the region a condition proves, an optional name has its inner type.
+  `x != none` proves `x` when true, `x == none` when false; `!` swaps; `a && b` proves both
+  when true (and `b` is checked with `a`'s facts); `a || b` proves both sides' false facts when
+  false (and `b` is checked with `a`'s false facts); a `bool?` read used as a condition proves
+  its base names when true. An `if` chain narrows each branch by its condition and the failed
+  ones before it, the `else` by all failed ones; after the `if`, the rest of the block is
+  narrowed when the other paths leave: every branch ends in `return` and there is no `else`
+  (`if by == none { return; }`), or a single branch whose `else` returns. `while c` narrows its
+  body. Only locals, params and `player` narrow (never `state`). Narrowing ends at an
+  assignment to the name or a new `let` of it (conservatively also an outer one of the same
+  name), and for `player` at the next wait.
+- **`player` may be none** in: `on` handlers of `spawn`, `tick`, `start`, `started`, `done`
+  (no player) and `hurt`, `death` (the attacker only when a player attacked); functions bound
+  to those events (`on:tick={f}`); functions of the same component called (or forked) by name
+  from a place where it may be none (a fixpoint over the component's functions); and anywhere
+  after a statement that can wait (`wait`, `wait until` (its condition too), a dialogue line,
+  `choose` (its options' bodies), a call statement of a function that waits, and a loop body
+  that waits, from its start), since the player who started the call may have left. The error
+  note says which. `talk`, `use`, `enter`, `leave`, `pickup` have a player; custom events run
+  as whoever emitted them and count as having one. Narrowest readings: a `pub fn` called from
+  another component, and a function bound to a custom event, start with `player` present;
+  calls through refs aren't followed. Tests and compile-time code see `player` as present.
+- **Tables**: `FileTables::guarded` holds every member access and call that may not run (a link
+  after an `x?`, a read of an optional, a call with an `x?` argument, and links after those);
+  expansion and the script compiler test presence from it (see SCRIPT.md, "Optional values").
+
 ### Numbers
 
 Decided (user, 2026-11-29): `int` widens to `real` implicitly (exact: the fixed-point value is the int × 100), in arguments,
@@ -202,8 +256,7 @@ Each lists the options seen and what is implemented now (the narrowest reading).
     components exist (then the slot decides).
 13. **Handler shapes for events with values.** *Decided (user, 2026-11-29)*: the element, then
     the values; built-in events send values the same way. Decided here: any prefix of the values
-    (custom events too). `Entity?` values (`by`) can only be compared with `none` so far: the
-    checker doesn't narrow an optional after `if by != none`, so `by.health` is an error.
+    (custom events too). `by` is an ordinary optional now (see "Optional values").
 14. **New id types.** LANGUAGE.md lists `Block`, `ItemType`, `EntityType`, `Sound`, `Particle`.
     The examples also need mob effects (`effect("speed")`) and biomes (`biome="meadow"`), so the
     checker adds `EffectType` and `Biome` (and `Event`, item 5).

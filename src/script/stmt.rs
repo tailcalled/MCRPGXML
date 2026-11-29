@@ -34,7 +34,7 @@ use super::names::Names;
 use super::text::{self, Piece};
 use super::{Compiler, Decl, Slot, Unit, UnitKey, Unsup};
 use crate::check::NameRef;
-use crate::check::types::FnRef;
+use crate::check::types::{FnRef, Ty};
 use crate::datapack::{Function, ResourceId};
 use crate::expand::Value;
 use crate::syntax::ast::{self, AssignOp, Block, Expr, ExprKind, Speaker, Stmt, StmtKind};
@@ -385,6 +385,47 @@ impl<'g, 'a> Gen<'g, 'a> {
                 e.store(f, &ir, &h);
                 self.scope.push((name.to_string(), Local::Var(h, num)));
             }
+            // A number that may be none: its value and whether it is set.
+            Ok(RVal::OptNum(present, ir)) => {
+                let n = self.lets.entry(name.to_string()).or_insert(0);
+                *n += 1;
+                let var = if *n == 1 {
+                    name.to_string()
+                } else {
+                    format!("{name}-{n}")
+                };
+                let h = self.names.var(&self.unit.path, &var);
+                let set = self.names.var(&self.unit.path, &format!("{var}.set"));
+                self.reg(&h);
+                self.reg(&set);
+                let num = ir.num();
+                let mut e = self.emitter(ir.has_call() || present.has_call());
+                e.store(f, &present, &set);
+                e.store(f, &ir, &h);
+                self.scope
+                    .push((name.to_string(), Local::OptVar(h, set, num)));
+            }
+            Ok(RVal::Const(Value::None)) => {
+                let set = self.names.var(&self.unit.path, &format!("{name}.set"));
+                let h = self.names.var(&self.unit.path, name);
+                self.reg(&h);
+                self.reg(&set);
+                let mut e = self.emitter(false);
+                e.store(f, &Ir::bool(false), &set);
+                let num = self
+                    .c
+                    .ck
+                    .table(self.decl.file)
+                    .expr_types
+                    .get(&value.id)
+                    .and_then(|t| match t {
+                        Ty::Opt(t) => Compiler::num_of(t),
+                        _ => None,
+                    })
+                    .unwrap_or(Num::Int);
+                self.scope
+                    .push((name.to_string(), Local::OptVar(h, set, num)));
+            }
             Ok(RVal::Elem(p)) => self.scope.push((name.to_string(), Local::Elem(p))),
             Ok(RVal::Text(pieces)) if Piece::plain(&pieces).is_some() => {
                 let t = Piece::plain(&pieces).unwrap_or_default();
@@ -495,6 +536,58 @@ impl<'g, 'a> Gen<'g, 'a> {
 
     /// A call statement. `true` if it split the block (a call of a function that waits).
     fn call_stmt(&mut self, e: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
+        if self.c.ck.table(self.decl.file).guarded.contains(&e.id) {
+            return self.guarded_stmt(e, rest, f, k);
+        }
+        self.call_stmt_inner(e, rest, f, k)
+    }
+
+    /// `by?.effect(...)`, `heal(by?, 4)`: the call runs only when what it tests is there
+    /// (docs/SCRIPT.md, "Optional values"), like an `if` around it.
+    fn guarded_stmt(&mut self, e: &'a Expr, rest: &'a [Stmt], f: &mut Function, k: &Cont) -> bool {
+        let present = match self.c.presence(&lx!(self), e) {
+            Ok(p) => p,
+            Err(u) => {
+                self.skip(f, &u);
+                return false;
+            }
+        };
+        match present.as_const() {
+            Some(0) => {
+                f.comment("(skipped: what it needs is never there)");
+                return false;
+            }
+            Some(_) => return self.call_stmt_inner(e, rest, f, k),
+            None => {}
+        }
+        let kr = self.rest_cont(rest, k, "after the `?` call");
+        let bid = self.new_block("opt");
+        let mut fb = Function::new();
+        fb.comment(&format!(
+            "{}: a call that needs something there.",
+            self.unit.what
+        ));
+        if !self.call_stmt_inner(e, &[], &mut fb, &kr) {
+            self.cont(&mut fb, &kr);
+        }
+        self.blocks.push((bid.clone(), fb));
+        let mut em = self.emitter(present.has_call());
+        let c = em.cond(f, &present);
+        f.cmd(cmd::when(
+            &c,
+            &cmd::return_run(&cmd::call(&bid.to_string())),
+        ));
+        self.cont(f, &kr);
+        true
+    }
+
+    fn call_stmt_inner(
+        &mut self,
+        e: &'a Expr,
+        rest: &'a [Stmt],
+        f: &mut Function,
+        k: &Cont,
+    ) -> bool {
         let ExprKind::Call(callee, args) = &e.kind else {
             return false;
         };

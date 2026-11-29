@@ -143,6 +143,8 @@ pub enum Punct {
     Arrow,
     FatArrow,
     Question,
+    /// `??`: a fallback for a value that may be none.
+    QuestionQuestion,
 }
 
 impl Punct {
@@ -185,6 +187,7 @@ impl Punct {
             Arrow => "->",
             FatArrow => "=>",
             Question => "?",
+            QuestionQuestion => "??",
         }
     }
 }
@@ -415,6 +418,7 @@ impl Lexer<'_, '_> {
             (b',', _) => (Comma, 1),
             (b';', _) => (Semi, 1),
             (b':', _) => (Colon, 1),
+            (b'?', b'?') => (QuestionQuestion, 2),
             (b'?', _) => (Question, 1),
             _ => {
                 let start = self.pos;

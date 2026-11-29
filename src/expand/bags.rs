@@ -516,9 +516,10 @@ impl Walker<'_> {
                     self.expr(x, root, start);
                 }
             }
-            ExprKind::Paren(x) | ExprKind::Member(x, _) | ExprKind::Unary(_, x) => {
-                self.expr(x, root, start)
-            }
+            ExprKind::Paren(x)
+            | ExprKind::Opt(x)
+            | ExprKind::Member(x, _)
+            | ExprKind::Unary(_, x) => self.expr(x, root, start),
             ExprKind::If(c, a, b) => {
                 self.expr(c, root, start);
                 self.expr(a, root, start);

@@ -43,7 +43,7 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
   `<page>"first half, " "second half"</page>`. Each `{expr}` is parsed as an expression and
   kept as a separate part.
 - `raw = 'r"' char* '"'`: no escapes, no interpolation, can't contain `"`, may span lines.
-- Multi-character punctuation: `{% %} .. ..= == != <= >= += -= -> => || &&`. `</` and `/>` are
+- Multi-character punctuation: `{% %} .. ..= == != <= >= += -= -> => || && ??`. `</` and `/>` are
   two tokens each (`<` `/`, `/` `>`).
 
 ## Files and declarations
@@ -92,7 +92,8 @@ atom      = "[" type "]" | dotted                       // list, or a name (lamp
 ```
 
 `int`, `real`, `bool`, `text`, `duration` and PascalCase names are all just names here.
-`[Prop | Entity]` is a list of a union; `A | B?` is `A | (B?)`.
+`[Prop | Entity]` is a list of a union; `A | B?` is `A | (B?)`. `T??` (lexed as the `??`
+token) is two `?`s, the same as `T?`.
 
 ## Markup
 
@@ -169,7 +170,7 @@ primary   = int | real | duration | size | string | raw | #id
           | "[" expr,* "]"
           | "if" expr "{" expr "}" "else" ("{" expr "}" | if_expr)   // else is required
           | element                                     // <murk_shade count={2}/>
-postfix   = primary ("." word | args)*
+postfix   = primary ("." word | args | "?")*               // `x?`: see "Optional values"
 args      = "(" (expr | word ":" expr),* ")"            // positional first, then named
 unary     = ("!" | "-") unary | postfix
 ```
@@ -183,16 +184,27 @@ Binary operators, loosest first:
 | 3 | `\|\|` | left |
 | 4 | `&&` | left |
 | 5 | `==` `!=` `<` `<=` `>` `>=` | none (`a < b < c` is an error) |
-| 6 | `+` `-` | left |
-| 7 | `*` `/` `%` | left |
-| 8 | `~` random range | none |
-| 9 | prefix `!` `-` | |
-| 10 | postfix `.name`, `(args)` | |
+| 6 | `??` fallback | right: `a ?? b ?? c` is `a ?? (b ?? c)` |
+| 7 | `+` `-` | left |
+| 8 | `*` `/` `%` | left |
+| 9 | `~` random range | none |
+| 10 | prefix `!` `-` | |
+| 11 | postfix `.name`, `(args)`, `?` | |
 
 So `0..2~4` is `0..(2~4)`, `2 * 3~5` is `2 * (3~5)`, `(8~15) * 1s` needs its parentheses,
 `-3~5` is `(-3)~5`, and `"oak" | "birch"` or `0..2 | 3..5` take the whole expression.
 
 `<` at the start of an operand begins an element; after an operand it is less-than.
+
+**Optional values** (user decision 2026-11-29, LANGUAGE.md §3). `x?` is a postfix operator as
+tight as `.` and calls: `by?.effect("slowness")` is `(call (. (? by) effect) ...)`,
+`heal(by?, 4)` is `(call heal (? by) 4)`, `a.b?.c` is `(. (? (. a b)) c)`. The parser accepts
+it after any postfix expression; the checker allows it only as the receiver of `.` or as a
+call argument (CHECKER.md, "Optional values"). `??` sits between comparisons and `+`, as in
+Swift and Kotlin: `x ?? 0 + 1` is `x ?? (0 + 1)`, `x ?? 0 > 3` is `(x ?? 0) > 3`, and `ok && x
+?? true` is `ok && (x ?? true)`. (C#'s `??`, below `||`, would make `x ?? 0 > 3` mean `x ?? (0 >
+3)`, a type error; this reading is the useful one.) `??` is one token even without spaces
+(`x??0`); `?` was only used in types before, so nothing else changed.
 
 ## Error recovery
 

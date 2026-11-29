@@ -13,9 +13,10 @@
 //! (`lamp.hollowmere`), an enum (`Ending.bell`), a property namespace (`palette.wall`), or a
 //! value whose member follows (`shrine.lamp`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::env::{DeclRef, FnSig, Origin};
+use super::flow::{self, Guard, Pos};
 use super::suggest;
 use super::types::*;
 use super::{CallInfo, Checker, Conversion, NameRef, TagTarget};
@@ -41,6 +42,10 @@ pub(super) struct Scope {
     /// The enclosing function's return type (`None` outside functions).
     pub ret: Option<Ty>,
     frames: Vec<BTreeMap<String, Local>>,
+    /// Names proven present here (narrowed by `if x != none` and the like), innermost last.
+    narrow: Vec<BTreeSet<String>>,
+    /// Why `player` may be none here; `None` while it is the player who caused the event.
+    pub player_none: Option<String>,
 }
 
 impl Scope {
@@ -51,20 +56,70 @@ impl Scope {
             in_test,
             ret: None,
             frames: vec![BTreeMap::new()],
+            narrow: vec![BTreeSet::new()],
+            player_none: None,
         }
     }
 
     pub fn push(&mut self) {
         self.frames.push(BTreeMap::new());
+        self.narrow.push(BTreeSet::new());
     }
 
     pub fn pop(&mut self) {
         self.frames.pop();
+        self.narrow.pop();
     }
 
     pub fn define(&mut self, name: &str, ty: Ty, mutable: bool) {
+        // A new binding isn't the one that was checked (conservative: an outer narrowing of
+        // the same name ends here too).
+        self.unnarrow(name);
         if let Some(f) = self.frames.last_mut() {
             f.insert(name.to_string(), Local { ty, mutable });
+        }
+    }
+
+    /// A region where `names` are present (a branch of `if x != none`).
+    fn push_narrow(&mut self, names: Vec<String>) {
+        self.narrow.push(names.into_iter().collect());
+    }
+
+    fn pop_narrow(&mut self) {
+        self.narrow.pop();
+    }
+
+    /// `names` are present from here to the end of the block (after `if x == none { return; }`).
+    fn add_facts(&mut self, names: Vec<String>) {
+        if let Some(f) = self.narrow.last_mut() {
+            f.extend(names);
+        }
+    }
+
+    fn narrowed(&self, name: &str) -> bool {
+        self.narrow.iter().any(|f| f.contains(name))
+    }
+
+    /// Assigned or rebound: no longer known to be present.
+    fn unnarrow(&mut self, name: &str) {
+        for f in &mut self.narrow {
+            f.remove(name);
+        }
+    }
+
+    /// After a statement that waits: the player may have left.
+    fn after_wait(&mut self) {
+        self.unnarrow("player");
+        if self.player_none.is_none() {
+            self.player_none = Some(flow::AFTER_WAIT.to_string());
+        }
+    }
+
+    /// `t` as seen here: an optional name that is narrowed is present.
+    fn seen(&self, name: &str, t: Ty) -> Ty {
+        match t {
+            Ty::Opt(inner) if self.narrowed(name) => *inner,
+            t => t,
         }
     }
 
@@ -98,7 +153,6 @@ fn is_numeric(t: &Ty) -> bool {
 fn printable(t: &Ty) -> bool {
     match t {
         Ty::Int | Ty::Real | Ty::Bool | Ty::Text | Ty::Duration | Ty::Enum(_) | Ty::Id(_) => true,
-        Ty::Opt(t) => printable(t),
         t => t.is_lenient(),
     }
 }
@@ -243,6 +297,7 @@ impl<'a> Checker<'a> {
         let file = self.env.comp(c).file;
         match self.comp_ast(c) {
             Some(Item::Component(comp)) => {
+                let player_none = self.player_entries(c);
                 let mut sc = Scope::new(Some(c), file, false);
                 for (i, p) in comp.params.iter().enumerate() {
                     if let Some(d) = &p.default {
@@ -279,6 +334,7 @@ impl<'a> Checker<'a> {
                                 continue;
                             };
                             let mut fsc = Scope::new(Some(c), file, false);
+                            fsc.player_none = player_none.get(&f.name.name).cloned();
                             fsc.ret = Some(sig.ret.clone());
                             for p in &sig.params {
                                 fsc.define(&p.name, p.ty.clone(), true);
@@ -305,6 +361,7 @@ impl<'a> Checker<'a> {
                                 .map(|x| x.params.clone())
                                 .unwrap_or_default();
                             let mut fsc = Scope::new(Some(c), file, false);
+                            fsc.player_none = flow::event_without_player(&o.event.name);
                             fsc.ret = Some(Ty::Unit);
                             for p in &params {
                                 fsc.define(&p.name, p.ty.clone(), true);
@@ -330,8 +387,73 @@ impl<'a> Checker<'a> {
         sc.push();
         for s in &b.stmts {
             self.check_stmt(sc, s);
+            if self.stmt_waits(sc.owner, sc.file, s) {
+                sc.after_wait();
+            }
         }
         sc.pop();
+    }
+
+    /// A block in a region where `names` are present.
+    fn check_block_narrowed(&mut self, sc: &mut Scope, b: &'a ast::Block, names: Vec<String>) {
+        sc.push_narrow(names);
+        self.check_block(sc, b);
+        sc.pop_narrow();
+    }
+
+    /// A condition (`if`, `while`, `wait until`, `&&`/`||` operands, `choose` options): a
+    /// `bool`, or a `bool?` read (`if by.alive`, `if player?.holds(x)`) where none counts as
+    /// false.
+    fn check_cond(&mut self, sc: &mut Scope, c: &'a Expr) {
+        let t = self.synth(sc, c, Some(&Ty::Bool));
+        let guarded = self.tables[sc.file.0 as usize].guarded.contains(&c.id);
+        if guarded && t == Ty::opt(Ty::Bool) {
+            self.tab(sc.file)
+                .conversions
+                .insert(c.id, Conversion::AbsentFalse);
+        } else {
+            self.report_mismatch(&t, &Ty::Bool, c.span, "this value");
+        }
+        self.tab(sc.file).expr_types.insert(c.id, t);
+    }
+
+    /// `if`/`else if`/`else`, narrowing each branch by its condition and those before it,
+    /// and the rest of the block when the other branches leave (`if x == none { return; }`).
+    fn check_if(
+        &mut self,
+        sc: &mut Scope,
+        branches: &'a [(Expr, ast::Block)],
+        else_body: Option<&'a ast::Block>,
+    ) {
+        let player_before = sc.player_none.clone();
+        let mut failed: Vec<String> = Vec::new();
+        let mut first_true: Vec<String> = Vec::new();
+        for (i, (c, b)) in branches.iter().enumerate() {
+            sc.player_none = player_before.clone();
+            sc.push_narrow(failed.clone());
+            self.check_cond(sc, c);
+            let (t, f) = self.facts(sc.file, c);
+            if i == 0 {
+                first_true = t.clone();
+            }
+            self.check_block_narrowed(sc, b, t);
+            sc.pop_narrow();
+            failed.extend(f);
+        }
+        if let Some(b) = else_body {
+            sc.player_none = player_before.clone();
+            self.check_block_narrowed(sc, b, failed.clone());
+        }
+        // The statement as a whole: `check_block` marks it waiting if any branch waits.
+        sc.player_none = player_before;
+        let all_exit = branches.iter().all(|(_, b)| flow::exits(&b.stmts));
+        match else_body {
+            None if all_exit => sc.add_facts(failed),
+            Some(e) if flow::exits(&e.stmts) && branches.len() == 1 && !all_exit => {
+                sc.add_facts(first_true)
+            }
+            _ => {}
+        }
     }
 
     fn check_stmt(&mut self, sc: &mut Scope, s: &'a ast::Stmt) {
@@ -370,15 +492,7 @@ impl<'a> Checker<'a> {
             StmtKind::If {
                 branches,
                 else_body,
-            } => {
-                for (c, b) in branches {
-                    self.check_expr(sc, c, Some(&Ty::Bool));
-                    self.check_block(sc, b);
-                }
-                if let Some(b) = else_body {
-                    self.check_block(sc, b);
-                }
-            }
+            } => self.check_if(sc, branches, else_body.as_ref()),
             StmtKind::For { var, iter, body } => {
                 let it = self.check_expr(sc, iter, None);
                 let vt = match it {
@@ -399,12 +513,28 @@ impl<'a> Checker<'a> {
                 };
                 sc.push();
                 sc.define(&var.name, vt, false);
+                // A body that waits runs again after waiting.
+                if body
+                    .stmts
+                    .iter()
+                    .any(|s| self.stmt_waits(sc.owner, sc.file, s))
+                {
+                    sc.after_wait();
+                }
                 self.check_block(sc, body);
                 sc.pop();
             }
             StmtKind::While { cond, body } => {
-                self.check_expr(sc, cond, Some(&Ty::Bool));
-                self.check_block(sc, body);
+                if body
+                    .stmts
+                    .iter()
+                    .any(|s| self.stmt_waits(sc.owner, sc.file, s))
+                {
+                    sc.after_wait();
+                }
+                self.check_cond(sc, cond);
+                let (t, _) = self.facts(sc.file, cond);
+                self.check_block_narrowed(sc, body, t);
             }
             StmtKind::Return(v) => {
                 let ret = sc.ret.clone().unwrap_or(Ty::Unit);
@@ -437,7 +567,9 @@ impl<'a> Checker<'a> {
                 self.check_expr(sc, e, Some(&Ty::Duration));
             }
             StmtKind::WaitUntil(e) => {
-                self.check_expr(sc, e, Some(&Ty::Bool));
+                // Checked again every tick while it waits.
+                sc.after_wait();
+                self.check_cond(sc, e);
             }
             StmtKind::Fork(e) => {
                 self.check_expr(sc, e, None);
@@ -492,8 +624,12 @@ impl<'a> Checker<'a> {
                 for o in opts {
                     self.check_interpolations(sc, &o.text);
                     if let Some(c) = &o.cond {
-                        self.check_expr(sc, c, Some(&Ty::Bool));
+                        self.check_cond(sc, c);
                     }
+                }
+                // The options run once one is chosen.
+                sc.after_wait();
+                for o in opts {
                     self.check_block(sc, &o.body);
                 }
             }
@@ -522,6 +658,10 @@ impl<'a> Checker<'a> {
     }
 
     fn check_assign(&mut self, sc: &mut Scope, target: &'a Expr, op: AssignOp, value: &'a Expr) {
+        if let Some(n) = flow::plain_name(target) {
+            // The declared type is what may be assigned, and afterwards it isn't known.
+            sc.unnarrow(n);
+        }
         let tt = self.check_expr(sc, target, None);
         let what = self.tables[sc.file.0 as usize]
             .names
@@ -579,9 +719,15 @@ impl<'a> Checker<'a> {
 
     /// Checks `e`, against `exp` if given (reporting a mismatch). Records its type.
     pub(super) fn check_expr(&mut self, sc: &mut Scope, e: &'a Expr, exp: Option<&Ty>) -> Ty {
+        self.check_at(sc, e, exp, Pos::Plain)
+    }
+
+    /// `check_expr` for an expression at `pos` (a call argument may be `x?`).
+    fn check_at(&mut self, sc: &mut Scope, e: &'a Expr, exp: Option<&Ty>, pos: Pos) -> Ty {
+        self.pos_next = pos;
         let t = self.synth(sc, e, exp);
         if let Some(x) = exp {
-            self.report_mismatch(&t, x, e.span, "this value");
+            self.report_mismatch_at(&t, x, e.span, "this value", pos == Pos::Arg);
             if t == Ty::Int
                 && !x.alternatives().contains(&&Ty::Int)
                 && x.alternatives().contains(&&Ty::Real)
@@ -602,6 +748,45 @@ impl<'a> Checker<'a> {
         t
     }
 
+    /// `synth_rec` for the receiver of `.` or a callee: a link of a chain, whose own
+    /// optional-ness belongs to the whole chain.
+    fn synth_link(&mut self, sc: &mut Scope, e: &'a Expr) -> Ty {
+        self.pos_next = Pos::Link;
+        self.synth_rec(sc, e, None)
+    }
+
+    /// The source text of a span (for suggestions that quote the code).
+    fn text_of(&self, span: Span) -> String {
+        let f = self.prog.sources.get(span.file);
+        f.text
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("x")
+            .to_string()
+    }
+
+    /// The notes for a value that may be none where it can't be: the ways to handle it.
+    /// `arg`: it is a call argument, so `x?` works too.
+    fn optional_notes(&self, span: Span, arg: bool) -> Vec<String> {
+        let x = self.text_of(span);
+        let simple = x
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+        let x = if simple { x } else { format!("({x})") };
+        let check = format!("check it first: `if {x} != none {{ ... }}`");
+        if arg {
+            vec![
+                format!("`{x}` may be none; there are three ways:"),
+                format!("`{x}?` makes the whole call run only when it is there"),
+                format!("`{x} ?? default` uses a fallback when it is none"),
+                format!("or {check}"),
+            ]
+        } else {
+            vec![format!(
+                "`{x}` may be none: write `{x} ?? default` for a fallback, or {check}"
+            )]
+        }
+    }
+
     /// Reports `found` not fitting `expected`. Returns whether it fit.
     pub(super) fn report_mismatch(
         &mut self,
@@ -609,6 +794,17 @@ impl<'a> Checker<'a> {
         expected: &Ty,
         span: Span,
         what: &str,
+    ) -> bool {
+        self.report_mismatch_at(found, expected, span, what, false)
+    }
+
+    fn report_mismatch_at(
+        &mut self,
+        found: &Ty,
+        expected: &Ty,
+        span: Span,
+        what: &str,
+        arg: bool,
     ) -> bool {
         if fits(found, expected) {
             return true;
@@ -622,6 +818,11 @@ impl<'a> Checker<'a> {
             ),
         );
         match (found, expected) {
+            (Ty::Opt(inner), e) if fits(inner, e) => {
+                for n in self.optional_notes(span, arg) {
+                    d = d.note(n);
+                }
+            }
             (Ty::Real, Ty::Int) => d = d.note("a `real` never becomes an `int` implicitly"),
             (Ty::NoneLit, _) => d = d.note("`none` only fits an optional type (`T?`)"),
             (_, Ty::Enum(e)) => {
@@ -654,6 +855,7 @@ impl<'a> Checker<'a> {
     }
 
     fn synth(&mut self, sc: &mut Scope, e: &'a Expr, hint: Option<&Ty>) -> Ty {
+        let pos = std::mem::replace(&mut self.pos_next, Pos::Plain);
         match &e.kind {
             ExprKind::Int(n) => {
                 if *n > i32::MAX as i64 {
@@ -724,10 +926,17 @@ impl<'a> Checker<'a> {
                 Ty::List(Box::new(t))
             }
             ExprKind::Paren(x) => self.synth_rec(sc, x, hint),
-            ExprKind::Member(base, m) => self.member_expr(sc, e, base, m),
-            ExprKind::Call(callee, args) => self.call(sc, e, callee, args),
+            ExprKind::Opt(x) => self.opt_expr(sc, e, x, hint, pos),
+            ExprKind::Member(base, m) => {
+                let t = self.member_expr(sc, e, base, m);
+                self.chain_result(sc.file, e, t, pos)
+            }
+            ExprKind::Call(callee, args) => {
+                let t = self.call(sc, e, callee, args);
+                self.chain_result(sc.file, e, t, pos)
+            }
             ExprKind::If(c, a, b) => {
-                self.check_expr(sc, c, Some(&Ty::Bool));
+                self.check_cond(sc, c);
                 let ta = self.synth_rec(sc, a, hint);
                 let tb = self.synth_rec(sc, b, hint);
                 self.join_or_report(&ta, &tb, e.span, "the branches of this `if`")
@@ -767,6 +976,94 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `x?`: `x`'s value without its optional, valid before `.` and as a call argument (the
+    /// chain or call then runs only when `x` is there).
+    fn opt_expr(
+        &mut self,
+        sc: &mut Scope,
+        e: &'a Expr,
+        x: &'a Expr,
+        hint: Option<&Ty>,
+        pos: Pos,
+    ) -> Ty {
+        let hint = hint.map(|h| Ty::opt(h.clone()));
+        let t = self.synth_rec(sc, x, hint.as_ref());
+        let shown = self.text_of(x.span);
+        if pos == Pos::Plain {
+            self.error(
+                Diagnostic::error(e.span, format!("`{shown}?` can't go here"))
+                    .note(format!("`?` goes before `.` (`{shown}?.effect(...)`: only if `{shown}` is there) or after a call argument (`f({shown}?)`: the call runs only if it is there)"))
+                    .note(format!("for a value, write `{shown} ?? default`")),
+            );
+            return Ty::Error;
+        }
+        match t {
+            Ty::Opt(inner) => *inner,
+            Ty::NoneLit => {
+                self.error(Diagnostic::error(e.span, "`none?` is never there"));
+                Ty::Error
+            }
+            t if t.is_lenient() => t,
+            t => {
+                let why = match flow::plain_name(x) {
+                    Some(n) if sc.narrowed(n) => " (it was checked above)",
+                    _ => "",
+                };
+                self.diags.push(
+                    Diagnostic::warning(
+                        e.span,
+                        format!("`{shown}` is never none here{why}, so `?` changes nothing"),
+                    )
+                    .note(format!("write `{shown}` without `?`")),
+                );
+                t
+            }
+        }
+    }
+
+    /// A member access or call after `member_expr`/`call`: marks it guarded when something in
+    /// its chain may be none, and gives the outermost link an optional type (`by.health` is
+    /// `int?`; an action like `by?.effect(...)` stays without a value).
+    fn chain_result(&mut self, file: FileId, e: &'a Expr, t: Ty, pos: Pos) -> Ty {
+        let kind = self.guard_of_chain(file, e);
+        let Some(kind) = kind else { return t };
+        self.guard_kind.insert((file, e.id), kind);
+        self.tab(file).guarded.insert(e.id);
+        if pos == Pos::Link || matches!(t, Ty::Unit | Ty::Fn(_)) || t.is_lenient() {
+            return t;
+        }
+        Ty::opt(t)
+    }
+
+    /// Why a member access or call may not run: a `?` before it or in its arguments, a guarded
+    /// link before it, or (recorded by `member_expr`) a read of an optional.
+    fn guard_of_chain(&self, file: FileId, e: &Expr) -> Option<Guard> {
+        let link = |x: &Expr| match &x.kind {
+            ExprKind::Opt(_) => Some(Guard::Explicit),
+            _ => self.guard_kind.get(&(file, x.id)).copied(),
+        };
+        let own = self.guard_kind.get(&(file, e.id)).copied();
+        let from = match &e.kind {
+            ExprKind::Member(base, _) => link(base),
+            ExprKind::Call(callee, args) => {
+                if args
+                    .iter()
+                    .any(|a| matches!(a.value.kind, ExprKind::Opt(_)))
+                {
+                    Some(Guard::Explicit)
+                } else {
+                    link(callee)
+                }
+            }
+            _ => None,
+        };
+        match (own, from) {
+            (Some(Guard::Explicit), _) | (_, Some(Guard::Explicit)) => Some(Guard::Explicit),
+            (Some(g), _) | (None, Some(g)) => Some(g),
+            (None, None) => None,
+        }
+    }
+
     fn join_or_report(&mut self, a: &Ty, b: &Ty, span: Span, what: &str) -> Ty {
         match join(a, b) {
             Some(t) => t,
@@ -793,9 +1090,70 @@ impl<'a> Checker<'a> {
         use BinOp::*;
         match op {
             And | Or => {
-                self.check_expr(sc, a, Some(&Ty::Bool));
-                self.check_expr(sc, b, Some(&Ty::Bool));
+                // The right side runs only when the left decides nothing: narrowed by it.
+                self.check_cond(sc, a);
+                let (t, f) = self.facts(sc.file, a);
+                sc.push_narrow(if op == And { t } else { f });
+                self.check_cond(sc, b);
+                sc.pop_narrow();
                 Ty::Bool
+            }
+            Coalesce => {
+                let opt_hint = hint.map(|h| Ty::opt(h.clone()));
+                let ta = self.synth_rec(sc, a, opt_hint.as_ref());
+                let inner = match ta {
+                    Ty::Opt(t) => *t,
+                    Ty::NoneLit => Ty::Unknown,
+                    t if t.is_lenient() => t,
+                    t => {
+                        let shown = self.text_of(a.span);
+                        self.diags.push(
+                            Diagnostic::warning(
+                                a.span,
+                                format!("`{shown}` is never none here, so `??` changes nothing"),
+                            )
+                            .note(format!("write `{shown}` without `?? ...`")),
+                        );
+                        t
+                    }
+                };
+                let hint_b = if inner.is_lenient() {
+                    hint.cloned()
+                } else {
+                    Some(inner.clone())
+                };
+                let tb = self.synth_rec(sc, b, hint_b.as_ref());
+                // Mixed `int`/`real` widens the int side, as in arithmetic.
+                if inner == Ty::Real && tb == Ty::Int {
+                    self.tab(sc.file)
+                        .conversions
+                        .insert(b.id, Conversion::IntToReal);
+                }
+                if inner == Ty::Int && tb == Ty::Real {
+                    self.tab(sc.file)
+                        .conversions
+                        .insert(a.id, Conversion::IntToReal);
+                    return Ty::Real;
+                }
+                if !inner.is_lenient() && !fits(&tb, &Ty::opt(inner.clone())) {
+                    let (x, y) = (self.env.show(&inner), self.env.show(&tb));
+                    self.error(
+                        Diagnostic::error(
+                            b.span,
+                            format!("the fallback is a `{y}`, but the value it stands in for is a `{x}`"),
+                        )
+                        .note("`x ?? d` gives `x` when it is there, else `d`, so `d` must have `x`'s type"),
+                    );
+                    return Ty::Error;
+                }
+                if inner.is_lenient() {
+                    return tb;
+                }
+                match tb {
+                    // A fallback that may be none itself keeps the result optional.
+                    Ty::Opt(_) => Ty::opt(inner),
+                    _ => inner,
+                }
             }
             Eq | Ne => {
                 // A string literal on the left adapts to the right side's type, and vice versa.
@@ -825,13 +1183,15 @@ impl<'a> Checker<'a> {
                     || tb.is_lenient();
                 if !ok {
                     let (x, y) = (self.env.show(&ta), self.env.show(&tb));
-                    self.error(Diagnostic::error(
+                    let mut d = Diagnostic::error(
                         e.span,
                         format!(
                             "`{}` needs two numbers or two durations, found `{x}` and `{y}`",
                             op.text()
                         ),
-                    ));
+                    );
+                    d = self.optional_operands(d, &[(a, &ta), (b, &tb)]);
+                    self.error(d);
                 }
                 self.widen(sc.file, a, &ta, b, &tb);
                 Ty::Bool
@@ -868,18 +1228,30 @@ impl<'a> Checker<'a> {
                             Div => "`/` divides numbers, or a duration by a number",
                             _ => "`-` subtracts numbers or durations",
                         };
-                        self.error(
-                            Diagnostic::error(
-                                e.span,
-                                format!("`{}` can't combine `{x}` and `{y}`", op.text()),
-                            )
-                            .note(allowed),
-                        );
+                        let d = Diagnostic::error(
+                            e.span,
+                            format!("`{}` can't combine `{x}` and `{y}`", op.text()),
+                        )
+                        .note(allowed);
+                        let d = self.optional_operands(d, &[(a, &ta), (b, &tb)]);
+                        self.error(d);
                         Ty::Error
                     }
                 }
             }
         }
+    }
+
+    /// The optional-value notes for the operands of an operator that may be none.
+    fn optional_operands(&self, mut d: Diagnostic, ops: &[(&Expr, &Ty)]) -> Diagnostic {
+        for (x, t) in ops {
+            if matches!(t, Ty::Opt(_)) {
+                for n in self.optional_notes(x.span, false) {
+                    d = d.note(n);
+                }
+            }
+        }
+        d
     }
 
     /// In mixed `int`/`real` arithmetic the int side is widened: record it.
@@ -904,13 +1276,20 @@ impl<'a> Checker<'a> {
                 let t = self.check_expr(sc, x, None);
                 if !printable(&t) {
                     let shown = self.env.show(&t);
-                    self.error(
-                        Diagnostic::error(
-                            x.span,
-                            format!("a `{shown}` can't be written into text"),
-                        )
-                        .note("interpolate numbers, durations, bools, text, enum values or ids"),
+                    let mut d = Diagnostic::error(
+                        x.span,
+                        format!("a `{shown}` can't be written into text"),
                     );
+                    if matches!(t, Ty::Opt(_)) {
+                        for n in self.optional_notes(x.span, false) {
+                            d = d.note(n);
+                        }
+                    } else {
+                        d = d.note(
+                            "interpolate numbers, durations, bools, text, enum values or ids",
+                        );
+                    }
+                    self.error(d);
                 }
             }
         }
@@ -1091,14 +1470,14 @@ impl<'a> Checker<'a> {
         let file = sc.file;
         let n = id.name.as_str();
         if let Some(l) = sc.lookup(n) {
-            let t = l.ty.clone();
+            let t = sc.seen(n, l.ty.clone());
             self.record(file, node, NameRef::Local);
             return t;
         }
         if let Some(c) = sc.owner {
             let comp = self.env.comp(c);
             if let Some(p) = comp.param(n) {
-                let t = p.ty.clone();
+                let t = sc.seen(n, p.ty.clone());
                 self.record(file, node, NameRef::Param(c, n.to_string()));
                 return t;
             }
@@ -1143,7 +1522,11 @@ impl<'a> Checker<'a> {
             return Ty::Id(RegistryKind::Item);
         }
         if let Some(l) = self.env.native_let(n) {
-            let t = l.ty.clone();
+            let mut t = l.ty.clone();
+            // `player` where there may be none (docs/CHECKER.md, "Optional values").
+            if n == "player" && sc.player_none.is_some() {
+                t = sc.seen(n, Ty::opt(t));
+            }
             if matches!(&t, Ty::Opaque(i) if self.env.opaque[*i as usize] == "Sim") && !sc.in_test {
                 self.error(Diagnostic::error(
                     id.span,
@@ -1332,8 +1715,62 @@ impl<'a> Checker<'a> {
         {
             return t;
         }
-        let bt = self.synth_rec(sc, base, None);
-        self.member_of(sc, &bt, m, Some(e.id))
+        let bt = self.synth_link(sc, base);
+        let file = sc.file;
+        let base_guard = match &base.kind {
+            ExprKind::Opt(_) => Some(Guard::Explicit),
+            _ => self.guard_kind.get(&(file, base.id)).copied(),
+        };
+        // Reading through a value that may be none: the read may be none too (`by.health`).
+        let (bt, read_opt) = match bt {
+            Ty::Opt(inner) => (*inner, true),
+            t => (t, false),
+        };
+        let t = self.member_of(sc, &bt, m, Some(e.id));
+        let implicit = read_opt || base_guard == Some(Guard::Implicit);
+        if implicit && base_guard != Some(Guard::Explicit) && matches!(t, Ty::Fn(_)) {
+            let shown = self.text_of(base.span);
+            let simple = shown
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+            let recv = if simple {
+                shown.clone()
+            } else {
+                format!("({shown})")
+            };
+            let mut d = Diagnostic::error(
+                m.span,
+                format!(
+                    "`{shown}` may be none, so calling `{}` on it needs `?.`",
+                    m.name
+                ),
+            )
+            .note(format!(
+                "write `{recv}?.{}(...)`: it runs only if `{shown}` is there",
+                m.name
+            ))
+            .note(format!(
+                "or check it first: `if {recv} != none {{ {recv}.{}(...); }}`",
+                m.name
+            ));
+            if flow::plain_name(base) == Some("player")
+                && let Some(why) = &sc.player_none
+            {
+                d = d.note(format!("`player` may be none here: {why}"));
+            }
+            self.error(d);
+            // The arguments are still checked against the function.
+            return t;
+        }
+        if read_opt {
+            let g = if base_guard == Some(Guard::Explicit) {
+                Guard::Explicit
+            } else {
+                Guard::Implicit
+            };
+            self.guard_kind.insert((file, e.id), g);
+        }
+        t
     }
 
     /// `alias.x`, `Enum.variant` or `ns.property`, decided by the first segment. `None` if the
@@ -1700,7 +2137,7 @@ impl<'a> Checker<'a> {
     }
 
     fn call(&mut self, sc: &mut Scope, e: &'a Expr, callee: &'a Expr, args: &'a [ast::Arg]) -> Ty {
-        let ct = self.synth_rec(sc, callee, None);
+        let ct = self.synth_link(sc, callee);
         let f = match ct {
             Ty::Fn(f) => f,
             t => {
@@ -1712,7 +2149,7 @@ impl<'a> Checker<'a> {
                     ));
                 }
                 for a in args {
-                    self.check_expr(sc, &a.value, None);
+                    self.check_at(sc, &a.value, None, Pos::Arg);
                 }
                 return if t.is_lenient() {
                     Ty::Unknown
@@ -1723,7 +2160,7 @@ impl<'a> Checker<'a> {
         };
         let Some(sig) = self.sig_of(&f) else {
             for a in args {
-                self.check_expr(sc, &a.value, None);
+                self.check_at(sc, &a.value, None, Pos::Arg);
             }
             return Ty::Unknown;
         };
@@ -1774,7 +2211,7 @@ impl<'a> Checker<'a> {
             filled[idx] = Some(a.span);
             arg_params.push(idx);
             let pt = sig.params[idx].ty.clone();
-            self.check_expr(sc, &a.value, Some(&pt));
+            self.check_at(sc, &a.value, Some(&pt), Pos::Arg);
         }
         for (i, p) in sig.params.iter().enumerate() {
             if filled[i].is_none() && !p.has_default {

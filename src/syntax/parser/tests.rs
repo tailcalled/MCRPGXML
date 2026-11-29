@@ -99,6 +99,48 @@ fn arithmetic_comparison_logic() {
 }
 
 #[test]
+fn optional_chains_conditional_arguments_and_fallbacks() {
+    // `?` is postfix, as tight as `.` and calls.
+    assert_eq!(
+        expr("by?.effect(\"slowness\")"),
+        "(call (. (? by) effect) (str \"slowness\"))"
+    );
+    assert_eq!(
+        expr("by?.room.lock_doors()"),
+        "(call (. (. (? by) room) lock_doors))"
+    );
+    assert_eq!(expr("heal(by?, 4)"), "(call heal (? by) 4)");
+    assert_eq!(expr("f(amount: x?)"), "(call f amount=(? x))");
+    assert_eq!(expr("a.b?.c"), "(. (? (. a b)) c)");
+    // `??` sits between comparisons and `+`, and groups to the right.
+    assert_eq!(expr("by.health ?? 0"), "(?? (. by health) 0)");
+    assert_eq!(expr("x ?? 0 + 1"), "(?? x (+ 0 1))");
+    assert_eq!(expr("x ?? 0 > 3"), "(> (?? x 0) 3)");
+    assert_eq!(expr("a ?? b ?? c"), "(?? a (?? b c))");
+    assert_eq!(expr("x ?? 1 | 2"), "(| (?? x 1) 2)");
+    assert_eq!(expr("ok && x ?? true"), "(&& ok (?? x true))");
+    assert_eq!(expr("-x ?? 2 * y"), "(?? (neg x) (* 2 y))");
+    // Without spaces `??` is still one token.
+    assert_eq!(expr("x??0"), "(?? x 0)");
+}
+
+#[test]
+fn optional_types_still_parse_with_question_marks() {
+    let f = parse_ok("component c(a: int? = none, b: Entity?? = none) { }");
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    assert!(matches!(&c.params[0].ty.kind, TypeKind::Optional(_)));
+    let TypeKind::Optional(inner) = &c.params[1].ty.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&inner.kind, TypeKind::Optional(_)),
+        "`??` in a type is two `?`s"
+    );
+}
+
+#[test]
 fn chained_comparison_and_range_are_errors() {
     let (_, d) = expr_with_diags("a < b < c");
     assert!(d[0].message.contains("comparisons can't be chained"));

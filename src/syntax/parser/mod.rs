@@ -389,14 +389,18 @@ impl<'t, 'd> Parser<'t, 'd> {
 
     fn ty_postfix(&mut self) -> PResult<Type> {
         let mut t = self.ty_atom()?;
-        while self.at(Punct::Question) {
+        // `T??` lexes as one `??` token: it is two `?`s here.
+        while self.at(Punct::Question) || self.at(Punct::QuestionQuestion) {
+            let layers = if self.at(Punct::Question) { 1 } else { 2 };
             let end = self.bump().span;
             let span = t.span.to(end);
-            t = Type {
-                id: self.id(),
-                kind: TypeKind::Optional(Box::new(t)),
-                span,
-            };
+            for _ in 0..layers {
+                t = Type {
+                    id: self.id(),
+                    kind: TypeKind::Optional(Box::new(t)),
+                    span,
+                };
+            }
         }
         Ok(t)
     }
