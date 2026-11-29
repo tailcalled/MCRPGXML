@@ -93,6 +93,31 @@ it came from. Remove items when they're done (the commit message says so).
 - Props and stand-ins still get their footprint levelled exactly (docs/TERRAIN.md, open
   question 5): a `build` could say it meets the ground itself, as `box.pave` does for paving.
 
+## Terrain v5 (user play-test of terrain v4, 2026-11-29)
+- **Emberwick's mountain** still looks like an Emberwick-sized chunk was cut out of it, smoothly.
+  The village interior blends well now; the surrounding mountain should flow round it naturally.
+- **Treeline logs** show on the outermost layer of leaves: trunks and branches must sit inside the
+  crowns, as in real trees.
+- **The Underdelve's entry cliff** is much sharper, plainer and smoother than the exit cliff and the
+  far cliffs: make it as natural as those.
+- **Tunnel mouths** still look like something next to the mountain, not in it (the exit most).
+  The portal itself reads fine (user); the mountain must wrap round and over it.
+- **The cistern stairs** down into the hall aren't waterlogged when flooded.
+- **The sluice grate** is misplaced: you can walk round it. It must close the way completely.
+- **The valve chambers** are now right next to the hall, where they used to be a bit of a walk:
+  check whether structures v3's side paths plus terrain v4's 10-block carving collapsed the side
+  corridors; if so, restore the walk.
+- **The underground road** needn't be flat everywhere: natural cave stretches slope gently (the
+  final stretch from the wayshrine to the exit mouth looks like a natural cave). Keep the hall and
+  built parts level. The last `<tunnel climb="rising">` is an artificial feature: make it a natural
+  passage that slopes, and make sure `climb` isn't silently ignored (error or honoured).
+- **The shallows** read as open water (user can't see a distinction): make tidal flats visible
+  (sandbars breaking the surface, wet sand, seagrass) or drop the distinction.
+- **A 2-high stone wall around the water near Gull's Tooth**, presumably blocking pathing: remove
+  it. We dropped walls; barriers are invisible barrier blocks only where reachable. Add a test
+  that no generated wall rings water or land edges.
+- Left from v4: props and stand-ins still level their footprint exactly.
+
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:
   - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,
