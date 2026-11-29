@@ -2118,63 +2118,55 @@ impl<'a> Checker<'a> {
         let mut cands: Vec<String> = Vec::new();
         let mut user_comp = None;
         if let Ty::Elem(et) = bt {
+            // Its public members first (`pub fn`, `pub state`, `pub let`; a test reaches
+            // every member), then the refs the author wrote inside its markup, which a
+            // public member hides silently (user, 2026-11-30), then its private members,
+            // which only say that they are private.
+            let mut private = None;
             if let Some(c) = et.comp
                 && self.env.comp(c).origin == Origin::User
             {
                 user_comp = Some(c);
                 let comp = self.env.comp(c).clone();
                 if let Some(f) = comp.fns.get(name) {
-                    if !f.public && !sc.in_test {
-                        self.error(
-                            Diagnostic::error(m.span, format!("`{name}` is not `pub` in component `{}`", comp.name))
-                                .label(f.span, "declared here")
-                                .note("only `pub fn`s can be called from outside a component (tests may reach anything)"),
-                        );
-                        return Ty::Error;
+                    if f.public || sc.in_test {
+                        self.record(file, node, NameRef::Fn(FnRef::User(c, name.to_string())));
+                        return Ty::Fn(FnRef::User(c, name.to_string()));
                     }
-                    self.record(file, node, NameRef::Fn(FnRef::User(c, name.to_string())));
-                    return Ty::Fn(FnRef::User(c, name.to_string()));
+                    private = Some(
+                        Diagnostic::error(m.span, format!("`{name}` is not `pub` in component `{}`", comp.name))
+                            .label(f.span, "declared here")
+                            .note("only `pub fn`s can be called from outside a component (tests may reach anything)"),
+                    );
                 }
                 // `pub state` and `pub let` are readable from outside (LANGUAGE.md §5).
-                let public = comp
+                let member = comp
                     .states
                     .get(name)
-                    .filter(|s| s.public)
-                    .map(|s| (s.ty.clone(), NameRef::State(c, name.to_string())))
+                    .map(|s| (s.public, s.ty.clone(), NameRef::State(c, name.to_string())))
                     .or_else(|| {
                         comp.lets
                             .get(name)
-                            .filter(|l| l.public)
-                            .map(|l| (l.ty.clone(), NameRef::Let(c, name.to_string())))
-                    });
-                if let Some((t, r)) = public {
-                    self.record(file, node, r);
-                    return t;
-                }
-                let inside = comp
-                    .states
-                    .get(name)
-                    .map(|s| (s.ty.clone(), NameRef::State(c, name.to_string())))
-                    .or_else(|| {
-                        comp.lets
-                            .get(name)
-                            .map(|l| (l.ty.clone(), NameRef::Let(c, name.to_string())))
+                            .map(|l| (l.public, l.ty.clone(), NameRef::Let(c, name.to_string())))
                     })
                     .or_else(|| {
-                        comp.refs
-                            .get(name)
-                            .map(|r| (self.element_ty(r.el), NameRef::Ref(c, name.to_string())))
+                        comp.refs.get(name).map(|r| {
+                            (
+                                false,
+                                self.element_ty(r.el),
+                                NameRef::Ref(c, name.to_string()),
+                            )
+                        })
                     });
-                if let Some((t, r)) = inside {
-                    if !sc.in_test {
-                        self.error(
-                            Diagnostic::error(m.span, format!("`{name}` is inside component `{}`; only tests can reach it", comp.name))
-                                .note("make it public (`pub state`, `pub let x: T = ...;`) or expose a `pub fn`"),
-                        );
-                        return Ty::Error;
+                if let Some((public, t, r)) = member {
+                    if public || sc.in_test {
+                        self.record(file, node, r);
+                        return t;
                     }
-                    self.record(file, node, r);
-                    return t;
+                    private.get_or_insert_with(|| {
+                        Diagnostic::error(m.span, format!("`{name}` is inside component `{}`; only tests can reach it", comp.name))
+                            .note("make it public (`pub state`, `pub let x: T = ...;`) or expose a `pub fn`")
+                    });
                 }
             }
             // An element the author named inside this one's markup: `#biscuit.find`.
@@ -2183,6 +2175,10 @@ impl<'a> Checker<'a> {
             {
                 self.record(file, node, NameRef::Inner(r, name.to_string()));
                 return t;
+            }
+            if let Some(d) = private {
+                self.error(d);
+                return Ty::Error;
             }
             if let Some(c) = user_comp {
                 let comp = self.env.comp(c).clone();

@@ -1662,6 +1662,29 @@ fn an_id_reaches_refs_the_author_wrote_inside_it_never_a_components_own() {
     );
 }
 
+#[test]
+fn a_public_member_hides_an_authors_ref_of_its_name_and_a_private_one_doesnt() {
+    let lib = r#"component crate_of(children: [Prop] = []) -> Prop {
+    <group>{children}</group>
+    pub fn open() { }
+    fn shut() { }
+}
+"#;
+    // `#c.open` is the `pub fn`, silently; `#c.shut` is the author's barrel (`shut` is private).
+    no_errors(&format!(
+        "{lib}component m() {{ <map title=\"m\"><area><crate_of id=\"c\"><barrel ref=\"open\"/><barrel ref=\"shut\"/></crate_of></area></map>
+    fn f() {{ #c.open(); sound(#c.shut, \"block.barrel.open\"); }} }}"
+    ));
+    // No ref of that name: the private member says so.
+    one_error(
+        &format!(
+            "{lib}component m() {{ <map title=\"m\"><area><crate_of id=\"c\"/></area></map>
+    fn f() {{ #c.shut(); }} }}"
+        ),
+        &["`shut` is not `pub` in component `crate_of`"],
+    );
+}
+
 const STEPS: &str = r#"component task(done: bool = false) {
     <record/>
     pub state active: bool = false;
