@@ -479,6 +479,32 @@ fn causeway_holds(o: &Out) {
         wet_sides * 4 >= len * 3,
         "water on both sides along {wet_sides} of {len} blocks"
     );
+    // Tidal flats: most of the water over them a block deep (wadeable, the bed showing), and
+    // a few sandbars breaking the surface (play-test of v4: 3 deep, read as open sea).
+    let (mut deep1, mut wet, mut bars, mut grass) = (0, 0, 0, 0);
+    for (i, _) in s.flats.v.iter().enumerate().filter(|(_, f)| **f) {
+        let (x, z) = s.flats.xz(i);
+        if s.water.v[i] == shape::NO_WATER {
+            bars += usize::from(s.surface.v[i] <= SEA_LEVEL + 1 && s.road.v[i] == 0);
+            continue;
+        }
+        wet += 1;
+        deep1 += usize::from(s.water.v[i] - s.surface.v[i] == 1);
+        grass +=
+            usize::from(id_at(&o.world, BlockPos::new(x, s.water.v[i], z)).ends_with("seagrass"));
+    }
+    eprintln!(
+        "flats: {deep1} of {wet} wet columns a block deep, {bars} sandbar columns, {grass} with seagrass"
+    );
+    assert!(
+        deep1 * 4 >= wet * 3,
+        "{deep1} of {wet} flats columns are a block deep"
+    );
+    assert!(
+        bars > 10 && bars * 5 < wet,
+        "{bars} sandbar columns on {wet} of water"
+    );
+    assert!(grass * 10 > wet, "seagrass on {grass} of {wet} columns");
 }
 
 /// Emberwick's village: buildings meet the ground as it is (no pads), the square is paved
@@ -1398,10 +1424,11 @@ fn fluid(w: &crate::world::World, p: BlockPos) -> Option<(bool, i32, bool)> {
     })
 }
 
-/// Whether flowing water could move into this block (air or a plant it washes away).
+/// Whether flowing water could move into this block (air or a plant it washes away; not one
+/// that holds water itself, seagrass).
 fn floodable(w: &crate::world::World, p: BlockPos) -> bool {
     let id = id_at(w, p);
-    !walk::solid(&id) && id != "minecraft:water"
+    !walk::solid(&id) && id != "minecraft:water" && id != "minecraft:seagrass"
 }
 
 /// Every water block in `o`'s world is already what the game's fluid rules compute

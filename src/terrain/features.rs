@@ -385,7 +385,19 @@ fn landform(inst: &Instance, f: Form, attrs: &Attrs<'_>, seed: u64) -> Landform 
         max: (0, 0),
         wraps_area: false,
         top,
-        depth: int_attr(attrs, inst, "depth", if f == Form::Channel { 2 } else { 3 }).max(1),
+        // The prelude's defaults: a river 2 deep, shallows 1 (wadeable flats; v4 read 3 here
+        // and the play-test found them 3 deep), a lake 3.
+        depth: int_attr(
+            attrs,
+            inst,
+            "depth",
+            match f {
+                Form::Channel => 2,
+                Form::Flats => 1,
+                _ => 3,
+            },
+        )
+        .max(1),
         water,
         toward,
         width: int_attr(attrs, inst, "width", 5).clamp(1, 32),

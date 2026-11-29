@@ -47,6 +47,7 @@ struct Blocks {
     short_grass: BlockId,
     fern: BlockId,
     lily: BlockId,
+    seagrass: BlockId,
     flowers: Vec<BlockId>,
     logs: Vec<BlockId>,
     leaves: Vec<BlockId>,
@@ -79,6 +80,7 @@ impl Blocks {
             short_grass: b("short_grass")?,
             fern: b("fern")?,
             lily: b("lily_pad")?,
+            seagrass: b("seagrass")?,
             flowers: [
                 "dandelion",
                 "poppy",
@@ -315,6 +317,17 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                         b.gravel
                     }
                 }
+                // Tidal flats: sand with patches of mud and clay, so the bed shows through
+                // the one block of water.
+                _ if s.flats.v[i] => {
+                    if patch > 0.4 {
+                        b.mud
+                    } else if patch < -0.5 {
+                        b.clay
+                    } else {
+                        b.sand
+                    }
+                }
                 _ if biome == "stony_shore" => {
                     if patch > -0.2 {
                         b.gravel
@@ -340,6 +353,9 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             // (their beds below make them look steep).
 
             (rock, rock)
+        } else if s.flats.v[i] && top <= SEA_LEVEL + 1 {
+            // A sandbar breaking the flats' surface: wet sand and mud.
+            (if patch > 0.25 { b.mud } else { b.sand }, b.sandstone)
         } else if top > SEA_LEVEL + 70 {
             (b.snow, b.stone)
         } else if top > SEA_LEVEL + 52 {
@@ -515,6 +531,16 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         let ds = s.strip.v[i];
         let d0 = s.band_start.v[i];
         let land = s.water.v[i] == NO_WATER && s.road.v[i] == 0 && s.deck.v[i] == NO_WATER;
+        // Seagrass on the flats, where the water is a block deep (it holds water itself).
+        if s.flats.v[i]
+            && s.water.v[i] == top + 1
+            && s.fall.v[i] == NO_WATER
+            && noise::fbm(k_plant ^ 0x5ea, x as f32, z as f32, 5.0, 2) > 0.15
+            && noise::unit(k_plant, x, z) < 0.6
+        {
+            world.set_block(BlockPos::new(x, top + 1, z), b.seagrass)?;
+            continue;
+        }
         if s.water.v[i] != NO_WATER && s.water_kind.v[i] == WaterKind::Marsh {
             let wy = s.water.v[i];
             if noise::unit(k_plant, x, z) < 0.07

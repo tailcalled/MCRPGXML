@@ -125,6 +125,9 @@ pub struct Shaped {
     pub overhang: Vec<(i32, i32, i32)>,
     /// Site footprints (vegetation keeps off them).
     pub occupied: Grid<bool>,
+    /// Tidal flats (shallows): sand and mud a block under the water or just breaking it,
+    /// seagrass.
+    pub flats: Grid<bool>,
     pub areas: Vec<AreaInfo>,
     pub sites: BTreeMap<Path, SiteGround>,
     /// The route: (x, z, surface in half blocks).
@@ -663,11 +666,13 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     super::cave::enforce(&caves, &mut hi);
     // Over shallows only the road itself stays up: beside it the water comes right to the
     // causeway's stones (what stands there builds them down to the bed).
+    let mut flats_at = base.like(false);
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Flats) {
         for_near(&base, lf, 26, |i, x, z| {
             if road.v[i] == 1 || flats_out(lf, &dr, i, x, z) > 0.0 {
                 return;
             }
+            flats_at.v[i] = true;
             hi.v[i] = hi.v[i].min(flats_bed(lf, x, z).round() as i32);
             plan.v[i] = plan.v[i].max(SEA_LEVEL);
             plan_kind.v[i] = WaterKind::Sea;
@@ -767,6 +772,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         caves,
         overhang,
         occupied,
+        flats: flats_at,
         areas: sk.areas.clone(),
         sites: site_grounds,
         route,
