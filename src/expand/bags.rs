@@ -121,7 +121,7 @@ impl Bags {
             .unwrap_or_default();
         for (i, file) in ck.program.files.iter().enumerate() {
             let fid = FileId(i as u32);
-            let rel = relative(&ck.program.sources.get(fid).path, &base_dir);
+            let rel = source_key(&ck.program.sources.get(fid).path, &base_dir);
             let mut w = Walker {
                 ck,
                 file: fid,
@@ -247,6 +247,24 @@ impl Bags {
         }
         weights.len() - 1
     }
+}
+
+/// The identity of a source file in bag keys: `std/<file>` for the standard library (wherever
+/// it is installed: the repository, a worktree, `RMLC_STD`), otherwise the path relative to the
+/// root file's folder. Without the first rule, a relative root and the absolute `std/` folder
+/// made every std draw depend on where the project sits on disk (found by terrain v3).
+fn source_key(path: &FsPath, base: &FsPath) -> String {
+    std_key(path, &crate::syntax::loader::std_dir()).unwrap_or_else(|| relative(path, base))
+}
+
+/// `std/<rest>` when `path` lies in `std_dir` (compared after normalising both).
+fn std_key(path: &FsPath, std_dir: &FsPath) -> Option<String> {
+    use crate::syntax::loader::normalize;
+    let rest = normalize(path)
+        .strip_prefix(normalize(std_dir))
+        .ok()?
+        .to_path_buf();
+    Some(format!("std/{}", slashes(&rest)))
 }
 
 /// `path` relative to `base` (both as given; `..` where they part), with `/` separators, so
@@ -587,6 +605,26 @@ impl Walker<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn std_files_have_the_same_key_wherever_std_is() {
+        // The standard library's files must be keyed the same in a checkout, a worktree or an
+        // installed copy, whatever the root file's path looks like.
+        for std in ["/home/a/repo/std", "/tmp/elsewhere/std", "rel/std"] {
+            let f = std::path::Path::new(std).join("rooms.rml");
+            assert_eq!(
+                super::std_key(&f, std::path::Path::new(std)).as_deref(),
+                Some("std/rooms.rml")
+            );
+        }
+        assert_eq!(
+            super::std_key(
+                std::path::Path::new("/maps/x/lib/a.rml"),
+                std::path::Path::new("/repo/std")
+            ),
+            None
+        );
+    }
     use super::*;
 
     fn bags(src: &str, seed: u64) -> (Checked, Bags) {
