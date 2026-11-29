@@ -92,15 +92,11 @@ it came from. Remove items when they're done (the commit message says so).
   depth on one side gives the other side 70 blocks too. Give the two sides independent widths;
   the unused side's land becomes scenery.
 
-## Terrain v4 (after the underground work; user play-test of terrain v3)
-- **Emberwick still flattens:** the cut-out is softer but still there, and buildings and the plaza
-  sit on seemingly random "platforms" up to 2 blocks above the ground around them, which looks
-  unnatural and is bad for pathing. Rethink with the structures' ground contact: let the ground stay,
-  and have buildings meet it (plinths, steps) instead of raising pads.
-- **The sea stack:** its outer half looks natural, its inner half (toward the land) is still a flat
-  wall. Real stacks are undercut by waves (wider above than at the waterline, `\/` rather than `/\`).
-- **Mountain → beach** looks less natural than mountain → sea (neither is great yet).
-- **The treeline** still reads as one contiguous hedge, not as individual trees overlapping.
+## Terrain v5 (left from v4)
+- Shallows' sandbars barely break the surface (the flats read as open water); wet sand and
+  mud patches on the flats, and the causeway's stones a little irregular in height.
+- Props and stand-ins still get their footprint levelled exactly (docs/TERRAIN.md, open
+  question 5): a `build` could say it meets the ground itself, as `box.pave` does for paving.
 
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:

@@ -45,10 +45,12 @@ pub enum Form {
     Ridge,
     /// A river crossing the road.
     Channel,
+    /// Shallow water round the road (tidal flats), the road on what it holds (a causeway).
+    Flats,
 }
 
 /// The native terrain-feature elements (`src/check/prelude.rml`, kind `Landform`).
-pub const NATIVES: [(&str, Form); 8] = [
+pub const NATIVES: [(&str, Form); 9] = [
     ("hill", Form::Plateau),
     ("mountain", Form::Peak),
     ("sea_stack", Form::Pillar),
@@ -57,6 +59,7 @@ pub const NATIVES: [(&str, Form); 8] = [
     ("shore", Form::Sea),
     ("ridge", Form::Ridge),
     ("river", Form::Channel),
+    ("shallows", Form::Flats),
 ];
 
 /// The landform a native element name stands for.
@@ -77,6 +80,7 @@ impl Form {
             Form::Peak => (5, 5),
             Form::Pillar => (7, 7),
             Form::Basin => (16, 12),
+            Form::Flats => (5, 30),
             _ => (1, 1),
         }
     }
@@ -96,7 +100,10 @@ impl Form {
     /// The road beside it must run at its top (option b of the proposal: the route's height
     /// derives from the landforms along it).
     pub fn carries_road(self) -> bool {
-        matches!(self, Form::Plateau | Form::Peak | Form::Pillar)
+        matches!(
+            self,
+            Form::Plateau | Form::Peak | Form::Pillar | Form::Flats
+        )
     }
 }
 
@@ -366,6 +373,8 @@ fn landform(inst: &Instance, f: Form, attrs: &Attrs<'_>, seed: u64) -> Landform 
     let top = match f {
         Form::Wetland => SEA_LEVEL + int_attr(attrs, inst, "level", 1),
         Form::Sea | Form::Basin | Form::Channel => SEA_LEVEL,
+        // The road over shallows runs a block above the water.
+        Form::Flats => SEA_LEVEL + 1,
         _ => SEA_LEVEL + height.max(1),
     };
     Landform {
@@ -435,16 +444,28 @@ const MOUTH_REACH: i32 = 12;
 
 /// An underground area's stretch inside the mountain: from the back of its entrance (the first
 /// thing along its road, if that starts near the area's start: a tunnel mouth, whose back two
-/// rows are set into the cliff) or from just inside the area's start, to just before its end.
+/// rows are set into the cliff) or from just inside the area's start, to the front of its exit
+/// (the last thing, if it ends near the area's end) or just before its end.
 fn underground(a: &Placed<'_>) -> Underground {
     let m = a.max();
-    let first = super::units(a)
+    let units: Vec<_> = super::units(a, &Default::default())
         .into_iter()
         .filter(|u| !std::ptr::eq(*u, a))
-        .min_by_key(|u| (u.min.x, u.min.z));
+        .collect();
+    let first = units.iter().min_by_key(|u| (u.min.x, u.min.z));
     let x_in = match first {
         Some(u) if u.min.x <= a.min.x + MOUTH_REACH && u.size.w >= 3 => u.max().x - 1,
         _ => a.min.x + 2,
+    };
+    // The way out, likewise: the last thing along the road, if it ends near the area's end
+    // (a portal whose front rows are set into the cliff).
+    let last = units
+        .iter()
+        .filter(|u| u.min.x > x_in)
+        .max_by_key(|u| (u.max().x, u.min.z));
+    let x_out = match last {
+        Some(u) if u.max().x >= m.x - MOUTH_REACH && u.size.w >= 3 => u.min.x + 1,
+        _ => m.x - 2,
     };
     let mut side_roads = Vec::new();
     for p in a.walk() {
@@ -455,7 +476,7 @@ fn underground(a: &Placed<'_>) -> Underground {
     Underground {
         path: a.path.clone(),
         x_in,
-        x_out: (m.x - 2).max(x_in),
+        x_out: x_out.max(x_in),
         side_roads,
     }
 }

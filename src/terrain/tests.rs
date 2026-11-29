@@ -78,7 +78,7 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
     let mut layout =
         crate::layout::layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
     assert_eq!(layout.errors(), 0, "{:?}", layout.diagnostics);
-    let terrain = build(&layout, &initial, seed)?;
+    let terrain = build(&layout, &builds, &initial, seed)?;
     terrain.settle(&mut layout);
     let r = crate::realize::realize(&layout, &builds, &initial, &terrain, "m", "t", seed);
     assert!(
@@ -238,6 +238,86 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     no_way_out(&o);
     // The Underdelve is underground.
     underground_holds(&o);
+    village_keeps_its_ground(&o);
+    causeway_holds(&o);
+}
+
+/// Gull's Tooth's causeway: the road runs on it a block over the water, walkable (no step
+/// over a block), with shallow water on both sides (still: the map's water is checked
+/// block by block above).
+fn causeway_holds(o: &Out) {
+    let s = o.terrain.shaped();
+    let (_, lo, hi) = o
+        .forms
+        .iter()
+        .find(|f| f.0.ends_with("/shallows"))
+        .expect("the causeway's shallows");
+    let mut prev: Option<i32> = None;
+    let mut wet_sides = 0;
+    for &(x, z, _) in s
+        .route
+        .iter()
+        .filter(|r| (lo.0 + 2..=hi.0 - 2).contains(&r.0))
+    {
+        let feet = walk::feet_at(&o.terrain, &o.world, x, z).expect("a place on the causeway");
+        // A block over the sea (a slab where the road starts to climb off it).
+        assert!(
+            (SEA_LEVEL + 2..=SEA_LEVEL + 3).contains(&feet),
+            "the causeway at ({x}, {z}) stands at {feet}, not a block over the sea"
+        );
+        if let Some(p) = prev {
+            assert!((feet - p).abs() <= 1, "a step on the causeway at x {x}");
+        }
+        prev = Some(feet);
+        let wet = |dz: i32| s.water.get(x, z + dz).is_some_and(|w| w != shape::NO_WATER);
+        wet_sides += usize::from(wet(-4) && wet(4));
+    }
+    let len = (hi.0 - lo.0 - 3) as usize;
+    assert!(
+        wet_sides * 4 >= len * 3,
+        "water on both sides along {wet_sides} of {len} blocks"
+    );
+}
+
+/// Emberwick's village: buildings meet the ground as it is (no pads), the square is paved
+/// ground eased toward its level, never a platform; the land around isn't raised.
+fn village_keeps_its_ground(o: &Out) {
+    let s = o.terrain.shaped();
+    let sites: Vec<(&Path, &SiteGround)> = s
+        .sites
+        .iter()
+        .filter(|(p, _)| p.to_string().contains("village"))
+        .collect();
+    assert!(sites.len() > 5, "the village's sites");
+    let x0 = sites.iter().map(|(_, g)| g.min.0).min().unwrap() - 6;
+    let z0 = sites.iter().map(|(_, g)| g.min.1).min().unwrap() - 6;
+    let x1 = sites.iter().map(|(_, g)| g.max.0).max().unwrap() + 6;
+    let z1 = sites.iter().map(|(_, g)| g.max.1).max().unwrap() + 6;
+    let (mut changed, mut total, mut raise, mut cut, mut sum) = (0, 0, 0, 0, 0);
+    for z in z0..=z1 {
+        for x in x0..=x1 {
+            let i = s.surface.idx(x, z).unwrap();
+            if s.road.v[i] != 0 {
+                continue;
+            }
+            let dh = s.surface.v[i] - s.natural.v[i];
+            total += 1;
+            if dh != 0 {
+                changed += 1;
+                sum += dh.abs();
+            }
+            raise = raise.max(dh);
+            cut = cut.max(-dh);
+        }
+    }
+    eprintln!(
+        "village ground: {changed} of {total} columns changed (sum {sum}), max raise {raise}, max cut {cut}"
+    );
+    assert!(
+        raise <= 1,
+        "the village's ground is raised {raise} blocks somewhere"
+    );
+    assert!(changed * 5 <= total, "{changed} of {total} columns changed");
 }
 
 /// A map with an underground area between two plain ones: an entrance on the road, a worked
@@ -413,6 +493,55 @@ fn underground_holds(o: &Out) {
         reach,
         "the road beyond the mountain can be walked to from the spawn"
     );
+    for &(x_in, x_out) in &caves.stretches {
+        // Through each mouth the road's height changes by at most a block per step (the
+        // play-test found a block down, two up and one up at a mouth: what stood at the mouth
+        // had a level of its own).
+        let mut prev: Option<(i32, i32)> = None;
+        for &(x, z, _) in s.route.iter().filter(|r| {
+            (x_in - 16..=x_in + 4).contains(&r.0) || (x_out - 4..=x_out + 16).contains(&r.0)
+        }) {
+            // (Over what stands on the road, a shrine, the road isn't walked.)
+            let on = id_at(&o.world, BlockPos::new(x, o.terrain.stand_y(x, z), z));
+            if walk::solid(&on) {
+                prev = None;
+                continue;
+            }
+            let feet = walk::feet_at(&o.terrain, &o.world, x, z).expect("a place on the road");
+            if let Some((px, p)) = prev
+                && px == x - 1
+            {
+                assert!(
+                    (feet - p).abs() <= 1,
+                    "the road steps {} at ({x}, {z}) by a mouth",
+                    feet - p
+                );
+            }
+            prev = Some((x, feet));
+        }
+        // Everything standing inside can be walked to from the road (the side chambers off
+        // the hall: their passages are carved).
+        let &(mx, mz, _) = s
+            .route
+            .iter()
+            .find(|r| r.0 == (x_in + x_out) / 2)
+            .expect("a road point inside");
+        for sg in s.sites.values() {
+            let c = ((sg.min.0 + sg.max.0) / 2, (sg.min.1 + sg.max.1) / 2);
+            if !(x_in..=x_out).contains(&c.0)
+                || !caves.cells.get(c.0, c.1).is_some_and(|c| c.carved())
+            {
+                continue;
+            }
+            assert!(
+                walk::reaches(&o.terrain, &o.world, (mx, mz), c),
+                "can't walk from the road inside to what stands at {c:?} ({:?} .. {:?})",
+                sg.min,
+                sg.max
+            );
+        }
+    }
+    no_climbing_the_mountains(o);
 }
 
 #[test]
@@ -515,6 +644,66 @@ fn an_underground_area_is_deterministic() {
 fn a_forest_map_makes_room_for_an_underground_area() {
     // No mountains beyond the edge: the mountain over the tunnel is raised for it alone.
     underground_holds(&run(&underground_source("forest"), 2).unwrap_or_else(|d| panic!("{d:?}")));
+}
+
+/// Nobody climbs up the mountains: no place a player can walk to (outside what is placed and
+/// the carved space) stands more than [`MAX_CLIMB`] above the road's level beside it. (The
+/// play-test of the underground work found ways up the mountain around a tunnel mouth and
+/// near the treeline: the underground area's wide playable strip reached up its flanks.)
+fn no_climbing_the_mountains(o: &Out) {
+    const MAX_CLIMB: i32 = 12;
+    let s = o.terrain.shaped();
+    let mut placed = s.surface.like(false);
+    for sg in s.sites.values() {
+        for z in sg.min.1 - 3..=sg.max.1 + 3 {
+            for x in sg.min.0 - 3..=sg.max.0 + 3 {
+                placed.set(x, z, true);
+            }
+        }
+    }
+    let high = |i: usize, y: i32| -> bool {
+        let (x, z) = s.surface.xz(i);
+        let road = shape::route_z_full(&s.route, x);
+        let k = (x - s.route[0].0).clamp(0, s.route.len() as i32 - 1) as usize;
+        let road_y = s.route[k].2 / 2 + 1;
+        !placed.v[i]
+            && s.caves.at(i).is_none_or(|c| y > c.top)
+            && (z - road).abs() > 4
+            && y > road_y + MAX_CLIMB
+    };
+    let up = walk::reached(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), high);
+    let mut by_x: std::collections::BTreeMap<i32, (usize, i32, i32)> = Default::default();
+    for &(x, y, z) in &up {
+        let e = by_x
+            .entry(x.div_euclid(20) * 20)
+            .or_insert((0, i32::MIN, 0));
+        e.0 += 1;
+        if y > e.1 {
+            e.1 = y;
+            e.2 = z;
+        }
+    }
+    eprintln!("up the mountains, by x: {by_x:?}");
+    assert!(
+        up.is_empty(),
+        "{} places up the mountains a player can walk to, e.g. {:?}",
+        up.len(),
+        up.iter()
+            .take(8)
+            .map(|&(x, y, z)| {
+                let i = s.surface.idx(x, z).unwrap();
+                format!(
+                    "({x},{y},{z}) g{} strip{:.1} band{:.1} bar{} wall{} cave{}",
+                    s.surface.v[i],
+                    s.strip.v[i],
+                    s.band_start.v[i],
+                    s.barrier.v[i],
+                    s.wall.v[i],
+                    s.caves.at(i).is_some()
+                )
+            })
+            .collect::<Vec<_>>()
+    );
 }
 
 fn no_way_out(o: &Out) {
@@ -652,6 +841,7 @@ fn level_on_slope(seed: u64) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
         max: (33, 27),
         single: false,
         room: None,
+        contact: Contact::Level,
     };
     let mut occ = h.like(false);
     let (plan, road, channel) = (h.like(NO_WATER), h.like(0u8), h.like(NO_WATER));
@@ -929,10 +1119,38 @@ component tmap() {
             }
         }
         assert!(
-            trunks > 20 && trunks * 12 > low,
+            trunks > 20 && trunks * 20 > low,
             "{trunks} trunks, {low} low leaves"
         );
         assert!(low > 200, "{low} columns of leaves one above the ground");
+        // Separate crowns, not a hedge: between the crowns the canopy dips well under the
+        // crowns around it (sky between the trees).
+        let top_leaf = |x: i32, z: i32| -> Option<i32> {
+            let i = s.surface.idx(x, z)?;
+            if s.wall.v[i] == shape::NO_WATER {
+                return None;
+            }
+            let g = s.surface.v[i];
+            (g + 1..g + 30)
+                .rev()
+                .find(|&y| id_at(&o.world, BlockPos::new(x, y, z)).ends_with("_leaves"))
+        };
+        let (mut gaps, mut cols) = (0, 0);
+        for i in (0..s.wall.v.len()).step_by(3) {
+            let (x, z) = s.surface.xz(i);
+            let Some(t) = top_leaf(x, z) else { continue };
+            let around = (-3..=3)
+                .flat_map(|dz| (-3..=3).map(move |dx| (dx, dz)))
+                .filter_map(|(dx, dz)| top_leaf(x + dx, z + dz))
+                .max()
+                .unwrap_or(t);
+            cols += 1;
+            gaps += usize::from(around - t >= 2);
+        }
+        assert!(
+            gaps * 4 > cols,
+            "seed {seed}: the canopy is a hedge: only {gaps} of {cols} columns dip between crowns"
+        );
     }
 }
 

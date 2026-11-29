@@ -30,10 +30,14 @@ const SEAL_RING: [f32; 3] = [4.0, 1.0, 5.0];
 /// Barriers rise this far above the highest place a player stands next to them.
 const SEAL_HEADROOM: i32 = 3;
 
-/// Whether a block stops a player.
+/// Whether a block stops a player (a wooden door or a gate opens by hand; an iron door
+/// needs a key or a switch).
 pub fn solid(id: &str) -> bool {
     let id = id.trim_start_matches("minecraft:");
     !(id == "air"
+        || (id.ends_with("_door") && id != "iron_door")
+        || id.ends_with("_fence_gate")
+        || id.ends_with("_pressure_plate")
         || id == "water"
         || id == "lily_pad"
         || id == "vine"
@@ -321,6 +325,25 @@ pub fn reaches(t: &Terrain, world: &World, start: (i32, i32), to: (i32, i32)) ->
     !f.stops.is_empty()
 }
 
+/// Every place (feet `(x, y, z)`) a player could walk to from `start` where `stop(i, feet)`
+/// holds (the flood doesn't go on from there).
+pub fn reached(
+    t: &Terrain,
+    world: &World,
+    start: (i32, i32),
+    stop: impl Fn(usize, i32) -> bool,
+) -> Vec<(i32, i32, i32)> {
+    let s = t.shaped();
+    let f = flood(s, world, start, true, stop, false);
+    f.stops
+        .iter()
+        .map(|&(i, k)| {
+            let (x, z) = s.surface.xz(i);
+            (x, f.stands[i][k], z)
+        })
+        .collect()
+}
+
 /// Places on the ground over carved space (on the mountain over a tunnel) that a player could
 /// walk to from `start` (feet positions).
 pub fn over_caves(t: &Terrain, world: &World, start: (i32, i32)) -> Vec<(i32, i32, i32)> {
@@ -364,7 +387,7 @@ pub fn seal(s: &Shaped, world: &mut World, start: (i32, i32)) -> Result<usize, W
         }
         // Over road inside a mountain (on the mountain, not in its tunnel): past its foot.
         let over_tunnel =
-            s.caves.under_x(s.surface.xz(i).0) && (cave.is_some() || s.strip.v[i] >= 1.0);
+            s.caves.mountain_x(s.surface.xz(i).0) && (cave.is_some() || s.strip.v[i] >= 1.0);
         (s.strip.v[i] >= s.band_start.v[i] + SEAL_RING[e.index()] || over_tunnel)
             && s.water.v[i] == NO_WATER
     };

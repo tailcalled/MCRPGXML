@@ -24,7 +24,7 @@ use crate::expand::Value;
 use crate::layout::{Attrs, Placed, Thing};
 
 use super::features::Underground;
-use super::grid::Grid;
+use super::grid::{Grid, smoothstep};
 use super::noise;
 use super::shape::NO_WATER;
 
@@ -38,9 +38,17 @@ const CONE: f32 = 2.2;
 /// Extra height of the cone over the minimum cover (noise takes some of it away).
 const CONE_EXTRA: f32 = 4.0;
 /// The cutting before a mouth: its walls rise this steeply beside the road.
-const CUT: f32 = 1.4;
+const CUT: f32 = 1.1;
+/// Beside a mouth the cutting's sides stand this much higher (the face the portal is set in).
+const FACE: f32 = 9.0;
 /// The longest side passage joining a side area to what it leads off.
 const MAX_PASSAGE: i32 = 120;
+/// The mountain over an underground stretch starts this far before each mouth, along the
+/// road (`shape`'s mountain target; the road climbs into it in a cutting).
+pub const MOUNTAIN_LEAD: i32 = 16;
+/// The farthest a building inside a mountain may stand from its road and still get a
+/// forecourt carved to it.
+const FORECOURT: i32 = 10;
 
 /// What a site standing underground needs carved.
 #[derive(Clone, Debug)]
@@ -141,6 +149,15 @@ impl Caves {
     /// Whether road at column x runs inside a mountain.
     pub fn under_x(&self, x: i32) -> bool {
         self.stretches.iter().any(|&(a, b)| (a..=b).contains(&x))
+    }
+
+    /// Whether column x is under a mountain over an underground stretch, its foot included
+    /// (the mountain starts [`MOUNTAIN_LEAD`] blocks before each mouth): off the road there,
+    /// the land is the mountain's, past the playable strip.
+    pub fn mountain_x(&self, x: i32) -> bool {
+        self.stretches
+            .iter()
+            .any(|&(a, b)| (a - MOUNTAIN_LEAD..=b + MOUNTAIN_LEAD).contains(&x))
     }
 
     /// Whether a block is carved air.
@@ -333,6 +350,50 @@ pub fn plan<T: Copy>(
             }
         }
     }
+    // What stands beside a road inside the mountain (a side chamber, a chest) gets the rock
+    // between it and the road's passage carved, so its door opens onto the way.
+    for s in sites {
+        let roads = unders
+            .iter()
+            .flat_map(|u| u.side_roads.iter().flatten().copied())
+            .chain(route.iter().map(|r| (r.0, r.1)));
+        let mut best: Option<i32> = None;
+        for (x, z) in roads {
+            if x < s.min.0 || x > s.max.0 {
+                continue;
+            }
+            let gap = if z > s.max.1 {
+                z - s.max.1
+            } else if z < s.min.1 {
+                z - s.min.1
+            } else {
+                continue;
+            };
+            if gap.abs() <= FORECOURT && best.is_none_or(|b| gap.abs() < b.abs()) {
+                best = Some(gap);
+            }
+        }
+        let Some(gap) = best else { continue };
+        let floor = surface_at((s.min.0 + s.max.0) / 2);
+        let (z0, z1) = if gap > 0 {
+            (s.max.1 + 1, s.max.1 + gap)
+        } else {
+            (s.min.1 + gap, s.min.1 - 1)
+        };
+        for z in z0..=z1 {
+            for x in s.min.0..=s.max.0 {
+                let t = floor + 4 - i32::from(noise::unit(k_roof, x, z) < 0.3);
+                let c = Cell {
+                    floor,
+                    top: t,
+                    style: 0,
+                    road: false,
+                    slab: false,
+                };
+                carve(&mut caves.cells, x, z, c, false);
+            }
+        }
+    }
     caves
 }
 
@@ -403,7 +464,17 @@ pub fn cover(
             let (rx, _, half) = route[k as usize];
             if !caves.under_x(rx) {
                 let floor = half.div_euclid(2) as f32;
-                n = n.min(floor + CUT * (dr.v[i] - 2.5).max(0.0));
+                // Near the mouth the cutting's sides close in round the portal, so it is set
+                // into a rock face instead of standing out of a notch.
+                let to_mouth = caves
+                    .stretches
+                    .iter()
+                    .map(|&(a, b)| (a - rx).max(rx - b))
+                    .min()
+                    .unwrap_or(i32::MAX) as f32;
+                let face =
+                    FACE * (1.0 - smoothstep(1.0, 8.0, to_mouth)) * smoothstep(4.5, 6.5, dr.v[i]);
+                n = n.min(floor + face + CUT * (dr.v[i] - 2.5).max(0.0));
             }
         }
         let (x, z) = h.xz(i);

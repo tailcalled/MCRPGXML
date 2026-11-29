@@ -352,7 +352,8 @@ Native because they'd be painful in RML; each reads the build's palette and weat
 | `box.door(x, y, z, facing)` | a two-block door in the palette's wood |
 | `box.window(x, y, z)` | `palette.glass` |
 | `box.sign(x, y, z, text, wall: false)` | a sign (standing, or on the wall behind it) readable from the front, the text wrapped to fit (a long one on wall signs above) |
-| `box.footing(x, y, z, block)` | the block from `(x, y, z)` down to the ground, at realize |
+| `box.footing(x, y, z, block)` | the block from `(x, y, z)` down to the ground (through water, to its bed), at realize |
+| `box.pave(x, z, block)` | the ground's top block at column `(x, z)` becomes `block`, at realize, wherever the ground is: paving that follows a slope (`square`, `plaza`); a build of nothing but paving is eased into the ground, not levelled (docs/TERRAIN.md, "Ground contact") |
 | `box.at(mark)` | a box at an attachment's mark (above); `box.size`, `box.height`, `box.round` read its mark (the build's own box: 1 x 1, 4, false) |
 
 Every build's output also gets stair shapes and fence joins filled in (only properties it

@@ -508,7 +508,7 @@ fn compile_on(
     let ground: &dyn Ground = match given {
         Some(g) => g,
         None => {
-            terrain = match crate::terrain::build(&layout, &initial, seed) {
+            terrain = match crate::terrain::build(&layout, &builds, &initial, seed) {
                 Ok(t) => t,
                 Err(d) => {
                     diags.extend(d);
