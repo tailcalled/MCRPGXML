@@ -608,7 +608,7 @@ impl<'a> Compiler<'a> {
             ));
         }
         if !self.polled_switches.is_empty() {
-            f.comment("Reactive `{% if %}`s reading inventories.");
+            f.comment("Reactive `{% if %}`s and `when` blocks reading inventories.");
         }
         for u in &self.polled_switches {
             f.cmd(cmd::call(&u.to_string()));

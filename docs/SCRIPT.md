@@ -863,6 +863,12 @@ console goes on without a choice.
   (he appears when Pip asks, and once found lands on a free cell inside Pip's house; Bram and
   Nell sell food).
   The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
+- `src/script/when_tests.rs`: `when` blocks (each time the value turns true, not again while
+  it holds, again after it was false; a value holding on the first load; `/reload`; a reactive
+  param; the inventory poll; a block that waits; the warning for a value the runtime can't
+  watch). `src/script/record_tests.rs`: records anywhere (an area, an entity, another record)
+  and `T.all` in source order, its checker and compile-time errors, and the reactive probe's
+  `when` blocks and records. `src/script/tests.rs` also has a `Player` param.
 - `src/script/runtime_tests.rs`: sequential steps (a later step's condition holding early,
   `advance()`, `complete()`, `.active`), Pip's Biscuit quest (talking to Pip twice doesn't
   finish it before the cat is found), the chat lines and `/trigger quests` (and no sidebar),
