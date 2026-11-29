@@ -15,6 +15,7 @@
 
 pub mod block_states;
 pub mod chunk;
+pub mod climate;
 pub mod commands;
 pub mod families;
 pub mod level;

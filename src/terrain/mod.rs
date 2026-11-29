@@ -87,14 +87,16 @@ pub fn build(
 /// component wrappers around one of those.
 fn splits(p: &Placed<'_>) -> bool {
     match &p.thing {
-        Thing::Area | Thing::Reserved { .. } => true,
+        // A cluster's paving holds its buildings: each stands on its own ground.
+        Thing::Area | Thing::Reserved { .. } | Thing::Paving(_) => true,
         Thing::Container => match &p.inst.kind {
             Kind::Native(n) => {
                 features::form(n).is_some()
                     || n == "group"
                     || matches!(
                         p.inst.attr("layout").map(|a| &a.value),
-                        Some(crate::expand::Value::Text(t))
+                        Some(crate::expand::Value::Text(t)
+                            | crate::expand::Value::Enum { variant: t, .. })
                             if ["scatter", "grid", "cluster"].contains(&t.as_str())
                     )
             }
@@ -183,7 +185,7 @@ impl Terrain {
         for (i, g) in ground.v.iter_mut().enumerate() {
             *g = (*g).max(s.barrier.v[i]).max(s.posts.v[i]);
         }
-        water::is_stable(&ground, &s.water)
+        water::is_stable(&ground, &s.water, &s.fall)
     }
 
     /// The shaped fields (for tests and renders).

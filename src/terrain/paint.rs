@@ -12,6 +12,7 @@
 //! column lower than four blocks above the ground), and the scenery behind it is dense forest.
 
 use crate::version::registries::RegistryKind;
+use crate::version::{climate, families};
 use crate::world::{BlockBox, BlockId, BlockPos, World, WorldError};
 
 use super::features::{Edge, SEA_LEVEL};
@@ -39,6 +40,8 @@ struct Blocks {
     moss: BlockId,
     snow: BlockId,
     water: BlockId,
+    falling: BlockId,
+    lip: BlockId,
     planks: BlockId,
     fence: BlockId,
     short_grass: BlockId,
@@ -69,6 +72,8 @@ impl Blocks {
             moss: b("moss_block")?,
             snow: b("snow_block")?,
             water: b("water[level=0]")?,
+            falling: b("water[level=8]")?,
+            lip: b("water[level=1]")?,
             planks: b("spruce_planks")?,
             fence: b("spruce_fence")?,
             short_grass: b("short_grass")?,
@@ -326,7 +331,14 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 }
             };
             (bed, if bed == b.sand { b.sandstone } else { b.dirt })
-        } else if st >= 3 || steep + 0.3 * patch > 1.3 {
+        } else if (st >= 3 || steep + 0.3 * patch > 1.3)
+            && !(near_water != NO_WATER
+                && top <= near_water + 2
+                && near_kind(s, x, z) != WaterKind::Sea)
+        {
+            // Rock where the land is steep; but the banks of rivers, lakes and pools stay soft
+            // (their beds below make them look steep).
+
             (rock, rock)
         } else if top > SEA_LEVEL + 70 {
             (b.snow, b.stone)
@@ -346,7 +358,14 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 ),
                 "stony_shore" => (if patch > 0.0 { b.gravel } else { b.stone }, b.stone),
                 _ if near_kind(s, x, z) == WaterKind::River => {
-                    (if patch > 0.0 { b.gravel } else { b.coarse }, b.dirt)
+                    let bank = if patch > 0.35 {
+                        b.gravel
+                    } else if patch < -0.35 {
+                        b.coarse
+                    } else {
+                        b.grass
+                    };
+                    (bank, b.dirt)
                 }
                 _ if near_kind(s, x, z) == WaterKind::Marsh => {
                     (if patch > 0.2 { b.mud } else { b.grass }, b.dirt)
@@ -413,6 +432,17 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, water, z)),
                 b.water,
             )?;
+            // A fall from the higher pool beside: falling water, flowing water on top.
+            let f = s.fall.v[i];
+            if f != NO_WATER && f > water {
+                if f - 1 > water {
+                    world.fill(
+                        BlockBox::new(BlockPos::new(x, water + 1, z), BlockPos::new(x, f - 1, z)),
+                        b.falling,
+                    )?;
+                }
+                world.set_block(BlockPos::new(x, f, z), b.lip)?;
+            }
         }
         if s.road.v[i] == 1 && s.slab.v[i] {
             let (a, _, _) = s.area_blend.v[i];
@@ -430,6 +460,16 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             if s.road.v[i] != 1 {
                 world.set_block(BlockPos::new(x, y + 1, z), rail)?;
             }
+        }
+        if s.arch.v[i] != NO_WATER && s.deck.v[i] != NO_WATER && s.arch.v[i] < s.deck.v[i] {
+            let (_, _, support) = bridge_of(i);
+            world.fill(
+                BlockBox::new(
+                    BlockPos::new(x, s.arch.v[i], z),
+                    BlockPos::new(x, s.deck.v[i] - 1, z),
+                ),
+                support,
+            )?;
         }
         if s.posts.v[i] != NO_WATER && s.posts.v[i] > top {
             let (_, _, support) = bridge_of(i);
@@ -449,6 +489,13 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 ),
                 barrier,
             )?;
+        }
+    }
+    // Bridge rails join each other and the solid blocks beside them.
+    for i in 0..w * d {
+        if s.deck.v[i] != NO_WATER && s.road.v[i] != 1 {
+            let (x, z) = g.xz(i);
+            join(world, BlockPos::new(x, s.deck.v[i] + 1, z))?;
         }
     }
     // Rock jutting out from under a sea stack's lip.
@@ -480,22 +527,7 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         }
         let forest_edge = edge_of(s, i) == Edge::Forest;
         if s.wall.v[i] != NO_WATER {
-            forest_wall(world, &b, x, top, s.wall.v[i], z, s.seed)?;
-            continue;
-        }
-        // In front of a forest wall, a fringe of low bushes (two blocks at most, so they never
-        // make a stair up the wall, which is at least four).
-        if forest_edge
-            && ds >= d0 - 2.5
-            && ds < d0
-            && slope(g, i) <= 1
-            && noise::unit(k_plant ^ 8, x, z) < 0.45
-        {
-            let h = 1 + (noise::hash(k_plant ^ 9, x, z) % 2) as i32;
-            world.fill(
-                BlockBox::new(BlockPos::new(x, top + 1, z), BlockPos::new(x, top + h, z)),
-                b.leaves[(noise::hash(k_plant ^ 10, x, z) % 2) as usize * 3],
-            )?;
+            forest_wall(world, &b, s, x, top, s.wall.v[i], z)?;
             continue;
         }
         // Trees: one candidate per 4x4 cell, jittered.
@@ -578,6 +610,11 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         let swamp = matches!(biome_at(s, i), "swamp" | "mangrove_swamp");
         tree(world, &b, x, g.v[i], z, kind, h, swamp)?;
     }
+    // The barrier fallback: wherever a player could still get past the edge (over tree
+    // crowns, up a gentle slope), invisible barriers.
+    if let Some(&(x, z, _)) = s.route.first() {
+        super::walk::seal(s, world, (x, z))?;
+    }
     Ok(())
 }
 
@@ -610,7 +647,9 @@ fn tree_spot_ok(s: &Shaped, i: usize, x: i32, z: i32) -> bool {
                     return false;
                 }
                 let ds = s.strip.v[j];
-                if ds >= s.band_start.v[j] - 1.0 && ds <= s.band_start.v[j] + BAND_WIDTH + 1.0 {
+                // Off the band, and well clear of it in front: crowns near it would be a way
+                // up onto the treeline's canopy.
+                if ds >= s.band_start.v[j] - 4.0 && ds <= s.band_start.v[j] + BAND_WIDTH + 1.0 {
                     return false;
                 }
             }
@@ -673,58 +712,123 @@ fn tree(
     Ok(())
 }
 
-/// The forest barrier at one column: leaves from the ground up to 4 to 7 blocks, with a trunk
-/// rising through them now and then, and a crown layer on top.
+/// The forest edge at one column: part of a treeline packed so tight that no player gets
+/// through. Trunks stand about three blocks apart (one per 3x3 cell, jittered), and the leaves
+/// come down to one block above the ground everywhere between them, so the only gap is a
+/// block high: a player (1.8 blocks) can't pass under, and the leaves rise far above anything
+/// they could climb from. Each trunk carries a round crown above the canopy, so it reads as a
+/// row of trees, not a hedge.
 fn forest_wall(
     world: &mut World,
     b: &Blocks,
+    s: &Shaped,
     x: i32,
     ground: i32,
     top: i32,
     z: i32,
-    seed: u64,
 ) -> Result<(), WorldError> {
-    let k = noise::sub(seed, "forest_wall");
-    let height = top - ground;
-    let kind = if noise::unit(k ^ 7, x, z) < 0.35 {
-        3
-    } else {
-        0
+    let k = noise::sub(s.seed, "forest_wall");
+    // The trunk of a 3x3 cell (jittered in it), its kind (mostly oak, some dark oak) and how
+    // high its crown swells above the canopy.
+    let tree_of = |cx: i32, cz: i32| -> (i32, i32, usize, f32) {
+        let h = noise::hash(k, cx, cz);
+        let (jx, jz) = ((h % 3) as i32, ((h >> 4) % 3) as i32);
+        let kind = if (h >> 8) % 100 < 35 { 3 } else { 0 };
+        let swell = 2.0 + ((h >> 12) % 3) as f32;
+        (cx * 3 + jx, cz * 3 + jz, kind, swell)
     };
-    // Every so often a tree: its trunk rises through the thicket into a crown above it.
-    let trunk = noise::unit(k ^ 9, x, z) < 0.12;
-    let height = height
-        + if trunk {
-            2 + (noise::hash(k ^ 11, x, z) % 3) as i32
-        } else {
-            0
-        };
-    let fill = if trunk { b.logs[kind] } else { b.leaves[kind] };
-    world.fill(
-        BlockBox::new(
-            BlockPos::new(x, ground + 1, z),
-            BlockPos::new(x, ground + height, z),
-        ),
-        fill,
-    )?;
-    if trunk {
-        let crown = ground + height;
-        for (dy, r) in [(-1i32, 2i32), (0, 2), (1, 1), (2, 1)] {
-            for dz in -r..=r {
-                for dx in -r..=r {
-                    if dx.abs() == r && dz.abs() == r {
-                        continue;
-                    }
-                    let p = BlockPos::new(x + dx, crown + dy, z + dz);
-                    if world.get_block(p) == BlockId::AIR {
-                        world.set_block(p, b.leaves[kind])?;
-                    }
-                }
+    let (cx, cz) = (x.div_euclid(3), z.div_euclid(3));
+    // The canopy here: a little under the planned top between trees, swelling into a round
+    // crown over each trunk, so the top is a row of domes and the front is ragged.
+    let (mut bump, mut nearest, mut kind) = (0.0f32, i32::MAX, 0usize);
+    let mut trunk = false;
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let (tx, tz, tk, swell) = tree_of(cx + dx, cz + dz);
+            let d2 = (tx - x) * (tx - x) + (tz - z) * (tz - z);
+            bump = bump.max(swell * (1.0 - d2 as f32 / 10.0));
+            if d2 < nearest {
+                nearest = d2;
+                kind = tk;
             }
+            trunk |= d2 == 0;
         }
+    }
+    // Low boughs at the front (the leaves three blocks up), the canopy rising behind them, so
+    // from the meadow the treeline is rounded crowns over a shadowy gap, not a sheer face.
+    let i = s.surface.idx(x, z).unwrap_or(0);
+    let front = smoothstep(0.0, 3.5, s.strip.v[i] - s.band_start.v[i]);
+    let full = (top - 2 - ground).max(3) as f32;
+    let crown = ground + (3.0 + front * (full - 3.0 + bump)).round() as i32;
+    let leaf = b.leaves[kind];
+    if trunk {
+        world.fill(
+            BlockBox::new(
+                BlockPos::new(x, ground + 1, z),
+                BlockPos::new(x, crown - 1, z),
+            ),
+            b.logs[kind],
+        )?;
+        world.set_block(BlockPos::new(x, crown, z), leaf)?;
+    } else {
+        world.fill(
+            BlockBox::new(BlockPos::new(x, ground + 2, z), BlockPos::new(x, crown, z)),
+            leaf,
+        )?;
     }
     Ok(())
 }
+
+/// Sets a fence, wall or pane to join its neighbours: like thin blocks join each other
+/// (wooden fences only wooden fences), and all of them join full blocks.
+fn join(world: &mut World, p: BlockPos) -> Result<(), WorldError> {
+    let state = world.block_state(world.get_block(p)).clone();
+    let id = families::base(state.id()).to_string();
+    if !families::is_connector(&id) {
+        return Ok(());
+    }
+    let (wall, fence) = (id.ends_with("_wall"), id.ends_with("_fence"));
+    let mut out = state;
+    let mut sides = [false; 4];
+    for (k, (dx, dz, _)) in SIDES.iter().enumerate() {
+        let n = world.block_state(world.get_block(p.offset(*dx, 0, *dz)));
+        let nid = families::base(n.id());
+        sides[k] = if families::is_connector(nid) {
+            let nf = nid.ends_with("_fence");
+            if fence || nf {
+                fence && nf && (id == "nether_brick_fence") == (nid == "nether_brick_fence")
+            } else {
+                true
+            }
+        } else {
+            families::is_full_cube(nid)
+        };
+    }
+    for (k, (_, _, name)) in SIDES.iter().enumerate() {
+        let v = match (wall, sides[k]) {
+            (true, true) => "low",
+            (true, false) => "none",
+            (false, true) => "true",
+            (false, false) => "false",
+        };
+        out = out.with(name, v);
+    }
+    if wall {
+        let straight = (sides[0] && sides[1] && !sides[2] && !sides[3])
+            || (sides[2] && sides[3] && !sides[0] && !sides[1]);
+        out = out.with("up", if straight { "false" } else { "true" });
+    }
+    let b = world.block_str(&out.to_string())?;
+    world.set_block(p, b)
+}
+
+/// The four sides: offset and the block state property naming it.
+const SIDES: [(i32, i32, &str); 4] = [
+    (0, -1, "north"),
+    (0, 1, "south"),
+    (1, 0, "east"),
+    (-1, 0, "west"),
+];
 
 /// Writes biomes per 4x4 column cell (the game's biome resolution), from the cell's middle
 /// column, over the height range around the ground and water there.
@@ -737,11 +841,16 @@ pub fn biomes(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
     for cz in (bz0..=z1).step_by(4) {
         for cx in (bx0..=x1).step_by(4) {
             let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+            // The highest water in the cell and its kind; whether any of it is playable.
+            let (mut wet, mut sea, mut playable) = (NO_WATER, false, false);
             for z in cz..cz + 4 {
                 for x in cx..cx + 4 {
                     if let Some(i) = g.idx(x, z) {
                         lo = lo.min(g.v[i]);
-                        hi = hi.max(g.v[i]).max(s.water.v[i]);
+                        hi = hi.max(g.v[i]).max(s.water.v[i]).max(s.fall.v[i]);
+                        wet = wet.max(s.water.v[i]).max(s.fall.v[i]);
+                        sea |= s.water_kind.v[i] == WaterKind::Sea;
+                        playable |= s.strip.v[i] < s.band_start.v[i];
                     }
                 }
             }
@@ -751,7 +860,15 @@ pub fn biomes(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             let Some(i) = g.idx((cx + 2).clamp(g.x0, x1), (cz + 2).clamp(g.z0, z1)) else {
                 continue;
             };
-            let id = world.biome(biome_at(s, i));
+            // Water never freezes and snow never settles where players go: a cold biome there
+            // gives way to a mild one (the sea's, a river's, or plains).
+            let mut name = biome_at(s, i);
+            if wet != NO_WATER && !climate::mild(name, wet) {
+                name = if sea { "ocean" } else { "river" };
+            } else if playable && climate::may_freeze(name, hi + 2) {
+                name = "plains";
+            }
+            let id = world.biome(name);
             let y0 = (lo - 8).max(world.min_y());
             let y1 = (hi + 24).min(world.max_y() - 1);
             world.fill_biome(

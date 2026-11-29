@@ -233,13 +233,34 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
     let o = run_checked(&crate::check::check_path(&path), 0).unwrap();
     o.terrain.water_is_stable().unwrap();
+    water_is_a_fixed_point(&o);
+    nothing_freezes(&o);
     no_way_out(&o);
 }
 
 fn no_way_out(o: &Out) {
-    let (out, reached) = walk::escape(&o.terrain, &o.world, (o.spawn.x, o.spawn.z));
-    if let Some((x, z)) = out {
+    let (out, reached) = walk::escape(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), true);
+    if let Some(way) = out {
+        let &(x, _, z) = way.last().unwrap();
         let s = o.terrain.shaped();
+        // The last steps, with what the terrain planned there: (x, feet, z), ground, how far
+        // into the band, forest top, barrier top.
+        let tail: Vec<String> = way
+            .iter()
+            .rev()
+            .take(30)
+            .rev()
+            .map(|&(x, y, z)| {
+                let i = s.surface.idx(x, z).unwrap();
+                format!(
+                    "({x},{y},{z}) g{} e{:.1} w{} b{}",
+                    s.surface.v[i],
+                    s.strip.v[i] - s.band_start.v[i],
+                    s.wall.v[i],
+                    s.barrier.v[i]
+                )
+            })
+            .collect();
         let mut map = String::new();
         for zz in z - 6..=z + 6 {
             for xx in x - 8..=x + 8 {
@@ -267,7 +288,7 @@ fn no_way_out(o: &Out) {
             }
             map.push('\n');
         }
-        panic!("a way out at ({x}, {z}) after {reached} columns:\n{map}");
+        panic!("a way out at ({x}, {z}) after {reached} columns:\n{map}\nthe way: {tail:?}");
     }
     // The road itself is all walkable from the spawn.
     let s = o.terrain.shaped();
@@ -515,6 +536,50 @@ fn a_sea_stack_stands_in_water_and_a_bridge_reaches_it() {
     // The stack's middle stays at its full height.
     let (mx, mz) = ((lo.0 + hi.0) / 2, (lo.1 + hi.1) / 2);
     assert_eq!(s.surface.at(mx, mz), SEA_LEVEL + 18);
+    // Its faces step and slope down: plenty of ground partway between the sea and the top
+    // around it, not a box standing in the water.
+    let partway = (lo.1 - 8..=hi.1 + 8)
+        .flat_map(|z| (lo.0 - 8..=hi.0 + 8).map(move |x| (x, z)))
+        .filter(|&(x, z)| {
+            let h = s.surface.at(x, z);
+            h > SEA_LEVEL + 3 && h < SEA_LEVEL + 15
+        })
+        .count();
+    assert!(partway > 60, "only {partway} columns of broken face");
+    // The bridge's rails join along it: every rail with a rail on both sides along the
+    // bridge is joined to both.
+    let mut joined = 0;
+    for i in 0..s.deck.v.len() {
+        let (x, z) = s.deck.xz(i);
+        if s.deck.v[i] == NO_WATER || s.road.v[i] == 1 {
+            continue;
+        }
+        let y = s.deck.v[i] + 1;
+        let rail = |z: i32| id_at(&o.world, BlockPos::new(x, y, z)).ends_with("_fence");
+        if rail(z) && rail(z - 1) && rail(z + 1) {
+            let st = o
+                .world
+                .block_state(o.world.get_block(BlockPos::new(x, y, z)));
+            let prop = |k: &str| {
+                st.properties()
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+            };
+            assert_eq!(
+                prop("north").as_deref(),
+                Some("true"),
+                "rail at ({x}, {y}, {z})"
+            );
+            assert_eq!(
+                prop("south").as_deref(),
+                Some("true"),
+                "rail at ({x}, {y}, {z})"
+            );
+            joined += 1;
+        }
+    }
+    assert!(joined >= 2, "{joined} joined rails");
 }
 
 #[test]
@@ -544,4 +609,304 @@ component tmap() {
             "no sea beyond the sea edge at ({x}, {off})"
         );
     }
+}
+
+#[test]
+fn a_forest_treeline_alone_keeps_a_player_in() {
+    // Every edge forest: the treeline (trunks three apart, leaves down to one block above the
+    // ground) must hold a 1.8-block player without any invisible barrier.
+    let src = r#"
+component tmap() {
+    <map title="T" edge="forest">
+        <area length={60} biome="forest"><chest side="left"/></area>
+        <area length={60} biome="plains" roughness={0.6}><chest side="right"/></area>
+    </map>
+}
+"#;
+    for seed in 0..3 {
+        let o = run(src, seed).unwrap();
+        let (out, reached) = walk::escape(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), false);
+        assert!(
+            out.is_none(),
+            "seed {seed}: through the treeline: {:?}",
+            out.map(|w| w.into_iter().rev().take(12).collect::<Vec<_>>())
+        );
+        assert!(reached > o.terrain.shaped().route.len() * 5);
+        // The treeline is trees: trunks, and leaves whose lowest block is one above the ground.
+        let s = o.terrain.shaped();
+        let (mut trunks, mut low) = (0, 0);
+        for i in 0..s.wall.v.len() {
+            if s.wall.v[i] == shape::NO_WATER {
+                continue;
+            }
+            let (x, z) = s.surface.xz(i);
+            let g = s.surface.v[i];
+            let at = |y| id_at(&o.world, BlockPos::new(x, y, z));
+            if at(g + 1).ends_with("_log") {
+                trunks += 1;
+            } else if at(g + 1) == "minecraft:air" && at(g + 2).ends_with("_leaves") {
+                low += 1;
+            }
+        }
+        assert!(
+            trunks > 20 && trunks * 12 > low,
+            "{trunks} trunks, {low} low leaves"
+        );
+        assert!(low > 200, "{low} columns of leaves one above the ground");
+    }
+}
+
+/// A water block as the game sees it: (a source, its amount 1..=8, falling).
+fn fluid(w: &crate::world::World, p: BlockPos) -> Option<(bool, i32, bool)> {
+    let st = w.block_state(w.get_block(p));
+    if st.id() != "minecraft:water" {
+        return None;
+    }
+    let level: i32 = st
+        .properties()
+        .iter()
+        .find(|(k, _)| k == "level")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    Some(match level {
+        0 => (true, 8, false),
+        8.. => (false, 8, true),
+        l => (false, 8 - l, false),
+    })
+}
+
+/// Whether flowing water could move into this block (air or a plant it washes away).
+fn floodable(w: &crate::world::World, p: BlockPos) -> bool {
+    let id = id_at(w, p);
+    !walk::solid(&id) && id != "minecraft:water"
+}
+
+/// Every water block in `o`'s world is already what the game's fluid rules compute
+/// (docs/research/minecraft-tech.md section 11): sources never spill, falls keep their shape,
+/// flowing water neither spreads nor turns into a source. Returns how many falling or flowing
+/// blocks it checked.
+fn water_is_a_fixed_point(o: &Out) -> usize {
+    let s = o.terrain.shaped();
+    let w = &o.world;
+    let n4 = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let mut moving = 0;
+    for i in 0..s.surface.v.len() {
+        if s.water.v[i] == NO_WATER {
+            continue;
+        }
+        let (x, z) = s.surface.xz(i);
+        let top = s.water.v[i].max(s.fall.v[i]) + 1;
+        for y in s.surface.v[i] + 1..=top {
+            let p = BlockPos::new(x, y, z);
+            let Some((source, amount, falling)) = fluid(w, p) else {
+                continue;
+            };
+            let below = p.offset(0, -1, 0);
+            assert!(
+                !floodable(w, below),
+                "water at {p:?} would fall into {below:?}"
+            );
+            if source {
+                for (dx, dz) in n4 {
+                    let q = p.offset(dx, 0, dz);
+                    assert!(!floodable(w, q), "source at {p:?} spills into {q:?}");
+                }
+                continue;
+            }
+            moving += 1;
+            let (mut best, mut sources) = (0, 0);
+            for (dx, dz) in n4 {
+                if let Some((src, a, _)) = fluid(w, p.offset(dx, 0, dz)) {
+                    best = best.max(a);
+                    sources += i32::from(src);
+                }
+            }
+            let below_fluid = fluid(w, below);
+            let holds = below_fluid.is_none_or(|f| f.0);
+            assert!(
+                !(sources >= 2 && holds),
+                "flowing water at {p:?} would become a source"
+            );
+            let want = if fluid(w, p.offset(0, 1, 0)).is_some() {
+                (8, true)
+            } else {
+                (best - 1, false)
+            };
+            assert_eq!((amount, falling), want, "water at {p:?} isn't settled");
+            // It spreads sideways only over solid ground (water under it is a hole).
+            if below_fluid.is_none() && amount > 1 {
+                for (dx, dz) in n4 {
+                    let q = p.offset(dx, 0, dz);
+                    assert!(!floodable(w, q), "water at {p:?} spreads into {q:?}");
+                }
+            }
+        }
+    }
+    moving
+}
+
+#[test]
+fn rivers_fall_and_all_water_is_a_fixed_point() {
+    for seed in 0..3 {
+        let o = run(&source(18, 12), seed).unwrap();
+        let moving = water_is_a_fixed_point(&o);
+        let s = o.terrain.shaped();
+        let falls = s.fall.v.iter().filter(|&&f| f != NO_WATER).count();
+        assert!(
+            falls > 3 && moving > 3,
+            "seed {seed}: {falls} falls, {moving} moving blocks"
+        );
+    }
+}
+
+/// No water block (and no ground players walk on) sits where the game would freeze it or let
+/// snow settle: checked against the 26.3 biome temperatures on the world's own biomes.
+fn nothing_freezes(o: &Out) {
+    use crate::version::climate;
+    let s = o.terrain.shaped();
+    let w = &o.world;
+    for i in 0..s.surface.v.len() {
+        let (x, z) = s.surface.xz(i);
+        let top = s.water.v[i].max(s.fall.v[i]);
+        if top != NO_WATER {
+            let p = BlockPos::new(x, top, z);
+            let b = w.biome_name(w.get_biome(p));
+            assert!(
+                !climate::may_freeze(b, top),
+                "water at {p:?} freezes in {b}"
+            );
+        } else if s.strip.v[i] < s.band_start.v[i] {
+            let p = BlockPos::new(x, s.surface.v[i] + 1, z);
+            let b = w.biome_name(w.get_biome(p));
+            assert!(!climate::may_freeze(b, p.y), "snow settles at {p:?} in {b}");
+        }
+    }
+}
+
+#[test]
+fn no_water_freezes_and_no_snow_where_players_walk() {
+    // A cold coast, a snowy area and a river in a taiga.
+    let src = r#"
+component tmap() {
+    <map title="T" edge="cliffs">
+        <area length={60} biome="snowy_taiga"><river/></area>
+        <shore sea="right">
+            <area length={70} biome="stony_shore"><chest side="left"/></area>
+        </shore>
+    </map>
+}
+"#;
+    let o = run(src, 1).unwrap();
+    nothing_freezes(&o);
+    nothing_freezes(&sample());
+}
+
+#[test]
+fn water_runs_under_every_river_bridge_and_every_stretch_has_a_way_out() {
+    for seed in 0..3 {
+        let o = run(&source(18, 12), seed).unwrap();
+        let s = o.terrain.shaped();
+        let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("river")).unwrap();
+        // Every deck column over the river has water under it, a block of air between, and
+        // the river goes on beyond the bridge on both sides.
+        let mut decks = 0;
+        for i in 0..s.deck.v.len() {
+            let (x, z) = s.deck.xz(i);
+            if s.deck.v[i] == NO_WATER || x < lo.0 - 8 || x > hi.0 + 8 {
+                continue;
+            }
+            decks += 1;
+            assert!(
+                s.water.v[i] != NO_WATER && s.water.v[i] <= s.deck.v[i] - 2,
+                "seed {seed}: deck at ({x}, {z}) y {} over water {} (ground {})",
+                s.deck.v[i],
+                s.water.v[i],
+                s.surface.v[i]
+            );
+        }
+        assert!(decks >= 6, "seed {seed}: a bridge of {decks} columns");
+        let rz = s.route.iter().find(|r| r.0 == (lo.0 + hi.0) / 2).unwrap().1;
+        for dz in [-5, 5] {
+            let wet = (lo.0 - 10..=hi.0 + 10)
+                .any(|x| s.water.get(x, rz + dz).is_some_and(|w| w != NO_WATER));
+            assert!(wet, "seed {seed}: no river {dz} from the road");
+        }
+        // Every stretch of river a player can get to (connected water at one level, some of
+        // it in the playable strip) has a bank to step out onto: dry ground at most one block
+        // above the water's surface.
+        let g = &s.surface;
+        let mut seen = vec![false; g.v.len()];
+        let mut stretches = 0;
+        for i0 in 0..g.v.len() {
+            if seen[i0] || s.water_kind.v[i0] != WaterKind::River || s.deck.v[i0] != NO_WATER {
+                continue;
+            }
+            let l = s.water.v[i0];
+            let (mut out, mut size, mut playable) = (false, 0, false);
+            let mut stack = vec![i0];
+            seen[i0] = true;
+            while let Some(i) = stack.pop() {
+                size += 1;
+                playable |= s.strip.v[i] < s.band_start.v[i];
+                for j in g.neighbours(i) {
+                    if s.water.v[j] == l && s.water_kind.v[j] == WaterKind::River {
+                        if !seen[j] {
+                            seen[j] = true;
+                            stack.push(j);
+                        }
+                    } else if s.water.v[j] == NO_WATER
+                        && s.deck.v[j] == NO_WATER
+                        && s.barrier.v[j] == NO_WATER
+                        && g.v[j] <= l + 1
+                    {
+                        out = true;
+                    }
+                }
+            }
+            if !playable {
+                continue;
+            }
+            stretches += 1;
+            let (x, z) = g.xz(i0);
+            assert!(
+                out,
+                "seed {seed}: no way out of the stretch at ({x}, {z}), {size} columns, level {l}"
+            );
+        }
+        assert!(stretches >= 1, "seed {seed}: {stretches} stretches");
+    }
+}
+
+#[test]
+fn a_village_stands_on_the_ground_building_by_building() {
+    // A cluster (as the standard `<village>` is) is split into its pieces for grounding: each finds
+    // its own level, so the land under a village isn't levelled into one flat table.
+    let src = r#"
+component village(children: [Area | Site | Building | Prop | Entity] = []) {
+    <area layout="cluster">{children}</area>
+}
+component tmap() {
+    <map title="T">
+        <area length={80} biome="meadow" roughness={0.8}>
+            <village>
+                <chest/>
+                <barrel/>
+                <hay_block/>
+            </village>
+        </area>
+    </map>
+}
+"#;
+    let o = run(src, 2).unwrap();
+    let s = o.terrain.shaped();
+    let in_village: Vec<_> = s
+        .sites
+        .keys()
+        .filter(|p| p.to_string().contains("village/"))
+        .collect();
+    assert!(
+        in_village.len() >= 3,
+        "the village's pieces aren't grounded one by one: {:?}",
+        s.sites.keys().map(|p| p.to_string()).collect::<Vec<_>>()
+    );
 }

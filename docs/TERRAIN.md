@@ -1,4 +1,4 @@
-# Terrain (v2)
+# Terrain (v3)
 
 `src/terrain/` turns a laid-out map into a landscape: hills, a marsh, a coast, a river, the
 valley the road runs along, and mountains, forest or open sea beyond it. The design and its
@@ -6,12 +6,22 @@ decided answers are in `docs/proposals/terrain.md`; this file says what is built
 what's missing. `rmlc render <map> --out <dir>` shows it (`terrain.png` from above,
 `area<N>_*.png` obliquely, `--look X,Z,R` for close-ups; docs/RENDER.md).
 
-v2 (after the first full play-test, decision log 2026-11-29): the edge is mountains rising in
-broken tiers instead of a cliff wall, with **invisible barriers** wherever the land alone
-wouldn't keep players in; `edge="sea"`, and edges per area with blended transitions; sites level
-only around their footprints and leave more room before the edge; the route **winds**; slabs
-only on the one row at each step, and the road follows the land; a **sea stack stands in the
-water and a bridge reaches it**; rivers run in valleys, meander and continue into the scenery.
+v2 (after the first full play-test, decision log 2026-11-29): **invisible barriers** wherever the
+land alone wouldn't keep players in; `edge="sea"`, and edges per area with blended transitions;
+sites level only around their footprints and leave more room before the edge; the route
+**winds**; slabs only on the one row at each step, and the road follows the land; a **sea stack
+stands in the water and a bridge reaches it**; rivers run in valleys and continue into the
+scenery.
+
+v3 (the review of v2, decision log "terrain v2 review"): v1's **mountains** are back (v2's
+tiered foot made them sheer and grey), eased in from the meadow through foothills; the forest
+edge is a **treeline of real trees** packed too tight to pass; the barrier fallback runs on the
+painted world in 3D with the player's height; the **marsh** dries out before the treeline
+instead of meeting it with cliffs; villages (clusters) are grounded **building by building**
+again; the sea stack has a ragged plan, ledged faces, an undercut and rubble, and its bridge an
+**arch** and joined rails; **rivers fall** from pool to pool (stable falling and flowing water),
+run on under bridges, and have soft banks you can climb out of; no water sits in a biome where
+it would **freeze**.
 
 ```
 layout (2D) ─► skeleton (features.rs) ─► route profile (profile.rs) ─► shape (shape.rs:
@@ -53,7 +63,7 @@ The route itself is the fourth curve (below). How each is laid out (`src/layout/
 
 **`std/landforms.rml`** keeps only compositions of them: `islet` (a low hill in a marsh or a
 lake), `pool` (a small deep lake) and `beach` (a dry hollow just above the water line).
-`examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v2/`).
+`examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v3/`).
 
 **Ambience** comes from inherited properties of the areas: `biome`, `roughness` (0 smooth to 1
 rugged, default 0.3), `edge` (`forest`, `cliffs` or `sea`, default `forest`; set per area, e.g.
@@ -94,9 +104,13 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    by cascadic multigrid (fixed sweep counts per level). Where a target is strong it is kept
    exactly (`lerp(solve, target, weight²)`); between and beyond targets the land interpolates
    smoothly, so terrain blends between areas and continues outside them.
-   Then the **foot of the mountains** where the edge is cliffs: steep, broken slopes in three
-   tiers (ledges with rock faces between, wandering risers, crags), from 2 to 22 blocks high
-   and 4 to 14 wide, varying along the band (never out in the sea).
+   Where the edge is cliffs the target is **v1's mountains** (rising at once and gentler
+   further up, `1 - (1 - u)²` over 70 blocks, with ridged crests up to 60 above the valley),
+   but eased in: the rise and a band of rolling foothills (3 to 9 blocks) start over the first
+   ten to twenty blocks past the band's start, and the target's weight ramps in over fifteen,
+   so meadow runs into hills and hills into mountains with no seam. Rock shows only where the
+   land is steep, so the lower slopes stay green. (v2 added a tiered "foot" of up to 22 blocks
+   on top of everything behind the band: sheer and grey; the user preferred v1.)
 5. **Landforms** are then blended in *locally*, each with its own falloff beyond its outline:
    plateaus a smoothstep skirt (reach 2.4 × its rise) and a top that swells gently toward the
    middle and rolls a little (not a table), peaks a concave one, pillars a broken superellipse
@@ -107,10 +121,16 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    looks like valleys and ridges shaped by water; no simulation), scaled by the area's
    `roughness`, fading out near the road and on landform tops, rising in the scenery.
 7. **Rivers**: a course straight across the road and meandering more and more away from it,
-   running on 28 blocks past the edge into the scenery; a **valley** along it (the land comes
-   down toward a floor that only falls downstream), carved before the road's second profile so
-   the road dips to the bridge; then the channel, its water stepping down in pools toward the
-   lower end, under a bridge (palette deck and rails) where the road crosses.
+   running on 64 blocks past the edge into the scenery; a **valley** along it (a floor that
+   only falls downstream, sides about one in two, as wide as the cut needs, pinching out
+   toward the course's ends so it never ends in a cut-off edge), carved before the road's
+   second profile so the road dips to the bridge (but stays two above the sea's level there);
+   then the channel, its water stepping down in pools toward the lower end and **falling** at
+   each step (Water), ending (sinking away) 24 blocks before the valley closes downstream. Its
+   banks are at least the water's level and at most a block above it beside the channel,
+   rising into the valley sides: soft grass and gravel, never rock. Where the road crosses, the
+   water is two below the deck and the river runs on beside the road (the road's shoulders
+   leave the channel alone), under a bridge (palette deck and rails).
 8. **The route** is laid exactly: its columns at the profile's level, shoulders easing into the
    land over 5 blocks.
 9. **Sites** (ground contact, below), then the route again.
@@ -144,6 +164,11 @@ The proposal's rules (docs/proposals/terrain.md, "Ground contact"), as built:
 - Every site keeps 9 blocks of playable room around it before the edge can begin (3 for a
   single block), so slopes up to the mountains start well away from buildings.
 - Trees and plants keep off the footprint only, so they reach the walls.
+- A **cluster** (`<village>`) is split into its pieces, so each building finds its own level.
+  (v2 missed this: `layout` had become an enum value, so the whole 70 x 71 village was one
+  site levelled to one height: 4076 of the hill's 5700 columns changed, mean 0.99 blocks, the
+  hilltop's 72..78 flattened to 73..74. Split, 1806 change, mean 0.35, and it keeps 72..77.
+  Test: `a_village_stands_on_the_ground_building_by_building`.)
 - What a structure needs is on the `Ground` trait (`layout/ground.rs`), for the structure
   library: `stand_y`, `surface_y`, `natural_y` (before levelling), `water_y`, and
   `site(path) -> SiteGround` with the chosen `floor_y`, the footprint, the natural ground's
@@ -153,16 +178,39 @@ The proposal's rules (docs/proposals/terrain.md, "Ground contact"), as built:
 
 ## Water
 
-All water is **sources**, and every water block has water or solid ground on four sides and below
+All water is **sources** (except where a river falls, below), and every source has water or solid ground on four sides and below
 (docs/research/minecraft-tech.md §11, "still water"): no block update can ever change it.
 `water.rs`: planned water (sea, lake, marsh pool, river) fills columns whose ground is below its
 level; the sea floods low land connected to it; then one pass raises **banks** wherever water
-borders lower dry ground or lower water (a river's steps become rock ledges, weirs). The rim of
+borders lower dry ground or lower water (a marsh pool beside the sea; a river falls instead). The rim of
 the written world is raised so no water touches the void. Tested on the terrain grids and on
 every water block written to the world.
 
-Rivers step down in still pools with ledges between them, not flowing water: stable without any
-fluid ticks, at the cost of looking like a chain of pools rather than a current.
+**Falls** (`water::falls`): where a river steps down, the lower pool's columns beside the higher
+pool aren't banked up; they get falling water (`level=8`) from their surface up to the higher
+pool's, and flowing water (`level=1`) on top, the lip: exactly what the game computes there, so
+no block update changes it (the research note's waterfall and rapids layouts). A lip has one
+source beside it and water under it, so it neither spreads nor becomes a source; falling water
+stands on water and never spreads sideways; the one block of a fall just above the lower pool
+stands on a source, so the higher pools' beds beside it are raised to it, and a column of a
+one-block step may have only one higher neighbour (else it is banked up). A cascade of short
+pools with a lip at each step reads as rapids; taller steps as waterfalls. Tested block by block
+against vanilla's fluid rules (`rivers_fall_and_all_water_is_a_fixed_point`, also on the
+lamplighter map): every source held on five sides, every flowing block at the level its
+neighbours give it, none next to two sources on solid ground.
+
+**No freezing** (`version::climate`, `data/26.3/biome_temperatures.txt` from the data pack by
+`scripts/gen-registries.sh`): water freezes and snow settles where a biome's temperature is below
+0.15, and it drops by 0.05 per 40 blocks above y 80 (plus noise worth about 8 blocks;
+`frozen_ocean`'s `frozen` modifier freezes in patches regardless). Biome cells holding water get
+a biome at least 0.3 at the water's height (else `ocean` for the sea, `river` otherwise), and
+cells of the playable strip one that never snows at their height (else `plains`). Temperatures
+(26.3): frozen_peaks and jagged_peaks -0.7, snowy_taiga -0.5, snowy_slopes -0.3, grove -0.2,
+frozen_ocean, frozen_river, ice_spikes and snowy_plains 0.0, snowy_beach 0.05, stony_shore and
+windswept hills 0.2, taiga 0.25, oceans, river and meadow 0.5, forests 0.6 to 0.7, plains, beach
+and swamps 0.8, deserts and savannas 2.0. Test: `no_water_freezes_and_no_snow_where_players_walk`.
+(Under these rules the lamplighter's `stony_shore` water (0.2) shouldn't freeze at sea level, so
+the ice seen in the play-test may have had another cause; the margin rules it out either way.)
 
 ## Boundaries and scenery
 
@@ -173,9 +221,16 @@ blocks from everything placed.
 
 - **Cliffs**: the mountains' broken foot rises from the band (above) and the mountains behind
   it. No wall: where the foot is steep, it stops players by itself.
-- **Forest**: band columns are a thicket of leaves with trunks from the ground to at least 4
-  blocks up and 4 above the land behind, crowns above, a fringe of 1-2 block bushes in front
-  (only on gentle ground, so they never make a stair), dense forest behind.
+- **Forest**: the band is a **treeline**: trunks about three apart (one per 3x3 cell,
+  jittered), and leaves everywhere between them from one block above the ground up, so the only
+  gap is a block high (a player is 1.8 tall). Low boughs at the front (leaves at 2 and 3 above
+  the ground), the canopy rising behind them to at least 4 above anything walkable nearby, a
+  round crown swelling over each trunk; oak with some dark oak; dense forest behind. Trees in
+  front keep four blocks clear of it (their crowns would be a way up onto the canopy).
+  Test: `a_forest_treeline_alone_keeps_a_player_in` (no barriers at all).
+- **Marsh** areas dry out toward the edge: from 9 blocks before the band their ground rises a
+  little above the water and no pool is planned, so the treeline stands on dry ground and no
+  water runs out under it (v2 had pools reach into the band, walled in by cliffs).
 - **Sea**: the land runs down to a shore at the band and the sea floor deepens beyond it.
 - One per place (the largest weight of the areas' inherited `edge`); the scenery's shape blends
   between them where areas with different edges meet (over about 50 blocks along the road,
@@ -191,20 +246,37 @@ blocks from everything placed.
   surface), so water past the ring leads on, and the coasts of the scenery are 2 above the water:
   nobody climbs out beyond the edge. The world's rim is raised.
 
-`terrain::walk::escape` checks it: a generous walker (jumps a block, falls any distance, swims on
-the surface, walks through plants, reads the real blocks, barriers included) floods from the
-spawn and must never land beyond the band. The tests run it on several seeds of a map with every
-landform, a map with sea, forest and cliff edges, and the lamplighter map.
+**The fallback on the painted world** (`walk::seal`, end of `paint`): the heightmap flood above
+can't see trees, so after painting a walker floods from the road's start over the real blocks
+and every dry column past the ring it reaches (over tree crowns, up a slope) gets barriers from
+the ground to three above anything stood on beside it. Rivers and lakes beyond the edge keep
+natural banks (only the sea's scenery coasts are raised two above the water); a swimmer who gets
+there finds barriers on any bank they could climb.
+
+`terrain::walk` is that walker, in three dimensions with the player's size: two free blocks to
+stand in, a third above to jump a block up, leaves, logs, fences and barriers solid, plants
+walked through, water swum (up through it too), any drop allowed. `escape` floods from the spawn
+and must never land beyond the band; with barriers ignored it checks what the land and trees
+hold alone. The tests run it on several seeds of a map with every landform, a map with sea,
+forest and cliff edges, an all-forest map (no barriers), and the lamplighter map.
 
 ## Sea stacks
 
 A `pillar` beside the road stands 8 blocks out from its lane (`STACK_GAP`, reserved by the route
-layout). By the sea, the ground between it and the road's shoulder drops to the sea floor
-(steeply from the shoulder, sheer at the stack) and fills with sea, and a **bridge** spans the gap
-straight out from the road at the stack's middle: a 3-wide deck at the road's level
-(`palette.floor`), rails (`palette.post`) and supports every few blocks down to the bed
-(`palette.frame`). Its lip juts out over the face here and there (loose blocks, a cheap undercut
-look). The road beside it still runs at the stack's top along its stretch, on a headland.
+layout). Its plan is a blob between a circle and a square, broken by noise at two scales into
+bays, buttresses and spurs; its faces drop 1.5 to 11.5 blocks per block (here sheer, there a
+steep slope) and stick at ledges every 3 to 6 blocks, flaring into a talus at the foot. Along
+the waterline the sea has cut a **notch** under it in stretches (the face's rock overhangs a
+two-block gap above the water), fallen **rubble** lies around the foot, a few blocks breaking
+the surface, and its lip juts out here and there. By the sea, the strait between the stack and
+the road's shoulder (only on the stack's road side) drops to the sea floor and fills with sea,
+and a **bridge** spans it straight out from the road at the stack's middle: a 3-wide deck at
+the road's level (`palette.floor`), rails (`palette.post`) joined to each other and to the
+solid blocks beside them (fences, walls and panes alike), and under the open span a single
+round **arch** (`palette.frame`) whose crown is a block under the deck and whose feet bear on
+the rock faces of the headland and the stack; where the rock reaches up under the deck, it is
+filled solid. The road beside it still runs at the stack's top along its stretch, on a
+headland.
 
 ## The route (layout)
 
@@ -222,9 +294,10 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
   a shared stream. Only IEEE-exact float operations (`+ - * /`, `floor`, `sqrt`); no `sin`/`exp`.
 - Every loop is bounded (fixed sweep counts, BFS over a finite grid with a guard).
 - **Cost**: the lamplighter map (about 650 × 190 blocks of route, 807 × 354 columns with scenery)
-  builds in about 0.8 to 1.0 s in total on this machine (`rmlc build`, release, measured with
-  other agents loading it to 20; v1 was 0.45 s idle), terrain included; the
-  whole test suite's terrain tests take about 2 s (optimised test profile). No caching or
+  builds in about 3.2 s of CPU (`rmlc build`, release, measured with the machine at load 11;
+  v2 took 2.1 s in the same runs, v1 was 0.45 s idle), terrain included. The extra is the
+  3D flood of the barrier fallback over the painted blocks (only the strip, the band and the
+  water are read). The terrain tests take about 5 s (optimised test profile). No caching or
   `--quick` switch is needed yet.
 - **Locality**, honestly: the solve is global, but screened (a feature's pull fades over about 40
   blocks), and the landforms, sites, rivers and barriers are local. What isn't local is the
@@ -243,8 +316,12 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
 - **No `<scenery>`** element yet (features placed beyond the strip on purpose); the scenery is
   generated from the edge.
 - `climb` (the optional override of the route's height) isn't read; there are no explicit stairs.
-- Rivers are still pools with ledges (see Water), always cross the road north-south, and end in
-  the scenery (spring and sink) unless they reach the sea.
+- Rivers are cascades of still pools with falls between them (see Water), not long sloped
+  flowing runs; they always cross the road north-south, and end in the scenery (spring and
+  sink) unless they reach the sea.
+- The treeline is leaves from one block above the ground to its canopy everywhere in the band:
+  seen from the meadow it is a wall of foliage with trunks under it, rounder than v2's hedge
+  but still a wall.
 - The road still runs at a stack's top along its whole stretch (a headland); a causeway at low
   tide isn't modelled. The bridge goes straight out from the stack's middle, wherever the
   lighthouse's door is.

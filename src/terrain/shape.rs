@@ -85,6 +85,9 @@ pub struct Shaped {
     pub natural: Grid<i32>,
     /// The top water block, or [`NO_WATER`].
     pub water: Grid<i32>,
+    /// Where a river steps down: the top of the fall into this column (falling water above its
+    /// pool, flowing water on top), or [`NO_WATER`].
+    pub fall: Grid<i32>,
     pub water_kind: Grid<WaterKind>,
     /// The road: 0 none, 1 road (painted), 2 shoulder.
     pub road: Grid<u8>,
@@ -108,6 +111,9 @@ pub struct Shaped {
     pub barrier: Grid<i32>,
     /// The top of a bridge support (from the ground up to under the deck), or [`NO_WATER`].
     pub posts: Grid<i32>,
+    /// The underside of a bridge's arch (masonry from there up to under the deck, air
+    /// below), or [`NO_WATER`].
+    pub arch: Grid<i32>,
     /// Loose rock jutting out from under a sea stack's lip (an undercut look): `(x, y, z)`.
     pub overhang: Vec<(i32, i32, i32)>,
     /// Site footprints (vegetation keeps off them).
@@ -247,12 +253,17 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let [c, f, sw] = edges.v[i];
         let (mut t, mut a) = (0.0, 0.0);
         if c > 0.0 {
+            // v1's mountains (rising at once, gentler further up, green where they aren't
+            // steep), but eased in over the first ten blocks or so: meadow runs into rolling
+            // foothills and those into the mountains with no seam between them.
             let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
             let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
-            let u = ((ds - d0) / 70.0).clamp(0.0, 1.0);
-            let rise = 1.0 - (1.0 - u) * (1.0 - u);
-            t += c * (r + 3.0 + 5.0 * body + rise * (16.0 + 44.0 * crest));
-            a += c * smoothstep(d0 - 3.0, d0 + 1.0, ds);
+            let e = ds - d0;
+            let foot = smoothstep(-5.0, 12.0, e) * (3.0 + 6.0 * body);
+            let u = (e.max(0.0) / 70.0).min(1.0);
+            let rise = smoothstep(-4.0, 18.0, e) * (1.0 - (1.0 - u) * (1.0 - u));
+            t += c * (r + foot + rise * (16.0 + 44.0 * crest));
+            a += c * smoothstep(d0 - 7.0, d0 + 3.0, ds);
         }
         if f > 0.0 {
             let body = noise::eroded(k_hill, fx, fz, 70.0, 4) * 0.5 + 0.5;
@@ -335,9 +346,6 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         h.v[i] = lerp(b, tgt.v[i], a * a);
     }
 
-    // --- The foot of the mountains: steep, broken slopes in tiers, rising from the band.
-    mountain_foot(&mut h, &edges, &strip, &band_start, &sea_side, seed);
-
     // --- Landforms, blended in locally.
     let mut plan = base.like(NO_WATER); // the water level each column is meant to have
     let mut plan_kind = base.like(WaterKind::None);
@@ -357,7 +365,10 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                 raise(&mut h, &mut tops, lf, &reference, &base)
             }
             Form::Ridge => ridge(&mut h, lf, &sk.route, &reference, &base),
-            Form::Wetland => wetland(&mut h, &mut plan, &mut plan_kind, lf, &base, k_pool),
+            Form::Wetland => {
+                let edge = (&strip, &band_start);
+                wetland(&mut h, &mut plan, &mut plan_kind, lf, &base, k_pool, edge)
+            }
             Form::Basin => basin(&mut h, &mut plan, &mut plan_kind, lf, &route, &base),
             Form::Sea | Form::Channel => {}
         }
@@ -401,7 +412,17 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             s / 5.0
         })
         .collect();
-    let along = smooth_line(&along, 5);
+    let mut along = smooth_line(&along, 5);
+    // Where it crosses a river, the road keeps high enough for a block of air between the
+    // deck and water at the sea's level (a river meeting the sea can't run lower).
+    for (lf, _) in &courses {
+        let (a, b) = (lf.min.0 - 8, lf.max.0 + 8);
+        for (k, r) in route.iter().enumerate() {
+            if (a..=b).contains(&r.0) {
+                along[k] = along[k].max(SEA_LEVEL as f32 + 2.0);
+            }
+        }
+    }
     let half2 = super::profile::profile(&sk.route, &sk.landforms, Some(&along))?;
     for (r, &hh) in route.iter_mut().zip(&half2) {
         r.2 = hh;
@@ -411,7 +432,11 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut deck = base.like(NO_WATER);
     let mut channel = base.like(NO_WATER); // river water level per channel column
     for (lf, c) in &courses {
-        river(&mut h, &mut channel, lf, c, &route);
+        let near_sea = (c.za..=c.zb).any(|z| {
+            h.idx(c.at(z), z)
+                .is_some_and(|i| sea_side.v[i] > 0.0 || plan_kind.v[i] == WaterKind::Sea)
+        });
+        river(&mut h, &mut channel, lf, c, &route, near_sea);
     }
     for i in 0..w * d {
         if channel.v[i] != NO_WATER {
@@ -473,6 +498,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
 
     // --- Sea stacks stand apart: water between them and the headland, a bridge across.
     let mut posts = base.like(NO_WATER);
+    let mut arch = base.like(NO_WATER);
     let mut overhang = Vec::new();
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Pillar) {
         stack(
@@ -482,6 +508,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             &mut road,
             &mut deck,
             &mut posts,
+            &mut arch,
             &mut overhang,
             lf,
             &route,
@@ -525,7 +552,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             .map(|i| strip.v[i] > band_start.v[i] + RING[edge_at(i).index()])
             .collect(),
     };
-    let (mut water, mut water_kind) =
+    let (mut water, mut water_kind, mut fall) =
         super::water::fill(&mut hi, &plan, &plan_kind, &road, &deck, &wild);
 
     // --- Invisible barriers wherever a player could still get out.
@@ -546,6 +573,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         if b != NO_WATER || posts.v[i] != NO_WATER {
             water.v[i] = NO_WATER;
             water_kind.v[i] = WaterKind::None;
+            fall.v[i] = NO_WATER;
         }
     }
 
@@ -553,6 +581,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         surface: hi,
         natural,
         water,
+        fall,
         water_kind,
         road,
         slab,
@@ -564,6 +593,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         edges,
         barrier,
         posts,
+        arch,
         overhang,
         occupied,
         areas: sk.areas.clone(),
@@ -697,47 +727,6 @@ fn smooth_line(v: &[f32], r: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Where the edge is mountains, the land rises from the band in steep, broken tiers: ledges
-/// with rock faces between them, crags jutting out, heights and widths varying along it.
-/// Steep enough that mostly nobody climbs it; where somebody could, an invisible barrier
-/// stands (see [`barriers`]), so it never needs to be a wall.
-fn mountain_foot(
-    h: &mut Grid<f32>,
-    edges: &Grid<[f32; 3]>,
-    strip: &Grid<f32>,
-    band_start: &Grid<f32>,
-    sea_side: &Grid<f32>,
-    seed: u64,
-) {
-    let (k_foot, k_ledge, k_crag) = (
-        noise::sub(seed, "foot"),
-        noise::sub(seed, "ledge"),
-        noise::sub(seed, "crag"),
-    );
-    for i in 0..h.v.len() {
-        // Not out in the sea.
-        let c = edges.v[i][Edge::Cliffs.index()] * (1.0 - smoothstep(-10.0, 0.0, sea_side.v[i]));
-        let e = strip.v[i] - band_start.v[i];
-        if c <= 0.0 || e <= -2.0 {
-            continue;
-        }
-        let (x, z) = h.xz(i);
-        let (fx, fz) = (x as f32, z as f32);
-        // Along the band the foot comes and goes: here a crag twenty blocks high, there
-        // hardly a bank (where an invisible barrier does the work).
-        let n = (noise::fbm(k_foot, fx, fz, 48.0, 3) * 0.6 + 0.5).clamp(0.0, 1.0);
-        let height = 2.0 + 20.0 * n * n;
-        let width = 4.0 + 10.0 * (1.0 - n);
-        let t = smoothstep(-1.0, width, e);
-        // Three tiers: flat-ish ledges with steep risers, the risers wandering.
-        let q = t * 3.0 + 0.9 * noise::fbm(k_ledge, fx, fz, 11.0, 2);
-        let tier = q.floor() + smoothstep(0.45, 0.95, q - q.floor());
-        let tt = (tier / 3.0).clamp(0.0, 1.0);
-        let crag = 4.0 * noise::ridged(k_crag, fx, fz, 13.0, 2) * smoothstep(0.0, 5.0, e);
-        h.v[i] += c * (height * tt + crag);
-    }
-}
-
 /// Invisible barriers (`minecraft:barrier`): a flood from the spawn over the columns a player
 /// could reach (stepping up a block, dropping any distance, swimming on the surface); every
 /// reached column past the barrier ring for its edge ([`RING`]) gets a barrier column high
@@ -824,6 +813,7 @@ fn stack(
     road: &mut Grid<u8>,
     deck: &mut Grid<i32>,
     posts: &mut Grid<i32>,
+    arch: &mut Grid<i32>,
     overhang: &mut Vec<(i32, i32, i32)>,
     lf: &Landform,
     route: &[(i32, i32, i32)],
@@ -861,7 +851,10 @@ fn stack(
         for x in lf.min.0 - reach..=lf.max.0 + reach {
             let Some(i) = hi.idx(x, z) else { continue };
             let s = sd(x, z);
-            if s <= 0.3 || s > gap + 1.0 || !side(x, z) {
+            // Only the strait between the road and the stack (the half of the stack facing
+            // the road); its other faces are its own.
+            let facing = (sign as f32) * (z as f32 - cz) < -1.0;
+            if s <= 0.3 || s > gap + 1.0 || !side(x, z) || !facing {
                 continue;
             }
             // Down to the water: steep from the road's shoulder, a sheer face at the stack.
@@ -880,6 +873,7 @@ fn stack(
             }
         }
     }
+    let bx = cx.round() as i32;
     // The lip: here and there a block or two juts out over the face.
     let k_lip = noise::sub(lf.key, "lip");
     for z in lf.min.1 - 4..=lf.max.1 + 4 {
@@ -888,7 +882,7 @@ fn stack(
             if !(0.3..=1.3).contains(&s) || hi.get(x, z).is_none_or(|h| h >= top - 3) {
                 continue;
             }
-            if noise::unit(k_lip, x, z) < 0.45 {
+            if noise::unit(k_lip, x, z) < 0.3 {
                 overhang.push((x, top, z));
                 if noise::unit(k_lip ^ 1, x, z) < 0.4 {
                     overhang.push((x, top - 1, z));
@@ -896,8 +890,40 @@ fn stack(
             }
         }
     }
+    // Undercut: in stretches along the waterline the sea has cut a notch under the face.
+    let k_cut = noise::sub(lf.key, "undercut");
+    // Rubble: fallen rock in the water around the foot, a few blocks breaking the surface.
+    let k_rub = noise::sub(lf.key, "rubble");
+    let before = hi.clone();
+    for z in lf.min.1 - 7..=lf.max.1 + 7 {
+        for x in lf.min.0 - 7..=lf.max.0 + 7 {
+            let Some(i) = hi.idx(x, z) else { continue };
+            let s = sd(x, z);
+            let h0 = hi.v[i];
+            if (x - bx).abs() <= 3 && side(x, z) {
+                continue; // under the bridge
+            }
+            // Only the outermost face, where the sea washes against it.
+            let washed = before.neighbours(i).any(|j| before.v[j] < SEA_LEVEL);
+            let cut = noise::fbm(k_cut, x as f32, z as f32, 7.0, 2) > 0.2;
+            if s > 0.0 && washed && cut && h0 >= SEA_LEVEL + 5 && h0 < top - 1 {
+                for y in SEA_LEVEL + 3..=h0 {
+                    overhang.push((x, y, z));
+                }
+                hi.v[i] = SEA_LEVEL - 1;
+                plan.v[i] = SEA_LEVEL;
+                plan_kind.v[i] = WaterKind::Sea;
+            } else if s > 1.0 && h0 < SEA_LEVEL && noise::unit(k_rub, x, z) < 0.16 * (1.0 - s / 7.0)
+            {
+                hi.v[i] = SEA_LEVEL - 1 + (noise::hash(k_rub, x, z) % 3) as i32;
+                if hi.v[i] < SEA_LEVEL {
+                    plan.v[i] = SEA_LEVEL;
+                    plan_kind.v[i] = WaterKind::Sea;
+                }
+            }
+        }
+    }
     // The bridge: straight out from the road to the stack's top, at the road's level.
-    let bx = cx.round() as i32;
     let z_from = rz + sign * 2;
     let mut z_to = z_from;
     for step in 0..(lf.max.1 - lf.min.1 + 2 * reach) {
@@ -909,6 +935,23 @@ fn stack(
     }
     let deck_y = road_y.max(top);
     let (za, zb) = (z_from.min(z_to), z_from.max(z_to));
+    // The open span (where the ground under the deck falls away) is carried on an arch
+    // springing from the rock on both sides: a single round arch, its crown one block under
+    // the deck, standing on short piers where the rock at its ends is lower still.
+    let low = |z: i32| -> i32 {
+        (-2..=2)
+            .filter_map(|dx| hi.get(bx + dx, z))
+            .min()
+            .unwrap_or(deck_y)
+    };
+    let open: Vec<i32> = (za..=zb).filter(|&z| low(z) < deck_y - 2).collect();
+    let (sa, sb) = (
+        open.first().copied().unwrap_or(za),
+        open.last().copied().unwrap_or(za),
+    );
+    let len = (sb - sa + 1).max(1) as f32;
+    let rise = (len / 2.0).min((deck_y - SEA_LEVEL - 3) as f32).max(1.0);
+    let spring = (deck_y - 2) as f32 - rise;
     for z in za..=zb {
         for dx in -2..=2 {
             let x = bx + dx;
@@ -923,9 +966,21 @@ fn stack(
             if dx.abs() <= 1 {
                 road.v[i] = 1;
             }
-            // Supports under the rails at both ends and every few blocks.
-            let end = z == za || z == zb || (z - za) % 4 == 2;
-            if dx.abs() == 2 && end && hi.v[i] < deck_y - 1 {
+            if hi.v[i] >= deck_y - 1 {
+                continue;
+            }
+            if !open.is_empty() && (sa..=sb).contains(&z) {
+                let t = (z - sa) as f32 / (len - 1.0).max(1.0) * 2.0 - 1.0;
+                let under = (spring + rise * (1.0 - t * t).max(0.0).sqrt()).floor() as i32;
+                let under = under.min(deck_y - 1);
+                if hi.v[i] >= under - 1 {
+                    posts.v[i] = deck_y - 1; // the rock meets the arch: fill it solid
+                } else {
+                    // The arch, its feet against the rock faces at either end.
+                    arch.v[i] = under;
+                }
+            } else {
+                // Beside the span, the deck rests on the rock: fill under it.
                 posts.v[i] = deck_y - 1;
             }
         }
@@ -957,8 +1012,9 @@ fn rect_sd(lf: &Landform, x: i32, z: i32) -> f32 {
     outside + qx.max(qz).min(0.0) - r
 }
 
-/// A pillar's outline: a rounded square (a superellipse) whose edge is broken by noise into
-/// bays and buttresses, leaning outward so the footprint's middle is always on top.
+/// A pillar's outline: a rounded blob broken by noise into bays, buttresses and spurs at two
+/// scales (so no side is straight and no two stacks alike), leaning outward so the footprint's
+/// middle is always on top.
 fn pillar_sd(lf: &Landform, x: i32, z: i32) -> f32 {
     let (cx, cz) = lf.centre();
     let (ax, az) = (
@@ -967,9 +1023,15 @@ fn pillar_sd(lf: &Landform, x: i32, z: i32) -> f32 {
     );
     let (ex, ez) = ((x as f32 - cx) / ax, (z as f32 - cz) / az);
     let (ex2, ez2) = (ex * ex, ez * ez);
-    let r = (ex2 * ex2 + ez2 * ez2).sqrt().sqrt();
-    let n = noise::fbm(lf.key ^ 11, x as f32, z as f32, 6.0, 2);
-    (r - 1.0) * ax.min(az) + 1.1 * n - 0.6
+    // Between a circle and a square, varying around it.
+    let round = (ex2 + ez2).sqrt();
+    let square = (ex2 * ex2 + ez2 * ez2).sqrt().sqrt();
+    let m = 0.5 + 0.5 * noise::fbm(lf.key ^ 23, x as f32, z as f32, 9.0, 1);
+    let r = lerp(round, square, m);
+    let (fx, fz) = (x as f32, z as f32);
+    let n = 2.6 * noise::fbm(lf.key ^ 11, fx, fz, 9.0, 2)
+        + 1.0 * noise::fbm(lf.key ^ 29, fx, fz, 3.5, 2);
+    (r - 1.0) * ax.min(az) + n - 1.4
 }
 
 /// A landform's outline wobble at a column: a low-frequency offset in blocks.
@@ -994,7 +1056,7 @@ fn raise(
     let reach = match lf.form {
         Form::Plateau => (2.4 * rise).clamp(8.0, 40.0),
         Form::Peak => (1.6 * rise + 6.0).clamp(10.0, 70.0),
-        _ => 3.0,
+        _ => 10.0,
     };
     for_near(base, lf, reach.ceil() as i32 + 4, |i, x, z| {
         let sd = if lf.form == Form::Pillar {
@@ -1007,15 +1069,8 @@ fn raise(
         let f = match lf.form {
             Form::Plateau => 1.0 - smoothstep(0.0, 1.0, t),
             Form::Peak => (1.0 - t) * (1.0 - t),
-            // A pillar: steep, broken faces (ledges and notches), no apron.
-            _ => {
-                if sd <= 0.0 {
-                    1.0
-                } else {
-                    let n = noise::fbm(lf.key ^ 7, fx, fz, 5.0, 2) * 0.5 + 0.5;
-                    (1.0 - smoothstep(0.0, 1.2 + 2.5 * n, sd)) * (0.7 + 0.3 * n)
-                }
-            }
+            // A pillar: its faces are worked out below.
+            _ => 1.0,
         };
         if f <= 0.0 {
             return;
@@ -1036,13 +1091,18 @@ fn raise(
             _ => lf.top as f32,
         };
         if lf.form == Form::Pillar && sd > 0.0 {
-            // Faces: mostly sheer, here a ledge partway down, there a buttress; flaring a
-            // little at the foot.
-            let (fx, fz) = (x as f32, z as f32);
-            let n = noise::fbm(lf.key ^ 13, fx, fz, 4.0, 2) * 0.5 + 0.5;
-            let ledge = noise::fbm(lf.key ^ 17, fx, fz, 7.0, 2).max(0.0);
-            let face = top - sd * (3.0 + 12.0 * n) - 9.0 * ledge * smoothstep(0.0, 1.5, sd);
-            let foot = SEA_LEVEL as f32 + 1.0 - 2.5 * sd + 2.0 * n;
+            // Faces: here sheer, there stepping down in ledges, there a steep slope of broken
+            // rock; flaring into a talus at the foot.
+            let n = noise::fbm(lf.key ^ 13, fx, fz, 6.0, 2) * 0.5 + 0.5;
+            let steep = 1.5 + 10.0 * n * n;
+            let terrace = noise::fbm(lf.key ^ 17, fx, fz, 9.0, 2).max(0.0);
+            let drop = sd * steep;
+            // Ledges: the drop sticks at a few heights for a while.
+            let step = 3.0 + 3.0 * terrace;
+            let k = (drop / step).floor();
+            let ledged = k * step + (drop - k * step).min(step * (1.0 - terrace));
+            let face = top - ledged;
+            let foot = SEA_LEVEL as f32 + 2.5 - 1.6 * sd + 2.5 * n;
             h.v[i] = h.v[i].max(face.max(foot).min(top));
             return;
         }
@@ -1137,6 +1197,7 @@ fn wetland(
     lf: &Landform,
     base: &Grid<f32>,
     k_pool: u64,
+    (strip, band_start): (&Grid<f32>, &Grid<f32>),
 ) {
     let level = lf.top as f32;
     // Around a whole area the marsh spreads well beyond it, into the land on either side.
@@ -1152,8 +1213,13 @@ fn wetland(
             return;
         }
         let n = noise::fbm(k_pool, x as f32, z as f32, 11.0, 3);
-        h.v[i] = lerp(h.v[i], level - 0.2 + 2.2 * n, f);
-        if sd <= 2.0 {
+        // Toward the edge of the playable land the marsh dries out: the ground rises a little
+        // above the water, soft and wooded, and no pool reaches into the treeline (where its
+        // water would be a way out, or a cliff to stop one).
+        let dry = smoothstep(-9.0, -3.0, strip.v[i] - band_start.v[i]);
+        let ground = lerp(level - 0.2 + 2.2 * n, level + 1.3 + 1.2 * n.abs(), dry);
+        h.v[i] = lerp(h.v[i], ground, f);
+        if sd <= 2.0 && dry < 0.5 {
             plan.v[i] = plan.v[i].max(lf.top);
             plan_kind.v[i] = WaterKind::Marsh;
         }
@@ -1220,7 +1286,7 @@ impl Course {
 
 /// How far past the band's start a river runs on into the scenery (a gorge in the mountains,
 /// a stream into the woods).
-const RIVER_RUN: f32 = 28.0;
+const RIVER_RUN: f32 = 64.0;
 
 /// A river's course: straight across the road (so its bridge is square), meandering more
 /// and more away from it, from far in the scenery on one side to the other.
@@ -1294,18 +1360,24 @@ fn river_valley(h: &mut Grid<f32>, lf: &Landform, course: &Course) {
         cur = cur.min(along[j] - 1.0);
         floor[j] = cur.max(SEA_LEVEL as f32 + 1.0);
     }
-    let side = half_w + 14;
+    // Sides about one in two (steeper or gentler as the noise goes), as wide as the cut needs:
+    // a valley, never a trench.
+    let reach = half_w + 40;
     for (j, z) in (course.za..=course.zb).enumerate() {
         let c = course.at(z);
-        for x in c - side..=c + side {
+        for x in c - reach..=c + reach {
             let Some(i) = h.idx(x, z) else { continue };
-            let off = (x - c).abs() as f32;
-            let f = 1.0 - smoothstep(half_w as f32 + 1.0, side as f32, off);
-            let v = lerp(
-                h.v[i],
-                floor[j] + 0.6 * (off - half_w as f32).max(0.0) / 4.0,
-                f,
-            );
+            let off = (x - c).abs() as f32 - half_w as f32 - 1.0;
+            let n = noise::fbm(lf.key ^ 21, x as f32, z as f32, 24.0, 2);
+            let slope = 0.45 + 0.2 * n;
+            // Toward the course's ends the valley narrows and rises until it pinches out (no
+            // cut-off edge across it), as if the stream came from further in the hills.
+            let closing = (24.0 - (z - course.za).min(course.zb - z) as f32).max(0.0);
+            let off = off + 1.5 * closing;
+            let v = floor[j]
+                + 0.5 * closing
+                + 0.15 * off.clamp(0.0, 4.0)
+                + slope * (off - 4.0).max(0.0);
             h.v[i] = h.v[i].min(v);
         }
     }
@@ -1319,6 +1391,7 @@ fn river(
     lf: &Landform,
     course: &Course,
     route: &[(i32, i32, i32)],
+    near_sea: bool,
 ) {
     let cx = lf.centre().0.round() as i32;
     let road_surf = match route.first() {
@@ -1344,21 +1417,30 @@ fn river(
         (0..bank.len()).rev().collect()
     };
     let cross = (rz - za) as usize;
+    // Where it meets the sea it is at the sea's level; elsewhere it may run a little below it
+    // (it never joins the sea).
+    let lowest = if near_sea { SEA_LEVEL } else { SEA_LEVEL - 4 };
     let mut level = vec![0i32; bank.len()];
     let mut cur = i32::MAX;
     for &j in &order {
         let mut l = (bank[j].floor() as i32 - 1).min(cur);
-        if (j as i32 - cross as i32).abs() <= half_w + 3 {
-            l = l.min(road_surf - 1);
+        // Under the bridge, a block of air between the water and the deck.
+        if (j as i32 - cross as i32).abs() <= half_w + 4 {
+            l = l.min(road_surf - 2);
         }
-        l = l.max(SEA_LEVEL);
+        l = l.max(lowest);
         cur = l;
         level[j] = l;
     }
     for (j, z) in (za..=zb).enumerate() {
+        // The water ends (sinks away) a little before the valley closes up downstream.
+        let to_end = if downstream_south { zb - z } else { z - za };
+        if to_end < 24 {
+            continue;
+        }
         let c = course.at(z);
         let l = level[j];
-        for x in c - half_w - 2..=c + half_w + 2 {
+        for x in c - half_w - BANK..=c + half_w + BANK {
             let Some(i) = h.idx(x, z) else { continue };
             let off = (x - c).abs();
             if off <= half_w {
@@ -1366,11 +1448,17 @@ fn river(
                 h.v[i] = h.v[i].min(l as f32 - lf.depth as f32 + (lf.depth as f32 - 1.0) * edge);
                 channel.v[i] = l;
             } else {
-                h.v[i] = h.v[i].max(l as f32);
+                // Soft banks: at least the water's level (so it stays put), and low enough
+                // beside it to climb out, rising into the valley's sides.
+                let up = l as f32 + 0.6 + 0.8 * (off - half_w - 1) as f32;
+                h.v[i] = h.v[i].min(up).max(l as f32);
             }
         }
     }
 }
+
+/// How far beside a river's channel its banks are shaped.
+const BANK: i32 = 4;
 
 /// Lays the road exactly: its columns at the profile's level (with a slab on half steps), a
 /// deck over river columns, and shoulders easing into the land beside it.
@@ -1399,10 +1487,13 @@ fn lay_road(
         } else if road.v[i] == 0 {
             road.v[i] = 2;
         }
-        if channel.v[i] != NO_WATER && dist <= ROAD_HALF + 1.5 {
-            // A bridge: the river keeps its bed; the deck is the road's surface.
-            deck.v[i] = half / 2;
-            slab.v[i] = false;
+        if channel.v[i] != NO_WATER {
+            // A bridge: the river keeps its bed (beside the road too, so the water runs on
+            // under the deck); the deck is the road's surface.
+            if dist <= ROAD_HALF + 1.5 {
+                deck.v[i] = half / 2;
+                slab.v[i] = false;
+            }
             continue;
         }
         if dist <= ROAD_HALF + 1.0 {

@@ -3,15 +3,15 @@
 //! The RPG tree doesn't build terrain; it *anchors* features (docs/proposals/terrain.md §3).
 //! Layout has already placed everything in 2D, so each feature gets its geometry from layout:
 //!
-//! - **landforms with children** (`<pillar><lighthouse/></pillar>`) are containers: their
+//! - **landforms with children** (`<sea_stack><lighthouse/></sea_stack>`) are containers: their
 //!   footprint is their children's plus a margin, and the children stand on their top;
-//! - **a landform around an area** (`<wetland><area>...</area></wetland>`) shapes the whole
+//! - **a landform around an area** (`<marsh><area>...</area></marsh>`) shapes the whole
 //!   area: its footprint is the area's;
-//! - **childless point and region landforms** (`<peak/>`, `<basin size={20x14}/>`) are laid
+//! - **childless point and region landforms** (`<mountain/>`, `<lake size={20x14}/>`) are laid
 //!   out like any other thing beside the road, with their `size` as footprint;
-//! - **childless area-wide landforms** (`<sea/>`, `<wetland/>`, `<ridge/>`) take no space:
+//! - **childless area-wide landforms** (`<shore/>`, `<marsh/>`, `<ridge/>`) take no space:
 //!   they shape the area they are written in (a sea and a ridge on one side of it);
-//! - **a `<channel>`** (a river) is laid out across the road, `width` plus its banks long.
+//! - **a `<river>`** is laid out across the road, `width` plus its banks long.
 //!
 //! Plus the features nobody writes: the route corridor, the `edge` barrier and the world rim
 //! (`shape.rs`).

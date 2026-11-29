@@ -758,7 +758,7 @@ see §8):
   the others), and whether `std/landforms.rml` earns its keep. See `docs/proposals/structures.md`.
 - Process: the user doesn't run `rmlc render`; renders meant for the user go in `out/`.
 
-2026-11-29, terrain v2 review (user; **not yet applied**):
+2026-11-29, terrain v2 review (user; **applied**, terrain v3, docs/TERRAIN.md):
 - Mountains: v1's were better (except its barrier walls). v2's edges are too sharp; the land must
   transition naturally from plains and hills into mountains. Go back to v1's mountain character,
   keep v2's barrier logic (invisible barriers only where reachable).
