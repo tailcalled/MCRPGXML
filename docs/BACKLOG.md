@@ -23,6 +23,41 @@ it came from. Remove items when they're done (the commit message says so).
   stone walls have no mixed blocks beyond `wear`/`moss`; a wall run per upper floor (a jetty)
   has no mark.
 
+## Structures v3 (user play-test of structures v2, 2026-11-29)
+- **Woodsheds** sit one block off the wall with a window and sill between, and sometimes face
+  backwards relative to the building's front.
+- **Stairs blocked by the ceiling:** usually you can't go up because the floor above doesn't open
+  early enough. The stair walk test must check headroom (2 free blocks above every step and the
+  landing, a 3rd where the player steps up).
+- **Chapel tower centering** has an even/odd problem. The tower shouldn't be climbable (nothing
+  of interest up there): add a way to make a wing or floor have no stairs (e.g. `stairs="none"`),
+  keeping it a real volume with its own roof.
+- **Chimneys:** the user saw them centred on the roof and not joined to it. The structures
+  follow-up moved them to the gable ends (built from the ground); the user should recheck. If any
+  still sit on the ridge, they must join the roof properly.
+- **Attachments resolve their own marks** (proposed, the user is open to it): `at="window"` hands the
+  attachment all matching marks (position, facing, neighbours) and its build decides where to go:
+  a woodshed picks one wall without windows and faces that way; a chimney prefers a gable; a
+  window sill takes every window. Placement logic moves from engine rules into RML.
+- **`dead_orchard`** assumed `<fenced>` overlays its children: add `layout="overlay"` explicitly
+  (and check other examples for the same assumption).
+
+## Layout
+- **Real side paths:** an `<area>` inside a site (or beside the route) should be a short winding
+  path heading *away* from the road, with its children along it, joined to the road. Today side
+  areas just sit beside the road. Then the lamplighter's `wisp_trail` (written in code, and running
+  parallel to the road) can be plain markup going off into the marsh.
+
+## Terrain v4 (after the underground work; user play-test of terrain v3)
+- **Emberwick still flattens:** the cut-out is softer but still there, and buildings and the plaza
+  sit on seemingly random "platforms" up to 2 blocks above the ground around them, which looks
+  unnatural and is bad for pathing. Rethink with the structures' ground contact: let the ground stay,
+  and have buildings meet it (plinths, steps) instead of raising pads.
+- **The sea stack:** its outer half looks natural, its inner half (toward the land) is still a flat
+  wall. Real stacks are undercut by waves (wider above than at the waterline, `\/` rather than `/\`).
+- **Mountain → beach** looks less natural than mountain → sea (neither is great yet).
+- **The treeline** still reads as one contiguous hedge, not as individual trees overlapping.
+
 ## Reactive blocks
 - Blocks in reactive cases keep their initial look (warned). Needed for: the beacon and wayshrine
   lamps lighting up, gloom lifting, the Underdelve hall draining. Plan: per-chunk "diff" structure
