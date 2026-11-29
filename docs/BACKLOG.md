@@ -4,9 +4,13 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **Runtime `|` choices** (not supported yet): needed so each spawned Murk Shade gets its own
-  `true_name` (today a param default, picked once per spawner, so all shades of an area share one
-  name). Pick the name in the shade's spawn handler once runtime choices exist.
+- **Runtime `|` choices** (not supported yet; needed in general, e.g. a random line of dialogue
+  each time).
+- **A spawner's template is expanded once per slot** (proposed): `<spawner count={3}>` expands its
+  entity template 3 times at compile time, each with its own random picks, and a respawn reuses its
+  slot's version. Shades sharing a name is the semantics working as designed (a param default is
+  picked once per placed `<murk_shade>`, user agrees); with per-slot templates the example moves the
+  `true_name` pick into the template, so each shade gets its own name without runtime `|`.
 - **Region boxes are only ~3 blocks tall** (`enter`/`leave`): e.g. the lamp room wakes the Warden
   only for players standing on its floor; a player flying through above it (creative) never
   triggers it. Consider covering the room's full height.
