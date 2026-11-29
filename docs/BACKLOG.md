@@ -4,6 +4,10 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Outdoor regions cover the whole column** (decided, user 2026-11-30): an area's or outdoor
+  element's `enter`/`leave` box spans from the world's bottom to its build limit over its
+  footprint, so a player flying above it counts as in it. Indoor regions keep the full-story box.
+  Test: a player high above an area triggers its `enter`.
 - **Stagger periodic work** (user: one general timer can cause lag spikes): `sys/regions` (10t),
   spawners and entity checks (20t), `tick200`, the poll (unless `inventory_changed` replaces it)
   are all scheduled from load and can coincide on one tick. Give each periodic job its own

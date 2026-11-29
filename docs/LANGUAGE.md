@@ -991,3 +991,8 @@ native. A step's latched progress flag is `completed` (its `done={...}` stays th
 so is the quest's (`#q.completed`, for one name); a quest's "running" is `#q.running` (its param
 `active` means "running from the start"). Steps use `ref` instead of `key`. The `share="one"`
 lint is dropped: with no completing player the reward goes to a random party member.
+
+2026-11-30, trigger regions (user): an outdoor region (an area, or an element outside a building)
+covers the whole column over its footprint; one inside a building covers its full story.
+(**Not yet applied**; BACKLOG.md, Runtime.)
+
