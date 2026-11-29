@@ -188,6 +188,9 @@ struct Realizer<'c> {
     variant: bool,
     /// What each reactive unit drew: unit, its path and span, its initial variant, its cells.
     units: Vec<(Unit, Path, crate::syntax::source::Span, usize, DrawnCells)>,
+    /// How far each entity drawn so far was moved up or down to stand on what is under it
+    /// (a bed, a slab): its click box moves with it.
+    lifts: BTreeMap<Path, f64>,
 }
 
 /// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
@@ -252,6 +255,7 @@ pub fn realize_with(
         rec: None,
         variant: false,
         units: Vec::new(),
+        lifts: BTreeMap::new(),
     };
     let (lo, hi) = layout.ground;
     let roads: Vec<Vec<BlockPos>> = layout
@@ -285,6 +289,7 @@ pub fn realize_with(
         }
     }
     let mut open: Option<(Unit, &Placed<'_>)> = None;
+    let mut later: Vec<&Placed<'_>> = Vec::new();
     for p in &nodes {
         if let Some((u, up)) = open
             && !p.path.0.starts_with(&up.path.0)
@@ -301,7 +306,12 @@ pub fn realize_with(
         if open.is_some() {
             r.ground_work(p);
         }
-        r.leaf(p);
+        // Entities last, so each stands on whatever was drawn under it (a bed a sibling draws).
+        if p.thing == Thing::Entity {
+            later.push(*p);
+        } else {
+            r.leaf(p);
+        }
         // A build is only its own blocks: what is placed inside it (a lamp on a plaza) is
         // drawn after it, maybe as a unit of its own.
         if let Some((u @ Unit::Build(_), up)) = open
@@ -313,6 +323,9 @@ pub fn realize_with(
     }
     if let Some((u, up)) = open {
         r.finish_unit(u, up);
+    }
+    for p in later {
+        r.leaf(p);
     }
     for i in interactions {
         r.interaction(i);
@@ -933,6 +946,11 @@ impl Realizer<'_> {
         ) else {
             return;
         };
+        let lift = self.stand_lift(p.min);
+        if lift != 0.0 {
+            e.pos[1] += lift;
+            self.lifts.insert(p.path.clone(), lift);
+        }
         // Tags the scripts find it by: the reactive `{% if %}`s it is in, a click tag.
         if let Some(tags) = self.entity_tags.get(&p.path) {
             e.tags.extend(tags.iter().cloned());
@@ -954,6 +972,22 @@ impl Realizer<'_> {
         });
     }
 
+    /// How far an entity whose feet are in the block `at` moves to stand on what is there: up
+    /// onto a low block in its own cell, or down onto one under an empty cell (a villager `at`
+    /// a bed's mark stands on the bed, 9/16 up, not on the air above it). 0 otherwise.
+    fn stand_lift(&self, at: BlockPos) -> f64 {
+        let state = |p: BlockPos| self.world.block_state(self.world.get_block(p)).clone();
+        let here = state(at);
+        if let Some(h) = crate::version::block_states::stand_height(&here) {
+            return h;
+        }
+        if !here.is_air() {
+            return 0.0;
+        }
+        crate::version::block_states::stand_height(&state(at.offset(0, -1, 0)))
+            .map_or(0.0, |h| h - 1.0)
+    }
+
     /// A click box over an element with `use`/`talk` handlers (see `crate::script`), if the
     /// element is in the initial world.
     fn interaction(&mut self, i: &Interaction) {
@@ -961,7 +995,10 @@ impl Realizer<'_> {
             return;
         }
         let mut r = self.rng.fork_path(i.path.segments()).fork("interaction");
-        let e = i.entity(&self.ns, r.uuid());
+        let mut e = i.entity(&self.ns, r.uuid());
+        if let Some(lift) = self.lifts.get(&i.path) {
+            e.pos[1] += lift;
+        }
         if let Err(err) = self.world.add_entity(e) {
             self.diags.push(Diagnostic::error(
                 self.root_span,

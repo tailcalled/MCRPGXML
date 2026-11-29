@@ -126,6 +126,20 @@ impl<'a> Compiler<'a> {
                 conds.join(" "),
                 cmd::call(&check.to_string())
             ));
+            if live && !within.is_empty() {
+                let sweep = self.spawner_sweep(n);
+                for &(s, k) in &within {
+                    let h = self
+                        .names
+                        .progress(&self.switches.list[s].inst.path, "shown");
+                    poll.cmd(format!(
+                        "execute {} if entity @e[tag={},limit=1] run {}",
+                        cmd::not_matches(&h.name, &h.obj, &k.to_string()),
+                        self.spawner_tag(&n.path),
+                        cmd::call(&sweep.to_string())
+                    ));
+                }
+            }
         }
         if poll.is_empty() {
             return;
@@ -143,6 +157,32 @@ impl<'a> Compiler<'a> {
             .comment("Spawners (docs/SCRIPT.md, \"Spawners\").");
         self.load
             .cmd(cmd::schedule_replace(&id.to_string(), SPAWNER_TICKS));
+    }
+
+    /// `<spawner>.sweep`: removes the spawner's mobs, out of sight, as a switch's `apply`
+    /// does. `sys/spawners` runs it while a switch around the spawner hides it: the switch's
+    /// change removes only the mobs that are loaded then, and one standing in a chunk whose
+    /// entities weren't loaded (a mob that wandered or was chased off, or a neighbouring chunk
+    /// still loading as the players come back) would otherwise outlive its spawner.
+    fn spawner_sweep(&mut self, n: &Instance) -> crate::datapack::ResourceId {
+        let sp = names::fn_path(&n.path);
+        let tag = self.spawner_tag(&n.path);
+        let id = self.names.id(&format!("{sp}.sweep"));
+        let mut f = Function::new();
+        f.comment(&format!(
+            "<spawner> ({}) hidden by its `{{% if %}}`: its mobs left behind go too.",
+            self.loc(n.span)
+        ));
+        f.cmd(cmd::tag_add(
+            &format!("@e[tag={tag}]"),
+            &self.names.frame_tag("dead"),
+        ));
+        for line in cmd::remove_tagged(&tag) {
+            f.cmd(line);
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), f);
+        id
     }
 
     /// `<spawner>.check`, `.fill` and `.one`; `None` for a spawner without mobs.

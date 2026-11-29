@@ -439,6 +439,40 @@ fn a_spawner_in_a_reactive_if_goes_with_its_case() {
     assert_eq!(s.all_tagged(tag).len(), 0, "the spawner stops");
 }
 
+/// The play-test bug: a mob whose chunk's entities aren't loaded when the case changes isn't
+/// seen by the switch's `kill`, and used to outlive its spawner for good. The spawner's sweep
+/// removes it once it is loaded again.
+#[test]
+fn a_spawners_mob_that_was_not_loaded_goes_when_it_loads() {
+    let c = build(&map(
+        "state calm: bool = false;
+    pub fn lift() { calm = true; }",
+        "{% if !calm %}
+            <spawner count={2} respawn={1s} leash={6}><husk name=\"H\"/></spawner>
+        {% endif %}",
+    ));
+    let mut s = loaded(&c);
+    let tag = "m.e.m.map.area.if.case1.spawner.husk";
+    s.run_ticks(u64::from(SPAWNER_TICKS));
+    let mobs = s.all_tagged(tag);
+    assert_eq!(mobs.len(), 2);
+    // One wandered into a chunk that isn't loaded: the game doesn't see it.
+    s.entities[mobs[1]].1 = false;
+    s.call("m:m/lift", None);
+    assert_eq!(s.all_tagged(tag).len(), 0);
+    // Its chunk loads again.
+    s.entities[mobs[1]].1 = true;
+    assert_eq!(s.all_tagged(tag), vec![mobs[1]]);
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 2);
+    assert!(s.all_tagged(tag).is_empty(), "swept by the hidden spawner");
+    assert!(
+        s.entities[mobs[1]].0.contains("m.dead"),
+        "marked dead first: removal isn't a death"
+    );
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 4);
+    assert!(s.all_tagged(tag).is_empty(), "and nothing respawns");
+}
+
 #[test]
 fn spawn_near_makes_an_elements_mobs_where_an_entity_is() {
     let c = build(
@@ -807,6 +841,86 @@ fn teleports(s: &Sim) -> Vec<[f64; 3]> {
             [w[2], w[1], w[0]]
         })
         .collect()
+}
+
+/// Pip: a baby villager `at` a bed stands on the bed (9/16 up), not on the air above it, and
+/// his click box stands with him. His data is the vanilla baby's (checked against a summoned
+/// `{Age:-24000}` villager on the 26.3 server): `Age`, `AgeLocked`, nothing that changes his
+/// size.
+#[test]
+fn a_baby_at_a_bed_stands_on_it() {
+    let c = build_std(&map(
+        "fn hi() { }",
+        "<cottage><villager name=\"Pip\" baby ai={false} invulnerable at=\"bed\" on:talk={hi}/></cottage>",
+    ));
+    let pip = named(&c, "Pip");
+    let feet = BlockPos::new(
+        pip.pos[0].floor() as i32,
+        pip.pos[1].floor() as i32,
+        pip.pos[2].floor() as i32,
+    );
+    let bed = c.world.block_state(c.world.get_block(feet)).clone();
+    assert!(bed.id().ends_with("_bed"), "feet in {:?}", bed.id());
+    assert_eq!(pip.pos[1], f64::from(feet.y) + 0.5625);
+    let snbt = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(pip)).to_snbt();
+    assert!(snbt.contains("Age:-24000"), "{snbt}");
+    assert!(snbt.contains("AgeLocked:1b"), "{snbt}");
+    assert!(!snbt.contains("attributes"), "nothing resizes him: {snbt}");
+    let click = entities(&c)
+        .into_iter()
+        .find(|e| e.id == "minecraft:interaction")
+        .expect("Pip's click box");
+    assert_eq!(click.pos[1], pip.pos[1], "the click box stands with him");
+}
+
+/// A floor's region covers its whole story (from where it stands up to the next floor's
+/// slab), though layout makes the floor only as tall as its furniture: a player on the top
+/// stairs, jumping, or flying through the room is inside (the Warden's intermittent wake).
+#[test]
+fn a_floors_region_covers_its_full_story() {
+    let c = build_std(&map(
+        "fn hi() { }",
+        "<building story={5}><floor id=\"low\" on:enter={hi}><room><barrel at=\"center\"/></room></floor><floor><room/></floor></building>",
+    ));
+    let regions = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.to_string() == "m:sys/regions")
+        .map(|(_, f)| f.lines().to_vec())
+        .expect("sys/regions");
+    let enter = regions
+        .iter()
+        .find(|l| l.contains(".enter"))
+        .expect("the floor's enter check");
+    let arg = |k: &str| -> i32 {
+        let at = enter.find(&format!("{k}=")).unwrap() + k.len() + 1;
+        enter[at..]
+            .split([',', ']'])
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (lo, hi) = c
+        .report
+        .ids
+        .iter()
+        .find(|(i, _, _)| i == "low")
+        .map(|(_, lo, hi)| (*lo, *hi))
+        .unwrap();
+    assert!(hi.y - lo.y + 1 < 5, "laid out shorter than the story");
+    assert_eq!((arg("x"), arg("y"), arg("z")), (lo.x, lo.y, lo.z));
+    assert_eq!((arg("dx"), arg("dz")), (hi.x - lo.x, hi.z - lo.z));
+    assert_eq!(arg("dy"), 4, "the full story: {enter}");
+    // Its top row is the next floor's slab: the region reaches the ceiling, no further.
+    let top = BlockPos::new(lo.x + (hi.x - lo.x) / 2, lo.y + 4, lo.z + (hi.z - lo.z) / 2);
+    let slab = c.world.block_state(c.world.get_block(top)).clone();
+    assert!(!slab.is_air(), "{top} is {:?}", slab.id());
+    assert!(
+        c.world
+            .block_state(c.world.get_block(top.offset(0, -1, 0)))
+            .is_air()
+    );
 }
 
 #[test]
