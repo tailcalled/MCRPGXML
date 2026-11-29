@@ -13,7 +13,7 @@ component landforms() {
         <area length={70} biome="meadow">
             <hill rise={9}>
                 <chest/>
-                <villager name="Hamlet"/>
+                <villager name="Hamlet" ai={false}/>
                 <hay_block/>
             </hill>
             <lake size={18x12}/>
