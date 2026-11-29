@@ -535,6 +535,50 @@ fn a_sea_stack_stands_in_water_and_a_bridge_reaches_it() {
     // The stack's middle stays at its full height.
     let (mx, mz) = ((lo.0 + hi.0) / 2, (lo.1 + hi.1) / 2);
     assert_eq!(s.surface.at(mx, mz), SEA_LEVEL + 18);
+    // Its faces step and slope down: plenty of ground partway between the sea and the top
+    // around it, not a box standing in the water.
+    let partway = (lo.1 - 8..=hi.1 + 8)
+        .flat_map(|z| (lo.0 - 8..=hi.0 + 8).map(move |x| (x, z)))
+        .filter(|&(x, z)| {
+            let h = s.surface.at(x, z);
+            h > SEA_LEVEL + 3 && h < SEA_LEVEL + 15
+        })
+        .count();
+    assert!(partway > 60, "only {partway} columns of broken face");
+    // The bridge's rails join along it: every rail with a rail on both sides along the
+    // bridge is joined to both.
+    let mut joined = 0;
+    for i in 0..s.deck.v.len() {
+        let (x, z) = s.deck.xz(i);
+        if s.deck.v[i] == NO_WATER || s.road.v[i] == 1 {
+            continue;
+        }
+        let y = s.deck.v[i] + 1;
+        let rail = |z: i32| id_at(&o.world, BlockPos::new(x, y, z)).ends_with("_fence");
+        if rail(z) && rail(z - 1) && rail(z + 1) {
+            let st = o
+                .world
+                .block_state(o.world.get_block(BlockPos::new(x, y, z)));
+            let prop = |k: &str| {
+                st.properties()
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+            };
+            assert_eq!(
+                prop("north").as_deref(),
+                Some("true"),
+                "rail at ({x}, {y}, {z})"
+            );
+            assert_eq!(
+                prop("south").as_deref(),
+                Some("true"),
+                "rail at ({x}, {y}, {z})"
+            );
+            joined += 1;
+        }
+    }
+    assert!(joined >= 2, "{joined} joined rails");
 }
 
 #[test]
@@ -714,57 +758,6 @@ fn rivers_fall_and_all_water_is_a_fixed_point() {
     }
 }
 
-#[test]
-#[ignore]
-fn dbg_river_crossing() {
-    let o = sample();
-    let s = o.terrain.shaped();
-    let (_, lo, hi) = o
-        .forms
-        .iter()
-        .find(|f| f.0.ends_with("channel"))
-        .unwrap()
-        .clone();
-    let cx = (lo.0 + hi.0) / 2;
-    let rz = s.route.iter().find(|r| r.0 == cx).unwrap().1;
-    for z in rz - 12..=rz + 12 {
-        let mut line = format!("{z:4} ");
-        for x in cx - 9..=cx + 9 {
-            let i = s.surface.idx(x, z).unwrap();
-            let c = if s.deck.v[i] != NO_WATER {
-                format!(
-                    "D{}/{}",
-                    s.deck.v[i] - 60,
-                    if s.water.v[i] != NO_WATER {
-                        s.water.v[i] - 60
-                    } else {
-                        0
-                    }
-                )
-            } else if s.water.v[i] != NO_WATER {
-                format!(
-                    "~{}{}",
-                    s.water.v[i] - 60,
-                    if s.fall.v[i] != NO_WATER {
-                        format!("f{}", s.fall.v[i] - 60)
-                    } else {
-                        String::new()
-                    }
-                )
-            } else {
-                format!(
-                    "{}{}",
-                    s.surface.v[i] - 60,
-                    if s.road.v[i] == 1 { "r" } else { "" }
-                )
-            };
-            line.push_str(&format!("{c:>7}"));
-        }
-        eprintln!("{line}");
-    }
-    panic!("dbg");
-}
-
 /// No water block (and no ground players walk on) sits where the game would freeze it or let
 /// snow settle: checked against the 26.3 biome temperatures on the world's own biomes.
 fn nothing_freezes(o: &Out) {
@@ -874,8 +867,45 @@ fn water_runs_under_every_river_bridge_and_every_stretch_has_a_way_out() {
             }
             stretches += 1;
             let (x, z) = g.xz(i0);
-            assert!(out, "seed {seed}: no way out of the stretch at ({x}, {z}), {size} columns, level {l}");
+            assert!(
+                out,
+                "seed {seed}: no way out of the stretch at ({x}, {z}), {size} columns, level {l}"
+            );
         }
         assert!(stretches >= 1, "seed {seed}: {stretches} stretches");
     }
+}
+
+#[test]
+fn a_village_stands_on_the_ground_building_by_building() {
+    // A cluster (as the standard `<village>` is) is split into its pieces for grounding: each finds
+    // its own level, so the land under a village isn't levelled into one flat table.
+    let src = r#"
+component village(children: [Area | Site | Building | Prop | Entity] = []) {
+    <area layout="cluster">{children}</area>
+}
+component tmap() {
+    <map title="T">
+        <area length={80} biome="meadow" roughness={0.8}>
+            <village>
+                <chest/>
+                <barrel/>
+                <hay_block/>
+            </village>
+        </area>
+    </map>
+}
+"#;
+    let o = run(src, 2).unwrap();
+    let s = o.terrain.shaped();
+    let in_village: Vec<_> = s
+        .sites
+        .keys()
+        .filter(|p| p.to_string().contains("village/"))
+        .collect();
+    assert!(
+        in_village.len() >= 3,
+        "the village's pieces aren't grounded one by one: {:?}",
+        s.sites.keys().map(|p| p.to_string()).collect::<Vec<_>>()
+    );
 }

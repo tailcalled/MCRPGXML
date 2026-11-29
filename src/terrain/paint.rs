@@ -11,8 +11,8 @@
 //! area's `edge` is forest, the barrier band is undergrowth and trunks too high to climb (no
 //! column lower than four blocks above the ground), and the scenery behind it is dense forest.
 
-use crate::version::climate;
 use crate::version::registries::RegistryKind;
+use crate::version::{climate, families};
 use crate::world::{BlockBox, BlockId, BlockPos, World, WorldError};
 
 use super::features::{Edge, SEA_LEVEL};
@@ -461,6 +461,16 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 world.set_block(BlockPos::new(x, y + 1, z), rail)?;
             }
         }
+        if s.arch.v[i] != NO_WATER && s.deck.v[i] != NO_WATER && s.arch.v[i] < s.deck.v[i] {
+            let (_, _, support) = bridge_of(i);
+            world.fill(
+                BlockBox::new(
+                    BlockPos::new(x, s.arch.v[i], z),
+                    BlockPos::new(x, s.deck.v[i] - 1, z),
+                ),
+                support,
+            )?;
+        }
         if s.posts.v[i] != NO_WATER && s.posts.v[i] > top {
             let (_, _, support) = bridge_of(i);
             world.fill(
@@ -479,6 +489,13 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 ),
                 barrier,
             )?;
+        }
+    }
+    // Bridge rails join each other and the solid blocks beside them.
+    for i in 0..w * d {
+        if s.deck.v[i] != NO_WATER && s.road.v[i] != 1 {
+            let (x, z) = g.xz(i);
+            join(world, BlockPos::new(x, s.deck.v[i] + 1, z))?;
         }
     }
     // Rock jutting out from under a sea stack's lip.
@@ -761,6 +778,57 @@ fn forest_wall(
     }
     Ok(())
 }
+
+/// Sets a fence, wall or pane to join its neighbours: like thin blocks join each other
+/// (wooden fences only wooden fences), and all of them join full blocks.
+fn join(world: &mut World, p: BlockPos) -> Result<(), WorldError> {
+    let state = world.block_state(world.get_block(p)).clone();
+    let id = families::base(state.id()).to_string();
+    if !families::is_connector(&id) {
+        return Ok(());
+    }
+    let (wall, fence) = (id.ends_with("_wall"), id.ends_with("_fence"));
+    let mut out = state;
+    let mut sides = [false; 4];
+    for (k, (dx, dz, _)) in SIDES.iter().enumerate() {
+        let n = world.block_state(world.get_block(p.offset(*dx, 0, *dz)));
+        let nid = families::base(n.id());
+        sides[k] = if families::is_connector(nid) {
+            let nf = nid.ends_with("_fence");
+            if fence || nf {
+                fence && nf && (id == "nether_brick_fence") == (nid == "nether_brick_fence")
+            } else {
+                true
+            }
+        } else {
+            families::is_full_cube(nid)
+        };
+    }
+    for (k, (_, _, name)) in SIDES.iter().enumerate() {
+        let v = match (wall, sides[k]) {
+            (true, true) => "low",
+            (true, false) => "none",
+            (false, true) => "true",
+            (false, false) => "false",
+        };
+        out = out.with(name, v);
+    }
+    if wall {
+        let straight = (sides[0] && sides[1] && !sides[2] && !sides[3])
+            || (sides[2] && sides[3] && !sides[0] && !sides[1]);
+        out = out.with("up", if straight { "false" } else { "true" });
+    }
+    let b = world.block_str(&out.to_string())?;
+    world.set_block(p, b)
+}
+
+/// The four sides: offset and the block state property naming it.
+const SIDES: [(i32, i32, &str); 4] = [
+    (0, -1, "north"),
+    (0, 1, "south"),
+    (1, 0, "east"),
+    (-1, 0, "west"),
+];
 
 /// Writes biomes per 4x4 column cell (the game's biome resolution), from the cell's middle
 /// column, over the height range around the ground and water there.
