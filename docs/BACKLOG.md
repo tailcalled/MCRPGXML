@@ -80,6 +80,16 @@ it came from. Remove items when they're done (the commit message says so).
   (and check other examples for the same assumption).
 
 ## Layout
+- **Custom layout functions** (user idea, 2026-11-29; attractive, not urgent): today a component with
+  both a `build` and markup runs `build` first (its blocks give the footprint and marks), then the
+  engine lays out the markup children into that footprint; the component never sees its children's
+  sizes. Proposal (precedent: CSS Houdini's Layout API): an optional `fn layout(kids)` receives the
+  measured children (sizes, attributes), sets each one's local position and facing, and returns
+  the component's footprint; `build` then runs knowing where the children went (a cart bed sized to
+  its cargo, chairs around a table, shelves holding given items, a ring of stones). Fits measure →
+  build → place; costs: rotation of custom positions, once per reactive variant (largest reserved),
+  rerun in the two-pass facing, an iteration cap. Long-term payoff: `grid`, `scatter` and maybe
+  `split` could move from native code to std RML.
 - **A component whose root is a `contents` group doesn't spill** (user question, confirmed in
   `src/layout/mod.rs`): the group returns its children as separate items, but the component node
   around it then sees several children and packs them into one container (`packed(inst, None,
