@@ -85,10 +85,15 @@ it came from. Remove items when they're done (the commit message says so).
   a natural curve; zero size otherwise. Allows switchbacks, a road curling round a lake, maps that
   come back toward their start (today the route only bends ~30° and always heads one way).
   Self-intersection is checked after layout (two legs' corridors, side lanes and terrain margins
-  must not overlap; parallel legs need terrain between them). **The error draws an ASCII sketch of
-  the route** with the overlap marked and says how much is missing ("make the road before the turn
-  12 blocks longer, or turn the other way"). Terrain follows automatically (edges along each leg's
-  outer side, a ridge or scenery between parallel legs). Do it together with asymmetric widths.
+  must not overlap; parallel legs need terrain between them). **Any angle** (user: very attractive)
+  for the road; layout places things in the road's local frame and maps *positions* to the world,
+  while buildings keep grid-aligned *shapes* snapped to the nearest quarter turn (slightly askew to
+  a diagonal road; acceptable); overlap checks in world coordinates. **The error** (user: ASCII can't
+  show real overlaps) names the overlapping elements with their source spans and the overlap size,
+  says how to fix it ("make the road before the turn 12 blocks longer, or turn the other way"),
+  and writes a top-down PNG of all footprints with the overlap in red, giving its path. Terrain
+  follows automatically (edges along each leg's outer side, a ridge or scenery between parallel
+  legs). Do it together with asymmetric widths.
 - **Areas are symmetric around the road** (user: Emberwick has lots of empty space to the left):
   `route.rs` sets `half = max(left depth, right depth)` for both sides, so the village's ~70-block
   depth on one side gives the other side 70 blocks too. Give the two sides independent widths;
