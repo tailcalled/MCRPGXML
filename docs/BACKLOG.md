@@ -4,6 +4,12 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Runtime `|` choices** (not supported yet): needed so each spawned Murk Shade gets its own
+  `true_name` (today a param default, picked once per spawner, so all shades of an area share one
+  name). Pick the name in the shade's spawn handler once runtime choices exist.
+- **Region boxes are only ~3 blocks tall** (`enter`/`leave`): e.g. the lamp room wakes the Warden
+  only for players standing on its floor; a player flying through above it (creative) never
+  triggers it. Consider covering the room's full height.
 - `lock_doors()`/`unlock_doors()` (needs door positions from structures v2), `cutscene`, fades.
 
 ## Checker + script compiler
@@ -44,6 +50,10 @@ it came from. Remove items when they're done (the commit message says so).
   shell plans its windows and can claim a stretch of wall (`shell.claim(...)`); the shell leaves
   claimed stretches without windows and spaces the others around them. No deleting afterwards.
 - **`stairs="none"`** on wings and floors (decided): a real volume with its own roof, no way up.
+- **`<wrecked_cart>` with children** (user): keep its fixed-size `build`, have it `mark` its cargo
+  bed, and give it markup so children go `at="cargo"` (a fixed-size anchor group). Children that
+  don't fit are an error, never auto-scaling. Then put the road's food chest back on the cart.
+  Don't add anything hacky: if fixed-size components with children don't come naturally, report why.
 - **`dead_orchard`** assumed `<fenced>` overlays its children: add `layout="overlay"` explicitly
   (and check other examples for the same assumption).
 
@@ -73,6 +83,9 @@ it came from. Remove items when they're done (the commit message says so).
   `<area underground>` (TERRAIN.md "not done").
 
 ## Lamplighter example content
+- **The economy** (user: you can't afford food once you've bought sword and shield; Nell's
+  glowcap trades need backtracking): a few emeralds in chests along the road, small emerald
+  rewards (each lit wayshrine, Hesper's lens quest), Nell's bread cheap (about 3 for 1 emerald).
 - The tavern's own innkeeper (`std/rooms.rml` `common_room`, `keeper`) can't be given trades
   from a use of `<tavern>`, so the food seller is a second villager, Nell (play-test fix,
   2026-11-29). For the structures work: let `<tavern>` pass a keeper in (or `keeper={false}`).
