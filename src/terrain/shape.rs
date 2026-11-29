@@ -373,10 +373,18 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             });
         // The same mountains as beyond a cliffs edge, their foot `MOUNTAIN_LEAD` blocks
         // before each mouth (the road climbs into it in a cutting; `cave::cover`).
-        let e =
-            into + super::cave::MOUNTAIN_LEAD as f32 + 6.0 * noise::fbm(k_mtn ^ 9, fx, fz, 40.0, 2);
+        // Away from the road its foot wanders far (spurs and bays: v4's ran straight across
+        // the land, a plain wall); by the road it keeps to the mouths.
+        let spurs = 4.0 + 18.0 * smoothstep(8.0, 45.0, dr.v[i]);
+        let e = into
+            + super::cave::MOUNTAIN_LEAD as f32
+            + 6.0 * noise::fbm(k_mtn ^ 9, fx, fz, 40.0, 2)
+            + spurs * noise::fbm(k_mtn ^ 11, fx, fz, 28.0, 3);
         if e > -8.0 {
-            let t = r + coast * mountain(e, fx, fz, k_mtn, k_hill);
+            // Rising over twice the distance the edge's mountains do (v4's rose at once from
+            // a straight foot: a plain, sheer wall at the entry), in ledges.
+            let m = ledged(mountain(0.6 * e, fx, fz, k_mtn, k_hill), fx, fz, k_mtn);
+            let t = r + coast * m;
             // It fades out far from the road (into the scenery beyond it).
             let near_road = 1.0 - smoothstep(60.0, 110.0, dr.v[i]);
             over(
@@ -384,7 +392,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                 &mut wgt,
                 i,
                 t,
-                smoothstep(-8.0, 6.0, e) * near_road,
+                smoothstep(-8.0, 10.0, e) * near_road,
             );
         }
     }
@@ -792,6 +800,17 @@ fn mountain(e: f32, fx: f32, fz: f32, k_mtn: u64, k_hill: u64) -> f32 {
     let u = (e.max(0.0) / 70.0).min(1.0);
     let rise = smoothstep(-4.0, 18.0, e) * (1.0 - (1.0 - u) * (1.0 - u));
     foot + rise * (16.0 + 44.0 * crest)
+}
+
+/// A mountainside in ledges: its height `v` (above the land) gathered into steps 4 to 6
+/// blocks apart, steep between and shelving on top (where grass and scree settle), more so
+/// higher up; never on the foothills.
+fn ledged(v: f32, fx: f32, fz: f32, k: u64) -> f32 {
+    let l = 5.0 + 1.0 * noise::fbm(k ^ 21, fx, fz, 40.0, 2);
+    let q = v / l + 0.5 * noise::fbm(k ^ 23, fx, fz, 25.0, 2);
+    let stepped = (q.floor() + smoothstep(0.5, 1.0, q - q.floor())) * l;
+    let shift = stepped - (v / l) * l + (v / l - q) * l;
+    lerp(v, v + shift, 0.6 * smoothstep(6.0, 14.0, v))
 }
 
 /// How much of a mountain's height stands at `to_sea` blocks from the sea: none at the shore

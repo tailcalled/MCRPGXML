@@ -792,6 +792,47 @@ fn underground_holds(o: &Out) {
         }
     }
     no_climbing_the_mountains(o);
+    mouths_in_rock(o);
+}
+
+/// Each mouth is set in the mountain (play-test of v4: the portals stood next to it): over
+/// the portal the rock stands at least 12 above the road, and either side of the forecourt
+/// it comes forward round the mouth, at least 6 above the road 3 blocks out from the face.
+fn mouths_in_rock(o: &Out) {
+    let s = o.terrain.shaped();
+    let at = |x: i32| {
+        *s.route
+            .iter()
+            .find(|r| r.0 == x)
+            .expect("the road at a mouth")
+    };
+    for &(a, b) in &s.caves.stretches {
+        for (xm, dir) in [(a, 1), (b, -1)] {
+            let (_, zm, half) = at(xm);
+            let floor = half.div_euclid(2);
+            let over = (zm - 2..=zm + 2)
+                .map(|z| s.surface.get(xm + dir * 2, z).unwrap())
+                .min()
+                .unwrap();
+            assert!(
+                over >= floor + 12,
+                "the rock over the mouth at x {xm} stands {} above the road",
+                over - floor
+            );
+            let (_, zo, _) = at(xm - 3 * dir);
+            for side in [-1, 1] {
+                let wing = (9..=12)
+                    .map(|l| s.surface.get(xm - 3 * dir, zo + side * l).unwrap())
+                    .max()
+                    .unwrap();
+                assert!(
+                    wing >= floor + 6,
+                    "beside the mouth at x {xm} (side {side}) the rock stands only {} above the road",
+                    wing - floor
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1747,6 +1788,12 @@ fn debug_dump_columns() {
     }
     for a in &s.areas {
         eprintln!("area {:?} {:?}..{:?}", a.path.to_string(), a.min, a.max);
+    }
+    eprintln!("stretches {:?}", s.caves.stretches);
+    for (p, g) in &s.sites {
+        if p.to_string().contains("tunnel_mouth") {
+            eprintln!("site {p} {:?}..{:?} floor {}", g.min, g.max, g.floor_y);
+        }
     }
     // Seams across the road: per x, the columns stepping 2+ to x + 1 where the land along z
     // is smooth there (a step in x only).
