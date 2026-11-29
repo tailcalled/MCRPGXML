@@ -34,40 +34,8 @@ it came from. Remove items when they're done (the commit message says so).
   nearly the same grey, so quoins and string courses barely show in renders (they do in game);
   stone walls have no mixed blocks beyond `wear`/`moss`; a wall run per upper floor (a jetty)
   has no mark.
-
-## Structures v3 (user play-test of structures v2, 2026-11-29)
-- **Woodsheds** sit one block off the wall with a window and sill between, and sometimes face
-  backwards relative to the building's front.
-- **Stairs blocked by the ceiling:** usually you can't go up because the floor above doesn't open
-  early enough. The stair walk test must check headroom (2 free blocks above every step and the
-  landing, a 3rd where the player steps up).
-- **Chapel tower centering** has an even/odd problem. The tower shouldn't be climbable (nothing
-  of interest up there): add a way to make a wing or floor have no stairs (e.g. `stairs="none"`),
-  keeping it a real volume with its own roof.
-- **Chimneys:** the user saw them centred on the roof and not joined to it. The structures
-  follow-up moved them to the gable ends (built from the ground); the user should recheck. If any
-  still sit on the ridge, they must join the roof properly.
-- **Attachments resolve their own marks** (decided, user 2026-11-29): an attachment takes the mark
-  name as a param (`<woodshed at="side_wall"/>`) and its build asks the shell: `shell.marks(at)`
-  gives every matching mark (position, facing, neighbours), `shell.mark(at)` a single one (seeded),
-  e.g. a chimney: `shell.mark("gable") ?? shell.mark("ridge")`; a sill loops over
-  `shell.marks("window")`. No more automatic placement at every mark.
-- **Woodsheds prevent windows** (user: every wall tends to have windows): attachments run before the
-  shell plans its windows and can claim a stretch of wall (`shell.claim(...)`); the shell leaves
-  claimed stretches without windows and spaces the others around them. No deleting afterwards.
-- **`stairs="none"`** on wings and floors (decided): a real volume with its own roof, no way up.
-- **`<wrecked_cart>` with children** (user): keep its fixed-size `build`, have it `mark` its cargo
-  bed, and give it markup so children go `at="cargo"` (a fixed-size anchor group). Children that
-  don't fit are an error, never auto-scaling. Then put the road's food chest back on the cart.
-  Don't add anything hacky: if fixed-size components with children don't come naturally, report why.
-- **`dead_orchard`** assumed `<fenced>` overlays its children: add `layout="overlay"` explicitly
-  (and check other examples for the same assumption).
-
-## Layout
-- **Real side paths:** an `<area>` inside a site (or beside the route) should be a short winding
-  path heading *away* from the road, with its children along it, joined to the road. Today side
-  areas just sit beside the road. Then the lamplighter's `wisp_trail` (written in code, and running
-  parallel to the road) can be plain markup going off into the marsh.
+- From v3: once `??` (optional values) is merged, the std `chimney` reads `box.at(shell.mark(at) ??
+  shell.mark("ridge"))` instead of testing `shell.marks(at).len()` (blocked on that work).
 
 ## Terrain v4 (after the underground work; user play-test of terrain v3)
 - **Emberwick still flattens:** the cut-out is softer but still there, and buildings and the plaza

@@ -113,9 +113,10 @@ native component area(walls: Enclosure = Enclosure.open, underground: bool = fal
 // shell (foundation, walls, windows, doors, stairs, roof) is generated from the palette roles
 // and `wear`/`moss`, in the `walls` and `windows` looks. `size` is the outside of the walls
 // (one that fits the rooms if left out); `story` the floor-to-floor height; `sign` text by
-// the door. Props `at` a shell mark (`window`, `door`, `front_wall`, `back_wall`,
-// `left_wall`, `right_wall`, `side_wall`, `eaves`, `ridge`, `floor_edge`) are attachments,
-// built at every mark of that name: `<window_sill at="window"/>`.
+// the door. Attachments are components whose build takes the shell (`fn build(box: Box,
+// shell: Shell)`) and asks it for its marks (`window`, `door`, `front_wall`, `back_wall`,
+// `left_wall`, `right_wall`, `side_wall`, `eaves`, `ridge`, `gable`, `floor_edge`); a block `at` a
+// mark goes at one of them.
 native component building(size: Size? = none, radius: int? = none, shape: Outline = Outline.rect,
                           story: int = 4, stairs: Stairs = Stairs.auto,
                           walls: Walls = Walls.auto, windows: Windows = Windows.plain,

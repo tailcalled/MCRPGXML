@@ -164,8 +164,9 @@ and painting carves it out of the rock.
 
 - **Layout** (`layout/route.rs`): inside an underground area everything without `at` goes
   *on* the road, in order (the rock beside it is solid): the road runs through a tunnel mouth,
-  a gallery, a hall. A side area (`<area side="left">` inside it) puts its things on its own
-  side. Things beside the road stand clear of what is on it (a hall's side chambers stand
+  a gallery, a hall. A side area (`<area side="left">` inside it) is a side path (docs/LAYOUT.md,
+  "Side paths") heading away from the road, its things on it, the last at its end.
+  Things beside the road stand clear of what is on it (a hall's side chambers stand
   beyond the hall), and consecutive things on the road stay within a turn of each other (no
   jumps). `<group layout="route">` lays its children out like an area (the lamplighter's hall:
   its floor on the road, its four side areas beside it).
@@ -180,7 +181,7 @@ and painting carves it out of the rock.
   footprint up to its highest block; a building's walls meet the rock, a site whose inherited
   `cave` is `worked` gets dressed walls (`palette.wall`) and vault (`palette.stone`), others hewn
   rock a block larger with a lumpy ceiling; each **side area** gets a 3-wide passage along its
-  own road and a straight passage from its middle to what it leads off.
+  path and a straight passage from where the path comes nearest the route to what it leads off.
 - **Cover** (`cave::cover`): the land is raised over every carved column to at least `COVER`
   (4) blocks above its air: a cone from each carved column falling away at 2.2 blocks per block
   (steep: a cliff around a mouth), roughened, never flat over a room (a level top would show
@@ -379,8 +380,8 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
   stack's lip is the one overhang. Underground carving is one span of air per column, so no
   passage runs over another; everything inside a mountain is at about one level (a room's
   floor is level where the road may climb a little near a mouth).
-- Underground: a side area's road is as long as its own area (it reserves room on both sides,
-  so its passage is ~20 blocks long); the flooded hall's water is placed by its structure and
+- Underground: side passages are straight where they join what they lead off;
+  the flooded hall's water is placed by its structure and
   isn't held in on its edge ring (as before); `climb` on a gallery is ignored; the exit is a
   plain opening (no portal component there).
 - **No `<scenery>`** element yet (features placed beyond the strip on purpose); the scenery is
