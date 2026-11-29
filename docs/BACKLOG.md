@@ -8,8 +8,10 @@ it came from. Remove items when they're done (the commit message says so).
   `enter` → `wake_warden` → `warden.wake()` chain works from the console at the spawn, at the lamp
   room's position, and as an entity standing there (smoke-tested 2026-11-29). So the region check
   (`sys/regions`, every 10 ticks, box over the lamp room floor) seemingly never fires for a real
-  player. Waiting on the user's in-game check: `/tag @s list` in the lamp room (is the `in` tag
-  set?) and `/function last_lamplighter:sys/regions` (does it wake him?).
+  player. **Update:** it later woke normally, so it's intermittent. Most likely the ~3-block-tall
+  region box (see "Region boxes" below): a player arriving by the stairs can stand on the top steps
+  or in the stair hole, outside the box, until stepping fully onto the floor. Fix the box height,
+  and ask the user to report if it recurs.
 - **Pip doesn't read like a real baby villager** (user: wrong proportions) although his NBT is the
   standard baby set (`Age` -24000, `AgeLocked`, `IsBaby`, `src/version/chunk.rs`). Check against the
   26.3 jar how baby villagers are represented and rendered now, and whether anything else we write
