@@ -93,3 +93,32 @@ no per-tick growth) can't be met by a std port on today's language. Each point n
    the parent's type; how a component says which record type it nests in is undecided (e.g.
    `component step(...) in quest`).
 
+## Revision 3: decisions on the blockers (user, 2026-11-29)
+
+1. **The acceptance bar** is relaxed to: the same behaviour, and the same error messages at the
+   same spans. Mechanical test edits are allowed: an added `import "std/quests.rml"`, and golden
+   files whose internal function names change (blockers 1 and 7). No std prelude.
+2. **`done={...}` stays the condition**; the latched progress flag is **`completed`** (a step stays
+   completed when its condition later turns false, and steps complete in order, so the flag is not
+   the condition). Tests and smoke `--expect`s that read `.done` change to `.completed`.
+3. **Read-only public values:** `pub let active: bool = ...` in a component, readable from outside
+   without parens (`#q.two.active`). General, not quest-specific.
+4. **`#id.name` follows the markup the author wrote, never a component's internals:**
+   `#biscuit.find` is the element with `ref="find"` written inside `<quest id="biscuit">` (the
+   author's own element in its slot, named in the author's scope). Elements a component builds
+   itself stay hidden. Steps use `ref` instead of `key`. (User: addresses the worst encapsulation
+   breaks, not all of them.)
+5. **The `share="one"` lint is dropped.** Deciding whether a quest can complete without a player
+   is action at a distance and can't be made robust. A `share="one"` reward with no completing
+   player goes to a random party member. The error test for it is removed (the one deliberate
+   change to the error tests); document the fallback.
+6. **Text markup:** text values take inline markup (`say(<gold>[Q]</gold> {quest.name})`: colours,
+   bold, hover, click actions) compiled to JSON text components, instead of a coloured `say`.
+   **`player.tell(text)`** for one player. **`party.random()`** returns a `Player`, compiled to
+   `execute as @r[...]` (tagged when kept in a `let` and used more than once).
+7. **Records' types:** `<quest>` declares its children as `[step]` (a record type, like item
+   types), so a non-step child is a type error at its span. No `.parent`.
+
+The journal item's click detection and `/trigger quests` may stay native behind small general
+built-ins (blocker 6); keep them minimal.
+
