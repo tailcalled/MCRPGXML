@@ -4,6 +4,11 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Pip doesn't read like a real baby villager** (user: wrong proportions) although his NBT is the
+  standard baby set (`Age` -24000, `AgeLocked`, `IsBaby`, `src/version/chunk.rs`). Check against the
+  26.3 jar how baby villagers are represented and rendered now, and whether anything else we write
+  (attributes, scale, NoAI) changes their look. **He also floats half a block above his bed**: an
+  entity placed `at="bed"` must stand on the bed's surface (beds are 9/16 tall) or beside it.
 - **Runtime `|` choices** (not supported yet; needed in general, e.g. a random line of dialogue
   each time).
 - **A spawner's children are its slots** (decided, user 2026-11-29; replaces `count`): each child
