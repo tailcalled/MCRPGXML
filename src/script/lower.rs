@@ -379,6 +379,70 @@ impl<'a> Compiler<'a> {
         self.rval_text(v, e.span)
     }
 
+    /// `a | b | c` in runtime code: one alternative, drawn each time it runs (docs/SCRIPT.md,
+    /// "Random choices"). Numbers (ints, reals, bools, enums) become a chain of `if`s, each
+    /// level an independent `random value` (alternative `k` of `n` is taken when the first
+    /// `k` levels say "not this one" and level `k` says "this one": `1/n` for every `k`).
+    /// Text becomes a [`Piece::Pick`]: one draw, one command per alternative.
+    fn choice(&mut self, lx: &Lx<'_>, xs: &[Expr], span: Span) -> Result<RVal, Unsup> {
+        let mut vals = Vec::with_capacity(xs.len());
+        for x in xs {
+            vals.push(self.lower(lx, x)?);
+        }
+        let n = vals.len() as i32;
+        if vals.iter().all(|v| matches!(v, RVal::Num(_))) {
+            let mut irs: Vec<Ir> = vals
+                .into_iter()
+                .map(|v| match v {
+                    RVal::Num(ir) => ir,
+                    _ => unreachable!(),
+                })
+                .collect();
+            if irs.iter().any(Ir::has_call) {
+                return Err(Unsup::new(span, "a function call inside a `|` choice"));
+            }
+            if irs.iter().any(|i| i.num() == Num::Real) {
+                irs = irs.into_iter().map(ir::widen).collect();
+            }
+            let num = irs[0].num();
+            let mut out = irs.pop().expect("a choice has alternatives");
+            for (k, x) in irs.into_iter().enumerate().rev() {
+                // Level `k` chooses among the `n - k` alternatives left.
+                let left = n - k as i32;
+                let here = ir::binary(
+                    BinOp::Eq,
+                    Ir::Random(0, left - 1, Num::Int),
+                    Ir::Const(0, Num::Int),
+                )
+                .map_err(|m| Unsup::new(span, m))?;
+                out = Ir::If(Box::new(here), Box::new(x), Box::new(out), num);
+            }
+            return Ok(RVal::Num(out));
+        }
+        let mut alts = Vec::with_capacity(vals.len());
+        for v in vals {
+            match v {
+                RVal::Text(_) | RVal::Const(Value::Text(_)) | RVal::Num(_) => {
+                    let pieces = self.rval_text(v, span)?;
+                    if Piece::has_call(&pieces) {
+                        return Err(Unsup::new(span, "a function call inside a `|` choice"));
+                    }
+                    alts.push(pieces);
+                }
+                _ => {
+                    return Err(Unsup::new(
+                        span,
+                        "`|` choosing anything but numbers or text at runtime",
+                    ));
+                }
+            }
+        }
+        Ok(RVal::Text(vec![Piece::Pick(
+            Ir::Random(0, n - 1, Num::Int),
+            alts,
+        )]))
+    }
+
     pub fn rval_text(&self, v: RVal, span: Span) -> Result<Vec<Piece>, Unsup> {
         match v {
             RVal::Text(p) => Ok(p),
@@ -585,7 +649,7 @@ impl<'a> Compiler<'a> {
                 let (va, vb) = (self.lower(lx, a)?, self.lower(lx, b)?);
                 self.binary(*op, va, vb, e.span)
             }
-            ExprKind::Choice(_) => unsup("`|` (a random choice) at runtime"),
+            ExprKind::Choice(xs) => self.choice(lx, xs, e.span),
             ExprKind::List(_) => unsup("a list at runtime"),
             ExprKind::Element(_) => unsup("making elements at runtime"),
             ExprKind::Range { .. } => unsup("a range here"),

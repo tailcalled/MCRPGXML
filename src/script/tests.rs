@@ -1209,3 +1209,76 @@ fn item_components_are_tagged_in_chests_and_in_hands() {
     assert_eq!(villager.equipment[0].0, "mainhand");
     assert_eq!(villager.equipment[0].1.component.as_deref(), Some("gem"));
 }
+
+/// Runtime `|` (docs/SCRIPT.md, "Random choices"): drawn each time it runs, every alternative
+/// reachable: a line of dialogue, text with a value in it, and numbers (an int widened next to
+/// a real). A compile-time `|` (a param default) stays one pick per placed instance.
+#[test]
+fn runtime_choices_draw_each_time_they_run() {
+    let c = build(&map(
+        "state n: int = 0;
+    state r: real = 0.0;
+    state hits: int = 3;
+    fn go() {
+        party.say(\"Hello.\" | \"Back again?\" | \"You have {hits} lives.\");
+        n = 10 | 20 | 30;
+        r = 1 | 2.5;
+    }",
+        "",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let mut seen = Vec::new();
+    // Each roll sequence: the text's one draw, then one per level of the number chains.
+    for (rolls, n, r) in [
+        (vec![0, 0, 0, 0], 10, 100),
+        (vec![1, 1, 0, 1], 20, 250),
+        (vec![2, 2, 1, 0], 30, 100),
+    ] {
+        s.log.clear();
+        s.rolls = rolls.into();
+        use_lever(&c, &mut s);
+        seen.extend(s.said());
+        assert_eq!(st(&s, "n"), Some(n));
+        assert_eq!(st(&s, "r"), Some(r));
+    }
+    assert_eq!(
+        seen,
+        [
+            "alex: Hello.",
+            "alex: Back again?",
+            "alex: You have 3 lives."
+        ]
+        .map(String::from)
+    );
+    // One `random value` per draw: 1 for the text, 2 and 1 for the number chains.
+    let go = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.to_string().ends_with("/go"))
+        .map(|(_, f)| f.lines().to_vec())
+        .unwrap();
+    let draws: Vec<&String> = go.iter().filter(|l| l.contains("random value")).collect();
+    assert_eq!(draws.len(), 4, "{go:#?}");
+    assert!(draws[0].contains("random value 0..2"), "{}", draws[0]);
+}
+
+/// A `build` helper returning a block id isn't compiled for the runtime by itself (it used to
+/// give a "`\"oak_log\"` as a number" warning per return, e.g. `std/places.rml`'s `log_of`).
+#[test]
+fn build_helpers_returning_blocks_are_not_compiled_alone() {
+    let c = build(&map(
+        "fn go() { }
+    fn log_of(birch: bool) -> Block {
+        if birch { return \"birch_log\"; }
+        return \"oak_log\";
+    }",
+        "",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    assert!(
+        c.pack
+            .functions()
+            .all(|(id, _)| !id.to_string().ends_with("/log_of"))
+    );
+}

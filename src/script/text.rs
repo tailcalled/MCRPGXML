@@ -24,6 +24,9 @@ pub enum Piece {
     Real(Ir),
     /// A value shown as one of these words (bool: `false`/`true`; enum: its variants).
     Word(Ir, Vec<String>),
+    /// One of these texts, by the value of `Ir` (0 is the first): a runtime `|` choice
+    /// (`"Hello." | "Again?"`, drawn by `random value` each time the text is shown).
+    Pick(Ir, Vec<Vec<Piece>>),
 }
 
 impl Piece {
@@ -58,6 +61,21 @@ impl Piece {
         pieces.iter().any(|p| match p {
             Piece::Lit(_) => false,
             Piece::Int(ir) | Piece::Real(ir) | Piece::Word(ir, _) => ir.has_call(),
+            Piece::Pick(ir, alts) => ir.has_call() || alts.iter().any(|a| Piece::has_call(a)),
+        })
+    }
+
+    /// How many command variants the text needs (one per combination of its cases).
+    fn cases(pieces: &[Piece]) -> usize {
+        pieces.iter().fold(1usize, |n, p| {
+            n.saturating_mul(match p {
+                Piece::Real(_) => 2,
+                Piece::Word(_, words) => words.len().max(1),
+                Piece::Pick(_, alts) => alts
+                    .iter()
+                    .fold(0usize, |m, a| m.saturating_add(Piece::cases(a))),
+                _ => 1,
+            })
         })
     }
 
@@ -89,21 +107,33 @@ pub fn emit(
     pieces: &[Piece],
     make: &dyn Fn(&str) -> String,
 ) -> bool {
-    let mut cases = 1usize;
-    for p in pieces {
-        cases = cases.saturating_mul(match p {
-            Piece::Real(_) => 2,
-            Piece::Word(_, words) => words.len().max(1),
-            _ => 1,
-        });
-    }
-    if cases > MAX_CASES {
+    if Piece::cases(pieces) > MAX_CASES {
         return false;
     }
-    let mut variants = vec![Variant {
+    let start = vec![Variant {
         conds: Vec::new(),
         parts: prefix.to_vec(),
     }];
+    let variants = expand(e, f, start, pieces);
+    for v in variants {
+        let parts = merge_parts(v.parts);
+        let line = make(&cmd::text_component(&parts));
+        if v.conds.is_empty() {
+            f.cmd(line);
+        } else {
+            f.cmd(cmd::when(&v.conds.join(" "), &line));
+        }
+    }
+    true
+}
+
+/// Every way `pieces` can come out after each of `variants`.
+fn expand(
+    e: &mut Emitter<'_>,
+    f: &mut Function,
+    mut variants: Vec<Variant>,
+    pieces: &[Piece],
+) -> Vec<Variant> {
     let obj = e.names.var_obj.clone();
     for p in pieces {
         match p {
@@ -189,18 +219,29 @@ pub fn emit(
                 }
                 variants = next;
             }
+            Piece::Pick(ir, alts) => {
+                // The draw is stored once; each alternative continues every variant so far.
+                let (hn, ho) = score(e, f, ir);
+                let mut next = Vec::new();
+                for (i, alt) in alts.iter().enumerate() {
+                    let under: Vec<Variant> = variants
+                        .iter()
+                        .map(|v| {
+                            let mut conds = v.conds.clone();
+                            conds.push(cmd::matches(&hn, &ho, &i.to_string()));
+                            Variant {
+                                conds,
+                                parts: v.parts.clone(),
+                            }
+                        })
+                        .collect();
+                    next.extend(expand(e, f, under, alt));
+                }
+                variants = next;
+            }
         }
     }
-    for v in variants {
-        let parts = merge_parts(v.parts);
-        let line = make(&cmd::text_component(&parts));
-        if v.conds.is_empty() {
-            f.cmd(line);
-        } else {
-            f.cmd(cmd::when(&v.conds.join(" "), &line));
-        }
-    }
-    true
+    variants
 }
 
 /// The holder and objective of a score holding `ir`.
