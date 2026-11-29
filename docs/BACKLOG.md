@@ -4,6 +4,13 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Stagger periodic work** (user: one general timer can cause lag spikes): `sys/regions` (10t),
+  spawners and entity checks (20t), `tick200`, the poll (unless `inventory_changed` replaces it)
+  are all scheduled from load and can coincide on one tick. Give each periodic job its own
+  offset, and split long lists (regions, spawners, polled checks) into buckets run on successive
+  ticks, so the average cost stays and the peak drops by about the period. Measure and report the
+  most commands run on any single tick over a 200-tick cycle (lamplighter), before and after, and
+  add a test that no two timers share a tick offset.
 - **Mobs `spawn_near` made in a reactive `{% if %}` stay when it turns false** (found with the
   spawner bug, 2026-11-29): the Foreman's and the Warden's summoned shades are built with the
   `{% if gloom > 0.5 %}` decided at the call, carry no switch tag, and nothing removes them when
