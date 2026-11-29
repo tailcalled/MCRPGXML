@@ -11,8 +11,10 @@ component probe_gem() {
 
 // Mobs a script spawns next to the dummy.
 component probe_pack(count: int = 1) {
-    <spawner count={count}>
-        <husk name="Pack" on:spawn={joined}/>
+    <spawner>
+        {% for i in 0..count %}
+            <husk name="Pack" on:spawn={joined}/>
+        {% endfor %}
     </spawner>
 
     state seen: int = 0;
@@ -38,12 +40,15 @@ component entity_probe() {
             // An NPC people talk to: still and unhurtable, as written; the sitting cat is still too.
             <villager name="Keeper" ai={false} invulnerable on:talk={hello}/>
             <cat name="Sitter" variant="calico" sitting ai={false} tick={1s} on:tick={purr}/>
-            // A spawner: two mobs at once, one more 2 seconds after one goes missing.
-            <spawner count={2} respawn={2s} leash={12}>
-                <husk name="Probe Mob" health={10} speed={1.2}
-                      on:spawn={born} on:death={lost}>
-                    <drop chance={0.5}><emerald share="each"/></drop>
-                </husk>
+            // A spawner with two slots (one mob each), a slot's mob made again 2 seconds after
+            // it goes missing.
+            <spawner respawn={2s} leash={12}>
+                {% for i in 0..2 %}
+                    <husk name="Probe Mob" health={10} speed={1.2}
+                          on:spawn={born} on:death={lost}>
+                        <drop chance={0.5}><emerald share="each"/></drop>
+                    </husk>
+                {% endfor %}
             </spawner>
         </area>
     </map>

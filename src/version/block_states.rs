@@ -163,6 +163,31 @@ pub fn rotate(state: &BlockState, t: Turn) -> BlockState {
     out
 }
 
+/// Where something standing on `state` stands, in blocks above the block's bottom, for the
+/// blocks lower than a full block that the compiler puts things on: beds 9/16 (`BedBlock`:
+/// `Block.column(16, 3, 9)` and the legs), bottom slabs 1/2 (`SlabBlock.SHAPE_BOTTOM`), wool
+/// carpets 1/16 (`CarpetBlock.SHAPE`) [JAR]. `None` for every other block (full, or not
+/// listed: an entity there keeps its place).
+pub fn stand_height(state: &BlockState) -> Option<f64> {
+    let id = state.id().strip_prefix("minecraft:").unwrap_or(state.id());
+    let prop = |k: &str| {
+        state
+            .properties()
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.as_str())
+    };
+    if id.ends_with("_bed") {
+        Some(9.0 / 16.0)
+    } else if id.ends_with("_slab") && prop("type").unwrap_or("bottom") == "bottom" {
+        Some(0.5)
+    } else if id.ends_with("_carpet") && !id.contains("moss") {
+        Some(1.0 / 16.0)
+    } else {
+        None
+    }
+}
+
 fn default_of(props: &Properties, name: &str) -> Option<&'static str> {
     props.iter().find(|(k, _)| *k == name).map(|(_, v)| v[0])
 }
@@ -189,6 +214,19 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn things_stand_on_beds_slabs_and_carpets() {
+        let h = |s: &str| stand_height(&BlockState::parse(s).unwrap());
+        assert_eq!(h("red_bed[facing=south,part=foot]"), Some(0.5625));
+        assert_eq!(h("oak_slab[type=bottom]"), Some(0.5));
+        assert_eq!(h("oak_slab"), Some(0.5), "bottom is the default");
+        assert_eq!(h("oak_slab[type=top]"), None);
+        assert_eq!(h("oak_slab[type=double]"), None);
+        assert_eq!(h("white_carpet"), Some(0.0625));
+        assert_eq!(h("moss_carpet"), None);
+        assert_eq!(h("stone"), None);
     }
 
     #[test]

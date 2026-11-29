@@ -1170,6 +1170,25 @@ impl<'a> Checker<'a> {
                 self.check_attr_value(sc, a, &Ty::Int);
                 return;
             }
+            // Entities and spawners have no `count` (user, 2026-11-29): a spawner's children
+            // are its mobs, one each.
+            if name == "count"
+                && comp.origin != Origin::User
+                && matches!(&comp.kind, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Entity"))
+            {
+                self.error(
+                    Diagnostic::error(
+                        a.name.span,
+                        format!("`<{}>` has no `count`", el.name.text()),
+                    )
+                    .note(
+                        "each entity in a `<spawner>` is one mob: write one per mob, or a loop: \
+                         `<spawner>{% for i in 0..3 %}<zombie/>{% endfor %}</spawner>`"
+                            .to_string(),
+                    ),
+                );
+                return;
+            }
         }
         if let Some(t) = self.env.placements.get(name).cloned() {
             self.tab(file)

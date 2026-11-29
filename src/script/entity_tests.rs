@@ -351,35 +351,61 @@ fn tick_handlers_run_every_period_as_each_entity() {
 
 #[test]
 fn spawners_fill_respawn_and_name_each_mob_in_its_handlers() {
+    // Three slots: two zombies from a loop (each its own element, drawing its own name from
+    // the expression's bag) and a husk.
     let c = build(&map(
         "state births: int = 0;
     state gone: int = 0;
-    fn born(m: Entity) { births += 1; m.show_name(\"Fresh\"); }
+    fn born(m: Entity) { births += 1; }
     fn lost(m: Entity) { gone += 1; particles(m, \"soul\", count: 3); }",
-        "<spawner count={2} respawn={2s} leash={6}>
-            <zombie name=\"Mob\" health={10} speed={1.2} on:spawn={born} on:death={lost}>
-                <drop chance={0.5}><emerald share=\"one\"/></drop>
-            </zombie>
+        "<spawner respawn={2s} leash={6}>
+            {% for i in 0..2 %}
+                <zombie name={\"Ann\" | \"Bo\" | \"Cy\"} health={10} speed={1.2}
+                        on:spawn={born} on:death={lost}>
+                    <drop chance={0.5}><emerald share=\"one\"/></drop>
+                </zombie>
+            {% endfor %}
+            <husk name=\"Odd\" on:spawn={born}/>
         </spawner>",
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
-    // Nothing is drawn for the spawner, and its mob isn't in the initial world.
+    // Nothing is drawn for the spawner, and its mobs aren't in the initial world.
     assert!(entities(&c).iter().all(|e| e.id != "minecraft:zombie"));
     let mut s = loaded(&c);
-    let tag = "m.e.m.map.area.spawner.zombie";
+    let tag = "m.sp.m.map.area.spawner";
+    let alive = |s: &Sim| -> Vec<usize> {
+        s.all_tagged(tag)
+            .into_iter()
+            .filter(|&m| !s.entities[m].0.contains("m.dead"))
+            .collect()
+    };
+    let name = |s: &Sim, m: usize| -> String {
+        let d = &s.kinds[m].1;
+        let at = d.find("CustomName:\"").expect("named") + 12;
+        d[at..].split('"').next().unwrap().to_string()
+    };
     s.run_ticks(u64::from(SPAWNER_TICKS));
     let mobs = s.all_tagged(tag);
-    assert_eq!(mobs.len(), 2);
-    assert_eq!(st(&s, "births"), Some(2));
-    for &m in &mobs {
+    assert_eq!(mobs.len(), 3, "one mob per slot");
+    assert_eq!(st(&s, "births"), Some(3));
+    let zombies: Vec<usize> = mobs
+        .iter()
+        .copied()
+        .filter(|&m| s.kinds[m].0 == "minecraft:zombie")
+        .collect();
+    assert_eq!(zombies.len(), 2);
+    assert_ne!(
+        name(&s, zombies[0]),
+        name(&s, zombies[1]),
+        "each slot keeps its own compile-time pick"
+    );
+    for &m in &zombies {
         let data = &s.kinds[m].1;
-        assert!(data.contains("CustomName:\"Fresh\""), "{data}");
         assert!(data.contains("DeathLootTable:\"m:no_loot\""), "{data}");
-        assert!(s.entities[m].0.contains("m.sp.m.map.area.spawner"));
         assert!(!s.entities[m].0.contains("m.fresh"));
     }
     // Each has its own id; the speed is set as it is born.
-    let ids: Vec<Option<i32>> = mobs
+    let ids: Vec<Option<i32>> = zombies
         .iter()
         .map(|m| s.score(&format!("entity-{m}"), "m.eid"))
         .collect();
@@ -391,12 +417,13 @@ fn spawners_fill_respawn_and_name_each_mob_in_its_handlers() {
         "{:?}",
         s.log
     );
-    // One dies: its handler names it by its id; one more appears after `respawn`.
+    // One zombie dies: its handler runs; after `respawn` its own slot gets the same zombie
+    // (its name), not another husk or the other zombie.
+    let first = name(&s, zombies[0]);
     s.run_ticks(u64::from(WATCH_TICKS));
-    s.health[mobs[0]] = 0.0;
+    s.health[zombies[0]] = 0.0;
     s.run_ticks(u64::from(WATCH_TICKS));
     assert_eq!(st(&s, "gone"), Some(1));
-    let id = ids[0].unwrap();
     assert!(
         s.log.iter().any(|l| l.contains("particle minecraft:soul")),
         "{:?}",
@@ -408,16 +435,16 @@ fn spawners_fill_respawn_and_name_each_mob_in_its_handlers() {
             .any(|d| d.contains("minecraft:emerald")),
         "the drop (the sim's random value always rolls 0)"
     );
-    let _ = id;
+    assert_eq!(alive(&s).len(), 2, "not yet: respawn waits");
     s.run_ticks(u64::from(SPAWNER_TICKS) * 4);
-    assert_eq!(st(&s, "births"), Some(3));
-    assert_eq!(
-        s.all_tagged(tag)
-            .iter()
-            .filter(|&&m| !s.entities[m].0.contains("m.dead"))
-            .count(),
-        2
-    );
+    assert_eq!(st(&s, "births"), Some(4));
+    let now = alive(&s);
+    assert_eq!(now.len(), 3);
+    let fresh = *now.iter().max().unwrap();
+    assert_eq!(s.kinds[fresh].0, "minecraft:zombie");
+    assert_eq!(name(&s, fresh), first);
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 4);
+    assert_eq!(st(&s, "births"), Some(4), "full: nothing more");
 }
 
 #[test]
@@ -426,7 +453,7 @@ fn a_spawner_in_a_reactive_if_goes_with_its_case() {
         "state calm: bool = false;
     pub fn lift() { calm = true; }",
         "{% if !calm %}
-            <spawner count={1}><husk name=\"H\"/></spawner>
+            <spawner><husk name=\"H\"/></spawner>
         {% endif %}",
     ));
     let mut s = loaded(&c);
@@ -439,15 +466,49 @@ fn a_spawner_in_a_reactive_if_goes_with_its_case() {
     assert_eq!(s.all_tagged(tag).len(), 0, "the spawner stops");
 }
 
+/// The play-test bug: a mob whose chunk's entities aren't loaded when the case changes isn't
+/// seen by the switch's `kill`, and used to outlive its spawner for good. The spawner's sweep
+/// removes it once it is loaded again.
+#[test]
+fn a_spawners_mob_that_was_not_loaded_goes_when_it_loads() {
+    let c = build(&map(
+        "state calm: bool = false;
+    pub fn lift() { calm = true; }",
+        "{% if !calm %}
+            <spawner respawn={1s} leash={6}><husk name=\"H\"/><husk name=\"H\"/></spawner>
+        {% endif %}",
+    ));
+    let mut s = loaded(&c);
+    let tag = "m.sp.m.map.area.if.case1.spawner";
+    s.run_ticks(u64::from(SPAWNER_TICKS));
+    let mobs = s.all_tagged(tag);
+    assert_eq!(mobs.len(), 2);
+    // One wandered into a chunk that isn't loaded: the game doesn't see it.
+    s.entities[mobs[1]].1 = false;
+    s.call("m:m/lift", None);
+    assert_eq!(s.all_tagged(tag).len(), 0);
+    // Its chunk loads again.
+    s.entities[mobs[1]].1 = true;
+    assert_eq!(s.all_tagged(tag), vec![mobs[1]]);
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 2);
+    assert!(s.all_tagged(tag).is_empty(), "swept by the hidden spawner");
+    assert!(
+        s.entities[mobs[1]].0.contains("m.dead"),
+        "marked dead first: removal isn't a death"
+    );
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 4);
+    assert!(s.all_tagged(tag).is_empty(), "and nothing respawns");
+}
+
 #[test]
 fn spawn_near_makes_an_elements_mobs_where_an_entity_is() {
     let c = build(
         &(map(
             "state n: int = 2;
-    pub fn more() { spawn_near(z, <shades count={n}/>); }",
+    pub fn more() { for i in 0..n { spawn_near(z, <shades/>); } }",
             "<zombie ref=\"z\" name=\"Z\" ai={false}/>",
-        ) + "component shades(count: int = 1) {
-    <spawner count={count}><husk name=\"Shade\" on:spawn={hi}/></spawner>
+        ) + "component shades() {
+    <spawner><husk name=\"Shade\" on:spawn={hi}/></spawner>
     state seen: int = 0;
     fn hi(h: Entity) { seen += 1; }
 }
@@ -459,7 +520,7 @@ fn spawn_near_makes_an_elements_mobs_where_an_entity_is() {
     let shades = (0..s.entities.len())
         .filter(|&e| s.kinds[e].1.contains("\"Shade\""))
         .count();
-    assert_eq!(shades, 2, "count={{n}} read at runtime");
+    assert_eq!(shades, 2, "a runtime loop: n read at runtime");
     assert!(
         s.log.is_empty()
             || !s
@@ -730,7 +791,7 @@ fn entity_probe_runs_like_the_smoke_test_expects() {
     // damage, kill the dummy, kill the spawner's mobs.
     s.health[dummy] = 26.2;
     s.health[dummy] = 0.0;
-    for m in s.all_tagged("entity_probe.e.entity_probe.map.yard.spawner.husk") {
+    for m in s.all_tagged("entity_probe.sp.entity_probe.map.yard.spawner") {
         s.health[m] = 0.0;
     }
     s.run_ticks(200);
@@ -809,6 +870,86 @@ fn teleports(s: &Sim) -> Vec<[f64; 3]> {
         .collect()
 }
 
+/// Pip: a baby villager `at` a bed stands on the bed (9/16 up), not on the air above it, and
+/// his click box stands with him. His data is the vanilla baby's (checked against a summoned
+/// `{Age:-24000}` villager on the 26.3 server): `Age`, `AgeLocked`, nothing that changes his
+/// size.
+#[test]
+fn a_baby_at_a_bed_stands_on_it() {
+    let c = build_std(&map(
+        "fn hi() { }",
+        "<cottage><villager name=\"Pip\" baby ai={false} invulnerable at=\"bed\" on:talk={hi}/></cottage>",
+    ));
+    let pip = named(&c, "Pip");
+    let feet = BlockPos::new(
+        pip.pos[0].floor() as i32,
+        pip.pos[1].floor() as i32,
+        pip.pos[2].floor() as i32,
+    );
+    let bed = c.world.block_state(c.world.get_block(feet)).clone();
+    assert!(bed.id().ends_with("_bed"), "feet in {:?}", bed.id());
+    assert_eq!(pip.pos[1], f64::from(feet.y) + 0.5625);
+    let snbt = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(pip)).to_snbt();
+    assert!(snbt.contains("Age:-24000"), "{snbt}");
+    assert!(snbt.contains("AgeLocked:1b"), "{snbt}");
+    assert!(!snbt.contains("attributes"), "nothing resizes him: {snbt}");
+    let click = entities(&c)
+        .into_iter()
+        .find(|e| e.id == "minecraft:interaction")
+        .expect("Pip's click box");
+    assert_eq!(click.pos[1], pip.pos[1], "the click box stands with him");
+}
+
+/// A floor's region covers its whole story (from where it stands up to the next floor's
+/// slab), though layout makes the floor only as tall as its furniture: a player on the top
+/// stairs, jumping, or flying through the room is inside (the Warden's intermittent wake).
+#[test]
+fn a_floors_region_covers_its_full_story() {
+    let c = build_std(&map(
+        "fn hi() { }",
+        "<building story={5}><floor id=\"low\" on:enter={hi}><room><barrel at=\"center\"/></room></floor><floor><room/></floor></building>",
+    ));
+    let regions = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.to_string() == "m:sys/regions")
+        .map(|(_, f)| f.lines().to_vec())
+        .expect("sys/regions");
+    let enter = regions
+        .iter()
+        .find(|l| l.contains(".enter"))
+        .expect("the floor's enter check");
+    let arg = |k: &str| -> i32 {
+        let at = enter.find(&format!("{k}=")).unwrap() + k.len() + 1;
+        enter[at..]
+            .split([',', ']'])
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (lo, hi) = c
+        .report
+        .ids
+        .iter()
+        .find(|(i, _, _)| i == "low")
+        .map(|(_, lo, hi)| (*lo, *hi))
+        .unwrap();
+    assert!(hi.y - lo.y + 1 < 5, "laid out shorter than the story");
+    assert_eq!((arg("x"), arg("y"), arg("z")), (lo.x, lo.y, lo.z));
+    assert_eq!((arg("dx"), arg("dz")), (hi.x - lo.x, hi.z - lo.z));
+    assert_eq!(arg("dy"), 4, "the full story: {enter}");
+    // Its top row is the next floor's slab: the region reaches the ceiling, no further.
+    let top = BlockPos::new(lo.x + (hi.x - lo.x) / 2, lo.y + 4, lo.z + (hi.z - lo.z) / 2);
+    let slab = c.world.block_state(c.world.get_block(top)).clone();
+    assert!(!slab.is_air(), "{top} is {:?}", slab.id());
+    assert!(
+        c.world
+            .block_state(c.world.get_block(top.offset(0, -1, 0)))
+            .is_air()
+    );
+}
+
 #[test]
 fn teleport_to_a_building_lands_on_a_free_floor_cell_inside_it() {
     let c = build_std(&map(
@@ -874,7 +1015,7 @@ fn party_any_near_holding_reveals_a_shades_name() {
             shade.show_name(\"Shade\");
         }
     }",
-            "<spawner count={1}>
+            "<spawner>
             <zombie name=\"Shade\" silent tick={1s} on:tick={reveal}>
                 <gray_stained_glass slot=\"head\"/>
             </zombie>
@@ -911,7 +1052,7 @@ fn party_any_near_holding_reveals_a_shades_name() {
 fn a_name_over_an_invisible_mob_is_a_warning() {
     let c = build(&map(
         "fn named(m: Entity) { m.show_name(\"N\"); }",
-        "<spawner count={1}>
+        "<spawner>
             <zombie name=\"Z\" effects={[effect(\"invisibility\", hidden: true)]} on:spawn={named}>
                 <gray_stained_glass slot=\"head\"/>
             </zombie>

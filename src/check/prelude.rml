@@ -152,7 +152,9 @@ native component group(size: Size? = none, children: [Element] = []) -> Element;
 native component floor(below: bool = false, open_sides: bool = false, stairs: Stairs = Stairs.auto,
                        children: [Room | Prop] = []) -> Floor;
 native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
-native component spawner(count: int = 1, respawn: duration? = none, leash: int? = none,
+// Each entity in a spawner is one mob (a slot), made again in its slot when it dies (with
+// `respawn`). Several: write several, or a `{% for %}`; there is no `count`.
+native component spawner(respawn: duration? = none, leash: int? = none,
                          trigger: SpawnTrigger = SpawnTrigger.always, radius: int? = none,
                          children: [Entity]) -> Entity;
 native component quest(title: text, main: bool = false, active: bool = false,
@@ -217,7 +219,7 @@ native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.
                     // (`<honey_bottle name="Lamp Oil" consumable={false}/>`), wearing it.
                     consumable: bool = true, equippable: bool = true,
                     children: [Lore | Page] = []) -> Item;
-native vanilla entity(count: int = 1, name: text? = none, health: int? = none,
+native vanilla entity(name: text? = none, health: int? = none,
                       speed: real? = none, scale: real? = none, silent: bool = false,
                       ai: bool = true, invulnerable: bool = false,
                       baby: bool = false, dormant: bool = false,

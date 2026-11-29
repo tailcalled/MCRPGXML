@@ -194,6 +194,24 @@ impl<'t> Tree<'t> {
         ))
     }
 
+    /// The box players are "in" for `enter`/`leave`: the element's own box, but in a building
+    /// at least the full story from where it stands (a floor or a room is laid out only as
+    /// tall as what is in it, and a player on the top stairs, jumping, or flying above the
+    /// furniture would be outside that).
+    pub fn region_box(&self, p: &Path) -> Option<(BlockPos, Size3)> {
+        let (min, s) = self.own_box(p)?;
+        let Some((_, _, plan)) = self.shell_of(p) else {
+            return Some((min, s));
+        };
+        Some((
+            min,
+            Size3 {
+                h: s.h.max(plan.story),
+                ..s
+            },
+        ))
+    }
+
     /// The node's box, or its nearest placed ancestor's.
     pub fn bbox(&self, p: &Path) -> Option<(BlockPos, Size3)> {
         let mut cur = Some(p.clone());

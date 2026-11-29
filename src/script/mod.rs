@@ -783,7 +783,14 @@ impl<'a> Compiler<'a> {
                     .params
                     .iter()
                     .any(|p| matches!(self.ty(decl.file, &p.ty), Ty::Elem(_)));
-                if !takes_elem {
+                // A helper of `build` returning a block id (`fn log_of(w: Wood) -> Block`) has
+                // no runtime meaning by itself: compiled (and warned about) only if runtime
+                // code calls it.
+                let build_helper = decl
+                    .ret
+                    .as_ref()
+                    .is_some_and(|t| matches!(self.ty(decl.file, t), Ty::Id(_)));
+                if !takes_elem && !build_helper {
                     self.unit(&UnitKey {
                         inst: inst.clone(),
                         member,

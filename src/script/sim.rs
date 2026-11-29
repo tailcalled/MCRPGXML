@@ -47,6 +47,9 @@ pub struct Sim {
     pub attackers: BTreeMap<usize, Who>,
     /// Maximum health set at runtime (`set_max_health`), by entity.
     pub max_health: BTreeMap<usize, f64>,
+    /// What the next `random value`s give (each kept within its range); once used up, the low
+    /// end of the range.
+    pub rolls: std::collections::VecDeque<i32>,
 }
 
 /// Who runs a command.
@@ -547,8 +550,10 @@ impl Sim {
                 Flow::Next(any.then_some(1))
             }
             ["random", "value", r] => {
-                let (lo, _) = r.split_once("..").unwrap();
-                Flow::Next(Some(lo.parse().unwrap()))
+                let (lo, hi) = r.split_once("..").unwrap();
+                let (lo, hi): (i32, i32) = (lo.parse().unwrap(), hi.parse().unwrap());
+                let v = self.rolls.pop_front().map_or(lo, |v| v.clamp(lo, hi));
+                Flow::Next(Some(v))
             }
             ["tag", sel, op, t] => {
                 for x in self.selector(sel, who) {

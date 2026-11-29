@@ -48,7 +48,7 @@ File extension: `.rml`.
 ## 2. Files and lexical rules
 
 A file is a sequence of declarations (§5). Markup appears as the body of a component and as
-element values inside expressions (`spawn_near(boss, <murk_shade count={2}/>)`).
+element values inside expressions (`spawn_near(boss, <murk_shade/>)`).
 
 - Comments are C-style everywhere, including between markup elements: `// line` and `/* block */`.
 - Statements and declarations end with `;`. Blocks are `{ ... }`.
@@ -125,8 +125,16 @@ A component may also state it when its root is a vanilla name that is both a blo
   for the whole map, shared by every loop iteration, component instance and area that evaluates
   it, so its draws don't clump (`"a" | "b" | "c"` uses each once per shuffled round). Anything
   with two outcomes (`chance(p)`, `"oak" | "birch"`, a two-branch `{% pick %}`, `0~1`) is an
-  independent seeded draw instead, since a bag of two would strictly alternate. At runtime they
-  compile to `/random`. `chance(p)` is true with probability `p`.
+  independent seeded draw instead, since a bag of two would strictly alternate. `chance(p)` is
+  true with probability `p`.
+- **Which one applies where**: an expression is drawn *at compile time* wherever the compiler
+  evaluates it: markup (attributes, `{% for %}` bounds, `{% if %}`/`{% pick %}`), param and state
+  defaults, `build` and the functions it calls, and element values in code (`<x name={"a" |
+  "b"}/>` in `spawn_near`), so each placed element keeps its pick for good. In code that runs in
+  the game (handlers, `fn`s called at runtime) `a~b`, `chance(p)` and `a | b` compile to
+  `/random` and **draw again every time that code runs**: `boss: "Rise." | "Come closer.";` says
+  a random line each time. A runtime `|` chooses numbers or text (docs/SCRIPT.md, "Random
+  choices").
 
 ## 4. Markup
 
@@ -414,6 +422,11 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 - **State**: component `state` is per instance (each wayshrine has its own `burning`). The map is
   a component like any other, and there is one, so its state is effectively global. For an entity
   inside a `<spawner>`, handlers run per spawned entity. All state is shared by the whole party.
+- **Spawners**: each entity inside a `<spawner>` is one mob, its *slot*: made again in that slot
+  when it dies (with `respawn`), as the same element, with that element's own compile-time picks.
+  Several mobs are written out or made with `{% for %}`; a mixed group is just different
+  children. There is no `count` (on spawners or entities: no implicit loops); a runtime number of
+  `spawn_near`s is a runtime loop.
 - **Events**: elements fire `talk`, `use`, `enter`, `leave`, `spawn`, `hurt`, `death`, `tick`
   (period set by `tick={1s}`), and a `<pickup>` fires `pickup` when taken (it bubbles like an
   `emit`); quests and steps fire `started`, `done`. `start` is broadcast to
@@ -895,9 +908,10 @@ docs/SCRIPT.md "Optional values", docs/GRAMMAR.md):
 - The game hides the name of an invisible mob, so the fen-glass couldn't show a shade's true
   name: the shades aren't invisible any more, and `show_name` on an invisible mob warns.
 
-2026-11-29, spawners (user; **not yet applied**, see docs/BACKLOG.md):
+2026-11-29, spawners (user; **applied**, §9 "Spawners", docs/SCRIPT.md "Spawners"):
 - A `<spawner>`'s children are its slots: one mob per child, re-summoned in its slot, keeping the
   child's compile-time random picks. `count` goes away; several mobs are a `{% for %}` inside it.
+  (Entities lost their `count` too: it was only an implicit loop in `spawn_near`.)
 
 2026-11-29, optional values follow-up (user):
 - `player` stays optional after a wait (as implemented): a player leaving mid-dialogue and missing

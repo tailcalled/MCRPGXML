@@ -1250,7 +1250,7 @@ impl<'a> Compiler<'a> {
             "Every {REGION_TICKS} ticks: players entering or leaving elements with `enter`/`leave`."
         ));
         for p in self.ents.regions.clone() {
-            let Some((min, s)) = self.tree.own_box(&p) else {
+            let Some((min, s)) = self.tree.region_box(&p) else {
                 continue;
             };
             let elem = names::fn_path(&p);

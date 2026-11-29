@@ -4,14 +4,17 @@
 //!
 //! Every [`SPAWNER_TICKS`] ticks `sys/spawners` checks each spawner whose chunk is loaded (and,
 //! with `trigger="near"`, that a player is within `radius`): its mobs that strayed beyond
-//! `leash` are brought back; the first time, `count` of each mob template appear on its cells;
-//! later, with `respawn={40s}`, one more appears `respawn` after the spawner noticed one
-//! missing, until there are `count` again. Without `respawn`, the dead stay dead.
+//! `leash` are brought back; the first time, one mob appears for each of its *slots* (each
+//! entity element in it is one slot: several are written out or made with `{% for %}`); later,
+//! with `respawn={40s}`, a slot whose mob is gone gets a new one `respawn` after the spawner
+//! noticed, the same element (its own compile-time picks). Without `respawn`, the dead stay
+//! dead.
 //!
 //! The mobs carry `<ns>.sp.<spawner>` and the tags of the reactive `{% if %}`s around the
 //! spawner, so a switch that stops showing it removes them; the spawner then runs only while
 //! its case shows (its checks are guarded by the switches' `#shown`), and starts afresh when
-//! it shows again ([`Compiler::spawner_resets`]).
+//! it shows again ([`Compiler::spawner_resets`]). While it is hidden, its mobs that were in
+//! unloaded chunks when the switch changed are swept away as they load ([`Compiler::spawners`]).
 //!
 //! `spawn_near(at, <x/>)` makes the mobs of an element right away, near `at`
 //! ([`Compiler::spawn_near`]).
@@ -31,7 +34,7 @@ pub const SPAWNER_TICKS: u32 = 20;
 /// The radius of `trigger="near"` without a `radius`.
 pub const NEAR_RADIUS: i32 = 8;
 /// The most mobs one spawner (or one `spawn_near`) makes at a time.
-pub const MAX_BATCH: i32 = 16;
+pub const MAX_BATCH: usize = 16;
 
 /// The entity templates of an element: its entity descendants, not looking inside entities.
 pub fn templates(n: &Instance) -> Vec<&Instance> {
@@ -126,6 +129,20 @@ impl<'a> Compiler<'a> {
                 conds.join(" "),
                 cmd::call(&check.to_string())
             ));
+            if live && !within.is_empty() {
+                let sweep = self.spawner_sweep(n);
+                for &(s, k) in &within {
+                    let h = self
+                        .names
+                        .progress(&self.switches.list[s].inst.path, "shown");
+                    poll.cmd(format!(
+                        "execute {} if entity @e[tag={},limit=1] run {}",
+                        cmd::not_matches(&h.name, &h.obj, &k.to_string()),
+                        self.spawner_tag(&n.path),
+                        cmd::call(&sweep.to_string())
+                    ));
+                }
+            }
         }
         if poll.is_empty() {
             return;
@@ -145,6 +162,32 @@ impl<'a> Compiler<'a> {
             .cmd(cmd::schedule_replace(&id.to_string(), SPAWNER_TICKS));
     }
 
+    /// `<spawner>.sweep`: removes the spawner's mobs, out of sight, as a switch's `apply`
+    /// does. `sys/spawners` runs it while a switch around the spawner hides it: the switch's
+    /// change removes only the mobs that are loaded then, and one standing in a chunk whose
+    /// entities weren't loaded (a mob that wandered or was chased off, or a neighbouring chunk
+    /// still loading as the players come back) would otherwise outlive its spawner.
+    fn spawner_sweep(&mut self, n: &Instance) -> crate::datapack::ResourceId {
+        let sp = names::fn_path(&n.path);
+        let tag = self.spawner_tag(&n.path);
+        let id = self.names.id(&format!("{sp}.sweep"));
+        let mut f = Function::new();
+        f.comment(&format!(
+            "<spawner> ({}) hidden by its `{{% if %}}`: its mobs left behind go too.",
+            self.loc(n.span)
+        ));
+        f.cmd(cmd::tag_add(
+            &format!("@e[tag={tag}]"),
+            &self.names.frame_tag("dead"),
+        ));
+        for line in cmd::remove_tagged(&tag) {
+            f.cmd(line);
+        }
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), f);
+        id
+    }
+
     /// `<spawner>.check`, `.fill` and `.one`; `None` for a spawner without mobs.
     fn spawner_fns(
         &mut self,
@@ -152,89 +195,69 @@ impl<'a> Compiler<'a> {
         cells: &[[f64; 3]],
         centre: [f64; 3],
     ) -> Option<crate::datapack::ResourceId> {
-        let temps = templates(n);
-        if temps.is_empty() {
+        let slots = templates(n);
+        if slots.is_empty() {
             self.warn(
                 n.span,
                 "this `<spawner>` has no mob to spawn".into(),
                 Some(
-                    "put the entity it makes inside it: `<spawner count={3}><zombie/></spawner>`"
+                    "put the entities it makes inside it, one per mob: `<spawner><zombie/><zombie/></spawner>`"
                         .into(),
                 ),
             );
             return None;
         }
+        if slots.len() > MAX_BATCH {
+            self.warn(
+                n.span,
+                format!(
+                    "this `<spawner>` makes {} mobs at once; at most {MAX_BATCH} is the budget",
+                    slots.len()
+                ),
+                None,
+            );
+        }
         let sp = names::fn_path(&n.path);
         let tag = self.spawner_tag(&n.path);
         let dead = self.names.frame_tag("dead");
         let mine = format!("@e[tag={tag},tag=!{dead}]");
-        let st = |c: &Compiler<'_>, f: &str| c.names.progress(&n.path, f);
-        let (done, count_h, next, k) = (
-            st(self, "done"),
-            st(self, "n"),
-            st(self, "next"),
-            st(self, "k"),
+        let (done, alive) = (
+            self.names.progress(&n.path, "done"),
+            self.names.progress(&n.path, "n"),
         );
-        let respawn = n.attr("respawn").map(|a| self.initial.value(&a.value));
-        let leash = n.attr("leash").map(|a| self.initial.value(&a.value));
-        let count = match n.attr("count").map(|a| a.value.clone()) {
-            Some(v) => match self.value_ir(&self.initial_or_runtime(&v), Num::Int, n.span) {
-                Ok(ir) => ir,
-                Err(u) => {
-                    self.unsupported(&u);
-                    Ir::Const(1, Num::Int)
-                }
-            },
-            None => Ir::Const(1, Num::Int),
-        };
-        let respawn = match respawn {
+        let respawn = match n.attr("respawn").map(|a| self.initial.value(&a.value)) {
             Some(Value::Duration(t)) if t > 0 => Some(t),
             _ => None,
         };
-        let leash = match leash {
+        let leash = match n.attr("leash").map(|a| self.initial.value(&a.value)) {
             Some(Value::Int(l)) if l > 0 => Some(l),
             _ => None,
         };
+        // Slot `i`'s mob: summoned on cell `i` (round the cells), carrying the slot's own
+        // element tag.
+        let summon_slot = |c: &mut Compiler<'a>, i: usize, t: &Instance| {
+            let summon = c.summon_id(&t.path);
+            format!(
+                "execute {} positioned {} run {}",
+                cmd::IN_OVERWORLD,
+                cmd::pos(cells[i % cells.len()]),
+                cmd::call(&summon.to_string())
+            )
+        };
 
-        // `.one`: one of each template, on the next cell.
-        let one = self.names.id(&format!("{sp}.one"));
-        let mut f = Function::new();
-        f.comment(&format!(
-            "<spawner> ({}): one more of each mob, on its next cell.",
-            self.loc(n.span)
-        ));
-        f.cmd(cmd::score_add(&k.name, &k.obj, 1));
-        f.cmd(cmd::when(
-            &cmd::matches(&k.name, &k.obj, &format!("{}..", cells.len())),
-            &cmd::score_set(&k.name, &k.obj, 0),
-        ));
-        for t in &temps {
-            let summon = self.summon_id(&t.path);
-            for (i, c) in cells.iter().enumerate() {
-                f.cmd(format!(
-                    "execute {} {} positioned {} run {}",
-                    cmd::matches(&k.name, &k.obj, &i.to_string()),
-                    cmd::IN_OVERWORLD,
-                    cmd::pos(*c),
-                    cmd::call(&summon.to_string())
-                ));
-            }
-        }
-        f.cmd(cmd::return_value(1));
-        self.emit_fn(one.clone(), f);
-
-        // `.fill`: the first batch.
+        // `.fill`: the first time, every slot's mob.
         let fill = self.names.id(&format!("{sp}.fill"));
         let mut f = Function::new();
-        f.comment("The first time: `count` of each mob.");
+        f.comment(&format!(
+            "<spawner> ({}), the first time: one mob in each of its {} slots.",
+            self.loc(n.span),
+            slots.len()
+        ));
         f.cmd(cmd::score_set(&done.name, &done.obj, 1));
-        self.repeat(
-            &mut f,
-            &format!("{sp}.fill"),
-            &count,
-            &one.to_string(),
-            n.span,
-        );
+        for (i, t) in slots.iter().enumerate() {
+            let line = summon_slot(self, i, t);
+            f.cmd(line);
+        }
         f.cmd(cmd::return_value(1));
         self.emit_fn(fill.clone(), f);
 
@@ -242,7 +265,7 @@ impl<'a> Compiler<'a> {
         let check = self.names.id(&format!("{sp}.check"));
         let mut f = Function::new();
         f.comment(&format!(
-            "<spawner> ({}): its mobs, and whether more are due.",
+            "<spawner> ({}): its mobs, and whether one is due again.",
             self.loc(n.span)
         ));
         if let Some(l) = leash {
@@ -259,7 +282,7 @@ impl<'a> Compiler<'a> {
         }
         f.cmd(format!(
             "execute store result score {} {} if entity {mine}",
-            count_h.name, count_h.obj
+            alive.name, alive.obj
         ));
         f.cmd(cmd::when(
             &cmd::not_matches(&done.name, &done.obj, "1"),
@@ -267,21 +290,11 @@ impl<'a> Compiler<'a> {
         ));
         if let Some(r) = respawn {
             f.comment(&format!(
-                "`respawn`: one more {r} ticks after one went missing."
+                "`respawn`: a slot whose mob is gone gets a new one {r} ticks after the spawner noticed."
             ));
-            let mut em = Emitter::new(&self.names);
-            let want = em.eval(&mut f, &count);
-            let full = match want {
-                super::ir::Opnd::Const(c) => {
-                    cmd::matches(&count_h.name, &count_h.obj, &format!("{c}.."))
-                }
-                super::ir::Opnd::Score(h) => {
-                    cmd::compare(&count_h.name, &count_h.obj, ">=", &h.name, &h.obj)
-                }
-            };
             f.cmd(cmd::when(
-                &full,
-                &cmd::return_run(&cmd::score_reset(&next.name, &next.obj)),
+                &cmd::matches(&alive.name, &alive.obj, &format!("{}..", slots.len())),
+                &cmd::return_value(1),
             ));
             let clock = self.names.sys("clock");
             let due = self.names.sys("due");
@@ -298,68 +311,38 @@ impl<'a> Compiler<'a> {
                 &due.obj,
                 i32::try_from(r).unwrap_or(i32::MAX),
             ));
-            f.cmd(cmd::when(
-                &cmd::unset(&next.name, &next.obj),
-                &cmd::score_op(&next.name, &next.obj, "=", &due.name, &due.obj),
-            ));
-            f.cmd(cmd::when(
-                &cmd::compare(&clock.name, &clock.obj, ">=", &next.name, &next.obj),
-                &cmd::score_reset(&next.name, &next.obj),
-            ));
-            f.cmd(cmd::when(
-                &cmd::unset(&next.name, &next.obj),
-                &cmd::call(&one.to_string()),
-            ));
+            for (i, t) in slots.iter().enumerate() {
+                let next = self.names.progress(&t.path, "next");
+                let slot = self.names.id(&format!("{sp}.slot{}", i + 1));
+                let mut g = Function::new();
+                g.comment(&format!(
+                    "Slot {} of <spawner> ({}) has no mob: one more when it is due.",
+                    i + 1,
+                    self.loc(n.span)
+                ));
+                g.cmd(cmd::when(
+                    &cmd::unset(&next.name, &next.obj),
+                    &cmd::score_op(&next.name, &next.obj, "=", &due.name, &due.obj),
+                ));
+                g.cmd(cmd::when(
+                    &cmd::compare(&clock.name, &clock.obj, "<", &next.name, &next.obj),
+                    &cmd::return_value(0),
+                ));
+                g.cmd(cmd::score_reset(&next.name, &next.obj));
+                let line = summon_slot(self, i, t);
+                g.cmd(line);
+                g.cmd(cmd::return_value(1));
+                self.emit_fn(slot.clone(), g);
+                f.cmd(format!(
+                    "execute unless entity @e[tag={},tag={tag},tag=!{dead},limit=1] run {}",
+                    crate::script::names::entity_tag(&self.names.ns, &t.path),
+                    cmd::call(&slot.to_string())
+                ));
+            }
         }
         f.cmd(cmd::return_value(1));
         self.emit_fn(check.clone(), f);
         Some(check)
-    }
-
-    /// A value as the initial world has it, unless it reads runtime state (then as is).
-    fn initial_or_runtime(&self, v: &Value) -> Value {
-        if v.is_runtime() {
-            v.clone()
-        } else {
-            self.initial.value(v)
-        }
-    }
-
-    /// Runs `function` `count` times (at most [`MAX_BATCH`]): unrolled for a constant, else a
-    /// counting loop `<base>.rep`.
-    fn repeat(&mut self, f: &mut Function, base: &str, count: &Ir, function: &str, span: Span) {
-        if let Some(c) = count.as_const() {
-            if c > MAX_BATCH {
-                self.warn(
-                    span,
-                    format!("at most {MAX_BATCH} mobs appear at once; this asks for {c}"),
-                    None,
-                );
-            }
-            for _ in 0..c.clamp(0, MAX_BATCH) {
-                f.cmd(cmd::call(function));
-            }
-            return;
-        }
-        let h = self.names.var(base, "rep");
-        let mut em = Emitter::new(&self.names);
-        em.store(f, count, &h);
-        f.cmd(cmd::when(
-            &cmd::matches(&h.name, &h.obj, &format!("{}..", MAX_BATCH + 1)),
-            &cmd::score_set(&h.name, &h.obj, MAX_BATCH),
-        ));
-        let rep = self.names.id(&format!("{base}.rep"));
-        let mut g = Function::new();
-        g.comment("One more, while the count lasts.");
-        g.cmd(cmd::when(
-            &cmd::matches(&h.name, &h.obj, "..0"),
-            &cmd::return_value(0),
-        ));
-        g.cmd(cmd::score_add(&h.name, &h.obj, -1));
-        g.cmd(cmd::call(function));
-        g.cmd(cmd::return_run(&cmd::call(&rep.to_string())));
-        self.emit_fn(rep.clone(), g);
-        f.cmd(cmd::call(&rep.to_string()));
     }
 
     /// What a switch's `apply` does to the spawners in it before it changes: they start afresh
@@ -368,8 +351,10 @@ impl<'a> Compiler<'a> {
         let mut out = Vec::new();
         for (p, (_, within)) in &self.switches.spawners {
             if within.iter().any(|&(s, _)| s == switch) {
-                for f in ["done", "next", "k"] {
-                    let h = self.names.progress(p, f);
+                let h = self.names.progress(p, "done");
+                out.push(cmd::score_reset(&h.name, &h.obj));
+                for t in self.tree.node(p).map(templates).unwrap_or_default() {
+                    let h = self.names.progress(&t.path, "next");
                     out.push(cmd::score_reset(&h.name, &h.obj));
                 }
             }
@@ -378,8 +363,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// `spawn_near(at, <x/>)`: the mobs of the element `built` (expansion made it, in the
-    /// calling instance's scope) appear where `at` is: for each spawner in it, `count` of each
-    /// of its mobs; else each entity in it. A reactive `{% if %}` in it is decided now.
+    /// calling instance's scope) appear where `at` is: one in each slot of each spawner in it,
+    /// else each entity in it. A reactive `{% if %}` in it is decided now.
     pub fn spawn_near(
         &mut self,
         names_base: &str,
@@ -388,7 +373,7 @@ impl<'a> Compiler<'a> {
         built: &'a Instance,
         span: Span,
     ) -> Result<(), Unsup> {
-        let mut jobs: Vec<(Vec<Ir>, Ir, &'a Instance)> = Vec::new();
+        let mut jobs: Vec<(Vec<Ir>, &'a Instance)> = Vec::new();
         self.spawn_jobs(built, &mut Vec::new(), &mut jobs)?;
         if jobs.is_empty() {
             return Err(Unsup::new(
@@ -396,27 +381,31 @@ impl<'a> Compiler<'a> {
                 "`spawn_near` of something without entities",
             ));
         }
-        for (i, (conds, count, t)) in jobs.into_iter().enumerate() {
+        if jobs.len() > MAX_BATCH {
+            self.warn(
+                span,
+                format!(
+                    "this makes up to {} mobs at once; at most {MAX_BATCH} is the budget",
+                    jobs.len()
+                ),
+                None,
+            );
+        }
+        for (i, (conds, t)) in jobs.into_iter().enumerate() {
             let summon = self.summon_id(&t.path);
-            // The summon, where `at` is.
-            let here = self.names.id(&format!("{names_base}.near{}", i + 1));
-            let mut g = Function::new();
-            g.comment(&format!("spawn_near: a <{}> where `at` is.", t.tag));
-            g.cmd(self.at_place(at, &cmd::call(&summon.to_string())));
-            g.cmd(cmd::return_value(1));
-            self.emit_fn(here.clone(), g);
-            let mut body = Function::new();
-            let base = format!("{names_base}.near{}", i + 1);
-            self.repeat(&mut body, &base, &count, &here.to_string(), span);
+            let here = self.at_place(at, &cmd::call(&summon.to_string()));
             if conds.is_empty() {
-                f.extend(&body);
+                f.cmd(here);
                 continue;
             }
             // Under the reactive conditions around it.
-            let gate = self.names.id(&format!("{base}.if"));
+            let gate = self.names.id(&format!("{names_base}.near{}", i + 1));
             let mut g = Function::new();
-            g.comment("spawn_near: only while the element's reactive `{% if %}` shows it.");
-            g.extend(&body);
+            g.comment(&format!(
+                "spawn_near: a <{}>, only while the element's reactive `{{% if %}}` shows it.",
+                t.tag
+            ));
+            g.cmd(here);
             g.cmd(cmd::return_value(1));
             self.emit_fn(gate.clone(), g);
             let mut em = Emitter::new(&self.names);
@@ -430,12 +419,13 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    /// The (conditions, count, template) of each mob kind in a spawned element.
+    /// The (conditions, entity) of each mob a spawned element makes: each slot of its
+    /// spawners, each entity outside them.
     fn spawn_jobs(
         &mut self,
         n: &'a Instance,
         conds: &mut Vec<Ir>,
-        out: &mut Vec<(Vec<Ir>, Ir, &'a Instance)>,
+        out: &mut Vec<(Vec<Ir>, &'a Instance)>,
     ) -> Result<(), Unsup> {
         match &n.kind {
             Kind::Switch => {
@@ -462,12 +452,8 @@ impl<'a> Compiler<'a> {
                 Ok(())
             }
             Kind::Native(k) if k == "spawner" => {
-                let count = match n.attr("count").map(|a| a.value.clone()) {
-                    Some(v) => self.value_ir(&v, Num::Int, n.span)?,
-                    None => Ir::Const(1, Num::Int),
-                };
                 for t in templates(n) {
-                    out.push((conds.clone(), count.clone(), t));
+                    out.push((conds.clone(), t));
                 }
                 Ok(())
             }
@@ -475,11 +461,7 @@ impl<'a> Compiler<'a> {
                 registry: Registry::Entity,
                 ..
             } => {
-                let count = match n.attr("count").map(|a| a.value.clone()) {
-                    Some(v) => self.value_ir(&v, Num::Int, n.span)?,
-                    None => Ir::Const(1, Num::Int),
-                };
-                out.push((conds.clone(), count, n));
+                out.push((conds.clone(), n));
                 Ok(())
             }
             _ => {
