@@ -158,8 +158,22 @@ fn flood(
     let g = &s.surface;
     let n = g.v.len();
     let mut kinds = Kinds::new();
+    // Land well past the band can't be walked to without crossing the band first (where the
+    // flood stops), so only the strip, the band, a margin and the water are read.
     let cols: Vec<Column> = (0..n)
-        .map(|i| Column::read(s, world, &mut kinds, i, barriers))
+        .map(|i| {
+            let near = s.strip.v[i] <= s.band_start.v[i] + BAND_WIDTH + 3.0;
+            if near || s.water.v[i] != NO_WATER {
+                Column::read(s, world, &mut kinds, i, barriers)
+            } else {
+                // A column of ground only, nowhere to stand: the flood never enters it.
+                Column {
+                    y0: s.surface.v[i],
+                    solid: vec![true; 2],
+                    water: vec![false; 2],
+                }
+            }
+        })
         .collect();
     let stands: Vec<Vec<i32>> = cols.iter().map(Column::stands).collect();
     let mut seen: Vec<Vec<bool>> = stands.iter().map(|v| vec![false; v.len()]).collect();
@@ -254,6 +268,9 @@ fn beyond(s: &Shaped, i: usize) -> bool {
     s.strip.v[i] > s.band_start.v[i] + BAND_WIDTH && s.water.v[i] == NO_WATER
 }
 
+/// A way a player walks: feet positions `(x, y, z)`.
+pub type Way = Vec<(i32, i32, i32)>;
+
 /// The way to the first land column beyond the barrier band a player could reach from
 /// `start` (feet positions `(x, y, z)`, from the start), if any, and how many columns they
 /// could reach. With `barriers` false, barrier blocks are walked through (to check what the
@@ -263,7 +280,7 @@ pub fn escape(
     world: &World,
     start: (i32, i32),
     barriers: bool,
-) -> (Option<Vec<(i32, i32, i32)>>, usize) {
+) -> (Option<Way>, usize) {
     let s = t.shaped();
     let f = flood(s, world, start, barriers, |i| beyond(s, i), true);
     let way = f.stops.first().map(|&end| {

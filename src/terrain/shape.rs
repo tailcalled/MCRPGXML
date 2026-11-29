@@ -1376,7 +1376,7 @@ fn river_valley(h: &mut Grid<f32>, lf: &Landform, course: &Course) {
             let off = off + 1.5 * closing;
             let v = floor[j]
                 + 0.5 * closing
-                + 0.15 * off.max(0.0).min(4.0)
+                + 0.15 * off.clamp(0.0, 4.0)
                 + slope * (off - 4.0).max(0.0);
             h.v[i] = h.v[i].min(v);
         }

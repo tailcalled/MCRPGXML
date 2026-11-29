@@ -759,7 +759,7 @@ fn forest_wall(
     let i = s.surface.idx(x, z).unwrap_or(0);
     let front = smoothstep(0.0, 3.5, s.strip.v[i] - s.band_start.v[i]);
     let full = (top - 2 - ground).max(3) as f32;
-    let crown = ground + (3.0 + front * (full - 3.0) + bump).round() as i32;
+    let crown = ground + (3.0 + front * (full - 3.0 + bump)).round() as i32;
     let leaf = b.leaves[kind];
     if trunk {
         world.fill(
