@@ -35,10 +35,15 @@ it came from. Remove items when they're done (the commit message says so).
 - **Chimneys:** the user saw them centred on the roof and not joined to it. The structures
   follow-up moved them to the gable ends (built from the ground); the user should recheck. If any
   still sit on the ridge, they must join the roof properly.
-- **Attachments resolve their own marks** (proposed, the user is open to it): `at="window"` hands the
-  attachment all matching marks (position, facing, neighbours) and its build decides where to go:
-  a woodshed picks one wall without windows and faces that way; a chimney prefers a gable; a
-  window sill takes every window. Placement logic moves from engine rules into RML.
+- **Attachments resolve their own marks** (decided, user 2026-11-29): an attachment takes the mark
+  name as a param (`<woodshed at="side_wall"/>`) and its build asks the shell: `shell.marks(at)`
+  gives every matching mark (position, facing, neighbours), `shell.mark(at)` a single one (seeded),
+  e.g. a chimney: `shell.mark("gable") ?? shell.mark("ridge")`; a sill loops over
+  `shell.marks("window")`. No more automatic placement at every mark.
+- **Woodsheds prevent windows** (user: every wall tends to have windows): attachments run before the
+  shell plans its windows and can claim a stretch of wall (`shell.claim(...)`); the shell leaves
+  claimed stretches without windows and spaces the others around them. No deleting afterwards.
+- **`stairs="none"`** on wings and floors (decided): a real volume with its own roof, no way up.
 - **`dead_orchard`** assumed `<fenced>` overlays its children: add `layout="overlay"` explicitly
   (and check other examples for the same assumption).
 
