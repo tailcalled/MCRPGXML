@@ -62,7 +62,7 @@ pub const MAX_LANDINGS: usize = 3;
 /// Default floor-to-floor height.
 pub const STORY: i32 = 4;
 /// The marks a building's shell offers its attachments (docs/STRUCTURES.md, "Attachments").
-pub const SHELL_MARKS: [&str; 10] = [
+pub const SHELL_MARKS: [&str; 11] = [
     "window",
     "door",
     "front_wall",
@@ -72,6 +72,7 @@ pub const SHELL_MARKS: [&str; 10] = [
     "side_wall",
     "eaves",
     "ridge",
+    "gable",
     "floor_edge",
 ];
 
@@ -1126,8 +1127,8 @@ fn shared_doors(
 }
 
 /// Outside doors: rooms that ask, and (`force`: the main body, or a wing in front of it)
-/// always one at the front of the ground floor; on a floor with an attachment at its edge (a
-/// gallery), one onto it.
+/// always one at the front of the ground floor. An upper floor with an attachment at its edge (a
+/// gallery) or its doors (a balcony), the doors its rooms ask for, else one at the front.
 fn outside_doors(
     m: &mut Measurer<'_>,
     b: &mut Laid<'_, '_>,
@@ -1141,7 +1142,10 @@ fn outside_doors(
         if i < ground {
             continue;
         }
-        let gallery = i > ground && f.attach.iter().any(|a| a.at == "floor_edge");
+        let opens_out = i > ground
+            && f.attach
+                .iter()
+                .any(|a| a.at == "floor_edge" || a.at == "door");
         let mut want: Vec<(usize, Dir)> = Vec::new();
         for (k, rm) in f.rooms.iter().enumerate() {
             let side = match rm.door.as_deref() {
@@ -1164,7 +1168,7 @@ fn outside_doors(
                 None => None,
             };
             if let Some(side) = side
-                && (i == ground || gallery)
+                && (i == ground || opens_out)
                 && Some(side) != shared
             {
                 want.push((k, side));
@@ -1172,7 +1176,7 @@ fn outside_doors(
         }
         let fp = &b.plan.floors[i];
         if (force && i == ground && !want.iter().any(|(_, d)| *d == Dir::North))
-            || (gallery && want.is_empty())
+            || (opens_out && want.is_empty())
         {
             // The front room with the most floor gets the entrance.
             let best = fp
@@ -1518,6 +1522,7 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
         }
     }
     let b = plan.body;
+    let mut side_wall = None;
     if plan.shape == Shape::Rect {
         let mut free_sides = Vec::new();
         for d in Dir::ALL {
@@ -1584,6 +1589,7 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
         if !free_sides.is_empty() {
             let mut r = Rng::new(plan.key).fork("side_wall");
             let (ox, oz, d, cx) = free_sides[r.below(free_sides.len() as u64) as usize];
+            side_wall = Some(d);
             out.push(Mark {
                 name: "side_wall",
                 floor: None,
@@ -1624,6 +1630,20 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
                 round: false,
             },
         });
+        // Where no gable end has room (or the roof has none), `gable` is the ridge's spot.
+        let gable = gable_mark(plan, peak, side_wall, covered).unwrap_or(Mark {
+            name: "gable",
+            floor: None,
+            origin: (x, peak + 1, z),
+            dir: Dir::North,
+            cx: MarkCx {
+                w: 1,
+                d: 1,
+                height: peak + 1 - top,
+                round: false,
+            },
+        });
+        out.push(gable);
     }
     for i in plan.cellars..plan.floors.len() {
         out.push(Mark {
@@ -1642,19 +1662,113 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
     out
 }
 
+/// The `gable` mark: outside one gable end of a gable or steep roof, a spot where a chimney
+/// stack fits, from the ground up past the ridge: a wall cell away from the corners and off
+/// the middle (the gable window), with no window or door on it or beside it, and nothing
+/// covering the ground out to beyond the verge. The end the `side_wall` (a woodshed) didn't
+/// take is preferred. `peak` is the ridge's height.
+fn gable_mark(
+    plan: &Plan,
+    peak: i32,
+    side_wall: Option<Dir>,
+    covered: &dyn Fn(i32, i32) -> bool,
+) -> Option<Mark> {
+    if plan.shape != Shape::Rect || !matches!(plan.roof, RoofShape::Gable | RoofShape::Steep) {
+        return None;
+    }
+    let b = plan.body;
+    let ov = if plan.roof.overhangs() {
+        plan.overhang.max(0)
+    } else {
+        0
+    };
+    // Out past the verge: the stack is that deep, so it rises clear of the roof's edge.
+    let depth = (ov + 1).max(2);
+    let ends = if plan.ridge_x() {
+        [Dir::West, Dir::East]
+    } else {
+        [Dir::North, Dir::South]
+    };
+    let busy = |x: i32, z: i32| {
+        plan.windows.iter().any(|w| (w.x, w.z) == (x, z))
+            || plan
+                .floors
+                .iter()
+                .chain(plan.attic.as_ref())
+                .any(|f| f.doors.iter().any(|d| (d.x, d.z) == (x, z)))
+    };
+    let mut spots = Vec::new();
+    for d in ends {
+        if plan.shared == Some(d) {
+            continue;
+        }
+        let (dx, dz) = d.step();
+        let (ax, az) = d.cw().step();
+        // The wall's cells, the middle of the run (the gable window's) left out.
+        let cells: Vec<(i32, i32)> = match d {
+            Dir::West => (b.z0 + 2..=b.z1 - 2).map(|z| (b.x0, z)).collect(),
+            Dir::East => (b.z0 + 2..=b.z1 - 2).map(|z| (b.x1, z)).collect(),
+            Dir::North => (b.x0 + 2..=b.x1 - 2).map(|x| (x, b.z0)).collect(),
+            Dir::South => (b.x0 + 2..=b.x1 - 2).map(|x| (x, b.z1)).collect(),
+        };
+        let mid = if d.axis() == "x" {
+            (b.z0 + b.z1) / 2
+        } else {
+            (b.x0 + b.x1) / 2
+        };
+        let along = |(x, z): (i32, i32)| if d.axis() == "x" { z } else { x };
+        let mut cells: Vec<(i32, i32)> = cells.into_iter().filter(|&c| along(c) != mid).collect();
+        cells.sort_by_key(|&c| ((along(c) - mid).abs(), along(c)));
+        let fits = |(x, z): (i32, i32)| {
+            !(-1..=1).any(|k| busy(x + k * ax, z + k * az))
+                && (1..=depth).all(|k| {
+                    let (cx, cz) = (x + k * dx, z + k * dz);
+                    !covered(cx, cz) && !plan.in_body(cx, cz)
+                })
+        };
+        if let Some(c) = cells.into_iter().find(|&c| fits(c)) {
+            spots.push((c, d));
+        }
+    }
+    if spots.len() > 1 && side_wall.is_some() {
+        spots.retain(|&(_, d)| Some(d) != side_wall);
+    }
+    if spots.is_empty() {
+        return None;
+    }
+    let mut r = Rng::new(plan.key).fork("gable");
+    let ((x, z), d) = spots[r.below(spots.len() as u64) as usize];
+    let (dx, dz) = d.step();
+    Some(Mark {
+        name: "gable",
+        floor: None,
+        origin: (x + dx, 0, z + dz),
+        dir: d,
+        cx: MarkCx {
+            w: 1,
+            d: depth,
+            // Two blocks over the ridge.
+            height: peak + 2,
+            round: false,
+        },
+    })
+}
+
 /// Builds every attachment of a body at each of its marks, into the plan.
 fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark]) {
+    // A floor's own attachments (a gallery, a balcony) first: where two want the same cell
+    // the first wins, so a balcony over the front door stands in for its door hood.
     let mut all: Vec<(&Instance, &str, Option<usize>)> = Vec::new();
+    for (i, f) in b.src.floors.iter().enumerate() {
+        for a in &f.attach {
+            all.push((a.inst, &a.at, Some(i)));
+        }
+    }
     for a in &b.src.attach {
         all.push((a.inst, &a.at, None));
     }
     for a in &b.src.roof.attach {
         all.push((a.inst, &a.at, None));
-    }
-    for (i, f) in b.src.floors.iter().enumerate() {
-        for a in &f.attach {
-            all.push((a.inst, &a.at, Some(i)));
-        }
     }
     for (inst, at, floor) in all {
         for mk in marks.iter().filter(|mk| {

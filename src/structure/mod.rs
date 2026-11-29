@@ -283,6 +283,8 @@ pub struct Style {
     pub stone: String,
     pub stone_stairs: String,
     pub stone_slab: String,
+    /// A dressed stone setting off `stone` (quoins, string courses), or `stone` itself.
+    pub quoin: String,
     pub floor: String,
     pub floor_stairs: String,
     pub trim: String,
@@ -348,6 +350,7 @@ impl Style {
             stone_stairs: families::stairs_of(&stone)
                 .unwrap_or_else(|| "cobblestone_stairs".into()),
             stone_slab: families::slab_of(&stone).unwrap_or_else(|| "cobblestone_slab".into()),
+            quoin: families::dressed_of(&stone).unwrap_or_else(|| stone.clone()),
             floor_stairs: families::stairs_of(&floor)
                 .or_else(|| families::stairs_of(&trim))
                 .unwrap_or_else(|| "oak_stairs".into()),

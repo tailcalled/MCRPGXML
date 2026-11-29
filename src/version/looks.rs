@@ -60,6 +60,8 @@ pub struct BlockLook {
     /// 255 = opaque; water, glass and ice are translucent.
     pub alpha: u8,
     pub shape: BlockShape,
+    /// A second box drawn with `shape`: a stair's step on its slab.
+    pub part: Option<BlockShape>,
     /// False when neither the colour table nor a family rule knew the block: `rgb` is then a
     /// stable colour derived from the id.
     pub known: bool,
@@ -74,6 +76,7 @@ pub fn look(state: &BlockState) -> Option<BlockLook> {
         return Some(unknown(state.id(), BlockShape::FULL));
     };
     let rule = rule_shape(id, state);
+    let part = stair_step(id, state);
     if let Some(e) = find(id) {
         if e.flag == Some(Flag::Hidden) {
             return None;
@@ -85,6 +88,7 @@ pub fn look(state: &BlockState) -> Option<BlockLook> {
             rgb: e.rgb,
             alpha: e.alpha,
             shape,
+            part,
             known: true,
         });
     }
@@ -95,9 +99,13 @@ pub fn look(state: &BlockState) -> Option<BlockLook> {
             rgb: e.rgb,
             alpha: e.alpha,
             shape,
+            part,
             known: true,
         }),
-        None => Some(unknown(id, shape)),
+        None => Some(BlockLook {
+            part,
+            ..unknown(id, shape)
+        }),
     }
 }
 
@@ -113,6 +121,7 @@ fn unknown(id: &str, shape: BlockShape) -> BlockLook {
         rgb: [c(0), c(8), c(16)],
         alpha: 255,
         shape,
+        part: None,
         known: false,
     }
 }
@@ -327,6 +336,26 @@ fn panel(state: &BlockState) -> BlockShape {
 }
 
 /// The shape implied by the id and state, if a rule covers it.
+/// A stair's step: the half block standing on (or hanging under) its slab, on the side it
+/// faces. Corner shapes are drawn straight.
+fn stair_step(id: &str, state: &BlockState) -> Option<BlockShape> {
+    if !id.ends_with("_stairs") {
+        return None;
+    }
+    let (y0, y1) = if prop(state, "half") == Some("top") {
+        (0, 8)
+    } else {
+        (8, 16)
+    };
+    let ([x0, x1], [z0, z1]) = match prop(state, "facing") {
+        Some("east") => ([8, 16], [0, 16]),
+        Some("west") => ([0, 8], [0, 16]),
+        Some("south") => ([0, 16], [8, 16]),
+        _ => ([0, 16], [0, 8]),
+    };
+    Some(BlockShape::new([x0, y0, z0], [x1, y1, z1]))
+}
+
 fn rule_shape(id: &str, state: &BlockState) -> Option<BlockShape> {
     let ends = |s: &[&str]| s.iter().any(|x| id.ends_with(x));
     if id.ends_with("_slab") {
@@ -342,7 +371,15 @@ fn rule_shape(id: &str, state: &BlockState) -> Option<BlockShape> {
             .unwrap_or(1);
         return Some(BlockShape::new([0, 0, 0], [16, 2 * layers.clamp(1, 8), 16]));
     }
-    if id.ends_with("_stairs") || id == "jack_o_lantern" || id == "sea_lantern" {
+    if id.ends_with("_stairs") {
+        // The slab half; the step is `stair_step`.
+        return Some(if prop(state, "half") == Some("top") {
+            BlockShape::SLAB_TOP
+        } else {
+            BlockShape::SLAB_BOTTOM
+        });
+    }
+    if id == "jack_o_lantern" || id == "sea_lantern" {
         return Some(BlockShape::FULL);
     }
     if (id == "lantern" || id.ends_with("_lantern")) && prop(state, "hanging") == Some("true") {
@@ -467,7 +504,14 @@ mod tests {
             BlockShape::SLAB_TOP
         );
         assert_eq!(look_of("oak_slab").unwrap().shape, BlockShape::SLAB_BOTTOM);
-        assert_eq!(look_of("bamboo_stairs").unwrap().shape, BlockShape::FULL);
+        // Stairs: the slab half, and the step on the side they face.
+        let st = look_of("bamboo_stairs[facing=east,half=bottom]").unwrap();
+        assert_eq!(st.shape, BlockShape::SLAB_BOTTOM);
+        assert_eq!(st.part, Some(BlockShape::new([8, 8, 0], [16, 16, 16])));
+        let st = look_of("oak_stairs[facing=north,half=top]").unwrap();
+        assert_eq!(st.shape, BlockShape::SLAB_TOP);
+        assert_eq!(st.part, Some(BlockShape::new([0, 0, 0], [16, 8, 8])));
+        assert_eq!(look_of("oak_slab").unwrap().part, None);
         assert_eq!(
             look_of("snow[layers=4]").unwrap().shape,
             BlockShape::new([0, 0, 0], [16, 8, 16])

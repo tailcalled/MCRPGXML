@@ -114,10 +114,8 @@ fn rotate_shape(s: BlockShape, f: Facing) -> BlockShape {
 }
 
 /// Cast a ray along the view diagonal through every pixel centre of a cell's hexagon and keep
-/// the face of `shape` it hits first.
-fn sprite(shape: BlockShape, k: i32) -> Sprite {
-    let lo = shape.min.map(|v| f64::from(v) / 16.0);
-    let hi = shape.max.map(|v| f64::from(v) / 16.0);
+/// the face of `shapes` (one box, or a stair's two) nearest the camera.
+fn sprite(shapes: &[BlockShape], k: i32) -> Sprite {
     let size = 4 * k;
     let mut faces: Vec<Option<Face>> = vec![None; (size * size) as usize];
     for py in 0..size {
@@ -128,19 +126,27 @@ fn sprite(shape: BlockShape, k: i32) -> Sprite {
             // sx = 2k (x - z), sy = k (x + z) - 2k y; the ray is p + t (1, 1, 1).
             let (a, b) = (sx / f64::from(2 * k), sy / f64::from(k));
             let p = [(a + b) / 2.0, 0.0, (b - a) / 2.0];
-            let enter = (0..3).map(|i| lo[i] - p[i]).fold(f64::MIN, f64::max);
-            let exits = [hi[0] - p[0], hi[1] - p[1], hi[2] - p[2]];
-            let exit = exits.iter().copied().fold(f64::MAX, f64::min);
-            if exit > enter {
-                // The camera is at t = +inf, so the visible point is where the ray leaves the
-                // box: the smallest exit, on the + face of that axis.
-                let face = if exits[1] <= exits[0] && exits[1] <= exits[2] {
-                    Face::Top
-                } else if exits[2] <= exits[0] {
-                    Face::Left
-                } else {
-                    Face::Right
-                };
+            let mut best: Option<(f64, Face)> = None;
+            for shape in shapes {
+                let lo = shape.min.map(|v| f64::from(v) / 16.0);
+                let hi = shape.max.map(|v| f64::from(v) / 16.0);
+                let enter = (0..3).map(|i| lo[i] - p[i]).fold(f64::MIN, f64::max);
+                let exits = [hi[0] - p[0], hi[1] - p[1], hi[2] - p[2]];
+                let exit = exits.iter().copied().fold(f64::MAX, f64::min);
+                if exit > enter && best.is_none_or(|(t, _)| exit > t) {
+                    // The camera is at t = +inf, so the visible point is where the ray leaves
+                    // the box: the smallest exit, on the + face of that axis.
+                    let face = if exits[1] <= exits[0] && exits[1] <= exits[2] {
+                        Face::Top
+                    } else if exits[2] <= exits[0] {
+                        Face::Left
+                    } else {
+                        Face::Right
+                    };
+                    best = Some((exit, face));
+                }
+            }
+            if let Some((_, face)) = best {
                 faces[(py * size + px) as usize] = Some(face);
             }
         }
@@ -315,7 +321,7 @@ pub fn oblique(
     }
     let mut img = Image::new(iw as u32, ih as u32, BACKGROUND);
     let mut palette = Palette::new(world);
-    let mut sprites: BTreeMap<BlockShape, Sprite> = BTreeMap::new();
+    let mut sprites: BTreeMap<(BlockShape, Option<BlockShape>), Sprite> = BTreeMap::new();
     let (lx, ly, lz) = (frame.lx, frame.ly, frame.lz);
     let inside = |x: i32, y: i32, z: i32| x < lx && y < ly && z < lz;
 
@@ -349,7 +355,12 @@ pub fn oblique(
                 }
                 palette.count(id, &look);
                 let shape = rotate_shape(look.shape, opts.facing);
-                let sprite = sprites.entry(shape).or_insert_with(|| sprite(shape, k));
+                let part = look.part.map(|p| rotate_shape(p, opts.facing));
+                let sprite = sprites.entry((shape, part)).or_insert_with(|| {
+                    let mut shapes = vec![shape];
+                    shapes.extend(part);
+                    sprite(&shapes, k)
+                });
                 let (cx, cy) = frame.screen([f64::from(x), f64::from(y), f64::from(z)]);
                 for &(dx, dy, face, edge) in &sprite.pixels {
                     let fi = match face {
@@ -421,7 +432,7 @@ mod tests {
     #[test]
     fn full_cube_sprite_is_a_hexagon_of_three_faces() {
         let k = 4;
-        let s = sprite(BlockShape::FULL, k);
+        let s = sprite(&[BlockShape::FULL], k);
         let count = |f: Face| s.pixels.iter().filter(|p| p.2 == f).count();
         // The top rhombus and the two side parallelograms each cover 4k^2 pixels.
         let n = (4 * k * k) as usize;
@@ -445,9 +456,9 @@ mod tests {
 
     #[test]
     fn smaller_shapes_cover_fewer_pixels() {
-        let full = sprite(BlockShape::FULL, 3).pixels.len();
-        let slab = sprite(BlockShape::SLAB_BOTTOM, 3).pixels.len();
-        let plant = sprite(BlockShape::PLANT, 3).pixels.len();
+        let full = sprite(&[BlockShape::FULL], 3).pixels.len();
+        let slab = sprite(&[BlockShape::SLAB_BOTTOM], 3).pixels.len();
+        let plant = sprite(&[BlockShape::PLANT], 3).pixels.len();
         assert!(full > slab && slab > plant && plant > 0);
     }
 
