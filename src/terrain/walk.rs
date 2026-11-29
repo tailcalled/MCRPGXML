@@ -37,6 +37,9 @@ pub fn solid(id: &str) -> bool {
         || id == "water"
         || id == "lily_pad"
         || id == "vine"
+        || id == "glow_lichen"
+        || id == "rail"
+        || id.ends_with("_rail")
         || id == "short_grass"
         || id == "tall_grass"
         || id == "fern"
@@ -90,8 +93,12 @@ struct Column {
 impl Column {
     fn read(s: &Shaped, world: &World, kinds: &mut Kinds, i: usize, barriers: bool) -> Column {
         let (x, z) = s.surface.xz(i);
-        let y0 = s.surface.v[i];
-        let top = y0.max(s.water.v[i]).max(s.deck.v[i]) + REACH_UP;
+        let top = s.surface.v[i].max(s.water.v[i]).max(s.deck.v[i]) + REACH_UP;
+        // Underground, from the carved floor up (the mountain's surface is above).
+        let y0 = match s.caves.at(i) {
+            Some(c) => c.floor.min(s.surface.v[i]),
+            None => s.surface.v[i],
+        };
         let n = (top - y0 + 1) as usize;
         let mut solid_v = Vec::with_capacity(n);
         let mut water_v = Vec::with_capacity(n);
@@ -152,7 +159,7 @@ fn flood(
     world: &World,
     start: (i32, i32),
     barriers: bool,
-    stop: impl Fn(usize) -> bool,
+    stop: impl Fn(usize, i32) -> bool,
     first_only: bool,
 ) -> Flood {
     let g = &s.surface;
@@ -163,7 +170,7 @@ fn flood(
     let cols: Vec<Column> = (0..n)
         .map(|i| {
             let near = s.strip.v[i] <= s.band_start.v[i] + BAND_WIDTH + 3.0;
-            if near || s.water.v[i] != NO_WATER {
+            if near || s.water.v[i] != NO_WATER || s.caves.at(i).is_some() {
                 Column::read(s, world, &mut kinds, i, barriers)
             } else {
                 // A column of ground only, nowhere to stand: the flood never enters it.
@@ -197,7 +204,7 @@ fn flood(
             count += 1;
         }
         high[i] = high[i].max(y);
-        if stop(i) {
+        if stop(i, y) {
             stops.push((i, k));
             if first_only {
                 break;
@@ -262,10 +269,14 @@ pub fn feet_at(t: &Terrain, world: &World, x: i32, z: i32) -> Option<i32> {
         .copied()
 }
 
-/// Whether a column is land past the band (where nobody may get to). Swimming out into open
-/// water beyond the band is allowed: its coasts there are too high to climb out onto.
-fn beyond(s: &Shaped, i: usize) -> bool {
-    s.strip.v[i] > s.band_start.v[i] + BAND_WIDTH && s.water.v[i] == NO_WATER
+/// Whether a place (feet at `y` on column `i`) is land past the band (where nobody may get
+/// to). Swimming out into open water beyond the band is allowed: its coasts there are too high
+/// to climb out onto. Underground, the carved space is part of the way (only the mountain
+/// over it is beyond).
+fn beyond(s: &Shaped, i: usize, y: i32) -> bool {
+    s.strip.v[i] > s.band_start.v[i] + BAND_WIDTH
+        && s.water.v[i] == NO_WATER
+        && s.caves.at(i).is_none_or(|c| y > c.top)
 }
 
 /// A way a player walks: feet positions `(x, y, z)`.
@@ -282,7 +293,7 @@ pub fn escape(
     barriers: bool,
 ) -> (Option<Way>, usize) {
     let s = t.shaped();
-    let f = flood(s, world, start, barriers, |i| beyond(s, i), true);
+    let f = flood(s, world, start, barriers, |i, y| beyond(s, i, y), true);
     let way = f.stops.first().map(|&end| {
         let mut way = Vec::new();
         let mut at = end;
@@ -300,13 +311,62 @@ pub fn escape(
     (way, f.count)
 }
 
+/// Whether a player could walk from `start` to some place on column `to`.
+pub fn reaches(t: &Terrain, world: &World, start: (i32, i32), to: (i32, i32)) -> bool {
+    let s = t.shaped();
+    let Some(target) = s.surface.idx(to.0, to.1) else {
+        return false;
+    };
+    let f = flood(s, world, start, true, |i, _| i == target, true);
+    !f.stops.is_empty()
+}
+
+/// Places on the ground over carved space (on the mountain over a tunnel) that a player could
+/// walk to from `start` (feet positions).
+pub fn over_caves(t: &Terrain, world: &World, start: (i32, i32)) -> Vec<(i32, i32, i32)> {
+    let s = t.shaped();
+    let over = |i: usize, y: i32| s.caves.at(i).is_some_and(|c| y > c.top + 1);
+    let f = flood(s, world, start, true, over, false);
+    f.stops
+        .iter()
+        .map(|&(i, k)| {
+            let (x, z) = s.surface.xz(i);
+            (x, f.stands[i][k], z)
+        })
+        .collect()
+}
+
+/// Where a player inside carved space (underground, from `start`) could step out of it:
+/// every place to stand outside the carved air reached directly from inside, as feet
+/// positions `(x, y, z)`. For an enclosed underground area these are only at its mouths.
+pub fn cave_exits(t: &Terrain, world: &World, start: (i32, i32)) -> Vec<(i32, i32, i32)> {
+    let s = t.shaped();
+    let outside = |i: usize, y: i32| !s.caves.at(i).is_some_and(|c| y > c.floor && y <= c.top);
+    let f = flood(s, world, start, true, outside, false);
+    f.stops
+        .iter()
+        .map(|&(i, k)| {
+            let (x, z) = s.surface.xz(i);
+            (x, f.stands[i][k], z)
+        })
+        .collect()
+}
+
 /// The barrier fallback, on the painted world: every dry column past the ring for its edge
 /// that a player could still reach from `start` gets invisible barriers from the ground to
 /// above anything a player stands on next to it. Returns how many columns it sealed.
 pub fn seal(s: &Shaped, world: &mut World, start: (i32, i32)) -> Result<usize, WorldError> {
-    let ring = |i: usize| -> bool {
+    let ring = |i: usize, y: i32| -> bool {
         let e: Edge = edge_of(&s.edges.v[i]);
-        s.strip.v[i] >= s.band_start.v[i] + SEAL_RING[e.index()] && s.water.v[i] == NO_WATER
+        let cave = s.caves.at(i);
+        if cave.is_some_and(|c| y <= c.top) {
+            return false;
+        }
+        // Over road inside a mountain (on the mountain, not in its tunnel): past its foot.
+        let over_tunnel =
+            s.caves.under_x(s.surface.xz(i).0) && (cave.is_some() || s.strip.v[i] >= 1.0);
+        (s.strip.v[i] >= s.band_start.v[i] + SEAL_RING[e.index()] || over_tunnel)
+            && s.water.v[i] == NO_WATER
     };
     let f = flood(s, world, start, true, ring, false);
     let g = &s.surface;

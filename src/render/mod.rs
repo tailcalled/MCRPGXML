@@ -214,7 +214,14 @@ pub fn standard_views(world: &World, overlays: &[Overlay]) -> Result<Views, Rend
 
 /// A close-up of the square of radius `r` around column `(x, z)` from all four corners
 /// (`look<k>_<facing>.png`), from a little below the lowest ground there to well above it.
-pub fn look_views(world: &World, k: usize, x: i32, z: i32, r: i32) -> Result<Views, RenderError> {
+pub fn look_views(
+    world: &World,
+    k: usize,
+    x: i32,
+    z: i32,
+    r: i32,
+    cut: Option<i32>,
+) -> Result<Views, RenderError> {
     let mut views = Views::default();
     // The highest and lowest tops of the columns there (sampled every other column).
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
@@ -231,6 +238,11 @@ pub fn look_views(world: &World, k: usize, x: i32, z: i32, r: i32) -> Result<Vie
     }
     if lo > hi {
         (lo, hi) = (world.min_y(), world.min_y() + 1);
+    }
+    // A cut-away: everything above `cut` left out (to see inside a mountain).
+    if let Some(c) = cut {
+        hi = c.max(world.min_y() + 1);
+        lo = lo.min(hi - 1);
     }
     let area = BlockBox::new(
         BlockPos::new(x - r, (lo - 4).max(world.min_y()), z - r),

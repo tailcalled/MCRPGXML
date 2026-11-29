@@ -28,7 +28,9 @@ building and village (`render::site_views`, up to 24): `site_NN_<name>_se.png`, 
 engine; `--ground hills` builds on rolling test ground, `--ground flat` on the flat stand-in.
 `--look X,Z,R` (repeatable) adds close-ups of the square of radius R around column (X, Z):
 `look<N>_se/sw/nw/ne.png` from the four corners and `look<N>_top.png` from above (for checking a
-spot of terrain, e.g. a bridge or a cliff foot; `render::look_views`).
+spot of terrain, e.g. a bridge or a cliff foot; `render::look_views`). `--cut Y` cuts those
+close-ups away above y = Y: a cross-section, so tunnels and halls inside a mountain show from
+above (a plan) and from the corners (the cut face is the rock at Y).
 
 ## Reading the pictures
 

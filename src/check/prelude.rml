@@ -45,6 +45,8 @@ enum Difficulty { peaceful, easy, normal, hard }
 enum Rarity { common, uncommon, rare, epic }
 enum SpawnTrigger { always, near }
 enum Edge { forest, cliffs, sea }   // what keeps players near the route: dense forest, mountains, or open sea
+// The walls of space carved underground: hewn rock, or dressed stone (`palette.wall`).
+enum Cave { natural, worked }
 // Buildings (docs/STRUCTURES.md).
 enum Roof { gable, steep, hip, shed, flat, cone, open }
 enum Outline { rect, round }
@@ -83,6 +85,9 @@ inherit property biome: Biome = "plains";
 // keeps players near the route beyond the playable strip.
 inherit property roughness: real = 0.3;
 inherit property edge: Edge = Edge.forest;
+// Underground (`<area underground>`): whether a carved space has rough rock walls or worked
+// ones (`palette.wall`, `palette.stone` overhead).
+inherit property cave: Cave = Cave.natural;
 inherit property palette.wall: Block = "oak_planks";
 inherit property palette.roof: Block = "oak_stairs";
 inherit property palette.post: Block = "oak_fence";
@@ -96,7 +101,9 @@ inherit property palette.path: Block = "dirt_path";
 // ===================== Native elements =====================
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Area | Quest] = []) -> Map;
-native component area(walls: Enclosure = Enclosure.open,
+// `underground`: the road runs through a tunnel inside a mountain, and what stands along it
+// gets carved space (docs/TERRAIN.md, "Underground").
+native component area(walls: Enclosure = Enclosure.open, underground: bool = false,
                       children: [Area | Site | Building | Prop | Entity | Quest] = []) -> Area;
 // A building (docs/STRUCTURES.md): its floors stacked (`<floor below>` for cellars), each
 // split into its rooms, a `<roof>` on top (gable without one), `<wing>`s against it; the

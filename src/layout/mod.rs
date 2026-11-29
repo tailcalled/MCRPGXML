@@ -404,6 +404,9 @@ pub(crate) struct Measurer<'c> {
     pub(super) late: Option<&'c mut LateBuild<'c>>,
     /// Inside `<stilts height=...>`: the buildings stand on posts this high.
     pub(super) stilts: Option<i32>,
+    /// Inside an `<area underground>`: its areas lay their things on the road (a tunnel runs
+    /// through them), side areas on their own side.
+    pub(super) underground: bool,
 }
 
 /// Runs a `build` at an attachment's mark: the box, and its diagnostics.
@@ -435,6 +438,7 @@ impl<'c> Measurer<'c> {
             second_pass: true,
             late: None,
             stilts: None,
+            underground: false,
         }
     }
 
@@ -536,8 +540,12 @@ impl<'c> Measurer<'c> {
                 vec![Item::container(inst, Thing::Container, kids)]
             }
             Kind::Native(n) if n == "area" || n == "map" => {
+                let before = self.underground;
+                self.underground |= route::is_underground(self, inst);
                 let kids = self.children_items(inst);
-                vec![self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))]
+                let item = self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids));
+                self.underground = before;
+                vec![item]
             }
             Kind::Native(n) => {
                 let layout = self
@@ -557,6 +565,10 @@ impl<'c> Measurer<'c> {
                 let kids = self.children_items(inst);
                 if kids.is_empty() {
                     return Vec::new();
+                }
+                if layout == "route" {
+                    // Its children along a road of its own, as in an area.
+                    return vec![self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))];
                 }
                 vec![self.two_pass(inst, kids, |m, kids| m.arrange(inst, &layout, kids))]
             }
@@ -905,8 +917,14 @@ impl<'c> Measurer<'c> {
             self.builds.extent(&inst.path),
         ) {
             for (&(x, y, z), b) in &bx.blocks {
-                if (0..=1).contains(&y) && crate::version::families::base(&b.block) != "air" {
+                if crate::version::families::base(&b.block) == "air" {
+                    continue;
+                }
+                if (0..=1).contains(&y) {
                     space.blocked.push((x - lo.0, z - lo.2));
+                } else if y >= 2 {
+                    // A beam overhead: only what is low enough stands under it.
+                    space.overhead.push((x - lo.0, y, z - lo.2));
                 }
             }
         }

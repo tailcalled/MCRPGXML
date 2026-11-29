@@ -301,7 +301,7 @@ Every container has a **`layout`** attribute, with a default that suits the elem
 
 | Layout | Places children... | Default for |
 |---|---|---|
-| `route` | in order along a winding path, each `side="left\|right\|on\|across"` | `<map>`, `<area>` |
+| `route` | in order along a winding path, each `side="left\|right\|on\|across"` | `<map>`, `<area>`, `<group layout="route">` |
 | `cluster` | packed around the first child, biggest first, with generated streets | `<village>` (a standard component around `<area layout="cluster">`) |
 | `stack` | on top of each other | buildings (their `<floor>` children) |
 | `split` | by dividing the footprint by `weight` | `<floor>` (its rooms) |

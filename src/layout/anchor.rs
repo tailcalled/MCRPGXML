@@ -36,6 +36,9 @@ pub struct Space {
     pub keep: Vec<(i32, i32)>,
     /// Doors: the door cell (in the wall, usually just outside the space) and the cell inside.
     pub doors: Vec<((i32, i32), (i32, i32))>,
+    /// Blocks overhead `(x, y, z)` (a beam, a lintel): something taller than `y` can't stand
+    /// under them.
+    pub overhead: Vec<(i32, i32, i32)>,
 }
 
 impl Space {
@@ -265,9 +268,25 @@ pub(super) fn anchor<'t>(
             }
         }
         let mut done = false;
-        for &(x, z, t) in cands.iter().take(MAX_TRIES) {
+        // Clear of the beams overhead if it can be; if not, the build's beams give way to it
+        // (realize leaves out a build's blocks overhead inside what is anchored in it).
+        let tries = cands.iter().take(MAX_TRIES);
+        for (strict, &(x, z, t)) in tries
+            .clone()
+            .map(|c| (true, c))
+            .chain(tries.map(|c| (false, c)))
+        {
+            if done {
+                break;
+            }
             let (w, d) = t.size(item.size.w, item.size.d);
-            if !grid.fits(x, z, w, d)
+            let top = item.y0 + item.size.h;
+            let under_beam = strict
+                && space.overhead.iter().any(|&(ox, oy, oz)| {
+                    oy < top && ox >= x && ox < x + w && oz >= z && oz < z + d
+                });
+            if under_beam
+                || !grid.fits(x, z, w, d)
                 || keep
                     .iter()
                     .any(|&(kx, kz)| kx >= x && kx < x + w && kz >= z && kz < z + d)

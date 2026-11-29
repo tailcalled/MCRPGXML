@@ -132,6 +132,26 @@ pub fn namespace(name: &str) -> String {
     if s.is_empty() { "map".into() } else { s }
 }
 
+/// For every `build` with things anchored in it (`<group layout="anchor">`: a tunnel's
+/// frames round what stands in it), the boxes of those things, by the build's path.
+fn anchored_in_builds(root: &Placed<'_>) -> BTreeMap<Path, Vec<(BlockPos, BlockPos)>> {
+    let mut out: BTreeMap<Path, Vec<(BlockPos, BlockPos)>> = BTreeMap::new();
+    for p in root.walk() {
+        for b in p.children.iter().filter(|c| c.thing == Thing::Built) {
+            for c in p
+                .children
+                .iter()
+                .filter(|c| c.at_owner.as_ref() == Some(&b.path))
+            {
+                out.entry(b.path.clone())
+                    .or_default()
+                    .push((c.min, c.max()));
+            }
+        }
+    }
+    out
+}
+
 struct Realizer<'c> {
     world: World,
     ground: &'c dyn Ground,
@@ -142,6 +162,9 @@ struct Realizer<'c> {
     drawn: Vec<Drawn>,
     marks: BTreeMap<(Path, String), BlockPos>,
     diags: Vec<Diagnostic>,
+    /// What stands anchored in each `build` (by the build's path): boxes its own blocks
+    /// overhead give way to.
+    clear: BTreeMap<Path, Vec<(BlockPos, BlockPos)>>,
     /// The map element (for errors about generated things).
     root_span: crate::syntax::source::Span,
     /// Extra tags on the entities of elements, by path (from the scripts).
@@ -202,6 +225,7 @@ pub fn realize_with(
         drawn: Vec::new(),
         marks: BTreeMap::new(),
         diags: Vec::new(),
+        clear: anchored_in_builds(&layout.root),
         root_span: map.span,
         entity_tags,
         riders,
@@ -482,11 +506,22 @@ impl Realizer<'_> {
             p.min.offset(cx, y - lo.1, cz)
         };
         let mut top: Option<(BlockPos, BlockState)> = None;
+        let clear = self.clear.get(&p.path).cloned().unwrap_or_default();
         for (&pos, b) in &bx.blocks {
             match BlockState::parse(&b.block) {
                 Ok(state) => {
                     let state = rotate(&state, turn);
                     let w = at(pos);
+                    // Overhead (a beam, a lintel), the build gives way to what stands in it.
+                    if pos.1 >= 2
+                        && clear.iter().any(|(a, c)| {
+                            (a.x..=c.x).contains(&w.x)
+                                && (a.y..=c.y).contains(&w.y)
+                                && (a.z..=c.z).contains(&w.z)
+                        })
+                    {
+                        continue;
+                    }
                     self.set(p.inst, w, &state);
                     if top.as_ref().is_none_or(|(t, _)| w.y > t.y) {
                         top = Some((w, state));

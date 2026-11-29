@@ -85,8 +85,6 @@ it came from. Remove items when they're done (the commit message says so).
   templates placed with `/place template` when the state flips (`docs/research/rpg-runtime.md` §4).
 
 ## Terrain
-- Underground areas (the Underdelve): 3D carving for tunnels and halls inside the mountain,
-  `<area underground>` (TERRAIN.md "not done").
 
 ## Lamplighter example content
 - **The economy** (user: you can't afford food once you've bought sword and shield; Nell's

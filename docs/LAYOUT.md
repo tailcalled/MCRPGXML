@@ -329,7 +329,8 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 
 ## Limits (v0)
 
-- `underground`, `approach` and `path` are ignored (the terrain's limits: docs/TERRAIN.md).
+- `approach` and `path` are ignored (the terrain's limits: docs/TERRAIN.md). `underground`
+  puts everything on the road (docs/TERRAIN.md, "Underground").
 - Turns only in quarter steps, and areas never turn. A thing facing a spot keeps the turn
   decided before its container's second pass, so it may face slightly off the spot.
 - Nested areas sit beside the road like any other child; nothing connects them (no side path).

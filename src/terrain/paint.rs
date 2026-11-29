@@ -491,6 +491,8 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             )?;
         }
     }
+    // Underground: tunnels, rooms and passages carved out of the mountain.
+    carve(s, world, &b, &road_blocks)?;
     // Bridge rails join each other and the solid blocks beside them.
     for i in 0..w * d {
         if s.deck.v[i] != NO_WATER && s.road.v[i] != 1 {
@@ -616,6 +618,134 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         super::walk::seal(s, world, (x, z))?;
     }
     Ok(())
+}
+
+/// Carves what is underground (`cave.rs`): air over each carved floor, the road on the
+/// tunnel's floor (a slab on a half step), hewn walls and vault in a mix of stones with glow
+/// lichen here and there, and dressed walls (`palette.wall`) and vault (`palette.stone`) where
+/// a site asked for them. The rock just over the air is stone (no subsoil in a ceiling).
+fn carve(
+    s: &Shaped,
+    world: &mut World,
+    b: &Blocks,
+    road_blocks: &[(BlockId, BlockId)],
+) -> Result<(), WorldError> {
+    let caves = &s.caves;
+    if caves.stretches.is_empty() {
+        return Ok(());
+    }
+    let g = &caves.cells;
+    let mut styles = Vec::new();
+    for (wall, ceiling) in &caves.styles {
+        let w = world.block_str(wall).unwrap_or(b.stone);
+        let c = world.block_str(ceiling).unwrap_or(w);
+        styles.push((w, c));
+    }
+    let cobble = world.block_str("cobblestone")?;
+    let mossy = world.block_str("mossy_cobblestone")?;
+    let rocks = [
+        b.stone, b.stone, b.stone, b.andesite, b.andesite, b.tuff, cobble, mossy,
+    ];
+    // Lichen on the face toward each neighbour: north, south, west, east.
+    let lichen = [
+        world.block_str("glow_lichen[north=true]")?,
+        world.block_str("glow_lichen[south=true]")?,
+        world.block_str("glow_lichen[west=true]")?,
+        world.block_str("glow_lichen[east=true]")?,
+    ];
+    let k = noise::sub(s.seed, "cave-paint");
+    let hash3 = |salt: u64, x: i32, y: i32, z: i32| -> u64 {
+        noise::hash(
+            k ^ salt ^ (y as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            x,
+            z,
+        )
+    };
+    let rock_at = |x: i32, y: i32, z: i32| rocks[(hash3(1, x, y, z) % rocks.len() as u64) as usize];
+    // Air, floors and the road.
+    for i in 0..g.v.len() {
+        let c = g.v[i];
+        if !c.carved() {
+            continue;
+        }
+        let (x, z) = g.xz(i);
+        for y in c.top + 1..(c.top + 4).min(s.surface.v[i]) {
+            world.set_block(BlockPos::new(x, y, z), b.stone)?;
+        }
+        world.fill(
+            BlockBox::new(BlockPos::new(x, c.floor + 1, z), BlockPos::new(x, c.top, z)),
+            BlockId::AIR,
+        )?;
+        let floor = if c.road {
+            let (a, _, _) = s.area_blend.v[i];
+            let (top, slab) = road_blocks
+                .get(a as usize)
+                .copied()
+                .unwrap_or((b.gravel, b.stone));
+            if c.slab {
+                world.set_block(BlockPos::new(x, c.floor + 1, z), slab)?;
+            }
+            top
+        } else if c.style > 0 {
+            styles[c.style as usize - 1].1
+        } else {
+            match hash3(2, x, c.floor, z) % 6 {
+                0 | 1 => b.gravel,
+                2 => cobble,
+                _ => rock_at(x, c.floor, z),
+            }
+        };
+        world.set_block(BlockPos::new(x, c.floor, z), floor)?;
+    }
+    // Walls and vaults.
+    for i in 0..g.v.len() {
+        let c = g.v[i];
+        if !c.carved() {
+            continue;
+        }
+        let (x, z) = g.xz(i);
+        let dressed = (c.style > 0).then(|| styles[c.style as usize - 1]);
+        for (dir, (dx, dz)) in [(0, -1), (0, 1), (-1, 0), (1, 0)].into_iter().enumerate() {
+            let (nx, nz) = (x + dx, z + dz);
+            let n = g.get(nx, nz).unwrap_or(super::cave::Cell::NONE);
+            for y in c.floor + 1..=c.top {
+                if n.carved() && y > n.floor && y <= n.top {
+                    continue;
+                }
+                let p = BlockPos::new(nx, y, nz);
+                // Only rock is dressed: open air at a mouth stays open.
+                if !rock(world, p) {
+                    continue;
+                }
+                match dressed {
+                    Some((wall, _)) => world.set_block(p, wall)?,
+                    None => {
+                        world.set_block(p, rock_at(nx, y, nz))?;
+                        if y > c.floor + 1 && hash3(3, x * 4 + dir as i32, y, z) % 40 == 0 {
+                            world.set_block(BlockPos::new(x, y, z), lichen[dir])?;
+                        }
+                    }
+                }
+            }
+        }
+        let over = BlockPos::new(x, c.top + 1, z);
+        if !rock(world, over) {
+            continue;
+        }
+        match dressed {
+            Some((_, ceiling)) => world.set_block(over, ceiling)?,
+            None => world.set_block(over, rock_at(x, c.top + 1, z))?,
+        }
+    }
+    Ok(())
+}
+
+/// Whether a block is solid ground (not air, water or a plant).
+fn rock(world: &World, p: BlockPos) -> bool {
+    let b = world.get_block(p);
+    b != BlockId::AIR
+        && super::walk::solid(world.block_state(b).id())
+        && !world.block_state(b).id().ends_with("water")
 }
 
 fn near_kind(s: &Shaped, x: i32, z: i32) -> WaterKind {
