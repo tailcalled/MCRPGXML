@@ -92,6 +92,14 @@ it came from. Remove items when they're done (the commit message says so).
 ## Terrain
 
 ## Lamplighter example content
+- **Lighting a shrine must be obvious** (user: the soul-lantern → lantern change is barely
+  noticeable, the lanterns are out of sight): braziers or campfires round the plaza going from cold
+  to lit, light, a flame burst. **The gloom lifting must be seen:** the murk tangles are before the
+  shrine, so a player hurrying on misses them. Put them around and beyond the shrine, in view
+  after lighting, and add a visible wave (particles spreading out from the shrine).
+- **A debug build** (proposed): `rmlc build --debug` adds a debug book: teleport to each area and key
+  spot (lamp room, hall, shrines), show quest steps and state, force events (wake the Warden, drain
+  the hall). Play-testing then doesn't need climbing towers in creative mode.
 - **The economy** (user: you can't afford food once you've bought sword and shield; Nell's
   glowcap trades need backtracking): a few emeralds in chests along the road, small emerald
   rewards (each lit wayshrine, Hesper's lens quest), Nell's bread cheap (about 3 for 1 emerald).
