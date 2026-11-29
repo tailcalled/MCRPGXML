@@ -848,3 +848,13 @@ docs/SCRIPT.md "Optional values", docs/GRAMMAR.md):
 - A `<spawner>`'s children are its slots: one mob per child, re-summoned in its slot, keeping the
   child's compile-time random picks. `count` goes away; several mobs are a `{% for %}` inside it.
 
+2026-11-29, optional values follow-up (user):
+- `player` stays optional after a wait (as implemented): a player leaving mid-dialogue and missing
+  an item is a map bug the author must face (give before the dialogue, `party.give`, or
+  `player?.give` with a fallback).
+- No cross-component "player may be none" analysis. Inside a `pub fn` or a custom-event handler
+  (caller unknown) the implicit `player` is optional; a function that needs a player takes one as a
+  parameter (`pub fn give_lantern(p: Player)`, called `give_lantern(player)` or `(player?)`), so the
+  requirement is local and checked at each call site. (**Not yet applied.**)
+- `!` on a `bool?` stays an error (`!(by.alive ?? false)`).
+
