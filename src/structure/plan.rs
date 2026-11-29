@@ -3,7 +3,11 @@
 //! about blocks. [`super::shell`] draws it.
 //!
 //! Vertical frame: y 0 is the ground floor's **stand level** (where people's feet are); the
-//! ground floor's slab is y -1. Floor `i` stands at `i * story`, its slab at `i * story - 1`.
+//! ground floor's slab is y -1. Floor `i` (counted from the deepest cellar) stands at
+//! [`Plan::floor_y`]: cellars below 0, the ground floor at 0, each floor above `story` higher.
+//!
+//! A building with wings is one plan per body, all in the same frame: the main body's plan
+//! holds its wings' ([`Plan::wings`]), each sharing a wall with it ([`Plan::shared`]).
 
 use super::Dir;
 use super::brush::RoofShape;
@@ -36,6 +40,29 @@ impl Rect {
     pub fn cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
         (self.z0..=self.z1).flat_map(move |z| (self.x0..=self.x1).map(move |x| (x, z)))
     }
+    pub fn shift(&self, dx: i32, dz: i32) -> Rect {
+        Rect::new(self.x0 + dx, self.z0 + dz, self.x1 + dx, self.z1 + dz)
+    }
+    /// The smallest rectangle holding both.
+    pub fn union(&self, o: &Rect) -> Rect {
+        Rect::new(
+            self.x0.min(o.x0),
+            self.z0.min(o.z0),
+            self.x1.max(o.x1),
+            self.z1.max(o.z1),
+        )
+    }
+    /// The rectangle grown by `n` on side `d` only.
+    pub fn grow_side(&self, d: Dir, n: i32) -> Rect {
+        let mut r = *self;
+        match d {
+            Dir::North => r.z0 -= n,
+            Dir::South => r.z1 += n,
+            Dir::West => r.x0 -= n,
+            Dir::East => r.x1 += n,
+        }
+        r
+    }
 }
 
 /// The ground plan's outline.
@@ -53,39 +80,129 @@ pub enum Foundation {
     Auto,
     /// Always a solid plinth, stepping down the slope.
     Plinth,
-    /// Always on posts (wet or steep ground).
+    /// Always on posts (wet or steep ground): `<stilts>`.
     Stilts,
+}
+
+/// What the outer walls are made of (`<building walls=...>`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WallLook {
+    /// Picked per building from its path: plain, a stone ground floor (or base), or timber.
+    Auto,
+    Plain,
+    /// Timber framing: frame posts every few blocks.
+    Timber,
+    /// All of the palette's stone.
+    Stone,
+    /// A stone ground floor (or base course) under the palette's walls.
+    StoneBase,
+}
+
+impl WallLook {
+    pub fn parse(s: &str) -> Option<WallLook> {
+        Some(match s {
+            "auto" => WallLook::Auto,
+            "plain" => WallLook::Plain,
+            "timber" => WallLook::Timber,
+            "stone" => WallLook::Stone,
+            "stone_base" => WallLook::StoneBase,
+            _ => return None,
+        })
+    }
+}
+
+/// The windows' shape (`<building windows=...>`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowLook {
+    /// A pane or two high, at irregular spacing.
+    Plain,
+    /// Tall lancets under a pointed head, evenly spaced (chapels).
+    Arched,
+    /// Narrow slits, few (towers, keeps).
+    Slit,
+}
+
+impl WindowLook {
+    pub fn parse(s: &str) -> Option<WindowLook> {
+        Some(match s {
+            "plain" => WindowLook::Plain,
+            "arched" => WindowLook::Arched,
+            "slit" => WindowLook::Slit,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StairKind {
-    /// Stairs along the walls of a room, turning at its corners (a spiral in a round tower).
+    /// Stairs along the walls of a room, landings at the corners (round a round tower).
     Flight,
     /// A ladder against a wall.
     Ladder,
 }
 
-/// The way up from floor `from` to the one above.
+/// The way up from floor `from` to the one above (`from + 1`; for the top floor, the attic).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Stair {
     pub from: usize,
     pub kind: StairKind,
-    /// The cell you step on it from (floor `from`).
+    /// The cell you step on it from (floor `from`); the first step is straight ahead.
     pub approach: (i32, i32),
-    /// The steps, one block up each (a flight: `story` of them; a ladder: its one cell).
+    /// The cells of the flight in order. A cell where the flight turns is a landing (a full
+    /// block level with the step before); every other cell is a step one block up. A flight
+    /// has `story` steps (a ladder: its one cell).
     pub steps: Vec<(i32, i32)>,
-    /// The cell you step off onto (floor `from + 1`).
+    /// The cell you step off onto (floor `from + 1`), straight ahead of the last step.
     pub landing: (i32, i32),
     /// A ladder's wall side (it hangs on the wall that way).
     pub wall: Dir,
 }
 
 impl Stair {
-    /// The cells of the floor above that are open (the hole the flight comes up through).
-    pub fn holes(&self) -> Vec<(i32, i32)> {
+    /// Whether cell `k` of the flight is a landing (the flight turns there).
+    pub fn is_landing(&self, k: usize) -> bool {
+        if self.kind == StairKind::Ladder {
+            return false;
+        }
+        let prev = if k == 0 {
+            self.approach
+        } else {
+            self.steps[k - 1]
+        };
+        let next = self.steps.get(k + 1).copied().unwrap_or(self.landing);
+        let c = self.steps[k];
+        (c.0 - prev.0, c.1 - prev.1) != (next.0 - c.0, next.1 - c.1)
+    }
+
+    /// The height of each cell's walking surface above the lower floor's stand level, and
+    /// the direction a step faces (None for a landing).
+    pub fn rises(&self) -> Vec<(i32, Option<Dir>)> {
+        let mut h = 0;
+        let mut out = Vec::with_capacity(self.steps.len());
+        for (k, &c) in self.steps.iter().enumerate() {
+            if self.is_landing(k) {
+                out.push((h, None));
+            } else {
+                h += 1;
+                let next = self.steps.get(k + 1).copied().unwrap_or(self.landing);
+                out.push((h, Dir::of_step(next.0 - c.0, next.1 - c.1)));
+            }
+        }
+        out
+    }
+
+    /// The cells of the floor above that are open: there people's heads would reach the
+    /// slab (`story` is the floor-to-floor height; the last step stands in the slab itself).
+    pub fn holes(&self, story: i32) -> Vec<(i32, i32)> {
         match self.kind {
             StairKind::Ladder => self.steps.clone(),
-            StairKind::Flight => self.steps[..self.steps.len().saturating_sub(1)].to_vec(),
+            StairKind::Flight => self
+                .steps
+                .iter()
+                .zip(self.rises())
+                .filter(|(_, (h, _))| *h >= story - 2 && *h < story)
+                .map(|(c, _)| *c)
+                .collect(),
         }
     }
 }
@@ -100,6 +217,17 @@ pub struct Door {
     pub exterior: bool,
 }
 
+/// A window, decided by layout so attachments can stand at it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Window {
+    /// The wall cell.
+    pub x: i32,
+    pub z: i32,
+    pub floor: usize,
+    /// Out of the building.
+    pub dir: Dir,
+}
+
 /// One floor of the plan.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FloorPlan {
@@ -110,32 +238,51 @@ pub struct FloorPlan {
     pub doors: Vec<Door>,
     /// Walls left open (posts and a rail): a lamp room.
     pub open_sides: bool,
-    /// A balcony ring outside the walls, with a rail.
-    pub gallery: bool,
 }
 
-/// The building's plan.
+/// An attachment's blocks placed at one mark (docs/STRUCTURES.md, "Attachments"), already in
+/// the building's frame. The shell draws them after itself, only where it left nothing.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Attached {
+    pub blocks: Vec<((i32, i32, i32), String)>,
+    /// Columns down to the ground: `(x, z)`, top y, block.
+    pub footings: Vec<((i32, i32), i32, String)>,
+    pub signs: Vec<((i32, i32, i32), Vec<String>)>,
+}
+
+/// The building's plan (or one wing's).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Plan {
-    /// The whole footprint (the body, its eaves and the front steps), `w` x `d`.
+    /// The whole footprint (bodies, eaves, attachments and the front steps), `w` x `d`.
     pub size: (i32, i32),
     /// The walls' outer rectangle (for a round tower, the circle's bounding square).
     pub body: Rect,
     pub shape: Shape,
     /// Floor-to-floor height: the slab plus `story - 1` blocks of room.
     pub story: i32,
+    /// Floors from the deepest cellar up.
     pub floors: Vec<FloorPlan>,
+    /// How many of `floors` are cellars (below the ground floor).
+    pub cellars: usize,
     pub stairs: Vec<Stair>,
     pub roof: RoofShape,
+    /// Rooms under the roof, on the top plate.
+    pub attic: Option<FloorPlan>,
     pub overhang: i32,
     pub foundation: Foundation,
-    /// Extra height above the ground (stilt huts).
+    /// Extra height above the ground (on stilts).
     pub lift: i32,
-    pub chimney: bool,
-    /// A lean-to shed against this side wall (east or west).
-    pub lean_to: Option<Dir>,
+    pub walls: WallLook,
+    pub window_look: WindowLook,
+    pub windows: Vec<Window>,
     pub sign: Option<String>,
-    /// A key for the building's own randomness (windows, wear), from its tree path.
+    /// A wing's side towards the main body: it shares that wall (no eaves, windows or
+    /// outside doors there).
+    pub shared: Option<Dir>,
+    /// The wings, in the same frame.
+    pub wings: Vec<Plan>,
+    pub attached: Vec<Attached>,
+    /// A key for the building's own randomness (wear, characters), from its tree path.
     pub key: u64,
 }
 
@@ -170,13 +317,122 @@ impl Plan {
         self.in_body(x, z) && !self.is_outer_wall(x, z)
     }
 
-    /// The standing y of floor `i`.
+    /// The standing y of floor `i` (counted from the deepest cellar).
     pub fn floor_y(&self, i: usize) -> i32 {
-        i as i32 * self.story
+        (i as i32 - self.cellars as i32) * self.story
     }
 
-    /// The top of the walls (the row the roof rests on).
+    /// Floors at or above the ground.
+    pub fn above(&self) -> usize {
+        self.floors.len().saturating_sub(self.cellars).max(1)
+    }
+
+    /// The top of the walls (the row the roof rests on, and the attic stands on).
     pub fn wall_top(&self) -> i32 {
-        self.floors.len().max(1) as i32 * self.story - 1
+        self.above() as i32 * self.story - 1
+    }
+
+    /// The floor plan of level `i`, where `floors.len()` is the attic.
+    pub fn level(&self, i: usize) -> Option<&FloorPlan> {
+        if i == self.floors.len() {
+            self.attic.as_ref()
+        } else {
+            self.floors.get(i)
+        }
+    }
+
+    /// The standing y of level `i` (the attic stands on the top plate).
+    pub fn level_y(&self, i: usize) -> i32 {
+        if i >= self.floors.len() {
+            self.wall_top() + 1
+        } else {
+            self.floor_y(i)
+        }
+    }
+
+    /// The roof's eaves: the body grown by the overhang (not on a wing's shared side).
+    pub fn eaves(&self) -> Rect {
+        let ov = if self.roof.overhangs() {
+            self.overhang.max(0)
+        } else {
+            0
+        };
+        let mut r = self.body.grow(ov);
+        if let Some(s) = self.shared {
+            r = r.grow_side(s, -ov);
+        }
+        r
+    }
+
+    /// Whether the ridge runs along x (gable roofs: along the longer side, or away from the
+    /// main body for a wing).
+    pub fn ridge_x(&self) -> bool {
+        match self.shared {
+            Some(Dir::East | Dir::West) => true,
+            Some(_) => false,
+            None => self.body.w() >= self.body.d(),
+        }
+    }
+
+    /// The lowest course of the roof.
+    pub fn roof_base(&self) -> i32 {
+        let top = self.wall_top();
+        if self.roof == RoofShape::Flat || !self.roof.overhangs() {
+            top + 1
+        } else {
+            top + 1 - self.overhang.max(0)
+        }
+    }
+
+    /// Moves everything by `(dx, dz)` (the footprint's size stays).
+    pub fn shift(&mut self, dx: i32, dz: i32) {
+        let c = |(x, z): (i32, i32)| (x + dx, z + dz);
+        self.body = self.body.shift(dx, dz);
+        let floor = |f: &mut FloorPlan| {
+            for r in &mut f.rooms {
+                *r = r.shift(dx, dz);
+            }
+            for w in &mut f.walls {
+                *w = c(*w);
+            }
+            for d in &mut f.doors {
+                d.x += dx;
+                d.z += dz;
+            }
+        };
+        self.floors.iter_mut().for_each(floor);
+        if let Some(a) = &mut self.attic {
+            floor(a);
+        }
+        for s in &mut self.stairs {
+            s.approach = c(s.approach);
+            s.landing = c(s.landing);
+            for st in &mut s.steps {
+                *st = c(*st);
+            }
+        }
+        for w in &mut self.windows {
+            w.x += dx;
+            w.z += dz;
+        }
+        for a in &mut self.attached {
+            for (p, _) in &mut a.blocks {
+                *p = (p.0 + dx, p.1, p.2 + dz);
+            }
+            for (p, _, _) in &mut a.footings {
+                *p = c(*p);
+            }
+            for (p, _) in &mut a.signs {
+                *p = (p.0 + dx, p.1, p.2 + dz);
+            }
+        }
+        for w in &mut self.wings {
+            w.shift(dx, dz);
+        }
+    }
+
+    /// The main body and every wing.
+    pub fn bodies(&self) -> Vec<&Plan> {
+        std::iter::once(self).chain(self.wings.iter()).collect()
     }
 }

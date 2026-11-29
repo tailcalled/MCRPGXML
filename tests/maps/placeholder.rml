@@ -1,0 +1,9 @@
+// A map using a component nobody has defined: it builds, and the undefined component is drawn as
+// a marker with a sign naming it (tests/build_examples.rs).
+component placeholder_map() {
+    <map title="Placeholder">
+        <area length={20}>
+            <wishing_well side="left"/>
+        </area>
+    </map>
+}

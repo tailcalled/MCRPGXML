@@ -1,7 +1,7 @@
 //! Brushes, block-state fix-ups, styles and the shell, with hand-worked reference values.
 
 use super::brush::{self, RoofShape};
-use super::plan::{Door, FloorPlan, Foundation, Plan, Rect, Shape};
+use super::plan::{Attached, Door, FloorPlan, Foundation, Plan, Rect, Shape, WallLook, WindowLook};
 use super::*;
 use crate::version::registries::RegistryKind;
 
@@ -234,16 +234,21 @@ fn cottage() -> Plan {
                 },
             ],
             open_sides: false,
-            gallery: false,
         }],
+        cellars: 0,
         stairs: Vec::new(),
         roof: RoofShape::Gable,
+        attic: None,
         overhang: 1,
         foundation: Foundation::Auto,
         lift: 0,
-        chimney: true,
-        lean_to: Some(Dir::East),
+        walls: WallLook::Auto,
+        window_look: WindowLook::Plain,
+        windows: Vec::new(),
         sign: Some("The Bell".into()),
+        shared: None,
+        wings: Vec::new(),
+        attached: Vec::new(),
         key: 7,
     }
 }
@@ -251,7 +256,6 @@ fn cottage() -> Plan {
 #[test]
 fn the_shell_stands_on_the_ground_with_its_doors_and_roof() {
     let plan = Plan {
-        lean_to: None,
         size: (11, 12),
         ..cottage()
     };
@@ -300,32 +304,39 @@ fn the_shell_stands_on_the_ground_with_its_doors_and_roof() {
 }
 
 #[test]
-fn lean_to_and_stilts() {
+fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
     let s = Style::default();
+    // An attachment against the east wall: a post in the wall itself (the shell wins), and a
+    // column outside it with a footing down to the ground.
     let plan = Plan {
         size: (14, 12),
+        attached: vec![Attached {
+            blocks: vec![
+                ((9, 0, 6), "gold_block".into()),
+                ((10, 1, 6), "gold_block".into()),
+            ],
+            footings: vec![((10, 6), 1, "gold_block".into())],
+            signs: Vec::new(),
+        }],
         ..cottage()
     };
-    let d = shell::draw(&plan, &s, &|_, _| 0, &key());
+    let d = shell::draw(&plan, &s, &|_, _| -3, &key());
     all_real(&d.blocks);
-    // The lean-to's roof steps down away from the house, east of the east wall (x 9).
-    let roofs: Vec<i32> = (10..=12)
-        .map(|x| {
-            (0..6)
-                .rev()
-                .find(|&y| {
-                    d.blocks
-                        .get((x, y, 6))
-                        .is_some_and(|s| s.contains("stairs"))
-                })
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(roofs, [3, 2, 1]);
+    assert_ne!(
+        d.blocks.get((9, 0, 6)),
+        Some("gold_block"),
+        "the shell wins"
+    );
+    for y in -4..=1 {
+        assert_eq!(
+            d.blocks.get((10, y, 6)),
+            Some("gold_block"),
+            "the footing at {y}"
+        );
+    }
     // On stilts: posts down to the ground, open between them.
     let plan = Plan {
         foundation: Foundation::Stilts,
-        lean_to: None,
         size: (11, 12),
         ..cottage()
     };
@@ -387,4 +398,39 @@ fn pseudo_angles_go_round_clockwise() {
         [0, u / 2, u, 3 * u / 2, 2 * u, 5 * u / 2, 3 * u, 7 * u / 2]
     );
     assert!(a.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
+fn sign_text_wraps_to_the_sign_and_loses_nothing() {
+    use super::shell::{SIGN_WIDTH, sign_lines, text_width, wrap_sign};
+    // The notice that lost "road." in the play-test.
+    let text = "MISSING: Lamplighter O. Hale. Last seen on the east road.";
+    let lines = wrap_sign(text);
+    assert!(
+        lines.iter().all(|l| text_width(l) <= SIGN_WIDTH),
+        "{lines:?}"
+    );
+    assert_eq!(lines.join(" "), text, "every word kept, in order");
+    assert!(lines.len() <= 4, "narrow letters fit more: {lines:?}");
+    // A word longer than a line is broken; a long text is cut at four lines on one sign.
+    let long = "Supercalifragilisticexpialidocious";
+    assert!(wrap_sign(long).iter().all(|l| text_width(l) <= SIGN_WIDTH));
+    assert_eq!(wrap_sign(long).concat(), long);
+    assert_eq!(sign_lines(&"word ".repeat(40)).len(), 4);
+}
+
+#[test]
+fn dyed_blocks_change_colour_and_keep_their_state() {
+    use crate::version::families::dyed;
+    assert_eq!(
+        dyed("red_bed[facing=south,part=foot]", "light_blue"),
+        "light_blue_bed[facing=south,part=foot]"
+    );
+    assert_eq!(
+        dyed("candle[candles=2,lit=true]", "red"),
+        "red_candle[candles=2,lit=true]"
+    );
+    assert_eq!(dyed("light_gray_wool", "gray"), "gray_wool");
+    // Not a dyed block: as it is.
+    assert_eq!(dyed("stone", "red"), "stone");
 }

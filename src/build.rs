@@ -36,6 +36,25 @@ pub struct Builds {
     /// than the initial box's.
     pub reserved: BTreeMap<Path, (BoxPos, BoxPos)>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The shuffle bags after the stage, for the builds layout runs later (attachments at a
+    /// building's marks: [`attachment_builder`]).
+    pub bags: Option<Bags>,
+}
+
+/// Runs attachments' builds during layout, at their marks (`box.size`, `box.height`...),
+/// drawing on from the build stage's bags.
+pub fn attachment_builder<'a>(
+    checked: &'a Checked,
+    builds: &Builds,
+    initial: &'a Initial,
+) -> impl FnMut(
+    &Instance,
+    crate::expand::interp::MarkCx,
+) -> (crate::expand::interp::BuildBox, Vec<Diagnostic>)
++ 'a {
+    let bags = builds.bags.clone().unwrap_or_else(|| Bags::new(checked, 0));
+    let mut builder = Builder::with_bags(checked, bags);
+    move |inst, mark| builder.run_at(inst, &|r: &Read| initial.lookup(r), mark)
 }
 
 impl Builds {
@@ -85,6 +104,7 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
         // Reverse, so builds run (and report) in tree order.
         stack.extend(n.children.iter().rev());
     }
+    out.bags = Some(builder.snapshot());
     out
 }
 

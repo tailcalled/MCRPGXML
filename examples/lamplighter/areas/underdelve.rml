@@ -16,11 +16,13 @@ component underdelve() {
 
         <tunnel_mouth style={abandoned}>
             <carved_face/>
-            <journal_page n={3} at="floor">
-                "The dwarves dammed the sea out of the valley once. "
-                "Then the dam broke, and the old town drowned. "
-                "They built the beacon on Gull's Tooth to watch over the graves. I never knew that."
-            </journal_page>
+            <pickup at="floor">
+                <journal_page n={3}>
+                    "The dwarves dammed the sea out of the valley once. "
+                    "Then the dam broke, and the old town drowned. "
+                    "They built the beacon on Gull's Tooth to watch over the graves. I never knew that."
+                </journal_page>
+            </pickup>
         </tunnel_mouth>
 
         <tunnel length={20~30} supports="timber">
@@ -39,10 +41,10 @@ component underdelve() {
                     <murk_shade count={3}/>
                 </valve_chamber>
             </area>
-            <area side="left" length={12}>
+            <area side="left">
                 <foreman_office/>
             </area>
-            <area side="right" length={12}>
+            <area side="right">
                 <valve_chamber valve={3} key={sluice_key}/>
             </area>
         </hall>
@@ -83,7 +85,7 @@ component underdelve() {
 // children go to whoever wrote them (the Underdelve), not to this chamber.
 component valve_chamber(valve: int, key: ItemType? = none, children: [Prop | Entity] = []) {
     <chamber size={9x9} height={6}>
-        <door locked={key != none} key={key}/>
+        <door at="wall" locked={key != none} key={key}/>
         <pipe_run along="wall" count={2~3}/>
         <valve_wheel at="center" on:use={turn}/>
         <plaque at="wall">"SLUICE {valve}"</plaque>

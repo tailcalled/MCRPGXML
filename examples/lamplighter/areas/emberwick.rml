@@ -85,15 +85,18 @@ component emberwick() {
 }
 
 // ===== Mira's chandlery: a two-floor shop. Each floor splits into its rooms by `weight`. =====
+// A `<building>` of its own (not a `<house>`, whose rooms are a home's): its details are
+// attachments at the shell's marks, like the standard buildings'.
 component chandlery() {
-    <house roof="gable" sign="Hale & Daughter, Candles">
+    <building sign="Hale & Daughter, Candles">
         <floor>
             <room weight={2} door="street">
-                <counter at="wall" facing="door">
+                // Mira stands behind it (a counter's children do).
+                <counter at="wall">
                     <mira id="mira"/>
                 </counter>
                 <shelf at="wall" count={2~3} contents="candles"/>
-                <candle_cluster count={5~8} colors={["white", "yellow", "orange"]}/>
+                <candle_cluster at="corner" count={5~8} colors={["white", "yellow", "orange"]}/>
             </room>
             <workshop door="yard">
                 <chest id="oswins_chest" at="corner" locked>
@@ -110,7 +113,11 @@ component chandlery() {
             <bedroom/>
             <bedroom/>
         </floor>
-    </house>
+        <roof/>
+        <window_sill at="window" odds={0.7} flowers={0.6}/>
+        <door_hood at="door"/>
+        <chimney at="ridge"/>
+    </building>
 }
 
 // A room component: "what a workshop is" lives here instead of in a purpose="workshop" attribute.
@@ -127,7 +134,7 @@ component workshop(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
 
 // ===== People. An NPC is just an entity with a name, no AI, and handlers. =====
 component mira() {
-    <villager ref="mira" name="Mira" profession="librarian" biome="plains" ai={false} invulnerable at="behind"
+    <villager ref="mira" name="Mira" profession="librarian" biome="plains" ai={false} invulnerable
               on:talk={talk}/>
 
     state met: bool = false;

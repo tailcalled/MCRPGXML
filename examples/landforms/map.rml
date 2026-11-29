@@ -1,18 +1,19 @@
-// Landforms: a short walk past every standard landform (std/landforms.rml), for looking at
-// the terrain engine. `cargo run -- render examples/landforms/map.rml --out out/landforms`.
+// Landforms: a short walk past every built-in landform (`hill`, `lake`, `marsh`, `river`,
+// `mountain`, `shore`, `sea_stack`), for looking at the terrain engine.
+// `cargo run -- render examples/landforms/map.rml --out out/landforms`.
 //
 // The road climbs a hill to a hamlet, drops to a lake, crosses a marsh, bridges a river in a
 // meadow, runs through woods and a valley under a mountain, and ends on a coast where a
 // bridge crosses to a sea stack.
 
-import "std/landforms.rml";
+// (The landforms are built in; std/landforms.rml only composes them.)
 
 component landforms() {
     <map title="Landforms" edge="cliffs">
         <area length={70} biome="meadow">
             <hill rise={9}>
                 <chest/>
-                <villager name="Hamlet"/>
+                <villager name="Hamlet" ai={false}/>
                 <hay_block/>
             </hill>
             <lake size={18x12}/>

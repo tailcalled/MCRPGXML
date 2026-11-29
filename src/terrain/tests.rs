@@ -11,34 +11,35 @@ use crate::check::check_str;
 use crate::layout::ground::FlatGround;
 use crate::world::BlockId;
 
-/// A map with a plateau holding things, a basin, a marsh area, a river with a forest edge, and
-/// a coast with a pillar.
+/// A map with a hill holding things (its top `plateau` above the sea), a lake, a marsh area, a
+/// river with a forest edge, and a coast with a sea stack.
 fn source(pillar: i32, plateau: i32) -> String {
+    let rise = plateau - 3;
     format!(
         r#"
 component tmap() {{
     <map title="T" edge="cliffs">
         <area length={{70}} biome="meadow">
-            <plateau height={{{plateau}}}>
+            <hill rise={{{rise}}}>
                 <chest/>
                 <villager/>
-            </plateau>
-            <basin size={{12x8}}/>
+            </hill>
+            <lake size={{12x8}}/>
         </area>
-        <wetland>
+        <marsh>
             <area length={{60}} biome="swamp">
                 <chest side="left"/>
             </area>
-        </wetland>
+        </marsh>
         <area length={{50}} edge="forest" biome="forest">
-            <channel/>
+            <river/>
         </area>
-        <sea toward="right">
+        <shore sea="right">
             <area length={{90}} biome="stony_shore">
                 <chest side="left"/>
-                <pillar height={{{pillar}}} side="right"><chest/></pillar>
+                <sea_stack height={{{pillar}}} side="right"><chest/></sea_stack>
             </area>
-        </sea>
+        </shore>
     </map>
 }}
 "#
@@ -201,11 +202,11 @@ fn things_stand_on_the_ground_and_on_landform_tops() {
     let chest = o
         .leaves
         .iter()
-        .find(|(p, _, _)| p.contains("plateau") && p.ends_with("chest"))
+        .find(|(p, _, _)| p.contains("hill") && p.ends_with("chest"))
         .expect("the plateau's chest");
     assert_eq!(chest.2.y, SEA_LEVEL + 12 + 1);
     // The road beside the plateau runs at its top.
-    let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("plateau")).unwrap();
+    let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("hill")).unwrap();
     let route = &o.terrain.shaped().route;
     for &(x, _, h) in route.iter().filter(|r| (lo.0..=hi.0).contains(&r.0)) {
         assert_eq!(h, 2 * (SEA_LEVEL + 12), "road at x {x}");
@@ -214,7 +215,7 @@ fn things_stand_on_the_ground_and_on_landform_tops() {
     let chest = o
         .leaves
         .iter()
-        .find(|(p, _, _)| p.contains("pillar") && p.ends_with("chest"))
+        .find(|(p, _, _)| p.contains("sea_stack") && p.ends_with("chest"))
         .expect("the pillar's chest");
     assert_eq!(chest.2.y, SEA_LEVEL + 18 + 1);
 }
@@ -288,7 +289,7 @@ fn biomes_follow_the_areas() {
     };
     let r = &s.route;
     assert_eq!(at(r[5].0, r[5].1), "minecraft:meadow");
-    let marsh = o.forms.iter().find(|f| f.0.ends_with("wetland")).unwrap();
+    let marsh = o.forms.iter().find(|f| f.0.ends_with("marsh")).unwrap();
     let mx = (marsh.1.0 + marsh.2.0) / 2;
     let rz = r.iter().find(|p| p.0 == mx).unwrap().1;
     assert_eq!(at(mx, rz), "minecraft:swamp");
@@ -321,8 +322,8 @@ fn a_climb_too_steep_is_an_error_saying_what_is_missing() {
 component tmap() {
     <map title="T">
         <area length={40}>
-            <plateau height={8} side="left"><chest/></plateau>
-            <pillar height={40} side="left"><chest/></pillar>
+            <hill rise={5} side="left"><chest/></hill>
+            <sea_stack height={40} side="left"><chest/></sea_stack>
         </area>
     </map>
 }
@@ -426,7 +427,7 @@ fn an_edit_far_away_leaves_this_end_alone() {
     let (_, lo, hi) = a
         .forms
         .iter()
-        .find(|f| f.0.ends_with("plateau"))
+        .find(|f| f.0.ends_with("hill"))
         .unwrap()
         .clone();
     let (sa, sb) = (&a.terrain.shaped().surface, &b.terrain.shaped().surface);
@@ -496,7 +497,7 @@ fn slabs_mark_only_the_steps_of_the_road() {
 fn a_sea_stack_stands_in_water_and_a_bridge_reaches_it() {
     let o = sample();
     let s = o.terrain.shaped();
-    let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("pillar")).unwrap();
+    let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("sea_stack")).unwrap();
     // Between the road and the stack, along the bridge: a deck, over water.
     let cx = (lo.0 + hi.0) / 2;
     let rz = s.route.iter().find(|r| r.0 == cx).unwrap().1;

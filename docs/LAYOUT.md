@@ -243,7 +243,7 @@ stone brick wall around the edge) is the stand-in tests use (`compile::compile_f
 
 **Landforms** (`layout/landform.rs`): a native terrain feature with children is a container,
 packed like a placeholder plus 2 blocks of top all round (at least its `size`); around an area it
-is a pure wrapper; a childless `sea`, `wetland` or `ridge` takes no space; a childless `channel` (a
+is a pure wrapper; a childless `shore`, `marsh` or `ridge` takes no space; a childless `river` (a
 river) lies across the road; other childless ones take their `size`.
 
 **Buildings** settle after the terrain: `building::settle` puts every building's floor at the
@@ -365,7 +365,10 @@ Each with the narrowest reading implemented now.
    laid out in order, each avoiding what the earlier ones placed. Not implemented (packed).
 6. **`side` on a `contents` group.** `<group side="left">...</group>` adds nothing to the world,
    so its children join the parent's layout; does its `side` (or `at`) apply to each of them?
-   Implemented: ignored.
+   **Decided (user, 2026-11-29; docs/proposals/structures.md):** yes, they are defaults for its
+   children (`at`, `side`, `facing`, `along`; a child's own attribute wins). **Implemented**
+   (`Item::defaults`, read by `Measurer::placement`): `counter` writes
+   `<group at="behind">{children}</group>`.
 7. **`length` on things that aren't areas** (`<tunnel length=...>`, `<causeway length=...>`,
    `<wisp_trail length=...>`): implemented as the placeholder's extent along x, which matches
    "the length of road it takes". Confirm that `length` is always "extent along the parent's

@@ -1,6 +1,6 @@
 # Proposal: more compositional buildings (revision 2)
 
-Status: **for discussion** (2026-11-29). Revision 2 follows the user's review of revision 1,
+Status: **implemented** (structures v2, 2026-11-29: docs/STRUCTURES.md). Revision 2 followed the user's review of revision 1,
 which proposed splitting the exterior into "transformer" parts.
 
 ## Principle

@@ -495,6 +495,18 @@ impl Realizer<'_> {
                 Err(e) => self.diags.push(Diagnostic::error(b.span, e)),
             }
         }
+        // `box.footing`: down to the ground (at most a few dozen blocks).
+        for (&(x, z), (y, block)) in &bx.footings {
+            let Ok(state) = BlockState::parse(block) else {
+                continue;
+            };
+            let state = rotate(&state, turn);
+            let top = at((x, *y, z));
+            let g = self.ground.stand_y(top.x, top.z);
+            for yy in (g - 1).max(top.y - 48)..top.y {
+                self.set(p.inst, BlockPos::new(top.x, yy, top.z), &state);
+            }
+        }
         for (name, &pos) in &bx.marks {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
         }

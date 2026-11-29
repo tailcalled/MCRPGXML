@@ -195,14 +195,14 @@ pub fn profile(
 
 fn describe(f: Form) -> &'static str {
     match f {
-        Form::Plateau => "plateau",
-        Form::Peak => "peak",
-        Form::Pillar => "pillar",
-        Form::Basin => "basin",
-        Form::Wetland => "wetland",
-        Form::Sea => "sea",
+        Form::Plateau => "hill",
+        Form::Peak => "mountain",
+        Form::Pillar => "sea stack",
+        Form::Basin => "lake",
+        Form::Wetland => "marsh",
+        Form::Sea => "shore",
         Form::Ridge => "ridge",
-        Form::Channel => "channel",
+        Form::Channel => "river",
     }
 }
 

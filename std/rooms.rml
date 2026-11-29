@@ -2,8 +2,8 @@
 //
 // Furniture is written facing forward like everything else: its front (where you sit, open
 // it, stand at it) is the -z side, and its back the +z side, which `at="wall"` puts against
-// a wall. Blocks come from the palette roles in the forms `box.set` makes
-// (`box.set(x, y, z, palette.floor, form: "stairs", facing: "west")`), so a style reskins
+// a wall. Blocks come from the palette roles, in other forms of their material where needed
+// (`box.set(x, y, z, stairs(palette.floor), facing: "west")`), so a style reskins
 // every piece. A few things are what they are whatever the style: beds, barrels, anvils.
 
 // The cloth on tables and the like.
@@ -12,28 +12,11 @@ inherit property palette.cloth: Block = "white_carpet";
 // ===================== Furniture =====================
 
 // A bed, its head against the wall. It marks `bed`, on it (a sleeper, or a child sitting up).
-component bed(color: text = "red" | "blue" | "brown" | "light_gray" | "green" | "cyan",
+component bed(color: Color = "red" | "blue" | "brown" | "light_gray" | "green" | "cyan",
               nightstand: bool = chance(0.6)) -> Prop {
     fn build(box: Box) {
-        if color == "blue" {
-            box.set(0, 0, 0, "blue_bed[facing=south,part=foot]");
-            box.set(0, 0, 1, "blue_bed[facing=south,part=head]");
-        } else if color == "brown" {
-            box.set(0, 0, 0, "brown_bed[facing=south,part=foot]");
-            box.set(0, 0, 1, "brown_bed[facing=south,part=head]");
-        } else if color == "light_gray" {
-            box.set(0, 0, 0, "light_gray_bed[facing=south,part=foot]");
-            box.set(0, 0, 1, "light_gray_bed[facing=south,part=head]");
-        } else if color == "green" {
-            box.set(0, 0, 0, "green_bed[facing=south,part=foot]");
-            box.set(0, 0, 1, "green_bed[facing=south,part=head]");
-        } else if color == "cyan" {
-            box.set(0, 0, 0, "cyan_bed[facing=south,part=foot]");
-            box.set(0, 0, 1, "cyan_bed[facing=south,part=head]");
-        } else {
-            box.set(0, 0, 0, "red_bed[facing=south,part=foot]");
-            box.set(0, 0, 1, "red_bed[facing=south,part=head]");
-        }
+        box.set(0, 0, 0, dyed("red_bed[facing=south,part=foot]", color));
+        box.set(0, 0, 1, dyed("red_bed[facing=south,part=head]", color));
         box.mark("bed", 0, 1, 0);
         if nightstand {
             box.set(1, 0, 1, "barrel", facing: "up");
@@ -48,10 +31,10 @@ component table(chairs: int = 0~2) -> Prop {
         box.set(1, 0, 0, palette.post);
         box.set(1, 1, 0, palette.cloth);
         if chairs >= 1 {
-            box.set(0, 0, 0, palette.floor, form: "stairs", facing: "west");
+            box.set(0, 0, 0, stairs(palette.floor), facing: "west");
         }
         if chairs >= 2 {
-            box.set(2, 0, 0, palette.floor, form: "stairs", facing: "east");
+            box.set(2, 0, 0, stairs(palette.floor), facing: "east");
         }
     }
 }
@@ -59,7 +42,7 @@ component table(chairs: int = 0~2) -> Prop {
 // A chair, its back to the wall.
 component chair() -> Prop {
     fn build(box: Box) {
-        box.set(0, 0, 0, palette.floor, form: "stairs", facing: "south");
+        box.set(0, 0, 0, stairs(palette.floor), facing: "south");
     }
 }
 
@@ -71,7 +54,7 @@ component shelf(count: int = 2, contents: text = "books") -> Prop {
                 box.set(i, 0, 0, "bookshelf");
                 box.set(i, 1, 0, "bookshelf");
             } else {
-                box.set(i, 0, 0, palette.floor, form: "top_slab");
+                box.set(i, 0, 0, slab(palette.floor, top: true));
                 if contents == "candles" {
                     box.set(i, 1, 0, "candle[candles=3,lit=true]");
                 } else {
@@ -82,13 +65,13 @@ component shelf(count: int = 2, contents: text = "books") -> Prop {
     }
 }
 
-// A shop counter. Whoever it holds stands behind it (`at="behind"`).
+// A shop counter, solid on the customers' side (its front). Whoever it holds stands behind it.
 component counter(length: int = 3, children: [Entity] = []) {
-    <group>{children}</group>
+    <group at="behind">{children}</group>
 
     fn build(box: Box) {
         for i in 0..length {
-            box.set(i, 0, 0, palette.floor, form: "top_slab");
+            box.set(i, 0, 0, stairs(palette.floor, top: true), facing: "north");
         }
         box.set(0, 1, 0, "candle[candles=2,lit=true]");
     }
@@ -97,11 +80,11 @@ component counter(length: int = 3, children: [Entity] = []) {
 // A writing desk against the wall, with its chair in front.
 component desk() -> Prop {
     fn build(box: Box) {
-        box.set(0, 0, 1, palette.floor, form: "top_slab");
-        box.set(1, 0, 1, palette.floor, form: "top_slab");
+        box.set(0, 0, 1, slab(palette.floor, top: true));
+        box.set(1, 0, 1, slab(palette.floor, top: true));
         box.set(0, 1, 1, "candle[candles=1,lit=true]");
         box.set(1, 1, 1, "flower_pot");
-        box.set(0, 0, 0, palette.floor, form: "stairs", facing: "north");
+        box.set(0, 0, 0, stairs(palette.floor), facing: "north");
     }
 }
 
@@ -116,9 +99,9 @@ component hearth() -> Prop {
         box.set(0, 0, 0, palette.stone);
         box.set(2, 0, 0, palette.stone);
         box.set(1, 0, 0, "campfire[lit=true,signal_fire=false,facing=north]");
-        box.set(0, 1, 0, palette.stone, form: "stairs", facing: "east");
-        box.set(2, 1, 0, palette.stone, form: "stairs", facing: "west");
-        box.set(1, 2, 0, palette.stone, form: "top_slab");
+        box.set(0, 1, 0, stairs(palette.stone), facing: "east");
+        box.set(2, 1, 0, stairs(palette.stone), facing: "west");
+        box.set(1, 2, 0, slab(palette.stone, top: true));
         box.set(1, 0, -1, "air");
         box.mark("hearth", 1, 0, -1);
     }
@@ -133,7 +116,7 @@ component forge() -> Prop {
             for y in 0..3 {
                 box.set(x, y, 1, palette.stone);
             }
-            box.set(x, 1, 0, palette.stone, form: "slab");
+            box.set(x, 1, 0, slab(palette.stone));
         }
     }
 }
@@ -147,25 +130,16 @@ component anvil_stand() -> Prop {
     }
 }
 
-// A few lit candles on a ledge, in the given colours (`white`, `yellow`, `orange`, `red`;
-// others plain), more of them on each for a larger `count`.
-component candle_cluster(count: int = 5, colors: [text] = ["white"]) -> Prop {
+// A few lit candles on a ledge, one of each colour, more of them on each for a larger `count`.
+component candle_cluster(count: int = 5, colors: [Color] = ["white"]) -> Prop {
     fn build(box: Box) {
         let i = 0;
         for c in colors {
-            box.set(i, 0, 0, palette.floor, form: "top_slab");
+            box.set(i, 0, 0, slab(palette.floor, top: true));
             if count > 6 {
-                box.set(i, 1, 0, if c == "yellow" { "yellow_candle[candles=4,lit=true]" }
-                    else if c == "orange" { "orange_candle[candles=4,lit=true]" }
-                    else if c == "red" { "red_candle[candles=4,lit=true]" }
-                    else if c == "white" { "white_candle[candles=4,lit=true]" }
-                    else { "candle[candles=4,lit=true]" });
+                box.set(i, 1, 0, dyed("candle[candles=4,lit=true]", c));
             } else {
-                box.set(i, 1, 0, if c == "yellow" { "yellow_candle[candles=2,lit=true]" }
-                    else if c == "orange" { "orange_candle[candles=2,lit=true]" }
-                    else if c == "red" { "red_candle[candles=2,lit=true]" }
-                    else if c == "white" { "white_candle[candles=2,lit=true]" }
-                    else { "candle[candles=2,lit=true]" });
+                box.set(i, 1, 0, dyed("candle[candles=2,lit=true]", c));
             }
             i += 1;
         }
@@ -177,8 +151,8 @@ component pews(rows: int = 3, width: int = 2) -> Prop {
     fn build(box: Box) {
         for r in 0..rows {
             for i in 0..width {
-                box.set(i, 0, 2 * r, palette.floor, form: "stairs", facing: "north");
-                box.set(width + 1 + i, 0, 2 * r, palette.floor, form: "stairs", facing: "north");
+                box.set(i, 0, 2 * r, stairs(palette.floor), facing: "north");
+                box.set(width + 1 + i, 0, 2 * r, stairs(palette.floor), facing: "north");
             }
         }
     }
@@ -188,7 +162,7 @@ component pews(rows: int = 3, width: int = 2) -> Prop {
 component altar() -> Prop {
     fn build(box: Box) {
         for x in 0..3 {
-            box.set(x, 0, 0, palette.stone, form: "top_stairs", facing: "south");
+            box.set(x, 0, 0, stairs(palette.stone, top: true), facing: "south");
         }
         box.set(0, 1, 0, "candle[candles=3,lit=true]");
         box.set(2, 1, 0, "candle[candles=2,lit=true]");
@@ -294,7 +268,7 @@ component forge_room(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
 component common_room(weight: int = 1, keeper: bool = true, children: [Prop | Entity] = [], ..rest) {
     <room weight={weight} {..rest}>
         <counter at="wall">
-            {% if keeper %}<villager name="Innkeeper" profession="butcher" ai={false} at="behind"/>{% endif %}
+            {% if keeper %}<villager name="Innkeeper" profession="butcher" ai={false}/>{% endif %}
         </counter>
         {% for i in 0..2~3 %}
             <table chairs={2}/>

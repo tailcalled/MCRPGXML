@@ -61,7 +61,9 @@ pub const MAX_BLOCKS: usize = 200_000;
 pub const BOX_LIMIT: i32 = 256;
 
 /// The native functions a compile-time function may call (the evaluator computes them).
-const COMPILE_TIME_NATIVES: [&str; 3] = ["chance", "effect", "List.len"];
+const COMPILE_TIME_NATIVES: [&str; 7] = [
+    "chance", "effect", "List.len", "stairs", "slab", "wall_of", "dyed",
+];
 
 /// A local box position: `(x, y, z)`, `(0, 0, 0)` is the bottom centre.
 pub type BoxPos = (i32, i32, i32);
@@ -82,6 +84,9 @@ pub struct BuildBox {
     pub marks: BTreeMap<String, BoxPos>,
     /// The text of the signs `box.sign` placed (in lines).
     pub signs: BTreeMap<BoxPos, Vec<String>>,
+    /// `box.footing`: columns filled from `(x, y, z)` down to the ground at realize, by
+    /// `(x, z)`: the top y and the block.
+    pub footings: BTreeMap<(i32, i32), (i32, String)>,
 }
 
 impl BuildBox {
@@ -168,10 +173,48 @@ impl<'a> Builder<'a> {
         inst: &Instance,
         initial: &dyn Fn(&Read) -> Option<Value>,
     ) -> (BuildBox, Vec<crate::syntax::diag::Diagnostic>) {
+        self.run_at(inst, initial, MarkCx::default())
+    }
+
+    /// [`Builder::run`] for an attachment at a mark: `box.size`, `box.height` and `box.round`
+    /// read `mark`.
+    pub fn run_at(
+        &mut self,
+        inst: &Instance,
+        initial: &dyn Fn(&Read) -> Option<Value>,
+        mark: MarkCx,
+    ) -> (BuildBox, Vec<crate::syntax::diag::Diagnostic>) {
         let before = self.ex.diags.len();
+        self.ex.mark = mark;
         let out = self.ex.run_build(inst, initial);
+        self.ex.mark = MarkCx::default();
         let diags = self.ex.diags.split_off(before);
         (out, diags)
+    }
+}
+
+/// The mark an attachment is built at (docs/STRUCTURES.md, "Attachments"): what `box.size`,
+/// `box.height` and `box.round` read. Outside an attachment: 1 x 1, height 4.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MarkCx {
+    /// Along the mark (a wall's length; 1 for a window or a door).
+    pub w: i32,
+    /// Across it (a floor edge: the building's depth).
+    pub d: i32,
+    /// Blocks up to the eaves above the mark.
+    pub height: i32,
+    /// A round building's floor edge.
+    pub round: bool,
+}
+
+impl Default for MarkCx {
+    fn default() -> MarkCx {
+        MarkCx {
+            w: 1,
+            d: 1,
+            height: 4,
+            round: false,
+        }
     }
 }
 
@@ -821,10 +864,10 @@ impl<'a> Expander<'a> {
                                 },
                             }
                         };
-                        let (Some(facing), Some(form)) = (opt(4), opt(5)) else {
+                        let Some(facing) = opt(4) else {
                             return Flow::Abort;
                         };
-                        let block = match shaped(&block, facing.as_deref(), form.as_deref()) {
+                        let block = match shaped(&block, facing.as_deref(), None) {
                             Ok(b) => b,
                             Err(m) => {
                                 self.error(e.span, m);
@@ -886,6 +929,7 @@ impl<'a> Expander<'a> {
                 Flow::Next
             }
             "Box.fill" | "Box.wall" | "Box.roof" | "Box.door" | "Box.window" | "Box.sign"
+            | "Box.footing"
                 if matches!(run.mode, Mode::Build { .. }) =>
             {
                 self.box_helper(run, e, &func, &arg)
@@ -1041,13 +1085,29 @@ impl<'a> Expander<'a> {
                 };
                 let wood = crate::version::families::wood_of(&style.door).unwrap_or("oak");
                 let p = (ints[0], ints[1], ints[2]);
-                // Written facing forward: readable from the front (-z).
+                // Written facing forward: readable from the front (-z). A text longer than
+                // one sign starts on wall signs above it, so it reads down to this one.
+                let lines = structure::shell::wrap_sign(&text);
                 if wall {
-                    b.set(p, format!("{wood}_wall_sign[facing=north]"));
+                    let chunks: Vec<_> = lines.chunks(structure::shell::SIGN_LINES).collect();
+                    let n = chunks.len() as i32;
+                    for (k, chunk) in chunks.into_iter().enumerate() {
+                        let q = (p.0, p.1 + n - 1 - k as i32, p.2);
+                        b.set(q, format!("{wood}_wall_sign[facing=north]"));
+                        run.out.signs.insert(q, chunk.to_vec());
+                    }
                 } else {
                     b.set(p, format!("{wood}_sign[rotation=8]"));
+                    run.out.signs.insert(p, structure::shell::sign_lines(&text));
                 }
-                run.out.signs.insert(p, structure::shell::sign_lines(&text));
+            }
+            "Box.footing" => {
+                let Some(block) = arg(3).and_then(|a| self.block_value(run, a)) else {
+                    return Flow::Abort;
+                };
+                let p = (ints[0], ints[1], ints[2]);
+                b.set(p, block.clone());
+                run.out.footings.insert((p.0, p.2), (p.1, block));
             }
             _ => {
                 b.set((ints[0], ints[1], ints[2]), style.glass.clone());

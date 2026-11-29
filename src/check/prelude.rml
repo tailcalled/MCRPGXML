@@ -37,7 +37,8 @@ native type Sim;        // the test simulator (tests only)
 native type SimPlayer;  // a simulated player (tests only)
 
 // ===================== Enums =====================
-enum Side { left, right, center, across }   // `on` is a keyword, so "on the route" is `center`
+// `on` is a keyword, so "on the route" is `center`; `front` and `back` place a building's wing.
+enum Side { left, right, center, across, front, back }
 enum Layout { route, cluster, stack, split, anchor, contents, grid, scatter, overlay }
 enum Share { each, one }
 enum Difficulty { peaceful, easy, normal, hard }
@@ -45,11 +46,19 @@ enum Rarity { common, uncommon, rare, epic }
 enum SpawnTrigger { always, near }
 enum Edge { forest, cliffs, sea }   // what keeps players near the route: dense forest, mountains, or open sea
 // Buildings (docs/STRUCTURES.md).
-enum Roof { gable, hip, shed, flat, cone, open }
+enum Roof { gable, steep, hip, shed, flat, cone, open }
 enum Outline { rect, round }
 enum Stairs { auto, flight, spiral, ladder }
-enum Foundation { auto, plinth, stilts }
 enum Enclosure { open, palisade, fence, wall }
+// The sixteen dye colours (beds, candles, wool, carpets, glass).
+enum Color { white, orange, magenta, light_blue, yellow, lime, pink, gray, light_gray, cyan,
+             purple, blue, brown, green, red, black }
+// What a building's outer walls are: `auto` picks plain, stone_base or timber per building.
+enum Walls { auto, plain, timber, stone, stone_base }
+enum Windows { plain, arched, slit }
+// Where a wing sits along the wall it shares (start: the front or left end).
+enum Align { start, center, end }
+enum Corner { front_left, front_right, back_left, back_right }
 
 // ===================== Placement properties =====================
 // Allowed on every element, read by the parent's layout or by the compiler. `ref`, `id`,
@@ -89,21 +98,43 @@ native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Area | Quest] = []) -> Map;
 native component area(walls: Enclosure = Enclosure.open,
                       children: [Area | Site | Building | Prop | Entity | Quest] = []) -> Area;
-// A building: its floors stacked, each split into its rooms; the shell (foundation, walls,
-// windows, doors, stairs, roof) is generated from the palette roles and `wear`/`moss`.
-// `size` is the outside of the walls (one that fits the rooms if left out); `story` the
-// floor-to-floor height; `lift` raises it off the ground (with `foundation="stilts"`).
-native component building(size: Size? = none, radius: int? = none, roof: Roof = Roof.gable, shape: Outline = Outline.rect,
+// A building (docs/STRUCTURES.md): its floors stacked (`<floor below>` for cellars), each
+// split into its rooms, a `<roof>` on top (gable without one), `<wing>`s against it; the
+// shell (foundation, walls, windows, doors, stairs, roof) is generated from the palette roles
+// and `wear`/`moss`, in the `walls` and `windows` looks. `size` is the outside of the walls
+// (one that fits the rooms if left out); `story` the floor-to-floor height; `sign` text by
+// the door. Props `at` a shell mark (`window`, `door`, `front_wall`, `back_wall`,
+// `left_wall`, `right_wall`, `side_wall`, `eaves`, `ridge`, `floor_edge`) are attachments,
+// built at every mark of that name: `<window_sill at="window"/>`.
+native component building(size: Size? = none, radius: int? = none, shape: Outline = Outline.rect,
                           story: int = 4, stairs: Stairs = Stairs.auto,
-                          foundation: Foundation = Foundation.auto, lift: int = 0,
-                          chimney: bool = false, lean_to: bool = false,
-                          sign: text? = none, overhang: int = 1,
-                          children: [Floor] = []) -> Building;
+                          walls: Walls = Walls.auto, windows: Windows = Windows.plain,
+                          sign: text? = none,
+                          children: [Floor | Prop] = []) -> Building;
+// A part of a building against one of its walls, sharing it, with doors through it on every
+// level both have: its own floors, roof and stairs. `side` (front, back, left, right) and
+// `align`, or a `corner` (a tower projecting past the front or back), or `to` a room of the
+// ground floor (by kind, `ref` or `id`) it opens into, on the side that room touches unless
+// `side` says. Looks as for `<building>`.
+native component wing(corner: Corner? = none, align: Align = Align.center, to: text? = none,
+                      size: Size? = none, radius: int? = none, shape: Outline = Outline.rect,
+                      story: int = 4, stairs: Stairs = Stairs.auto,
+                      walls: Walls = Walls.auto, windows: Windows = Windows.plain,
+                      children: [Floor | Prop] = []) -> Floor;
+// The roof: the top of a building's stack. A `gable` or `steep` one can hold rooms (an
+// attic, where there is headroom); `overhang` is how far the eaves reach past the walls.
+native component roof(kind: Roof = Roof.gable, overhang: int = 1,
+                      children: [Room | Prop] = []) -> Floor;
+// A building standing on posts `height` blocks above the highest ground under it (wet or
+// rough ground); a ladder from the door down.
+native component stilts(height: int = 3, children: [Building]) -> Building;
 // <group> is transparent: its children are checked against what the parent
 // expects, and it takes the parent's kind. (Handled by the checker; this gives the params.)
 native component group(children: [Element] = []) -> Element;
-native component floor(open_sides: bool = false, gallery: bool = false,
-                       children: [Room] = []) -> Floor;
+// One story of a building, split into its rooms; `below`: a cellar, under the ground floor
+// (several stack downwards); `open_sides`: posts and a rail instead of walls (a lamp room).
+native component floor(below: bool = false, open_sides: bool = false,
+                       children: [Room | Prop] = []) -> Floor;
 native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
 native component spawner(count: int = 1, respawn: duration? = none, leash: int? = none,
                          trigger: SpawnTrigger = SpawnTrigger.always, radius: int? = none,
@@ -119,23 +150,37 @@ native component lore(children: text) -> Lore;
 native component page(children: text) -> Page;
 
 // ===================== Terrain features (docs/TERRAIN.md) =====================
-// Landforms. Heights are above sea level (the sea's surface; ordinary land is 3 above it).
-// With children, a landform is a container and its children stand on its top; around an
-// `<area>` it shapes the whole area. `std/landforms.rml` wraps these as hill, sea_stack...
-native component plateau(height: int = 12, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-native component peak(height: int = 40, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-native component pillar(height: int = 20, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-// A hollow beside the road; its water sits 2 below the road (`water={false}`: a dry dell).
-native component basin(depth: int = 3, water: bool = true, size: Size? = none,
-                       children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-// Low wet ground with pools; its water `level` above the sea. Childless: the whole area.
-native component wetland(level: int = 1, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-// The sea on one side of the road (`toward`), behind a shoreline. Childless: along the area.
-native component sea(toward: Side = Side.right, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
-// A long crest on one side of its area, beyond its lanes.
+// Landforms: named shapes of land. Heights are in blocks above the sea (ordinary land is 3
+// above it), except a hill's `rise`. With children, a landform is a container: its children
+// stand on its top, and its shape blends out into the land beyond its footprint. Around an
+// `<area>` it shapes the whole area. The road beside a hill, a sea stack or a mountain runs at
+// its top, so the road climbs to meet it (at most 1 block per 3 of road; too steep is an error).
+//     <hill rise={10}><village/></hill>          a village on a hill beside the road
+//     <sea_stack><lighthouse/></sea_stack>       a lighthouse on a sea stack, a bridge to it
+//     <marsh><area>...</area></marsh>            a whole area of marsh, pools and reeds
+//     <shore sea="right"><area>...</area></shore> an area along the coast, the sea on its right
+// A broad, rounded hill whose top is `rise` blocks above the ordinary land.
+native component hill(rise: int = 10, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A mountain: a summit `height` blocks above the sea, with long steep slopes.
+native component mountain(height: int = 40, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A sea stack: a broken rock column standing out in the water, `height` above the sea. By
+// the sea, water separates it from the road and a bridge (palette.floor, palette.post)
+// crosses to it.
+native component sea_stack(height: int = 20, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A lake beside the road, its water two blocks below the road (`water={false}`: a dry dell).
+native component lake(depth: int = 3, water: bool = true, size: Size? = none,
+                      children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// Marsh: low wet ground at the water's `level` above the sea, full of pools. Around an area
+// (or childless) it fills the area.
+native component marsh(level: int = 1, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A coast: the sea on one side of the road (`sea`), behind a wavering shoreline. Childless:
+// along the area.
+native component shore(sea: Side = Side.right, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+// A long crest on one side of its area (`toward`), beyond its lanes.
 native component ridge(height: int = 30, toward: Side = Side.left) -> Landform;
-// A river across the road (a bridge carries the road over it).
-native component channel(width: int = 5, depth: int = 2) -> Landform;
+// A river across the road: it winds down a valley from the scenery on one side to the other,
+// stepping down in pools, under a bridge where the road crosses.
+native component river(width: int = 5, depth: int = 2) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 native vanilla block(count: int = 1, locked: bool = false, loot: text? = none,
@@ -167,6 +212,15 @@ native let camera: Camera;
 native let sim: Sim;
 
 native fn chance(p: real) -> bool;
+// Other blocks of a block's material: `stairs(palette.roof)`, `slab(palette.floor, top: true)`
+// (the upper half), `wall_of(palette.stone)`. A material without that form gives the oak (or
+// cobblestone wall) one.
+native fn stairs(block: Block, top: bool = false) -> Block;
+native fn slab(block: Block, top: bool = false) -> Block;
+native fn wall_of(block: Block) -> Block;
+// A dyed block in another colour: `dyed("red_bed", Color.blue)` is a blue bed,
+// `dyed("candle", c)` a candle of colour `c` (states are kept).
+native fn dyed(block: Block, color: Color) -> Block;
 native fn sound(at: Element, id: Sound, volume: real = 1.0, pitch: real = 1.0);
 native fn particles(at: Element, id: Particle, count: int = 1, spread: real = 0.0);
 native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
@@ -200,11 +254,9 @@ native fn Player.give(item: ItemType | Item, count: int = 1);
 native fn Camera.fly(from: Element, to: Element, over: duration);
 native fn Camera.look_at(at: Element);
 
-// `form` makes another form of the block's material ("stairs", "slab", "top_slab",
-// "top_stairs", "wall", "fence", "fence_gate", "door", "trapdoor", "log", "pressure_plate",
-// "button", "sign", "wall_sign"), `facing` turns it ("north"... "up", "down", or "x"/"y"/"z"
-// for logs): `box.set(0, 0, 0, palette.floor, form: "stairs", facing: "west")`.
-native fn Box.set(x: int, y: int, z: int, block: Block, facing: text? = none, form: text? = none);
+// `facing` turns the block ("north"... "up", "down", or "x"/"y"/"z" for logs):
+// `box.set(0, 0, 0, stairs(palette.floor), facing: "west")`.
+native fn Box.set(x: int, y: int, z: int, block: Block, facing: text? = none);
 native fn Box.clear(x: int, y: int, z: int);
 native fn Box.mark(name: text, x: int, y: int, z: int);
 native let Box.size: Size;
@@ -215,6 +267,14 @@ native fn Box.roof(shape: Roof, x0: int, z0: int, x1: int, z1: int, y: int);
 native fn Box.door(x: int, y: int, z: int, facing: text = "north");
 native fn Box.window(x: int, y: int, z: int);
 native fn Box.sign(x: int, y: int, z: int, text: text, wall: bool = false);
+// From (x, y, z) down to the ground, at realize: posts, plinths and props on uneven ground.
+native fn Box.footing(x: int, y: int, z: int, block: Block);
+// An attachment's mark (docs/STRUCTURES.md, "Attachments"): `size.w` along the mark (a wall's
+// length; 1 for a window or a door), `size.d` across it (a floor edge: the building's depth),
+// `height` up to the eaves above it, `round` for a round building's floor edge. Outside an
+// attachment: the build's own size is unknown, so 1 x 1, height 4.
+native let Box.height: int;
+native let Box.round: bool;
 native let Size.w: int;
 native let Size.d: int;
 
@@ -237,6 +297,8 @@ native fn Room.unlock_doors();
 native fn Room.random_edge() -> Element;
 native fn Floor.lock_doors();
 native fn Floor.unlock_doors();
+native fn Building.lock_doors();
+native fn Building.unlock_doors();
 
 native let Quest.started: bool;
 native let Quest.active: bool;

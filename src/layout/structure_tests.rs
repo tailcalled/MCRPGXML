@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use super::ground::FlatGround;
 use super::hills::Hills;
 use super::*;
+use crate::structure::Dir;
 use crate::structure::plan::{Plan, Rect, StairKind};
 
 /// Checks a one-file program that may import the standard library.
@@ -45,7 +46,8 @@ fn with_layout(src: &str, seed: u64, ground: &dyn Ground, f: impl FnOnce(&Layout
     let initial = Initial::new(&root);
     let builds = crate::build::run(&checked, exp.bags, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
-    let l = layout(&root, &builds, &initial, ground, seed).expect("a map");
+    let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, ground, seed, &mut late).expect("a map");
     let errors: Vec<String> = l
         .diagnostics
         .iter()
@@ -105,7 +107,12 @@ fn check_plan(plan: &Plan) {
                 .position(|r| r.contains(x, z) && plan.is_inside(x, z))
         };
         let mut adj: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-        for d in fp.doors.iter().filter(|d| !d.exterior) {
+        // (A door through a wall shared with a wing has its other side in the other body.)
+        let shared = |d: &&crate::structure::plan::Door| {
+            let (dx, dz) = d.dir.step();
+            !plan.is_inside(d.x + dx, d.z + dz) || !plan.is_inside(d.x - dx, d.z - dz)
+        };
+        for d in fp.doors.iter().filter(|d| !d.exterior && !shared(d)) {
             let (dx, dz) = d.dir.step();
             let a = room_of(d.x + dx, d.z + dz).expect("a room on one side of the door");
             let b = room_of(d.x - dx, d.z - dz).expect("a room on the other side");
@@ -126,7 +133,7 @@ fn check_plan(plan: &Plan) {
             fp.rooms.len(),
             "floor {i}: rooms not all joined by doors"
         );
-        if i == 0 {
+        if i == plan.cellars && plan.wings.iter().all(|w| w.body.z0 >= plan.body.z0) {
             let ext: Vec<_> = fp.doors.iter().filter(|d| d.exterior).collect();
             assert!(!ext.is_empty(), "the ground floor has an entrance");
             for d in ext {
@@ -140,27 +147,30 @@ fn check_plan(plan: &Plan) {
             }
         }
     }
-    // Stairs to every floor.
-    assert_eq!(plan.stairs.len(), plan.floors.len() - 1);
+    // Stairs to every floor (and the attic).
+    let levels = plan.floors.len() + usize::from(plan.attic.is_some());
+    assert_eq!(plan.stairs.len(), levels - 1);
     for (i, st) in plan.stairs.iter().enumerate() {
         assert_eq!(st.from, i);
-        let (lo, hi) = (&plan.floors[i], &plan.floors[i + 1]);
+        let (lo, hi) = (plan.level(i).unwrap(), plan.level(i + 1).unwrap());
         let in_room = |fp: &crate::structure::plan::FloorPlan, c: (i32, i32)| {
             plan.is_inside(c.0, c.1) && fp.rooms.iter().any(|r| r.contains(c.0, c.1))
         };
         assert!(in_room(lo, st.approach) && in_room(hi, st.landing));
         for &c in &st.steps {
-            assert!(
-                in_room(lo, c) && in_room(hi, c),
-                "stairs stand in rooms on both floors"
-            );
+            assert!(in_room(lo, c), "stairs stand in a room");
+        }
+        for c in st.holes(plan.story) {
+            assert!(in_room(hi, c), "the hole above the stairs is in a room");
         }
         if st.kind == StairKind::Flight {
+            let rises = st.rises();
             assert_eq!(
-                st.steps.len() as i32,
-                plan.story,
+                rises.last().map(|r| r.0),
+                Some(plan.story),
                 "one step per block of height"
             );
+            assert!(rises[0].1.is_some(), "the flight starts with a step");
             let path: Vec<(i32, i32)> = std::iter::once(st.approach)
                 .chain(st.steps.iter().copied())
                 .chain(std::iter::once(st.landing))
@@ -181,8 +191,8 @@ const TOWN: &str = "component m() { <map title=\"t\"><area>\
     <cottage residents={2}/>\
     <tavern/>\
     <tower radius={4} floors={4}/>\
-    <house><floor><room door=\"street\" weight={3}/><storeroom door=\"yard\"/><study/></floor>\
-    <floor><bedroom/><bedroom/><bedroom/></floor><floor><room/></floor></house>\
+    <building><floor><room door=\"street\" weight={3}/><storeroom door=\"yard\"/><study/></floor>\
+    <floor><bedroom/><bedroom/><bedroom/></floor><floor><room/></floor></building>\
     </area></map> }";
 
 #[test]
@@ -470,4 +480,331 @@ fn doors_have_a_way_down_to_the_ground() {
             }
         }
     });
+}
+
+/// Walks every flight of stairs (and climbs every ladder) of a drawn building: straight onto
+/// the first step, each step entered from its low front, landings level with the step before,
+/// two blocks of headroom all the way, and straight off the last step onto the floor above.
+fn walk_stairs(plan: &Plan, b: &crate::structure::Blocks, what: &str) {
+    use crate::structure::Dir;
+    use crate::version::families;
+    let solid = |p: (i32, i32, i32)| b.solid(p) && !b.get(p).is_some_and(|s| s.contains("door"));
+    let prop = |s: &str, k: &str| -> Option<String> {
+        let i = s.find(&format!("{k}="))?;
+        Some(s[i + k.len() + 1..].split([',', ']']).next()?.to_string())
+    };
+    for body in plan.bodies() {
+        for st in &body.stairs {
+            let y0 = body.level_y(st.from);
+            let up = body.level_y(st.from + 1);
+            let at = format!(
+                "{what}: the stairs from level {} at {:?}",
+                st.from, st.approach
+            );
+            if st.kind == StairKind::Ladder {
+                let (x, z) = st.steps[0];
+                for y in y0..up {
+                    assert!(
+                        b.get((x, y, z)).is_some_and(|s| s.starts_with("ladder")),
+                        "{at}: a ladder at {y}"
+                    );
+                }
+                continue;
+            }
+            let (ax, az) = st.approach;
+            assert!(solid((ax, y0 - 1, az)), "{at}: floor under the approach");
+            for y in y0..y0 + 2 {
+                assert!(!solid((ax, y, az)), "{at}: headroom at the approach");
+            }
+            let mut prev = st.approach;
+            let mut surface = 0;
+            for (&c, (h, dir)) in st.steps.iter().zip(st.rises()) {
+                let m = Dir::of_step(c.0 - prev.0, c.1 - prev.1).expect("next to the last");
+                let y = y0 + h - 1;
+                match dir {
+                    Some(d) => {
+                        assert_eq!(h, surface + 1, "{at}: a step rises one block");
+                        let s = b.get((c.0, y, c.1)).unwrap_or("nothing");
+                        assert!(families::is_stairs(s), "{at}: stairs at {c:?}, found {s}");
+                        assert_eq!(d, m, "{at}: the step at {c:?} is entered from its front");
+                        assert_eq!(
+                            prop(s, "facing").as_deref(),
+                            Some(m.name()),
+                            "{at}: the step at {c:?} faces the way up ({s})"
+                        );
+                        assert_ne!(
+                            prop(s, "half").as_deref(),
+                            Some("top"),
+                            "{at}: right side up"
+                        );
+                    }
+                    None => {
+                        assert_eq!(h, surface, "{at}: a landing is level with the step before");
+                        assert!(solid((c.0, y, c.1)), "{at}: the landing at {c:?} is solid");
+                    }
+                }
+                for yy in y + 1..y + 3 {
+                    assert!(!solid((c.0, yy, c.1)), "{at}: headroom over {c:?} at {yy}");
+                }
+                surface = h;
+                prev = c;
+            }
+            assert_eq!(y0 + surface, up, "{at}: the flight reaches the floor above");
+            let last = *st.steps.last().unwrap();
+            let (lx, lz) = st.landing;
+            let m = Dir::of_step(lx - last.0, lz - last.1).expect("next to the last step");
+            let s = b.get((last.0, up - 1, last.1)).unwrap_or("nothing");
+            assert_eq!(
+                prop(s, "facing").as_deref(),
+                Some(m.name()),
+                "{at}: straight off the top"
+            );
+            assert!(solid((lx, up - 1, lz)), "{at}: floor at the top");
+            for y in up..up + 2 {
+                assert!(!solid((lx, y, lz)), "{at}: headroom at the top");
+            }
+        }
+    }
+}
+
+/// Every stair of every building in a layout, walked on its drawn shell (flat ground).
+fn walk_all(l: &Layout<'_>, initial: &Initial, seed: u64) -> usize {
+    let mut n = 0;
+    for (p, plan) in shells(l) {
+        let style = crate::structure::style_of(p.inst, &|v| initial.value(v));
+        let key = crate::rng::Rng::new(seed).fork_path(p.path.segments());
+        let d = crate::structure::shell::draw(plan, &style, &|_, _| -1, &key);
+        walk_stairs(plan, &d.blocks, &p.path.to_string());
+        n += plan.bodies().iter().map(|b| b.stairs.len()).sum::<usize>();
+    }
+    n
+}
+
+/// Lays out an example map (on flat ground) and walks every stair of every building in it.
+fn walk_example(path: &str, seed: u64) -> usize {
+    let checked = crate::check::check_path(std::path::Path::new(path));
+    assert_eq!(checked.errors(), 0, "{path}");
+    let exp = crate::expand::expand_map(&checked, seed);
+    let root = exp.root.expect("a map");
+    let initial = Initial::new(&root);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).expect("a map");
+    walk_all(&l, &initial, seed)
+}
+
+#[test]
+fn every_stair_in_every_example_building_is_walkable() {
+    let mut n = 0;
+    for seed in [0, 1] {
+        for ex in ["village", "lamplighter"] {
+            n += walk_example(
+                &format!("{}/examples/{ex}/map.rml", env!("CARGO_MANIFEST_DIR")),
+                seed,
+            );
+        }
+    }
+    assert!(n > 10, "only {n} stairs walked");
+}
+
+#[test]
+fn every_stair_in_the_test_town_is_walkable() {
+    for seed in [0, 7, 42] {
+        let checked = check_with_std(&format!("{STD}{TOWN}"));
+        let exp = crate::expand::expand_map(&checked, seed);
+        let root = exp.root.expect("a map");
+        let initial = Initial::new(&root);
+        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
+        let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).unwrap();
+        walk_all(&l, &initial, seed);
+    }
+}
+
+const V2: &str = "component m() { <map title=\"t\"><area>\
+    <chapel/>\
+    <farmhouse/>\
+    <stilt_hut/>\
+    <building size={9x7}><floor><room door=\"street\"/></floor>\
+    <window_sill at=\"window\" odds={1.0}/><chimney at=\"ridge\"/><woodshed at=\"side_wall\"/></building>\
+    <tavern/>\
+    </area></map> }";
+
+/// The plan of the first building made by component `name`.
+fn plan_of<'a>(l: &'a Layout<'_>, name: &str) -> &'a Plan {
+    shells(l)
+        .into_iter()
+        .find(|(p, _)| p.path.to_string().contains(name))
+        .map(|(_, plan)| plan)
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+#[test]
+fn wings_share_a_wall_and_a_door() {
+    for seed in [0, 3] {
+        with_layout(V2, seed, &FlatGround, |l| {
+            let chapel = plan_of(l, "chapel");
+            assert_eq!(chapel.wings.len(), 1, "the tower");
+            let tower = &chapel.wings[0];
+            check_plan(tower);
+            assert!(tower.floors.len() >= 3);
+            // The tower stands in front, sharing the nave's front wall, and is the way in.
+            assert!(tower.body.z0 < chapel.body.z0);
+            let shared: Vec<_> = chapel.floors[0]
+                .doors
+                .iter()
+                .filter(|d| !d.exterior)
+                .filter(|d| tower.in_body(d.x, d.z))
+                .collect();
+            assert_eq!(shared.len(), 1, "one door through the shared wall");
+            assert!(tower.floors[0].doors.contains(shared[0]));
+            assert!(!chapel.floors[0].doors.iter().any(|d| d.exterior));
+            assert!(tower.floors[0].doors.iter().any(|d| d.exterior));
+            // The farmhouse's kitchen wing at the back.
+            let farm = plan_of(l, "farmhouse");
+            assert_eq!(farm.wings.len(), 1);
+            assert!(farm.wings[0].body.z1 > farm.body.z1, "behind");
+            assert_eq!(farm.wings[0].shared, Some(Dir::North));
+        });
+    }
+}
+
+#[test]
+fn cellars_attics_and_stilts() {
+    with_layout(V2, 1, &FlatGround, |l| {
+        let farm = plan_of(l, "farmhouse");
+        check_plan(farm);
+        assert_eq!(farm.cellars, 1);
+        assert!(farm.floor_y(0) < 0, "the cellar is below the ground floor");
+        assert_eq!(farm.floor_y(1), 0);
+        let attic = farm.attic.as_ref().expect("an attic");
+        assert_eq!(attic.rooms.len(), 1);
+        // Stairs from the cellar up, and from the ground floor into the attic.
+        assert_eq!(farm.stairs.len(), 2);
+        assert_eq!(farm.level_y(farm.stairs[1].from + 1), farm.wall_top() + 1);
+        let hut = plan_of(l, "stilt_hut");
+        assert_eq!(hut.foundation, crate::structure::plan::Foundation::Stilts);
+        assert_eq!(hut.lift, 3);
+    });
+}
+
+#[test]
+fn attachments_stand_at_every_mark() {
+    with_layout(V2, 2, &FlatGround, |l| {
+        let (_, plan) = shells(l)
+            .into_iter()
+            .find(|(p, _)| p.path.to_string().ends_with("area/building/shell"))
+            .expect("the plain building");
+        // A sill under every window (odds 1), a chimney, a woodshed.
+        let sills = plan
+            .attached
+            .iter()
+            .filter(|a| a.blocks.iter().any(|(_, b)| b.contains("half=top")))
+            .count();
+        assert!(!plan.windows.is_empty());
+        assert_eq!(sills, plan.windows.len(), "one sill per window");
+        for w in &plan.windows {
+            let (dx, dz) = w.dir.step();
+            let at = (w.x + dx, plan.floor_y(w.floor), w.z + dz);
+            assert!(
+                plan.attached
+                    .iter()
+                    .any(|a| a.blocks.iter().any(|(p, _)| *p == at)),
+                "a sill outside the window at {at:?}"
+            );
+        }
+        let roof = crate::structure::shell::roof_heights(plan);
+        let top = roof.values().max().copied().unwrap();
+        assert!(
+            plan.attached.iter().any(|a| a
+                .blocks
+                .iter()
+                .any(|((_, y, _), b)| *y > top && b.contains("cobble"))),
+            "a chimney above the roof"
+        );
+        assert!(
+            plan.attached.iter().any(|a| !a.footings.is_empty()),
+            "a woodshed on footings"
+        );
+        // Everything inside the footprint.
+        for a in &plan.attached {
+            for ((x, _, z), _) in &a.blocks {
+                assert!((0..plan.size.0).contains(x) && (0..plan.size.1).contains(z));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_counter_keeps_its_keeper_behind_it() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <building size={9x7}><floor><room door=\"street\">\
+        <counter at=\"wall\"><villager name=\"Keeper\" ai={false}/></counter>\
+        </room></floor></building></area></map> }";
+    for seed in [0, 1, 2] {
+        with_layout(src, seed, &FlatGround, |l| {
+            let counter = l
+                .root
+                .walk()
+                .into_iter()
+                .find(|p| p.path.to_string().ends_with("counter"))
+                .expect("the counter");
+            let keeper = counter
+                .walk()
+                .into_iter()
+                .find(|p| p.thing == Thing::Entity)
+                .expect("its keeper");
+            let built = counter
+                .walk()
+                .into_iter()
+                .find(|p| p.thing == Thing::Built)
+                .expect("its build");
+            // Behind is +z turned with the counter: the keeper is on the far side from its
+            // front, never level with it.
+            let back = crate::world::Turn::quarters(built.turn.n()).dir("south");
+            let (kx, kz, bx, bz) = (keeper.min.x, keeper.min.z, built.min.x, built.min.z);
+            let ok = match back {
+                "south" => kz > bz,
+                "north" => kz < bz,
+                "east" => kx > bx,
+                _ => kx < bx,
+            };
+            assert!(ok, "the keeper stands behind the counter ({back})");
+        });
+    }
+}
+
+#[test]
+fn corner_towers_and_wings_into_a_room() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <building size={13x9}>\
+        <floor><kitchen/><room door=\"street\" weight={2}/><storeroom/></floor>\
+        <wing corner=\"front_left\" size={6x6} story={5}>\
+        <floor><room door=\"street\"/></floor><floor><room/></floor><roof kind=\"cone\"/></wing>\
+        <wing to=\"kitchen\" size={6x7}><floor><room/></floor></wing>\
+        </building></area></map> }";
+    for seed in [0, 4] {
+        with_layout(src, seed, &FlatGround, |l| {
+            let (_, plan) = shells(l).into_iter().next().expect("the building");
+            assert_eq!(plan.wings.len(), 2);
+            let (tower, side) = (&plan.wings[0], &plan.wings[1]);
+            // The corner tower shares the left wall and projects past the front.
+            assert_eq!(tower.body.x1, plan.body.x0);
+            assert!(tower.body.z0 < plan.body.z0 && tower.body.z1 > plan.body.z0);
+            assert_eq!(tower.shared, Some(Dir::East));
+            check_plan(tower);
+            // The side wing opens into the kitchen (the floor's first room, as written).
+            let kitchen = plan.floors[0].rooms[0];
+            let door = plan.floors[0]
+                .doors
+                .iter()
+                .find(|d| !d.exterior && side.in_body(d.x, d.z))
+                .expect("a door into the side wing");
+            let (dx, dz) = door.dir.step();
+            assert!(
+                kitchen.contains(door.x - dx, door.z - dz),
+                "into the kitchen"
+            );
+        });
+    }
 }

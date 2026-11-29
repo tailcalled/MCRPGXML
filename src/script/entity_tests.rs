@@ -501,7 +501,7 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
     }
     let ns = "last_lamplighter";
     s.call(&format!("{ns}:load"), None);
-    let warden = "last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden";
+    let warden = "last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden";
     let boss_tag = format!("{ns}.e.{}", format!("{warden}/boss").replace('/', "."));
     let boss = s.tagged(&boss_tag).expect("the warden is in the world");
     // Phase 3 sends it to the edge of its room: spots on the room's floor, where it stands.

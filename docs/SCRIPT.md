@@ -799,9 +799,9 @@ console goes on without a choice.
   # room's `enter` wakes the warden (its bar's maximum is its health), a hit sends it to phase 2,
   # and its death is noticed.
   scripts/smoke-test.sh --map examples/lamplighter/map.rml \
-      --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/plateau/village/area/pips_house/building/floor/room/pip/talk \
-      --run 'execute store result score #barmax last_lamplighter.var run bossbar get last_lamplighter:last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden/boss max' \
-      --call last_lamplighter:last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room.enter \
+      --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/talk \
+      --run 'execute store result score #barmax last_lamplighter.var run bossbar get last_lamplighter:last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden/boss max' \
+      --call last_lamplighter:last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room.enter \
       --run 'damage @e[type=minecraft:wither_skeleton,name="The Murk Warden",limit=1] 100' \
       --run 'kill @e[type=minecraft:wither_skeleton,name="The Murk Warden"]' \
       --expect 'if entity @e[type=minecraft:cat,name="Biscuit"]' \
@@ -809,11 +809,11 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:villager,name="Pip",limit=1] {NoAI:1b,Invulnerable:1b}' \
       --expect 'if score #barmax last_lamplighter.var matches 24000' \
       --expect 'if entity @e[type=minecraft:zombie,name="Murk Shade"]' \
-      --expect 'if score #last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden.phase last_lamplighter.state matches 2' \
-      --expect 'if score #last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden/boss.dead last_lamplighter.state matches 1' \
+      --expect 'if score #last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden.phase last_lamplighter.state matches 2' \
+      --expect 'if score #last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden/boss.dead last_lamplighter.state matches 1' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:iron_sword"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]' \
-      --expect 'if score #last_lamplighter/map/emberwick/area/hill/plateau/village/area/pips_house/building/floor/room/pip/pip/biscuit.started last_lamplighter.state matches 1' \
+      --expect 'if score #last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/pip/biscuit.started last_lamplighter.state matches 1' \
       --expect 'if function last_lamplighter:quests/journal/keep'
   # Reactive entities, nested switch state, trades and give (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \

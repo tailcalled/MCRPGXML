@@ -438,13 +438,15 @@ fn compile_on(
     if errors(&diags) {
         return Err(diags);
     }
-    let mut layout = match crate::layout::layout(&root, &builds, &initial, base, seed) {
-        Ok(l) => l,
-        Err(d) => {
-            diags.push(d);
-            return Err(diags);
-        }
-    };
+    let mut late = crate::build::attachment_builder(checked, &builds, &initial);
+    let mut layout =
+        match crate::layout::layout_with(&root, &builds, &initial, base, seed, &mut late) {
+            Ok(l) => l,
+            Err(d) => {
+                diags.push(d);
+                return Err(diags);
+            }
+        };
     diags.extend(layout.diagnostics.iter().cloned());
     if errors(&diags) {
         return Err(diags);
@@ -532,19 +534,8 @@ pub fn write(compiled: &Compiled, out: &std::path::Path) -> Result<(), Box<dyn s
 /// (`.../emberwick/area` is "emberwick"), without sibling numbers.
 fn area_label(path: &str) -> String {
     let segs: Vec<&str> = path.split('/').collect();
-    // Landforms around an area (`mirefen/marsh/wetland/area`) aren't its name.
-    const WRAPPERS: [&str; 10] = [
-        "plateau",
-        "peak",
-        "pillar",
-        "wetland",
-        "sea",
-        "hill",
-        "mountain",
-        "marsh",
-        "shore",
-        "sea_stack",
-    ];
+    // Landforms around an area (`mirefen/marsh/area`) aren't its name.
+    const WRAPPERS: [&str; 5] = ["hill", "mountain", "marsh", "shore", "sea_stack"];
     let mut segs = segs.as_slice();
     if let [rest @ .., last] = segs
         && last.starts_with("area")
@@ -572,6 +563,6 @@ mod overlay_tests {
         assert_eq!(area_label("lamplighter/map/emberwick/area"), "emberwick");
         assert_eq!(area_label("lamplighter/map/area#2"), "map");
         assert_eq!(area_label("t/map/garden"), "garden");
-        assert_eq!(area_label("l/map/mirefen/marsh/wetland/area"), "mirefen");
+        assert_eq!(area_label("l/map/mirefen/marsh/area"), "mirefen");
     }
 }

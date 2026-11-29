@@ -386,8 +386,8 @@ fn the_examples_lay_out_the_same_without_a_second_pass() {
         let initial = Initial::new(&root);
         let builds = crate::build::run(&checked, exp.bags, &root, &initial);
         let ground = super::ground::FlatGround;
-        let on = layout_passes(&root, &builds, &initial, &ground, 5, true).unwrap();
-        let off = layout_passes(&root, &builds, &initial, &ground, 5, false).unwrap();
+        let on = layout_passes(&root, &builds, &initial, &ground, 5, true, None).unwrap();
+        let off = layout_passes(&root, &builds, &initial, &ground, 5, false, None).unwrap();
         assert_eq!(shapes(&on), shapes(&off), "{rel}");
         assert_eq!(on.diagnostics.len(), off.diagnostics.len(), "{rel}");
     }

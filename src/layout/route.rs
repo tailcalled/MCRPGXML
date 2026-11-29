@@ -129,7 +129,7 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             .filter(|(side, _)| s.contains(side))
             .map(|(_, i)| {
                 i.size.d
-                    + if is_native(i, "pillar") {
+                    + if is_native(i, "sea_stack") {
                         crate::terrain::shape::STACK_GAP
                     } else {
                         0
@@ -371,12 +371,13 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
+        defaults: None,
     }
 }
 
-/// A `<channel>` (a river, through a component wrapper or not): it lies across the road.
+/// A `<river>` (through a component wrapper or not): it lies across the road.
 fn is_crossing(item: &Item<'_>) -> bool {
-    is_native(item, "channel")
+    is_native(item, "river")
 }
 
 /// Whether an item is the native element `name`, through single-child component wrappers.
@@ -453,8 +454,8 @@ fn geometry(
             // Clear of both the lane line and the road itself.
             let (bl, bh) = span(&base, x, w);
             let (rl, rh) = span(&road, x, w);
-            // A pillar (a sea stack) stands apart, across a gap its bridge spans.
-            let gap = if is_native(item, "pillar") {
+            // A sea stack stands apart, across a gap its bridge spans.
+            let gap = if is_native(item, "sea_stack") {
                 crate::terrain::shape::STACK_GAP
             } else {
                 0
@@ -655,6 +656,7 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
+        defaults: None,
     }
 }
 

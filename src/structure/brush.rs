@@ -12,6 +12,8 @@ use crate::rng::Rng;
 pub enum RoofShape {
     /// Two slopes meeting at a ridge along the longer side, with gable walls at the ends.
     Gable,
+    /// A gable twice as steep: two blocks up for every one in (chapels, tall houses).
+    Steep,
     /// Four slopes (a pyramid on a square).
     Hip,
     /// One slope, rising from the front to the back.
@@ -20,16 +22,19 @@ pub enum RoofShape {
     Flat,
     /// A cone, for round towers.
     Cone,
+    /// A steep pyramid: what a `cone` roof is on a square body (a spire).
+    Spire,
     /// No roof (an open top).
     None,
 }
 
 impl RoofShape {
-    pub const NAMES: [&'static str; 6] = ["gable", "hip", "shed", "flat", "cone", "open"];
+    pub const NAMES: [&'static str; 7] = ["gable", "steep", "hip", "shed", "flat", "cone", "open"];
 
     pub fn parse(s: &str) -> Option<RoofShape> {
         Some(match s {
             "gable" => RoofShape::Gable,
+            "steep" => RoofShape::Steep,
             "hip" => RoofShape::Hip,
             "shed" => RoofShape::Shed,
             "flat" => RoofShape::Flat,
@@ -43,7 +48,12 @@ impl RoofShape {
     pub fn overhangs(self) -> bool {
         matches!(
             self,
-            RoofShape::Gable | RoofShape::Hip | RoofShape::Shed | RoofShape::Cone
+            RoofShape::Gable
+                | RoofShape::Steep
+                | RoofShape::Hip
+                | RoofShape::Shed
+                | RoofShape::Cone
+                | RoofShape::Spire
         )
     }
 }
@@ -189,7 +199,37 @@ pub fn roof(
                 }
             }
         }
-        RoofShape::Hip => {
+        RoofShape::Steep => {
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    let (lo, hi) = if ridge_x {
+                        (z - z0, z1 - z)
+                    } else {
+                        (x - x0, x1 - x)
+                    };
+                    let k = lo.min(hi);
+                    let y = base + 2 * k;
+                    if lo == hi {
+                        for yy in (y - 1).max(base)..=y {
+                            put(b, x, yy, z, style.roof_full.clone(), false);
+                        }
+                        continue;
+                    }
+                    let f = match (lo < hi, ridge_x) {
+                        (true, true) => Dir::South,
+                        (false, true) => Dir::North,
+                        (true, false) => Dir::East,
+                        (false, false) => Dir::West,
+                    };
+                    if k > 0 {
+                        put(b, x, y - 1, z, stairs_top(&style.roof, f), false);
+                    }
+                    put(b, x, y, z, stairs(&style.roof, f), k == 0);
+                }
+            }
+        }
+        RoofShape::Hip | RoofShape::Spire => {
+            let step = if shape == RoofShape::Spire { 2 } else { 1 };
             for z in z0..=z1 {
                 for x in x0..=x1 {
                     let (dn, ds, dw, de) = (z - z0, z1 - z, x - x0, x1 - x);
@@ -206,7 +246,11 @@ pub fn roof(
                     } else {
                         stairs(&style.roof, Dir::West)
                     };
-                    put(b, x, base + k, z, block, k == 0);
+                    let y = base + step * k;
+                    if step == 2 && k > 0 {
+                        put(b, x, y - 1, z, style.roof_full.clone(), false);
+                    }
+                    put(b, x, y, z, block, k == 0);
                 }
             }
         }

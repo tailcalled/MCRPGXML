@@ -24,7 +24,7 @@ where this file and the design disagree, the design wins and this file lists the
   type, so it decides too. Several registries fitting and nothing deciding (a component root
   without `-> Kind`) is an error suggesting the prefixed forms; attributes never decide. `<group>` is transparent: its children are
   checked against what the group's parent expects. Landforms (native elements of kind
-  `Landform`: `<pillar>`, `<wetland>`..., docs/TERRAIN.md) are transparent for kinds only: a
+  `Landform`: `<sea_stack>`, `<marsh>`..., docs/TERRAIN.md) are transparent for kinds only: a
   landform (and a component whose root is one, like `hill`) goes wherever what it holds may go,
   while its own params and children (`[Area | Site | Building | Prop | Entity]`) are checked as
   usual.

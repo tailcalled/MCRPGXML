@@ -2,10 +2,10 @@
 //!
 //! A landform is a container: its children stand on its top. It is measured like a packed
 //! container plus a margin of [`MARGIN`] blocks all round (so nothing stands at the very edge
-//! of the top), and at least its `size`. A landform around an area (`<wetland><area>`) adds
+//! of the top), and at least its `size`. A landform around an area (`<marsh><area>`) adds
 //! nothing: it is the area's wrapper, and the map lays the area out along its route as usual.
-//! Childless ones: area-wide landforms (`sea`, `wetland`, `ridge`) take no space (they shape
-//! the area they are in); a `channel` (a river) is a thin strip laid across the road; the others
+//! Childless ones: area-wide landforms (`shore`, `marsh`, `ridge`) take no space (they shape
+//! the area they are in); a `river` is a thin strip laid across the road; the others
 //! take their `size` beside the road.
 
 use super::{Item, Kid, Measurer, Size3, Thing, pack, route};

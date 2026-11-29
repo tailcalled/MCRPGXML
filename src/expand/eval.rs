@@ -476,6 +476,13 @@ impl<'a> Expander<'a> {
                 })),
                 _ => self.unknown(e.span),
             },
+            // The build's mark (an attachment's): `box.size`, `box.height`, `box.round`.
+            Some(NameRef::Native(n)) if n.starts_with("Box.") => match n.as_str() {
+                "Box.size" => Val::V(Value::Size(self.mark.w, self.mark.d)),
+                "Box.height" => Val::V(Value::Int(self.mark.height)),
+                "Box.round" => Val::V(Value::Bool(self.mark.round)),
+                _ => self.unknown(e.span),
+            },
             // Runtime fields: `#lens.started`, `boss.health`; tests reading inner state.
             Some(NameRef::Native(_) | NameRef::State(..) | NameRef::Ref(..)) => {
                 match self.value(cx, base) {
@@ -551,6 +558,53 @@ impl<'a> Expander<'a> {
                         let v = Value::Bool(self.bags.chance(e.span.file, e.id, p));
                         self.pick(e.span, &v);
                         return Val::V(v);
+                    }
+                }
+                // Block forms: `stairs(palette.roof)`, `slab(palette.floor, top: true)`,
+                // `wall_of(palette.stone)`: another block of the same material.
+                "stairs" | "slab" | "wall_of" => {
+                    let block = match vals.first().map(|(_, v)| v) {
+                        Some(Value::Id { id, .. } | Value::Text(id)) => Some(id.clone()),
+                        _ => None,
+                    };
+                    let top = vals
+                        .iter()
+                        .any(|(n, v)| n == "top" && matches!(v, Value::Bool(true)));
+                    if let Some(block) = block {
+                        let form = match (func.as_str(), top) {
+                            ("stairs", false) => "stairs",
+                            ("stairs", true) => "top_stairs",
+                            ("slab", false) => "slab",
+                            ("slab", true) => "top_slab",
+                            _ => "wall",
+                        };
+                        match super::interp::shaped(&block, None, Some(form)) {
+                            Ok(id) => {
+                                return Val::V(Value::Id {
+                                    kind: crate::version::registries::RegistryKind::Block,
+                                    id,
+                                });
+                            }
+                            Err(m) => {
+                                self.diags
+                                    .push(crate::syntax::diag::Diagnostic::error(e.span, m));
+                                return self.unknown(e.span);
+                            }
+                        }
+                    }
+                }
+                // `dyed("red_bed", Color.blue)`: the block in another dye colour.
+                "dyed" => {
+                    if let (
+                        Some(Value::Id { id, .. } | Value::Text(id)),
+                        Some(Value::Enum { variant, .. }),
+                    ) = (vals.first().map(|(_, v)| v), vals.get(1).map(|(_, v)| v))
+                    {
+                        let id = crate::version::families::dyed(id, variant);
+                        return Val::V(Value::Id {
+                            kind: crate::version::registries::RegistryKind::Block,
+                            id,
+                        });
                     }
                 }
                 // Compile-time constructors: the value is the call itself.

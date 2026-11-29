@@ -117,8 +117,8 @@ fn village_example_builds_every_building_reproducibly() {
         .filter(|d| d.id == "minecraft:building")
         .count();
     assert_eq!(
-        buildings, 9,
-        "tavern, smithy, house, 4 cottages, tower, chapel"
+        buildings, 10,
+        "tavern, smithy, house, farmhouse, 4 cottages, tower, chapel"
     );
     assert!(
         a.report.drawn.iter().all(|d| d.kind != DrawnKind::Marker),
@@ -134,31 +134,41 @@ fn lamplighter_builds_with_its_buildings() {
     let r = &c.report;
     let count = |k| r.drawn.iter().filter(|d| d.kind == k).count();
     let markers = count(DrawnKind::Marker);
-    // The standard library builds the village, the chapel, the hut and the lighthouse;
-    // what it doesn't define yet (terrain features, dungeon halls) is still a marker.
+    // The standard library and the lamplighter library define every element (structures v2):
+    // no placeholder markers are left.
     let buildings = r
         .drawn
         .iter()
         .filter(|d| d.id == "minecraft:building")
         .count();
     assert!(buildings >= 10, "{buildings} buildings");
-    assert!(
-        markers > 0 && markers < count(DrawnKind::Block) + count(DrawnKind::Built),
-        "{markers} markers"
-    );
+    assert_eq!(markers, 0, "no placeholder markers left");
     assert!(count(DrawnKind::Entity) > 0, "the villagers");
     assert_eq!(r.areas.len(), 5);
     for w in r.areas.windows(2) {
         assert!(w[0].2.x < w[1].1.x, "areas in route order");
     }
-    // The marker signs name their component.
+}
+
+#[test]
+fn an_undefined_component_is_a_marker_with_a_sign() {
+    // Unfinished features are tolerated: a component nobody defined yet is drawn as a marker,
+    // and its sign names the component.
+    let c = build("tests/maps/placeholder.rml", 0);
     let w = &c.world;
-    let m = r
+    let m = c
+        .report
         .drawn
         .iter()
         .find(|d| d.kind == DrawnKind::Marker)
-        .unwrap();
+        .expect("a marker for <wishing_well>");
     assert_eq!(w.block_state(w.get_block(m.pos)).id(), "minecraft:oak_sign");
+    assert!(
+        m.line.as_deref().unwrap_or("").contains("WELL")
+            || m.line.as_deref().unwrap_or("").contains("well"),
+        "{:?}",
+        m.line
+    );
 }
 
 #[test]

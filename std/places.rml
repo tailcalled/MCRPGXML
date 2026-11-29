@@ -42,8 +42,11 @@ component square(size: Size = 15x13, surface: Block = palette.path,
     }
 }
 
+// The outline of a paved place.
+enum PlazaShape { round, square }
+
 // A small paved place, round or square; what's inside stands on it (anchored).
-component plaza(size: Size = 7x7, surface: Block = palette.stone, shape: text = "round",
+component plaza(size: Size = 7x7, surface: Block = palette.stone, shape: PlazaShape = "round",
                 children: [Prop | Entity] = []) {
     <group layout="anchor">{children}</group>
 
@@ -53,7 +56,7 @@ component plaza(size: Size = 7x7, surface: Block = palette.stone, shape: text = 
             for z in 0..size.d {
                 let dx = 2 * x - size.w + 1;
                 let dz = 2 * z - size.d + 1;
-                if shape != "round" || dx * dx + dz * dz <= r2 {
+                if shape == PlazaShape.square || dx * dx + dz * dz <= r2 {
                     box.set(x, -1, z, if chance(0.1) { palette.path } else { surface });
                 }
             }
@@ -76,7 +79,7 @@ component well() -> Prop {
                 }
             }
         }
-        box.set(1, 0, 0, palette.stone, form: "slab");
+        box.set(1, 0, 0, slab(palette.stone));
         for y in 1..3 {
             box.set(0, y, 1, palette.post);
             box.set(2, y, 1, palette.post);
@@ -91,7 +94,7 @@ component well() -> Prop {
 component bench(length: int = 2) -> Prop {
     fn build(box: Box) {
         for i in 0..length {
-            box.set(i, 0, 0, palette.floor, form: "stairs", facing: "south");
+            box.set(i, 0, 0, stairs(palette.floor), facing: "south");
         }
     }
 }
@@ -109,7 +112,7 @@ component signpost(children: text) -> Prop {
 component milestone(children: text) -> Prop {
     fn build(box: Box) {
         box.set(0, 0, 1, palette.stone);
-        box.set(0, 1, 1, palette.stone, form: "slab");
+        box.set(0, 1, 1, slab(palette.stone));
         box.sign(0, 0, 0, children, wall: true);
     }
 }
@@ -128,7 +131,7 @@ component notice_board(children: [Prop] = []) {
             box.set(x, 2, 1, palette.floor);
         }
         for x in 0..5 {
-            box.set(x, 3, 1, palette.floor, form: "slab");
+            box.set(x, 3, 1, slab(palette.floor));
             box.set(x, 0, 0, "air");
         }
     }
@@ -151,8 +154,8 @@ component gate(locked: bool = false, width: int = 3) -> Prop {
         for x in 0..width + 2 {
             box.set(x, 4, 0, palette.frame, facing: "x");
         }
-        box.set(-1, 3, 0, palette.floor, form: "stairs", facing: "east");
-        box.set(width + 2, 3, 0, palette.floor, form: "stairs", facing: "west");
+        box.set(-1, 3, 0, stairs(palette.floor), facing: "east");
+        box.set(width + 2, 3, 0, stairs(palette.floor), facing: "west");
         if locked {
             for x in 1..width + 1 {
                 box.set(x, 0, 0, palette.gate, facing: "north");
@@ -181,22 +184,158 @@ component plaque(children: text) -> Prop {
     }
 }
 
-// A valve wheel on a pipe.
-component valve_wheel() -> Prop {
+// ===================== Growing things and plots =====================
+
+// The woods trees come in.
+enum Wood { oak, birch, spruce, dark_oak, jungle, acacia, cherry, mangrove }
+// How a tree grows: a round crown, a tall narrow one, or old and gnarled (bent, with bare
+// branches).
+enum TreeShape { round, tall, gnarled }
+
+// A tree. `leaves` is how much of its crown is left (0: bare and dead).
+component tree(species: Wood = "oak", shape: TreeShape = "round", leaves: real = 1.0) -> Prop {
     fn build(box: Box) {
-        box.set(0, 0, 0, "copper_block");
-        box.set(0, 1, 0, "lightning_rod[facing=up]");
-        box.set(0, 0, -1, "lever[face=wall,facing=north]");
+        let log = log_of(species);
+        let leaf = leaves_of(species);
+        let h = if shape == TreeShape.tall { 6~8 } else { 4~5 };
+        let bx = 0;
+        let bz = 0;
+        for y in 0..h {
+            // A gnarled trunk leans over half way up.
+            if shape == TreeShape.gnarled && y == h / 2 {
+                bx = 1 | -1;
+                bz = 0 | 1;
+            }
+            box.set(bx, y, bz, log);
+        }
+        if shape == TreeShape.gnarled {
+            // Bare branches reaching out.
+            box.set(bx - 1, h - 1, bz, log, facing: "x");
+            box.set(bx - 2, h, bz, log);
+            box.set(bx, h - 2, bz + 1, log, facing: "z");
+            box.set(bx, h - 1, bz + 2, log);
+        }
+        let r = if shape == TreeShape.tall { 1 } else { 2 };
+        let top = if shape == TreeShape.tall { h + 1 } else { h };
+        for y in h - 2..top + 1 {
+            let rr = if y == top { r - 1 } else { r };
+            for x in -rr..rr + 1 {
+                for z in -rr..rr + 1 {
+                    let corner = (x == -rr || x == rr) && (z == -rr || z == rr);
+                    let trunk = x == 0 && z == 0 && y < h;
+                    if !trunk && !(corner && chance(0.6)) && chance(leaves) {
+                        box.set(bx + x, y, bz + z, leaf);
+                    }
+                }
+            }
+        }
+    }
+
+    fn log_of(w: Wood) -> Block {
+        if w == Wood.birch { return "birch_log"; }
+        if w == Wood.spruce { return "spruce_log"; }
+        if w == Wood.dark_oak { return "dark_oak_log"; }
+        if w == Wood.jungle { return "jungle_log"; }
+        if w == Wood.acacia { return "acacia_log"; }
+        if w == Wood.cherry { return "cherry_log"; }
+        if w == Wood.mangrove { return "mangrove_log"; }
+        return "oak_log";
+    }
+
+    fn leaves_of(w: Wood) -> Block {
+        if w == Wood.birch { return "birch_leaves[persistent=true]"; }
+        if w == Wood.spruce { return "spruce_leaves[persistent=true]"; }
+        if w == Wood.dark_oak { return "dark_oak_leaves[persistent=true]"; }
+        if w == Wood.jungle { return "jungle_leaves[persistent=true]"; }
+        if w == Wood.acacia { return "acacia_leaves[persistent=true]"; }
+        if w == Wood.cherry { return "cherry_leaves[persistent=true]"; }
+        if w == Wood.mangrove { return "mangrove_leaves[persistent=true]"; }
+        return "oak_leaves[persistent=true]";
     }
 }
 
-// A run of copper pipe along a wall, `count` blocks.
-component pipe_run(count: int = 3) -> Prop {
+// A thicket: a ring of dense bushes and a few small trees round a little clearing, where
+// what's inside stands (anchored, `at="center"`...).
+component thicket(size: Size = 12x10, children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
     fn build(box: Box) {
-        for x in 0..count * 2 {
-            box.set(x, 2, 0, "lightning_rod[facing=east]");
+        let w = size.w;
+        let d = size.d;
+        for x in 0..w {
+            for z in 0..d {
+                // How far in from the edge, as a fraction of the way to the middle.
+                let ex = if x < w - 1 - x { x } else { w - 1 - x };
+                let ez = if z < d - 1 - z { z } else { d - 1 - z };
+                let e = if ex < ez { ex } else { ez };
+                box.set(x, -1, z, if chance(0.3) { "coarse_dirt" } else { "grass_block" });
+                if e <= 1 && chance(0.8) {
+                    box.set(x, 0, z, "oak_leaves[persistent=true]");
+                    if chance(0.5) {
+                        box.set(x, 1, z, "oak_leaves[persistent=true]");
+                    }
+                } else if e == 2 && chance(0.35) {
+                    box.set(x, 0, z, "sweet_berry_bush[age=2]" | "fern" | "oak_leaves[persistent=true]");
+                } else if e > 2 && chance(0.15) {
+                    box.set(x, 0, z, "short_grass" | "fern");
+                }
+            }
         }
-        box.set(0, 0, 0, "copper_block");
-        box.set(0, 1, 0, "lightning_rod[facing=up]");
+        // A couple of young trees standing out of the bushes.
+        for k in 0..2 {
+            let tx = if k == 0 { 1 } else { w - 2 };
+            let tz = 1~3;
+            for y in 0..4 {
+                box.set(tx, y, tz, "oak_log");
+            }
+            for x in tx - 1..tx + 2 {
+                for z in tz - 1..tz + 2 {
+                    box.set(x, 4, z, "oak_leaves[persistent=true]");
+                }
+            }
+        }
+    }
+}
+
+// A patch of different ground (moss, mud, flowers...), roundish, `size` across; what's
+// inside grows on it.
+component patch(size: int = 4, ground: Block = "moss_block", children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        let r2 = size * size + 1;
+        for x in 0..size {
+            for z in 0..size {
+                let dx = 2 * x - size + 1;
+                let dz = 2 * z - size + 1;
+                if dx * dx + dz * dz <= r2 && chance(0.9) {
+                    box.set(x, -1, z, ground);
+                }
+            }
+        }
+    }
+}
+
+// A plot fenced all round (an orchard, a pen), a gate at the front; `broken` of the fence is
+// gone. What's inside shares the plot (groups lay out their own children in it).
+component fenced(size: Size = 12x10, broken: real = 0.0, children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+
+    fn build(box: Box) {
+        let w = size.w;
+        let d = size.d;
+        let gate = w / 2;
+        for x in 0..w {
+            for z in 0..d {
+                let edge = x == 0 || z == 0 || x == w - 1 || z == d - 1;
+                let corner = (x == 0 || x == w - 1) && (z == 0 || z == d - 1);
+                if edge && !(z == 0 && x == gate) {
+                    if corner || !chance(broken) {
+                        box.set(x, 0, z, palette.post);
+                    }
+                }
+            }
+        }
+        box.set(gate, 0, 0, palette.gate, facing: "north");
     }
 }
