@@ -1083,6 +1083,7 @@ console goes on without a choice.
       --expect 'if score #runtime_probe/map/chores/record/a.completed runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe/map/chores/record/b.completed runtime_probe.state matches 0' \
       --expect 'if function runtime_probe:quests/journal/keep' \
+      --expect 'if function runtime_probe:runtime_probe/styled' \
       --expect 'unless entity @e[type=minecraft:item,tag=probe_journal]' \
       --expect 'if entity @e[type=minecraft:item,tag=probe_book]' \
       --expect 'if score #runtime_probe.got runtime_probe.state matches 1' \
