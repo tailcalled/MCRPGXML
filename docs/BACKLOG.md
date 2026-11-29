@@ -4,6 +4,12 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **The Murk Warden doesn't wake in play** (user, twice; no chat line, AI off): the lamp room's
+  `enter` → `wake_warden` → `warden.wake()` chain works from the console at the spawn, at the lamp
+  room's position, and as an entity standing there (smoke-tested 2026-11-29). So the region check
+  (`sys/regions`, every 10 ticks, box over the lamp room floor) seemingly never fires for a real
+  player. Waiting on the user's in-game check: `/tag @s list` in the lamp room (is the `in` tag
+  set?) and `/function last_lamplighter:sys/regions` (does it wake him?).
 - **Pip doesn't read like a real baby villager** (user: wrong proportions) although his NBT is the
   standard baby set (`Age` -24000, `AgeLocked`, `IsBaby`, `src/version/chunk.rs`). Check against the
   26.3 jar how baby villagers are represented and rendered now, and whether anything else we write
@@ -66,6 +72,10 @@ it came from. Remove items when they're done (the commit message says so).
   (and check other examples for the same assumption).
 
 ## Layout
+- **Areas are symmetric around the road** (user: Emberwick has lots of empty space to the left):
+  `route.rs` sets `half = max(left depth, right depth)` for both sides, so the village's ~70-block
+  depth on one side gives the other side 70 blocks too. Give the two sides independent widths;
+  the unused side's land becomes scenery.
 - **Real side paths:** an `<area>` inside a site (or beside the route) should be a short winding
   path heading *away* from the road, with its children along it, joined to the road. Today side
   areas just sit beside the road. Then the lamplighter's `wisp_trail` (written in code, and running
