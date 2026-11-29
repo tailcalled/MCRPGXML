@@ -187,25 +187,32 @@ component wayshrine(lit: bool = false) {
     }
 }
 
-// A Murk shade: a zombie in disguise, its head a jar of fog. There is no NPC/mob split;
-// entities are entities. Items inside an entity go to the slot they name. (Not invisible: the
-// game never shows the name of an invisible mob, and the lens needs to show it.)
-component murk_shade(
-    count: int = 1,
-    respawn: duration? = none,
-    true_name: text = "Agnes Tull" | "Corwin the Ferryman" | "Little Wren" | "Hob Marsh" | "Widow Pell",
-) {
+// Murk shades: zombies in disguise, their heads jars of fog. There is no NPC/mob split;
+// entities are entities. Items inside an entity go to the slot they name.
+component murk_shade(count: int = 1, respawn: duration? = none) {
     // When gloom depends on runtime state, this `if` is reactive: once the gloom lifts, the spawner
     // is removed and its shades dissolve. The root of a component may be an `if`.
     {% if gloom > 0.5 %}
-    <spawner count={count} respawn={respawn} leash={16}>
-        <zombie name="Murk Shade" health={16} speed={1.1} silent burns_in_daylight={false}
-                tick={1s} on:spawn={puff} on:death={dissolve} on:tick={reveal}>
-            <gray_stained_glass slot="head"/>
-            <drop chance={0.3}><glowcap share="each"/></drop>
-        </zombie>
+    // Each entity in a spawner is one mob, made again in its own slot when it dies: `count`
+    // shades are `count` children. Each is its own element, so each draws its own true name.
+    <spawner respawn={respawn} leash={16}>
+        {% for i in 0..count %}
+            <shade_body/>
+        {% endfor %}
     </spawner>
     {% endif %}
+}
+
+// One Murk shade. (Not invisible: the game never shows the name of an invisible mob, and the
+// lens needs to show it.)
+component shade_body(
+    true_name: text = "Agnes Tull" | "Corwin the Ferryman" | "Little Wren" | "Hob Marsh" | "Widow Pell",
+) {
+    <zombie name="Murk Shade" health={16} speed={1.1} silent burns_in_daylight={false}
+            tick={1s} on:spawn={puff} on:death={dissolve} on:tick={reveal}>
+        <gray_stained_glass slot="head"/>
+        <drop chance={0.3}><glowcap share="each"/></drop>
+    </zombie>
 
     // For an entity in a spawner, handlers run once per spawned entity.
     fn puff(shade: Entity) {

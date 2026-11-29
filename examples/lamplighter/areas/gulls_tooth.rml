@@ -228,7 +228,10 @@ component murk_warden() {
         while boss.alive {
             wait if phase == 3 { 15s } else { 25s };
             if boss.alive {
-                spawn_near(boss, <murk_shade count={shades}/>);
+                // One shade per call: a runtime count is a runtime loop.
+                for i in 0..shades {
+                    spawn_near(boss, <murk_shade/>);
+                }
             }
         }
     }

@@ -92,11 +92,14 @@ component glowcap_patch() {
 
 component drowned_lurkers(count: int = 2) {
     {% if gloom > 0.5 %}
-    <spawner count={count} trigger="near" radius={6}>
-        <drowned name="Fen Drowned" health={20}>
-            // `chance` on an equipment item: sometimes the drowned carries a trident.
-            <trident slot="mainhand" chance={0.2}/>
-        </drowned>
+    <spawner trigger="near" radius={6}>
+        {% for i in 0..count %}
+            <drowned name="Fen Drowned" health={20}>
+                // `chance` on an equipment item: sometimes the drowned carries a trident
+                // (each one draws for itself).
+                <trident slot="mainhand" chance={0.2}/>
+            </drowned>
+        {% endfor %}
     </spawner>
     {% endif %}
 }
