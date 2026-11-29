@@ -243,6 +243,7 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     side_chambers_have_corridors(&o);
     no_seams(&o);
     no_walls(&o);
+    logs_inside_crowns(&o);
 }
 
 /// No generated walls: no ridge one or two columns wide standing two or more above both
@@ -1332,6 +1333,49 @@ component tmap() {
     }
 }
 
+/// The treeline's trunks stand bare under their crowns, but never show on a crown's outside:
+/// no log beside air with leaves beside it at the same height, or under air with leaves round
+/// it (play-test of v4: logs on the outermost layer of leaves).
+fn logs_inside_crowns(o: &Out) {
+    let s = o.terrain.shaped();
+    let (mut logs, mut shown) = (0, Vec::new());
+    for i in 0..s.wall.v.len() {
+        if s.wall.v[i] == shape::NO_WATER {
+            continue;
+        }
+        let (x, z) = s.surface.xz(i);
+        let g = s.surface.v[i];
+        // (Above its foot: a trunk stands on the ground among the undergrowth.)
+        for y in g + 2..s.wall.v[i] + 16 {
+            let p = BlockPos::new(x, y, z);
+            if !id_at(&o.world, p).ends_with("_log") {
+                continue;
+            }
+            logs += 1;
+            let around: Vec<String> = [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)]
+                .iter()
+                .map(|&(dx, dy, dz)| id_at(&o.world, p.offset(dx, dy, dz)))
+                .collect();
+            let air = around.iter().any(|id| id == "minecraft:air");
+            let leaves = around[..4].iter().any(|id| id.ends_with("_leaves"));
+            if air && leaves {
+                shown.push(((x, y, z), around));
+            }
+        }
+    }
+    eprintln!(
+        "treeline: {} of {logs} logs show on a crown's outside",
+        shown.len()
+    );
+    // (A tree of the forest behind may grow against the treeline: one in a few hundred.)
+    assert!(
+        shown.len() * 200 <= logs,
+        "{} of {logs} treeline logs show on a crown's outside, e.g. {:?}",
+        shown.len(),
+        &shown[..shown.len().min(6)]
+    );
+}
+
 #[test]
 fn a_forest_treeline_alone_keeps_a_player_in() {
     // Every edge forest: the treeline (trunks three apart, leaves down to one block above the
@@ -1373,6 +1417,7 @@ component tmap() {
             trunks > 20 && trunks * 20 > low,
             "{trunks} trunks, {low} low leaves"
         );
+        logs_inside_crowns(&o);
         assert!(low > 200, "{low} columns of leaves one above the ground");
         // Separate crowns, not a hedge: between the crowns the canopy dips well under the
         // crowns around it (sky between the trees).

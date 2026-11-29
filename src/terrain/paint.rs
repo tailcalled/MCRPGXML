@@ -884,6 +884,65 @@ fn forest_wall(
     top: i32,
     z: i32,
 ) -> Result<(), WorldError> {
+    debug_assert!(top != NO_WATER);
+    let Some(here) = treeline_column(s, x, z) else {
+        return Ok(());
+    };
+    let kind = here.trunk.map_or_else(
+        || {
+            let k = noise::sub(s.seed, "forest_wall");
+            [0, 3, 1, 0][(noise::hash(k ^ 9, x, z) % 4) as usize]
+        },
+        |(kd, _)| kd,
+    );
+    let leaf = b.leaves[kind];
+    for &(lo, hi) in &here.spans {
+        if hi >= lo {
+            world.fill(
+                BlockBox::new(BlockPos::new(x, lo, z), BlockPos::new(x, hi, z)),
+                leaf,
+            )?;
+        }
+    }
+    if let Some((kd, t)) = here.trunk {
+        // The trunk never shows on the outside of the leaves (play-test of v4: logs on the
+        // crowns' and the understorey's outer layer, where a spruce's cone is narrower than its
+        // trunk is tall and the front trees have no leaves toward the playable land).
+        let around: Vec<Vec<(i32, i32)>> = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .iter()
+            .map(|&(dx, dz)| treeline_column(s, x + dx, z + dz).map_or_else(Vec::new, |c| c.spans))
+            .collect();
+        // How many of the four sides have leaves at a height.
+        let leafy = |y: i32| {
+            around
+                .iter()
+                .filter(|sp| sp.iter().any(|&(lo, hi)| (lo..=hi).contains(&y)))
+                .count()
+        };
+        // A log at its foot, and above where it is bare (no leaves beside it) or enclosed
+        // (leaves on all four sides); where leaves meet it on some sides only, a leaf (else
+        // the log shows in the leaves).
+        for y in ground + 1..=t {
+            let n = leafy(y);
+            let block = if y == ground + 1 || y < t && (n == 0 || n == 4) {
+                b.logs[kd]
+            } else {
+                leaf
+            };
+            world.set_block(BlockPos::new(x, y, z), block)?;
+        }
+    }
+    Ok(())
+}
+
+/// One column of the treeline: its leaf spans (the understorey and the crowns over it) and,
+/// if a tree stands here, its kind and crown top.
+struct TreelineColumn {
+    spans: Vec<(i32, i32)>,
+    trunk: Option<(usize, i32)>,
+}
+
+fn treeline_column(s: &Shaped, x: i32, z: i32) -> Option<TreelineColumn> {
     let k = noise::sub(s.seed, "forest_wall");
     let under = |x: i32, z: i32| -> Option<(i32, i32)> {
         let i = s.surface.idx(x, z)?;
@@ -899,10 +958,17 @@ fn forest_wall(
         let bump = i32::from(noise::unit(k ^ 5, x, z) < 0.3);
         Some((g, g + (3.0 + front * (full - 3.0)).round() as i32 + bump))
     };
-    let Some((_, u)) = under(x, z) else {
-        return Ok(());
-    };
-    debug_assert!(top != NO_WATER);
+    // (A column painting leaves out: water, the road, a site, a barrier.)
+    let i = s.surface.idx(x, z)?;
+    if s.water.v[i] != NO_WATER
+        || s.road.v[i] != 0
+        || s.deck.v[i] != NO_WATER
+        || s.occupied.v[i]
+        || s.barrier.v[i] != NO_WATER
+    {
+        return None;
+    }
+    let (ground, u) = under(x, z)?;
     // The trees whose crowns might reach this column: trunk, species, crown top.
     let (cx, cz) = (x.div_euclid(4), z.div_euclid(4));
     let mut spans: Vec<(i32, i32)> = vec![(ground + 2, u)];
@@ -930,7 +996,6 @@ fn forest_wall(
             let d2 = ddx * ddx + ddz * ddz;
             if d2 == 0 {
                 trunk = Some((kind, t));
-                spans.push((t, t));
                 continue;
             }
             let jag = ((h >> (14 + (ddx + 3 + 7 * (ddz + 3)) as u64 % 40)) & 1) as i32;
@@ -965,26 +1030,7 @@ fn forest_wall(
             }
         }
     }
-    let kind = trunk.map_or_else(
-        || [0, 3, 1, 0][(noise::hash(k ^ 9, x, z) % 4) as usize],
-        |(kd, _)| kd,
-    );
-    let leaf = b.leaves[kind];
-    for &(lo, hi) in &spans {
-        if hi >= lo {
-            world.fill(
-                BlockBox::new(BlockPos::new(x, lo, z), BlockPos::new(x, hi, z)),
-                leaf,
-            )?;
-        }
-    }
-    if let Some((kd, t)) = trunk {
-        world.fill(
-            BlockBox::new(BlockPos::new(x, ground + 1, z), BlockPos::new(x, t - 1, z)),
-            b.logs[kd],
-        )?;
-    }
-    Ok(())
+    Some(TreelineColumn { spans, trunk })
 }
 
 /// Sets a fence, wall or pane to join its neighbours: like thin blocks join each other
