@@ -776,6 +776,22 @@ impl<'a> Compiler<'a> {
                         };
                         Ok(RVal::Num(self.any_near_ir(&place, r, holding.as_ref())))
                     }
+                    "Party.size" => {
+                        let ExprKind::Member(base, _) = &callee.kind else {
+                            return Err(Unsup::new(e.span, "`size` without a party"));
+                        };
+                        let (context, sel) = match self.lower(lx, base)? {
+                            RVal::Party => (String::new(), "@a".to_string()),
+                            RVal::Near(place, r) => {
+                                (self.place_context(&place), cmd::players_within(r))
+                            }
+                            _ => return Err(Unsup::new(base.span, "`size` of this")),
+                        };
+                        Ok(RVal::Num(Ir::Inv(Box::new(Inv::Query {
+                            context,
+                            command: cmd::count_entities(&sel),
+                        }))))
+                    }
                     "Room.random_edge" => {
                         let ExprKind::Member(base, _) = &callee.kind else {
                             return Err(Unsup::new(e.span, "`random_edge` without a room"));

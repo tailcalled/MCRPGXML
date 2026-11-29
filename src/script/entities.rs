@@ -31,6 +31,7 @@ use crate::datapack::{Function, ResourceId};
 use crate::expand::{HandlerBinding, Instance, Kind, Path, Value};
 use crate::syntax::ast::{Expr, ExprKind, Registry};
 use crate::version::commands as cmd;
+use crate::world::BlockPos;
 
 /// How often the health of watched entities is read (`hurt`, `death`, boss bars), in ticks.
 /// A mob can be hurt at most once in 10 ticks (its invulnerability after a hit), and a dying
@@ -109,6 +110,22 @@ impl<'a> Compiler<'a> {
                 ..
             })
         )
+    }
+
+    /// Whether the entity element at `p` is written with the `invisibility` effect (the client
+    /// then hides its name tag [CLIENT JAR `LivingEntityRenderer.shouldShowName`]).
+    pub fn invisible(&self, p: &Path) -> bool {
+        let Some(Value::List(fx)) = self
+            .tree
+            .node(p)
+            .and_then(|n| n.attr("effects"))
+            .map(|a| &a.value)
+        else {
+            return false;
+        };
+        fx.iter()
+            .filter_map(crate::realize::mob_effect)
+            .any(|m| m.id == "minecraft:invisibility")
     }
 
     /// Whether the entity element at `p` has many entities at runtime: a spawner's mob, or one
@@ -208,6 +225,14 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// `execute` subcommands that run where `place` is.
+    pub fn place_context(&self, place: &Place) -> String {
+        match place {
+            Place::Fixed(p) => format!("positioned {}", cmd::pos(*p)),
+            Place::Ent(e) => format!("{} at @s", self.ent_context(e)),
+        }
+    }
+
     /// The entity an expression names at runtime.
     pub fn ent_ref(&self, lx: &Lx<'_>, e: &Expr) -> Result<EntRef, Unsup> {
         if let ExprKind::Name(n) = &e.kind {
@@ -248,12 +273,16 @@ impl<'a> Compiler<'a> {
         Ok(Place::Fixed(self.tree.center(&p)))
     }
 
-    /// Where an entity sent to the element `p` stands: a room or floor's middle at its floor, an
-    /// entity's spot, else the road beside the element (buildings and big things are solid).
+    /// Where an entity sent to the element `p` stands (feet level):
+    /// - an entity: its spot;
+    /// - something with rooms (a room, a floor, a building, a house component): a free cell on
+    ///   the floor of its lowest rooms, nearest their middle; with none free, just inside the
+    ///   building's front door;
+    /// - something in a room (a prop): the free cell of that room nearest it;
+    /// - anything else (an area, a prop outside): the road beside it (big things are solid).
     pub fn stand_spot(&self, p: &Path) -> [f64; 3] {
-        let kind = self.tree.node(p).map(|n| n.kind.clone());
-        let roomy = matches!(&kind, Some(Kind::Native(k)) if k == "room" || k == "floor");
-        if (roomy || self.is_entity(p))
+        let at = |b: BlockPos| [f64::from(b.x) + 0.5, f64::from(b.y), f64::from(b.z) + 0.5];
+        if self.is_entity(p)
             && let Some((min, s)) = self.tree.own_box(p)
         {
             return [
@@ -262,8 +291,43 @@ impl<'a> Compiler<'a> {
                 f64::from(min.z) + f64::from(s.d) / 2.0,
             ];
         }
-        let r = self.tree.road_spot(p);
-        [f64::from(r.x) + 0.5, f64::from(r.y), f64::from(r.z) + 0.5]
+        let mut rooms = self.tree.rooms_under(p);
+        let mut near = None;
+        if rooms.is_empty()
+            && let Some(r) = self
+                .tree
+                .parent_where(p, |n| n.kind == Kind::Native("room".into()))
+        {
+            near = Some(self.tree.center(p));
+            rooms = vec![r];
+        }
+        if !rooms.is_empty() {
+            let near = near.unwrap_or_else(|| self.rooms_middle(&rooms));
+            if let Some(b) = self.tree.free_spot(&rooms, near) {
+                return at(b);
+            }
+            if let Some(b) = self.tree.door_spot(&rooms[0]) {
+                return at(b);
+            }
+        }
+        at(self.tree.road_spot(p))
+    }
+
+    /// The middle of the lowest of `rooms` together (a building's ground floor).
+    fn rooms_middle(&self, rooms: &[Path]) -> [f64; 3] {
+        let boxes: Vec<(BlockPos, crate::layout::Size3)> =
+            rooms.iter().filter_map(|r| self.tree.own_box(r)).collect();
+        let low = boxes.iter().map(|(m, _)| m.y).min().unwrap_or(0);
+        let low: Vec<_> = boxes.iter().filter(|(m, _)| m.y == low).collect();
+        let x0 = low.iter().map(|(m, _)| m.x).min().unwrap_or(0);
+        let z0 = low.iter().map(|(m, _)| m.z).min().unwrap_or(0);
+        let x1 = low.iter().map(|(m, s)| m.x + s.w).max().unwrap_or(0);
+        let z1 = low.iter().map(|(m, s)| m.z + s.d).max().unwrap_or(0);
+        [
+            f64::from(x0 + x1) / 2.0,
+            f64::from(low.first().map_or(0, |(m, _)| m.y)),
+            f64::from(z0 + z1) / 2.0,
+        ]
     }
 
     /// The room (or floor) an element is in.
@@ -515,6 +579,13 @@ impl<'a> Compiler<'a> {
 
     /// `x.wake()`: AI on and hurtable (unless written `ai={false}`, `invulnerable`), its boss
     /// bar shown.
+    /// The boss bar of the element an entity is, if it has one.
+    pub fn bossbar_of(&self, r: &EntRef) -> Option<String> {
+        r.path()
+            .and_then(|p| self.ents.bossbars.get(p))
+            .map(|(id, _)| id.clone())
+    }
+
     pub fn wake_cmds(&self, r: &EntRef) -> Vec<String> {
         let n = r.path().and_then(|p| self.tree.node(p));
         let flag = |a: &str| {
@@ -1019,7 +1090,7 @@ impl<'a> Compiler<'a> {
         let Some(mut e) = crate::realize::make_entity(
             &self.initial,
             n,
-            crate::world::BlockPos::new(0, 0, 0),
+            BlockPos::new(0, 0, 0),
             crate::world::Turn::NONE,
             0,
             &self.names.ns,
@@ -1233,10 +1304,7 @@ impl Compiler<'_> {
     /// `party.any(near: x, within: r, holding: item)`: a player within `r` blocks of `x` (holding
     /// the item in either hand).
     pub fn any_near_ir(&self, place: &Place, r: u32, holding: Option<&cmd::ItemMatch>) -> Ir {
-        let at = match place {
-            Place::Fixed(p) => format!("positioned {}", cmd::pos(*p)),
-            Place::Ent(e) => format!("{} at @s", self.ent_context(e)),
-        };
+        let at = self.place_context(place);
         let test = match holding {
             None => format!("{at} if entity {}", cmd::players_within(r)),
             Some(item) => format!(

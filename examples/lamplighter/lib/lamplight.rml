@@ -181,8 +181,9 @@ component wayshrine(lit: bool = false) {
     }
 }
 
-// A Murk shade: a zombie in disguise. There is no NPC/mob split; entities are entities.
-// Items inside an entity go to the slot they name.
+// A Murk shade: a zombie in disguise, its head a jar of fog. There is no NPC/mob split;
+// entities are entities. Items inside an entity go to the slot they name. (Not invisible: the
+// game never shows the name of an invisible mob, and the lens needs to show it.)
 component murk_shade(
     count: int = 1,
     respawn: duration? = none,
@@ -193,7 +194,6 @@ component murk_shade(
     {% if gloom > 0.5 %}
     <spawner count={count} respawn={respawn} leash={16}>
         <zombie name="Murk Shade" health={16} speed={1.1} silent burns_in_daylight={false}
-                effects={[effect("invisibility", hidden: true)]}
                 tick={1s} on:spawn={puff} on:death={dissolve} on:tick={reveal}>
             <gray_stained_glass slot="head"/>
             <drop chance={0.3}><glowcap share="each"/></drop>

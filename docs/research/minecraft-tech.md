@@ -1364,3 +1364,22 @@ lamplighter map (commands in docs/SCRIPT.md, "Testing"), clean logs. The pattern
   lamplighter map's `sys/ent/attacker` functions load, and a console `damage` (no attacker) runs
   the warden's handlers as the warden.] UNVERIFIED in a client: a real player's hit, and how long
   the game keeps the last attacker.
+
+## 23. Name tags, runtime max health, counting players (2026-11-29) [CLIENT JAR, JAR]
+
+- **An invisible mob's name never shows.** [CLIENT JAR 26.3 `LivingEntityRenderer.shouldShowName`]
+  `bl = !entity.isInvisibleTo(localPlayer)`; with a team, `ALWAYS` returns `bl`; without one the
+  result is `renderNames && entity != camera && bl && !entity.isVehicle()`. So `invisibility`
+  hides the tag whatever `CustomNameVisible` says (the fen-glass reveal on invisible shades
+  showed nothing). A vehicle's tag is hidden too (without a team), but our watch markers ride
+  server-side only: markers are never sent to clients, so the client sees no passenger.
+- **`max_health` is a ranged attribute 1..1024, default 20** [JAR `Attributes.MAX_HEALTH`].
+- **`/data` (and `execute store result entity`) on a mob reloads it**: `LivingEntity.
+  readAdditionalSaveData` reads `attributes` (server side) before `Health`, which `setHealth`
+  clamps to the maximum [JAR]. So set `attributes[{id:"minecraft:max_health"}].base` first, then
+  `Health`. [SERVER: the lamplighter smoke test checks the Foreman's base and health after his
+  `wake()`.]
+- **`execute if entity <sel>` as a command's result is the number found** (`execute store result
+  score ... run execute if entity @a` counts players online) [wiki, Execute: "if entity" returns the count; JAR not checked; the sim
+  models it so]. [SERVER: the command loads; with no player online (the smoke test) it gives 0,
+  which the lamplighter's bosses clamp to 1. Counting real players: UNVERIFIED without a client.]

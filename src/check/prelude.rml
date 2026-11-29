@@ -243,6 +243,7 @@ native fn Party.give(item: ItemType | Item, count: int = 1);
 native fn Party.any(near: Element, within: int, holding: ItemType? = none) -> bool;
 native fn Party.near(at: Element, within: int) -> Party;
 native fn Party.effect(id: EffectType, level: int = 0, duration: duration? = none);
+native fn Party.size() -> int;   // how many players: everyone online, or those `near`
 
 native fn Player.actionbar(line: text);
 native fn Player.has(item: ItemType) -> bool;
@@ -285,6 +286,7 @@ native fn Entity.swing();
 native fn Entity.wake();
 native fn Entity.show_name(name: text);
 native fn Entity.effect(id: EffectType, level: int = 0, duration: duration? = none);
+native fn Entity.set_max_health(health: int);   // and heals it to full (1..1024)
 native let Entity.health: int;
 native let Entity.alive: bool;
 native let Entity.room: Room;

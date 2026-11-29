@@ -38,7 +38,12 @@ component last_lamplighter() {
         <area length={50~70} approach="cobble_road" gloom={1.0} edge="forest">
             <milestone side="right">"Mirefen, 2 leagues"</milestone>
             <dead_orchard side="left"/>
+            // Someone's supplies, left behind when the fog came.
             <wrecked_cart side="center"/>
+            <chest side="left">
+                <bread count={3}/>
+                <apple count={2}/>
+            </chest>
         </area>
 
         <mirefen/>

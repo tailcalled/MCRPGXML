@@ -30,7 +30,9 @@ component gulls_tooth() {
         <beach side="right" size={24x12}>
             <drowned_bell on:rung={laid_to_rest_now}/>
             <shipwreck size="small" style={ruined}>
-                <chest loot="shipwreck_supply"/>
+                <chest loot="shipwreck_supply">
+                    <dried_kelp count={8}/>
+                </chest>
             </shipwreck>
         </beach>
 
@@ -179,32 +181,44 @@ component drowned_bell() -> Prop {
     }
 }
 
-// The final boss. Three phases driven by health, plus a timed summoning loop.
+// The final boss. Three phases driven by health, plus a timed summoning loop. Tuned for one
+// player and scaled with the party: `wake()` sets its health and how many shades it calls from
+// the number of players online. A skeleton, not a wither skeleton: the wither effect on every
+// hit was too much (play-test).
 component murk_warden() {
-    <wither_skeleton ref="boss" name="The Murk Warden" health={240} scale={1.4} dormant
-                     bossbar="white" knockback_resistance={0.6}
-                     effects={[effect("fire_resistance", hidden: true)]}
-                     on:hurt={hurt} on:death={died}>
+    <skeleton ref="boss" name="The Murk Warden" health={120} scale={1.4} dormant
+              bossbar="white" knockback_resistance={0.3}
+              effects={[effect("fire_resistance", hidden: true)]}
+              on:hurt={hurt} on:death={died}>
         <stone_sword slot="mainhand"/>
         <soul_lantern slot="head"/>
-    </wither_skeleton>
+    </skeleton>
 
     state phase: int = 1;
+    state max_hp: int = 120;    // set on waking, from the party's size
+    state shades: int = 1;      // shades per summoning
 
     pub fn wake() {
+        let players = party.size();
+        if players < 1 { players = 1; }
+        if players > 4 { players = 4; }
+        // 1 player: 120, 2: 190, 3: 260, 4: 330 health; 1, 1, 2, 2 shades a summoning.
+        max_hp = 50 + 70 * players;
+        shades = (players + 1) / 2;
+        boss.set_max_health(max_hp);
         boss.wake();
         boss: "Little flames. Come closer. I'm so cold.";
         fork summoning();   // `fork` starts a function without waiting for it to finish
     }
 
     fn hurt() {
-        if phase == 1 && boss.health < 160 {
+        if phase == 1 && boss.health < max_hp * 2 / 3 {
             phase = 2;
             boss: "I gave it everything! EVERYTHING!";
-            boss.effect("speed", level: 1);
-        } else if phase == 2 && boss.health < 80 {
+            boss.effect("speed", level: 0, duration: 10s);
+        } else if phase == 2 && boss.health < max_hp / 3 {
             phase = 3;
-            party.near(boss, 24).effect("darkness", duration: 6s);
+            party.near(boss, 24).effect("darkness", duration: 4s);
             boss.teleport_to(boss.room.random_edge());
         }
     }
@@ -212,8 +226,10 @@ component murk_warden() {
     // A loop with waits compiles to a scheduled state machine. It ends when the boss dies.
     fn summoning() {
         while boss.alive {
-            wait if phase == 3 { 8s } else { 15s };
-            spawn_near(boss, <murk_shade count={phase}/>);
+            wait if phase == 3 { 15s } else { 25s };
+            if boss.alive {
+                spawn_near(boss, <murk_shade count={shades}/>);
+            }
         }
     }
 

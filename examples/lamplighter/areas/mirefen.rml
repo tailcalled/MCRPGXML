@@ -68,6 +68,7 @@ component sunken_cache() {
     <islet size={5x5}>
         <chest loot="marsh_trinkets">
             <lamp_oil count={2}/>
+            <cooked_cod count={2}/>
         </chest>
         <dead_bush count={2}/>
     </islet>

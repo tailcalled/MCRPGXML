@@ -499,6 +499,9 @@ impl<'g, 'a> Gen<'g, 'a> {
             return false;
         };
         let Some(info) = self.c.ck.table(self.decl.file).calls.get(&e.id).cloned() else {
+            // The checker couldn't resolve it (a member of a placeholder): never drop it silently.
+            let shown = format!("`{}`", self.c.src(callee.span));
+            self.skip(f, &Unsup::new(callee.span, shown));
             return false;
         };
         match &info.target {
@@ -1388,7 +1391,69 @@ impl<'g, 'a> Gen<'g, 'a> {
                 );
                 Ok(())
             }
+            "Entity.set_max_health" => {
+                let hp = self.c.num(&lx!(self), need(0, "health")?)?;
+                let h = self.names.sys("max_health");
+                let has_call = hp.has_call();
+                let mut em = self.emitter(has_call);
+                em.store(f, &hp, &h);
+                // The attribute's range; 0 health would kill it.
+                let (lo, hi) = cmd::MAX_HEALTH_RANGE;
+                f.cmd(cmd::when(
+                    &cmd::matches(&h.name, &h.obj, &format!("..{}", lo - 1)),
+                    &cmd::score_set(&h.name, &h.obj, lo),
+                ));
+                f.cmd(cmd::when(
+                    &cmd::matches(&h.name, &h.obj, &format!("{}..", hi + 1)),
+                    &cmd::score_set(&h.name, &h.obj, hi),
+                ));
+                let ctx = self.c.ent_context(r);
+                for store in [cmd::store_max_health_self(), cmd::store_health_self()] {
+                    f.cmd(format!(
+                        "execute {ctx} {store} run scoreboard players get {} {}",
+                        h.name, h.obj
+                    ));
+                }
+                // Its boss bar counts hundredths of the new maximum.
+                if let Some(bar) = self.c.bossbar_of(r) {
+                    let h100 = self.names.sys("max_health100");
+                    let ir = Ir::Arith(
+                        ir::Arith::Mul,
+                        Box::new(Ir::Score(h.clone(), Num::Int)),
+                        Box::new(Ir::Const(100, Num::Int)),
+                        Num::Int,
+                    );
+                    let mut em = self.emitter(false);
+                    em.store(f, &ir, &h100);
+                    f.cmd(format!(
+                        "execute {} run scoreboard players get {} {}",
+                        cmd::store_bossbar(&bar, "max"),
+                        h100.name,
+                        h100.obj
+                    ));
+                    f.cmd(format!(
+                        "execute {} run scoreboard players get {} {}",
+                        cmd::store_bossbar(&bar, "value"),
+                        h100.name,
+                        h100.obj
+                    ));
+                }
+                Ok(())
+            }
             "Entity.show_name" => {
+                if let EntRef::One(p) | EntRef::Many(p, _) = r
+                    && self.c.invisible(p)
+                {
+                    self.c.warn(
+                        span,
+                        "this mob is invisible, so its name never shows".into(),
+                        Some(
+                            "the game hides the name tag of an invisible mob; drop the \
+                             `invisibility` effect to show it"
+                                .into(),
+                        ),
+                    );
+                }
                 let pieces = self.c.text(&lx!(self), need(0, "name")?)?;
                 let t = Piece::plain(&pieces)
                     .ok_or_else(|| Unsup::new(span, "a name with runtime values in it"))?;

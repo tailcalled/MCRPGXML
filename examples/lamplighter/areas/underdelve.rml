@@ -16,6 +16,11 @@ component underdelve() {
 
         <tunnel_mouth style={abandoned}>
             <carved_face/>
+            // Oswin left a little behind for whoever came after him.
+            <chest>
+                <bread count={2}/>
+                <baked_potato count={3}/>
+            </chest>
             <pickup at="floor">
                 <journal_page n={3}>
                     "The dwarves dammed the sea out of the valley once. "
@@ -119,28 +124,38 @@ component foreman_office() {
     }
 }
 
-// The mini-boss: an entity with a scripted fight and a key drop.
+// The mini-boss: an entity with a scripted fight and a key drop. Slower than a vindicator
+// (players must be able to run when they're low) and weakened (a vindicator's axe hits very
+// hard), with health from the party's size on waking.
 component foreman() {
-    <vindicator ref="boss" name="The Foreman" health={60} dormant bossbar="red"
+    <vindicator ref="boss" name="The Foreman" health={40} speed={0.75} dormant bossbar="red"
+                effects={[effect("weakness", hidden: true)]}
                 on:hurt={hurt} on:death={died}>
-        <iron_axe slot="mainhand"/>
+        <wooden_axe slot="mainhand"/>
         <iron_helmet slot="head"/>
         <drop><sluice_key share="one"/></drop>
     </vindicator>
 
     state enraged: bool = false;
+    state max_hp: int = 40;
 
     // `pub` functions are this component's interface: other components call foreman.wake().
     pub fn wake() {
+        let players = party.size();
+        if players < 1 { players = 1; }
+        if players > 4 { players = 4; }
+        // 1 player: 40, 2: 65, 3: 90, 4: 115 health.
+        max_hp = 15 + 25 * players;
+        boss.set_max_health(max_hp);
         boss.wake();
     }
 
     fn hurt() {
-        if !enraged && boss.health < 30 {
+        if !enraged && boss.health < max_hp / 2 {
             enraged = true;
             boss: "THE QUOTA. THE QUOTA MUST BE MET.";
-            boss.effect("speed", level: 1, duration: 20s);
-            spawn_near(boss, <murk_shade count={2}/>);
+            boss.effect("speed", level: 0, duration: 8s);
+            spawn_near(boss, <murk_shade count={1}/>);
         }
     }
 

@@ -52,7 +52,9 @@ component emberwick() {
                 <cottage residents={1~2}/>
             {% endfor %}
 
-            <tavern name="The Last Wick" residents={3}/>
+            <tavern name="The Last Wick" residents={3}>
+                <nell/>   // the cook: sells food for the road
+            </tavern>
 
             // Reactive: the gate unlocks itself once the first quest step is done.
             <gate at="road_exit" locked={!#the_road_dark.lantern.done}/>
@@ -101,6 +103,7 @@ component chandlery() {
             <workshop door="yard">
                 <chest id="oswins_chest" at="corner" locked>
                     <oswins_lantern share="one"/>
+                    <bread count={6}/>
                     <journal_page n={1}>
                         "The fog came in off the sea tonight and the Gull's Tooth light was dark. "
                         "Forty years I've tended that beacon. I'm going up. "
@@ -159,6 +162,7 @@ component mira() {
         choose {
             "We're going after him." => {
                 mira: "Then take his lantern. It's in the back. Don't drop it in a bog.";
+                mira: "There's bread in that chest too. Nell at the Last Wick sells more.";
                 #oswins_chest.unlock();
                 #the_road_dark.hint("Oswin's lantern is in the chest in Mira's workshop.");
             },
@@ -188,10 +192,37 @@ component bram() {
             <glowcap count={4} slot="cost"/>
             <lamp_oil count={2} slot="result"/>
         </trade>
+        <trade>
+            <emerald slot="cost"/>
+            <bread count={4} slot="result"/>
+        </trade>
     </villager>
 
     fn talk() {
         bram: "Swords won't cut fog. But they'll cut what walks in it.";
+    }
+}
+
+// The tavern's cook. Food is cheap: Biscuit's reward buys enough for the whole road.
+component nell() {
+    <villager ref="nell" name="Nell" profession="butcher" biome="plains" ai={false} invulnerable
+              on:talk={talk}>
+        <trade>
+            <emerald slot="cost"/>
+            <bread count={6} slot="result"/>
+        </trade>
+        <trade>
+            <emerald slot="cost"/>
+            <cooked_cod count={4} slot="result"/>
+        </trade>
+        <trade>
+            <glowcap count={2} slot="cost"/>
+            <baked_potato count={3} slot="result"/>
+        </trade>
+    </villager>
+
+    fn talk() {
+        nell: "Nobody walks the Lantern Road on an empty stomach. Not while I'm cooking.";
     }
 }
 

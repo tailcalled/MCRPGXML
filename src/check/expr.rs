@@ -1057,12 +1057,26 @@ impl<'a> Checker<'a> {
     }
 
     /// The type of an element reference (a ref's or an id's element).
+    /// The type of a value naming an element (a ref, an `#id`). A user component whose root
+    /// is a placeholder has no known kind, but it is still an element of that component, so
+    /// its `pub fn`s can be called through it (`beacon.light()`).
     fn element_ty(&self, r: ElementRef) -> Ty {
-        self.tables[r.file.0 as usize]
-            .elements
-            .get(&r.node)
-            .map(|i| i.ty.clone())
-            .unwrap_or(Ty::Error)
+        let Some(info) = self.tables[r.file.0 as usize].elements.get(&r.node) else {
+            return Ty::Error;
+        };
+        match (&info.ty, &info.target) {
+            (Ty::Unknown, TagTarget::Component(c)) if self.env.comp(*c).origin == Origin::User => {
+                match self.env.kind_id("Element") {
+                    Some(kind) => Ty::Elem(ElemTy {
+                        kind,
+                        comp: Some(*c),
+                        el: Some(r),
+                    }),
+                    None => Ty::Unknown,
+                }
+            }
+            (t, _) => t.clone(),
+        }
     }
 
     /// A plain name in an expression. Where an `ItemType` is expected (`hint`), a vanilla item
@@ -1502,6 +1516,11 @@ impl<'a> Checker<'a> {
                     }
                     self.record(file, node, r);
                     return t;
+                }
+                // Its root is a placeholder: the members that root would have are unknown.
+                if comp.kind.is_lenient() {
+                    self.record(file, node, NameRef::Placeholder);
+                    return Ty::Unknown;
                 }
                 cands.extend(
                     comp.fns

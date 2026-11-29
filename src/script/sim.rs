@@ -45,6 +45,8 @@ pub struct Sim {
     pub enabled: BTreeSet<(String, String)>,
     /// Who last hurt each entity (`execute on attacker`), by entity index; tests set it.
     pub attackers: BTreeMap<usize, Who>,
+    /// Maximum health set at runtime (`set_max_health`), by entity.
+    pub max_health: BTreeMap<usize, f64>,
 }
 
 /// Who runs a command.
@@ -73,6 +75,12 @@ enum Flow {
 const MAX_STEPS: usize = 200_000;
 
 impl Sim {
+    /// An entity's maximum health: what `set_max_health` stored, else unlimited (the sim
+    /// doesn't model the maximum an entity was written with).
+    fn max_health(&self, e: usize) -> f64 {
+        self.max_health.get(&e).copied().unwrap_or(f64::INFINITY)
+    }
+
     pub fn new(pack: &Datapack) -> Sim {
         let mut s = Sim::default();
         for (id, f) in pack.functions() {
@@ -585,18 +593,25 @@ impl Sim {
     fn execute(&mut self, rest: &str, who: Who) -> Flow {
         let mut toks = rest.split(' ');
         let mut store: Option<(bool, String, String)> = None;
+        // `store result entity <sel> <path> <type> <scale>`: the path (an entity's `Health`
+        // sets its modelled health; any other path is noted in its data as `path=value`).
+        let mut into_entity: Option<(String, String)> = None;
         let mut whos: Vec<Who> = vec![who];
+        let mut found: Option<usize> = None;
         loop {
             let Some(t) = toks.next() else {
-                // No `run`: the conditions are the result.
+                // No `run`: the conditions are the result (a last `if entity`: how many it
+                // found, as in the game).
                 let ok = !whos.is_empty();
-                if let Some((_, h, o)) = &store
+                let n = if ok { found.unwrap_or(1) as i32 } else { 0 };
+                if let Some((success, h, o)) = &store
                     && let Some(h) = self.holder(h, who)
                 {
-                    self.set(&h, o, i32::from(ok));
+                    self.set(&h, o, if *success { i32::from(ok) } else { n });
                 }
-                return Flow::Next(ok.then_some(1));
+                return Flow::Next(ok.then_some(n));
             };
+            found = None;
             match t {
                 "if" | "unless" => {
                     let neg = t == "unless";
@@ -626,6 +641,9 @@ impl Sim {
                         }
                         k => panic!("execute if {k}"),
                     }
+                    if kind == "entity" && !neg {
+                        found = Some(whos.iter().map(|&w| self.selector(args[0], w).len()).sum());
+                    }
                     whos.retain(|&w| self.condition(kind, &args, w) != neg);
                 }
                 "store" => {
@@ -639,6 +657,13 @@ impl Sim {
                         Some("bossbar") => {
                             toks.next();
                             toks.next();
+                        }
+                        Some("entity") => {
+                            let sel = toks.next().unwrap();
+                            let path = toks.next().unwrap();
+                            toks.next();
+                            toks.next();
+                            into_entity = Some((sel.to_string(), path.to_string()));
                         }
                         other => panic!("execute store {what} {other:?}"),
                     }
@@ -713,6 +738,21 @@ impl Sim {
                             Flow::Return(v) => return Flow::Return(v),
                             Flow::Next(r) => r,
                         };
+                        if let Some((sel, path)) = &into_entity {
+                            let v = r.unwrap_or(0);
+                            for t in self.selector(sel, w) {
+                                if let Who::Entity(e) = t {
+                                    if path == "Health" {
+                                        self.health[e] = f64::from(v).min(self.max_health(e));
+                                    } else {
+                                        self.kinds[e].1.push_str(&format!("{path}={v};"));
+                                        if path.contains("max_health") {
+                                            self.max_health.insert(e, f64::from(v));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if let Some((success, h, o)) = &store
                             && let Some(h) = self.holder(h, w)
                         {

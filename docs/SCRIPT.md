@@ -321,15 +321,27 @@ while its chunk is unloaded; a reactive `{% if %}` bringing it back makes it ali
 one of many, that it is there and not dying. `x.room` is the room or floor the element was
 placed in (compile time). `x.wake()` turns a `dormant` mob's AI on, makes it hurtable and shows
 its boss bar. `x.effect(id, level:, duration:)` is `effect give` (seconds rounded up, `infinite`
-without a duration). `x.show_name(t)` sets its name, shown above it (constant text only).
-`x.teleport_to(e)`: to the element's middle at its floor (a room, a floor, an entity), else the
-road beside it (a building is solid); to `room.random_edge()`, one of up to eight spots a block
-in from the room's walls, chosen at runtime. An entity with a click box takes the box along.
+without a duration). `x.show_name(t)` sets its name, shown above it (constant text only); on a mob written with
+the `invisibility` effect it warns, since the client never shows an invisible mob's name
+[CLIENT JAR `LivingEntityRenderer.shouldShowName`]. `x.set_max_health(n)` (runtime `n`, kept
+to the attribute's 1..1024) stores `n` into the mob's `max_health` attribute base and then its
+`Health` (`execute store result entity @s ...`: the game loads `attributes` before `Health`
+[JAR `LivingEntity.readAdditionalSaveData`]), so it is healed to full, and sets its boss bar's
+maximum and value; a mob only (`/data` can't change a player).
+`x.teleport_to(e)`: an entity: to where it stands. Something with rooms (a room, a floor, a
+building, a house component): to a free cell on the floor of its lowest rooms, nearest their
+middle (free: no placed thing at feet or head height, not a stair step or the hole above one,
+inside a round tower's walls); with none free, the cell just inside its front door (layout
+keeps that free). A thing in a room (a prop): the free cell of its room nearest it. Anything
+else (an area, a prop outside): the road beside it. To `room.random_edge()`, one of up to
+eight spots a block in from the room's walls, chosen at runtime. An entity with a click box takes the box along.
 `x.walk_to(e)` teleports too, with a warning (walking a path isn't built). `x.look_at(e)` turns
 it. `sound(x, ...)`, `particles(x, ...)` and dialogue (`boss: "..."`) play where the entity is
 (dialogue to players within 32 blocks of it); a speaker that isn't loaded is heard by nobody.
 `party.near(x, r)` is the players within `r` blocks of `x` (an entity's position now, else the
-element's middle): `.say`, `.title` and `.effect` take it as their receiver. `party.effect(...)`
+element's middle): `.say`, `.title`, `.effect` and `.size()` take it as their receiver.
+`party.size()` is how many players are online (`execute if entity @a`, whose result is the
+count). `party.effect(...)`
 gives every player an effect. `party.any(near: x, within: r, holding: item)` is whether such a
 player (holding the item in either hand) is there.
 
@@ -726,7 +738,9 @@ console goes on without a choice.
   its click box, state toggling an entity back and forth, nested switches, blocks warning, every
   case placed in the reserved room), trades (offers NBT, no click box over a trader, its `talk`),
   `give` (types, elements, counts, the runtime-param error), the `share="one"` error, the
-  checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map.
+  checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map
+  (he appears when Pip asks, and once found lands on a free cell inside Pip's house; Bram and
+  Nell sell food).
   The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
 - `src/script/runtime_tests.rs`: sequential steps (a later step's condition holding early,
   `advance()`, `complete()`, `.active`), Pip's Biscuit quest (talking to Pip twice doesn't
@@ -744,9 +758,13 @@ console goes on without a choice.
   (first batch, ids, the param naming one mob, respawn, drops, removal with a reactive `{% if %}`),
   `spawn_near` with a runtime count, `ai`/`invulnerable` only as written and the NPC warning,
   `hurt`/`death` naming the attacker (`by`, `amount`, `player` as an attacking player, nobody
-  for a mob or no attacker), `teleport_to` with the click box, the
-  entity probe, and the lamplighter finale (the lamp room wakes the warden; its phases, its
-  summons, its fall leading to Oswin's echo). The interpreter models entity health and `data
+  for a mob or no attacker), `teleport_to` with the click box and to a building (a free floor
+  cell inside it, checked against the built world), `party.any(near:, within:, holding:)`
+  revealing a shade's name, the invisible-name warning, `party.size()` and
+  `set_max_health`, a `pub fn` called through a ref to a component with a placeholder root, the
+  entity probe, and the lamplighter finale (both bosses scaled for four players; the lamp room
+  wakes the warden, tuned for one; its phases, its summons, its fall leading to Oswin's echo,
+  "Light the beacon." lighting it and the beacon ending's titles). The interpreter models entity health and `data
   merge`, and who attacked an entity (`Sim::attackers`, for `execute on attacker`).
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
@@ -795,24 +813,37 @@ console goes on without a choice.
       --expect 'if score #sys.frames script_probe.var matches 0' \
       --expect 'unless entity @e[type=minecraft:marker,tag=script_probe.frame]'
   # Every generated function loads; Pip's talk starts her quest and Biscuit appears (sitting,
-  # still, unhurtable, as written); Bram trades; the shades' spawners have spawned; the finale from the console: the lamp
-  # room's `enter` wakes the warden (its bar's maximum is its health), a hit sends it to phase 2,
-  # and its death is noticed.
+  # still, unhurtable, as written); found (scheduled after Pip's lines), he teleports into Pip's
+  # house (`{box:pips_house}` from the build report); Bram and Nell trade (food too); the shades'
+  # spawners have spawned; the Foreman's `wake()` sets his maximum health from the party's size
+  # (set low first, so the check sees it change) and heals him; the finale from the console: the
+  # lamp room's `enter` wakes the warden (its bar's maximum is its health), a hit sends it to
+  # phase 2, and its death is noticed.
   scripts/smoke-test.sh --map examples/lamplighter/map.rml \
       --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/talk \
+      --run 'schedule function last_lamplighter:last_lamplighter/map/emberwick/area/group/thicket/group/lost_cat/found 400t' \
+      --run 'attribute @e[type=minecraft:vindicator,name="The Foreman",limit=1] minecraft:max_health base set 10' \
+      --call last_lamplighter:last_lamplighter/map/underdelve/area/great_hall/group/area-3/foreman_office/office.enter \
       --run 'execute store result score #barmax last_lamplighter.var run bossbar get last_lamplighter:last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden/boss max' \
       --call last_lamplighter:last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room.enter \
-      --run 'damage @e[type=minecraft:wither_skeleton,name="The Murk Warden",limit=1] 100' \
-      --run 'kill @e[type=minecraft:wither_skeleton,name="The Murk Warden"]' \
+      --run 'damage @e[type=minecraft:skeleton,name="The Murk Warden",limit=1] 100' \
+      --run 'kill @e[type=minecraft:skeleton,name="The Murk Warden"]' \
       --expect 'if entity @e[type=minecraft:cat,name="Biscuit"]' \
       --expect 'if data entity @e[type=minecraft:cat,name="Biscuit",limit=1] {NoAI:1b,Sitting:1b,Invulnerable:1b}' \
+      --expect 'if entity @e[type=minecraft:cat,name="Biscuit",{box:pips_house}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Pip",limit=1] {NoAI:1b,Invulnerable:1b}' \
-      --expect 'if score #barmax last_lamplighter.var matches 24000' \
+      --expect 'if score #barmax last_lamplighter.var matches 12000' \
       --expect 'if entity @e[type=minecraft:zombie,name="Murk Shade"]' \
+      --expect 'if data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] {Health:40.0f}' \
+      --expect 'unless data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] {NoAI:1b}' \
+      --expect 'if data entity @e[type=minecraft:vindicator,name="The Foreman",limit=1] attributes[{id:"minecraft:max_health",base:40.0d}]' \
       --expect 'if score #last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden.phase last_lamplighter.state matches 2' \
+      --expect 'if score #last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden.max_hp last_lamplighter.state matches 120' \
       --expect 'if score #last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden/boss.dead last_lamplighter.state matches 1' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:iron_sword"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{sell:{id:"minecraft:bread",count:4}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Nell",limit=1] Offers.Recipes[{sell:{id:"minecraft:cooked_cod"}}]' \
       --expect 'if score #last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/pip/biscuit.started last_lamplighter.state matches 1' \
       --expect 'if function last_lamplighter:quests/journal/keep'
   # Reactive entities, nested switch state, trades and give (tests/maps/reactive_probe.rml).

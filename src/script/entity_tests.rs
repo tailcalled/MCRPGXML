@@ -9,7 +9,7 @@ use super::spawners::SPAWNER_TICKS;
 use crate::check::check_str;
 use crate::compile::{Compiled, compile};
 use crate::syntax::diag::Severity;
-use crate::world::Entity;
+use crate::world::{BlockPos, Entity};
 
 fn build(src: &str) -> Compiled {
     let checked = check_str(src);
@@ -502,6 +502,43 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
     let ns = "last_lamplighter";
     s.call(&format!("{ns}:load"), None);
     let warden = "last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden";
+    // The bosses scale with the party: four players online when they wake.
+    {
+        let mut s4 = Sim::new(&c.pack);
+        for e in entities(&c) {
+            let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+            s4.add_entity(&e.id, &e.tags, &data);
+        }
+        s4.call(&format!("{ns}:load"), None);
+        for n in ["a", "b", "c", "d", "e"] {
+            s4.join(n);
+        }
+        s4.call(&format!("{ns}:{warden}/wake"), None);
+        let st = |s: &Sim, h: &str| s.score(h, &format!("{ns}.state"));
+        assert_eq!(
+            st(&s4, &format!("#{warden}.max_hp")),
+            Some(330),
+            "clamped to 4"
+        );
+        assert_eq!(st(&s4, &format!("#{warden}.shades")), Some(2));
+        let wake = c
+            .pack
+            .functions()
+            .map(|(id, _)| id.to_string())
+            .find(|id| id.ends_with("/foreman/wake"))
+            .expect("the foreman's wake");
+        s4.call(&wake, None);
+        let hp = s4
+            .scores
+            .iter()
+            .find(|((h, _), _)| h.ends_with("/foreman.max_hp"))
+            .map(|(_, v)| *v);
+        assert_eq!(hp, Some(115));
+        let fb = (0..s4.entities.len())
+            .find(|&e| s4.kinds[e].1.contains("The Foreman"))
+            .expect("the foreman");
+        assert_eq!(s4.health[fb], 115.0);
+    }
     let boss_tag = format!("{ns}.e.{}", format!("{warden}/boss").replace('/', "."));
     let boss = s.tagged(&boss_tag).expect("the warden is in the world");
     // Phase 3 sends it to the edge of its room: spots on the room's floor, where it stands.
@@ -531,12 +568,17 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
         "woken"
     );
     let phase = |s: &Sim| s.score(&format!("#{warden}.phase"), &format!("{ns}.state"));
+    let state = |s: &Sim, n: &str| s.score(&format!("#{warden}.{n}"), &format!("{ns}.state"));
+    // Alone: tuned for one player (120 health, one shade a summoning).
+    assert_eq!(state(&s, "max_hp"), Some(120));
+    assert_eq!(state(&s, "shades"), Some(1));
+    assert_eq!(s.health[boss], 120.0);
     s.run_ticks(u64::from(WATCH_TICKS) * 2);
-    s.health[boss] = 150.0;
+    s.health[boss] = 75.0;
     s.run_ticks(u64::from(WATCH_TICKS));
     assert_eq!(phase(&s), Some(2));
     s.run_ticks(200);
-    s.health[boss] = 70.0;
+    s.health[boss] = 35.0;
     s.run_ticks(u64::from(WATCH_TICKS));
     assert_eq!(phase(&s), Some(3));
     // The summoning loop has brought shades by now.
@@ -545,7 +587,8 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
         .filter(|&e| s.entities[e].1 && s.kinds[e].1.contains("Murk Shade"))
         .count();
     assert!(shades > 0, "the warden summons shades");
-    // It falls: the echo speaks four seconds later (its `choose` is another agent's).
+    // Alex lands the last blow: the echo speaks four seconds later, to them.
+    s.attackers.insert(boss, super::sim::Who::Player(0));
     s.health[boss] = 0.0;
     s.run_ticks(u64::from(WATCH_TICKS) + 100);
     assert!(
@@ -554,6 +597,49 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
             .any(|l| l.contains("You climbed all this way")),
         "{:?}",
         s.said()
+    );
+    // The echo's lines take a while; then Alex chooses the beacon.
+    let mut answered = false;
+    for _ in 0..60 {
+        s.run_ticks(20);
+        if s.answer(0, "Light the beacon.") {
+            answered = true;
+            break;
+        }
+    }
+    assert!(answered, "the beacon option is offered: {:?}", s.said());
+    s.run_ticks(20 * 15);
+    let beacon = "last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/beacon";
+    assert_eq!(
+        s.score(&format!("#{beacon}.burning"), &format!("{ns}.state")),
+        Some(1),
+        "lighthouse.light_beacon() calls the beacon's light()"
+    );
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("playsound minecraft:block.beacon.activate")),
+        "the beacon's sound"
+    );
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("particle minecraft:end_rod")),
+        "the beacon's particles"
+    );
+    // `emit ending(Ending.beacon)` reaches the map: the quest ends and the beacon titles show.
+    assert!(
+        s.said().iter().any(|l| l.contains("The Beacon Burns")),
+        "{:?}",
+        s.said()
+    );
+    assert!(!s.said().iter().any(|l| l.contains("The Bell Rings")));
+    assert_eq!(
+        s.score(
+            "#last_lamplighter/map/quest.ending_chosen",
+            &format!("{ns}.state")
+        ),
+        Some(1)
     );
 }
 
@@ -615,5 +701,251 @@ fn entity_probe_runs_like_the_smoke_test_expects() {
     assert!(
         s.all_tagged("entity_probe.frame").is_empty(),
         "no frame left"
+    );
+}
+
+/// Checks and compiles a one-file program that imports the standard library.
+fn build_std(src: &str) -> Compiled {
+    let src = format!(
+        "import \"std/buildings.rml\";\nimport \"std/rooms.rml\";\nimport \"std/places.rml\";\n{src}"
+    );
+    let mut read = |p: &std::path::Path| {
+        if p == std::path::Path::new("main.rml") {
+            Ok(src.clone())
+        } else {
+            std::fs::read_to_string(p)
+        }
+    };
+    let checked = crate::check::check(crate::syntax::load_with(
+        std::path::Path::new("main.rml"),
+        &mut read,
+    ));
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    compile(&checked, 0).unwrap_or_else(|d| {
+        panic!(
+            "{}",
+            d.iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>()
+        )
+    })
+}
+
+/// The `tp @s x y z` positions the sim ran, in order.
+fn teleports(s: &Sim) -> Vec<[f64; 3]> {
+    s.log
+        .iter()
+        .filter(|l| l.contains(": tp @s "))
+        .map(|l| {
+            let w: Vec<f64> = l
+                .rsplit(' ')
+                .take(3)
+                .map(|n| n.parse::<f64>().unwrap())
+                .collect();
+            [w[2], w[1], w[0]]
+        })
+        .collect()
+}
+
+#[test]
+fn teleport_to_a_building_lands_on_a_free_floor_cell_inside_it() {
+    let c = build_std(&map(
+        "fn home() { cat.teleport_to(#home); }
+         fn tall() { cat.teleport_to(#tall); }
+         fn bed() { cat.teleport_to(#bed); }",
+        "<cat ref=\"cat\" name=\"C\" ai={false} invulnerable on:talk={home} on:use={tall}/>
+         <cottage id=\"home\"><villager name=\"P\" ai={false} invulnerable at=\"bed\"/></cottage>
+         <building id=\"tall\"><floor><room><barrel id=\"bed\" at=\"center\"/></room></floor><floor><room/></floor></building>
+         <lever on:use={bed}/>",
+    ));
+    let mut s = loaded(&c);
+    for ev in ["talk", "use"] {
+        for h in c.report.handlers.iter().filter(|h| h.event == ev) {
+            s.call(&h.function.to_string(), Some(0));
+        }
+    }
+    let tps = teleports(&s);
+    assert_eq!(tps.len(), 3, "{tps:?}");
+    let boxed = |id: &str| {
+        c.report
+            .ids
+            .iter()
+            .find(|(i, _, _)| i == id)
+            .map(|(_, lo, hi)| (*lo, *hi))
+            .unwrap()
+    };
+    let block = |p: BlockPos| c.world.block_state(c.world.get_block(p)).clone();
+    for (i, (id, at)) in [("home", tps[0]), ("tall", tps[1]), ("tall", tps[2])]
+        .into_iter()
+        .enumerate()
+    {
+        let (lo, hi) = boxed(id);
+        let b = BlockPos::new(at[0].floor() as i32, at[1] as i32, at[2].floor() as i32);
+        assert!(
+            (lo.x..=hi.x).contains(&b.x)
+                && (lo.y..=hi.y).contains(&b.y)
+                && (lo.z..=hi.z).contains(&b.z),
+            "teleport {i} to {b} is outside #{id} ({lo} .. {hi})"
+        );
+        assert!(block(b).is_air(), "feet at {b}: {:?}", block(b).id());
+        assert!(block(b.offset(0, 1, 0)).is_air(), "head at {b}");
+        assert!(!block(b.offset(0, -1, 0)).is_air(), "floor under {b}");
+    }
+    // Sent to a prop in a room: the free cell nearest it, not the prop's own cell.
+    let (prop, _) = boxed("bed");
+    let p = tps[2];
+    assert!(p[0].floor() as i32 != prop.x || p[2].floor() as i32 != prop.z);
+    assert!(
+        (p[0] - f64::from(prop.x)).abs() <= 2.0 && (p[2] - f64::from(prop.z)).abs() <= 2.0,
+        "{p:?} near {prop}"
+    );
+}
+
+#[test]
+fn party_any_near_holding_reveals_a_shades_name() {
+    let c = build(
+        &(map(
+            "fn reveal(shade: Entity) {
+        if party.any(near: shade, within: 10, holding: lens) {
+            shade.show_name(\"Agnes\");
+        } else {
+            shade.show_name(\"Shade\");
+        }
+    }",
+            "<spawner count={1}>
+            <zombie name=\"Shade\" silent tick={1s} on:tick={reveal}>
+                <gray_stained_glass slot=\"head\"/>
+            </zombie>
+         </spawner>",
+        ) + "component lens() { <amethyst_shard name=\"Lens\"/> }\n"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.run_ticks(u64::from(SPAWNER_TICKS) + 20);
+    let m = s.all_tagged("m.e.m.map.area.spawner.zombie")[0];
+    assert!(
+        s.kinds[m].1.contains("CustomName:\"Shade\""),
+        "{}",
+        s.kinds[m].1
+    );
+    // The player (in range: the sim ignores distance) takes the lens in hand.
+    s.give(0, "lens", 1);
+    s.run_ticks(20);
+    assert!(
+        s.kinds[m].1.contains("CustomName:\"Agnes\""),
+        "{}",
+        s.kinds[m].1
+    );
+    s.inventories[0].clear();
+    s.run_ticks(20);
+    assert!(
+        s.kinds[m].1.contains("CustomName:\"Shade\""),
+        "{}",
+        s.kinds[m].1
+    );
+}
+
+#[test]
+fn a_name_over_an_invisible_mob_is_a_warning() {
+    let c = build(&map(
+        "fn named(m: Entity) { m.show_name(\"N\"); }",
+        "<spawner count={1}>
+            <zombie name=\"Z\" effects={[effect(\"invisibility\", hidden: true)]} on:spawn={named}>
+                <gray_stained_glass slot=\"head\"/>
+            </zombie>
+         </spawner>",
+    ));
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("invisible, so its name never shows")),
+        "{:?}",
+        warnings(&c)
+    );
+}
+
+#[test]
+fn a_pub_fn_of_a_component_with_a_placeholder_root_is_called_through_its_ref() {
+    // `beacon_lamp` isn't defined: the component's kind is unknown, but its `pub fn` is known.
+    let c = build(
+        &(map(
+            "state lit: int = 0;
+    fn go() { beacon.light(); beacon.glimmer(); }",
+            "<great ref=\"beacon\"/>
+         <lever on:use={go}/>",
+        ) + "component great() {
+    <beacon_lamp size={3x3}/>
+    state burning: bool = false;
+    pub fn light() { burning = true; }
+}
+"),
+    );
+    // The unknown member is a warning (left out), never dropped silently.
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("`beacon.glimmer` isn't supported")),
+        "{:?}",
+        warnings(&c)
+    );
+    let mut s = loaded(&c);
+    let h = c.report.handlers.iter().find(|h| h.event == "use").unwrap();
+    s.call(&h.function.to_string(), Some(0));
+    assert_eq!(s.score("#m/map/area/beacon.burning", "m.state"), Some(1));
+}
+
+#[test]
+fn set_max_health_scales_a_boss_with_the_party_size() {
+    let c = build(&map(
+        "state seen: int = 0;
+    state near: int = 0;
+    fn go() {
+        seen = party.size();
+        near = party.near(boss, 24).size();
+        boss.set_max_health(40 + 20 * party.size());
+        boss.wake();
+    }",
+        "<zombie ref=\"boss\" name=\"B\" health={40} dormant bossbar=\"red\"/>
+         <lever on:use={go}/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.join("sam");
+    s.join("kim");
+    let h = c.report.handlers.iter().find(|h| h.event == "use").unwrap();
+    s.call(&h.function.to_string(), Some(0));
+    assert_eq!(st(&s, "seen"), Some(3));
+    assert_eq!(st(&s, "near"), Some(3), "the sim puts every player near");
+    let boss = ent(&s, "boss");
+    assert_eq!(s.health[boss], 100.0, "healed to the new maximum");
+    assert!(
+        s.kinds[boss]
+            .1
+            .contains("attributes[{id:\"minecraft:max_health\"}].base=100;"),
+        "{}",
+        s.kinds[boss].1
+    );
+    // The attribute comes first (the game clamps `Health` to the maximum), and the bar's
+    // maximum follows (hundredths).
+    let f: Vec<String> = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .collect();
+    let at = |needle: &str| f.iter().position(|l| l.contains(needle)).unwrap();
+    assert!(at("store result entity @s attributes") < at("store result entity @s Health"));
+    assert!(
+        f.iter()
+            .any(|l| l.contains("store result bossbar m:m/map/area/boss max"))
+    );
+    // Clamped to the attribute's range.
+    assert!(
+        f.iter()
+            .any(|l| l.contains("matches 1025.. run scoreboard players set"))
     );
 }
