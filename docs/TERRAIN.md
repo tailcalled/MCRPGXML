@@ -23,9 +23,14 @@ again; the sea stack has a ragged plan, ledged faces, an undercut and rubble, an
 run on under bridges, and have soft banks you can climb out of; no water sits in a biome where
 it would **freeze**.
 
+Underground (the first local 3D pass): an `<area underground>` runs its road through a **tunnel
+inside a mountain**, with carved rooms for what stands along it and side passages to the areas
+inside it; the mountain is raised over it so you can't see the dungeon from outside (section
+"Underground").
+
 ```
 layout (2D) ─► skeleton (features.rs) ─► route profile (profile.rs) ─► shape (shape.rs:
-solve.rs, noise.rs, water.rs) ─► settle the layout ─► realize paints it (paint.rs)
+solve.rs, noise.rs, water.rs, cave.rs) ─► settle the layout ─► realize paints it (paint.rs)
 ```
 
 ## In the language
@@ -149,6 +154,65 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
     **Biomes** per 4×4 column cell from the areas, blended along the route: the border between
     two areas wanders by up to 44 blocks away from the road, so biomes and edges don't change
     along straight lines.
+
+## Underground
+
+`<area underground>` (an attribute of `area`; `src/terrain/cave.rs`, docs/proposals/terrain.md
+§3.6, the "local 3D pass"). The heightfield stays one surface per column; carving adds, per
+column, one span of air above a floor (everything underground is at about the road's level),
+and painting carves it out of the rock.
+
+- **Layout** (`layout/route.rs`): inside an underground area everything without `at` goes
+  *on* the road, in order (the rock beside it is solid): the road runs through a tunnel mouth,
+  a gallery, a hall. A side area (`<area side="left">` inside it) puts its things on its own
+  side. Things beside the road stand clear of what is on it (a hall's side chambers stand
+  beyond the hall), and consecutive things on the road stay within a turn of each other (no
+  jumps). `<group layout="route">` lays its children out like an area (the lamplighter's hall:
+  its floor on the road, its four side areas beside it).
+- **Where the mountain is**: from the back of the area's first thing along the road (if it
+  starts within 12 blocks of the area's start: a tunnel mouth, whose back two rows are set into
+  the cliff) to two blocks before the area's end (`features::Underground`, `x_in..x_out`).
+- **The road** inside keeps one level (the mean of the land's levels at the mouths; the
+  profile's gradient rule still holds), is left out of the land's road corridor, and is laid
+  on the tunnel's floor instead (road block, slab on a half step).
+- **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high, its sides
+  and vault ragged by noise; a **room** for every site in the stretch (`SiteIn::room`): its
+  footprint up to its highest block; a building's walls meet the rock, a site whose inherited
+  `cave` is `worked` gets dressed walls (`palette.wall`) and vault (`palette.stone`), others hewn
+  rock a block larger with a lumpy ceiling; each **side area** gets a 3-wide passage along its
+  own road and a straight passage from its middle to what it leads off.
+- **Cover** (`cave::cover`): the land is raised over every carved column to at least `COVER`
+  (4) blocks above its air: a cone from each carved column falling away at 2.2 blocks per block
+  (steep: a cliff around a mouth), roughened, never flat over a room (a level top would show
+  its outline), blended in with a smooth maximum, and notched outside each mouth for the road
+  (a cutting). Under it, the stretch is a **mountain** in its own right: excluded from the
+  playable strip and given the edge mountains' ridged crests (rising over 30 blocks from each
+  mouth, fading 60 to 110 blocks from the road), so the mountain stands whatever the map's
+  `edge` is (a forest map gets one too). If it isn't high enough, the cone raises it.
+- **Paint**: air over each carved floor; the rock just over the air is stone (no subsoil in a
+  ceiling); hewn walls and vaults in a mix of stone, andesite, tuff, cobblestone and mossy
+  cobblestone with glow lichen here and there (light 7); dressed walls where asked. Only rock
+  is dressed, so a mouth stays open. Structures are realized afterwards, into the carved space.
+- **Ground**: `stand_y`, `surface_y` and `natural_y` answer with the carved floor where a column
+  is carved; sites inside stand on it (`SiteGround` with the floor's level).
+- **Keeping players in**: the walker reads carved columns from their floor; places in the
+  carved air are part of the way, the mountain over them is past the ring: the barrier flood
+  and the 3D fallback seal anything that climbs onto it.
+- **Supports keep clear**: a build's blocks overhead (a gallery's beams) take the floor cells
+  under them for anything too tall to stand there; what doesn't fit between them stands anyway,
+  and the build's overhead blocks inside its box are left out (`realize::anchored_in_builds`).
+  (Play-test: the wayshrine stood through a tunnel beam.)
+
+Tests (`terrain::tests`): on a small map with a mouth, a worked vault with a building and a
+chest in side areas, and a gallery (cliffs and forest edges), and on the lamplighter: from the
+middle of the road inside, the walker gets out of the carved space only at the mouths; every
+carved column has `COVER` blocks over its air and they are solid; the road inside is carved,
+has headroom in the tunnel and steps at most a block; nobody can walk onto the mountain over
+the carved space; the road past the exit can be walked to from the spawn; same seed, same
+bytes; supports give way to a shrine too deep to fit between them.
+
+Renders: `rmlc render <map> --look X,Z,R --cut Y` cuts the close-ups away above y (a plan of
+the tunnels from above, a cross-section from the corners); `out/underground/`.
 
 ## Ground contact
 
@@ -311,8 +375,14 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
 
 ## Limits (v1)
 
-- **2.5D**: no arches, caves or tunnels (the proposal's "volumes"); a sea stack's lip is the one
-  overhang. `underground` areas are laid on the surface.
+- **2.5D outside the underground**: no arches, overhangs or natural caves elsewhere; a sea
+  stack's lip is the one overhang. Underground carving is one span of air per column, so no
+  passage runs over another; everything inside a mountain is at about one level (a room's
+  floor is level where the road may climb a little near a mouth).
+- Underground: a side area's road is as long as its own area (it reserves room on both sides,
+  so its passage is ~20 blocks long); the flooded hall's water is placed by its structure and
+  isn't held in on its edge ring (as before); `climb` on a gallery is ignored; the exit is a
+  plain opening (no portal component there).
 - **No `<scenery>`** element yet (features placed beyond the strip on purpose); the scenery is
   generated from the edge.
 - `climb` (the optional override of the route's height) isn't read; there are no explicit stairs.

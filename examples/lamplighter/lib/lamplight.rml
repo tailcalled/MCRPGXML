@@ -396,10 +396,13 @@ component wisp_trail(length: int = 25, children: [Prop | Entity] = []) {
 }
 
 // ===================== The Underdelve =====================
-// The dwarven works under the mountain. (Underground areas are laid on the surface for now,
-// docs/TERRAIN.md: these stand in the open.)
+// The dwarven works under the mountain. The Underdelve is an `<area underground>`: its road
+// runs through a tunnel carved into the mountain, and what stands along it gets carved space
+// (docs/TERRAIN.md, "Underground"). Things on the road are written with the road running
+// from their front (-z, where you arrive) to their back.
 
-// The way in: a rock face round a dark arch; what's inside stands before it.
+// The way in: a dressed face round an arch, set into the cliff where the tunnel starts (the
+// mountain begins at its back rows); what's inside stands before it.
 component tunnel_mouth(children: [Prop | Entity] = []) {
     <group layout="anchor">{children}</group>
 
@@ -415,10 +418,9 @@ component tunnel_mouth(children: [Prop | Entity] = []) {
                 let inside = x > -3 && x < 3 && y < 5 - (if x == -2 || x == 2 { 1 } else { 0 });
                 if inside {
                     box.set(x, y, 4, "air");
-                    box.set(x, y, 5, "black_concrete");
+                    box.set(x, y, 5, "air");
                 } else if chance(0.9) {
                     box.set(x, y, 4, palette.stone);
-                    box.set(x, y, 5, palette.stone);
                 }
             }
         }
@@ -428,39 +430,39 @@ component tunnel_mouth(children: [Prop | Entity] = []) {
     }
 }
 
-// A mine gallery: a path `length` long under timber frames (or stone arches), rising if it
-// climbs; what's inside lines it.
+// A mine gallery: a path `length` long (from front to back) under timber frames (or stone
+// arches), `width` across; what's inside lines it.
 component tunnel(length: int = 20, width: int = 9, supports: text = "timber",
                  climb: text = "level", children: [Prop | Entity] = []) {
     <group layout="anchor">{children}</group>
 
     fn build(box: Box) {
         let e = width - 1;
-        for x in 0..length {
-            for z in 0..width {
+        for z in 0..length {
+            for x in 0..width {
                 box.set(x, -1, z, if chance(0.3) { "gravel" } else { palette.path });
             }
-            if x % 4 == 0 {
+            if z % 4 == 0 {
                 let post = if supports == "timber" { palette.frame } else { palette.stone };
                 for y in 0..4 {
-                    box.set(x, y, 0, post);
-                    box.set(x, y, e, post);
+                    box.set(0, y, z, post);
+                    box.set(e, y, z, post);
                 }
-                for z in 0..width {
+                for x in 0..width {
                     box.set(x, 4, z, if supports == "timber" { palette.floor } else { palette.stone });
                 }
-                box.set(x, 3, width / 2, "lantern[hanging=true]");
+                box.set(width / 2, 3, z, "lantern[hanging=true]");
             }
         }
     }
 }
 
-// Old mine rails along a tunnel, `broken` of them missing.
+// Old mine rails along a tunnel (front to back, as the tunnel runs), `broken` of them missing.
 component minecart_track(length: int = 10, broken: real = 0.3) -> Prop {
     fn build(box: Box) {
-        for x in 0..length {
+        for z in 0..length {
             if !chance(broken) {
-                box.set(x, 0, 0, "rail[shape=east_west]");
+                box.set(0, 0, z, "rail[shape=north_south]");
             }
         }
     }
@@ -497,8 +499,11 @@ component door(locked: bool = false, key: ItemType? = none) -> Prop {
 // `flooded`; its side passages (the areas inside) lead off it.
 component hall(size: Size = 21x15, height: int = 10, pillars: Size = 2x3, flooded: bool = false,
                children: [Area | Prop | Entity] = []) {
-    <group>
-        <hall_floor size={size} height={height} pillars={pillars} flooded={flooded}/>
+    // Laid out along the road: the floor on it (the road runs through the hall, in dressed
+    // stone), the side passages (the areas inside) beside it.
+    <group layout="route">
+        <hall_floor side="center" cave="worked" size={size} height={height} pillars={pillars}
+                    flooded={flooded}/>
         {children}
     </group>
 }
@@ -525,6 +530,11 @@ component hall_floor(size: Size = 21x15, height: int = 10, pillars: Size = 2x3,
                 for y in 0..height {
                     box.set(px, y, pz, if y == 0 || y == height - 1 { palette.trim } else { palette.wall });
                 }
+                // A lamp on a chain from the vault beside every pillar.
+                for y in height - 3..height {
+                    box.set(px + 1, y, pz, "iron_chain");
+                }
+                box.set(px + 1, height - 4, pz, "lantern[hanging=true]");
             }
         }
     }

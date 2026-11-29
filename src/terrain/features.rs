@@ -194,11 +194,31 @@ impl Edge {
     }
 }
 
+/// An `<area underground>`: the road runs inside the mountain between `x_in` and `x_out`.
+#[derive(Clone, Debug)]
+pub struct Underground {
+    pub path: Path,
+    /// The first and last x of road inside the mountain (the tunnel's mouths).
+    pub x_in: i32,
+    pub x_out: i32,
+    /// The roads of the areas inside it (side passages off what stands on the road), as
+    /// (x, z) points.
+    pub side_roads: Vec<Vec<(i32, i32)>>,
+}
+
+impl Underground {
+    /// Whether column x is inside the mountain's stretch of road.
+    pub fn holds_x(&self, x: i32) -> bool {
+        (self.x_in..=self.x_out).contains(&x)
+    }
+}
+
 /// Everything the terrain needs from the laid-out tree.
 #[derive(Clone, Debug)]
 pub struct Skeleton {
     pub landforms: Vec<Landform>,
     pub areas: Vec<AreaInfo>,
+    pub undergrounds: Vec<Underground>,
     /// The route's centre line, one point per x, west to east (x, z).
     pub route: Vec<(i32, i32)>,
     /// Footprints of everything placed (x/z, inclusive), for the playable strip.
@@ -238,10 +258,17 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
             landforms.push(lf);
         }
     }
+    let undergrounds = layout
+        .route_areas()
+        .into_iter()
+        .filter(|a| is_underground(a.inst))
+        .map(underground)
+        .collect();
     let (lo, hi) = (layout.root.min, layout.root.max());
     Skeleton {
         landforms,
         areas,
+        undergrounds,
         route,
         extent: ((lo.x, lo.z), (hi.x, hi.z)),
     }
@@ -378,5 +405,44 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>) -> AreaInfo {
         deck_block: role("palette.floor", "oak_planks"),
         rail_block: role("palette.post", "oak_fence"),
         support_block: role("palette.frame", "oak_log"),
+    }
+}
+
+/// Whether an area is written `underground`.
+pub fn is_underground(inst: &Instance) -> bool {
+    matches!(
+        inst.attr("underground").map(|a| &a.value),
+        Some(Value::Bool(true))
+    )
+}
+
+/// How far into an underground area its first thing along the road may start and still be
+/// its entrance (a tunnel mouth, standing at the foot of the cliff).
+const MOUTH_REACH: i32 = 12;
+
+/// An underground area's stretch inside the mountain: from the back of its entrance (the first
+/// thing along its road, if that starts near the area's start: a tunnel mouth, whose back two
+/// rows are set into the cliff) or from just inside the area's start, to just before its end.
+fn underground(a: &Placed<'_>) -> Underground {
+    let m = a.max();
+    let first = super::units(a)
+        .into_iter()
+        .filter(|u| !std::ptr::eq(*u, a))
+        .min_by_key(|u| (u.min.x, u.min.z));
+    let x_in = match first {
+        Some(u) if u.min.x <= a.min.x + MOUTH_REACH && u.size.w >= 3 => u.max().x - 1,
+        _ => a.min.x + 2,
+    };
+    let mut side_roads = Vec::new();
+    for p in a.walk() {
+        if p.thing == crate::layout::Thing::Area && !std::ptr::eq(p, a) && !p.road.is_empty() {
+            side_roads.push(p.road.iter().map(|q| (q.x, q.z)).collect());
+        }
+    }
+    Underground {
+        path: a.path.clone(),
+        x_in,
+        x_out: (m.x - 2).max(x_in),
+        side_roads,
     }
 }

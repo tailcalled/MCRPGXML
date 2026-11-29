@@ -236,6 +236,285 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     water_is_a_fixed_point(&o);
     nothing_freezes(&o);
     no_way_out(&o);
+    // The Underdelve is underground.
+    underground_holds(&o);
+}
+
+/// A map with an underground area between two plain ones: an entrance on the road, a worked
+/// room on it with side areas (a building and a chest) off it, and a gallery.
+fn underground_source(edge: &str) -> String {
+    format!(
+        r#"
+component mouth() -> Prop {{
+    fn build(box: Box) {{
+        for x in -4..5 {{
+            for z in 0..5 {{
+                box.set(x, -1, z, "gravel");
+            }}
+        }}
+    }}
+}}
+component vault() -> Prop {{
+    fn build(box: Box) {{
+        for x in 0..13 {{
+            for z in 0..11 {{
+                box.set(x, -1, z, "polished_andesite");
+            }}
+        }}
+        for y in 0..8 {{
+            box.set(3, y, 3, "stone_bricks");
+            box.set(9, y, 7, "stone_bricks");
+        }}
+    }}
+}}
+component gallery() -> Prop {{
+    fn build(box: Box) {{
+        for x in 0..5 {{
+            for z in 0..12 {{
+                box.set(x, -1, z, "gravel");
+            }}
+        }}
+        box.set(0, 3, 4, "oak_planks");
+    }}
+}}
+component tmap() {{
+    <map title="T" edge="{edge}">
+        <area length={{40}} biome="meadow">
+            <chest side="left"/>
+        </area>
+        <area underground length={{90}} biome="meadow" palette.wall="stone_bricks">
+            <mouth/>
+            <group layout="route">
+                <vault side="center" cave="worked"/>
+                <area side="left">
+                    <building size={{7x7}} story={{4}} walls="stone">
+                        <floor><room door="street"><chest/></room></floor>
+                        <roof kind="flat"/>
+                    </building>
+                </area>
+                <area side="right">
+                    <chest/>
+                </area>
+            </group>
+            <gallery/>
+        </area>
+        <area length={{40}} biome="meadow">
+            <chest side="left"/>
+        </area>
+    </map>
+}}
+"#
+    )
+}
+
+fn underground(seed: u64) -> Out {
+    run(&underground_source("cliffs"), seed).unwrap_or_else(|d| panic!("{d:?}"))
+}
+
+/// Everything carved is enclosed, covered and walkable (docs/TERRAIN.md, "Underground"):
+/// - a walker inside steps out of the carved space only at the mouths;
+/// - over every carved column the surface is at least `COVER` blocks above the air, and those
+///   top `COVER` blocks are solid (no hole to the sky);
+/// - the road through the mountain has room to walk on every column and climbs at most a
+///   block per step, and a walker from the spawn gets through it to the road beyond.
+fn underground_holds(o: &Out) {
+    let s = o.terrain.shaped();
+    let caves = &s.caves;
+    assert!(!caves.stretches.is_empty(), "an underground stretch");
+    let solid = |p: BlockPos| {
+        let id = id_at(&o.world, p);
+        id != "minecraft:air" && id != "minecraft:water"
+    };
+    for (i, c) in caves.cells.v.iter().enumerate() {
+        if !c.carved() {
+            continue;
+        }
+        let (x, z) = caves.cells.xz(i);
+        let top = s.surface.v[i];
+        assert!(
+            top >= c.top + cave::COVER,
+            "({x}, {z}): only {} blocks over the carved air (top {}, surface {top})",
+            top - c.top,
+            c.top
+        );
+        // A continuous crust: the top `COVER` blocks are solid (what a structure leaves open
+        // below them, an arch at a mouth, is part of the carved space).
+        for y in top + 1 - cave::COVER..=top {
+            assert!(
+                solid(BlockPos::new(x, y, z)),
+                "({x}, {y}, {z}): a hole over the carved space (air top {}, surface {top}): {}",
+                c.top,
+                id_at(&o.world, BlockPos::new(x, y, z))
+            );
+        }
+    }
+    for &(x_in, x_out) in &caves.stretches {
+        // Enclosed: from the middle of the road inside, the only ways out are at the mouths.
+        let &(mx, mz, _) = s
+            .route
+            .iter()
+            .find(|r| r.0 == (x_in + x_out) / 2)
+            .expect("a road point inside");
+        let exits = walk::cave_exits(&o.terrain, &o.world, (mx, mz));
+        assert!(!exits.is_empty(), "the way out through the mouths");
+        for &(x, y, z) in &exits {
+            assert!(
+                x <= x_in + 1 || x >= x_out - 1,
+                "a way out of the carved space at ({x}, {y}, {z}), between the mouths at x {x_in} and {x_out}"
+            );
+        }
+        // Walkable: no step over a block, and headroom on the road in the tunnel (in rooms
+        // what stands there may be on the line: the walk below goes round it).
+        let mut prev: Option<i32> = None;
+        for &(x, z, _) in s.route.iter().filter(|r| (x_in..=x_out).contains(&r.0)) {
+            // On the carved floor (a room's floor is level, the road may climb a little).
+            let feet = o.terrain.stand_y(x, z);
+            let cell = caves.cells.get(x, z).expect("in the grid");
+            assert!(cell.carved(), "({x}, {z}): the road inside isn't carved");
+            assert_eq!(feet, cell.feet(), "({x}, {z})");
+            let tunnel = caves.cells.get(x, z).is_some_and(|c| c.road);
+            for y in (feet..feet + 2).filter(|_| tunnel) {
+                let id = id_at(&o.world, BlockPos::new(x, y, z));
+                assert!(
+                    !walk::solid(&id) || id.ends_with("_slab"),
+                    "({x}, {y}, {z}): {id} in the way on the road through the mountain"
+                );
+            }
+            if let Some(p) = prev {
+                assert!((feet - p).abs() <= 1, "a step of {} at x {x}", feet - p);
+            }
+            prev = Some(feet);
+        }
+    }
+    // Through it: the walk from the spawn reaches the road past the last mouth.
+    let (way, _) = walk::escape(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), true);
+    assert!(way.is_none(), "no way out of the map");
+    // Nobody climbs onto the mountain over what is carved.
+    let over = walk::over_caves(&o.terrain, &o.world, (o.spawn.x, o.spawn.z));
+    assert!(
+        over.is_empty(),
+        "{} places on the mountain over carved space can be walked to, e.g. {:?}",
+        over.len(),
+        &over[..over.len().min(5)]
+    );
+    let last = caves.stretches.iter().map(|s| s.1).max().unwrap();
+    let past = s
+        .route
+        .iter()
+        .find(|r| r.0 == last + 6)
+        .expect("road beyond");
+    let reach = walk::reaches(
+        &o.terrain,
+        &o.world,
+        (o.spawn.x, o.spawn.z),
+        (past.0, past.1),
+    );
+    assert!(
+        reach,
+        "the road beyond the mountain can be walked to from the spawn"
+    );
+}
+
+#[test]
+fn an_underground_area_is_enclosed_covered_and_walkable() {
+    for seed in [1, 7] {
+        let o = underground(seed);
+        underground_holds(&o);
+        // The rooms, side areas and the building were carved for.
+        let s = o.terrain.shaped();
+        let carved = s.caves.cells.v.iter().filter(|c| c.carved()).count();
+        assert!(carved > 400, "only {carved} columns carved");
+        assert!(
+            s.caves.cells.v.iter().any(|c| c.style > 0),
+            "the worked room is dressed"
+        );
+        for (path, thing, at) in &o.leaves {
+            if matches!(thing, Thing::Block) && path.contains("/area#2/") {
+                // Blocks in the underground area stand on the carved floor.
+                assert!(
+                    s.caves.is_air(at.x, at.y, at.z),
+                    "{path} at {at:?} isn't in carved space"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tunnels_supports_keep_clear_of_what_stands_in_it() {
+    // A gallery with a beam over every other row and a shrine too deep to fit between them:
+    // the beams give way where it stands (and none of its blocks are beam).
+    let src = r#"
+component shrine() -> Prop {
+    fn build(box: Box) {
+        for x in 0..5 { for z in 0..5 { for y in 0..6 { box.set(x, y, z, "stone_bricks"); } } }
+    }
+}
+component gallery(children: [Prop | Entity] = []) {
+    <group layout="anchor">{children}</group>
+    fn build(box: Box) {
+        for z in 0..14 {
+            for x in 0..9 { box.set(x, -1, z, "gravel"); }
+            if z % 2 == 0 {
+                box.set(0, 0, z, "spruce_log");
+                box.set(8, 0, z, "spruce_log");
+                for x in 0..9 { box.set(x, 4, z, "spruce_planks"); }
+            }
+        }
+    }
+}
+component tmap() {
+    <map title="T" edge="forest">
+        <area length={40} underground>
+            <gallery><shrine/></gallery>
+        </area>
+        <area length={30}>
+            <chest side="left"/>
+        </area>
+    </map>
+}
+"#;
+    let o = run(src, 1).unwrap_or_else(|d| panic!("{d:?}"));
+    let (_, _, at) = o
+        .leaves
+        .iter()
+        .find(|(p, _, _)| p.ends_with("/shrine"))
+        .expect("the shrine");
+    let mut stone = 0;
+    for x in at.x..at.x + 5 {
+        for z in at.z..at.z + 5 {
+            for y in at.y..at.y + 6 {
+                let id = id_at(&o.world, BlockPos::new(x, y, z));
+                assert_ne!(
+                    id, "minecraft:spruce_planks",
+                    "a beam through the shrine at ({x}, {y}, {z})"
+                );
+                stone += usize::from(id == "minecraft:stone_bricks");
+            }
+        }
+    }
+    assert_eq!(stone, 150, "the shrine stands whole");
+    underground_holds(&o);
+}
+
+#[test]
+fn an_underground_area_is_deterministic() {
+    let a = underground(3);
+    let b = underground(3);
+    assert!(a.terrain.shaped().caves.cells == b.terrain.shaped().caves.cells);
+    assert!(a.terrain.shaped().surface == b.terrain.shaped().surface);
+    let files = |o: &Out| {
+        let level = crate::world::LevelSettings::adventure("t", 0, o.spawn);
+        let packs: [crate::datapack::Datapack; 0] = [];
+        crate::world::render(&o.world, &level, &packs, "w").unwrap()
+    };
+    assert!(files(&a) == files(&b), "same sources and seed, same bytes");
+}
+
+#[test]
+fn a_forest_map_makes_room_for_an_underground_area() {
+    // No mountains beyond the edge: the mountain over the tunnel is raised for it alone.
+    underground_holds(&run(&underground_source("forest"), 2).unwrap_or_else(|d| panic!("{d:?}")));
 }
 
 fn no_way_out(o: &Out) {
@@ -372,6 +651,7 @@ fn level_on_slope(seed: u64) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
         min: (24, 20),
         max: (33, 27),
         single: false,
+        room: None,
     };
     let mut occ = h.like(false);
     let (plan, road, channel) = (h.like(NO_WATER), h.like(0u8), h.like(NO_WATER));

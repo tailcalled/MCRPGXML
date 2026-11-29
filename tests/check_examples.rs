@@ -19,7 +19,6 @@ const EXPECTED_PLACEHOLDERS: &[&str] = &[
     "property spacing",
     "property time",
     "property trees",
-    "property underground",
     "property weather",
 ];
 

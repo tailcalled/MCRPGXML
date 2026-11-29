@@ -17,6 +17,7 @@
 //! Everything random is keyed by the seed and a position or a tree path, never a shared stream;
 //! every loop is bounded. The result implements [`Ground`].
 
+pub mod cave;
 pub mod features;
 pub mod grid;
 pub mod noise;
@@ -48,6 +49,8 @@ pub struct SiteIn {
     pub max: (i32, i32),
     /// One column (a block, an entity, a marker): it stands on whatever is there.
     pub single: bool,
+    /// Underground (inside an `<area underground>`'s mountain): the space carved for it.
+    pub room: Option<cave::Room>,
 }
 
 /// The shaped terrain of one map.
@@ -65,15 +68,22 @@ pub fn build(
     let attrs = Attrs { initial };
     let seed = noise::sub(seed, "terrain");
     let skeleton = features::skeleton(layout, &attrs, seed);
+    let base = layout.spawn.y;
     let sites: Vec<SiteIn> = units(&layout.root)
         .into_iter()
         .map(|p| {
             let m = p.max();
+            let room = skeleton
+                .undergrounds
+                .iter()
+                .find(|u| p.path.0.starts_with(&u.path.0) && u.holds_x(p.min.x))
+                .map(|_| cave::Room::of(p, &attrs, m.y - base));
             SiteIn {
                 path: p.path.clone(),
                 min: (p.min.x, p.min.z),
                 max: (m.x, m.z),
                 single: p.size.w <= 1 && p.size.d <= 1,
+                room,
             }
         })
         .collect();
@@ -188,6 +198,17 @@ impl Terrain {
         water::is_stable(&ground, &s.water, &s.fall)
     }
 
+    /// The carved floor at a column underground (things there stand on it, not on the
+    /// mountain over it).
+    fn cave_floor(&self, x: i32, z: i32) -> Option<i32> {
+        self.shaped
+            .caves
+            .cells
+            .get(x, z)
+            .filter(|c| c.carved())
+            .map(|c| c.floor)
+    }
+
     /// The shaped fields (for tests and renders).
     pub fn shaped(&self) -> &Shaped {
         &self.shaped
@@ -252,6 +273,9 @@ impl Ground for Terrain {
             Some(i) => i,
             None => return s.surface.at(x, z) + 1,
         };
+        if let Some(c) = s.caves.at(i) {
+            return c.feet();
+        }
         if s.deck.v[i] != NO_WATER {
             return s.deck.v[i] + 1;
         }
@@ -267,11 +291,17 @@ impl Ground for Terrain {
     }
 
     fn surface_y(&self, x: i32, z: i32) -> i32 {
-        self.shaped.surface.at(x, z)
+        match self.cave_floor(x, z) {
+            Some(f) => f,
+            None => self.shaped.surface.at(x, z),
+        }
     }
 
     fn natural_y(&self, x: i32, z: i32) -> i32 {
-        self.shaped.natural.at(x, z)
+        match self.cave_floor(x, z) {
+            Some(f) => f,
+            None => self.shaped.natural.at(x, z),
+        }
     }
 
     fn water_y(&self, x: i32, z: i32) -> Option<i32> {

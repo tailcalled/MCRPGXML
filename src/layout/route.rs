@@ -56,6 +56,14 @@ const JOG: i32 = 14;
 /// An `<area>` (or a nested map) with its children.
 pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'t>>) -> Item<'t> {
     let fixed_len = m.attrs.int(inst, "length").filter(|n| *n > 0);
+    // Underground (inside an `<area underground>`), things go on the road: the tunnel runs
+    // through them. A side area's things go on its own side, away from what it leads off.
+    let under = m.underground;
+    let own_side = m.attrs.text(inst, "side").and_then(|s| Side::parse(&s));
+    let on_road = match own_side {
+        Some(s @ (Side::Left | Side::Right)) => s,
+        _ => Side::Center,
+    };
     let (kids, at_marks) = marks::split(m, inst, kids, &spots::ROUTE, None);
     // Sort the children into lanes, anchors and scatter, keeping their order. Things at the
     // road's ends go along it too, first (`road_entry`) or last (`road_exit`).
@@ -77,6 +85,8 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             None if end.is_some() => Some(Side::Across),
             // A river crosses the road.
             None if is_crossing(&k) => Some(Side::Across),
+            // Underground everything goes along the road (the rock beside it is solid).
+            None if under && at.is_none() => Some(on_road),
             None if !k.loose => {
                 let s = if alternate % 2 == 0 {
                     Side::Left
@@ -143,9 +153,13 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         depth(&[Side::Right]),
         depth(&[Side::Center, Side::Across]),
     );
-    let half = MIN_HALF
+    let mut half = MIN_HALF
         .max(ROAD_HALF + 1 + dl.max(dr) + SIDE_MARGIN)
         .max((dc + 1) / 2 + SIDE_MARGIN);
+    if under {
+        // Things beside the road stand beyond what is on it (a hall's side chambers).
+        half = half.max((dc + 1) / 2 + ALONG_GAP + dl.max(dr) + SIDE_MARGIN);
+    }
 
     // Along the road: x positions per lane (left, centre, right), in order.
     let mut cursor = [END_MARGIN; 3];
@@ -155,6 +169,8 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         let lanes: &[usize] = match side {
             Side::Left => &[0],
             Side::Right => &[2],
+            // Underground, things beside the road stand beside what is on it.
+            Side::Center if under => &[1],
             Side::Center | Side::Across => &[0, 1, 2],
         };
         let start = lanes
@@ -171,7 +187,6 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
     }
     let needed = cursor.iter().copied().max().unwrap_or(END_MARGIN) - ALONG_GAP + END_MARGIN;
     let needed = if along.is_empty() { 0 } else { needed };
-
     let mut len = match fixed_len {
         Some(l) if l < needed => {
             // A placeholder's footprint is a stand-in, so its misfit isn't the author's error.
@@ -208,8 +223,6 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             needed.max((2 * area + usable - 1) / usable).max(MIN_LEN)
         }
     };
-    let mut half = half;
-
     // Anchors and scatter, growing the area until they fit (capped).
     let mut free_items: Vec<(Option<String>, Item<'t>)> = anchored
         .into_iter()
@@ -217,9 +230,13 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         .chain(loose.into_iter().map(|i| (None, i)))
         .collect();
     let mut spots: Vec<(i32, i32)> = Vec::new();
-    let mut geo = geometry(m, inst, &along, &lane_x, first_exit, needed, len, half);
+    let mut geo = geometry(
+        m, inst, &along, &lane_x, first_exit, needed, len, half, under,
+    );
     for round in 0..=MAX_GROW {
-        geo = geometry(m, inst, &along, &lane_x, first_exit, needed, len, half);
+        geo = geometry(
+            m, inst, &along, &lane_x, first_exit, needed, len, half, under,
+        );
         let width = geo.width;
         let mut occ = Occupancy::new(len, width);
         for (x, &z) in geo.road.iter().enumerate() {
@@ -375,6 +392,14 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
     }
 }
 
+/// Whether an area is `underground` (its road runs through a tunnel in the mountain).
+pub(super) fn is_underground(m: &Measurer<'_>, inst: &Instance) -> bool {
+    matches!(
+        m.attrs.value(inst, "underground"),
+        Some(crate::expand::Value::Bool(true))
+    )
+}
+
 /// A `<river>` (through a component wrapper or not): it lies across the road.
 fn is_crossing(item: &Item<'_>) -> bool {
     is_native(item, "river")
@@ -426,6 +451,7 @@ fn geometry(
     needed: i32,
     len: i32,
     half: i32,
+    under: bool,
 ) -> Geo {
     // The things at `road_exit` move to the very end of the area.
     let xs: Vec<i32> = lane_x
@@ -433,7 +459,7 @@ fn geometry(
         .enumerate()
         .map(|(i, &x)| x + if i >= first_exit { len - needed } else { 0 })
         .collect();
-    let (base, road) = bend(m, inst, along, &xs, len);
+    let (base, road) = bend(m, inst, along, &xs, len, under);
     let lo = base.iter().chain(&road).copied().min().unwrap_or(0);
     let hi = base.iter().chain(&road).copied().max().unwrap_or(0);
     let shift = half - lo;
@@ -446,6 +472,16 @@ fn geometry(
             s.iter().copied().max().unwrap_or(0),
         )
     };
+    // What stands on the road, underground: things beside it stand clear of that too.
+    let on_road: Vec<(i32, i32, i32, i32)> = along
+        .iter()
+        .zip(&xs)
+        .filter(|((side, _), _)| under && *side == Side::Center)
+        .map(|((_, item), &x)| {
+            let z = road[(x + item.size.w / 2).clamp(0, len - 1) as usize] - item.size.d / 2;
+            (x, x + item.size.w - 1, z, z + item.size.d - 1)
+        })
+        .collect();
     let zs = along
         .iter()
         .zip(&xs)
@@ -460,10 +496,15 @@ fn geometry(
             } else {
                 0
             };
+            let beside = on_road.iter().filter(|&&(a, b, _, _)| a < x + w && b >= x);
             shift
                 + match side {
-                    Side::Left => bl.min(rl) - ROAD_HALF - 1 - d - gap,
-                    Side::Right => bh.max(rh) + ROAD_HALF + 2 + gap,
+                    Side::Left => beside
+                        .map(|&(_, _, z0, _)| z0 - ALONG_GAP - d)
+                        .fold(bl.min(rl) - ROAD_HALF - 1 - d - gap, i32::min),
+                    Side::Right => beside
+                        .map(|&(_, _, _, z1)| z1 + ALONG_GAP + 1)
+                        .fold(bh.max(rh) + ROAD_HALF + 2 + gap, i32::max),
                     Side::Center | Side::Across => {
                         road[(x + w / 2).clamp(0, len - 1) as usize] - d / 2
                     }
@@ -486,7 +527,8 @@ const SWING: f64 = 13.0;
 /// An area's road, bending: an S-curve through control points on alternating sides (keyed by
 /// the area's path), a slight drift in heading, and wider swings away from big things beside
 /// it (the road bends around a hill or a village). Under things on the road (`center`,
-/// `across`: a gate, a bridge) it runs straight. Returns the lane line the things beside it
+/// `across`: a gate, a bridge) it runs straight, except underground, where everything is on
+/// it (it winds on through halls and galleries). Returns the lane line the things beside it
 /// follow and the road itself, as z offsets per x.
 fn bend(
     m: &Measurer<'_>,
@@ -494,6 +536,7 @@ fn bend(
     along: &[(Side, Item<'_>)],
     xs: &[i32],
     len: i32,
+    under: bool,
 ) -> (Vec<i32>, Vec<i32>) {
     let n = len.max(1) as usize;
     let mut r = m.rng.fork_path(inst.path.segments()).fork("bend");
@@ -550,13 +593,23 @@ fn bend(
     }
     // Straight under things on the road.
     let mut pinned = vec![false; n];
+    // Underground one thing on the road follows another: each straight stretch stays within
+    // a turn's reach of the one before, so the road never jumps between them.
+    let mut before: Option<(i32, f64, f64)> = None;
     for ((side, item), &x) in along.iter().zip(xs) {
         if !matches!(side, Side::Center | Side::Across) {
             continue;
         }
         let mid = (x + item.size.w / 2).clamp(0, len - 1) as usize;
-        let (vb, vr) = (base[mid], road[mid]);
-        for xx in (x - 3).max(0)..=(x + item.size.w + 2).min(len - 1) {
+        let (mut vb, mut vr) = (base[mid], road[mid]);
+        let (lo, hi) = ((x - 3).max(0), (x + item.size.w + 2).min(len - 1));
+        if under && let Some((end, pb, pr)) = before {
+            let room = MAX_TURN * f64::from((lo - end).max(0));
+            vb = vb.clamp(pb - room, pb + room);
+            vr = vr.clamp(pr - room, pr + room);
+        }
+        before = Some((hi, vb, vr));
+        for xx in lo..=hi {
             let k = xx as usize;
             base[k] = vb;
             road[k] = vr;

@@ -134,6 +134,10 @@ enum Command {
         /// from all four corners (`look<N>_<facing>.png`). Repeatable.
         #[arg(long)]
         look: Vec<String>,
+        /// Cut the `--look` close-ups away above this y (a cross-section: tunnels and rooms
+        /// inside a mountain show from above and from the sides).
+        #[arg(long)]
+        cut: Option<i32>,
     },
 }
 
@@ -308,6 +312,7 @@ fn main() -> ExitCode {
             seed,
             ground,
             look,
+            cut,
         } => {
             let mut looks: Vec<(i32, i32, i32)> = Vec::new();
             for l in &look {
@@ -359,7 +364,7 @@ fn main() -> ExitCode {
                             c.views().and_then(|mut v| {
                                 v.extend(rml::render::site_views(&c.world, &sites, 24)?);
                                 for (k, &(x, z, r)) in looks.iter().enumerate() {
-                                    v.extend(rml::render::look_views(&c.world, k, x, z, r)?);
+                                    v.extend(rml::render::look_views(&c.world, k, x, z, r, cut)?);
                                 }
                                 Ok(v)
                             })

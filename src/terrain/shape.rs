@@ -114,6 +114,8 @@ pub struct Shaped {
     /// The underside of a bridge's arch (masonry from there up to under the deck, air
     /// below), or [`NO_WATER`].
     pub arch: Grid<i32>,
+    /// What is carved underground (tunnels, rooms, side passages).
+    pub caves: super::cave::Caves,
     /// Loose rock jutting out from under a sea stack's lip (an undercut look): `(x, y, z)`.
     pub overhang: Vec<(i32, i32, i32)>,
     /// Site footprints (vegetation keeps off them).
@@ -154,6 +156,12 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
     let (dr, near) = grid::distance_labelled(&labels);
+    // Road inside a mountain (an underground area): the land over it isn't the road's.
+    let under_k: Vec<bool> = route
+        .iter()
+        .map(|r| sk.undergrounds.iter().any(|u| u.holds_x(r.0)))
+        .collect();
+    let under_at = |i: usize| -> bool { near.v[i] >= 0 && under_k[near.v[i] as usize] };
     let route_surf = |i: usize| -> f32 {
         let k = near.v[i];
         if k < 0 {
@@ -194,16 +202,19 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             .map_or(ROAD_REACH, |a| (a.max.1 - a.min.1) as f32 / 2.0);
         let (x, z) = base.xz(i);
         let n = noise::fbm(k_reach, x as f32, z as f32, 70.0, 3) * 0.5 + 0.5;
-        if dr.v[i] <= ROAD_REACH.max(half * (0.5 + 0.7 * n)) {
+        let in_mountain = sk.undergrounds.iter().any(|u| u.holds_x(x));
+        if dr.v[i] <= ROAD_REACH.max(half * (0.5 + 0.7 * n)) && !in_mountain {
             *v = true;
         }
     }
-    // ...and whatever stands beside it.
-    for st in sites {
+    // ...and whatever stands beside it (not what stands inside a mountain).
+    for st in sites.iter().filter(|s| s.room.is_none()) {
         let pad = if st.single { 3 } else { SITE_ROOM };
         for z in st.min.1 - pad..=st.max.1 + pad {
             for x in st.min.0 - pad..=st.max.0 + pad {
-                inside.set(x, z, true);
+                if !sk.undergrounds.iter().any(|u| u.holds_x(x)) {
+                    inside.set(x, z, true);
+                }
             }
         }
     }
@@ -276,6 +287,32 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             a += sw * smoothstep(d0 - 9.0, d0 + 2.0, ds);
         }
         over(&mut tgt, &mut wgt, i, t, a);
+        // Over road inside a mountain (an underground area), the mountain itself: the same
+        // ridged crests as the mountains beyond the edge, rising from both mouths.
+        // How far into the mountain (along the road) a column is; the mouths wobble a little.
+        let into = sk
+            .undergrounds
+            .iter()
+            .map(|u| (x - u.x_in).min(u.x_out - x))
+            .max()
+            .map_or(-100.0, |e| {
+                e as f32 + 4.0 * noise::fbm(k_mtn ^ 7, fx, fz, 18.0, 2)
+            });
+        if into > -2.0 {
+            let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
+            let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
+            let rise = smoothstep(-2.0, 30.0, into);
+            let t = r + 8.0 + 8.0 * body + rise * (24.0 + 36.0 * crest);
+            // It fades out far from the road (into the scenery and the sea beyond it).
+            let near_road = 1.0 - smoothstep(60.0, 110.0, dr.v[i]);
+            over(
+                &mut tgt,
+                &mut wgt,
+                i,
+                t,
+                smoothstep(-2.0, 10.0, into) * near_road,
+            );
+        }
     }
     let seas: Vec<&Landform> = sk
         .landforms
@@ -310,7 +347,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             over(&mut tgt, &mut wgt, i, lf.top as f32, a);
         });
     }
-    for i in 0..w * d {
+    for i in (0..w * d).filter(|&i| !under_at(i)) {
         let a = 1.0 - smoothstep(3.0, 14.0, dr.v[i]);
         over(&mut tgt, &mut wgt, i, route_surf(i), a);
     }
@@ -380,7 +417,11 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     for i in 0..w * d {
         let (x, z) = base.xz(i);
         let (fx, fz) = (x as f32, z as f32);
-        let near_road = 0.25 + 0.75 * smoothstep(3.0, 14.0, dr.v[i]);
+        let near_road = if under_at(i) {
+            1.0
+        } else {
+            0.25 + 0.75 * smoothstep(3.0, 14.0, dr.v[i])
+        };
         let wild = smoothstep(band_start.v[i], band_start.v[i] + 30.0, strip.v[i]);
         let wet = if plan.v[i] != NO_WATER && plan_kind.v[i] != WaterKind::Sea {
             0.2
@@ -413,6 +454,24 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         })
         .collect();
     let mut along = smooth_line(&along, 5);
+    // Inside a mountain the road keeps one level, between the levels at its mouths.
+    let mut k = 0;
+    while k < along.len() {
+        if !under_k[k] {
+            k += 1;
+            continue;
+        }
+        let a = k;
+        while k < along.len() && under_k[k] {
+            k += 1;
+        }
+        let before = along[a.saturating_sub(1)];
+        let after = along[k.min(along.len() - 1)];
+        let level = ((before + after) / 2.0).max(SEA_LEVEL as f32 + 2.0);
+        for v in &mut along[a..k] {
+            *v = level;
+        }
+    }
     // Where it crosses a river, the road keeps high enough for a block of air between the
     // deck and water at the sea's level (a river meeting the sea can't run lower).
     for (lf, _) in &courses {
@@ -445,11 +504,24 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
 
+    // --- Underground: what is carved inside the mountains.
+    let rooms: Vec<super::cave::Site<'_>> = sites
+        .iter()
+        .filter_map(|s| {
+            s.room.as_ref().map(|room| super::cave::Site {
+                min: s.min,
+                max: s.max,
+                room,
+            })
+        })
+        .collect();
+    let caves = super::cave::plan(&base, &sk.undergrounds, &rooms, &route, seed);
+
     // --- The route, exactly.
     let mut road = base.like(0u8);
     let mut slab = base.like(false);
     lay_road(
-        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route,
+        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route, &under_k,
     );
 
     // --- Sites: each gets a level that disturbs least, blended in softly.
@@ -462,24 +534,49 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     };
     let natural = hi.clone();
     let mut occupied = base.like(false);
-    let site_grounds = level_sites(
+    let surface_sites: Vec<SiteIn> = sites.iter().filter(|s| s.room.is_none()).cloned().collect();
+    let mut site_grounds = level_sites(
         &mut h,
         &hi,
         &plan,
         &road,
         &channel,
         &mut occupied,
-        sites,
+        &surface_sites,
         seed,
     );
+    // What stands inside a mountain stands on its carved floor.
+    for s in sites.iter().filter(|s| s.room.is_some()) {
+        let c = (s.min.0 + s.max.0) / 2;
+        let c = (c, (s.min.1 + s.max.1) / 2);
+        let floor = caves
+            .cells
+            .get(c.0, c.1)
+            .filter(|c| c.carved())
+            .map_or_else(|| route_surf_x(&route, c.0), |c| c.floor);
+        site_grounds.insert(
+            s.path.clone(),
+            SiteGround {
+                floor_y: floor + 1,
+                min: s.min,
+                max: s.max,
+                natural_min: floor,
+                natural_max: floor,
+                wet: false,
+            },
+        );
+    }
+    // The mountain over it, with room to spare.
+    super::cave::cover(&caves, &mut h, &near, &dr, &route, seed);
     lay_road(
-        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route,
+        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route, &under_k,
     );
     for (i, v) in hi.v.iter_mut().enumerate() {
         *v = h.v[i].round() as i32;
     }
-    // Inside a site's footprint the ground is exactly its level.
-    for sg in sites
+    // Inside a site's footprint the ground is exactly its level (not where a mountain stands
+    // over carved space: a tunnel mouth's back is set into the cliff).
+    for sg in surface_sites
         .iter()
         .filter(|s| !s.single)
         .filter_map(|s| site_grounds.get(&s.path))
@@ -489,12 +586,14 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                 if let Some(i) = hi.idx(x, z)
                     && road.v[i] == 0
                     && channel.v[i] == NO_WATER
+                    && !caves.under_x(x)
                 {
                     hi.v[i] = sg.floor_y - 1;
                 }
             }
         }
     }
+    super::cave::enforce(&caves, &mut hi);
 
     // --- Sea stacks stand apart: water between them and the headland, a bridge across.
     let mut posts = base.like(NO_WATER);
@@ -568,6 +667,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         &band_start,
         &edges,
         &route,
+        &caves,
     );
     for (i, &b) in barrier.v.iter().enumerate() {
         if b != NO_WATER || posts.v[i] != NO_WATER {
@@ -594,6 +694,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         barrier,
         posts,
         arch,
+        caves,
         overhang,
         occupied,
         areas: sk.areas.clone(),
@@ -625,6 +726,15 @@ fn ambient_levels(route: &[(i32, i32, i32)]) -> Vec<f32> {
             avg.min(surf[i]).max(SEA_LEVEL as f32 + 1.0)
         })
         .collect()
+}
+
+/// The road's surface y at column x (the nearest route point by x).
+fn route_surf_x(route: &[(i32, i32, i32)], x: i32) -> i32 {
+    let Some(first) = route.first() else {
+        return LAND;
+    };
+    let k = (x - first.0).clamp(0, route.len() as i32 - 1) as usize;
+    route[k].2.div_euclid(2)
 }
 
 /// For each column: the area it belongs to along the route (by x), the next one, and how far
@@ -746,11 +856,15 @@ fn barriers(
     band_start: &Grid<f32>,
     edges: &Grid<[f32; 3]>,
     route: &[(i32, i32, i32)],
+    caves: &super::cave::Caves,
 ) -> Grid<i32> {
     let n = hi.v.len();
     let feet: Vec<i32> = (0..n)
         .map(|i| {
-            if deck.v[i] != NO_WATER {
+            if let Some(c) = caves.at(i) {
+                // Underground: on the carved floor.
+                c.feet()
+            } else if deck.v[i] != NO_WATER {
                 deck.v[i] + 1
             } else if water.v[i] != NO_WATER {
                 water.v[i] + 1
@@ -775,7 +889,13 @@ fn barriers(
         let edge = edge_of(&edges.v[i]);
         // Past the ring: dry land gets a barrier; water leads on (its far coasts are too
         // high to climb out onto, `water.rs`).
-        if strip.v[i] >= band_start.v[i] + RING[edge.index()] && water.v[i] == NO_WATER {
+        // Over road inside a mountain, the land is the mountain's: past its foot is past the
+        // ring (the carved floor is the way through).
+        let over_tunnel = caves.under_x(hi.xz(i).0) && strip.v[i] >= 1.0;
+        if (strip.v[i] >= band_start.v[i] + RING[edge.index()] || over_tunnel)
+            && water.v[i] == NO_WATER
+            && caves.at(i).is_none()
+        {
             ring.push(i);
             continue;
         }
@@ -1472,11 +1592,13 @@ fn lay_road(
     dr: &Grid<f32>,
     near: &Grid<i32>,
     route: &[(i32, i32, i32)],
+    under: &[bool],
 ) {
     for i in 0..h.v.len() {
         let k = near.v[i];
         let dist = dr.v[i];
-        if k < 0 || dist > ROAD_HALF + 1.0 + SHOULDER {
+        // Inside a mountain the road runs in its tunnel (`cave`), not on the land.
+        if k < 0 || dist > ROAD_HALF + 1.0 + SHOULDER || under[k as usize] {
             continue;
         }
         let half = route[k as usize].2;
