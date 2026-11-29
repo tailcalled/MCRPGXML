@@ -99,11 +99,13 @@ component script_probe() {
 
     // Item checks. The smoke test runs check_hands as Mira (`player` is whoever runs it;
     // `holds` reads any entity's hands) and check_party as the server, with nobody online.
+    // check_hands isn't `pub`: in a `pub fn` `player` may be none, and `player?.holds` would
+    // test for a player, which Mira is not. (Every function can be run with /function.)
     state held: int = 0;
     state seen: int = 99;
     state took: int = 99;
 
-    pub fn check_hands() {
+    fn check_hands() {
         if player.holds(probe_gem) {
             held = 1;
         } else {

@@ -14,7 +14,7 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
   in markup too.
 - `word = [A-Za-z_][A-Za-z0-9_]*`. **Script keywords are reserved** (user decision, LANGUAGE.md
   §2): `import as component fn pub state let if else for in while return wait until fork
-  parallel cutscene emit on bubble test style extends enum inherit property choose true false
+  parallel cutscene emit on bubble when test style extends enum inherit property choose true false
   none native exclusive queued restarting` can't be a name in any script position:
   declarations, params, state, functions, locals, loop variables, member names after `.`,
   named arguments, event names, speakers, types.
@@ -75,6 +75,7 @@ markup_root = element | tmpl_if                         // exactly one
 member    = "state" word ":" type "=" expr ";"
           | "pub"? policy? "fn" word params ("->" type)? block
           | policy? "on" word params? block
+          | "when" expr block                            // runs each time expr turns true
           | "bubble" word ";"
 policy    = "exclusive" | "queued" | "restarting"        // how overlapping calls behave
 ```

@@ -58,7 +58,7 @@ pub(crate) struct Parser<'t, 'd> {
 
 const ITEM_HELP: &str =
     "allowed at the top level: `import`, `component`, `inherit property`, `style`, `enum`, `test`";
-const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`";
+const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`";
 
 impl<'t, 'd> Parser<'t, 'd> {
     // ---------- token access ----------
@@ -289,6 +289,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                     || (Policy::from_word(self.word_ahead(1)).is_some() && self.word_at(2, "fn"))
             }
             w if Policy::from_word(w).is_some() => self.word_at(1, "fn") || self.word_at(1, "on"),
+            "when" => true,
             "on" => {
                 self.is_ident_at(1) && (self.at_p(2, Punct::LBrace) || self.at_p(2, Punct::LParen))
             }
@@ -990,6 +991,18 @@ impl<'t, 'd> Parser<'t, 'd> {
                     policy,
                     event,
                     params,
+                    span: start.to(body.span),
+                    body,
+                })))
+            }
+            "when" if policy.is_none() => {
+                let kw = self.bump().span;
+                let cond = self.expr()?;
+                let body = self.block("the `when` body")?;
+                Ok(Some(Member::When(WhenDecl {
+                    id: self.id(),
+                    cond,
+                    kw,
                     span: start.to(body.span),
                     body,
                 })))

@@ -1149,6 +1149,34 @@ fn a_share_one_reward_goes_to_the_player_who_completed_the_quest() {
 }
 
 #[test]
+fn a_player_param_is_the_player_the_call_runs_as() {
+    // Optional values follow-up (user): a `pub fn` that needs a player takes one.
+    let c = build(&format!(
+        "{}{GEM}",
+        map(
+            "fn go() { gift(player); later(); }
+    pub fn gift(p: Player) { p.give(gem, 2); }
+    fn later() { wait 1s; gift(player?); }",
+            ""
+        )
+    ));
+    let mut s = loaded(&c);
+    s.join("sam");
+    use_lever(&c, &mut s);
+    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (2, 0));
+    s.run_ticks(21);
+    assert_eq!(
+        s.count(0, "gem"),
+        4,
+        "after the wait, still the same player"
+    );
+    // Run as the server (no player): `gift(player?)` doesn't run.
+    s.call("m:m/later", None);
+    s.run_ticks(21);
+    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (4, 0));
+}
+
+#[test]
 fn item_components_are_tagged_in_chests_and_in_hands() {
     let c = build(
         &(map(

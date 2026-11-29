@@ -353,6 +353,11 @@ impl Walker<'_> {
                                 self.params(&id, &o.params);
                                 self.block(&o.body, &id, o.body.span.start);
                             }
+                            Member::When(w) => {
+                                let id = format!("{base}/{}", msibs.next("when"));
+                                self.expr(&w.cond, &id, w.cond.span.start);
+                                self.block(&w.body, &id, w.body.span.start);
+                            }
                             Member::Bubble(_) => {}
                         }
                     }

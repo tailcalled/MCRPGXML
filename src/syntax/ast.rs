@@ -253,6 +253,7 @@ pub enum Member {
     Fn(FnDecl),
     On(OnDecl),
     Bubble(BubbleDecl),
+    When(WhenDecl),
 }
 
 /// `state name: Type = init;`
@@ -318,6 +319,18 @@ pub struct OnDecl {
     pub event: Ident,
     pub params: Vec<Param>,
     pub body: Block,
+    pub span: Span,
+}
+
+/// `when value { body }`: runs `body` each time `value` (usually reading runtime state, like
+/// a reactive param) turns true (LANGUAGE.md §9).
+#[derive(Clone, PartialEq, Debug)]
+pub struct WhenDecl {
+    pub id: NodeId,
+    pub cond: Expr,
+    pub body: Block,
+    /// The `when` keyword.
+    pub kw: Span,
     pub span: Span,
 }
 

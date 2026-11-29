@@ -66,6 +66,7 @@ pub const SCRIPT_KEYWORDS: &[&str] = &[
     "emit",
     "on",
     "bubble",
+    "when",
     "test",
     "style",
     "extends",

@@ -69,6 +69,8 @@ struct Given<'a> {
     from: Provenance,
     picks: Vec<Pick>,
     span: Option<Span>,
+    /// Where the user wrote it (see [`Frame::srcs`]), when known.
+    src: Option<Span>,
 }
 
 pub(super) struct Expander<'a> {
@@ -146,6 +148,8 @@ impl<'a> Expander<'a> {
             props,
             comp: None,
             rest: Vec::new(),
+            srcs: Vec::new(),
+            at: None,
         })
     }
 
@@ -284,6 +288,7 @@ impl<'a> Expander<'a> {
             props,
             handlers: Vec::new(),
             states: Vec::new(),
+            whens: Vec::new(),
             note: None,
             children,
             script_items: Vec::new(),
@@ -394,6 +399,7 @@ impl<'a> Expander<'a> {
             props: props.clone(),
             handlers: Vec::new(),
             states: Vec::new(),
+            whens: Vec::new(),
             note: None,
             children: Vec::new(),
             script_items: Vec::new(),
@@ -711,6 +717,7 @@ impl<'a> Expander<'a> {
                         continue;
                     }
                     if role == Role::Param && matches!(info.target, TagTarget::Component(_)) {
+                        let src = self.user_src(a, env).or(Some(span));
                         given.insert(
                             aname,
                             Given {
@@ -718,6 +725,7 @@ impl<'a> Expander<'a> {
                                 from: Provenance::Written,
                                 picks,
                                 span: Some(span),
+                                src,
                             },
                         );
                     } else {
@@ -787,6 +795,7 @@ impl<'a> Expander<'a> {
                                     from: f.from,
                                     picks: f.picks,
                                     span: Some(f.span),
+                                    src: Some(f.span),
                                 },
                             );
                         } else {
@@ -932,6 +941,25 @@ impl<'a> Expander<'a> {
         }
     }
 
+    /// Where the user wrote an attribute's value, when it only passes on a param of the
+    /// component writing it (`<record title={title}>`): that param's source (see
+    /// [`Frame::srcs`]).
+    fn user_src(&self, a: &'a ast::Attr, env: &Env<'a>) -> Option<Span> {
+        let AttrValue::Expr(e) = &a.value else {
+            return None;
+        };
+        let mut e = e;
+        while let ast::ExprKind::Paren(x) = &e.kind {
+            e = x;
+        }
+        match self.ck.table(e.span.file).names.get(&e.id) {
+            Some(NameRef::Param(_, n)) if matches!(e.kind, ast::ExprKind::Name(_)) => {
+                env.frame.srcs.iter().find(|(p, _)| p == n).map(|(_, s)| *s)
+            }
+            _ => None,
+        }
+    }
+
     fn runtime_error(&mut self, span: Span, what: &str, r: &Residual) {
         self.diags.push(
             Diagnostic::error(
@@ -1065,6 +1093,7 @@ impl<'a> Expander<'a> {
                         from: Provenance::Slot,
                         picks: Vec::new(),
                         span: None,
+                        src: None,
                     },
                 );
             }
@@ -1087,6 +1116,7 @@ impl<'a> Expander<'a> {
                         from: Provenance::Children,
                         picks: Vec::new(),
                         span: None,
+                        src: None,
                     },
                 );
             }
@@ -1095,6 +1125,7 @@ impl<'a> Expander<'a> {
         // Params in declaration order: given, else the default (evaluated in the instance,
         // seeing earlier params and the instance's properties).
         let mut params: Vec<(String, Val<'a>)> = Vec::new();
+        let mut srcs: Vec<(String, Span)> = Vec::new();
         let mut param_attrs: Vec<Attr> = Vec::new();
         for (i, p) in comp.params.iter().enumerate() {
             let g = match given.remove(&p.name) {
@@ -1107,6 +1138,8 @@ impl<'a> Expander<'a> {
                             props: props.clone(),
                             comp: Some(c),
                             rest: Vec::new(),
+                            srcs: srcs.clone(),
+                            at: Some(span),
                         });
                         let cx = self.cx(&fenv);
                         let val = self.eval(&cx, d);
@@ -1115,6 +1148,7 @@ impl<'a> Expander<'a> {
                             from: Provenance::Default,
                             picks: self.take_picks(),
                             span: Some(d.span),
+                            src: None,
                         }
                     }
                     // Missing (the checker reported it).
@@ -1123,9 +1157,13 @@ impl<'a> Expander<'a> {
                         from: Provenance::Written,
                         picks: Vec::new(),
                         span: None,
+                        src: None,
                     },
                 },
             };
+            if let Some(s) = g.src {
+                srcs.push((p.name.clone(), s));
+            }
             let show = !(p.name == "children" && g.from == Provenance::Default);
             if show {
                 param_attrs.push(Attr {
@@ -1162,6 +1200,8 @@ impl<'a> Expander<'a> {
             props: props.clone(),
             comp: Some(c),
             rest,
+            srcs,
+            at: Some(span),
         });
         for m in &decl.members {
             if let Member::State(s) = m {
@@ -1172,6 +1212,14 @@ impl<'a> Expander<'a> {
                     init,
                     picks: self.take_picks(),
                 });
+            }
+        }
+        for m in &decl.members {
+            if let Member::When(w) = m {
+                let cx = self.cx(&cenv);
+                let v = self.value(&cx, &w.cond);
+                self.take_picks();
+                inst.whens.push(v);
             }
         }
         self.script_items(decl, &cenv, &path, &props, &mut inst);
@@ -1225,6 +1273,7 @@ impl<'a> Expander<'a> {
                 let body = match m {
                     Member::Fn(f) if f.name.name != "build" => &f.body,
                     Member::On(o) => &o.body,
+                    Member::When(w) => &w.body,
                     _ => continue,
                 };
                 give_args(self.ck, &body.stmts, which, &mut found);

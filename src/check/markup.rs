@@ -506,8 +506,11 @@ impl<'a> Checker<'a> {
                 owner,
             },
         );
+        // A record goes anywhere an element does (it takes no space).
+        let anywhere = !value && self.is_record_kind(&ty) && e_holds_elements(expected);
         if let Some(e) = expected
             && !fits(&ty, e)
+            && !anywhere
         {
             let found = self.describe_element(el, &target, &ty);
             let mut d = Diagnostic::error(
@@ -1264,6 +1267,11 @@ impl<'a> Checker<'a> {
         matches!(t, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Item"))
     }
 
+    /// A record (`<record>`, or a component rooted in one): accepted anywhere in markup.
+    pub(super) fn is_record_kind(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Record"))
+    }
+
     /// Checks an attribute's value against `expected`: a string adapts like a string literal,
     /// a bare flag means `true`.
     fn check_attr_value(&mut self, sc: &mut Scope, a: &'a ast::Attr, expected: &Ty) {
@@ -1374,4 +1382,13 @@ impl ParentSlots {
             None => Some(Ty::Unknown), // reported by check_element
         }
     }
+}
+
+/// Whether a slot of type `expected` holds elements (so a record may go there too).
+fn e_holds_elements(expected: Option<&Ty>) -> bool {
+    expected.is_some_and(|e| {
+        e.alternatives()
+            .iter()
+            .any(|t| matches!(t.slot_elem(), Ty::Elem(_)))
+    })
 }

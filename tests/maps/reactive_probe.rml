@@ -8,11 +8,19 @@ component probe_oil() {
     <honey_bottle name="Probe Oil"/>
 }
 
+// A record (no space taken): `probe_note.all` lists both, in source order.
+component probe_note() {
+    <record/>
+    state seen: bool = false;
+    pub fn see() { seen = true; }
+}
+
 component reactive_probe() {
     <map title="Reactive Probe">
         <quest id="lost" title="Lost"><step key="find">"Find the cat."</step></quest>
         <area length={24}>
             <lever on:use={toggle}/>
+            <probe_note/>
             // Starting the quest swaps the wolf for the cat (and the cat's click box).
             {% if #lost.started %}
             <cat name="Probe Cat" ai={false} invulnerable on:talk={pet}/>
@@ -29,6 +37,7 @@ component reactive_probe() {
             <villager name="Trader" profession="toolsmith" ai={false} invulnerable on:talk={hello}>
                 <trade><emerald count={2} slot="cost"/><probe_oil slot="result"/></trade>
                 <trade><probe_oil count={3} slot="cost"/><emerald slot="result"/></trade>
+                <probe_note/>
             </villager>
         </area>
     </map>
@@ -37,6 +46,17 @@ component reactive_probe() {
     state petted: int = 0;
     state hellos: int = 0;
     state gave: int = 0;
+    state toggles: int = 0;
+    state flipped: int = 0;
+    state begun: int = 0;
+
+    // `when` blocks: once the lever was toggled three times (and not again on the fourth), and
+    // when the quest starts (quest progress is watched like state).
+    when toggles >= 3 {
+        flipped += 1;
+        for n in probe_note.all { n.see(); }
+    }
+    when #lost.started { begun = 1; }
 
     pub fn begin() {
         #lost.start();
@@ -44,6 +64,7 @@ component reactive_probe() {
 
     pub fn toggle() {
         lit = !lit;
+        toggles += 1;
     }
 
     fn pet() {
@@ -57,7 +78,7 @@ component reactive_probe() {
     // Run from the console nobody receives anything, but the item arguments must parse.
     pub fn gifts() {
         party.give(probe_oil, 2);
-        player.give(<probe_oil count={3}/>);
+        player?.give(<probe_oil count={3}/>);
         party.give(emerald);
         gave = 1;
     }

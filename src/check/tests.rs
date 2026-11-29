@@ -1549,3 +1549,35 @@ fn player_may_have_left_after_a_wait() {
         );
     }
 }
+
+#[test]
+fn player_may_be_none_in_a_pub_fn_and_a_custom_event_handler() {
+    // Optional values follow-up (user): the caller of a `pub fn`, and the emitter of a custom
+    // event, are unknown, so `player` may be none there.
+    one_error(
+        &lever("fn go() { } pub fn gift() { player.give(emerald); }"),
+        &[
+            "`player` may be none, so calling `give` on it needs `?.`",
+            "`gift` is a `pub fn`, so its caller is unknown",
+        ],
+    );
+    one_error(
+        r#"component bell() { <block:lever on:use={ring}/> fn ring() { emit rang(); } }
+component m() {
+    <map title="T"><area><bell/></area></map>
+    on rang { player.give(emerald); }
+}"#,
+        &["`rang` is a custom event: its handler runs as whoever emitted it"],
+    );
+    // A function that needs a player takes one: checked at each call.
+    no_errors(&lever(
+        "fn go() { gift(player); } pub fn gift(p: Player) { p.give(emerald); }",
+    ));
+    no_errors(&lever(
+        "fn go() { wait 1s; gift(player?); } pub fn gift(p: Player) { p.give(emerald); }",
+    ));
+    one_error(
+        &lever("fn go() { wait 1s; gift(player); } pub fn gift(p: Player) { p.give(emerald); }"),
+        &["`player` may be none"],
+    );
+}

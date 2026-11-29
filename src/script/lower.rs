@@ -72,6 +72,8 @@ pub enum Local {
     /// A number that may be none (`let h = by.health;`): its value, and a bool score that is
     /// 1 while it is set.
     OptVar(super::Holder, super::Holder, Num),
+    /// A `Player` param: the player the call runs as.
+    Player,
 }
 
 /// What an expression lowers to.
@@ -333,6 +335,21 @@ impl<'a> Compiler<'a> {
                         },
                     };
                     out.push((h.clone(), ir::coerce(ir, *num)));
+                }
+                // The call runs as the caller, so the player passed must be the one it runs
+                // as: `player` (a `player?` argument made the call conditional already).
+                Slot::Player => {
+                    let a = by_param.get(i).copied().flatten();
+                    let ok = match a {
+                        Some(a) => matches!(self.lower(lx, strip_opt(a))?, RVal::Player),
+                        None => false,
+                    };
+                    if !ok {
+                        return Err(Unsup::new(
+                            span,
+                            format!("passing `{pname}` (a `Player`) other than `player`"),
+                        ));
+                    }
                 }
                 Slot::Other(t) => {
                     if by_param.get(i).copied().flatten().is_some() {
@@ -676,6 +693,7 @@ impl<'a> Compiler<'a> {
                     Ir::Score(h.clone(), *n),
                 )),
                 Some(Local::Text(t)) => Ok(RVal::Text(vec![Piece::Lit(t.clone())])),
+                Some(Local::Player) => Ok(RVal::Player),
                 None => Err(Unsup::new(e.span, format!("the local `{name}`"))),
             },
             Some(NameRef::Param(_, p)) => {

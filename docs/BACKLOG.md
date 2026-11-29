@@ -24,10 +24,12 @@ it came from. Remove items when they're done (the commit message says so).
 - `lock_doors()`/`unlock_doors()` (needs door positions from structures v2), `cutscene`, fades.
 
 ## Checker + script compiler
-- **Quests in std** (accepted in principle, `docs/proposals/quests-in-std.md` revision 2), now that
-  optional values exist: `<record>` + record types named by their component (`quest.all`), `when`
-  blocks on reactive values, compile-time `error(msg, at: value)` pointing at the user's span;
-  then port quests to `std/quests.rml` with every existing quest test and error test unchanged.
+- **Quests in std: the port** (`docs/proposals/quests-in-std.md` revision 2). The general
+  features are done (records, `when`, `error(..., at:)`); moving `<quest>`/`<step>`/`<reward>`
+  to `std/quests.rml` with every quest test unchanged is blocked on the language decisions
+  listed in the proposal's "Blockers found while implementing" (implicit std prelude, the `done`
+  param/state clash, reading another component's state, steps by key, the `share="one"` rule,
+  quest UI built-ins, golden output).
 
 ## Structures
 - From structures v2's report: round towers often get ladders; no dormers; the `hall` vs `hill`

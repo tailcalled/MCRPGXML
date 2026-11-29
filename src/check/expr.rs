@@ -368,6 +368,13 @@ impl<'a> Checker<'a> {
                             }
                             self.check_block(&mut fsc, &o.body);
                         }
+                        Member::When(w) => {
+                            let mut fsc = Scope::new(Some(c), file, false);
+                            fsc.player_none = Some(flow::WHEN_NO_PLAYER.to_string());
+                            fsc.ret = Some(Ty::Unit);
+                            self.check_cond(&mut fsc, &w.cond);
+                            self.check_block(&mut fsc, &w.body);
+                        }
                         Member::Bubble(_) => {}
                     }
                 }
@@ -1604,10 +1611,14 @@ impl<'a> Checker<'a> {
                     self.record(file, node, NameRef::ItemComponent(c));
                     return Ty::Id(RegistryKind::Item);
                 }
+                if self.is_record_kind(&comp.kind) {
+                    self.record(file, node, NameRef::Records(c));
+                    return Ty::Records(c);
+                }
                 let (name, kind) = (comp.name.clone(), self.env.show(&comp.kind));
                 self.error(
                     Diagnostic::error(span, format!("component `{name}` ({kind}) is not a value"))
-                        .note("only item components are values (as an `ItemType`); place other components in markup, or name a placed one with `ref`/`id`"),
+                        .note("only item components (as an `ItemType`) and record types (`quest.all`) are values; place other components in markup, or name a placed one with `ref`/`id`"),
                 );
                 Ty::Error
             }
@@ -1913,6 +1924,24 @@ impl<'a> Checker<'a> {
         if bt.is_lenient() {
             self.record(file, node, NameRef::Placeholder);
             return Ty::Unknown;
+        }
+        if let Ty::Records(c) = bt {
+            if name == "all" {
+                self.record(file, node, NameRef::RecordsAll(*c));
+                let kind = self.env.kind_id("Record").unwrap_or(KindId::ELEMENT);
+                return Ty::List(Box::new(Ty::Elem(ElemTy {
+                    kind,
+                    comp: Some(*c),
+                    el: None,
+                })));
+            }
+            let shown = self.env.show(bt);
+            self.error(
+                Diagnostic::error(m.span, format!("{shown} has no member `{name}`")).note(
+                    "a record type has one member: `all`, every record of that type in the map",
+                ),
+            );
+            return Ty::Error;
         }
         let mut cands: Vec<String> = Vec::new();
         let mut user_comp = None;

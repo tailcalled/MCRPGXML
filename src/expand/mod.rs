@@ -229,6 +229,9 @@ pub struct Instance {
     pub props: Props,
     pub handlers: Vec<HandlerBinding>,
     pub states: Vec<StateInit>,
+    /// Each `when` block's value, in member order, evaluated per instance like a reactive
+    /// attribute (usually a residual reading state).
+    pub whens: Vec<Value>,
     /// What expansion did here, in words (e.g. that a `{% pick %}` chose this node's branch).
     pub note: Option<String>,
     pub children: Vec<Instance>,

@@ -1,6 +1,10 @@
 # Proposal: the quest system in the standard library (revision 2)
 
-Status: **accepted in principle** (user, 2026-11-29); queued after optional values. Revision 1
+Status: **accepted in principle** (user, 2026-11-29). **The three general features are
+implemented** (records, `when` blocks, `error(..., at:)`: LANGUAGE.md §5 and §9, SCRIPT.md
+"`when` blocks" and "Records at runtime", EXPANSION.md "Errors from library code"). **The port
+itself is not done**: see "Blockers found while implementing" at the end; each needs a
+language decision before quests can move with every test unchanged. Revision 1
 recommended moving only the presentation through hooks. The user found that not creative enough,
 and pointed out that engine-called hooks can't be overridden by authors. This revision moves the
 whole system, on top of three general language features.
@@ -47,3 +51,45 @@ must not grow (quests already use the same watching machinery a `when` uses).
 Waypoints (fast travel between lit wayshrines) are the likely next one. A lore codex, bestiary or
 people directory would be overkill for most maps (user). Minecraft's advancements are separate:
 a datapack can add its own tab without registry content, but can't hide the vanilla ones.
+
+## Blockers found while implementing (compiler engineer, 2026-11-29)
+
+The acceptance bar (every quest test and error test unchanged, same messages at the same spans,
+no per-tick growth) can't be met by a std port on today's language. Each point needs a decision:
+
+1. **Tests don't import `std/quests.rml`.** Every quest test is a single source without imports
+   (`check_str`), so `<quest>` must resolve without an import, i.e. std's quests would have to
+   be implicitly available (a "std prelude"), which contradicts "authors who want something else
+   don't import it". Proposal: an implicit std prelude that a file's own declarations (and its
+   imports) shadow; examples may still import it explicitly.
+2. **`done` is both a param and the progress state.** A step's condition is the param `done={...}`
+   (tests write it), and the tests read the progress holder `#<step path>.done`. Params and state
+   share one namespace, so a std `<step>` can't have both. Proposal: rename the holder (changes
+   tests and smoke `--expect`s), or let a record's state be named by the type (`step.done`
+   meaning the record's own flag), which is a new rule.
+3. **Reading another component's state.** Tests and examples read `#q.started`, `#q.step.done`,
+   `#q.step.active` from outside; for a component that is an error ("only tests can reach it";
+   expose a `pub fn`). Without parens (`#q.two.active`) it would need **computed members** (a
+   `pub` read-only value, like `pub let active: bool = ...`), which the language doesn't have.
+4. **Steps by key.** `#biscuit.find` finds the step whose `key` is `find`; for records that would
+   be a general rule ("a child record is reached by its `key` param"), or `key` becomes `id`.
+5. **The `share="one"` rule needs to know a step is polled** (its `done` reads inventories). Std
+   code can't ask that of a value; it needs a compile-time built-in (`polled(done)`?) or the
+   rule changes. The proposal's wording ("completes through a `done` condition") would also turn
+   the passing test `a_share_one_reward_goes_to_the_player_who_completed_the_quest` (a state
+   `done`, completed by a player's handler) into an error.
+6. **Quest UI built-ins.** The chat lines are coloured (`[Q] ` gold, `Done: ` green...), go to
+   everyone or to one player (`quests/show` runs as the asking player), and a `share="one"`
+   reward without a player goes to a random one. Std would need `say` with colours, a
+   per-player `tell`, and `give` to a random player; the journal and `/trigger quests` would stay
+   native behind built-ins whose names tests depend on (`m:quests/journal/used`,
+   `quests/journal/keep`, the `quests` trigger), and they are emitted only for maps with quests
+   (`a_map_without_quests_has_no_journal`), so the built-in must know whether any quest exists.
+7. **Output changes.** Std code compiles to the general function layout (`<quest>/start`, not
+   `<quest>.start`; general comments), so `tests/golden/tiny_datapack.txt` (and the explain
+   golden, once `tiny` imports std) change; the per-tick cost would not have to grow (a `when`
+   check costs what a quest check does), but the goldens can't stay byte-identical.
+8. **A record's parent.** "Nested records know their parent": a `<step>` asking its quest needs
+   the parent's type; how a component says which record type it nests in is undecided (e.g.
+   `component step(...) in quest`).
+

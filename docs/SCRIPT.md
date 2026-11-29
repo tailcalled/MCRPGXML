@@ -26,6 +26,7 @@ leads back to its source element, and the same sources always give the same name
 | Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
+| `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise`; the last value `#<instance path>.when` in `<ns>.state` | `tiny_hollow:tiny_hollow/when.check` |
 | Quest functions | `<quest path>.check`, `.start`, `.advance`, `.complete`; `<step path>.complete`, `.try`; `quests/show` (the log, for one player) | |
 | Quest log | trigger `quests`; the journal: advancement `<ns>:quests/journal`, `quests/journal/used`, `/restore`, `/keep`, `/check`, `#sys.journals` | |
 | Attackers (`hurt`/`death`) | `<ns>:sys/ent/attacker`, `sys/ent/attacker_id`; `#sys.by`, `#sys.by_player`, `#sys.ent_eid`, `#sys.hp_lost`; tag `<ns>.known` on attackers; `<element>.hurt` | |
@@ -105,8 +106,13 @@ and `death` the attacker when it is a player (see Entities); nobody for `tick`, 
 Events *start* their handlers: the event (or `emit`, or `fork`) doesn't wait for them.
 
 Where `player` may be nobody the checker types it `Player?` (CHECKER.md, "Optional values"):
-the handlers above without a player, `hurt`/`death`, and anywhere after a wait (the player may
-have left), so an action on it is written `player?.give(x)`.
+the handlers above without a player, `hurt`/`death`, a custom event's handlers, `pub fn`s,
+`when` blocks, and anywhere after a wait (the player may have left), so an action on it is
+written `player?.give(x)`. A function that needs a player takes a **`Player` param**
+(`pub fn gift(p: Player)`): the call runs as its caller, so the argument must be `player`
+itself (`gift(player?)` runs only if there is one, like any `x?` argument), and `p` lowers to
+`@s`, like `player`. After a wait in the callee `p` is the player the call started with (the
+frame resumes as them while they are online; `p.give(...)` then gives nothing once they left).
 
 ## Optional values
 
@@ -690,6 +696,32 @@ Not supported yet (a warning; the statement is left out): `cutscene`,
 in the generated function too. Note that leaving out an `if` whose condition is unsupported
 leaves out its branches as well.
 
+## `when` blocks
+
+`src/script/when.rs`. `when value { ... }` (LANGUAGE.md §9) runs its block each time `value`
+turns true. Expansion evaluates `value` per component instance, like a reactive attribute
+(`Instance::whens`: a param reads what the use gave it, usually a residual reading state); the
+compiler lowers it and watches it like a reactive `{% if %}`: every assignment to a score it
+reads calls `<instance>/when.check`, and one reading inventories is checked by the poll timer
+(`quests.poll`, every 20 ticks) instead. The check computes the value; if it holds it runs
+`.rise`, else it sets `#<instance>.when` to 0. `.rise` returns if `#<instance>.when` is already
+1, else sets it and starts the block (`<instance>/when`, a unit like a handler with no params;
+one that waits gets a frame). On load the remembered values are set only if unset, then every
+check runs once, so a value that holds at the start runs its block once, and `/reload` doesn't
+run it again. A check called from an assignment runs inline, as whoever assigned; `player` is
+optional in the block regardless. Cost: nothing per tick; per assignment to what it reads, the
+check (one condition) and a call; per second, polled checks.
+
+## Records at runtime
+
+A record (`<record>`, LANGUAGE.md §5) is a component instance like any other: its state,
+functions and events compile as usual, and layout gives it no space (its script's `here` is its
+nearest placed ancestor). `for x in T.all { ... }` in runtime code is **unrolled**: the records
+of type `T` in source order (tree order for one written once and placed several times) each get
+a block `<fn>.body<n>` with `x` bound to that record, chained into the rest (`.next<n>`), so
+`return` and waits inside work as in any block. Any other `for` over a list is still
+unsupported (a warning).
+
 ## Quests
 
 Each quest has `#<quest>.started` (from `active`, or `quest.start()`) and `#<quest>.done`;
@@ -955,7 +987,8 @@ console goes on without a choice.
   # Reactive blocks: lighting the Mirefen's shrine lights its lamp and (through its `lit`,
   # which lifts the gloom) turns the fen's cobwebs to flowers; three valves drain the Great
   # Hall; the beacon burns. The village's shrine, lit from the start, stays lit.
-  # Reactive entities, nested switch state, trades and give (tests/maps/reactive_probe.rml).
+  # Reactive entities, nested switch state, trades, give, `when` blocks and records
+  # (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \
       --call reactive_probe:reactive_probe/begin \
       --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/toggle \
@@ -973,7 +1006,13 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{sell:{id:"minecraft:honey_bottle",components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{count:3,components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}},sell:{id:"minecraft:emerald"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] VillagerData{profession:"minecraft:toolsmith"}' \
-      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] {Xp:1}'
+      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] {Xp:1}' \
+      --expect 'if score #reactive_probe.begun reactive_probe.state matches 1' \
+      --expect 'if score #reactive_probe.flipped reactive_probe.state matches 1' \
+      --expect 'if score #reactive_probe/map/area/probe_note.seen reactive_probe.state matches 1' \
+      --expect 'if score #reactive_probe/map/area/villager/probe_note.seen reactive_probe.state matches 1'
+  # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
+  # the map's two records.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books and undrinkable oil
   # (tests/maps/runtime_probe.rml). A dropped journal vanishes; a plain book doesn't. Run it
   # with CHOICES=dialog too, so the dialog commands load.

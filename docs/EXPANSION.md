@@ -163,6 +163,33 @@ Each `Instance` has:
 The checker gained two table entries for this (`FileTables::names`): a style entry's `NodeId`
 maps to the property it sets, and a style declaration's to the style it `extends`.
 
+**`when` values.** Each `when value { }` member's value is evaluated per instance, in the
+instance's scope like a state initialiser, and kept in `Instance::whens` (in member order) for
+the script compiler, which watches it (docs/SCRIPT.md, "`when` blocks").
+
+**Records.** `<record>` is a native node like `<quest>`; layout skips it. `T.all` (every record
+of a type) is only known once the whole tree is expanded, so in compile-time code it is an
+error ("`note.all` is only known at runtime"); runtime code iterates it (SCRIPT.md, "Records at
+runtime").
+
+### Errors from library code
+
+`error(message, at: value, notes: [...])` and `warning(...)` (prelude natives) run where
+compile-time code runs: markup `{...}` and `{% %}` conditions, defaults, compile-time functions
+(they count as compile-time natives, so a function calling them still runs at compile time;
+only errors, not warnings, make such a call give up its value). The message must be known at
+compile time. The diagnostic goes **where the user wrote `value`**:
+- `value` is a param of the component whose code calls it: the param's **source**. Each
+  `Frame` carries `srcs`, where the user wrote each param: for an attribute written at the
+  use, its value's span, unless that value is just a param of the author's component passed on
+  by name (`<lamp height={h}/>` in `tall_lamp`), whose source is followed instead; forwarded
+  values keep the span at the use that wrote them; a defaulted or children param has none.
+- Otherwise (a local, a function's own param, a computed value, a param without a source):
+  the instance's use, `Frame::at` (the element that placed the component).
+The notes follow, then "reported by `<component>` (file:line of the call)" when the span isn't
+the call itself. The same diagnostic (severity, message, span) is reported once, so a
+template expanded several times, or a reactive case built twice, doesn't repeat it.
+
 ## Randomness
 
 User decision (LANGUAGE.md decision log, "shuffle bags"): compile-time draws shouldn't clump.

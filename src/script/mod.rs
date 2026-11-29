@@ -47,6 +47,8 @@ pub mod reactive;
 #[cfg(test)]
 mod reactive_tests;
 #[cfg(test)]
+mod record_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod sim;
@@ -56,6 +58,9 @@ mod stmt;
 mod tests;
 mod text;
 mod tree;
+mod when;
+#[cfg(test)]
+mod when_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -181,6 +186,8 @@ pub enum MemberRef {
     Fn(String),
     /// The n-th `on event { }` (n counts members with that event).
     On(String, usize),
+    /// The n-th `when value { }` block.
+    When(usize),
 }
 
 /// One compiled function: a member of one component instance, with the elements it was
@@ -205,6 +212,9 @@ pub enum Slot {
     Ent(Holder),
     /// A number in a score.
     Var(Holder, Num),
+    /// A player (`p: Player`): the player the call runs as, so the argument must be `player`
+    /// (or `player?`, which makes the call conditional).
+    Player,
     /// A type the runtime can't hold yet (text, lists...): using it is a warning.
     Other(String),
 }
@@ -292,6 +302,8 @@ pub struct Compiler<'a> {
     pub entity_tags: BTreeMap<Path, Vec<String>>,
     pub handlers: Vec<HandlerInfo>,
     pub steps: Vec<(Path, Holder)>,
+    /// The `when` blocks, lowered ([`when`]).
+    pub when_list: Vec<when::When>,
     /// Every case of each reactive `{% if %}`, placed ([`reactive`]).
     pub switches: &'a crate::switches::Switches<'a>,
     /// Per switch: its cases' conditions as IR (`None` for an `else`), or `None` when the
@@ -357,6 +369,7 @@ impl<'a> Compiler<'a> {
             entity_tags: BTreeMap::new(),
             handlers: Vec::new(),
             steps: Vec::new(),
+            when_list: Vec::new(),
             switches,
             switch_conds: Vec::new(),
             build_conds: Vec::new(),
@@ -383,6 +396,7 @@ impl<'a> Compiler<'a> {
         // What reactive `{% if %}`s and quests read: assignments (and quest progress) call
         // their updates and checks, so these come before anything assigning is compiled.
         self.reactive_watch();
+        self.whens();
         self.quests();
         self.states();
         self.entity_setup();
@@ -390,6 +404,7 @@ impl<'a> Compiler<'a> {
         self.pickups();
         self.start_event();
         self.quest_inits();
+        self.when_functions();
         self.reactive();
         self.poll_quests();
         self.every_function();
@@ -552,7 +567,38 @@ impl<'a> Compiler<'a> {
                     policy: o.policy.map(|(p, _)| p),
                     span: o.event.span,
                 }),
+            MemberRef::When(n) => members
+                .iter()
+                .filter_map(|mem| match mem {
+                    Member::When(w) => Some(w),
+                    _ => None,
+                })
+                .nth(*n)
+                .map(|w| Decl {
+                    comp,
+                    file,
+                    params: &[],
+                    body: &w.body,
+                    ret: None,
+                    policy: None,
+                    span: w.kw,
+                }),
         }
+    }
+
+    /// Every record of the record type `c` (a component rooted in `<record>`) in the map, in
+    /// source order; one written once but placed several times (a `{% for %}`) in path order.
+    pub fn records_of(&self, c: CompId) -> Vec<Path> {
+        let mut rs: Vec<&Instance> = self
+            .tree
+            .nodes
+            .values()
+            .copied()
+            .filter(|n| matches!(&n.kind, Kind::Component { comp, .. } if *comp == c))
+            .collect();
+        // Stable: the nodes come in path order.
+        rs.sort_by_key(|n| (n.span.file.0, n.span.start));
+        rs.into_iter().map(|n| n.path.clone()).collect()
     }
 
     /// The `on event` members of a component instance.
@@ -615,6 +661,7 @@ impl<'a> Compiler<'a> {
                 MemberRef::Fn(n) => names::segment(n),
                 MemberRef::On(ev, 0) => format!("on.{}", names::segment(ev)),
                 MemberRef::On(ev, i) => format!("on.{}-{}", names::segment(ev), i + 1),
+                MemberRef::When(i) => when::segment(*i),
             }
         );
         let n = self
@@ -640,6 +687,7 @@ impl<'a> Compiler<'a> {
                 (Ty::Opt(inner), _) if matches!(**inner, Ty::Elem(_)) => {
                     Slot::AnyEnt(self.names.var(&path, &format!("{}.eid", p.name.name)))
                 }
+                (Ty::Opaque(_), _) if self.ck.env.show(&t) == "Player" => Slot::Player,
                 _ => Slot::Other(self.ck.env.show(&t)),
             };
             params.push((p.name.name.clone(), slot));
@@ -648,6 +696,7 @@ impl<'a> Compiler<'a> {
         let what = match &key.member {
             MemberRef::Fn(n) => format!("fn {n}"),
             MemberRef::On(ev, _) => format!("on {ev}"),
+            MemberRef::When(_) => "when".to_string(),
         };
         let u = Unit {
             id: self.names.id(&path),
