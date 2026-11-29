@@ -10,8 +10,14 @@
 //!
 //! Switches nest: an entity exists while every switch around it shows the case it is in
 //! ([`CaseEntity::within`]). A `<spawner>` in a case runs only while its case shows, and its
-//! mobs carry the switch's tag, so they go with it ([`Switches::spawners`]). Blocks in reactive cases don't change yet (that needs
-//! structure-template diffs): they keep their initial look, with a warning per switch.
+//! mobs carry the switch's tag, so they go with it ([`Switches::spawners`]).
+//!
+//! **Reactive blocks** (docs/SCRIPT.md, "Reactive blocks"): an outermost switch with blocks in
+//! a case ([`Switches::blocks`]) and a reactive build outside every switch
+//! ([`Switches::builds`]) are the units whose blocks change at runtime; realize draws each of
+//! their variants and diffs them against the initial world ([`crate::swaps`]). Blocks in a
+//! switch inside another switch, or a reactive build inside a switch, change only with the
+//! outer switch (they show the look the initial state gives them): a warning.
 //!
 //! Pure: the order is the tree's, positions come from the layout.
 
@@ -25,7 +31,7 @@ use crate::syntax::diag::Diagnostic;
 use crate::world::{BlockPos, Turn};
 
 /// One reactive `{% if %}` that holds something spatial.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Switch<'t> {
     /// The `Switch` node.
     pub inst: &'t Instance,
@@ -39,6 +45,20 @@ pub struct Switch<'t> {
     /// One position per chunk its entities stand in (any case, nested switches included):
     /// the runtime changes them only while all are loaded.
     pub anchors: Vec<BlockPos>,
+    /// Every case's children, placed in the switch's room (the initial case where the layout
+    /// put it): what realize draws for each case.
+    pub placed: Vec<Vec<Placed<'t>>>,
+}
+
+/// A build that reads runtime true/false values (`lamp_column lit={burning}`), outside every
+/// reactive `{% if %}`: its blocks change when they do.
+#[derive(Debug)]
+pub struct ReactiveBuild<'t> {
+    pub inst: &'t Instance,
+    pub path: Path,
+    /// What it reads, and its initial variant ([`crate::build::Variants`]).
+    pub reads: Vec<crate::expand::value::Read>,
+    pub initial: usize,
 }
 
 /// An entity in a case of a switch.
@@ -67,6 +87,10 @@ pub struct Switches<'t> {
     /// Every `<spawner>` in a case, with the switches it is in (outermost first): it runs only
     /// while each shows its case, and its mobs go when one stops.
     pub spawners: BTreeMap<Path, (BlockPos, Vec<(usize, usize)>)>,
+    /// Outermost switches with blocks in a case (their blocks change at runtime).
+    pub blocks: BTreeSet<usize>,
+    /// Reactive builds outside every switch, in tree order.
+    pub builds: Vec<ReactiveBuild<'t>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -78,12 +102,13 @@ impl<'t> Switches<'t> {
             builds,
             initial,
             seed,
-            blocks: BTreeSet::new(),
+            nested: BTreeSet::new(),
+            nested_builds: BTreeMap::new(),
         };
         s.visit(&mut cx, &layout.root, &[], true);
-        // Once per `{% if %}` in the source (a component placed ten times warns once).
+        // Once per `{% if %}` (or build) in the source (a component placed ten times warns once).
         let mut warned = BTreeSet::new();
-        for i in cx.blocks {
+        for i in cx.nested {
             let sw = s.list[i].inst;
             if !warned.insert((sw.span.file.0, sw.span.start)) {
                 continue;
@@ -91,13 +116,27 @@ impl<'t> Switches<'t> {
             s.diagnostics.push(
                 Diagnostic::warning(
                     sw.span,
-                    "not yet: blocks in a reactive `{% if %}` keep their initial look",
+                    "not yet: blocks in a reactive `{% if %}` inside another one don't change on their own",
                 )
-                .note("entities in it appear and disappear as the state changes; blocks don't change at runtime yet (they will through structure-template diffs)"),
+                .note("they change with the outermost reactive `{% if %}` only, showing the look the initial state gives them; entities in it still come and go"),
+            );
+        }
+        for span in cx.nested_builds.into_values() {
+            s.diagnostics.push(
+                Diagnostic::warning(
+                    span,
+                    "not yet: a build that reads runtime state inside a reactive `{% if %}` doesn't change on its own",
+                )
+                .note("it changes with the `{% if %}` around it only, built as the initial state has it"),
             );
         }
         s.anchor();
         s
+    }
+
+    /// Whether switch `i` has blocks that change at runtime.
+    pub fn has_blocks(&self, i: usize) -> bool {
+        self.blocks.contains(&i)
     }
 
     /// The switches the node at `path` is in, outermost first (none for most nodes).
@@ -136,7 +175,9 @@ impl<'t> Switches<'t> {
                 initial,
                 within: within.to_vec(),
                 anchors: Vec::new(),
+                placed: Vec::new(),
             });
+            let mut placed = Vec::new();
             for (k, (_, kids)) in crate::layout::switch_cases(p, cx.builds, cx.initial, cx.seed)
                 .into_iter()
                 .enumerate()
@@ -146,8 +187,26 @@ impl<'t> Switches<'t> {
                 for kid in &kids {
                     self.visit(cx, kid, &w, init && initial == Some(k));
                 }
+                placed.push(kids);
             }
+            self.list[idx].placed = placed;
             return;
+        }
+        if p.thing == Thing::Built
+            && let Some(v) = cx.builds.variants.get(&p.path)
+        {
+            if within.is_empty() {
+                self.builds.push(ReactiveBuild {
+                    inst: p.inst,
+                    path: p.path.clone(),
+                    reads: v.reads.clone(),
+                    initial: v.initial,
+                });
+            } else {
+                cx.nested_builds
+                    .entry((p.inst.span.file.0, p.inst.span.start))
+                    .or_insert(p.inst.span);
+            }
         }
         if !within.is_empty() && p.inst.kind == Kind::Native("spawner".into()) {
             self.spawners
@@ -175,7 +234,11 @@ impl<'t> Switches<'t> {
                 | Thing::Reserved { .. }
                 | Thing::Shell(_)
                 | Thing::Paving(_) => {
-                    cx.blocks.insert(outer);
+                    // The outermost switch changes them; an inner one can't on its own.
+                    self.blocks.insert(within[0].0);
+                    if within.len() > 1 {
+                        cx.nested.insert(outer);
+                    }
                 }
                 Thing::Container | Thing::Area | Thing::Zone => {}
             }
@@ -210,6 +273,8 @@ struct Cx<'c> {
     builds: &'c Builds,
     initial: &'c Initial,
     seed: u64,
-    /// Switches with blocks in a case (index of the innermost).
-    blocks: BTreeSet<usize>,
+    /// Switches inside another with blocks in a case (index of the innermost).
+    nested: BTreeSet<usize>,
+    /// Reactive builds inside a switch, once per source position.
+    nested_builds: BTreeMap<(u32, u32), crate::syntax::source::Span>,
 }

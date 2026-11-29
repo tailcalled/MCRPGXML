@@ -352,6 +352,11 @@ impl World {
         Ok(())
     }
 
+    /// The block entity at `pos`, if one was attached.
+    pub fn get_block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
+        self.chunks.get(&pos.chunk())?.block_entities.get(&pos)
+    }
+
     /// Set a block and its block entity in one go (a chest with items, a sign with text).
     pub fn place(
         &mut self,

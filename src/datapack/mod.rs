@@ -228,6 +228,11 @@ impl Datapack {
         self.structures.insert(id, template);
     }
 
+    /// The structure templates, by id.
+    pub fn structures(&self) -> impl Iterator<Item = (&ResourceId, &Compound)> {
+        self.structures.iter()
+    }
+
     /// All files of the pack, relative to the pack folder.
     pub fn render(&self) -> Result<FileTree, DatapackError> {
         let mut files = FileTree::new();

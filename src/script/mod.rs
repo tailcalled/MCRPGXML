@@ -43,7 +43,7 @@ mod lower;
 pub mod names;
 mod pickup;
 mod quest;
-mod reactive;
+pub mod reactive;
 #[cfg(test)]
 mod reactive_tests;
 #[cfg(test)]
@@ -297,6 +297,9 @@ pub struct Compiler<'a> {
     /// Per switch: its cases' conditions as IR (`None` for an `else`), or `None` when the
     /// runtime can't watch them (the switch keeps its initial case).
     pub switch_conds: Vec<Option<Vec<Option<ir::Ir>>>>,
+    /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
+    /// when the runtime can't watch them (it keeps its initial look).
+    pub build_conds: Vec<Option<Vec<ir::Ir>>>,
     /// Updates of switches whose conditions read inventories (polled with the quests).
     pub polled_switches: Vec<ResourceId>,
     /// Elements clicked on directly (a trading villager): the click tag on their own entity.
@@ -356,6 +359,7 @@ impl<'a> Compiler<'a> {
             steps: Vec::new(),
             switches,
             switch_conds: Vec::new(),
+            build_conds: Vec::new(),
             polled_switches: Vec::new(),
             self_clicks: BTreeMap::new(),
             reactive_clicks: Vec::new(),

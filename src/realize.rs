@@ -12,8 +12,14 @@
 //! (`facing`, `axis`, `rotation`... via [`crate::version::block_states::rotate`]), `build`
 //! boxes and their marks, entity yaw, and marker signs.
 //!
-//! Only the initial state is drawn (entities of other reactive cases are summoned at runtime:
-//! [`crate::switches`], [`make_entity`]). The datapack gets the load, tick and player-placing functions here;
+//! Only the initial state is drawn into the world (entities of other reactive cases are
+//! summoned at runtime: [`crate::switches`], [`make_entity`]). **Reactive blocks**: each unit
+//! whose blocks change at runtime (an outermost reactive `{% if %}` with blocks, a reactive
+//! build outside every `{% if %}`: [`crate::switches::Switches`]) is drawn in every variant
+//! right where the initial one went, recording the blocks each touches, and put back; what
+//! differs becomes a [`Swap`] ([`crate::swaps`]), and a marker entity in each chunk it changes
+//! lets the runtime apply it there once the chunk is loaded (docs/SCRIPT.md, "Reactive
+//! blocks"). The datapack gets the load, tick and player-placing functions here;
 //! the runtime scripts (`crate::script`) are added to it afterwards, and the click boxes they
 //! need (interaction entities over elements with `use`/`talk` handlers) are placed here.
 
@@ -29,6 +35,8 @@ use crate::layout::{Layout, Placed, Thing};
 use crate::reactive::Initial;
 use crate::rng::Rng;
 use crate::script::Interaction;
+use crate::swaps::{Cell, Drawn as DrawnCells, Swap, Unit};
+use crate::switches::Switches;
 use crate::syntax::diag::Diagnostic;
 use crate::version::block_states::rotate;
 use crate::version::chunk::block_entity_slots;
@@ -107,6 +115,8 @@ pub struct Realized {
     pub drawn: Vec<Drawn>,
     /// Marks from `build` (`box.mark`), in world coordinates: (instance path, name) -> position.
     pub marks: BTreeMap<(Path, String), BlockPos>,
+    /// The blocks reactive units change at runtime, in tree order (empty ones left out).
+    pub swaps: Vec<Swap>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -171,6 +181,13 @@ struct Realizer<'c> {
     entity_tags: &'c BTreeMap<Path, Vec<String>>,
     /// Entities riding the entities of elements, by path (from the scripts).
     riders: &'c BTreeMap<Path, Entity>,
+    switches: &'c Switches<'c>,
+    /// While drawing a reactive unit: every position written, with what was there before.
+    rec: Option<BTreeMap<BlockPos, Cell>>,
+    /// Drawing a variant that isn't in the initial world: no entities, nothing reported.
+    variant: bool,
+    /// What each reactive unit drew: unit, its path and span, its initial variant, its cells.
+    units: Vec<(Unit, Path, crate::syntax::source::Span, usize, DrawnCells)>,
 }
 
 /// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
@@ -195,6 +212,7 @@ pub fn realize(
         &[],
         &BTreeMap::new(),
         &BTreeMap::new(),
+        &Switches::default(),
     )
 }
 
@@ -212,6 +230,7 @@ pub fn realize_with(
     interactions: &[Interaction],
     entity_tags: &BTreeMap<Path, Vec<String>>,
     riders: &BTreeMap<Path, Entity>,
+    switches: &Switches<'_>,
 ) -> Realized {
     let map = layout.root.inst;
     let biome = prop_id(map, "biome").unwrap_or_else(|| "plains".into());
@@ -229,6 +248,10 @@ pub fn realize_with(
         root_span: map.span,
         entity_tags,
         riders,
+        switches,
+        rec: None,
+        variant: false,
+        units: Vec::new(),
     };
     let (lo, hi) = layout.ground;
     let roads: Vec<Vec<BlockPos>> = layout
@@ -247,19 +270,54 @@ pub fn realize_with(
             r.biome(p);
         }
     }
+    // The reactive units, by the path of their node. Their outlines and paving are drawn with
+    // their other blocks, so the unit's recording sees them.
+    let units = unit_paths(switches);
+    let in_unit = |p: &Placed<'_>| {
+        units.iter().any(|(u, k)| match k {
+            Unit::Switch(_) => p.path.0.starts_with(&u.0),
+            Unit::Build(_) => p.path == *u,
+        })
+    };
     for p in &nodes {
-        match &p.thing {
-            Thing::Reserved { name } => r.outline(p, name, ground),
-            Thing::Paving(pv) => r.paving(p, pv),
-            _ => {}
+        if !in_unit(p) {
+            r.ground_work(p);
         }
     }
+    let mut open: Option<(Unit, &Placed<'_>)> = None;
     for p in &nodes {
+        if let Some((u, up)) = open
+            && !p.path.0.starts_with(&up.path.0)
+        {
+            r.finish_unit(u, up);
+            open = None;
+        }
+        if open.is_none()
+            && let Some(&u) = units.get(&p.path)
+        {
+            r.rec = Some(BTreeMap::new());
+            open = Some((u, *p));
+        }
+        if open.is_some() {
+            r.ground_work(p);
+        }
         r.leaf(p);
+        // A build is only its own blocks: what is placed inside it (a lamp on a plaza) is
+        // drawn after it, maybe as a unit of its own.
+        if let Some((u @ Unit::Build(_), up)) = open
+            && std::ptr::eq(up, *p)
+        {
+            r.finish_unit(u, up);
+            open = None;
+        }
+    }
+    if let Some((u, up)) = open {
+        r.finish_unit(u, up);
     }
     for i in interactions {
         r.interaction(i);
     }
+    let swaps = r.swaps();
 
     let mut level = LevelSettings::adventure(title, seed, layout.spawn);
     level.spawn_yaw = layout.spawn_yaw;
@@ -277,8 +335,21 @@ pub fn realize_with(
         namespace: r.ns,
         drawn: r.drawn,
         marks: r.marks,
+        swaps,
         diagnostics: r.diags,
     }
+}
+
+/// The node path of every reactive unit (switch or build) whose blocks change at runtime.
+fn unit_paths(switches: &Switches<'_>) -> BTreeMap<Path, Unit> {
+    let mut out = BTreeMap::new();
+    for &i in &switches.blocks {
+        out.insert(switches.list[i].inst.path.clone(), Unit::Switch(i));
+    }
+    for (j, b) in switches.builds.iter().enumerate() {
+        out.insert(b.path.clone(), Unit::Build(j));
+    }
+    out
 }
 
 /// The scoreboard objective the load function writes, and the fake player it sets to 1.
@@ -366,8 +437,17 @@ impl Realizer<'_> {
         }
     }
 
+    /// What is drawn on the ground before the leaves: placeholder outlines and paving.
+    fn ground_work(&mut self, p: &Placed<'_>) {
+        match &p.thing {
+            Thing::Reserved { name } => self.outline(p, name),
+            Thing::Paving(pv) => self.paving(p, pv),
+            _ => {}
+        }
+    }
+
     /// A carpet ring around a placeholder's reserved footprint, on the ground.
-    fn outline(&mut self, p: &Placed<'_>, name: &str, ground: &dyn Ground) {
+    fn outline(&mut self, p: &Placed<'_>, name: &str) {
         let Ok(carpet) = self
             .world
             .block_str(&format!("{}_carpet", marker_colour(name)))
@@ -375,24 +455,194 @@ impl Realizer<'_> {
             return;
         };
         let (lo, hi) = (p.min, p.max());
+        let mut ring = Vec::new();
         for x in lo.x..=hi.x {
             for z in [lo.z, hi.z] {
-                let y = ground.stand_y(x, z);
-                let _ = self.world.set_block(BlockPos::new(x, y, z), carpet);
+                ring.push((x, z));
             }
         }
         for z in lo.z..=hi.z {
             for x in [lo.x, hi.x] {
-                let y = ground.stand_y(x, z);
-                let _ = self.world.set_block(BlockPos::new(x, y, z), carpet);
+                ring.push((x, z));
             }
         }
+        for (x, z) in ring {
+            let pos = BlockPos::new(x, self.ground.stand_y(x, z), z);
+            self.touch(pos);
+            let _ = self.world.set_block(pos, carpet);
+        }
+    }
+
+    // --- reactive units ----------------------------------------------------------------------
+
+    /// The block and block entity at `pos`.
+    fn cell(&self, pos: BlockPos) -> Cell {
+        Cell {
+            state: self.world.block_state(self.world.get_block(pos)).clone(),
+            entity: self.world.get_block_entity(pos).cloned(),
+        }
+    }
+
+    /// Writes a cell back.
+    fn put(&mut self, pos: BlockPos, c: &Cell) {
+        let id = self.world.block(&c.state);
+        let _ = self.world.set_block(pos, id);
+        if let Some(be) = &c.entity {
+            let _ = self.world.set_block_entity(pos, be.clone());
+        }
+    }
+
+    /// Before writing at `pos`: while a unit is drawn, remember what was there first.
+    fn touch(&mut self, pos: BlockPos) {
+        if self.rec.as_ref().is_some_and(|r| !r.contains_key(&pos)) {
+            let c = self.cell(pos);
+            if let Some(r) = &mut self.rec {
+                r.insert(pos, c);
+            }
+        }
+    }
+
+    /// A unit has been drawn in its initial variant: draws every other variant in its place,
+    /// keeps the cells, and puts the initial world back.
+    fn finish_unit(&mut self, unit: Unit, up: &Placed<'_>) {
+        let under = self.rec.take().unwrap_or_default();
+        let init: BTreeMap<BlockPos, Cell> = under.keys().map(|&p| (p, self.cell(p))).collect();
+        let (switches, builds) = (self.switches, self.builds);
+        let (n, initial) = match unit {
+            Unit::Switch(i) => {
+                let sw = &switches.list[i];
+                (sw.cases.len() + 1, sw.initial.unwrap_or(sw.cases.len()))
+            }
+            Unit::Build(_) => match builds.variants.get(&up.path) {
+                Some(v) => (v.boxes.len(), v.initial),
+                None => (1, 0),
+            },
+        };
+        let mut variants: Vec<Option<BTreeMap<BlockPos, Cell>>> = vec![None; n];
+        let mut extra: BTreeMap<BlockPos, Cell> = BTreeMap::new();
+        for (v, slot) in variants.iter_mut().enumerate() {
+            if v == initial {
+                continue;
+            }
+            if let Unit::Build(_) = unit
+                && let Some(vs) = builds.variants.get(&up.path)
+                && vs.boxes[v] == vs.boxes[initial]
+            {
+                continue;
+            }
+            for (p, c) in &under {
+                self.put(*p, c);
+            }
+            self.rec = Some(BTreeMap::new());
+            let (drawn, marks, diags) = (self.drawn.len(), self.marks.clone(), self.diags.len());
+            self.variant = true;
+            match unit {
+                Unit::Switch(i) => {
+                    // Case `v`'s children (none for "no case holds").
+                    if let Some(kids) = switches.list[i].placed.get(v) {
+                        for kid in kids {
+                            for q in kid.walk() {
+                                self.ground_work(q);
+                                self.leaf(q);
+                            }
+                        }
+                    }
+                }
+                Unit::Build(_) => {
+                    if let Some(vs) = builds.variants.get(&up.path) {
+                        self.built_box(up, &vs.boxes[v]);
+                    }
+                }
+            }
+            self.variant = false;
+            self.drawn.truncate(drawn);
+            self.marks = marks;
+            if let Unit::Build(_) = unit {
+                // The initial run already reported anything wrong with the build.
+                self.diags.truncate(diags);
+            }
+            let under_v = self.rec.take().unwrap_or_default();
+            let cells: BTreeMap<BlockPos, Cell> = under
+                .keys()
+                .chain(under_v.keys())
+                .map(|&p| (p, self.cell(p)))
+                .collect();
+            for (p, c) in &under_v {
+                self.put(*p, c);
+                if !under.contains_key(p) {
+                    extra.entry(*p).or_insert_with(|| c.clone());
+                }
+            }
+            for (p, c) in &init {
+                self.put(*p, c);
+            }
+            *slot = Some(cells);
+        }
+        let mut base = init;
+        for (p, c) in extra {
+            base.entry(p).or_insert(c);
+        }
+        self.units.push((
+            unit,
+            up.path.clone(),
+            up.inst.span,
+            initial,
+            DrawnCells { base, variants },
+        ));
+    }
+
+    /// The swaps of every unit, once everything is drawn: a position something drawn later
+    /// covered isn't the unit's any more. Each changed chunk gets a marker entity, which the
+    /// runtime finds once the chunk is loaded.
+    fn swaps(&mut self) -> Vec<Swap> {
+        let names = crate::script::names::Names::new(&self.ns);
+        let mut out = Vec::new();
+        for (unit, path, span, initial, mut d) in std::mem::take(&mut self.units) {
+            let covered: Vec<BlockPos> = d
+                .base
+                .iter()
+                .filter(|(p, c)| self.cell(**p) != **c)
+                .map(|(p, _)| *p)
+                .collect();
+            for p in covered {
+                d.base.remove(&p);
+                for v in d.variants.iter_mut().flatten() {
+                    v.remove(&p);
+                }
+            }
+            let s = crate::swaps::diff(unit, path, span, initial, &d);
+            if s.is_empty() {
+                continue;
+            }
+            let tag = names.swap_tag(&crate::script::names::fn_path(&s.path));
+            for piece in s.pieces() {
+                let mut rng = self.rng.fork_path(s.path.segments()).fork(&piece.name());
+                let at = [
+                    f64::from(piece.min.x) + 0.5,
+                    f64::from(piece.min.y),
+                    f64::from(piece.min.z) + 0.5,
+                ];
+                let m = Entity::new("marker", at, rng.uuid())
+                    .tagged(&self.ns)
+                    .tagged(&tag)
+                    .tagged(&format!("{tag}.{}", piece.name()));
+                if let Err(e) = self.world.add_entity(m) {
+                    self.diags.push(Diagnostic::error(
+                        span,
+                        format!("can't place the marker of a reactive change: {e}"),
+                    ));
+                }
+            }
+            out.push(s);
+        }
+        out
     }
 
     fn leaf(&mut self, p: &Placed<'_>) {
         match &p.thing {
             Thing::Block => self.vanilla_block(p),
             Thing::Built => self.built(p),
+            Thing::Entity if self.variant => {}
             Thing::Entity => self.entity(p),
             Thing::Marker { name, lines } => self.marker(p, name, lines),
             Thing::Shell(plan) => self.shell(p, plan),
@@ -406,6 +656,7 @@ impl Realizer<'_> {
 
     /// Sets a block, attaching an empty block entity where the block needs one.
     fn set(&mut self, inst: &Instance, pos: BlockPos, state: &BlockState) {
+        self.touch(pos);
         let res = match block_entity_slots(state.id()) {
             Some(0) => self.world.place(
                 pos,
@@ -492,9 +743,14 @@ impl Realizer<'_> {
     }
 
     fn built(&mut self, p: &Placed<'_>) {
-        let Some(bx) = self.builds.boxes.get(&p.path) else {
-            return;
-        };
+        let builds = self.builds;
+        if let Some(bx) = builds.boxes.get(&p.path) {
+            self.built_box(p, bx);
+        }
+    }
+
+    /// A build's blocks (one variant of them), placed and turned as layout put the build.
+    fn built_box(&mut self, p: &Placed<'_>, bx: &crate::expand::interp::BuildBox) {
         // The reserved extent (all reactive variants) is the footprint layout placed.
         let Some((lo, hi)) = self.builds.extent(&p.path) else {
             return;
@@ -552,6 +808,7 @@ impl Realizer<'_> {
                 back: side,
                 waxed: true,
             };
+            self.touch(at(pos));
             if let Err(e) = self.world.set_block_entity(at(pos), be) {
                 self.world_error(p.inst, &e);
             }
@@ -625,6 +882,7 @@ impl Realizer<'_> {
                 back: side,
                 waxed: true,
             };
+            self.touch(pos);
             if let Err(e) = self.world.set_block_entity(pos, be) {
                 self.world_error(p.inst, &e);
             }
@@ -712,6 +970,7 @@ impl Realizer<'_> {
         let side = SignSide::lines(&lines);
         let sign_pos = p.min.offset(0, 1, 0);
         let sign = rotate(&BlockState::new("oak_sign"), p.turn);
+        self.touch(sign_pos);
         let res = self.world.place(
             sign_pos,
             &sign,

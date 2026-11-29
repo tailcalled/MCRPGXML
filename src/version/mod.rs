@@ -11,6 +11,7 @@
 //! - [`level`]: `level.dat`, `world_gen_settings.dat`, `game_rules.dat`;
 //! - [`looks`]: block colours and rough shapes for the map renderer (`crate::render`);
 //! - [`server`]: the recommended `server.properties` for dedicated servers;
+//! - [`structure`]: structure templates (`.nbt`) and the `place template` command;
 //! - [`registries`]: the vanilla block, item, entity, sound, particle, effect and biome ids.
 
 pub mod block_states;
@@ -22,6 +23,7 @@ pub mod level;
 pub mod looks;
 pub mod registries;
 pub mod server;
+pub mod structure;
 
 /// Human-readable target version.
 pub const MC_VERSION: &str = "26.3";

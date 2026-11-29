@@ -29,6 +29,7 @@ pub mod render;
 pub mod rng;
 pub mod script;
 pub mod structure;
+pub mod swaps;
 pub mod switches;
 pub mod syntax;
 pub mod terrain;

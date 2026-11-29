@@ -1383,3 +1383,33 @@ lamplighter map (commands in docs/SCRIPT.md, "Testing"), clean logs. The pattern
   score ... run execute if entity @a` counts players online) [wiki, Execute: "if entity" returns the count; JAR not checked; the sim
   models it so]. [SERVER: the command loads; with no player online (the smoke test) it gives 0,
   which the lamplighter's bosses clamp to 1. Counting real players: UNVERIFIED without a client.]
+
+## 24. `/place template` as a block diff (2026-11-29) [JAR, SERVER]
+
+Read from `PlaceCommand.placeTemplate`, `StructureTemplate.placeInWorld`, `StructurePlaceSettings`,
+`ExecuteCommand.isChunkLoaded` and `LevelChunk.setBlockState` in the 26.3 jar (`javap -c`), for
+reactive blocks (docs/SCRIPT.md, "Reactive blocks"):
+
+- **Only listed blocks are set.** `placeInWorld` loops over the template's block list; the command sets no
+  bounding box on the settings (`getBoundingBox()` is null, so nothing is clipped) and no processors unless
+  `integrity < 1`. Listed `air` is placed like any block; a position not listed is never touched. An
+  empty block list makes the command fail ("template failed"), so empty templates are never written.
+- **`strict`** (the last argument) passes flags `2 | 816` to `setBlock` and skips the
+  `updateShapeAtEdge` / `updateNeighborsAt` pass that otherwise follows; flag 512 also skips `onPlace`, so a
+  placed water source schedules no fluid tick. Without `strict` the flags are just 2 (send to clients), but every
+  placed block then updates its neighbours, which makes water next to a changed block flow.
+- **Light** is updated whatever the flags (`LevelChunk.setBlockState` calls `LevelLightEngine.checkBlock`
+  when the light properties differ).
+- **Waterlogging** can't be turned off from the command (`LiquidSettings.APPLY_WATERLOGGING` is the default): a
+  waterloggable block placed where a water source is becomes waterlogged, and one placed beside a source that
+  the template doesn't list may be filled too.
+- **Loaded chunks:** `checkLoaded(ChunkPos(pos), ChunkPos(pos.offset(size)))` requires every chunk from the
+  origin to one past the far corner to be loaded (`ServerLevel.isLoaded`). `execute if loaded` is stricter:
+  the chunk must be entity-ticking with its entities loaded.
+- **No block limit:** nothing in `placeTemplate` looks at `max_block_modifications`.
+- Syntax: `place template <id> <x y z> none none 1 0 strict` (rotation names `none`, `clockwise_90`, `180`,
+  `counterclockwise_90`; mirror `none`, `front_back`, `left_right`).
+- Template blocks' `nbt` holds block entity data without `x`/`y`/`z` (`saveWithId`); our writer drops them.
+- [SERVER, 2026-11-29] The tiny map's swaps (one block each) and the lamplighter's (a lamp, the 705-block
+  hall drain over 6 chunks, the beacon, the Mirefen's tangles) place as expected from functions; templates load
+  without warnings. Not seen without a client: how a big swap looks and how long it takes.

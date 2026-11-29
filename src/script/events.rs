@@ -281,7 +281,7 @@ impl<'a> Compiler<'a> {
                             "`on:{}` here never runs: this element is in a reactive `{{% if %}}` that doesn't change at runtime yet",
                             b.event
                         ),
-                        Some("only entities appear and disappear with a reactive `{% if %}` so far; blocks keep their initial look".into()),
+                        Some("blocks in a reactive `{% if %}` inside another change only with the outermost one, so far".into()),
                     );
                 }
                 continue;

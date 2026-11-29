@@ -45,16 +45,36 @@ fn tiny_builds_identically_twice() {
 #[test]
 fn tiny_report_matches_the_world() {
     let c = build("examples/tiny/map.rml", 0);
-    // The garden's gloom-dependent cobweb is a block in a reactive `{% if %}`: it keeps its
-    // initial look (docs/SCRIPT.md, "Reactive entities"). Nothing else is reported.
+    // Nothing is reported.
     let msgs: Vec<&str> = c.diagnostics.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(
-        msgs,
-        ["not yet: blocks in a reactive `{% if %}` keep their initial look"],
-        "{:?}",
-        c.diagnostics
-    );
+    assert!(msgs.is_empty(), "{:?}", c.diagnostics);
     let r = &c.report;
+    // Two units change blocks at runtime (docs/SCRIPT.md, "Reactive blocks"): the garden's
+    // gloom-dependent cobweb goes, and the lamp post's soul lantern becomes a lantern.
+    let swaps: Vec<(&str, usize, Vec<String>)> = r
+        .swaps
+        .iter()
+        .map(|s| {
+            let (p, st) = s.probe.clone().unwrap();
+            assert_eq!(c.world.block_state(c.world.get_block(p)).to_string(), st[0]);
+            (s.kind, s.blocks, st)
+        })
+        .collect();
+    assert_eq!(
+        swaps,
+        [
+            (
+                "if",
+                1,
+                vec!["minecraft:cobweb".into(), "minecraft:air".into()]
+            ),
+            (
+                "build",
+                1,
+                vec!["minecraft:soul_lantern".into(), "minecraft:lantern".into()]
+            ),
+        ]
+    );
     let w = &c.world;
     let id = |p| w.block_state(w.get_block(p)).id().to_string();
     // The road is `palette.path` (dirt path by default), with a slab where it climbs half a block.

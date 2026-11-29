@@ -71,7 +71,11 @@ fn paletted<G: Copy + Eq>(globals: &[G], min_bits: u32, entry: impl Fn(G) -> Tag
 }
 
 fn palette_entry(world: &World, id: crate::world::BlockId) -> Tag {
-    let state = world.block_state(id);
+    state_tag(world.block_state(id))
+}
+
+/// A block state as a palette entry (`{id, properties?}`), for chunks and structure templates.
+pub(crate) fn state_tag(state: &crate::world::BlockState) -> Tag {
     let mut c = Compound::new().with(PALETTE_ID, state.id());
     if !state.properties().is_empty() {
         let mut props = Compound::new();

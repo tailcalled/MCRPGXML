@@ -252,10 +252,8 @@ the entities in each. `src/script/reactive.rs` makes them come and go:
 - Entities of the initial case are written into the world by realize with the same tags; summoned
   ones are built by the same function (`realize::make_entity`: name, `ai`, equipment, offers),
   without a UUID (the game gives a fresh one).
-- **Blocks in reactive cases don't change yet** (that needs structure-template diffs, research
-  rpg-runtime.md §4): they keep their initial look, with the warning "not yet: blocks in a
-  reactive `{% if %}` keep their initial look" once per `{% if %}` in the source. A `use`/`talk`
-  handler on a block in a case that isn't shown initially never runs (a warning).
+- Blocks in cases change too (next section). A click box on a block in a case comes and goes
+  with the case, as an entity's does.
 - A condition the runtime can't lower (a warning) leaves the switch as the initial world has it.
 
 Cost: nothing per tick. A change costs the conditions, one `kill @e[tag=...]` (it scans every
@@ -263,6 +261,67 @@ loaded entity once) and one `summon` per entity of the new case. **Unverified**:
 in a chunk whose blocks are loaded but whose entities haven't been loaded yet (entity sections
 load asynchronously) isn't seen by `kill`, so a change at that moment could leave the old entity
 behind until the next change; the smoke test keeps every chunk loaded, so it can't show this.
+
+## Reactive blocks
+
+Blocks change with the state too (LANGUAGE.md §9): the blocks in the cases of a reactive
+`{% if %}`, and the blocks of a **reactive build**, a `build` whose params or properties read
+runtime true/false values (`<lamp_column lit={burning}/>`, a build reading an inherited `gloom`
+that depends on state). Each of these is a *unit*: an outermost switch with blocks in a case
+(`Switches::blocks`), or a reactive build outside every switch (`Switches::builds`).
+
+**At compile time** (`crate::realize`, `crate::swaps`). The build stage runs a reactive build
+once per combination of its reads (at most 4 reads, 16 variants; `build::Variants`); the
+switch's cases are placed in their reserved room (`Switches::list[i].placed`). Realize draws
+each unit's initial variant in the world as usual, noting every position it writes and what was
+there before; then draws every other variant in the same place (no entities, nothing
+reported), notes its cells, and puts the initial world back. Positions something drawn later
+covers are dropped. `swaps::diff` keeps the positions where some variant differs from the
+initial world and numbers the distinct *results* (variants that look alike share one; a unit
+whose variants all look alike changes nothing and is left out). For every (result, chunk
+column) the datapack gets a structure template `<ns>:swap/<unit path>/<result>.c<x>_<z>`
+listing every changed position of that chunk with the result's block, air included
+(`version::structure`). Placing a result's templates gives that result's world from any other,
+in any order. Realize puts a marker entity (`<ns>.swap.<unit>` and `<ns>.swap.<unit>.c<x>_<z>`)
+at each piece's lowest corner.
+
+**At runtime** (`script::reactive`). Each unit has `#<unit>.want` and `#<unit>.blocks` (the
+variant its chunks should show; set to the initial one on first load). A switch's variant is
+its case (the number of cases for "none"), a build's the sum of `1 << i` over its true reads.
+The unit's `update` is a watcher of the scores it reads, like a switch's (for a switch it is the
+same update that changes its entities). When `want` differs from `blocks`, `<unit>.place` sets
+`blocks` and runs `<unit>.blocks`: every marker of the unit that is loaded runs `<unit>.chunk`,
+which (unless the marker's own score already says it shows that variant; a marker seen for the
+first time shows the initial one) places its piece's template for the variant with
+`place template ... strict` and notes the variant on the marker. Markers are only found while
+their chunk is loaded, so a chunk far away keeps its old blocks: the unit is pending
+(`#<unit>.bpending`) and `sys/reactive/retry` runs `<unit>.blocks` again every 20 ticks until
+every marker shows the variant. Nothing is forceloaded. A template reaching its chunk's last
+column needs the next chunk loaded too (the game checks one past the far corner), so such a
+piece also waits for `execute if loaded` on those chunks. Entities and blocks of one switch
+change in the same update: blocks at once where loaded, entities once all their chunks are.
+
+`strict` sets the blocks without block or shape updates [JAR, minecraft-tech.md §24]: water
+next to a changed block never starts to flow, and the blocks keep exactly the states the
+compiler drew, as in the initial world (fences and stairs are drawn connected by the compiler,
+not by the game). Light is still updated. A waterloggable block in a template placed next to
+a water source the template doesn't list may get waterlogged (the command's waterlogging
+setting can't be turned off) [JAR]; none of ours sits next to water.
+
+**Budget.** The build report lists every unit (`reactive if|build <path>: variants, looks,
+blocks, chunks, templates`), and the env lines `SWAP_<i>`, `SWAP_<i>_AT` (its first changed
+position) and `SWAP_<i>_STATES` (that block in each look; the smoke test's `{swap:...}`). A
+swap of more than 10 000 blocks is a warning (a change that size in one tick is expected to be a
+visible hitch, rpg-runtime.md §4, not measured), more than 100 000 an error (ten times that,
+and megabytes of templates: that is terrain shape or a whole area, which isn't reactive).
+
+**Not done.** Blocks of a switch inside another switch, and a reactive build inside a switch,
+change only with the outermost switch, showing the look the initial state gives them (a
+warning). Reads that aren't true/false (an `int` state, a `real` like `gloom` itself) don't
+make variants: only the true/false state under them does (`gloom={if cleansed {0.0} else
+{1.0}}` reads `cleansed`). Entities in reactive builds don't exist (builds place blocks).
+**Needs a client:** whether a chunk can be visible to a player before its markers are loaded
+(entity sections load separately); then the chunk shows its old blocks for up to a second.
 
 ## Entities
 
@@ -735,8 +794,11 @@ console goes on without a choice.
   markers (summon, tags, kill) and runs `<ns>:sys/frames` each tick.
   The interpreter asserts the "explicit `return`" invariant.
 - `src/script/reactive_tests.rs`: reactive entities (a quest start swapping a wolf for a cat and
-  its click box, state toggling an entity back and forth, nested switches, blocks warning, every
-  case placed in the reserved room), trades (offers NBT, no click box over a trader, its `talk`),
+  its click box, state toggling an entity back and forth, nested switches, every case placed in
+  the reserved room), reactive blocks (a toggle placing the right templates, a chunk that isn't
+  loaded changing when its marker appears, the tiny map's lit-variant templates applied to the
+  unlit world giving the lit world block for block, and the lamplighter's lamps, tangles, hall
+  and beacon, with the flooded hall's water still), trades (offers NBT, no click box over a trader, its `talk`),
   `give` (types, elements, counts, the runtime-param error), the `share="one"` error, the
   checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map
   (he appears when Pip asks, and once found lands on a free cell inside Pip's house; Bram and
@@ -776,7 +838,12 @@ console goes on without a choice.
   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
       --expect 'if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1' \
-      --expect 'if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1'
+      --expect 'if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1' \
+      --expect 'if block {swap:lamp_post} {swap:lamp_post:1}' \
+      --expect 'if block {swap:garden/area/if} {swap:garden/area/if:1}' \
+      --expect 'if score #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state matches 0'
+  # (Lighting the lamp swaps its soul lantern for a lantern and takes the gloomy garden's
+  # cobweb away: reactive blocks, placed as structure templates.)
   scripts/smoke-test.sh --map tests/maps/script_probe.rml --use --call script_probe:script_probe/go \
       --call script_probe:script_probe/check_party \
       --run 'execute as @e[type=minecraft:villager,tag=script_probe,limit=1] run function script_probe:script_probe/check_hands' \
@@ -845,7 +912,20 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{sell:{id:"minecraft:bread",count:4}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Nell",limit=1] Offers.Recipes[{sell:{id:"minecraft:cooked_cod"}}]' \
       --expect 'if score #last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/pip/biscuit.started last_lamplighter.state matches 1' \
-      --expect 'if function last_lamplighter:quests/journal/keep'
+      --expect 'if function last_lamplighter:quests/journal/keep' \
+      --call last_lamplighter:last_lamplighter/map/mirefen/marsh/area/wayshrine/kindle \
+      --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
+      --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
+      --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
+      --call last_lamplighter:last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/light_beacon \
+      --expect 'if block {swap:mirefen/marsh/area/wayshrine/plaza/group/lamp} {swap:mirefen/marsh/area/wayshrine/plaza/group/lamp:1}' \
+      --expect 'if block {swap:i#2=0/murk_tangle} {swap:i#2=0/murk_tangle:1}' \
+      --expect 'if block {swap:great_hall/group/hall_floor} minecraft:air' \
+      --expect 'if block {swap:beacon/beacon_lamp} {swap:beacon/beacon_lamp:1}' \
+      --expect 'if block {swap:village_square/group/wayshrine/plaza/group/lamp} {swap:village_square/group/wayshrine/plaza/group/lamp:1}'
+  # Reactive blocks: lighting the Mirefen's shrine lights its lamp and (through its `lit`,
+  # which lifts the gloom) turns the fen's cobwebs to flowers; three valves drain the Great
+  # Hall; the beacon burns. The village's shrine, lit from the start, stays lit.
   # Reactive entities, nested switch state, trades and give (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \
       --call reactive_probe:reactive_probe/begin \
@@ -854,6 +934,7 @@ console goes on without a choice.
       --expect 'if entity @e[type=minecraft:cat,name="Probe Cat",tag=reactive_probe.case.reactive_probe.map.area.if]' \
       --expect 'unless entity @e[type=minecraft:wolf]' \
       --expect 'if entity @e[type=minecraft:fox,name="Probe Fox"]' \
+      --expect 'if block {swap:area/if#2} minecraft:glowstone' \
       --expect 'if entity @e[type=minecraft:interaction,tag=reactive_probe.case.reactive_probe.map.area.if]' \
       --expect 'if score #reactive_probe/map/area/if.shown reactive_probe.state matches 0' \
       --expect 'if score #reactive_probe/map/area/if#2.shown reactive_probe.state matches 0' \
