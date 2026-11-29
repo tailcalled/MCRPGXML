@@ -240,18 +240,26 @@ fn draw_body(
         WallLook::Stone => (false, false, true),
     };
     let bay = 3 + ck.below(2) as usize;
-    // A stone building is stone to its corners and beams.
+    // A stone building is stone to its corners and beams: dressed stone, quoins at the
+    // corners and a string course at every floor line and under the eaves.
     let corner_post = if all_stone {
-        style.stone.clone()
+        style.quoin.clone()
     } else {
         frame_up.clone()
     };
     let beam = |axis: &str| {
         if all_stone {
-            style.stone.clone()
+            style.quoin.clone()
         } else {
             with_axis(&style.frame, axis)
         }
+    };
+    // Long-and-short quoins: beside each corner, the dressed stone reaches one block further
+    // along one face on even courses and along the other on odd ones.
+    let quoin_tail = |x: i32, z: i32, y: i32| {
+        let along_x = y.rem_euclid(2) == 0;
+        let (dx, dz) = if along_x { (1, 0) } else { (0, 1) };
+        all_stone && (is_corner(x - dx, z - dz) || is_corner(x + dx, z + dz))
     };
     let ring: Vec<(i32, i32)> = ring_order(plan, &outer);
     let ring_pos: BTreeMap<(i32, i32), usize> =
@@ -343,8 +351,14 @@ fn draw_body(
                         let bl = weathered(&style.stone, p, 0.4, false, &wkey, "c")
                             .unwrap_or_else(|| style.stone.clone());
                         b.set(p, bl);
-                    } else if is_corner(x, z) {
-                        b.set(p, corner_post.clone());
+                    } else if is_corner(x, z) || (!fp.open_sides && quoin_tail(x, z, y)) {
+                        let bl = if all_stone {
+                            weathered(&corner_post, p, 0.4, false, &wkey, "q")
+                                .unwrap_or_else(|| corner_post.clone())
+                        } else {
+                            corner_post.clone()
+                        };
+                        b.set(p, bl);
                     } else if fp.open_sides {
                         if posts.contains(&(x, z)) {
                             b.set(p, frame_up.clone());

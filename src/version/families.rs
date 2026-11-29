@@ -173,6 +173,31 @@ pub fn mossy_of(id: &str) -> Option<String> {
     block(format!("mossy_{b}"))
 }
 
+/// A dressed (cut, smoother) stone to set off a rough one, for quoins and string courses:
+/// rubble becomes bricks (`cobblestone` -> `stone_bricks`, `cobbled_deepslate` ->
+/// `deepslate_bricks`), bricks and raw stone become polished (`stone_bricks` ->
+/// `polished_andesite`, `granite` -> `polished_granite`), sandstone becomes cut. `None` when
+/// the block has no such partner (wood, `bricks`...).
+pub fn dressed_of(id: &str) -> Option<String> {
+    let b = base(id);
+    let mapped = match b {
+        "cobblestone" | "stone" => "stone_bricks",
+        "mossy_cobblestone" => "mossy_stone_bricks",
+        "stone_bricks" | "mossy_stone_bricks" | "cracked_stone_bricks" => "polished_andesite",
+        "cobbled_deepslate" | "deepslate" => "deepslate_bricks",
+        "deepslate_bricks" | "deepslate_tiles" => "polished_deepslate",
+        "blackstone" => "polished_blackstone_bricks",
+        "polished_blackstone_bricks" => "polished_blackstone",
+        "sandstone" => "cut_sandstone",
+        "red_sandstone" => "cut_red_sandstone",
+        "tuff" => "tuff_bricks",
+        "tuff_bricks" => "polished_tuff",
+        "mud_bricks" => "packed_mud",
+        _ => return block(format!("polished_{b}")),
+    };
+    block(mapped.to_string())
+}
+
 /// The cracked variant (`stone_bricks` -> `cracked_stone_bricks`, `deepslate_tiles` ->
 /// `cracked_deepslate_tiles`).
 pub fn cracked_of(id: &str) -> Option<String> {

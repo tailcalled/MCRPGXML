@@ -786,6 +786,66 @@ fn attachments_stand_at_every_mark() {
                 assert!((0..plan.size.0).contains(x) && (0..plan.size.1).contains(z));
             }
         }
+        // The tavern's chimney at a gable end: outside the walls, against a gable end (the
+        // ridge runs towards it), from the ground floor up past the ridge, on footings.
+        let tavern = plan_of(l, "tavern");
+        let top = crate::structure::shell::roof_heights(tavern)
+            .values()
+            .max()
+            .copied()
+            .unwrap();
+        let b = tavern.body;
+        let stack = tavern
+            .attached
+            .iter()
+            .find(|a| a.blocks.iter().any(|((_, y, _), _)| *y > top))
+            .expect("a chimney over the ridge");
+        assert!(!stack.footings.is_empty(), "the stack stands on the ground");
+        assert!(stack.blocks.iter().any(|((_, y, _), _)| *y == 0));
+        for ((x, _, z), _) in &stack.blocks {
+            assert!(!tavern.in_body(*x, *z), "the stack is outside the walls");
+            if tavern.ridge_x() {
+                assert!(*x < b.x0 || *x > b.x1, "against a gable end");
+            } else {
+                assert!(*z < b.z0 || *z > b.z1, "against a gable end");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_balcony_gets_a_door_onto_it() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <building size={9x7}><floor><room door=\"street\"/></floor>\
+        <floor><room/><balcony at=\"door\" width={3}/></floor></building>\
+        </area></map> }";
+    with_layout(src, 1, &FlatGround, |l| {
+        let (p, plan) = shells(l).into_iter().next().expect("the building");
+        let up = plan.cellars + 1;
+        let doors: Vec<_> = plan.floors[up]
+            .doors
+            .iter()
+            .filter(|d| d.exterior)
+            .collect();
+        assert_eq!(doors.len(), 1, "one door onto the balcony");
+        let d = doors[0];
+        assert_eq!(d.dir, Dir::North, "at the front");
+        // The balcony's floor in front of the door, level with the floor inside.
+        let (dx, dz) = d.dir.step();
+        let at = (d.x + dx, plan.floor_y(up) - 1, d.z + dz);
+        assert!(
+            plan.attached
+                .iter()
+                .any(|a| a.blocks.iter().any(|(q, _)| *q == at)),
+            "a balcony floor at {at:?}"
+        );
+        let style = crate::structure::style_of(p.inst, &|v| v.clone());
+        let key = crate::rng::Rng::new(1).fork_path(p.path.segments());
+        let drawn = crate::structure::shell::draw(plan, &style, &|_, _| -1, &key);
+        assert!(drawn.blocks.solid(at));
+        // The doorway onto it is open: no rail across it.
+        assert!(!drawn.blocks.solid((at.0, at.1 + 1, at.2)));
+        nothing_floats(&drawn.blocks, &|_, _| -1, "balcony");
     });
 }
 

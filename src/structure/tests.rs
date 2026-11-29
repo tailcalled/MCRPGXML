@@ -152,6 +152,8 @@ fn styles_derive_forms_from_the_palette() {
     assert_eq!(s.stone_stairs, "stone_brick_stairs");
     assert_eq!(s.door, "spruce_door");
     assert_eq!(s.floor, "oak_planks");
+    assert_eq!(s.quoin, "polished_andesite");
+    assert_eq!(Style::default().quoin, "stone_bricks");
     // A roof given as a full block gets its stairs.
     let s = Style::from_lookup(
         |n| (n == "palette.roof").then(|| "mud_bricks".into()),
@@ -251,6 +253,33 @@ fn cottage() -> Plan {
         attached: Vec::new(),
         key: 7,
     }
+}
+
+#[test]
+fn stone_walls_get_long_and_short_quoins() {
+    let plan = Plan {
+        walls: WallLook::Stone,
+        ..cottage()
+    };
+    let s = Style::default();
+    let d = shell::draw(&plan, &s, &|_, _| -1, &key());
+    let b = &d.blocks;
+    let at = |x, y, z| b.get((x, y, z)).unwrap_or("");
+    let body = plan.body;
+    for y in 0..3 {
+        // The corner, and one more along the front on even courses, along the side on odd.
+        assert_eq!(at(body.x0, y, body.z0), s.quoin, "corner at {y}");
+        let (front, side) = (at(body.x0 + 1, y, body.z0), at(body.x0, y, body.z0 + 1));
+        if y % 2 == 0 {
+            assert_eq!(front, s.quoin, "course {y}");
+            assert_ne!(side, s.quoin, "course {y}");
+        } else {
+            assert_ne!(front, s.quoin, "course {y}");
+            assert_eq!(side, s.quoin, "course {y}");
+        }
+    }
+    // Plain stone between the corners.
+    assert_eq!(at(body.x0 + 4, 1, body.z1), s.stone);
 }
 
 #[test]

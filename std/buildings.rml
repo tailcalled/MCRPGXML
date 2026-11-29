@@ -42,13 +42,34 @@ component door_hood() -> Prop {
     }
 }
 
-// A chimney stack of the palette's stone, standing on the ridge.
+// A chimney of the palette's stone. On the ridge (`at="ridge"`), a stack `height` blocks
+// tall. At a gable end (`at="gable"`, where one fits), a stack against the wall from the
+// ground up through the roof's edge to two blocks over the ridge (`box.height`), as deep
+// as the verge (`box.size.d`).
 component chimney(height: int = 2) -> Prop {
     fn build(box: Box) {
-        for y in 0..height {
-            box.set(0, y, 0, palette.stone);
+        if box.size.d > 1 {
+            for z in 0..box.size.d {
+                box.footing(0, -1, -z, palette.stone);
+                for y in 0..box.height {
+                    box.set(0, y, -z, palette.stone);
+                }
+                box.set(0, box.height, -z, slab(palette.stone));
+                // The breast round the hearth, three wide, its shoulders sloping in.
+                for x in [-1, 1] {
+                    box.footing(x, -1, -z, palette.stone);
+                    for y in 0..2 {
+                        box.set(x, y, -z, palette.stone);
+                    }
+                    box.set(x, 2, -z, stairs(palette.stone), facing: if x < 0 { "east" } else { "west" });
+                }
+            }
+        } else {
+            for y in 0..height {
+                box.set(0, y, 0, palette.stone);
+            }
+            box.set(0, height, 0, slab(palette.stone));
         }
-        box.set(0, height, 0, slab(palette.stone));
     }
 }
 
@@ -87,6 +108,30 @@ component woodshed(depth: int = 3) -> Prop {
                 for x in a - 1..b + 2 {
                     box.set(x, top, z, palette.roof, facing: "south");
                 }
+            }
+        }
+    }
+}
+
+// A balcony outside an upper floor's door, `width` blocks along the wall and `depth` out, a
+// rail round it and brackets under it. Put it in the floor: `<floor><bedroom door="street"/>
+// <balcony at="door"/></floor>`; that floor gets an outside door (the one its rooms ask for,
+// else one at the front).
+component balcony(width: int = 3, depth: int = 2) -> Prop {
+    fn build(box: Box) {
+        let half = width / 2;
+        for x in -half..width - half {
+            for k in 0..depth {
+                box.set(x, -1, -k, palette.floor);
+                if k == depth - 1 || x == -half || x == width - half - 1 {
+                    if k > 0 || x != 0 {
+                        box.set(x, 0, -k, palette.post);
+                    }
+                }
+            }
+            // A bracket under the front edge where it meets the wall's line.
+            if x == -half || x == width - half - 1 {
+                box.set(x, -2, 0, stairs(palette.floor, top: true), facing: "south");
             }
         }
     }
@@ -147,11 +192,12 @@ component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size
         <floor>
             <bedroom>{bedroom}</bedroom>
             <bedroom/>
+            {% if chance(0.3) %}<balcony at="door"/>{% endif %}
         </floor>
         <roof kind={roof}/>
         <window_sill at="window"/>
         <door_hood at="door"/>
-        {% if chimney %}<chimney at="ridge"/>{% endif %}
+        {% if chimney %}<chimney at={"gable" | "gable" | "ridge"}/>{% endif %}
     </building>
 }
 
@@ -173,7 +219,7 @@ component farmhouse(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] =
         </wing>
         <window_sill at="window"/>
         <door_hood at="door"/>
-        <chimney at="ridge"/>
+        <chimney at="gable"/>
         {% if chance(0.5) %}<woodshed at="side_wall"/>{% endif %}
     </building>
 }
@@ -199,7 +245,7 @@ component cottage(residents: int = 1, size: Size = 8x7 | 9x7 | 8x8 | 10x7 | 9x8,
         <roof kind={roof}/>
         <window_sill at="window"/>
         <door_hood at="door"/>
-        {% if chance(0.6) %}<chimney at="ridge"/>{% endif %}
+        {% if chance(0.6) %}<chimney at={"gable" | "ridge"}/>{% endif %}
         {% if chance(0.4) %}<woodshed at="side_wall"/>{% endif %}
     </building>
 }
@@ -215,7 +261,7 @@ component smithy(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] = []
         <roof/>
         <window_sill at="window"/>
         <door_hood at="door"/>
-        <chimney at="ridge" height={3}/>
+        <chimney at="gable" height={3}/>
         {% if chance(0.6) %}<woodshed at="side_wall"/>{% endif %}
     </building>
 }
@@ -239,11 +285,12 @@ component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 
             <bedroom>{bedroom}</bedroom>
             <bedroom/>
             <bedroom/>
+            {% if chance(0.6) %}<balcony at="door"/>{% endif %}
         </floor>
         <roof/>
         <window_sill at="window"/>
         <door_hood at="door"/>
-        <chimney at="ridge"/>
+        <chimney at="gable"/>
     </building>
 }
 
