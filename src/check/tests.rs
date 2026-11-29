@@ -134,32 +134,36 @@ component m() {
 }
 
 #[test]
-fn reward_and_drop_items_must_say_who_gets_them() {
+fn share_goes_on_the_reward_or_drop_not_the_item() {
+    one_error(
+        r#"component m() {
+    <map title="T"><quest title="Q"><step ref="a">"A."</step>
+        <reward share="each"><emerald count={2} share="one"/></reward></quest></map>
+}
+import "std/quests.rml";"#,
+        &[
+            "main.rml:3:49: error: `share` goes on the container, not on `<emerald>`",
+            "write it on the `<reward>`, `<drop>` or `<pickup>` holding the items",
+        ],
+    );
     one_error(
         r#"component m() {
     <map title="T"><quest title="Q"><step ref="a">"A."</step>
         <reward><emerald count={2}/></reward></quest></map>
 }
 import "std/quests.rml";"#,
-        &[
-            "error: `<emerald>` in a `<reward>` needs `share`: who gets it",
-            "`share=\"each\"` (every player gets one) or `share=\"one\"` (only the player who finished the quest)",
-        ],
+        &["missing", "share"],
     );
     one_error(
         r#"component m() {
-    <map title="T"><area><zombie><drop chance={0.5}>
-        {% if true %}<group><emerald/></group>{% endif %}
-    </drop></zombie></area></map>
+    <map title="T"><area><zombie><drop chance={0.5}><emerald/></drop></zombie></area></map>
 }"#,
-        &[
-            "`<emerald>` in a `<drop>` needs `share`",
-            "a single item for whoever picks it up",
-        ],
+        &["missing", "share"],
     );
     no_errors(
         r#"component m() {
-    <map title="T"><area><zombie><drop><emerald share="one"/><bread share="each"/></drop></zombie></area></map>
+    <map title="T"><area><zombie><drop share="one"><emerald/><bread/></drop></zombie></area>
+        <area><pickup><emerald/></pickup><pickup share="one"><bread/></pickup></area></map>
 }"#,
     );
 }
@@ -1682,7 +1686,7 @@ component job(children: [task | prize] = []) {
 #[test]
 fn is_narrows_a_union_of_record_types() {
     no_errors(&format!(
-        "{STEPS}component m() {{ <map title=\"m\"><job><task/><prize><emerald share=\"each\"/></prize></job></map> }}"
+        "{STEPS}component m() {{ <map title=\"m\"><job><task/><prize><emerald/></prize></job></map> }}"
     ));
     // Without the test, `ready` isn't a member of every alternative.
     one_error(

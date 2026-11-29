@@ -108,7 +108,7 @@ component lighthouse(floors: int = 4~5) {
                     {% if i == floors %}
                         // Only the top floor below the lamp room has the clapper.
                         <pedestal at="center">
-                            <pickup><bell_clapper share="one"/></pickup>
+                            <pickup share="one"><bell_clapper/></pickup>
                         </pedestal>
                     {% endif %}
                 </room>

@@ -135,7 +135,7 @@ component foreman() {
                 on:hurt={hurt} on:death={died}>
         <wooden_axe slot="mainhand"/>
         <iron_helmet slot="head"/>
-        <drop><sluice_key share="one"/></drop>
+        <drop share="one"><sluice_key/></drop>
     </vindicator>
 
     state enraged: bool = false;

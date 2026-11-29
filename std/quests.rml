@@ -7,7 +7,7 @@
 //     <quest id="biscuit" title="Where's Biscuit?">
 //         <step ref="find">"Find Pip's cat."</step>
 //         <step ref="home" done={#pip.told}>"Bring the news back to Pip."</step>
-//         <reward><emerald count={3} share="each"/></reward>
+//         <reward share="each"><emerald count={3}/></reward>
 //     </quest>
 //
 // From outside: `#biscuit.start()`, `.advance()`, `.complete()`; read `#biscuit.started`,
@@ -176,15 +176,16 @@ component step(done: bool = false, children: text) {
     }
 }
 
-// What a quest gives when it completes. Each item says who gets it: `share="each"` (every
-// player gets one) or `share="one"` (the player who completed the quest; a random party
-// member when nobody did, as when a step watching inventories completes it).
-component reward(children: [Item]) {
+// What a quest gives when it completes, and to whom: `share="each"` (every player gets the
+// items) or `share="one"` (the player who completed the quest; a random party member when
+// nobody did, as when a step watching inventories completes it). Items shared differently go
+// in two rewards.
+component reward(share: Share, children: [Item]) {
     <record>{children}</record>
 
     pub fn grant() {
         for item in children {
-            if item.share == Share.each {
+            if share == Share.each {
                 party.give(item);
             } else if player != none {
                 player.give(item);

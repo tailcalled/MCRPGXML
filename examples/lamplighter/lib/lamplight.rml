@@ -211,7 +211,7 @@ component shade_body(
     <zombie name="Murk Shade" health={16} speed={1.1} silent burns_in_daylight={false}
             tick={1s} on:spawn={puff} on:death={dissolve} on:tick={reveal}>
         <gray_stained_glass slot="head"/>
-        <drop chance={0.3}><glowcap share="each"/></drop>
+        <drop share="each" chance={0.3}><glowcap/></drop>
     </zombie>
 
     // For an entity in a spawner, handlers run once per spawned entity.

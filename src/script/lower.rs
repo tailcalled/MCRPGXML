@@ -874,19 +874,6 @@ impl<'a> Compiler<'a> {
                 let p = self.elem_of(lx, base)?;
                 self.let_rval(&p, *c, n, e.span)
             }
-            // The placement `share` of an element (an item in a reward): known when compiled.
-            Some(NameRef::Native(full)) if full == "Element.share" => {
-                let p = self.elem_of(lx, base)?;
-                match self
-                    .tree
-                    .node(&p)
-                    .and_then(|n| n.attr("share"))
-                    .map(|a| a.value.clone())
-                {
-                    Some(v) => self.value_rval(&v, e.span),
-                    None => Ok(RVal::Const(Value::None)),
-                }
-            }
             Some(NameRef::Property(pid)) => {
                 let v = self
                     .tree

@@ -4,8 +4,8 @@
 //! (`realize::make_entity`); this module puts a click box over it, as for `use` handlers
 //! ([`super::events`]). Right-clicking it runs `<pickup>.click` as the player: once only
 //! (`#<pickup>.taken` in `<ns>.state`), it removes the display and the box (both carry the
-//! click tag), gives each item by its `share` (`"each"`, the default: every online player gets
-//! a copy; `"one"`: the player who picked it up), tells the player on the action bar, and
+//! click tag), gives its items by the pickup's `share` (`"each"`, the default: every online
+//! player gets a copy; `"one"`: the player who picked it up), tells the player on the action bar, and
 //! fires the `pickup` event: `on:pickup` bindings on the pickup and the elements around it in
 //! its component's markup, that component's `on pickup` members, and on outward with `bubble
 //! pickup;`, like an `emit` (LANGUAGE.md §9). `use` handlers bound to the pickup run too.
@@ -99,11 +99,11 @@ impl<'a> Compiler<'a> {
         f.comment("The item display and the click box go.");
         f.cmd(format!("kill @e[tag={tag}]"));
         let mut shown = Vec::new();
+        let one = matches!(
+            n.attr("share").map(|a| &a.value),
+            Some(Value::Enum { variant, .. }) if variant == "one"
+        );
         for (item, stack) in &items {
-            let one = matches!(
-                item.attr("share").map(|a| &a.value),
-                Some(Value::Enum { variant, .. }) if variant == "one"
-            );
             f.comment(&format!(
                 "{} x {} ({})",
                 stack.count,

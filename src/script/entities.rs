@@ -951,15 +951,15 @@ impl<'a> Compiler<'a> {
             if chance <= 0 {
                 continue;
             }
+            let one = matches!(
+                d.attr("share").map(|a| self.initial.value(&a.value)),
+                Some(Value::Enum { variant, .. }) if variant == "one"
+            );
             for item in self.initial.children(d) {
                 let Some(stack) = crate::items::stack(&self.initial, item) else {
                     continue;
                 };
                 k += 1;
-                let one = matches!(
-                    item.attr("share").map(|a| self.initial.value(&a.value)),
-                    Some(Value::Enum { variant, .. }) if variant == "one"
-                );
                 let summon = cmd::summon_item_here(&stack, &tag);
                 let lines: Vec<String> = if one {
                     vec![summon, cmd::tag_remove(&format!("@e[tag={tag}]"), &tag)]

@@ -1090,7 +1090,7 @@ component m() {{
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
             <step ref=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
-            <reward><gem share=\"each\"/><emerald count={{3}} share=\"each\"/></reward>
+            <reward share=\"each\"><gem/><emerald count={{3}}/></reward>
         </quest>
         <area length={{20}}><lever on:use={{go}}/></area>
     </map>
@@ -1131,7 +1131,7 @@ component m() {{
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
             <step ref=\"a\" done={{n >= 1}}>\"Pull.\"</step>
-            <reward><gem share=\"one\" count={{2}}/></reward>
+            <reward share=\"one\"><gem count={{2}}/></reward>
         </quest>
         <area length={{20}}><lever on:use={{go}}/></area>
     </map>

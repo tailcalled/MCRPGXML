@@ -551,7 +551,7 @@ fn choose_without_a_player_goes_on_at_once() {
 
 // --- pickups ----------------------------------------------------------------------------------
 
-const PICKUPS: &str = "<pickup><emerald count={2}/><coin share=\"one\"/></pickup>";
+const PICKUPS: &str = "<pickup share=\"one\"><emerald count={2}/><coin/></pickup>";
 
 fn pickup_map(members: &str) -> String {
     format!(
@@ -607,8 +607,8 @@ fn picking_up_gives_by_share_fires_the_event_and_happens_once() {
         .clone();
     let click = format!("m:{path}.click");
     s.call(&click, Some(1));
-    // Emeralds to everyone, the coin to Sam only.
-    assert_eq!(s.count(0, "minecraft:emerald"), 2);
+    // `share="one"`: everything to Sam only.
+    assert_eq!(s.count(0, "minecraft:emerald"), 0);
     assert_eq!(s.count(1, "minecraft:emerald"), 2);
     assert_eq!(s.count(0, "coin"), 0);
     assert_eq!(s.count(1, "coin"), 1);
@@ -622,7 +622,7 @@ fn picking_up_gives_by_share_fires_the_event_and_happens_once() {
     );
     // Once.
     s.call(&click, Some(0));
-    assert_eq!(s.count(0, "minecraft:emerald"), 2);
+    assert_eq!(s.count(0, "minecraft:emerald"), 0);
     assert_eq!(st(&s, "got"), Some(1));
 }
 

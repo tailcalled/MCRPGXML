@@ -362,7 +362,7 @@ fn spawners_fill_respawn_and_name_each_mob_in_its_handlers() {
             {% for i in 0..2 %}
                 <zombie name={\"Ann\" | \"Bo\" | \"Cy\"} health={10} speed={1.2}
                         on:spawn={born} on:death={lost}>
-                    <drop chance={0.5}><emerald share=\"one\"/></drop>
+                    <drop share=\"one\" chance={0.5}><emerald/></drop>
                 </zombie>
             {% endfor %}
             <husk name=\"Odd\" on:spawn={born}/>

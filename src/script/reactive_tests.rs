@@ -598,7 +598,7 @@ component m() {{
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
             <step ref=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
-            <reward><gem share=\"one\"/></reward>
+            <reward share=\"one\"><gem/></reward>
         </quest>
         <area length={{20}}><lever on:use={{go}}/></area>
     </map>
