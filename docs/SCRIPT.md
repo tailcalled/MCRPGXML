@@ -403,9 +403,14 @@ player to `#sys.by_player`. `by` is that id (an `Entity?` is a score: `by == non
   don't fire it.
 - `enter` / `leave` (rooms, floors, areas, anything with a box): every 10 ticks (`sys/regions`)
   each element's box is checked against players: `@a[x,y,z,dx,dy,dz,tag=!<ns>.in.<element>]`
-  entering (tagged, `enter` runs as them), tagged players outside it leaving. Cost: two player
-  selectors per element every 10 ticks. A player can be up to half a second late, and one who
-  dashes through a small room between two checks isn't seen.
+  entering (tagged, `enter` runs as them), tagged players outside it leaving. In a building the
+  box is at least the full story from where the element stands up to the next floor's slab
+  (`Tree::region_box`): layout makes a floor or room only as tall as its furniture, so the lamp
+  room's box was 3 blocks and a player on the top stairs, jumping or flying wasn't in it (the
+  Warden's intermittent wake). A player's box only has to overlap it. Outside buildings the box
+  is the element's own. Cost: two player selectors per element every 10 ticks. A player can be
+  up to half a second late, and one who dashes through a small room between two checks isn't
+  seen.
 
 **Fields and methods.** `x.health` is its health now, rounded down (0 if it isn't loaded).
 `x.alive`: for an element's only entity, that it hasn't died (`#<element>.dead`, so it holds
@@ -457,6 +462,21 @@ spawned ones, since writing a base would need each mob's default). `burns_in_day
 needs a head item (anything worn on the head keeps an undead mob from burning [JAR
 `Mob.burnUndead`]); without one it is a warning. Equipment never drops (`drop_chances` 0).
 
+**Standing.** Realize draws entities after every block, and stands each on what is under it:
+an entity whose feet cell is a bed, a bottom slab or a carpet stands on its top, and one whose
+feet cell is empty above such a block stands on that block (`version::block_states::
+stand_height`: beds 9/16, slabs 1/2, carpets 1/16 [JAR]). So Pip `at="bed"` (the bed's mark is
+the cell above its foot) lies on the bed, not 7/16 above it; his click box moves with him.
+Entities the runtime summons (reactive cases, spawners) and teleports keep the layout's cell.
+
+**Babies.** `baby` writes `Age:-24000` and `AgeLocked:1b` (and `IsBaby:1b`, which only zombies
+and their kind read) [JAR `AgeableMob`]: on the 26.3 server Pip's saved data matches a villager
+summoned with `{Age:-24000}` except for what we set on purpose (name, `NoAI`, `Invulnerable`,
+`AgeLocked`, persistence). Nothing we write changes his size (no `scale`); the client draws
+any baby villager with its own model and texture (`BabyVillagerModel`, `villager_baby.png`
+[CLIENT JAR `VillagerRenderer`]), so his proportions are vanilla 26.3's. **Needs a client**: how
+that looks next to the old (pre-26) baby.
+
 **Drops.** `<drop chance={0.3}><glowcap/></drop>` children: when the entity dies, each item with
 its chance (`random value 0..99`); every item must say `share` (no default: a checker error);
 `share="one"` drops one item entity, `share="each"` one per player within 32 blocks, owned by them (`Owner` set to their UUID, so only they
@@ -473,33 +493,45 @@ The health poll sets its value and shows it to players within 48 blocks; `wake()
 
 `src/script/spawners.rs`. A `<spawner>` is a zone layout gives a cell of floor, like a mob's
 (`layout::SPAWNER_ZONE`, a `Zone` that draws nothing: a bigger zone didn't fit the lighthouse's
-landings, and mobs spread out by themselves); its entity children are templates, made
-by the datapack (not the vanilla spawner block). Every 20 ticks `sys/spawners` checks each
-spawner whose chunk is loaded (with `trigger="near"`, only while a player is within `radius`,
-default 8):
+landings, and mobs spread out by themselves), where the datapack (not the vanilla spawner
+block) makes its mobs. **Each entity element in it is one slot** (user, 2026-11-29): one mob,
+made again in that slot when it dies, as the same element, so it keeps that element's own
+compile-time picks (a name drawn from a bag, a `chance` trident). Several mobs are several
+children, usually a `{% for %}`; a mixed group is just different children. There is no `count`
+(a checker error on spawners and entities). Every 20 ticks `sys/spawners` checks each spawner
+whose chunk is loaded (with `trigger="near"`, only while a player is within `radius`, default 8):
 - `leash={16}`: its mobs further away than that are teleported back to its middle.
-- The first time, `count` of each template appear on its cell (`count` may read state;
-  at most 16 at once).
-- `respawn={40s}`: when fewer than `count` are left, one more appears `respawn` after the
-  spawner noticed (then the next, and so on). Without `respawn` the dead stay dead.
-- A mob is made by `<template>.summon` (where the command runs: `summon` with the template's
-  data and `<ns>.fresh`), then `<template>.born` as it: its id, its setup, its `spawn` handlers.
-  It carries `<ns>.mob`, `<ns>.sp.<spawner>` and the tags of every reactive `{% if %}` around
-  the spawner.
+- The first time (`<spawner>.fill`), one mob for each slot appears on its cell. More than 16
+  slots is a warning (a budget, not a limit).
+- `respawn={40s}`: when fewer mobs than slots are alive (`#<spawner>.n`), each slot whose mob
+  is gone (no live entity with the slot element's tag) runs `<spawner>.slot<i>`: the first time
+  it notes `#<slot element>.next` (now + `respawn`), and once that time has come it makes the
+  slot's mob again. Without `respawn` the dead stay dead.
+- A mob is made by `<slot element>.summon` (where the command runs: `summon` with the
+  element's data and `<ns>.fresh`), then `<slot element>.born` as it: its id, its setup, its
+  `spawn` handlers. It carries `<ns>.mob`, `<ns>.sp.<spawner>`, `<ns>.e.<slot element>` and
+  the tags of every reactive `{% if %}` around the spawner.
 - **In a reactive `{% if %}`** (the murk shades' `{% if gloom > 0.5 %}`): the spawner runs only
   while its case shows (its line in `sys/spawners` is guarded by the switches' `#shown`); when
   the case goes, its mobs go with the switch's other entities, and the spawner starts afresh if
-  it shows again.
+  it shows again. That removal only reaches the mobs that are loaded then, so while a switch
+  hides the spawner `sys/spawners` also **sweeps** it (`<spawner>.sweep`, when any of its mobs
+  is found): a mob that stood in a chunk whose entities weren't loaded (one that wandered or was
+  chased off, or a neighbouring chunk still loading as players come back) is removed as soon as
+  it loads. (The play-test bug: shades outliving their spawner; the switch's change waits only
+  for the spawner's own chunk.)
 
 Cost: one score test and one `if loaded` per spawner every second; for a loaded one, two
-selectors over the loaded entities, a few score commands, and the summons.
+selectors over the loaded entities, a few score commands, and the summons; with `respawn`, one
+selector per slot while some slot is empty. A hidden spawner: one selector per switch around it.
 
-`spawn_near(x, <murk_shade count={phase}/>)` makes an element's mobs at once where `x` is (an
-entity's position now): expansion builds the element at compile time in the calling instance's
-scope (`<instance>/spawn/<element>`, like `give`'s items), and for each spawner in it `count` of
-each template appear, or each entity in it. A reactive `{% if %}` in the element is decided
-there and then. Their handlers are the built element's (the spawned `murk_shade` puffs and
-dissolves like the others). They belong to no spawner: nothing removes them.
+`spawn_near(x, <murk_shade/>)` makes an element's mobs at once where `x` is (an entity's
+position now): expansion builds the element at compile time in the calling instance's scope
+(`<instance>/spawn/<element>`, like `give`'s items), and one mob appears for each slot of each
+spawner in it, or for each entity in it. A runtime number of them is a runtime loop (`for i in
+0..shades { spawn_near(boss, <murk_shade/>); }`). A reactive `{% if %}` in the element is
+decided there and then. Their handlers are the built element's (the spawned `murk_shade` puffs
+and dissolves like the others). They belong to no spawner: nothing removes them.
 
 ## Trades
 
@@ -531,6 +563,19 @@ on their right side is rejected (it would change when the call runs).
 `src/script/ir/tests.rs` runs the generated commands in a test interpreter with the server's
 scoreboard semantics and compares them with the evaluator on edge values and thousands of
 random ones, for every operator and int/real mix.
+
+## Random choices
+
+`a~b`, `chance(p)` and `a | b` in code that runs in the game draw **every time that code runs**
+(compile-time draws are everywhere the compiler evaluates: markup, defaults, `build`, element
+values; LANGUAGE.md §3, "Which one applies where"). `a~b` with constant bounds is one
+`random value`. A `|` of numbers (ints, reals, bools, enums; ints widen next to a real) is a
+chain of `if`s, level `k` an independent `random value 0..(n-k-1)` that takes alternative `k` on
+0, so each of `n` alternatives comes out with probability `1/n`. A `|` of text
+(`boss: "Rise." | "You have {hits} lives.";`) is one `random value 0..(n-1)` and one command per alternative
+under `execute if score ... matches k` (`text::Piece::Pick`, nesting with the other text cases;
+the 16-variant budget counts the alternatives' cases added up). A choice of anything else
+(elements, durations, items) is a warning, as is a function call inside one.
 
 ## Text
 
@@ -843,6 +888,8 @@ console goes on without a choice.
 - `src/script/ir/tests.rs`: expression exactness against the evaluator (see Numbers).
 - `src/script/tests.rs`: small maps through the whole pipeline, run in the interpreter
   (`src/script/sim.rs`): state, `if` chains and `return`, loops, `wait` resuming as the player,
+  runtime `|` choices (text and numbers, every alternative reachable, one draw each), build
+  helpers returning blocks left out,
   calls waiting for waiting functions, `fork`, `emit`/`bubble`, dialogue, text with reals and
   bools, quests, checkpoints, `start`, item checks, takes, polled steps and rewards (with a
   modelled inventory), warnings, determinism, and the tiny map's `light()`. Frames:
@@ -882,8 +929,11 @@ console goes on without a choice.
   replace`, and the journal's copies.
 - `src/script/entity_tests.rs`: entities: `hurt`/`death` through the health poll (first sight,
   healing, death once, `.alive`), a dormant boss's wake, bar and effects, `tick`, spawners
-  (first batch, ids, the param naming one mob, respawn, drops, removal with a reactive `{% if %}`),
-  `spawn_near` with a runtime count, `ai`/`invulnerable` only as written and the NPC warning,
+  (one mob per slot, each slot keeping its own compile-time pick, a mixed group, ids,
+  the param naming one mob, a slot respawning its own element, drops, removal with a reactive
+  `{% if %}`, and a mob that wasn't loaded at the change swept once it loads), `spawn_near` in a
+  runtime loop, a floor's `enter` box covering its story, a baby at a bed standing on it (9/16)
+  with its click box, `ai`/`invulnerable` only as written and the NPC warning,
   `hurt`/`death` naming the attacker (`by`, `amount`, `player` as an attacking player, nobody
   for a mob or no attacker), optional values at runtime (`by?.effect`, `mark(by?)`, `by.health
   ?? -1`, `if by.alive`, an optional `let`, an early `return`, with and without an attacker),
@@ -980,7 +1030,7 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:villager,name="Nell",limit=1] Offers.Recipes[{sell:{id:"minecraft:cooked_cod"}}]' \
       --expect 'if score #last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/pip/biscuit.started last_lamplighter.state matches 1' \
       --expect 'if function last_lamplighter:quests/journal/keep' \
-      --call last_lamplighter:last_lamplighter/map/mirefen/marsh/area/wayshrine/kindle \
+      --run 'schedule function last_lamplighter:last_lamplighter/map/mirefen/marsh/area/wayshrine/kindle 100t' \
       --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
       --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
       --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
@@ -989,10 +1039,18 @@ console goes on without a choice.
       --expect 'if block {swap:i#2=0/murk_tangle} {swap:i#2=0/murk_tangle:1}' \
       --expect 'if block {swap:great_hall/group/hall_floor} minecraft:air' \
       --expect 'if block {swap:beacon/beacon_lamp} {swap:beacon/beacon_lamp:1}' \
-      --expect 'if block {swap:village_square/group/wayshrine/plaza/group/lamp} {swap:village_square/group/wayshrine/plaza/group/lamp:1}'
+      --expect 'if block {swap:village_square/group/wayshrine/plaza/group/lamp} {swap:village_square/group/wayshrine/plaza/group/lamp:1}' \
+      --expect 'if score #last_lamplighter/map/mirefen/marsh/area/mire_chapel/chapel/building/floor/nave/room/murk_shade/if/case1/spawner.n last_lamplighter.state matches 3' \
+      --expect 'if score #last_lamplighter/map/mirefen/marsh/area/mire_chapel/chapel/building/floor/nave/room/murk_shade/if.shown last_lamplighter.state matches 1' \
+      --expect 'unless entity @e[tag=last_lamplighter.sp.last_lamplighter.map.mirefen.marsh.area.mire_chapel.chapel.building.floor.nave.room.murk_shade.if.case1.spawner]' \
+      --expect 'unless entity @e[type=minecraft:zombie,name="Murk Shade",{box:mire_chapel}]' \
+      --expect 'at @e[type=minecraft:villager,name="Pip",limit=1] if block ~ ~ ~ #minecraft:beds'
   # Reactive blocks: lighting the Mirefen's shrine lights its lamp and (through its `lit`,
   # which lifts the gloom) turns the fen's cobwebs to flowers; three valves drain the Great
-  # Hall; the beacon burns. The village's shrine, lit from the start, stays lit.
+  # Hall; the beacon burns. The village's shrine, lit from the start, stays lit. The Mirefen's
+  # shrine is lit 100 ticks in, once the chapel's three shades have spawned (`.n` is 3): lifting
+  # the gloom removes them all, and none is left in the chapel. Pip lies on his bed (his feet
+  # are in the bed block, 9/16 up).
   # Reactive entities, nested switch state, trades, give, `when` blocks and records
   # (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \

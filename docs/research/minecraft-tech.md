@@ -1413,3 +1413,25 @@ reactive blocks (docs/SCRIPT.md, "Reactive blocks"):
 - [SERVER, 2026-11-29] The tiny map's swaps (one block each) and the lamplighter's (a lamp, the 705-block
   hall drain over 6 chunks, the beacon, the Mirefen's tangles) place as expected from functions; templates load
   without warnings. Not seen without a client: how a big swap looks and how long it takes.
+
+## 25. Babies, standing heights, `if loaded` (2026-11-29) [JAR, CLIENT JAR, SERVER]
+
+- **Baby villagers** [JAR `AgeableMob`]: `readAdditionalSaveData` reads `Age` (`setAge`, which
+  sets the synced `DATA_BABY_ID` when the sign changes), `ForcedAge` and `AgeLocked` (synced
+  `AGE_LOCKED`). `getBabyStartAge()` is -24000; `isBaby()` is `canBeABaby() && getAge() < 0`
+  (on the client `getAge()` is -1/1 from `DATA_BABY_ID`). `IsBaby` is read only by zombies
+  (`Zombie`), not villagers. `LivingEntity.getScale()` is the `scale` attribute alone; the
+  hitbox is the type's dimensions times `getAgeScale()` (0.5 for a baby). The client draws a
+  baby villager with its own model (`BabyVillagerModel`, layers `VILLAGER_BABY`,
+  `VILLAGER_BABY_NO_HAT`) and texture `textures/entity/villager/villager_baby.png`
+  (`AgeableMobRenderer` picks the model by `isBaby`). [SERVER] `data get entity` of a villager
+  written with `Age:-24000, AgeLocked:1b, NoAI:1b` matches one summoned with `{Age:-24000}`
+  apart from those keys. Saved villagers also have `VillagerDataFinalized` (new in 26.x).
+- **Standing heights** [JAR]: `BedBlock` is `Block.column(16, 3, 9)` plus legs (top 9/16);
+  `SlabBlock.SHAPE_BOTTOM` is `Block.column(16, 0, 8)`; `CarpetBlock.SHAPE` is
+  `Block.column(16, 0, 1)`. [SERVER] A `NoAI` villager written at `y + 9/16` over a bed's foot
+  stays there (`Pos` 77.5625 in the lamplighter).
+- **`execute if loaded`** [JAR `ExecuteCommand.isChunkLoaded`]: the chunk must be
+  `FullChunkStatus.ENTITY_TICKING` and `ServerLevel.areEntitiesLoaded`. It says nothing about
+  the chunks around it, so entities that wandered into a neighbouring chunk may not be loaded
+  yet when it passes (why a hidden spawner sweeps its mobs, docs/SCRIPT.md "Spawners").

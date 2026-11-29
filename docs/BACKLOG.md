@@ -4,37 +4,14 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **A spawner's mobs outlive it** (user play-test): when a spawner disappears (e.g. Murk Shades'
-  spawner in `{% if gloom > 0.5 %}` once a shrine lifts the gloom), the mobs it spawned stay. The
-  entities work claimed removal with the spawner and tested "removal with a reactive `{% if %}`";
-  find why it fails in play (the test may cover only the simplest case, or the reactive-blocks
-  rework of reactive units may have broken it), fix it, and add a smoke `--expect` on the
-  lamplighter: light the Mirefen shrine from the console and expect no Murk Shade left near it.
-- **The Murk Warden doesn't wake in play** (user, twice; no chat line, AI off): the lamp room's
-  `enter` → `wake_warden` → `warden.wake()` chain works from the console at the spawn, at the lamp
-  room's position, and as an entity standing there (smoke-tested 2026-11-29). So the region check
-  (`sys/regions`, every 10 ticks, box over the lamp room floor) seemingly never fires for a real
-  player. **Update:** it later woke normally, so it's intermittent. Most likely the ~3-block-tall
-  region box (see "Region boxes" below): a player arriving by the stairs can stand on the top steps
-  or in the stair hole, outside the box, until stepping fully onto the floor. Fix the box height,
-  and ask the user to report if it recurs.
-- **Pip doesn't read like a real baby villager** (user: wrong proportions) although his NBT is the
-  standard baby set (`Age` -24000, `AgeLocked`, `IsBaby`, `src/version/chunk.rs`). Check against the
-  26.3 jar how baby villagers are represented and rendered now, and whether anything else we write
-  (attributes, scale, NoAI) changes their look. **He also floats half a block above his bed**: an
-  entity placed `at="bed"` must stand on the bed's surface (beds are 9/16 tall) or beside it.
-- **Runtime `|` choices** (not supported yet; needed in general, e.g. a random line of dialogue
-  each time).
-- **A spawner's children are its slots** (decided, user 2026-11-29; replaces `count`): each child
-  is one mob, re-summoned in its own slot when it dies, keeping that child's own compile-time random
-  picks. Several are written with `{% for %}` inside the spawner; mixed groups are just different
-  children. No implicit loop. Shades sharing a name was the semantics working as designed (a param
-  default is picked once per placed `<murk_shade>`); the example moves the `true_name` pick into the
-  per-slot child (e.g. a `shade_body` component) so each shade gets its own name. Update the
-  examples and probes that use `count=`.
-- **Region boxes are only ~3 blocks tall** (`enter`/`leave`): e.g. the lamp room wakes the Warden
-  only for players standing on its floor; a player flying through above it (creative) never
-  triggers it. Consider covering the room's full height.
+- **Mobs `spawn_near` made in a reactive `{% if %}` stay when it turns false** (found with the
+  spawner bug, 2026-11-29): the Foreman's and the Warden's summoned shades are built with the
+  `{% if gloom > 0.5 %}` decided at the call, carry no switch tag, and nothing removes them when
+  the gloom lifts (SCRIPT.md, "Spawners": "nothing removes them"). Needs a watcher per spawned
+  switch (its condition's scores, like a switch's `update`) that removes the mobs tagged with it.
+- Entities the runtime summons (reactive cases) or teleports don't stand on a bed or slab under
+  them the way realize's do (`version::block_states::stand_height`); only matters for one placed
+  `at` a bed's mark inside a reactive `{% if %}`.
 - `lock_doors()`/`unlock_doors()` (needs door positions from structures v2), `cutscene`, fades.
 
 ## Checker + script compiler
