@@ -16,6 +16,11 @@ it came from. Remove items when they're done (the commit message says so).
   blocks (below).
 - `lock_doors()`/`unlock_doors()` (needs door positions from structures v2), `cutscene`, fades.
 
+## Checker + script compiler
+- **Optional values** (decided 2026-11-29, see the LANGUAGE.md decision log "optional values"):
+  `x?.method()`, reads giving optionals, `f(x?)` conditional calls, `??`, flow narrowing, and
+  the error listing the three ways. Use it for `by` in `hurt`/`death` handlers.
+
 ## Reactive blocks
 - Blocks in reactive cases keep their initial look (warned). Needed for: the beacon and wayshrine
   lamps lighting up, gloom lifting, the Underdelve hall draining. Plan: per-chunk "diff" structure

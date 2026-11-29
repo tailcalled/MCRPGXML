@@ -790,3 +790,16 @@ see §8):
   `dormant` is still without AI and unhurtable until `wake()`.
 - **`share` has no default**: every `<reward>` and `<drop>` item must say `share="each"` or
   `share="one"` (a checker error otherwise).
+
+2026-11-29, optional values (user; **not yet applied**):
+- An action on a value that may be absent is explicit: `by?.effect("slowness")` runs only if `by`
+  exists; a plain `by.effect(...)` on an optional is an error suggesting `?.`.
+- A read gives an optional without ceremony: `by.health` is `real?`.
+- A `?` after an argument makes the whole call conditional: `heal(by?, 4)` runs only if `by` is
+  present (a value-returning call then gives an optional). `x ?? default` gives a fallback.
+- Flow narrowing: after `if x != none` (and similar checks) `x` counts as present in that branch.
+- The error for passing an optional where it isn't accepted lists the three ways: `x?`, `x ?? d`,
+  or check it first.
+- Quests stay native for now (docs/proposals/quests-in-std.md); presentation may move to
+  std hooks later, and `<quest journal="all_steps">`-style attributes cover common variations.
+
