@@ -453,7 +453,7 @@ component tunnel_mouth(exit: bool = false, children: [Prop | Entity] = []) {
 // A mine gallery: a path `length` long (from front to back) under timber frames (or stone
 // arches), `width` across; what's inside lines it.
 component tunnel(length: int = 20, width: int = 9, supports: text = "timber",
-                 climb: text = "level", children: [Prop | Entity] = []) {
+                 children: [Prop | Entity] = []) {
     <group layout="anchor">{children}</group>
 
     fn build(box: Box) {

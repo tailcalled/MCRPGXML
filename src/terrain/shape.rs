@@ -520,7 +520,10 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         })
         .collect();
     let mut along = smooth_line(&along, 5);
-    // Inside a mountain the road keeps one level, between the levels at its mouths.
+    // Inside a mountain the road is level where something stands on it (a gallery, the hall,
+    // a shrine: rigid pieces) and through its mouths, and slopes gently in the natural cave
+    // between them, from the land's level at one mouth to the land's level at the other (v4
+    // kept one level all through; play-test: natural stretches of cave slope).
     let mut k = 0;
     while k < along.len() {
         if !under_k[k] {
@@ -531,18 +534,28 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         while k < along.len() && under_k[k] {
             k += 1;
         }
-        // ...and through its mouths: what stands at a mouth (a portal, its forecourt) is level
-        // with the road through it, so the road climbs before it, not under it.
+        // Through its mouths: what stands at a mouth (a portal, its forecourt) is level with
+        // the road through it, so the road climbs before it, not under it.
         let (a, b) = (
             a.saturating_sub(MOUTH_LEVEL),
             (k + MOUTH_LEVEL).min(along.len()),
         );
-        let before = along[a.saturating_sub(1)];
-        let after = along[b.min(along.len() - 1)];
-        let level = ((before + after) / 2.0).max(SEA_LEVEL as f32 + 2.0);
-        for v in &mut along[a..b] {
-            *v = level;
-        }
+        let floor = SEA_LEVEL as f32 + 2.0;
+        let before = along[a.saturating_sub(1)].max(floor).round();
+        let after = along[b.min(along.len() - 1)].max(floor).round();
+        let pieces: Vec<(i32, i32)> = sites
+            .iter()
+            .filter(|st| st.room.is_some())
+            .filter_map(|st| {
+                // Standing on the road (not beside it, like the hall's side chambers).
+                let c = (st.min.0 + st.max.0) / 2;
+                let rk = route.iter().position(|r| r.0 == c)?;
+                let on = (st.min.1 - 1..=st.max.1 + 1).contains(&route[rk].1);
+                (on && rk > a && rk < b).then_some((st.min.0, st.max.0))
+            })
+            .collect();
+        let levels = underground_levels(&route[a..b], before, after, &pieces, seed);
+        along[a..b].copy_from_slice(&levels);
     }
     // Where it crosses a river, the road keeps high enough for a block of air between the
     // deck and water at the sea's level (a river meeting the sea can't run lower).
@@ -801,6 +814,94 @@ fn mountain(e: f32, fx: f32, fz: f32, k_mtn: u64, k_hill: u64) -> f32 {
     let rise = smoothstep(-4.0, 18.0, e) * (1.0 - (1.0 - u) * (1.0 - u));
     foot + rise * (16.0 + 44.0 * crest)
 }
+
+/// The road's levels through an underground stretch (`route`, its mouths' level stretches
+/// included at both ends): level at `before` through the first mouth and at `after` through
+/// the last, level over each piece standing on it (`pieces`: x ranges; pieces less than
+/// [`CAVE_JOIN`] apart share a level), and sloping in between, at most a block in
+/// [`CAVE_SLOPE`]. The pieces' levels go from `before` to `after` in proportion to the
+/// natural cave before them, as far as the slope allows.
+fn underground_levels(
+    route: &[(i32, i32, i32)],
+    before: f32,
+    after: f32,
+    pieces: &[(i32, i32)],
+    seed: u64,
+) -> Vec<f32> {
+    let n = route.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let x0 = route[0].0;
+    let m = MOUTH_LEVEL as i32;
+    // Level spans along the road (indices), joined where they nearly touch.
+    let mut spans: Vec<(i32, i32)> = vec![(0, m - 1)];
+    let mut ps: Vec<(i32, i32)> = pieces
+        .iter()
+        .map(|&(lo, hi)| ((lo - x0 - 1).max(0), (hi - x0 + 1).min(n as i32 - 1)))
+        .collect();
+    ps.sort();
+    ps.push((n as i32 - m, n as i32 - 1));
+    for p in ps {
+        let last = spans.last_mut().unwrap();
+        if p.0 <= last.1 + CAVE_JOIN {
+            last.1 = last.1.max(p.1);
+        } else {
+            spans.push(p);
+        }
+    }
+    // Each span's level: by the cave before it, from `before` to `after`, then kept within
+    // the slope of each gap (forward, then back from the far end).
+    let gaps: Vec<i32> = spans.windows(2).map(|w| w[1].0 - w[0].1).collect();
+    let total: i32 = gaps.iter().sum::<i32>().max(1);
+    let mut lv: Vec<f32> = Vec::with_capacity(spans.len());
+    let mut run = 0;
+    for (j, _) in spans.iter().enumerate() {
+        if j > 0 {
+            run += gaps[j - 1];
+        }
+        lv.push((before + (after - before) * run as f32 / total as f32).round());
+    }
+    let last = lv.len() - 1;
+    lv[0] = before;
+    lv[last] = after;
+    let step = |g: i32| (g as f32 / CAVE_SLOPE).floor();
+    for j in 1..=last {
+        let d = step(gaps[j - 1]);
+        lv[j] = lv[j].clamp(lv[j - 1] - d, lv[j - 1] + d);
+    }
+    for j in (0..last).rev() {
+        let d = step(gaps[j]);
+        lv[j] = lv[j].clamp(lv[j + 1] - d, lv[j + 1] + d);
+    }
+    let mut out = vec![0.0; n];
+    for (j, &(lo, hi)) in spans.iter().enumerate() {
+        for v in &mut out[lo as usize..=hi as usize] {
+            *v = lv[j];
+        }
+        if j > 0 {
+            let plo = spans[j - 1].1;
+            let g = (lo - plo) as f32;
+            // A long stretch of cave doesn't run straight: it rises over a hump or dips
+            // through a hollow on the way (up to 3 blocks), as far as the slope allows.
+            let room = ((g as i32) as f32 / CAVE_SLOPE - (lv[j] - lv[j - 1]).abs()) / 2.0;
+            let hump = (g / 16.0).floor().min(3.0).min(room.floor()).max(0.0);
+            let up = noise::hash(seed ^ 0xc4e, route[plo as usize].0, j as i32) % 2 == 0;
+            let hump = if up { hump } else { -hump };
+            for k in plo + 1..lo {
+                let t = (k - plo) as f32 / g;
+                let bow = 4.0 * t * (1.0 - t);
+                out[k as usize] = lv[j - 1] + (lv[j] - lv[j - 1]) * t + hump * bow;
+            }
+        }
+    }
+    out
+}
+
+/// Pieces on an underground road closer than this (blocks) share one level.
+const CAVE_JOIN: i32 = 4;
+/// The steepest a natural stretch of underground road slopes: a block in this many.
+const CAVE_SLOPE: f32 = 4.0;
 
 /// A mountainside in ledges: its height `v` (above the land) gathered into steps 4 to 6
 /// blocks apart, steep between and shelving on top (where grass and scree settle), more so

@@ -241,6 +241,7 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     village_keeps_its_ground(&o);
     causeway_holds(&o);
     side_chambers_have_corridors(&o);
+    cave_road_slopes(&o);
     no_seams(&o);
     no_walls(&o);
     logs_inside_crowns(&o);
@@ -373,6 +374,48 @@ fn no_seams(o: &Out) {
         worst.0,
         worst.1
     );
+}
+
+/// The Underdelve's road slopes in its natural stretches of cave and is level where something
+/// stands on it (the hall, the shrine): play-test of v4, where it kept one level all through.
+fn cave_road_slopes(o: &Out) {
+    let s = o.terrain.shaped();
+    let &(a, b) = s.caves.stretches.first().expect("the Underdelve");
+    let inside: Vec<i32> = s
+        .route
+        .iter()
+        .filter(|r| (a..=b).contains(&r.0))
+        .map(|r| r.2)
+        .collect();
+    let (lo, hi) = (inside.iter().min().unwrap(), inside.iter().max().unwrap());
+    assert!(
+        hi - lo >= 4,
+        "the road inside keeps within {} half blocks",
+        hi - lo
+    );
+    for end in ["/hall_floor", "/wayshrine"] {
+        let (_, g) = s
+            .sites
+            .iter()
+            .find(|(p, _)| p.to_string().contains(end) && (a..=b).contains(&p_x(p, s)))
+            .unwrap_or_else(|| panic!("{end} inside"));
+        let under: Vec<i32> = s
+            .route
+            .iter()
+            .filter(|r| (g.min.0..=g.max.0).contains(&r.0))
+            .map(|r| r.2)
+            .collect();
+        assert!(
+            under.iter().all(|&v| v == under[0]),
+            "the road under {end} isn't level: {under:?}"
+        );
+    }
+}
+
+/// A site's middle x.
+fn p_x(p: &Path, s: &shape::Shaped) -> i32 {
+    let g = &s.sites[p];
+    (g.min.0 + g.max.0) / 2
 }
 
 /// The Underdelve's side chambers stand at the ends of their side paths: the walk from the
@@ -1790,6 +1833,13 @@ fn debug_dump_columns() {
         eprintln!("area {:?} {:?}..{:?}", a.path.to_string(), a.min, a.max);
     }
     eprintln!("stretches {:?}", s.caves.stretches);
+    let lv: Vec<String> = s
+        .route
+        .iter()
+        .filter(|r| r.0 >= 380 && r.0 <= 545)
+        .map(|r| format!("{}:{}", r.0, r.2))
+        .collect();
+    eprintln!("levels {}", lv.join(" "));
     for (p, g) in &s.sites {
         if p.to_string().contains("tunnel_mouth") {
             eprintln!("site {p} {:?}..{:?} floor {}", g.min, g.max, g.floor_y);

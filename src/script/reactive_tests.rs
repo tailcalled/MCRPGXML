@@ -820,7 +820,7 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
     for shrine in [
         "village_square/group/wayshrine/plaza/group/lamp",
         "mirefen/marsh/area/wayshrine/plaza/group/lamp",
-        "tunnel#2/group/wayshrine/plaza/group/lamp",
+        "underdelve/area/wayshrine/plaza/group/lamp",
     ] {
         let l = looks(shrine);
         assert_eq!(l[0], "minecraft:soul_lantern", "{shrine}");
