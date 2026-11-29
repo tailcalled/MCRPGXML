@@ -264,12 +264,49 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
     let strip = grid::distance(&inside);
+    // The room that is needed (the road's reach, and room round what stands beside it), as
+    // opposed to the area's width, which is only room to wander: spurs of the mountains may
+    // come down into that.
+    let mut needed = base.like(false);
+    for (i, v) in needed.v.iter_mut().enumerate() {
+        *v = dr.v[i] <= ROAD_REACH;
+    }
+    for st in sites.iter().filter(|s| s.room.is_none()) {
+        let pad = if st.single { 3 } else { SITE_ROOM };
+        for z in st.min.1 - pad..=st.max.1 + pad {
+            for x in st.min.0 - pad..=st.max.0 + pad {
+                needed.set(x, z, true);
+            }
+        }
+    }
+    let to_needed = grid::distance(&needed);
     let k_band = noise::sub(seed, "band");
     let mut band_start = base.like(0.0f32);
     for i in 0..w * d {
         let (x, z) = base.xz(i);
         let n = noise::fbm(k_band, x as f32, z as f32, 50.0, 3) * 0.5 + 0.5;
         band_start.v[i] = BAND_START + BAND_WOBBLE * n;
+    }
+
+    // Spurs: ridges running down from the mountains into the land in front of them, and bays
+    // between them where the meadow runs back into the mountains, so the mountains flow round
+    // a wide valley instead of standing round its edge like the wall of a cut-out (play-test
+    // of v4, Emberwick): where the band (and the mountains' foot) starts moves forward on a
+    // spur and back in a bay. Never into the room that is needed (the road's reach, room
+    // round what stands beside it).
+    let k_spur = noise::sub(seed, "spurs");
+    for i in 0..w * d {
+        let c = edges.v[i][Edge::Cliffs.index()];
+        if c <= 0.0 {
+            continue;
+        }
+        let (x, z) = base.xz(i);
+        let (fx, fz) = (x as f32, z as f32);
+        // Rounded lobes (a ridged noise's sharp crests made knife-edged spurs).
+        let sp = smoothstep(-0.1, 0.6, noise::fbm(k_spur, fx, fz, 55.0, 2));
+        let room = smoothstep(6.0, 18.0, to_needed.v[i]);
+        let reach = 10.0 + 16.0 * (noise::fbm(k_spur ^ 1, fx, fz, 60.0, 2) * 0.5 + 0.5);
+        band_start.v[i] -= c * (reach * sp - 6.0 * (1.0 - sp)) * room;
     }
 
     // --- Areas along the route, for ambience (roughness, edge, biome).
