@@ -64,6 +64,8 @@ fn lamplighter_map_imports_reach_every_area() {
             "map.rml",
             "mirefen.rml",
             "places.rml",
+            // lib/quests.rml and std/quests.rml
+            "quests.rml",
             "quests.rml",
             "rooms.rml",
             "underdelve.rml"

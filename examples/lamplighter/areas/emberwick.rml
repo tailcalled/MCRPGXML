@@ -5,6 +5,7 @@
 import "std/landforms.rml";
 import "std/buildings.rml";
 import "std/rooms.rml";
+import "std/quests.rml";
 import "std/places.rml";
 import "../lib/lamplight.rml";
 import "../lib/quests.rml";   // the gate and Mira talk about #the_road_dark
@@ -57,7 +58,7 @@ component emberwick() {
             </tavern>
 
             // Reactive: the gate unlocks itself once the first quest step is done.
-            <gate at="road_exit" locked={!#the_road_dark.lantern.done}/>
+            <gate at="road_exit" locked={!#the_road_dark.lantern.completed}/>
         </village>
         </hill>
 
@@ -230,8 +231,8 @@ component pip() {
     <villager ref="pip" name="Pip" baby ai={false} invulnerable at="bed" on:talk={talk}>
         // A quest can sit with the NPC who gives it. Its id makes it reachable from anywhere.
         <quest id="biscuit" title="Where's Biscuit?">
-            <step key="find">"Find Pip's cat somewhere past the east gate."</step>
-            <step key="return_home">"Bring the news back to Pip."</step>
+            <step ref="find">"Find Pip's cat somewhere past the east gate."</step>
+            <step ref="return_home">"Bring the news back to Pip."</step>
             // `share` is per reward item: "each" gives every player a copy, "one" only the finisher.
             <reward>
                 <emerald count={3} share="each"/>

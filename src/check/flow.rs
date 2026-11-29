@@ -34,7 +34,7 @@ pub enum Guard {
 }
 
 /// Built-in events whose handlers have a player: who clicked, entered, left or picked up.
-const PLAYER_EVENTS: [&str; 5] = ["talk", "use", "enter", "leave", "pickup"];
+const PLAYER_EVENTS: [&str; 6] = ["talk", "use", "enter", "leave", "pickup", "journal"];
 
 /// Why `player` may be none in a handler of `event`, or `None` when it is the player who
 /// caused it. A custom event's handlers run as whoever emitted it, which the handler can't
@@ -48,7 +48,7 @@ pub fn event_without_player(event: &str) -> Option<String> {
         "hurt" | "death" => {
             format!("in a `{event}` handler `player` is the attacker only when a player attacked")
         }
-        "spawn" | "tick" | "start" | "started" | "done" => {
+        "spawn" | "tick" | "start" => {
             format!("a `{event}` handler runs with no player (as the server or the entity)")
         }
         _ => format!(
@@ -65,6 +65,7 @@ pub fn pub_fn_without_player(name: &str) -> String {
 }
 
 /// Why `player` may be none in a `when` block.
+pub const LET_NO_PLAYER: &str = "a `let` member is read from anywhere, with no player of its own";
 pub const WHEN_NO_PLAYER: &str = "a `when` block runs when its value turns true, which may happen with no player (a timer checks inventories)";
 
 /// The note for `player` after a wait.
@@ -133,6 +134,27 @@ impl<'a> Checker<'a> {
                 (v, Vec::new())
             }
             _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// The element names a condition proves to be of a type when it holds: `x is T`, and
+    /// both sides of `&&`.
+    pub(super) fn type_facts(&self, file: FileId, c: &Expr) -> Vec<(String, super::types::Ty)> {
+        match &c.kind {
+            ExprKind::Paren(x) => self.type_facts(file, x),
+            ExprKind::Binary(BinOp::And, a, b) => {
+                let mut v = self.type_facts(file, a);
+                v.extend(self.type_facts(file, b));
+                v
+            }
+            ExprKind::Is(x, t) => {
+                let ty = self.tables[file.0 as usize].types.get(&t.id).cloned();
+                match (self.narrowable(file, x), ty) {
+                    (Some(n), Some(ty @ super::types::Ty::Elem(_))) => vec![(n, ty)],
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -312,21 +334,29 @@ impl<'a> Checker<'a> {
         let fns = self.env.comp(c).fns.len();
         for _ in 0..=fns {
             let mut found: Vec<(String, String)> = Vec::new();
+            let mut bodies = Vec::new();
             for m in members {
-                let (body, opt, what) = match m {
-                    Member::Fn(f) => (
+                match m {
+                    Member::Fn(f) => bodies.push((
                         &f.body,
                         out.contains_key(&f.name.name),
                         format!("`fn {}`", f.name.name),
-                    ),
-                    Member::On(o) => (
+                    )),
+                    Member::On(o) => bodies.push((
                         &o.body,
                         event_without_player(&o.event.name).is_some(),
                         format!("`on {}`", o.event.name),
-                    ),
-                    Member::When(w) => (&w.body, true, "a `when` block".to_string()),
-                    Member::State(_) | Member::Bubble(_) => continue,
-                };
+                    )),
+                    Member::When(w) => bodies.push((&w.body, true, "a `when` block".to_string())),
+                    Member::For(fw) => {
+                        for w in &fw.whens {
+                            bodies.push((&w.body, true, "a `when` block".to_string()));
+                        }
+                    }
+                    Member::State(_) | Member::Bubble(_) | Member::Let(_) => {}
+                }
+            }
+            for (body, opt, what) in bodies {
                 let mut calls = Vec::new();
                 self.calls_by_player(c, file, &body.stmts, opt, &mut calls);
                 for (n, opt) in calls {

@@ -88,8 +88,8 @@ fn tiny_lighting_the_lamp_sets_state_says_and_completes_the_step() {
     s.join("alex");
     s.call("tiny_hollow:load", None);
     let lit = |s: &Sim| s.score("#tiny_hollow.lamp_lit", "tiny_hollow.state");
-    let (step, _) = &c.report.steps[0];
-    let step_done = |s: &Sim| s.score(&format!("#{step}.done"), "tiny_hollow.state");
+    let (step, _) = &c.report.steps()[0];
+    let step_done = |s: &Sim| s.score(&format!("#{step}.completed"), "tiny_hollow.state");
     assert_eq!(lit(&s), Some(0));
     assert_eq!(step_done(&s), Some(0));
     // The click box's reward function, as the player: revokes, then runs `light()`.
@@ -739,10 +739,11 @@ fn start_runs_once_when_a_player_is_online() {
 #[test]
 fn quest_steps_watch_int_state() {
     let c = build(
-        "component m() {
+        "import \"std/quests.rml\";
+component m() {
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
-            <step key=\"a\" done={n >= 2}>\"Pull twice.\"</step>
+            <step ref=\"a\" done={n >= 2}>\"Pull twice.\"</step>
         </quest>
         <area length={20}><lever on:use={go}/></area>
     </map>
@@ -752,8 +753,8 @@ fn quest_steps_watch_int_state() {
 ",
     );
     let mut s = loaded(&c);
-    let (step, _) = &c.report.steps[0];
-    let done = |s: &Sim| s.score(&format!("#{step}.done"), "m.state");
+    let (step, _) = &c.report.steps()[0];
+    let done = |s: &Sim| s.score(&format!("#{step}.completed"), "m.state");
     use_lever(&c, &mut s);
     assert_eq!(done(&s), Some(0));
     use_lever(&c, &mut s);
@@ -887,7 +888,10 @@ fn script_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(get(&s, "#script_probe.total"), Some(10));
     assert_eq!(get(&s, "#script_probe.x"), Some(297));
     assert_eq!(get(&s, "#script_probe.branch"), Some(2));
-    assert_eq!(get(&s, "#script_probe/map/probe/step.done"), Some(1));
+    assert_eq!(
+        get(&s, "#script_probe/map/probe/record/sum.completed"),
+        Some(1)
+    );
     assert_eq!(get(&s, "#script_probe.waited"), Some(0));
     // (`said` shows the scores as they are now: check before other functions reuse the
     // temporaries the line printed. `go` waits, so started by the server it runs as its
@@ -913,11 +917,11 @@ fn script_probe_runs_like_the_smoke_test_expects() {
     s.run_ticks(20);
     let gems = c
         .report
-        .steps
-        .iter()
+        .steps()
+        .into_iter()
         .find(|(path, _)| path.to_string().contains("gems"))
         .expect("the gems step");
-    assert_eq!(get(&s, &format!("#{}.done", gems.0)), Some(1));
+    assert_eq!(get(&s, &format!("#{}.completed", gems.0)), Some(1));
     // Concurrency: `gated`, then each function twice in a row, as the smoke test does.
     s.call("script_probe:script_probe/gated", None);
     for f in ["side_by_side", "alone", "in_line", "over", "together"] {
@@ -1081,10 +1085,11 @@ fn a_party_take_removes_any_split_exactly() {
 #[test]
 fn item_steps_are_polled_and_rewards_go_by_share() {
     let c = build(&format!(
-        "component m() {{
+        "import \"std/quests.rml\";
+component m() {{
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
-            <step key=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
+            <step ref=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
             <reward><gem share=\"each\"/><emerald count={{3}} share=\"each\"/></reward>
         </quest>
         <area length={{20}}><lever on:use={{go}}/></area>
@@ -1096,15 +1101,15 @@ fn item_steps_are_polled_and_rewards_go_by_share() {
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let mut s = loaded(&c);
     s.join("sam");
-    let (step, _) = &c.report.steps[0];
-    let done = |s: &Sim| s.score(&format!("#{step}.done"), "m.state");
+    let (step, _) = &c.report.steps()[0];
+    let done = |s: &Sim| s.score(&format!("#{step}.completed"), "m.state");
     s.give(1, "gem", 2);
     s.run_ticks(19);
     assert_eq!(done(&s), Some(0), "checked once a second");
     s.run_ticks(1);
     assert_eq!(done(&s), Some(1));
-    // Everyone gets the rewards (`share="one"` is an error on a quest that completes by
-    // itself: `reactive_tests`).
+    // Everyone gets the rewards (with nobody completing it, a `share="one"` reward goes to a
+    // random player: `reactive_tests`).
     assert_eq!(
         (
             s.count(0, "minecraft:emerald"),
@@ -1121,10 +1126,11 @@ fn item_steps_are_polled_and_rewards_go_by_share() {
 #[test]
 fn a_share_one_reward_goes_to_the_player_who_completed_the_quest() {
     let c = build(&format!(
-        "component m() {{
+        "import \"std/quests.rml\";
+component m() {{
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
-            <step key=\"a\" done={{n >= 1}}>\"Pull.\"</step>
+            <step ref=\"a\" done={{n >= 1}}>\"Pull.\"</step>
             <reward><gem share=\"one\" count={{2}}/></reward>
         </quest>
         <area length={{20}}><lever on:use={{go}}/></area>
@@ -1136,8 +1142,9 @@ fn a_share_one_reward_goes_to_the_player_who_completed_the_quest() {
     ));
     let lines = all_lines(&c);
     assert!(
+        // std/quests.rml's `reward`: `player.give(item)` once it checked there is a player.
         lines.iter().any(|l| l
-            == "execute if entity @s[type=minecraft:player] run give @s minecraft:emerald[minecraft:custom_name=\"Gem\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 2"),
+            == "give @s[type=minecraft:player] minecraft:emerald[minecraft:custom_name=\"Gem\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 2"),
         "{lines:#?}"
     );
     // No step reads inventories: no timer.

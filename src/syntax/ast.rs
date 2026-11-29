@@ -254,12 +254,55 @@ pub enum Member {
     On(OnDecl),
     Bubble(BubbleDecl),
     When(WhenDecl),
+    Let(LetDecl),
+    /// `for x in list { when ... { } ... }`: `when` blocks, one set per element of a list
+    /// known when the map is compiled (`children`, `T.all`).
+    For(ForWhens),
+}
+
+/// `[pub] let name: Type = value;`: a read-only value computed from the component's params
+/// and state each time it is read. A `pub` one is readable from outside without parens
+/// (`#q.two.active`).
+#[derive(Clone, PartialEq, Debug)]
+pub struct LetDecl {
+    pub id: NodeId,
+    pub public: bool,
+    pub name: Ident,
+    pub ty: Type,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// `for var in iter { when ... }`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ForWhens {
+    pub id: NodeId,
+    pub var: Ident,
+    pub iter: Expr,
+    pub whens: Vec<WhenDecl>,
+    pub span: Span,
+}
+
+/// Every `when` block of a component, in member order, with the `for` around it if any:
+/// the n-th is `when` number n (`MemberRef::When(n)` in the script compiler).
+pub fn whens(members: &[Member]) -> Vec<(&WhenDecl, Option<&ForWhens>)> {
+    let mut out = Vec::new();
+    for m in members {
+        match m {
+            Member::When(w) => out.push((w, None)),
+            Member::For(f) => out.extend(f.whens.iter().map(|w| (w, Some(f)))),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// `state name: Type = init;`
 #[derive(Clone, PartialEq, Debug)]
 pub struct StateDecl {
     pub id: NodeId,
+    /// `pub state`: readable (never assignable) from outside (`#biscuit.started`).
+    pub public: bool,
     pub name: Ident,
     pub ty: Type,
     pub init: Expr,
@@ -362,6 +405,18 @@ pub struct Type {
     pub id: NodeId,
     pub kind: TypeKind,
     pub span: Span,
+}
+
+impl Type {
+    /// The type as written (`[step | reward]`), for dumps.
+    pub fn show(&self) -> String {
+        match &self.kind {
+            TypeKind::Named(n) => n.text(),
+            TypeKind::List(t) => format!("[{}]", t.show()),
+            TypeKind::Optional(t) => format!("{}?", t.show()),
+            TypeKind::Union(ts) => ts.iter().map(Type::show).collect::<Vec<_>>().join(" | "),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -729,6 +784,8 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// `a | b | c`: one of the alternatives, flattened.
     Choice(Vec<Expr>),
+    /// `x is T`: whether the element `x` is a `T` (a record type, a component, a kind).
+    Is(Box<Expr>, Type),
     /// Failed to parse (already reported).
     Error,
 }
@@ -791,6 +848,7 @@ impl Expr {
                 let xs: Vec<String> = xs.iter().map(Expr::sexpr).collect();
                 format!("(| {})", xs.join(" "))
             }
+            Is(x, t) => format!("(is {} {})", x.sexpr(), t.show()),
             Error => "<error>".into(),
         }
     }

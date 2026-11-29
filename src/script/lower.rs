@@ -22,6 +22,9 @@ use crate::syntax::source::{FileId, Span};
 use crate::version::commands::{self as cmd, ItemMatch};
 use crate::version::registries::RegistryKind;
 
+/// How deep `let` members may read each other (a guard against one reading itself).
+const MAX_LET_DEPTH: u32 = 16;
+
 /// The item built-ins (LANGUAGE.md §11): checks and takes on players' inventories.
 pub fn is_item_fn(name: &str) -> bool {
     matches!(
@@ -74,6 +77,18 @@ pub enum Local {
     OptVar(super::Holder, super::Holder, Num),
     /// A `Player` param: the player the call runs as.
     Player,
+    /// A player chosen at runtime (`let p = party.random();`).
+    Picked(Picked),
+}
+
+/// A player other than the one a call runs as: `party.random()` (LANGUAGE.md §11).
+#[derive(Clone, PartialEq, Debug)]
+pub enum Picked {
+    /// Any one online player, chosen where it is used (`execute as @r`).
+    Random,
+    /// The player holding this tag (a `party.random()` kept in a `let` and used more than
+    /// once: chosen once, then tagged).
+    Tag(String),
 }
 
 /// What an expression lowers to.
@@ -96,6 +111,8 @@ pub enum RVal {
     /// A number that may be none (`by.health`, `player?.holds(x)`): whether it is there (a
     /// bool), and its value when it is.
     OptNum(Ir, Ir),
+    /// A player chosen at runtime (`party.random()`).
+    Picked(Picked),
 }
 
 /// The value inside any `x?` (`by` in `by?`): what lowers, while the chain or call around it
@@ -157,9 +174,9 @@ impl<'a> Compiler<'a> {
             },
             ExprKind::Id(i) => self.tree.ids.get(&i.name).cloned().ok_or_else(not),
             ExprKind::Member(base, m) => match self.name_ref(lx.file, e) {
-                Some(NameRef::Step(..)) => {
+                Some(NameRef::Inner(..)) => {
                     let q = self.elem_of(lx, base)?;
-                    self.tree.step(&q, &m.name).ok_or_else(not)
+                    self.tree.inner(&q, &m.name).ok_or_else(not)
                 }
                 // The room an entity was placed in.
                 Some(NameRef::Native(f)) if f == "Entity.room" => {
@@ -646,8 +663,22 @@ impl<'a> Compiler<'a> {
                 }
             }
             ExprKind::Binary(op, a, b) => {
-                let (va, vb) = (self.lower(lx, a)?, self.lower(lx, b)?);
+                let va = self.lower(lx, a)?;
+                // A left side known at compile time that decides `&&`/`||`: the right side
+                // isn't lowered (`s is step && s.ready` for an element that isn't a step).
+                if let (BinOp::And | BinOp::Or, RVal::Num(ir)) = (op, &va)
+                    && let Some(v) = ir.as_const()
+                    && (v != 0) == (*op == BinOp::Or)
+                {
+                    return Ok(RVal::Num(Ir::bool(v != 0)));
+                }
+                let vb = self.lower(lx, b)?;
                 self.binary(*op, va, vb, e.span)
+            }
+            ExprKind::Is(x, t) => {
+                let p = self.elem_of(lx, strip_opt(x))?;
+                let ty = self.ck.table(lx.file).types.get(&t.id).cloned();
+                Ok(RVal::Num(Ir::bool(self.is_a(&p, ty.as_ref()))))
             }
             ExprKind::Choice(xs) => self.choice(lx, xs, e.span),
             ExprKind::List(_) => unsup("a list at runtime"),
@@ -758,6 +789,7 @@ impl<'a> Compiler<'a> {
                 )),
                 Some(Local::Text(t)) => Ok(RVal::Text(vec![Piece::Lit(t.clone())])),
                 Some(Local::Player) => Ok(RVal::Player),
+                Some(Local::Picked(p)) => Ok(RVal::Picked(p.clone())),
                 None => Err(Unsup::new(e.span, format!("the local `{name}`"))),
             },
             Some(NameRef::Param(_, p)) => {
@@ -772,6 +804,10 @@ impl<'a> Compiler<'a> {
                 }
             }
             Some(NameRef::State(c, s)) => self.state_ir(lx.inst, *c, s, e.span).map(RVal::Num),
+            Some(NameRef::Let(c, n)) => {
+                let inst = lx.inst.clone();
+                self.let_rval(&inst, *c, n, e.span)
+            }
             Some(NameRef::Ref(_, r)) => self
                 .tree
                 .ref_node(lx.inst, r)
@@ -828,7 +864,29 @@ impl<'a> Compiler<'a> {
     fn lower_member(&mut self, lx: &Lx<'_>, e: &Expr, base: &Expr, m: &str) -> Result<RVal, Unsup> {
         match self.name_ref(lx.file, e) {
             Some(NameRef::Variant(en, i)) => Ok(RVal::Num(Ir::Const(*i as i32, Num::Enum(*en)))),
-            Some(NameRef::Step(..)) => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+            Some(NameRef::Inner(..)) => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+            // Another component's `pub state` or `pub let` (`#biscuit.started`).
+            Some(NameRef::State(c, s)) => {
+                let p = self.elem_of(lx, base)?;
+                self.state_ir(&p, *c, s, e.span).map(RVal::Num)
+            }
+            Some(NameRef::Let(c, n)) => {
+                let p = self.elem_of(lx, base)?;
+                self.let_rval(&p, *c, n, e.span)
+            }
+            // The placement `share` of an element (an item in a reward): known when compiled.
+            Some(NameRef::Native(full)) if full == "Element.share" => {
+                let p = self.elem_of(lx, base)?;
+                match self
+                    .tree
+                    .node(&p)
+                    .and_then(|n| n.attr("share"))
+                    .map(|a| a.value.clone())
+                {
+                    Some(v) => self.value_rval(&v, e.span),
+                    None => Ok(RVal::Const(Value::None)),
+                }
+            }
             Some(NameRef::Property(pid)) => {
                 let v = self
                     .tree
@@ -842,12 +900,6 @@ impl<'a> Compiler<'a> {
                         format!("the property `{}`", self.src(e.span)),
                     )),
                 }
-            }
-            Some(NameRef::Native(full))
-                if full.starts_with("Quest.") || full.starts_with("Step.") =>
-            {
-                let p = self.elem_of(lx, base)?;
-                self.progress_ir(&p, m, e.span).map(RVal::Num)
             }
             Some(NameRef::Native(full)) if full.starts_with("Entity.") => match m {
                 "health" => {
@@ -865,44 +917,57 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// A quest's or step's `done` / `started` / `active` as IR.
-    pub fn progress_ir(&self, node: &Path, field: &str, span: Span) -> Result<Ir, Unsup> {
-        let kind = self.tree.node(node).map(|n| n.kind.clone());
-        let is = |k: &str| kind == Some(Kind::Native(k.into()));
-        let h = |f: &str| Ir::Score(self.names.progress(node, f), Num::Bool);
-        match field {
-            "done" if is("quest") || is("step") => Ok(h("done")),
-            "started" if is("quest") => Ok(h("started")),
-            "active" if is("quest") => Ok(Ir::And(
-                Box::new(h("started")),
-                Box::new(ir::not(h("done"))),
-            )),
-            // Steps are done in order: a step is active while its quest runs, the step before
-            // it is done and it isn't.
-            "active" if is("step") => {
-                let quest = self
-                    .tree
-                    .parent_where(node, |n| n.kind == Kind::Native("quest".into()))
-                    .ok_or_else(|| Unsup::new(span, "`.active` of a step outside a quest"))?;
-                let q = |f: &str| Ir::Score(self.names.progress(&quest, f), Num::Bool);
-                let mut active = Ir::And(
-                    Box::new(Ir::And(
-                        Box::new(q("started")),
-                        Box::new(ir::not(q("done"))),
-                    )),
-                    Box::new(ir::not(h("done"))),
-                );
-                let steps = self.tree.steps(&quest);
-                if let Some(i) = steps.iter().position(|s| s == node)
-                    && i > 0
-                {
-                    let prev = Ir::Score(self.names.progress(&steps[i - 1], "done"), Num::Bool);
-                    active = Ir::And(Box::new(active), Box::new(prev));
-                }
-                Ok(active)
-            }
-            _ => Err(Unsup::new(span, format!("`.{field}` of this element"))),
+    /// The `let` member `name` of component `comp`, read in its instance at `inst`: its
+    /// value, lowered there.
+    pub fn let_rval(
+        &mut self,
+        inst: &Path,
+        comp: CompId,
+        name: &str,
+        span: Span,
+    ) -> Result<RVal, Unsup> {
+        let ck: &'a crate::check::Checked = self.ck;
+        let decl = crate::check::let_decl(ck, comp, name)
+            .ok_or_else(|| Unsup::new(span, format!("the `let` `{name}`")))?;
+        if self.let_depth >= MAX_LET_DEPTH {
+            return Err(Unsup::new(
+                span,
+                format!("the `let` `{name}`, which reads itself"),
+            ));
         }
+        self.let_depth += 1;
+        let lx = Lx {
+            inst,
+            file: ck.env.comp(comp).file,
+            scope: &[],
+            unit: None,
+        };
+        let r = self.lower(&lx, &decl.value);
+        self.let_depth -= 1;
+        r
+    }
+
+    /// Whether the element at `p` is a `t` (`s is step`): its component, or its kind.
+    pub fn is_a(&self, p: &Path, t: Option<&Ty>) -> bool {
+        let Some(Ty::Elem(et)) = t else {
+            return false;
+        };
+        if let Some(c) = et.comp {
+            return self.comp_of(p) == Some(c);
+        }
+        if et.kind == crate::check::types::KindId::ELEMENT {
+            return true;
+        }
+        let env = &self.ck.env;
+        let kind = match self.tree.node(p).map(|n| &n.kind) {
+            Some(Kind::Component { comp, .. }) => Some(env.comp(*comp).kind.clone()),
+            Some(Kind::Vanilla { registry, .. }) => {
+                Some(env.comp(env.vanilla_sig(*registry)).kind.clone())
+            }
+            Some(Kind::Native(n)) => env.native_comp(n).map(|c| env.comp(c).kind.clone()),
+            _ => None,
+        };
+        matches!(kind, Some(Ty::Elem(k)) if k.kind == et.kind)
     }
 
     fn lower_call(
@@ -1023,6 +1088,15 @@ impl<'a> Compiler<'a> {
                             command: cmd::count_entities(&sel),
                         }))))
                     }
+                    // One online player, chosen at runtime (LANGUAGE.md §11).
+                    "Party.random" => match &callee.kind {
+                        ExprKind::Member(base, _)
+                            if matches!(self.lower(lx, base)?, RVal::Party) =>
+                        {
+                            Ok(RVal::Picked(Picked::Random))
+                        }
+                        _ => Err(Unsup::new(e.span, "`random` of this")),
+                    },
                     "Room.random_edge" => {
                         let ExprKind::Member(base, _) = &callee.kind else {
                             return Err(Unsup::new(e.span, "`random_edge` without a room"));
@@ -1209,7 +1283,7 @@ impl<'a> Compiler<'a> {
 
     /// A value expansion computed (an attribute, a param, a property, a state's initial
     /// value) as a runtime value.
-    pub fn value_rval(&self, v: &Value, span: Span) -> Result<RVal, Unsup> {
+    pub fn value_rval(&mut self, v: &Value, span: Span) -> Result<RVal, Unsup> {
         Ok(match v {
             Value::Int(n) => RVal::Num(Ir::Const(*n, Num::Int)),
             Value::Real(x) => RVal::Num(Ir::Const(x.0, Num::Real)),
@@ -1245,8 +1319,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// A residual (a value reading runtime state) as a runtime value.
-    pub fn residual(&self, r: &Residual, span: Span) -> Result<RVal, Unsup> {
-        let num = |s: &Self, r: &Residual| match s.residual(r, span)? {
+    pub fn residual(&mut self, r: &Residual, span: Span) -> Result<RVal, Unsup> {
+        let num = |s: &mut Self, r: &Residual| match s.residual(r, span)? {
             RVal::Num(ir) => Ok(ir),
             _ => Err(Unsup::new(span, format!("`{r}` as a number"))),
         };
@@ -1260,13 +1334,14 @@ impl<'a> Compiler<'a> {
                 self.state_ir(&p, comp, name, span).map(RVal::Num)
             }
             Residual::Via { value, .. } => self.residual(value, span),
+            // Another component's `pub state` or `pub let` (`#biscuit.started`).
             Residual::Member(base, field) => match &**base {
                 Residual::Const(Value::Ref(t)) => {
                     let p = self
                         .tree
                         .target(t)
                         .ok_or_else(|| Unsup::new(span, format!("`{t}` (not placed)")))?;
-                    self.progress_ir(&p, field, span).map(RVal::Num)
+                    self.member_of_elem(&p, field, span)
                 }
                 _ => Err(Unsup::new(span, format!("`{r}`"))),
             },
@@ -1318,7 +1393,23 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The step or quest target of a `Target`, for reads like `#q.step.done`.
+    /// A public member of the component instance at `p`, read from outside: its `pub
+    /// state` or `pub let` `field`.
+    pub fn member_of_elem(&mut self, p: &Path, field: &str, span: Span) -> Result<RVal, Unsup> {
+        let comp = self
+            .comp_of(p)
+            .ok_or_else(|| Unsup::new(span, format!("`.{field}` of this element")))?;
+        let info = self.ck.env.comp(comp);
+        if info.states.contains_key(field) {
+            return self.state_ir(p, comp, field, span).map(RVal::Num);
+        }
+        if info.lets.contains_key(field) {
+            return self.let_rval(p, comp, field, span);
+        }
+        Err(Unsup::new(span, format!("`.{field}` of this element")))
+    }
+
+    /// The element a `Target` names, for reads like `#q.step.completed`.
     pub fn target_path(&self, t: &Target) -> Option<Path> {
         self.tree.target(t)
     }

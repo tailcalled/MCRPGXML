@@ -1,52 +1,58 @@
-<tiny_hollow>  // tiny_hollow · map.rml:56 · component
+<tiny_hollow>  // tiny_hollow · map.rml:59 · component
   state lamp_lit = false  // initial value
-  <map>  // tiny_hollow/map · map.rml:57
+  <map>  // tiny_hollow/map · map.rml:60
     title = "Tiny Hollow"  // written
     style = weathered  // written
     moss = 0.20  // style weathered
     wear = 0.40  // style weathered
-    <quest id="first_light">  // tiny_hollow/map/first_light · map.rml:58
+    <quest id="first_light">  // tiny_hollow/map/first_light · map.rml:61 · component
       title = "First Light"  // written
       main = true  // written
       active = true  // written
-      <step>  // tiny_hollow/map/first_light/step · map.rml:59
-        key = "lamp"  // written
-        done = lamp_lit  // written · reactive: reads state `lamp_lit` of tiny_hollow
-        "Light the lamp in the garden."
-    <garden>  // tiny_hollow/map/garden · map.rml:64 · component
+      children = <1 element>  // children
+      state started = true  // initial value
+      state completed = false  // initial value
+      <record>  // tiny_hollow/map/first_light/record · quests.rml:21
+        <step ref="lamp">  // tiny_hollow/map/first_light/record/lamp · map.rml:62 · component
+          done = lamp_lit  // written · reactive: reads state `lamp_lit` of tiny_hollow
+          children = "Light the lamp in the garden."  // children
+          state active = false  // initial value
+          state completed = false  // initial value
+          <record>  // tiny_hollow/map/first_light/record/lamp/record · quests.rml:162
+    <garden>  // tiny_hollow/map/garden · map.rml:67 · component
       beds = 3  // default · `2~4` picked 3
       children = <3 elements>  // children
       gloom = if lamp_lit { 0.00 } else { 0.80 }  // written · reactive: reads state `lamp_lit` of tiny_hollow
-      <area>  // tiny_hollow/map/garden/area · map.rml:29
+      <area>  // tiny_hollow/map/garden/area · map.rml:32
         length = 22  // written · `20~30` picked 22
-        <hay_block>  // tiny_hollow/map/garden/area/i=0/hay_block · map.rml:31 · vanilla block
-        <hay_block>  // tiny_hollow/map/garden/area/i=1/hay_block · map.rml:31 · vanilla block
-        <hay_block>  // tiny_hollow/map/garden/area/i=2/hay_block · map.rml:31 · vanilla block
-        {% if gloom > 0.50 %}  // reactive: reads state `lamp_lit` of tiny_hollow · tiny_hollow/map/garden/area/if · map.rml:33
-          <cobweb>  // tiny_hollow/map/garden/area/if/case1/cobweb · map.rml:34 · vanilla block
+        <hay_block>  // tiny_hollow/map/garden/area/i=0/hay_block · map.rml:34 · vanilla block
+        <hay_block>  // tiny_hollow/map/garden/area/i=1/hay_block · map.rml:34 · vanilla block
+        <hay_block>  // tiny_hollow/map/garden/area/i=2/hay_block · map.rml:34 · vanilla block
+        {% if gloom > 0.50 %}  // reactive: reads state `lamp_lit` of tiny_hollow · tiny_hollow/map/garden/area/if · map.rml:36
+          <cobweb>  // tiny_hollow/map/garden/area/if/case1/cobweb · map.rml:37 · vanilla block
         {% endif %}
-        <lamp_post>  // tiny_hollow/map/garden/area/lamp_post · map.rml:65 · component; `fn build` runs in the build stage
+        <lamp_post>  // tiny_hollow/map/garden/area/lamp_post · map.rml:68 · component; `fn build` runs in the build stage
           height = 4  // default · `3~5` picked 4
           lit = lamp_lit  // written · reactive: reads state `lamp_lit` of tiny_hollow
           on:use = light  // fn of tiny_hollow
-        <cache>  // tiny_hollow/map/garden/area/cache · map.rml:66 · component
+        <cache>  // tiny_hollow/map/garden/area/cache · map.rml:69 · component
           sealed = true  // written
-          <chest>  // tiny_hollow/map/garden/area/cache/chest · map.rml:43 · vanilla block
+          <chest>  // tiny_hollow/map/garden/area/cache/chest · map.rml:46 · vanilla block
             locked = true  // written
-            loot = "garden_tools"  // forwarded from <cache> at map.rml:66
-        <chest>  // tiny_hollow/map/garden/area/pick/chest · map.rml:73 · vanilla block · from `{% pick %}` at map.rml:68: branch 3 of 3, weight 2 of 4
-    <crossroads>  // tiny_hollow/map/crossroads · map.rml:77 · component
+            loot = "garden_tools"  // forwarded from <cache> at map.rml:69
+        <chest>  // tiny_hollow/map/garden/area/pick/chest · map.rml:76 · vanilla block · from `{% pick %}` at map.rml:71: branch 3 of 3, weight 2 of 4
+    <crossroads>  // tiny_hollow/map/crossroads · map.rml:80 · component
       sign = <1 element>  // slot child
       children = <1 element>  // children
       style = stony  // written
       moss = 0.20  // style stony, from weathered
       palette.stone = "mossy_cobblestone"  // style stony
       wear = 0.60  // style stony
-      <area>  // tiny_hollow/map/crossroads/area · map.rml:48
+      <area>  // tiny_hollow/map/crossroads/area · map.rml:51
         length = 10  // written · `10~15` picked 10
-        <oak_sign>  // tiny_hollow/map/crossroads/area/oak_sign · map.rml:78 · vanilla block
-        <group>  // tiny_hollow/map/crossroads/area/group · map.rml:50
+        <oak_sign>  // tiny_hollow/map/crossroads/area/oak_sign · map.rml:81 · vanilla block
+        <group>  // tiny_hollow/map/crossroads/area/group · map.rml:53
           gloom = 0.30  // written
-          <lamp_post>  // tiny_hollow/map/crossroads/area/group/lamp_post · map.rml:79 · component; `fn build` runs in the build stage
+          <lamp_post>  // tiny_hollow/map/crossroads/area/group/lamp_post · map.rml:82 · component; `fn build` runs in the build stage
             height = 6  // written
             lit = false  // default

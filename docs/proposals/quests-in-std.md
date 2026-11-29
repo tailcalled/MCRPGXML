@@ -1,6 +1,19 @@
-# Proposal: the quest system in the standard library (revision 2)
+# Proposal: the quest system in the standard library (revision 3)
 
-Status: **accepted in principle** (user, 2026-11-29). **The three general features are
+Status: **implemented** (revision 3, below; `std/quests.rml`, docs/SCRIPT.md "Quests",
+LANGUAGE.md decision log 2026-11-29 "quests in std, revision 3"). What stayed native: the
+journal item (its item components, the `consume_item` advancement, keeping one per player) and
+`/trigger quests`, behind one general built-in, the broadcast event `journal` ("a player opened
+their journal"), which std's quests answer by showing the log. They are Minecraft plumbing, not
+quest logic, and every map's journal works the same; a map without an `on journal` handler has
+none. Also native still: the checker's `share` rule for items in a record's `children: [Item]`
+(std can't inspect a child's attributes at compile time yet; BACKLOG). Added on the way, beyond
+revision 3's list (reported for review): `x is T` with narrowing, `for x in list { when ... }`
+members, `pub state` (readable state; `pub let` alone would have needed renamed holders).
+
+Revision 2's history follows.
+
+Status (revision 2): **accepted in principle** (user, 2026-11-29). **The three general features are
 implemented** (records, `when` blocks, `error(..., at:)`: LANGUAGE.md §5 and §9, SCRIPT.md
 "`when` blocks" and "Records at runtime", EXPANSION.md "Errors from library code"). **The port
 itself is not done**: see "Blockers found while implementing" at the end; each needs a

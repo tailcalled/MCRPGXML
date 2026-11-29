@@ -245,6 +245,10 @@ pub struct Instance {
     /// script spawns (`spawn_near(boss, <murk_shade count={2}/>)`) are here too, under
     /// `<instance>/spawn`: their entities are made at runtime.
     pub script_items: Vec<(crate::syntax::ast::NodeId, Instance)>,
+    /// For an element of a markup param placed by a component (`{children}` in its markup):
+    /// that component instance and the param. Runtime code iterates such a param over these
+    /// (`for s in children`, docs/SCRIPT.md, "Records at runtime").
+    pub placed_from: Option<(Path, String)>,
 }
 
 impl Instance {

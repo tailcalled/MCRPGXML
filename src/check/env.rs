@@ -54,6 +54,16 @@ pub struct UserFn {
 pub struct StateInfo {
     pub ty: Ty,
     pub span: Span,
+    /// `pub state`: readable from outside (never assignable there).
+    pub public: bool,
+}
+
+/// A `[pub] let name: T = value;` member: a read-only value computed when read.
+#[derive(Clone, PartialEq, Debug)]
+pub struct LetInfo {
+    pub ty: Ty,
+    pub span: Span,
+    pub public: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -93,6 +103,7 @@ pub struct Comp {
     pub kind: Ty,
     pub declared_kind: Option<Ty>,
     pub states: BTreeMap<String, StateInfo>,
+    pub lets: BTreeMap<String, LetInfo>,
     pub fns: BTreeMap<String, UserFn>,
     pub refs: BTreeMap<String, RefInfo>,
     pub emits: Vec<EmitInfo>,
@@ -216,6 +227,9 @@ pub struct Env {
     pub vanilla: Vec<CompId>,
     pub scopes: Vec<FileScope>,
     pub tests: Vec<CompId>,
+    /// Record types (user components rooted in `<record>`), by file and name, known before
+    /// the components are collected so a param can be typed `[step]` before `step` is.
+    pub record_types: BTreeMap<(FileId, String), CompId>,
 }
 
 impl Env {
@@ -282,6 +296,13 @@ impl Env {
                 v.join(" | ")
             }
             Ty::Elem(e) => match e.comp {
+                // A record type is a type of its own: `step`.
+                Some(c)
+                    if self.comp(c).origin == Origin::User
+                        && self.kinds[e.kind.0 as usize] == "Record" =>
+                {
+                    self.comp(c).name.clone()
+                }
                 Some(c) if self.comp(c).origin == Origin::User => {
                     format!(
                         "{} (<{}>)",
@@ -450,12 +471,46 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // Record types are types (`children: [step]`): their ids, before any is collected
+        // (each component, test and native element below adds one entry, in this order).
+        let mut next = self.env.comps.len() as u32;
+        for f in 0..nfiles {
+            let file = FileId(f as u32);
+            for item in &self.file(file).items {
+                match item {
+                    Item::Component(c) => {
+                        let record = matches!(&c.markup, Some(ast::Node::Element(e)) if e.name.text() == "record");
+                        if record {
+                            self.env
+                                .record_types
+                                .entry((file, c.name.name.clone()))
+                                .or_insert(CompId(next));
+                        }
+                        next += 1;
+                    }
+                    Item::Test(_) => next += 1,
+                    Item::Native(n)
+                        if matches!(n.what, NativeKind::Component | NativeKind::Vanilla) =>
+                    {
+                        next += 1
+                    }
+                    _ => {}
+                }
+            }
+        }
         for f in 0..nfiles {
             let file = FileId(f as u32);
             for (i, item) in self.file(file).items.iter().enumerate() {
                 match item {
                     Item::Component(c) => {
                         let id = self.collect_component(file, i, c);
+                        debug_assert!(
+                            self.env
+                                .record_types
+                                .get(&(file, c.name.name.clone()))
+                                .is_none_or(|r| *r == id),
+                            "record type ids are predicted"
+                        );
                         self.declare(file, &c.name.name, c.name.span, DeclRef::Comp(id));
                     }
                     Item::Test(t) => {
@@ -470,6 +525,7 @@ impl<'a> Checker<'a> {
                             kind: Ty::Unknown,
                             declared_kind: None,
                             states: BTreeMap::new(),
+                            lets: BTreeMap::new(),
                             fns: BTreeMap::new(),
                             refs: BTreeMap::new(),
                             emits: Vec::new(),
@@ -725,6 +781,13 @@ impl<'a> Checker<'a> {
             if let Some(i) = self.env.opaque.iter().position(|o| o == n) {
                 return Ty::Opaque(i as u16);
             }
+            if let Some(c) = self.record_type(file, n) {
+                return Ty::Elem(ElemTy {
+                    kind: self.env.kind_id("Record").unwrap_or(KindId::ELEMENT),
+                    comp: Some(c),
+                    el: None,
+                });
+            }
             match self.lookup_decl(file, n, |d| matches!(d, DeclRef::Enum(_))) {
                 Ok(Some(DeclRef::Enum(e))) => return Ty::Enum(e),
                 Err(c) => {
@@ -766,6 +829,19 @@ impl<'a> Checker<'a> {
         ));
         self.error(d);
         Ty::Error
+    }
+
+    /// The record type `name` as `file` sees it: declared there, or in a file it imports
+    /// (without `as`).
+    pub(super) fn record_type(&self, file: FileId, name: &str) -> Option<CompId> {
+        let key = |f: FileId| (f, name.to_string());
+        if let Some(c) = self.env.record_types.get(&key(file)) {
+            return Some(*c);
+        }
+        self.env.scopes[file.0 as usize]
+            .imports
+            .iter()
+            .find_map(|f| self.env.record_types.get(&key(*f)).copied())
     }
 
     fn params(&mut self, params: &[ast::Param], file: FileId, component: bool) -> Vec<ParamSig> {
@@ -831,6 +907,7 @@ impl<'a> Checker<'a> {
             );
         }
         let mut states = BTreeMap::new();
+        let mut lets = BTreeMap::new();
         let mut fns = BTreeMap::new();
         let mut ons = Vec::new();
         let mut bubbles = Vec::new();
@@ -858,6 +935,21 @@ impl<'a> Checker<'a> {
                         StateInfo {
                             ty,
                             span: s.name.span,
+                            public: s.public,
+                        },
+                    );
+                }
+                Member::Let(l) => {
+                    if self.dup_member(&mut member_names, &l.name) {
+                        continue;
+                    }
+                    let ty = self.resolve_type(&l.ty, file);
+                    lets.insert(
+                        l.name.name.clone(),
+                        LetInfo {
+                            ty,
+                            span: l.name.span,
+                            public: l.public,
                         },
                     );
                 }
@@ -888,7 +980,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 Member::Bubble(b) => bubbles.push((b.event.name.clone(), b.event.span)),
-                Member::When(_) => {}
+                Member::When(_) | Member::For(_) => {}
             }
         }
         if c.markup.is_none() && declared_kind.is_none() {
@@ -908,6 +1000,7 @@ impl<'a> Checker<'a> {
             kind: Ty::Unknown,
             declared_kind,
             states,
+            lets,
             fns,
             refs: BTreeMap::new(),
             emits: Vec::new(),
@@ -931,7 +1024,7 @@ impl<'a> Checker<'a> {
                     format!("`{}` is already declared in this component", name.name),
                 )
                 .label(prev, "first declared here")
-                .note("params, state and functions of a component share one namespace"),
+                .note("params, state, `let`s and functions of a component share one namespace"),
             );
             return true;
         }
@@ -980,6 +1073,7 @@ impl<'a> Checker<'a> {
                     kind: kind.clone(),
                     declared_kind: Some(kind),
                     states: BTreeMap::new(),
+                    lets: BTreeMap::new(),
                     fns: BTreeMap::new(),
                     refs: BTreeMap::new(),
                     emits: Vec::new(),

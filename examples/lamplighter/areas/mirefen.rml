@@ -6,6 +6,7 @@
 import "std/landforms.rml";
 import "std/buildings.rml";
 import "std/places.rml";
+import "std/quests.rml";
 import "../lib/lamplight.rml";
 
 component mirefen() {
@@ -107,8 +108,8 @@ component drowned_lurkers(count: int = 2) {
 component hesper() {
     <witch ref="hesper" name="Hesper" ai={false} invulnerable at="hearth" on:talk={talk}>
         <quest id="lens" title="Through a Glass, Murkily">
-            <step key="caps" done={party.count(glowcap) >= 5}>"Bring Hesper five glowcaps."</step>
-            <step key="hand_in">"Give them to Hesper."</step>
+            <step ref="caps" done={party.count(glowcap) >= 5}>"Bring Hesper five glowcaps."</step>
+            <step ref="hand_in">"Give them to Hesper."</step>
             <reward>
                 <fen_glass share="each"/>
             </reward>

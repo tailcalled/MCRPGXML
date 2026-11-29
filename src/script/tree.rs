@@ -106,7 +106,7 @@ impl<'t> Tree<'t> {
         self.nodes.get(p).copied()
     }
 
-    /// The node a value names (`#id`, a `ref`, a quest step).
+    /// The node a value names (`#id`, a `ref`, `#id.ref`).
     pub fn target(&self, t: &Target) -> Option<Path> {
         match t {
             Target::Id(id) => self.ids.get(id).cloned(),
@@ -114,7 +114,7 @@ impl<'t> Tree<'t> {
                 let owner = Path(owner.split('/').map(String::from).collect());
                 self.refs.get(&(owner, name.clone()))?.first().cloned()
             }
-            Target::Step { quest, key } => self.step(&self.target(quest)?, key),
+            Target::Inner { of, name } => self.inner(&self.target(of)?, name),
         }
     }
 
@@ -126,29 +126,15 @@ impl<'t> Tree<'t> {
             .cloned()
     }
 
-    /// The step with `key` of the quest at `quest`.
-    pub fn step(&self, quest: &Path, key: &str) -> Option<Path> {
-        let q = self.node(quest)?;
-        q.walk()
-            .into_iter()
-            .find(|n| {
-                n.kind == Kind::Native("step".into())
-                    && matches!(n.attr("key").map(|a| &a.value), Some(crate::expand::Value::Text(k)) if k == key)
-            })
-            .map(|n| n.path.clone())
-    }
-
-    /// The steps of the quest at `quest`, in source order (the order they are done in).
-    pub fn steps(&self, quest: &Path) -> Vec<Path> {
-        self.node(quest)
-            .map(|q| {
-                q.walk()
-                    .into_iter()
-                    .filter(|n| n.kind == Kind::Native("step".into()))
-                    .map(|n| n.path.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// The element with `ref="name"` that the author of `of` wrote inside its markup
+    /// (`#biscuit.find`): below `of`, written by `of`'s owner.
+    pub fn inner(&self, of: &Path, name: &str) -> Option<Path> {
+        let owner = &self.node(of)?.owner;
+        self.refs
+            .get(&(owner.clone(), name.to_string()))?
+            .iter()
+            .find(|p| p.0.starts_with(&of.0) && p.0.len() > of.0.len())
+            .cloned()
     }
 
     /// The nearest ancestor of `p` (not `p` itself) that `pred` accepts.

@@ -78,8 +78,9 @@ pub enum Target {
     Id(String),
     /// `ref="lamp"` in the markup of the component instance at `owner`.
     Ref { owner: String, name: String },
-    /// A quest step: `#biscuit.find`.
-    Step { quest: Box<Target>, key: String },
+    /// The element with `ref="find"` the author wrote inside another's markup:
+    /// `#biscuit.find`.
+    Inner { of: Box<Target>, name: String },
 }
 
 impl fmt::Display for Target {
@@ -87,7 +88,7 @@ impl fmt::Display for Target {
         match self {
             Target::Id(i) => write!(f, "#{i}"),
             Target::Ref { name, .. } => write!(f, "{name}"),
-            Target::Step { quest, key } => write!(f, "{quest}.{key}"),
+            Target::Inner { of, name } => write!(f, "{of}.{name}"),
         }
     }
 }
@@ -126,7 +127,7 @@ pub enum Value {
         hi: i32,
         inclusive: bool,
     },
-    /// An element, named by `#id`, `ref` or quest step.
+    /// An element, named by `#id`, `ref` or `#id.ref`.
     Ref(Target),
     /// A value built by a compile-time constructor: `effect("speed", level: 1)`.
     Native {

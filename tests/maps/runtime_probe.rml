@@ -1,10 +1,12 @@
 // A small map for the play-test runtime fixes on the real server: sequential quest steps and
 // `advance()`, the quest journal (its functions and advancement must load; a dropped one vanishes),
 // `choose` (its chat lines, and with CHOICES=dialog its dialog, must load),
-// pickups, written books and items that lost their base item's use:
+// pickups, written books, items that lost their base item's use, and text markup:
 //     scripts/smoke-test.sh --map tests/maps/runtime_probe.rml --call runtime_probe:runtime_probe/ask ...
 // (the full command is in docs/SCRIPT.md, "Testing"). The interpreter test
 // `script::runtime_tests::runtime_probe_runs_like_the_smoke_test_expects` runs the same steps.
+
+import "std/quests.rml";
 
 // An item component on a honey bottle that can't be drunk.
 component probe_oil() {
@@ -22,13 +24,13 @@ component runtime_probe() {
     <map title="Runtime Probe">
         // The second step's condition holds early, but the step isn't active yet.
         <quest id="errand" title="Errand" active>
-            <step key="first">"Do the first thing."</step>
-            <step key="second" done={seconds >= 1}>"Do the second thing."</step>
+            <step ref="one">"Do the first thing."</step>
+            <step ref="two" done={seconds >= 1}>"Do the second thing."</step>
         </quest>
         // Advanced once: its first step is done, the second is the active one.
         <quest id="chores" title="Chores" active>
-            <step key="a">"Sweep."</step>
-            <step key="b">"Mop."</step>
+            <step ref="a">"Sweep."</step>
+            <step ref="b">"Mop."</step>
         </quest>
         <area length={24}>
             <lever on:use={ask}/>
@@ -71,5 +73,14 @@ component runtime_probe() {
 
     fn picked() {
         got += 1;
+    }
+
+    // Text markup and a chosen player: never called, but the server parses every styled
+    // component (bold, hover, each click action) when the functions load.
+    pub fn styled() {
+        party.say("<b>Bold</b> <i><u><s>marks</s></u></i> <hover text='a hint'><url href='https://example.org'>site</url></hover> <copy text='copied'>copy</copy> <suggest command='/trigger quests'>log</suggest> <run command='/trigger quests'>now</run> {seconds}");
+        let p = party.random();
+        p.tell("<gold>You</gold> were picked.");
+        p.actionbar("<red>{seconds}</red>");
     }
 }

@@ -14,6 +14,7 @@ pub mod diag;
 pub mod lexer;
 pub mod loader;
 pub mod parser;
+pub mod rich;
 pub mod source;
 
 pub use diag::Diagnostic;

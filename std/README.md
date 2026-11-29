@@ -10,5 +10,6 @@ features and a few low-level `build` helpers are native (user, 2026-11-29). See 
 | `rooms.rml` | furniture (`bed`, `table`, `counter`, `hearth`...) and room kinds (`bedroom`, `storeroom`, `study`...) |
 | `places.rml` | `village`, `square`, `plaza`, `well`, `bench`, `signpost`, `milestone`, `notice_board`, `gate`...; `tree`, `thicket`, `patch`, `fenced` |
 | `landforms.rml` | compositions of the native landforms: `islet`, `pool`, `beach` |
+| `quests.rml` | `quest`, `step`, `reward` (records; the quest log is shown in the journal: docs/SCRIPT.md, "Quests") |
 
 How they work, and how to write your own building: `docs/STRUCTURES.md`.

@@ -959,3 +959,53 @@ fn rest_param_errors() {
         ["expected `}` after `{..rest`, found `x`"]
     );
 }
+
+#[test]
+fn public_state_let_members_and_for_members() {
+    let f = parse_ok(
+        "component q(children: [step] = []) {
+    <record>{children}</record>
+    pub state started: bool = false;
+    state secret: int = 0;
+    pub let running: bool = started && !done;
+    let half: int = secret / 2;
+    for s in children {
+        when s.ready { advance(); }
+        when s.gone { }
+    }
+    fn advance() { for s in children { let n: int = 1; } }
+}",
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    assert!(matches!(&c.members[0], Member::State(s) if s.public && s.name.name == "started"));
+    assert!(matches!(&c.members[1], Member::State(s) if !s.public));
+    assert!(
+        matches!(&c.members[2], Member::Let(l) if l.public && l.value.sexpr() == "(&& started (! done))")
+    );
+    assert!(matches!(&c.members[3], Member::Let(l) if !l.public));
+    let Member::For(fw) = &c.members[4] else {
+        panic!("{:?}", c.members[4])
+    };
+    assert_eq!(
+        (fw.var.name.as_str(), fw.iter.sexpr()),
+        ("s", "children".to_string())
+    );
+    assert_eq!(fw.whens.len(), 2);
+    // A `for` and a typed `let` inside a function are statements, not members.
+    assert!(matches!(&c.members[5], Member::Fn(f) if f.body.stmts.len() == 1));
+    assert_eq!(whens(&c.members).len(), 2);
+    assert_eq!(
+        errors("component c() { <record/> for s in x { fn f() { } } }")[0],
+        "expected `when` or `}` in a `for` member, found `fn`"
+    );
+}
+
+#[test]
+fn is_tests_a_type_at_the_level_of_comparisons() {
+    assert_eq!(expr("s is step && s.ready"), "(&& (is s step) (. s ready))");
+    assert_eq!(expr("!(x is Item)"), "(! (is x Item))");
+    let (_, d) = expr_with_diags("s is step == true");
+    assert_eq!(d[0].message, "comparisons can't be chained");
+}

@@ -1,0 +1,196 @@
+// std/quests.rml: quests, their steps and rewards (docs/LANGUAGE.md §9 "Quests";
+// docs/SCRIPT.md "Quests"). Written on records, `when` blocks, `pub state` / `pub let`
+// and text markup; the compiler only keeps the journal item and `/trigger quests` (the
+// built-in `journal` event). A map that wants other quests doesn't import this file and
+// writes its own on the same features.
+//
+//     <quest id="biscuit" title="Where's Biscuit?">
+//         <step ref="find">"Find Pip's cat."</step>
+//         <step ref="home" done={#pip.told}>"Bring the news back to Pip."</step>
+//         <reward><emerald count={3} share="each"/></reward>
+//     </quest>
+//
+// From outside: `#biscuit.start()`, `.advance()`, `.complete()`; read `#biscuit.started`,
+// `.completed`, `.running`, and a step's `#biscuit.find.active` and `.completed`.
+
+// A quest: its steps are done one after another (only the first one not completed is
+// active), then it completes and gives its rewards. `main` quests come first in the
+// journal; an `active` one runs from the start (with no "New quest" line).
+component quest(title: text, main: bool = false, active: bool = false,
+                children: [step | reward] = []) {
+    <record>{children}</record>
+
+    // Running since `start()` (or from the start); completed by its last step or
+    // `complete()`.
+    pub state started: bool = active;
+    pub state completed: bool = false;
+    pub let running: bool = started && !completed;
+    pub let is_main: bool = main;
+
+    // Its first step is active once it runs (also on the first load, for an `active` one).
+    when started { begin_steps(); }
+
+    // The active step's `done` holds: that step is done. Checked when what `done` reads
+    // changes (once a second for inventories), and only while the step is active.
+    for s in children {
+        when s is step && s.ready { advance(); }
+    }
+
+    // Starts the quest; nothing if it runs or ran.
+    pub fn start() {
+        if started { return; }
+        party.say("<gold>New quest: </gold>{title}<gray>  (right-click your Quest Journal)</gray>");
+        announce_first();
+        started = true;
+        emit started;
+    }
+
+    // Completes the active step; nothing if the quest isn't running.
+    pub fn advance() {
+        if !started || completed { return; }
+        for s in children {
+            if s is step && s.active {
+                party.say("<gold>[{title}] </gold><green>Done: </green>{s.text}");
+                s.finish();
+                next_step();
+                return;
+            }
+        }
+    }
+
+    // Completes the quest (steps not done stay so) and gives its rewards.
+    pub fn complete() {
+        if completed { return; }
+        for s in children {
+            if s is step && s.active { s.stop(); }
+        }
+        party.say("<gold>Quest complete: </gold>{title}");
+        completed = true;
+        for r in children {
+            if r is reward { r.grant(); }
+        }
+        emit done;
+    }
+
+    // A hint for the party. Not shown yet: text passed to a function isn't supported at
+    // runtime, so a call is left out, with a warning.
+    pub fn hint(line: text) { }
+
+    fn announce_first() {
+        for s in children {
+            if s is step {
+                party.say("<gold>[{title}] </gold><yellow>Next: </yellow>{s.text}");
+                return;
+            }
+        }
+    }
+
+    fn begin_steps() {
+        if completed { return; }
+        for s in children {
+            if s is step && !s.completed {
+                s.begin();
+                return;
+            }
+        }
+    }
+
+    // After a step: the next one is active (it may hold already), or the quest is done.
+    fn next_step() {
+        if completed { return; }
+        for s in children {
+            if s is step && !s.completed {
+                party.say("<gold>[{title}] </gold><yellow>Next: </yellow>{s.text}");
+                s.begin();
+                return;
+            }
+        }
+        complete();
+    }
+
+    // The journal (right-click, or `/trigger quests`): every quest hears it, and the first
+    // in `quest.all` shows the player the whole log.
+    on journal {
+        for q in quest.all {
+            if q == here { show_log(); }
+            return;
+        }
+    }
+
+    fn show_log() {
+        player.tell("<gold>== Quests ==</gold>");
+        if !any_started() { player.tell("<gray>No quests yet.</gray>"); }
+        for q in quest.all {
+            if q.is_main { q.show(player); }
+        }
+        for q in quest.all {
+            if !q.is_main { q.show(player); }
+        }
+    }
+
+    fn any_started() -> bool {
+        for q in quest.all {
+            if q.started { return true; }
+        }
+        return false;
+    }
+
+    // This quest in the log, for `p`: nothing before it starts; its steps done, and the
+    // active one (later steps appear one by one, as "Next:" says).
+    pub fn show(p: Player) {
+        if !started { return; }
+        if completed {
+            p.tell("<green>{title}</green><gray> (complete)</gray>");
+        } else {
+            p.tell("<gold>{title}</gold>");
+        }
+        for s in children {
+            if s is step && s.completed {
+                p.tell("<gray>  [x] {s.text}</gray>");
+            } else if s is step && s.active {
+                p.tell("  [ ] {s.text}");
+            }
+        }
+    }
+}
+
+// One step of a quest: its text, and `done`, the condition that completes it while it is
+// active (usually reading state, `done={lamps_lit >= 2}`, or inventories,
+// `done={party.has(oswins_lantern)}`). A step without `done` is completed by its quest's
+// `advance()`. `completed` stays true even if `done` turns false later.
+component step(done: bool = false, children: text) {
+    <record/>
+
+    pub state active: bool = false;
+    pub state completed: bool = false;
+    pub let text: text = children;
+    // Its quest completes it when this turns true.
+    pub let ready: bool = active && done;
+
+    pub fn begin() { active = true; }
+    pub fn stop() { active = false; }
+    pub fn finish() {
+        active = false;
+        completed = true;
+        emit done;
+    }
+}
+
+// What a quest gives when it completes. Each item says who gets it: `share="each"` (every
+// player gets one) or `share="one"` (the player who completed the quest; a random party
+// member when nobody did, as when a step watching inventories completes it).
+component reward(children: [Item]) {
+    <record>{children}</record>
+
+    pub fn grant() {
+        for item in children {
+            if item.share == Share.each {
+                party.give(item);
+            } else if player != none {
+                player.give(item);
+            } else {
+                party.random().give(item);
+            }
+        }
+    }
+}

@@ -96,9 +96,10 @@ fn all_lines(c: &Compiled) -> Vec<String> {
         .collect()
 }
 
-const PIP: &str = "component m() {
+const PIP: &str = "import \"std/quests.rml\";
+component m() {
     <map title=\"T\">
-        <quest id=\"q\" title=\"Q\"><step key=\"a\">\"A.\"</step></quest>
+        <quest id=\"q\" title=\"Q\"><step ref=\"a\">\"A.\"</step></quest>
         <area length={20}>
             <lever on:use={go}/>
             {% if #q.started %}
@@ -586,31 +587,35 @@ fn give_rejects_an_element_with_params_known_only_at_runtime() {
     );
 }
 
+/// Revision 3 of the quests proposal dropped the `share="one"` lint: with nobody completing the
+/// quest (a step watching inventories, checked by the timer), the reward goes to one random
+/// party member.
 #[test]
-fn share_one_on_a_quest_that_completes_by_itself_is_an_error() {
-    let errs = build_errors(&format!(
-        "component m() {{
+fn share_one_with_nobody_completing_goes_to_a_random_player() {
+    let c = build(&format!(
+        "import \"std/quests.rml\";
+component m() {{
     <map title=\"T\">
         <quest id=\"q\" title=\"Q\" active>
-            <step key=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
+            <step ref=\"a\" done={{party.count(gem) >= 2}}>\"Find two gems.\"</step>
             <reward><gem share=\"one\"/></reward>
         </quest>
-        <area length={{20}}/>
+        <area length={{20}}><lever on:use={{go}}/></area>
     </map>
+    fn go() {{ }}
 }}
 {GEM}"
     ));
-    assert_eq!(errs.len(), 1, "{errs:#?}");
-    let e = &errs[0];
-    assert!(
-        e.contains("`share=\"one\"` needs a player who completed the quest, but this quest can complete by itself"),
-        "{e}"
-    );
-    assert!(e.contains("share=\"each\""), "{e}");
-    assert!(
-        e.contains("<gem share=\"one\"/>"),
-        "points at the reward: {e}"
-    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.join("sam");
+    s.call("m:load", None);
+    s.give(1, "gem", 2);
+    s.run_ticks(20);
+    // The timer completed it, as the server: one gem more, to one player (the interpreter's
+    // `@r` is the first online), none to the other.
+    assert_eq!((s.count(0, "gem"), s.count(1, "gem")), (1, 2));
 }
 
 #[test]

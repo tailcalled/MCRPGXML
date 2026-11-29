@@ -146,3 +146,141 @@ fn the_reactive_probe_runs_its_when_blocks() {
     s.call("reactive_probe:reactive_probe/toggle", None);
     assert_eq!(get(&s, "#reactive_probe.flipped"), Some(1), "still true");
 }
+
+// --- the general features std/quests.rml is built on ------------------------------------------
+
+/// Levers as records in a panel: each pulled lever's `when` (one per element of the panel's
+/// `children`), a `pub let` read from outside, `is`, and a loop over `children`.
+const PANEL: &str = "component pull(children: [Element] = []) {
+    <record>{children}</record>
+    pub state pulled: bool = false;
+    pub let label: text = \"lever\";
+    pub fn flip() { pulled = true; }
+}
+component sign() { <record/> }
+component panel(children: [pull | sign] = []) {
+    <record>{children}</record>
+    pub state lit: int = 0;
+    pub let all_on: bool = lit >= 2;
+    for p in children {
+        when p is pull && p.pulled { lit += 1; }
+    }
+    pub fn flip_all() {
+        for p in children {
+            if p is pull { p.flip(); }
+        }
+    }
+}
+component m() {
+    <map title=\"T\">
+        <area length={20}>
+            <lever on:use={go}/>
+            <panel id=\"board\"><pull ref=\"a\"/><sign/><pull ref=\"b\"/></panel>
+        </area>
+    </map>
+    state done: bool = false;
+    fn go() { #board.a.flip(); }
+    pub fn rest() { #board.flip_all(); done = #board.all_on; }
+}
+";
+
+#[test]
+fn a_for_member_has_one_when_per_element_and_loops_over_children_are_unrolled() {
+    let c = build(PANEL);
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    let get = |s: &Sim, h: &str| s.score(h, "m.state");
+    s.call(&c.report.handlers[0].function.to_string(), Some(0));
+    assert_eq!(
+        get(&s, "#m/map/area/board.lit"),
+        Some(1),
+        "`#board.a`'s `when` ran"
+    );
+    s.call("m:m/rest", Some(0));
+    assert_eq!(get(&s, "#m/map/area/board.lit"), Some(2), "and `b`'s, once");
+    assert_eq!(get(&s, "#m.done"), Some(1), "`#board.all_on`, a `pub let`");
+    // The sign isn't a `pull`: no `when` for it. Blocks are numbered by position in the list.
+    let whens: Vec<String> = c
+        .pack
+        .functions()
+        .map(|(id, _)| id.path.clone())
+        .filter(|p| p.contains("board/when") && p.ends_with(".check"))
+        .collect();
+    assert_eq!(
+        whens,
+        vec![
+            "m/map/area/board/when.e1.check".to_string(),
+            "m/map/area/board/when.e3.check".to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_random_player_kept_in_a_let_and_used_twice_is_tagged() {
+    let c = build(
+        "component m() {
+    <map title=\"T\"><area length={20}><lever on:use={go}/></area></map>
+    fn go() {
+        party.random().tell(\"<b>You</b> were picked.\");
+        let p = party.random();
+        p.give(emerald, 2);
+        p.tell(\"Again.\");
+    }
+}",
+    );
+    let lines: Vec<String> = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .collect();
+    let want = [
+        "execute as @r run tellraw @s [\"\",{\"text\":\"You\",\"bold\":true},\" were picked.\"]",
+        "tag @a remove m.r.m.go.p",
+        "tag @r add m.r.m.go.p",
+        "execute as @a[tag=m.r.m.go.p,limit=1] run give @s[type=minecraft:player] minecraft:emerald 2",
+        "execute as @a[tag=m.r.m.go.p,limit=1] run tellraw @s \"Again.\"",
+    ];
+    for w in want {
+        assert!(lines.iter().any(|l| l == w), "{w} in {lines:#?}");
+    }
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.join("sam");
+    s.call("m:load", None);
+    s.call(&c.report.handlers[0].function.to_string(), Some(1));
+    // The interpreter's `@r` is the first player online.
+    assert_eq!(
+        (
+            s.count(0, "minecraft:emerald"),
+            s.count(1, "minecraft:emerald")
+        ),
+        (2, 0)
+    );
+    assert!(
+        s.said().iter().any(|l| l == "alex: Again."),
+        "{:?}",
+        s.said()
+    );
+    assert!(!s.said().iter().any(|l| l.starts_with("sam:")));
+}
+
+#[test]
+fn text_markup_becomes_styled_text_components() {
+    let c = build(
+        "component m() {
+    <map title=\"T\"><area length={20}><lever on:use={go}/></area></map>
+    state n: int = 4;
+    fn go() {
+        party.say(\"<gold>[{n}]</gold> <i><hover text='a hint'>look</hover></i> <url href='https://example.org'>site</url> 1 << 2\");
+    }
+}",
+    );
+    let lines: Vec<String> = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .collect();
+    let want = "tellraw @a [\"\",{\"text\":\"[\",\"color\":\"gold\"},{\"score\":{\"name\":\"#m.n\",\"objective\":\"m.state\"},\"color\":\"gold\"},{\"text\":\"]\",\"color\":\"gold\"},\" \",{\"text\":\"look\",\"italic\":true,\"hover_event\":{\"action\":\"show_text\",\"value\":\"a hint\"}},\" \",{\"text\":\"site\",\"click_event\":{\"action\":\"open_url\",\"url\":\"https://example.org\"}},\" 1 < 2\"]";
+    assert!(lines.iter().any(|l| l == want), "{lines:#?}");
+}

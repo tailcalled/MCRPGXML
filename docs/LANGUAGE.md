@@ -89,7 +89,8 @@ the type out when it is obvious from the value (as in Rust).
 | Minecraft ids: `Block`, `ItemType`, `EntityType`, `Sound`, `Particle` | String literals checked against the 26.3 registries: `"soul_lantern"`, `"lantern[hanging=true]"`. An `ItemType` is written as a bare name instead, the same for vanilla items and item components: `p.count(emerald)`, `player.holds(oswins_lantern)`. |
 | enums | `enum Ending { beacon, bell }`; written `Ending.bell`, or as a string literal `"bell"` where the type is known |
 | `[T]`, `T?`, `A \| B` | Lists, optionals (`none`), unions |
-| Element kinds | `Map`, `Area`, `Site`, `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Quest`, ... |
+| Element kinds | `Map`, `Area`, `Site`, `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Record`, ... |
+| Record types | a component rooted in `<record>` is a type named after it (§5): `children: [step \| reward]`, `x is step` |
 
 **Optional values** (`T?`): a value that may be none (`by` in a `hurt` handler, a param
 declared `key: ItemType? = none`, `player` where nobody caused the event). Reading through
@@ -101,6 +102,32 @@ optional). `x ?? d` is `x`, or `d` when it is none: `by.health ?? 0`. After a ch
 counts as present: `if by != none { by.wake(); }`, `if by == none { return; }`, and `if
 by.alive { ... }` (a `bool?` read as a condition counts none as false). Passing an optional
 where it isn't accepted is an error listing the three ways: `x?`, `x ?? d`, or check it first.
+
+**Text markup** (user, quests-in-std revision 3): text takes a small, strict set of inline
+tags, compiled to styled chat components: `party.say("<gold>[{title}]</gold> <green>Done:</green>
+{step}")`.
+
+| Tag | Effect |
+|---|---|
+| `<gold>`, `<red>`, `<gray>`... | a colour: Minecraft's sixteen named colours (`black dark_blue dark_green dark_aqua dark_red dark_purple gold gray dark_gray blue green aqua red light_purple yellow white`) |
+| `<b>` `<i>` `<u>` `<s>` | bold, italic, underlined, struck through |
+| `<hover text='...'>` | shows the text when the pointer is over it |
+| `<url href='...'>` | a click opens the web page (the game asks first) |
+| `<copy text='...'>` | a click copies the text |
+| `<suggest command='...'>` | a click puts the command in the chat box |
+| `<run command='...'>` | a click runs the command as the player (only `/trigger` works for players who aren't operators) |
+
+Tags nest and close in order (`</gold>`) inside the string that opens them; attribute values are
+plain text in single quotes; a literal `<` is `<<`. Anything else (an unknown tag, one never
+closed) is an error at the string. Text interpolated from a value keeps its own tags, and what
+is open carries over it (`<gold>{n}</gold>` shows the number in gold). It applies where text is
+shown in chat, titles and the action bar (not yet in item names, signs and books, where tags
+show as written). `command("...")` is a raw command, never markup.
+
+**`x is T`** tests what an element is: its record type or component (`s is step`), or its kind
+(`x is Item`). Like `x != none`, it narrows: after `if s is step` (and on the right of `&&`)
+`s` is a `step`, so `s.ready` is allowed. In runtime code over elements known when the map is
+compiled (`for s in children`), it is decided then.
 
 **String literals adapt to the expected type**: where an enum, block, entity type, sound or
 particle is expected, a string literal is checked as one. Items are the exception: where an
@@ -185,7 +212,7 @@ A component may also state it when its root is a vanilla name that is both a blo
   `for` runs at compile time. An `if` whose condition reads runtime state is **reactive** (§9):
   `{% if #biscuit.started %}<cat .../>{% endif %}` makes the cat appear when the quest starts.
   That replaces a separate `when` attribute.
-- `ref="name"` names an element for this component's script. `id="name"` names it for other components, in this file and files that import it (§7).
+- `ref="name"` names an element for this component's script. `id="name"` names it for other components, in this file and files that import it (§7). `#id.name` is the element with `ref="name"` the author wrote inside `#id`'s markup (`#biscuit.find`, §7).
 
 ## 5. Declarations
 
@@ -203,16 +230,19 @@ Component members, after the markup:
 | Member | Meaning |
 |---|---|
 | `state x: T = v;` | per-instance runtime state, shared by the whole party |
+| `pub state x: T = v;` | state that other components may read (`#biscuit.started`), never assign |
+| `pub let x: T = value;` | a read-only value computed from params and state each time it is read: `pub let running: bool = started && !completed;`, read from outside without parens (`#q.running`); without `pub`, for the component's own use |
 | `fn f(args) -> T { }` | a private function (handlers are just functions) |
 | `pub fn f(args) { }` | callable from outside: `lighthouse.light_beacon()`, `#oswins_chest.unlock()` |
 | `on event { }` | handles an event arriving at this component's markup from inside (§9) |
 | `when value { }` | runs each time `value` (usually reading runtime state) turns true (§9) |
+| `for x in list { when ... { } }` | one set of `when` blocks per element of a list known when the map is compiled (`children`, `T.all`): `for s in children { when s is step && s.ready { advance(); } }` |
 | `bubble event;` | lets an event from inside pass out of this component (§9) |
 | `fn build(box: Box) { }` | compile-time block generation (§10) |
 
 Params with defaults are optional. Defaults may be random (`height: int = 3~5`): one pick per placed instance.
 
-**Records** (docs/proposals/quests-in-std.md revision 2). `<record>` is a native element for
+**Records** (docs/proposals/quests-in-std.md revisions 2 and 3). `<record>` is a native element for
 data the map keeps rather than a thing in the world: it is accepted **anywhere** an element is
 (in an area, an entity, another record) and takes no space. A component whose root is a
 `<record>` defines a **record type** named after itself, the way an item component defines an
@@ -230,8 +260,13 @@ fn read_all() { for x in note.all { x.mark(); } }
 `note.all` lists every `note` record in the map, in source order (one written once but placed
 several times, in a `{% for %}`, in tree order). It is known once the whole map is expanded, so
 it is used in runtime code (a `for` over it is unrolled at compile time); in compile-time code
-(markup, defaults) it is an error. A record type's only member is `all`. Not yet: a record
-knowing its parent record (how to type `parent` is an open question).
+(markup, defaults) it is an error. A record type's only member is `all`. A record type is
+also a **type**: a component says which records it holds (`component quest(...,
+children: [step | reward] = [])`), and a child of another kind or record type is an error at
+its tag (elsewhere a record still goes anywhere). Runtime code loops over such a list
+(`for s in children { if s is step { s.begin(); } }`, unrolled when compiled) and calls the
+records' `pub fn`s: a record doesn't know its parent (no `.parent`, revision 3); the parent
+drives it. The standard library's quests are records (`std/quests.rml`).
 
 **Errors from library code.** `error(message, at: value, notes: [...])` and `warning(...)`,
 called in compile-time code (markup `{...}` and `{% %}`, defaults, compile-time functions),
@@ -345,6 +380,11 @@ everything below it. (`.` separates property namespaces; `:` separates import na
   (the main quest is `<main_quest>` in `lib/quests.rml`). A component that sets an `id` inside
   itself can be placed only once. Quests that other components talk about get ids (`#biscuit`);
   steps are reached through them (`#biscuit.find.active`).
+- **`#id.name` follows the markup the author wrote** (revision 3): after the component's public
+  members (`pub fn`, `pub state`, `pub let`), it is the element with `ref="name"` written inside
+  `<quest id="biscuit"> ... </quest>` by its author (at any depth), named in the author's scope.
+  What a component builds in its own markup stays hidden. (The ref is also the author's own:
+  `find.active` works in the component that wrote it.)
 - **An id names something only in a world that places it.** Every `#id` the map (or anything
   placed in it) uses must be placed in the map. A test world may place a component that uses an
   id the test doesn't place: that is a warning (place the declaring component too, as
@@ -429,8 +469,11 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   `spawn_near`s is a runtime loop.
 - **Events**: elements fire `talk`, `use`, `enter`, `leave`, `spawn`, `hurt`, `death`, `tick`
   (period set by `tick={1s}`), and a `<pickup>` fires `pickup` when taken (it bubbles like an
-  `emit`); quests and steps fire `started`, `done`. `start` is broadcast to
-  every component with an `on start`. Custom events: `emit name(value);`.
+  `emit`); std's quests emit `started` and `done`, its steps `done`. `start` is broadcast to
+  every component with an `on start` (once per world); **`journal`** to every component with an
+  `on journal`, as the player who opened their journal (right-clicked the journal item every
+  player keeps, or ran `/trigger quests`; it exists only in a map with such a handler: std's
+  quests show the quest log there). Custom events: `emit name(value);`.
 - **An explicit `emit` always leaves its component**: it arrives at the element where the component
   was placed, in the parent component's markup (`<wayshrine on:lit={cleanse}/>`), and bubbles up
   through that markup.
@@ -440,7 +483,7 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   through the component that wrote them, not the one hosting the slot.
 - **Reactive attributes**: if an attribute expression reads runtime state
   (`gloom={if cleansed { 0.0 } else { 1.0 }}`, `lit={burning}`, `flooded={!drained}`,
-  `locked={!#the_road_dark.lantern.done}`, a step's `done={...}`), or an `{% if %}` condition
+  `locked={!#the_road_dark.lantern.completed}`, a step's `done={...}`), or an `{% if %}` condition
   does (`{% if gloom > 0.5 %}<spawner>...{% endif %}`), the compiler builds the subtree
   once per possible value and swaps blocks or entities when the state changes. Limits:
   - only state with a few values (bools, enums, small int ranges) can drive it;
@@ -497,7 +540,8 @@ Operators: `+ - * / %`, `== != < <= > >=`, `! && ||`, `~`, `|`, and for optional
 
 Context values: `here` (this component's position or main mark), `player` (the player who
 caused the current event: who clicked, entered or picked up; for `hurt`/`death` the attacker
-if it is a player, else nobody; nobody for `tick`, `spawn`, `start`), `party` (everyone).
+if it is a player, else nobody; nobody for `tick`, `spawn`, `start`), `party` (everyone),
+`party.random()` (one online player, chosen when used; a `let` of it chooses once).
 Where it may be nobody, `player` is a `Player?` (§3): in those handlers, and after a wait (the
 player may have left), so an action is written `player?.give(x)` or after `if player != none`.
 Inside a `pub fn` and a custom event's handler the caller is unknown, so `player` is optional
@@ -518,9 +562,9 @@ The party shares one world state; inventories, positions and health are per play
   fewer than `n`, nothing is taken. (Runtime details: docs/SCRIPT.md, "Items".)
 - Rewards and drops say per item who gets them, always (no default): `share="each"` (everyone
   gets a copy) or `share="one"` (only the player who finished the quest; for a drop, a single
-  item). A
-  `share="one"` reward on a quest that can finish by itself (a step that watches inventories) is
-  an error: nobody "did it".
+  item). A `share="one"` reward on a quest that completed with no player (a step watching
+  inventories, checked by a timer) goes to one random party member (revision 3).
+- `player.tell(text)`: a chat line for that player only (`party.say` is for everyone).
 - `player.give(x)`, `party.give(x, n)`: `x` is an item type (`lamp_oil`) or an item element built
   when the map is compiled (`<journal_page n={3}/>`).
 - `party.size()`: how many players are online (`party.near(x, r).size()`: how many are near
@@ -934,3 +978,16 @@ revision 2): `<record>` and record types (`T.all`, §5), `when` blocks (§9), co
 `error(msg, at: value)` / `warning(...)` reporting where the user wrote the value (§5).
 **The port of the quest system itself is not done**: keeping every quest test unchanged needs
 language decisions first (docs/proposals/quests-in-std.md, "Blockers found while implementing").
+
+2026-11-29, quests in std, revision 3 (user; **applied**, docs/proposals/quests-in-std.md):
+`<quest>`, `<step>` and `<reward>` are std code (`std/quests.rml`), imported like any library,
+on general features: `pub state` / `pub let` read from outside without parens (§5); `#id.name`
+reaching the author's `ref` inside `#id`'s markup, never a component's own elements (§7); text
+markup (§3); `player.tell(text)` and `party.random()` (§10, §11); record types as types
+(`children: [step | reward]`, §5); plus, found necessary while porting (implementer's choices,
+reported for review): `x is T` with narrowing (§3), `for x in list { when ... }` members (§5),
+and the broadcast `journal` event (§9) behind which the journal item and `/trigger quests` stay
+native. A step's latched progress flag is `completed` (its `done={...}` stays the condition), and
+so is the quest's (`#q.completed`, for one name); a quest's "running" is `#q.running` (its param
+`active` means "running from the start"). Steps use `ref` instead of `key`. The `share="one"`
+lint is dropped: with no completing player the reward goes to a random party member.

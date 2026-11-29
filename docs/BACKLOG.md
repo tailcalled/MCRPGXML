@@ -15,7 +15,12 @@ it came from. Remove items when they're done (the commit message says so).
 - `lock_doors()`/`unlock_doors()` (needs door positions from structures v2), `cutscene`, fades.
 
 ## Checker + script compiler
-- **Quests in std: the port**, per `docs/proposals/quests-in-std.md` revision 3 (decided).
+- Text markup in item names, lore, signs, books and `choose` option labels (only chat, titles
+  and the action bar style it now; elsewhere tags show as written). Item names are text
+  components already, so this is the version layer writing the same styled parts there.
+- Compile-time inspection of a child element (its tag, its placement attributes) so a library
+  can check its children itself: the `share` rule for std's `<reward>` is still the checker's
+  (CHECKER.md, "`share` is required").
 
 ## Structures
 - From structures v2's report: round towers often get ladders; no dormers; the `hall` vs `hill`

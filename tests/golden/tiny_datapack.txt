@@ -39,18 +39,26 @@ scoreboard objectives add tiny_hollow.state dummy
 scoreboard players set #loaded tiny_hollow.state 1
 # Runtime scripts (docs/SCRIPT.md): function variables and temporaries.
 scoreboard objectives add tiny_hollow.var dummy
-# The quest log (docs/SCRIPT.md, "Quests"): the journal and /trigger quests.
+# Component state: set on first load only, so /reload keeps the game going.
+# state lamp_lit (map.rml:86)
+execute unless score #tiny_hollow.lamp_lit tiny_hollow.state = #tiny_hollow.lamp_lit tiny_hollow.state run scoreboard players set #tiny_hollow.lamp_lit tiny_hollow.state 0
+# state started (quests.rml:25)
+execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state = #tiny_hollow/map/first_light.started tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.started tiny_hollow.state 1
+# state completed (quests.rml:26)
+execute unless score #tiny_hollow/map/first_light.completed tiny_hollow.state = #tiny_hollow/map/first_light.completed tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.completed tiny_hollow.state 0
+# state active (quests.rml:164)
+execute unless score #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state = #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state 0
+# state completed (quests.rml:165)
+execute unless score #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state = #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state 0
+# The journal (docs/SCRIPT.md, "Quests"): the item and /trigger quests.
 scoreboard objectives add quests trigger "Quests"
 # The quest journal: every player keeps one (checked once a second).
 schedule function tiny_hollow:quests/journal/keep 20t replace
-# Component state: set on first load only, so /reload keeps the game going.
-# state lamp_lit (map.rml:83)
-execute unless score #tiny_hollow.lamp_lit tiny_hollow.state = #tiny_hollow.lamp_lit tiny_hollow.state run scoreboard players set #tiny_hollow.lamp_lit tiny_hollow.state 0
-# Quest progress (set on first load only), then complete what already holds.
-execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state = #tiny_hollow/map/first_light.started tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.started tiny_hollow.state 1
-execute unless score #tiny_hollow/map/first_light.done tiny_hollow.state = #tiny_hollow/map/first_light.done tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.done tiny_hollow.state 0
-execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state = #tiny_hollow/map/first_light/step.done tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light/step.done tiny_hollow.state 0
-function tiny_hollow:tiny_hollow/map/first_light.check
+# `when` blocks (docs/SCRIPT.md): the last value of each (first load only), then each check once.
+execute unless score #tiny_hollow/map/first_light.when tiny_hollow.state = #tiny_hollow/map/first_light.when tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.when tiny_hollow.state 0
+execute unless score #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state = #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state 0
+function tiny_hollow:tiny_hollow/map/first_light/when.check
+function tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check
 # Reactive `{% if %}`s and builds: the case or variant shown (set on first load only), then any change.
 execute unless score #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state = #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state run scoreboard players set #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state 0
 function tiny_hollow:tiny_hollow/map/garden/area/if.update
@@ -84,14 +92,9 @@ advancement revoke @s only tiny_hollow:quests/journal
 function tiny_hollow:quests/show
 return 1
 === data/tiny_hollow/function/quests/show.mcfunction
-# As a player who used their journal or /trigger quests: their quests in chat.
+# As a player who opened their journal (right-click, or /trigger quests): every `on journal`.
 scoreboard players set @s quests 0
-tellraw @s ["",{"text":"== Quests ==","color":"gold"}]
-execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run tellraw @s ["",{"text":"No quests yet.","color":"gray"}]
-execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run tellraw @s ["",{"text":"First Light","color":"green"},{"text":" (complete)","color":"gray"}]
-execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run tellraw @s ["",{"text":"First Light","color":"gold"}]
-execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run tellraw @s ["",{"text":"  [x] Light the lamp in the garden.","color":"gray"}]
-execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run tellraw @s "  [ ] Light the lamp in the garden."
+function tiny_hollow:tiny_hollow/map/first_light/on.journal
 return 1
 === data/tiny_hollow/function/sys/reactive/retry.mcfunction
 # Reactive `{% if %}`s and builds whose entities or blocks wait for their chunks to load.
@@ -101,58 +104,349 @@ return 1
 === data/tiny_hollow/function/tick.mcfunction
 # Runs every tick (#minecraft:tick). Cheap: one selector over online players.
 execute as @a[tag=!tiny_hollow.placed] run function tiny_hollow:player/place
-# `/trigger quests`: every player may run it; it shows them their quests.
+# `/trigger quests`: every player may run it; it opens their journal.
 scoreboard players enable @a quests
 execute as @a[scores={quests=1..}] run function tiny_hollow:quests/show
 # The quest journal: a used one (spent, in a hand) becomes a full one again.
 execute as @a if items entity @s weapon.* *[minecraft:custom_data~{rml:{journal:1b,spent:1b}}] run function tiny_hollow:quests/journal/restore
 === data/tiny_hollow/function/tiny_hollow/light.mcfunction
-# fn light (map.rml:85) of <tiny_hollow>
-# lamp_lit = true;  (map.rml:86)
+# fn light (map.rml:88) of <tiny_hollow>
+# lamp_lit = true;  (map.rml:89)
 scoreboard players set #tiny_hollow.lamp_lit tiny_hollow.state 1
-function tiny_hollow:tiny_hollow/map/first_light.check
+function tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check
 function tiny_hollow:tiny_hollow/map/garden/area/if.update
 function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.update
-# party.say("The lamp catches.");  (map.rml:87)
+# party.say("The lamp catches.");  (map.rml:90)
 tellraw @a "The lamp catches."
 return 1
-=== data/tiny_hollow/function/tiny_hollow/map/first_light.advance.mcfunction
-# Quest "First Light": `advance()` completes the active step (nothing if it isn't running).
-execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return 0
-execute if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run return 0
-execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/step.complete
-return 0
-=== data/tiny_hollow/function/tiny_hollow/map/first_light.check.mcfunction
-# Quest "First Light" (map.rml:58): complete the active step if its `done` holds; the quest once all are.
-# Called after every assignment to state a step reads. Steps are done in order: only the active one is checked.
-execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return 1
-execute if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run return 1
-# step "Light the lamp in the garden."
-execute unless score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/first_light/step.complete
-# The last step is done: so is the quest.
-execute if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/first_light.complete
-return 1
-=== data/tiny_hollow/function/tiny_hollow/map/first_light.complete.mcfunction
-# Quest "First Light" is complete (its last step, or `complete()`; steps not done stay so).
-execute if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1 run return 1
-scoreboard players set #tiny_hollow/map/first_light.done tiny_hollow.state 1
-tellraw @a ["",{"text":"Quest complete: ","color":"gold"},"First Light"]
-return 1
-=== data/tiny_hollow/function/tiny_hollow/map/first_light.start.mcfunction
-# Quest "First Light" starts (quest.start()).
-execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return 1
-scoreboard players set #tiny_hollow/map/first_light.started tiny_hollow.state 1
-tellraw @a ["",{"text":"New quest: ","color":"gold"},"First Light",{"text":"  (right-click your Quest Journal)","color":"gray"}]
-tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Next: ","color":"yellow"},"Light the lamp in the garden."]
-function tiny_hollow:tiny_hollow/map/first_light.check
-return 1
-=== data/tiny_hollow/function/tiny_hollow/map/first_light/step.complete.mcfunction
-# Quest "First Light": the step "Light the lamp in the garden." is done (from its check or `advance()`).
-execute if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1 run return 1
-scoreboard players set #tiny_hollow/map/first_light/step.done tiny_hollow.state 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/advance.body1.mcfunction
+# fn advance (quests.rml:49): `for s in children` at tiny_hollow/map/first_light/record/lamp.
+# if s is step && s.active { ...  (quests.rml:52)
+execute if score #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/advance.if1
+return run function tiny_hollow:tiny_hollow/map/first_light/advance.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/advance.if1.mcfunction
+# fn advance (quests.rml:49): a branch of an `if`.
+# party.say("<gold>[{title}] </gold><green>Done: </green>{s.text}");  (quests.rml:53)
 tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Done: ","color":"green"},"Light the lamp in the garden."]
-# The next step may already hold; the quest may be done.
-function tiny_hollow:tiny_hollow/map/first_light.check
+# s.finish();  (quests.rml:54)
+function tiny_hollow:tiny_hollow/map/first_light/record/lamp/finish
+# next_step();  (quests.rml:55)
+function tiny_hollow:tiny_hollow/map/first_light/next_step
+# return;  (quests.rml:56)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/advance.if2.mcfunction
+# fn advance (quests.rml:49): a branch of an `if`.
+# return;  (quests.rml:50)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/advance.k1.mcfunction
+# fn advance (quests.rml:49) continues here (after the `if`).
+# for s in children { ...  (quests.rml:51)
+return run function tiny_hollow:tiny_hollow/map/first_light/advance.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/advance.mcfunction
+# fn advance (quests.rml:49) of <tiny_hollow/map/first_light>
+# if !started || completed { return; }  (quests.rml:50)
+scoreboard players set #t0 tiny_hollow.var 0
+execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run scoreboard players set #t0 tiny_hollow.var 1
+execute if score #tiny_hollow/map/first_light.completed tiny_hollow.state matches 1 run scoreboard players set #t0 tiny_hollow.var 1
+execute if score #t0 tiny_hollow.var matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/advance.if2
+return run function tiny_hollow:tiny_hollow/map/first_light/advance.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/advance.next1.mcfunction
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/announce_first.body1.mcfunction
+# fn announce_first (quests.rml:79): `for s in children` at tiny_hollow/map/first_light/record/lamp.
+# if s is step { ...  (quests.rml:81)
+# party.say("<gold>[{title}] </gold><yellow>Next: </yellow>{s.text}");  (quests.rml:82)
+tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Next: ","color":"yellow"},"Light the lamp in the garden."]
+# return;  (quests.rml:83)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/announce_first.mcfunction
+# fn announce_first (quests.rml:79) of <tiny_hollow/map/first_light>
+# for s in children { ...  (quests.rml:80)
+return run function tiny_hollow:tiny_hollow/map/first_light/announce_first.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/announce_first.next1.mcfunction
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/any_started.body1.mcfunction
+# fn any_started (quests.rml:131): `for q in quest.all` at tiny_hollow/map/first_light.
+# if q.started { return true; }  (quests.rml:133)
+execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/any_started.if1
+return run function tiny_hollow:tiny_hollow/map/first_light/any_started.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/any_started.if1.mcfunction
+# fn any_started (quests.rml:131): a branch of an `if`.
+# return true;  (quests.rml:133)
+scoreboard players set #tiny_hollow/map/first_light/any_started.ret tiny_hollow.var 1
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/any_started.mcfunction
+# fn any_started (quests.rml:131) of <tiny_hollow/map/first_light>
+# for q in quest.all { ...  (quests.rml:132)
+return run function tiny_hollow:tiny_hollow/map/first_light/any_started.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/any_started.next1.mcfunction
+# return false;  (quests.rml:135)
+scoreboard players set #tiny_hollow/map/first_light/any_started.ret tiny_hollow.var 0
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/begin_steps.body1.mcfunction
+# fn begin_steps (quests.rml:88): `for s in children` at tiny_hollow/map/first_light/record/lamp.
+# if s is step && !s.completed { ...  (quests.rml:91)
+execute unless score #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/begin_steps.if1
+return run function tiny_hollow:tiny_hollow/map/first_light/begin_steps.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/begin_steps.if1.mcfunction
+# fn begin_steps (quests.rml:88): a branch of an `if`.
+# s.begin();  (quests.rml:92)
+function tiny_hollow:tiny_hollow/map/first_light/record/lamp/begin
+# return;  (quests.rml:93)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/begin_steps.if2.mcfunction
+# fn begin_steps (quests.rml:88): a branch of an `if`.
+# return;  (quests.rml:89)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/begin_steps.k1.mcfunction
+# fn begin_steps (quests.rml:88) continues here (after the `if`).
+# for s in children { ...  (quests.rml:90)
+return run function tiny_hollow:tiny_hollow/map/first_light/begin_steps.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/begin_steps.mcfunction
+# fn begin_steps (quests.rml:88) of <tiny_hollow/map/first_light>
+# if completed { return; }  (quests.rml:89)
+execute if score #tiny_hollow/map/first_light.completed tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/begin_steps.if2
+return run function tiny_hollow:tiny_hollow/map/first_light/begin_steps.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/begin_steps.next1.mcfunction
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/complete.body1.mcfunction
+# fn complete (quests.rml:62): `for r in children` at tiny_hollow/map/first_light/record/lamp.
+# if r is reward { r.grant(); }  (quests.rml:70)
+return run function tiny_hollow:tiny_hollow/map/first_light/complete.next2
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/complete.body2.mcfunction
+# fn complete (quests.rml:62): `for s in children` at tiny_hollow/map/first_light/record/lamp.
+# if s is step && s.active { s.stop(); }  (quests.rml:65)
+execute if score #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/complete.if1
+return run function tiny_hollow:tiny_hollow/map/first_light/complete.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/complete.if1.mcfunction
+# fn complete (quests.rml:62): a branch of an `if`.
+# s.stop();  (quests.rml:65)
+function tiny_hollow:tiny_hollow/map/first_light/record/lamp/stop
+return run function tiny_hollow:tiny_hollow/map/first_light/complete.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/complete.if2.mcfunction
+# fn complete (quests.rml:62): a branch of an `if`.
+# return;  (quests.rml:63)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/complete.k1.mcfunction
+# fn complete (quests.rml:62) continues here (after the `if`).
+# for s in children { ...  (quests.rml:64)
+return run function tiny_hollow:tiny_hollow/map/first_light/complete.body2
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/complete.mcfunction
+# fn complete (quests.rml:62) of <tiny_hollow/map/first_light>
+# if completed { return; }  (quests.rml:63)
+execute if score #tiny_hollow/map/first_light.completed tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/complete.if2
+return run function tiny_hollow:tiny_hollow/map/first_light/complete.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/complete.next1.mcfunction
+# party.say("<gold>Quest complete: </gold>{title}");  (quests.rml:67)
+tellraw @a ["",{"text":"Quest complete: ","color":"gold"},"First Light"]
+# completed = true;  (quests.rml:68)
+scoreboard players set #tiny_hollow/map/first_light.completed tiny_hollow.state 1
+# for r in children { ...  (quests.rml:69)
+return run function tiny_hollow:tiny_hollow/map/first_light/complete.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/complete.next2.mcfunction
+# emit done;  (quests.rml:72)
+# (nothing handles `done` here)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/hint.mcfunction
+# fn hint (quests.rml:77) of <tiny_hollow/map/first_light>
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/next_step.body1.mcfunction
+# fn next_step (quests.rml:99): `for s in children` at tiny_hollow/map/first_light/record/lamp.
+# if s is step && !s.completed { ...  (quests.rml:102)
+execute unless score #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/next_step.if1
+return run function tiny_hollow:tiny_hollow/map/first_light/next_step.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/next_step.if1.mcfunction
+# fn next_step (quests.rml:99): a branch of an `if`.
+# party.say("<gold>[{title}] </gold><yellow>Next: </yellow>{s.text}");  (quests.rml:103)
+tellraw @a ["",{"text":"[First Light] ","color":"gold"},{"text":"Next: ","color":"yellow"},"Light the lamp in the garden."]
+# s.begin();  (quests.rml:104)
+function tiny_hollow:tiny_hollow/map/first_light/record/lamp/begin
+# return;  (quests.rml:105)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/next_step.if2.mcfunction
+# fn next_step (quests.rml:99): a branch of an `if`.
+# return;  (quests.rml:100)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/next_step.k1.mcfunction
+# fn next_step (quests.rml:99) continues here (after the `if`).
+# for s in children { ...  (quests.rml:101)
+return run function tiny_hollow:tiny_hollow/map/first_light/next_step.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/next_step.mcfunction
+# fn next_step (quests.rml:99) of <tiny_hollow/map/first_light>
+# if completed { return; }  (quests.rml:100)
+execute if score #tiny_hollow/map/first_light.completed tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/next_step.if2
+return run function tiny_hollow:tiny_hollow/map/first_light/next_step.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/next_step.next1.mcfunction
+# complete();  (quests.rml:108)
+function tiny_hollow:tiny_hollow/map/first_light/complete
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/on.journal.body1.mcfunction
+# on journal (quests.rml:113): `for q in quest.all` at tiny_hollow/map/first_light.
+# if q == here { show_log(); }  (quests.rml:115)
+# show_log();  (quests.rml:115)
+function tiny_hollow:tiny_hollow/map/first_light/show_log
+return run function tiny_hollow:tiny_hollow/map/first_light/on.journal.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/on.journal.k1.mcfunction
+# on journal (quests.rml:113) continues here (after the `if`).
+# return;  (quests.rml:116)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/on.journal.mcfunction
+# on journal (quests.rml:113) of <tiny_hollow/map/first_light>
+# for q in quest.all { ...  (quests.rml:114)
+return run function tiny_hollow:tiny_hollow/map/first_light/on.journal.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/on.journal.next1.mcfunction
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/record/lamp/begin.mcfunction
+# fn begin (quests.rml:170) of <tiny_hollow/map/first_light/record/lamp>
+# active = true;  (quests.rml:170)
+scoreboard players set #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state 1
+function tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/record/lamp/finish.mcfunction
+# fn finish (quests.rml:172) of <tiny_hollow/map/first_light/record/lamp>
+# active = false;  (quests.rml:173)
+scoreboard players set #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state 0
+function tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check
+# completed = true;  (quests.rml:174)
+scoreboard players set #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state 1
+# emit done;  (quests.rml:175)
+# (nothing handles `done` here)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/record/lamp/stop.mcfunction
+# fn stop (quests.rml:171) of <tiny_hollow/map/first_light/record/lamp>
+# active = false;  (quests.rml:171)
+scoreboard players set #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state 0
+function tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.body1.mcfunction
+# fn show (quests.rml:140): `for s in children` at tiny_hollow/map/first_light/record/lamp.
+# if s is step && s.completed { ...  (quests.rml:148)
+execute if score #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/show.if1
+execute if score #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/show.if2
+return run function tiny_hollow:tiny_hollow/map/first_light/show.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.if1.mcfunction
+# fn show (quests.rml:140): a branch of an `if`.
+# p.tell("<gray>  [x] {s.text}</gray>");  (quests.rml:149)
+tellraw @s ["",{"text":"  [x] Light the lamp in the garden.","color":"gray"}]
+return run function tiny_hollow:tiny_hollow/map/first_light/show.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.if2.mcfunction
+# fn show (quests.rml:140): a branch of an `if`.
+# p.tell("  [ ] {s.text}");  (quests.rml:151)
+tellraw @s "  [ ] Light the lamp in the garden."
+return run function tiny_hollow:tiny_hollow/map/first_light/show.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.if3.mcfunction
+# fn show (quests.rml:140): a branch of an `if`.
+# p.tell("<green>{title}</green><gray> (complete)</gray>");  (quests.rml:143)
+tellraw @s ["",{"text":"First Light","color":"green"},{"text":" (complete)","color":"gray"}]
+return run function tiny_hollow:tiny_hollow/map/first_light/show.k2
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.if4.mcfunction
+# fn show (quests.rml:140): a branch of an `if`.
+# return;  (quests.rml:141)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.k1.mcfunction
+# fn show (quests.rml:140) continues here (after the `if`).
+# if completed { ...  (quests.rml:142)
+execute if score #tiny_hollow/map/first_light.completed tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/show.if3
+# p.tell("<gold>{title}</gold>");  (quests.rml:145)
+tellraw @s ["",{"text":"First Light","color":"gold"}]
+return run function tiny_hollow:tiny_hollow/map/first_light/show.k2
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.k2.mcfunction
+# fn show (quests.rml:140) continues here (after the `if`).
+# for s in children { ...  (quests.rml:147)
+return run function tiny_hollow:tiny_hollow/map/first_light/show.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.mcfunction
+# fn show (quests.rml:140) of <tiny_hollow/map/first_light>
+# if !started { return; }  (quests.rml:141)
+execute unless score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/show.if4
+return run function tiny_hollow:tiny_hollow/map/first_light/show.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show.next1.mcfunction
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show_log.body1.mcfunction
+# fn show_log (quests.rml:120): `for q in quest.all` at tiny_hollow/map/first_light.
+# if !q.is_main { q.show(player); }  (quests.rml:127)
+return run function tiny_hollow:tiny_hollow/map/first_light/show_log.next2
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show_log.body2.mcfunction
+# fn show_log (quests.rml:120): `for q in quest.all` at tiny_hollow/map/first_light.
+# if q.is_main { q.show(player); }  (quests.rml:124)
+# q.show(player);  (quests.rml:124)
+function tiny_hollow:tiny_hollow/map/first_light/show
+return run function tiny_hollow:tiny_hollow/map/first_light/show_log.next1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show_log.if1.mcfunction
+# fn show_log (quests.rml:120): a branch of an `if`.
+# player.tell("<gray>No quests yet.</gray>");  (quests.rml:122)
+tellraw @s ["",{"text":"No quests yet.","color":"gray"}]
+return run function tiny_hollow:tiny_hollow/map/first_light/show_log.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show_log.k1.mcfunction
+# fn show_log (quests.rml:120) continues here (after the `if`).
+# for q in quest.all { ...  (quests.rml:123)
+return run function tiny_hollow:tiny_hollow/map/first_light/show_log.body2
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show_log.mcfunction
+# fn show_log (quests.rml:120) of <tiny_hollow/map/first_light>
+# player.tell("<gold>== Quests ==</gold>");  (quests.rml:121)
+tellraw @s ["",{"text":"== Quests ==","color":"gold"}]
+# if !any_started() { player.tell("<gray>No quests yet.</gray>"); }  (quests.rml:122)
+function tiny_hollow:tiny_hollow/map/first_light/any_started
+execute store success score #tiny_hollow/map/first_light/show_log.t0 tiny_hollow.var if score #tiny_hollow/map/first_light/any_started.ret tiny_hollow.var matches 1
+execute if score #tiny_hollow/map/first_light/show_log.t0 tiny_hollow.var matches 0 run return run function tiny_hollow:tiny_hollow/map/first_light/show_log.if1
+return run function tiny_hollow:tiny_hollow/map/first_light/show_log.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show_log.next1.mcfunction
+# for q in quest.all { ...  (quests.rml:126)
+return run function tiny_hollow:tiny_hollow/map/first_light/show_log.body1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/show_log.next2.mcfunction
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/start.if1.mcfunction
+# fn start (quests.rml:40): a branch of an `if`.
+# return;  (quests.rml:41)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/start.k1.mcfunction
+# fn start (quests.rml:40) continues here (after the `if`).
+# party.say("<gold>New quest: </gold>{title}<gray>  (right-click your Quest Journa ...  (quests.rml:42)
+tellraw @a ["",{"text":"New quest: ","color":"gold"},"First Light",{"text":"  (right-click your Quest Journal)","color":"gray"}]
+# announce_first();  (quests.rml:43)
+function tiny_hollow:tiny_hollow/map/first_light/announce_first
+# started = true;  (quests.rml:44)
+scoreboard players set #tiny_hollow/map/first_light.started tiny_hollow.state 1
+function tiny_hollow:tiny_hollow/map/first_light/when.check
+# emit started;  (quests.rml:45)
+# (nothing handles `started` here)
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/start.mcfunction
+# fn start (quests.rml:40) of <tiny_hollow/map/first_light>
+# if started { return; }  (quests.rml:41)
+execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/start.if1
+return run function tiny_hollow:tiny_hollow/map/first_light/start.k1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/when-2.e1.check.mcfunction
+# `when` (quests.rml:36): called when what it reads changes; runs the block when the value turns true.
+execute if score #tiny_hollow/map/first_light/record/lamp.active tiny_hollow.state matches 1 if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/when-2.e1.rise
+scoreboard players set #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state 0
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/when-2.e1.rise.mcfunction
+# `when` (quests.rml:36): the value holds; the block runs if it didn't before.
+execute if score #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state matches 1 run return 1
+scoreboard players set #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state 1
+function tiny_hollow:tiny_hollow/map/first_light/when-2
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/when-2.mcfunction
+# when (quests.rml:36) of <tiny_hollow/map/first_light>
+# with element(s): tiny_hollow/map/first_light/record/lamp
+# advance();  (quests.rml:36)
+function tiny_hollow:tiny_hollow/map/first_light/advance
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/when.check.mcfunction
+# `when` (quests.rml:31): called when what it reads changes; runs the block when the value turns true.
+execute if score #tiny_hollow/map/first_light.started tiny_hollow.state matches 1 run return run function tiny_hollow:tiny_hollow/map/first_light/when.rise
+scoreboard players set #tiny_hollow/map/first_light.when tiny_hollow.state 0
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/when.mcfunction
+# when (quests.rml:31) of <tiny_hollow/map/first_light>
+# begin_steps();  (quests.rml:31)
+function tiny_hollow:tiny_hollow/map/first_light/begin_steps
+return 1
+=== data/tiny_hollow/function/tiny_hollow/map/first_light/when.rise.mcfunction
+# `when` (quests.rml:31): the value holds; the block runs if it didn't before.
+execute if score #tiny_hollow/map/first_light.when tiny_hollow.state matches 1 run return 1
+scoreboard players set #tiny_hollow/map/first_light.when tiny_hollow.state 1
+function tiny_hollow:tiny_hollow/map/first_light/when
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/if.blocks.mcfunction
 # Reactive blocks: every loaded chunk of tiny_hollow/map/garden/area/if shows the variant in #blocks (1 blocks in 1 chunks).
@@ -182,7 +476,7 @@ return 0
 scoreboard players operation #tiny_hollow/map/garden/area/if.blocks tiny_hollow.state = #tiny_hollow/map/garden/area/if.want tiny_hollow.state
 return run function tiny_hollow:tiny_hollow/map/garden/area/if.blocks
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/if.update.mcfunction
-# Reactive `{% if %}` (map.rml:33): which case shows; its blocks change chunk by chunk, its entities once their chunks are loaded.
+# Reactive `{% if %}` (map.rml:36): which case shows; its blocks change chunk by chunk, its entities once their chunks are loaded.
 scoreboard players set #tiny_hollow/map/garden/area/if.want tiny_hollow.state 1
 scoreboard players set #t0 tiny_hollow.var 80
 execute if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 run scoreboard players set #t0 tiny_hollow.var 0
@@ -213,9 +507,9 @@ execute if score @s tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.b
 execute if entity @s[tag=tiny_hollow.swap.tiny_hollow.map.garden.area.lamp_post.c0_0] run return run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.c0_0
 return 0
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.click.mcfunction
-# A player right-clicked <lamp_post> (map.rml:65); runs as that player.
+# A player right-clicked <lamp_post> (map.rml:68); runs as that player.
 advancement revoke @s only tiny_hollow:tiny_hollow/map/garden/area/lamp_post
-# on:use={light}  (map.rml:65)
+# on:use={light}  (map.rml:68)
 function tiny_hollow:tiny_hollow/light
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.place.mcfunction
@@ -223,7 +517,7 @@ return 1
 scoreboard players operation #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state
 return run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.blocks
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.update.mcfunction
-# Reactive build (map.rml:65): which variant shows (bit i: read i); its blocks change chunk by chunk.
+# Reactive build (map.rml:68): which variant shows (bit i: read i); its blocks change chunk by chunk.
 scoreboard players set #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state 0
 execute if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 run scoreboard players add #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state 1
 execute unless score #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.place

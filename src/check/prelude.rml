@@ -16,15 +16,13 @@ native kind Room;
 native kind Prop;
 native kind Entity;
 native kind Item;
-native kind Quest;
-native kind Step;
-native kind Reward;
 native kind Drop;
 native kind Trade;
 native kind Lore;
 native kind Page;
 // A record (`<record>`): data the map keeps, not a thing in the world. A component whose root
-// is a `<record>` defines a record type named after itself (`quest.all`).
+// is a `<record>` defines a record type named after itself (`quest.all`, `children: [step]`).
+// std/quests.rml's `<quest>`, `<step>` and `<reward>` are records.
 native kind Record;
 // A terrain feature. It takes the kind of what it holds: `<pillar><lighthouse/></pillar>`
 // goes wherever the lighthouse may (the checker treats it as transparent for kinds).
@@ -106,11 +104,11 @@ inherit property palette.path: Block = "dirt_path";
 
 // ===================== Native elements =====================
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
-                     children: [Area | Quest] = []) -> Map;
+                     children: [Area] = []) -> Map;
 // `underground`: the road runs through a tunnel inside a mountain, and what stands along it
 // gets carved space (docs/TERRAIN.md, "Underground").
 native component area(walls: Enclosure = Enclosure.open, underground: bool = false,
-                      children: [Area | Site | Building | Prop | Entity | Quest] = []) -> Area;
+                      children: [Area | Site | Building | Prop | Entity] = []) -> Area;
 // A building (docs/STRUCTURES.md): its floors stacked (`<floor below>` for cellars), each
 // split into its rooms, a `<roof>` on top (gable without one), `<wing>`s against it; the
 // shell (foundation, walls, windows, doors, stairs, roof) is generated from the palette roles
@@ -157,10 +155,6 @@ native component room(door: text? = none, children: [Prop | Entity] = []) -> Roo
 native component spawner(respawn: duration? = none, leash: int? = none,
                          trigger: SpawnTrigger = SpawnTrigger.always, radius: int? = none,
                          children: [Entity]) -> Entity;
-native component quest(title: text, main: bool = false, active: bool = false,
-                       children: [Step | Reward] = []) -> Quest;
-native component step(key: text, done: bool = false, children: text) -> Step;
-native component reward(children: [Item]) -> Reward;
 native component drop(chance: real = 1.0, children: [Item]) -> Drop;
 native component trade(cost: Item, cost2: Item? = none, result: Item) -> Trade;
 native component pickup(look: Block? = none, children: [Item]) -> Prop;
@@ -229,7 +223,7 @@ native vanilla entity(name: text? = none, health: int? = none,
                       bossbar: text? = none,
                       head: Item? = none, chest: Item? = none, legs: Item? = none,
                       feet: Item? = none, mainhand: Item? = none, offhand: Item? = none,
-                      children: [Drop | Trade | Quest] = []) -> Entity;
+                      children: [Drop | Trade] = []) -> Entity;
 
 // ===================== Script built-ins =====================
 native let party: Party;
@@ -278,8 +272,11 @@ native fn Party.any(near: Element, within: int, holding: ItemType? = none) -> bo
 native fn Party.near(at: Element, within: int) -> Party;
 native fn Party.effect(id: EffectType, level: int = 0, duration: duration? = none);
 native fn Party.size() -> int;   // how many players: everyone online, or those `near`
+// One online player, chosen when it is used (a `let` of it chooses once).
+native fn Party.random() -> Player;
 
 native fn Player.actionbar(line: text);
+native fn Player.tell(line: text);   // a chat line for this player only
 native fn Player.has(item: ItemType) -> bool;
 native fn Player.holds(item: ItemType) -> bool;   // in either hand
 native fn Player.count(item: ItemType) -> int;
@@ -365,15 +362,8 @@ native fn Floor.unlock_doors();
 native fn Building.lock_doors();
 native fn Building.unlock_doors();
 
-native let Quest.started: bool;
-native let Quest.active: bool;
-native let Quest.done: bool;
-native fn Quest.start();
-native fn Quest.advance();
-native fn Quest.complete();
-native fn Quest.hint(line: text);
-native let Step.active: bool;
-native let Step.done: bool;
+// The placement `share` written on an element (an item in a reward), `none` if it has none.
+native let Element.share: Share?;
 
 native fn List.len() -> int;
 

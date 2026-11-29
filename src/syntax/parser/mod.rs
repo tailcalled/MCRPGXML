@@ -58,7 +58,7 @@ pub(crate) struct Parser<'t, 'd> {
 
 const ITEM_HELP: &str =
     "allowed at the top level: `import`, `component`, `inherit property`, `style`, `enum`, `test`";
-const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`";
+const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `pub state x: T = v;`, `pub let x: T = value;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `for x in list { when ... { } }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`";
 
 impl<'t, 'd> Parser<'t, 'd> {
     // ---------- token access ----------
@@ -276,6 +276,12 @@ impl<'t, 'd> Parser<'t, 'd> {
         }
     }
 
+    /// A component member starts here, inside a block: `let` and `for` are statements
+    /// there, so they don't end it.
+    fn at_member_start_in_block(&self) -> bool {
+        !(self.at_word("let") || self.at_word("for")) && self.at_member_start()
+    }
+
     /// A component member starts here (checked by shape).
     fn at_member_start(&self) -> bool {
         let Tok::Ident(w) = self.peek() else {
@@ -286,8 +292,12 @@ impl<'t, 'd> Parser<'t, 'd> {
             "fn" => self.is_ident_at(1) && self.at_p(2, Punct::LParen),
             "pub" => {
                 self.word_at(1, "fn")
+                    || self.word_at(1, "state")
+                    || self.word_at(1, "let")
                     || (Policy::from_word(self.word_ahead(1)).is_some() && self.word_at(2, "fn"))
             }
+            "let" => self.is_ident_at(1) && self.at_p(2, Punct::Colon),
+            "for" => self.is_ident_at(1) && self.word_at(2, "in"),
             w if Policy::from_word(w).is_some() => self.word_at(1, "fn") || self.word_at(1, "on"),
             "when" => true,
             "on" => {
@@ -911,6 +921,8 @@ impl<'t, 'd> Parser<'t, 'd> {
         }
         let public = self.at_word("pub")
             && (self.word_at(1, "fn")
+                || self.word_at(1, "state")
+                || self.word_at(1, "let")
                 || (Policy::from_word(self.word_ahead(1)).is_some() && self.word_at(2, "fn")));
         if public {
             self.bump();
@@ -933,8 +945,11 @@ impl<'t, 'd> Parser<'t, 'd> {
         let Tok::Ident(w) = self.peek() else {
             return Err(self.expected_with("a component member", &[MEMBER_HELP]));
         };
+        if public && policy.is_none() && !matches!(w.as_str(), "fn" | "state" | "let") {
+            return Err(self.expected_with("`fn`, `state` or `let` after `pub`", &[MEMBER_HELP]));
+        }
         match w.as_str() {
-            "state" => {
+            "state" if policy.is_none() => {
                 self.bump();
                 let name = self.ident("a state name")?;
                 if !self.at(Punct::Colon) {
@@ -956,6 +971,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                 let end = self.expect(Punct::Semi, "after the state declaration")?;
                 Ok(Some(Member::State(StateDecl {
                     id: self.id(),
+                    public,
                     name,
                     ty,
                     init,
@@ -1001,16 +1017,63 @@ impl<'t, 'd> Parser<'t, 'd> {
                     body,
                 })))
             }
-            "when" if policy.is_none() => {
-                let kw = self.bump().span;
-                let cond = self.expr()?;
-                let body = self.block("the `when` body")?;
-                Ok(Some(Member::When(WhenDecl {
+            "when" if policy.is_none() && !public => Ok(Some(Member::When(self.when_decl()?))),
+            "let" if policy.is_none() => {
+                self.bump();
+                let name = self.ident("a name after `let`")?;
+                if !self.at(Punct::Colon) {
+                    return Err(self.expected_with(
+                        &format!("`:` and a type after `let {}`", name.name),
+                        &["a member `let` is written `pub let name: Type = value;`"],
+                    ));
+                }
+                self.bump();
+                let ty = self.ty()?;
+                if !self.at(Punct::Eq) {
+                    return Err(self.expected_with(
+                        "`=` and a value",
+                        &["a member `let` is written `pub let name: Type = value;`"],
+                    ));
+                }
+                self.bump();
+                let value = self.expr()?;
+                let end = self.expect(Punct::Semi, "after the `let` member")?;
+                Ok(Some(Member::Let(LetDecl {
                     id: self.id(),
-                    cond,
-                    kw,
-                    span: start.to(body.span),
-                    body,
+                    public,
+                    name,
+                    ty,
+                    value,
+                    span: start.to(end),
+                })))
+            }
+            "for" if policy.is_none() && !public => {
+                self.bump();
+                let var = self.ident("a loop variable after `for`")?;
+                if !self.eat_word("in") {
+                    return Err(self.expected("`in` after the loop variable"));
+                }
+                let iter = self.expr()?;
+                let open = self.expect(Punct::LBrace, "to start the `for` member's body")?;
+                let mut whens = Vec::new();
+                while !self.at(Punct::RBrace) {
+                    if !self.at_word("when") {
+                        self.error(
+                            Diagnostic::error(self.span(), format!("expected `when` or `}}` in a `for` member, found {}", self.found()))
+                                .label(open, "the `for` member starts here")
+                                .note("a `for` among a component's members holds only `when` blocks: `for s in children { when s.ready { ... } }`"),
+                        );
+                        return Err(Reported);
+                    }
+                    whens.push(self.when_decl()?);
+                }
+                let end = self.bump().span;
+                Ok(Some(Member::For(ForWhens {
+                    id: self.id(),
+                    var,
+                    iter,
+                    whens,
+                    span: start.to(end),
                 })))
             }
             "bubble" => {
@@ -1025,6 +1088,21 @@ impl<'t, 'd> Parser<'t, 'd> {
             }
             _ => Err(self.expected_with("a component member", &[MEMBER_HELP])),
         }
+    }
+
+    /// `when value { body }` (at `when`).
+    fn when_decl(&mut self) -> PResult<WhenDecl> {
+        let start = self.span();
+        let kw = self.bump().span;
+        let cond = self.expr()?;
+        let body = self.block("the `when` body")?;
+        Ok(WhenDecl {
+            id: self.id(),
+            cond,
+            kw,
+            span: start.to(body.span),
+            body,
+        })
     }
 
     fn test(&mut self) -> PResult<TestDecl> {

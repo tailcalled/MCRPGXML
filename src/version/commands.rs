@@ -560,6 +560,9 @@ pub enum TextPart {
     Text { text: String, color: Option<String> },
     /// The current value of a score.
     Score { holder: String, objective: String },
+    /// A part with text markup's style (LANGUAGE.md §3, "Text markup"): bold, a hover text, a
+    /// click action...
+    Styled(Box<TextPart>, crate::syntax::rich::Style),
 }
 
 impl TextPart {
@@ -656,7 +659,18 @@ pub fn dialog_clear(targets: &str) -> String {
 /// A text component for a command. A list's first element is the parent of the rest (they
 /// inherit its style), so lists start with an empty string.
 pub fn text_component(parts: &[TextPart]) -> String {
-    let one = |p: &TextPart| match p {
+    match parts {
+        [] => "\"\"".into(),
+        [p @ TextPart::Text { color: None, .. }] => text_part(p),
+        ps => {
+            let v: Vec<String> = ps.iter().map(text_part).collect();
+            format!("[\"\",{}]", v.join(","))
+        }
+    }
+}
+
+fn text_part(p: &TextPart) -> String {
+    match p {
         TextPart::Text { text, color: None } => snbt_quote(text),
         TextPart::Text {
             text,
@@ -671,15 +685,57 @@ pub fn text_component(parts: &[TextPart]) -> String {
             snbt_quote(holder),
             snbt_quote(objective)
         ),
-    };
-    match parts {
-        [] => "\"\"".into(),
-        [p @ TextPart::Text { color: None, .. }] => one(p),
-        ps => {
-            let v: Vec<String> = ps.iter().map(one).collect();
-            format!("[\"\",{}]", v.join(","))
+        TextPart::Styled(inner, style) => {
+            let base = text_part(inner);
+            let body = match base.strip_prefix('{').and_then(|b| b.strip_suffix('}')) {
+                Some(b) => b.to_string(),
+                // A plain string part: `"x"` becomes `"text":"x"`.
+                None => format!("\"text\":{base}"),
+            };
+            format!("{{{body}{}}}", style_keys(style))
         }
     }
+}
+
+/// The style keys of text markup, each after a comma [JAR `Style$Serializer`: `bold
+/// click_event color hover_event italic strikethrough underlined`; `ClickEvent$OpenUrl`
+/// (`url`), `$CopyToClipboard` (`value`), `$SuggestCommand` and `$RunCommand` (`command`);
+/// `HoverEvent$ShowText` (`value`, a component)].
+fn style_keys(s: &crate::syntax::rich::Style) -> String {
+    use crate::syntax::rich::Click;
+    let mut out = String::new();
+    if let Some(c) = s.color {
+        out.push_str(&format!(",\"color\":{}", snbt_quote(c)));
+    }
+    for (on, key) in [
+        (s.bold, "bold"),
+        (s.italic, "italic"),
+        (s.underlined, "underlined"),
+        (s.strikethrough, "strikethrough"),
+    ] {
+        if on {
+            out.push_str(&format!(",\"{key}\":true"));
+        }
+    }
+    if let Some(h) = &s.hover {
+        out.push_str(&format!(
+            ",\"hover_event\":{{\"action\":\"show_text\",\"value\":{}}}",
+            snbt_quote(h)
+        ));
+    }
+    if let Some(c) = &s.click {
+        let (action, key, v) = match c {
+            Click::Url(v) => ("open_url", "url", v),
+            Click::Copy(v) => ("copy_to_clipboard", "value", v),
+            Click::Suggest(v) => ("suggest_command", "command", v),
+            Click::Run(v) => ("run_command", "command", v),
+        };
+        out.push_str(&format!(
+            ",\"click_event\":{{\"action\":\"{action}\",\"{key}\":{}}}",
+            snbt_quote(v)
+        ));
+    }
+    out
 }
 
 // --- Items -------------------------------------------------------------------------------------
