@@ -4,6 +4,12 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **A spawner's mobs outlive it** (user play-test): when a spawner disappears (e.g. Murk Shades'
+  spawner in `{% if gloom > 0.5 %}` once a shrine lifts the gloom), the mobs it spawned stay. The
+  entities work claimed removal with the spawner and tested "removal with a reactive `{% if %}`";
+  find why it fails in play (the test may cover only the simplest case, or the reactive-blocks
+  rework of reactive units may have broken it), fix it, and add a smoke `--expect` on the
+  lamplighter: light the Mirefen shrine from the console and expect no Murk Shade left near it.
 - **The Murk Warden doesn't wake in play** (user, twice; no chat line, AI off): the lamp room's
   `enter` → `wake_warden` → `warden.wake()` chain works from the console at the spawn, at the lamp
   room's position, and as an entity standing there (smoke-tested 2026-11-29). So the region check
