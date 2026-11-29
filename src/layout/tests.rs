@@ -411,3 +411,48 @@ fn an_area_inside_an_area_is_a_side_path_away_from_the_road() {
         }
     }
 }
+
+/// An overlay grid balances its rows: six things on a wide plot are 3 + 3, not 4 + 2 (user
+/// play-test: the dead orchard), and a shorter last row still spreads over the whole width.
+#[test]
+fn an_overlay_grid_balances_its_rows() {
+    let plot = "component plot(children: [Prop] = []) {\
+                <group layout=\"anchor\">{children}</group>\
+                fn build(box: Box) { for x in 0..34 { box.set(x, 0, 0, \"oak_fence\"); \
+                box.set(x, 0, 17, \"oak_fence\"); } } }";
+    for (n, want) in [(6, [3, 3].as_slice()), (5, [3, 2].as_slice())] {
+        let stones = "<stone/>".repeat(n);
+        let src = format!(
+            "{plot}component m() {{ <map title=\"t\"><area>\
+             <plot layout=\"overlay\" side=\"right\"><group layout=\"grid\">{stones}</group></plot>\
+             </area></map> }}"
+        );
+        let l = lay(&src, 0);
+        let mut zs: Vec<i32> = l
+            .spots
+            .iter()
+            .filter(|s| s.path.to_string().contains("plot/group/group/stone"))
+            .map(|s| s.min.z)
+            .collect();
+        assert_eq!(
+            zs.len(),
+            n,
+            "{:?}",
+            l.spots
+                .iter()
+                .map(|s| s.path.to_string())
+                .collect::<Vec<_>>()
+        );
+        zs.sort();
+        let mut rows: Vec<usize> = Vec::new();
+        let mut last = i32::MIN;
+        for z in zs {
+            if z > last + 2 {
+                rows.push(0);
+            }
+            *rows.last_mut().unwrap() += 1;
+            last = z;
+        }
+        assert_eq!(rows, want, "{n} things");
+    }
+}

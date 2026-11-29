@@ -1035,13 +1035,17 @@ impl<'c> Measurer<'c> {
                 1
             };
             let rows = (n + cols - 1) / cols.max(1);
+            // Balance the rows (6 in 4 columns would be 4 + 2; 3 + 3 reads as a grid).
+            let cols = (n + rows.max(1) - 1) / rows.max(1);
             let jitter = self.attrs.int(c, "jitter").unwrap_or(0).max(0);
             for (i, item) in items.into_iter().enumerate() {
                 let (iw, id) = (item.size.w, item.size.d);
                 let spot = if layout == "grid" {
                     let (col, row) = (i as i32 % cols, i as i32 / cols);
+                    // A shorter last row spreads over the whole width too.
+                    let in_row = cols.min(n - row * cols).max(1);
                     let cx =
-                        1 + (2 * col + 1) * (w - 2) / (2 * cols) + rng.range_i32(-jitter, jitter);
+                        1 + (2 * col + 1) * (w - 2) / (2 * in_row) + rng.range_i32(-jitter, jitter);
                     let cz = 1
                         + (2 * row + 1) * (d - 2) / (2 * rows.max(1))
                         + rng.range_i32(-jitter, jitter);

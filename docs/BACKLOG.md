@@ -54,8 +54,11 @@ it came from. Remove items when they're done (the commit message says so).
   has no mark.
 - From structures v3's report: a ridge chimney sits on the ridge block (the shell wins every
   cell, so it can't sink into the roof); `layout="overlay"` only works on builds with anchor markup
-  (elsewhere packed in rows, warned); side paths on flat test ground are painted as 3-wide gravel;
-  wisps (small floating soul lanterns) barely show; bare gnarled birches can look low and sprawling.
+  (elsewhere packed in rows, warned); side paths on flat test ground are painted as 3-wide gravel
+  (test renders only; the real map's terrain paints them properly).
+- **Gnarled trees can be too tall and not branchy enough** (user play-test of structures v3): lower
+  them (fewer tall trunks) and give them more, longer, twistier branches. (Wisps and bare birches
+  look fine, user.)
 
 ## Layout
 - **Builds that adapt to their markup** (user proposal, 2026-11-29): lay out a component's markup
