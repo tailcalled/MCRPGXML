@@ -4,16 +4,6 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **Biscuit teleports to the wrong place** (play-test 2026-11-29): `cat.teleport_to(#pips_house)`
-  puts him on the road outside Emberwick. Likely the position of `#pips_house` is taken from the
-  2D layout before terrain settles sites, or from the footprint corner. A building target should
-  resolve to a free spot inside it (or at its door).
-- **The fen-glass reveal doesn't work** (play-test): `party.any(near:, within:, holding:)` is still
-  unsupported in `murk_shade`'s `reveal`, so the statement is skipped.
-- **Lighting the beacon** (play-test: "can't figure out how to light the beacon"; the bell ending
-  works): check that `lighthouse.light_beacon()` → `beacon.light()` compiles (calls through a ref
-  to another component's `pub fn`), and that the ending runs. The beacon's look needs reactive
-  blocks (below).
 - `lock_doors()`/`unlock_doors()` (needs door positions from structures v2), `cutscene`, fades.
 
 ## Reactive blocks
@@ -26,12 +16,6 @@ it came from. Remove items when they're done (the commit message says so).
   `<area underground>` (TERRAIN.md "not done").
 
 ## Lamplighter example content
-- **Food** (play-test): the player needs food beyond Pip's cookies: the tavern and Bram sell
-  bread, a little food in chests along the road, maybe a starting kit.
-- **The Foreman is too fast** (play-test: "I can't flee from him when I'm low"): lower his speed;
-  keep him a boss otherwise (checkpoints soften deaths).
-- **The Murk Warden is far too hard solo** (play-test: "absolutely wrecked me", the user switched
-  to creative to finish testing). Tune for one player (less health and damage, fewer and slower
-  summons), and **scale with party size**: on `wake()`, set health and summon counts from the
-  number of players online, so 1–4 players all get a fair fight. Same for the Foreman. If scaling
-  needs a language feature (setting a mob's health or max health at runtime), add it and use it.
+- The tavern's own innkeeper (`std/rooms.rml` `common_room`, `keeper`) can't be given trades
+  from a use of `<tavern>`, so the food seller is a second villager, Nell (play-test fix,
+  2026-11-29). For the structures work: let `<tavern>` pass a keeper in (or `keeper={false}`).

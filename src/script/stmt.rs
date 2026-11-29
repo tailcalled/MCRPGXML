@@ -1391,6 +1391,55 @@ impl<'g, 'a> Gen<'g, 'a> {
                 );
                 Ok(())
             }
+            "Entity.set_max_health" => {
+                let hp = self.c.num(&lx!(self), need(0, "health")?)?;
+                let h = self.names.sys("max_health");
+                let has_call = hp.has_call();
+                let mut em = self.emitter(has_call);
+                em.store(f, &hp, &h);
+                // The attribute's range; 0 health would kill it.
+                let (lo, hi) = cmd::MAX_HEALTH_RANGE;
+                f.cmd(cmd::when(
+                    &cmd::matches(&h.name, &h.obj, &format!("..{}", lo - 1)),
+                    &cmd::score_set(&h.name, &h.obj, lo),
+                ));
+                f.cmd(cmd::when(
+                    &cmd::matches(&h.name, &h.obj, &format!("{}..", hi + 1)),
+                    &cmd::score_set(&h.name, &h.obj, hi),
+                ));
+                let ctx = self.c.ent_context(r);
+                for store in [cmd::store_max_health_self(), cmd::store_health_self()] {
+                    f.cmd(format!(
+                        "execute {ctx} {store} run scoreboard players get {} {}",
+                        h.name, h.obj
+                    ));
+                }
+                // Its boss bar counts hundredths of the new maximum.
+                if let Some(bar) = self.c.bossbar_of(r) {
+                    let h100 = self.names.sys("max_health100");
+                    let ir = Ir::Arith(
+                        ir::Arith::Mul,
+                        Box::new(Ir::Score(h.clone(), Num::Int)),
+                        Box::new(Ir::Const(100, Num::Int)),
+                        Num::Int,
+                    );
+                    let mut em = self.emitter(false);
+                    em.store(f, &ir, &h100);
+                    f.cmd(format!(
+                        "execute {} run scoreboard players get {} {}",
+                        cmd::store_bossbar(&bar, "max"),
+                        h100.name,
+                        h100.obj
+                    ));
+                    f.cmd(format!(
+                        "execute {} run scoreboard players get {} {}",
+                        cmd::store_bossbar(&bar, "value"),
+                        h100.name,
+                        h100.obj
+                    ));
+                }
+                Ok(())
+            }
             "Entity.show_name" => {
                 if let EntRef::One(p) | EntRef::Many(p, _) = r
                     && self.c.invisible(p)

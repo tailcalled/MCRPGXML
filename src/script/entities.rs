@@ -225,6 +225,14 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// `execute` subcommands that run where `place` is.
+    pub fn place_context(&self, place: &Place) -> String {
+        match place {
+            Place::Fixed(p) => format!("positioned {}", cmd::pos(*p)),
+            Place::Ent(e) => format!("{} at @s", self.ent_context(e)),
+        }
+    }
+
     /// The entity an expression names at runtime.
     pub fn ent_ref(&self, lx: &Lx<'_>, e: &Expr) -> Result<EntRef, Unsup> {
         if let ExprKind::Name(n) = &e.kind {
@@ -571,6 +579,13 @@ impl<'a> Compiler<'a> {
 
     /// `x.wake()`: AI on and hurtable (unless written `ai={false}`, `invulnerable`), its boss
     /// bar shown.
+    /// The boss bar of the element an entity is, if it has one.
+    pub fn bossbar_of(&self, r: &EntRef) -> Option<String> {
+        r.path()
+            .and_then(|p| self.ents.bossbars.get(p))
+            .map(|(id, _)| id.clone())
+    }
+
     pub fn wake_cmds(&self, r: &EntRef) -> Vec<String> {
         let n = r.path().and_then(|p| self.tree.node(p));
         let flag = |a: &str| {
@@ -1289,10 +1304,7 @@ impl Compiler<'_> {
     /// `party.any(near: x, within: r, holding: item)`: a player within `r` blocks of `x` (holding
     /// the item in either hand).
     pub fn any_near_ir(&self, place: &Place, r: u32, holding: Option<&cmd::ItemMatch>) -> Ir {
-        let at = match place {
-            Place::Fixed(p) => format!("positioned {}", cmd::pos(*p)),
-            Place::Ent(e) => format!("{} at @s", self.ent_context(e)),
-        };
+        let at = self.place_context(place);
         let test = match holding {
             None => format!("{at} if entity {}", cmd::players_within(r)),
             Some(item) => format!(

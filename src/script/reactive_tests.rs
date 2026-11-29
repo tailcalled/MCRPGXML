@@ -556,6 +556,45 @@ fn lamplighter_biscuit_appears_once_pip_asks() {
         s.run_ticks(1);
     }
     assert_eq!(cats(&s), 1);
+    // Found, Biscuit bolts home: onto a free floor cell inside Pip's house (play-test: he sat
+    // on the road outside Emberwick).
+    let found = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.element.to_string().ends_with("/lost_cat/if/case1/cat") && h.event == "talk")
+        .expect("the cat's talk");
+    s.call(&found.function.to_string(), Some(0));
+    s.run_ticks(40);
+    let to: Vec<f64> = s
+        .log
+        .iter()
+        .rev()
+        .find(|l| l.contains(": tp @s "))
+        .expect("the cat teleports")
+        .rsplit(' ')
+        .take(3)
+        .map(|n| n.parse().unwrap())
+        .collect();
+    let at = crate::world::BlockPos::new(to[2].floor() as i32, to[1] as i32, to[0].floor() as i32);
+    let (_, lo, hi) = c
+        .report
+        .ids
+        .iter()
+        .find(|(id, _, _)| id == "pips_house")
+        .expect("Pip's house");
+    assert!(
+        (lo.x..=hi.x).contains(&at.x)
+            && (lo.y..=hi.y).contains(&at.y)
+            && (lo.z..=hi.z).contains(&at.z),
+        "{at} is not inside Pip's house ({lo} .. {hi})"
+    );
+    let block = |p: crate::world::BlockPos| c.world.block_state(c.world.get_block(p)).clone();
+    assert!(
+        block(at).is_air() && block(at.offset(0, 1, 0)).is_air(),
+        "{at} is free"
+    );
+    assert!(!block(at.offset(0, -1, 0)).is_air(), "{at} has a floor");
     // Bram trades (no click box over him) and still talks.
     let bram = c
         .world
@@ -563,7 +602,15 @@ fn lamplighter_biscuit_appears_once_pip_asks() {
         .flat_map(|(_, ch)| ch.entities().iter())
         .find(|e| e.custom_name.as_deref() == Some("Bram"))
         .expect("Bram");
-    assert_eq!(bram.offers.len(), 3);
+    assert_eq!(bram.offers.len(), 4);
+    // Food for the road: Bram and the tavern's cook sell it.
+    let nell = c
+        .world
+        .chunks()
+        .flat_map(|(_, ch)| ch.entities().iter())
+        .find(|e| e.custom_name.as_deref() == Some("Nell"))
+        .expect("Nell");
+    assert_eq!(nell.offers.len(), 3);
     assert!(
         c.report
             .handlers

@@ -444,6 +444,10 @@ The party shares one world state; inventories, positions and health are per play
   an error: nobody "did it".
 - `player.give(x)`, `party.give(x, n)`: `x` is an item type (`lamp_oil`) or an item element built
   when the map is compiled (`<journal_page n={3}/>`).
+- `party.size()`: how many players are online (`party.near(x, r).size()`: how many are near
+  `x`). Fights scale with it when they start: `boss.set_max_health(50 + 70 * party.size())`
+  sets a mob's maximum health and heals it to full (and its boss bar), so one to four players
+  each get a fair fight.
 
 **Dialog screens in multiplayer** (`--choices dialog`): a dialog screen is per player, so it doesn't block anyone else.
 With `pause: false` the game keeps running, which matters because singleplayer would otherwise
@@ -790,3 +794,17 @@ see §8):
   `dormant` is still without AI and unhurtable until `wake()`.
 - **`share` has no default**: every `<reward>` and `<drop>` item must say `share="each"` or
   `share="one"` (a checker error otherwise).
+
+2026-11-29, third play-test (user; **applied**, docs/SCRIPT.md):
+- `x.teleport_to(building)` lands on a free floor cell inside it (its ground floor, nearest
+  the middle, not under furniture or on stairs; else just inside its front door), not on the
+  road outside. Biscuit goes home to Pip's house.
+- The bosses were too hard alone: **`party.size()`** and **`x.set_max_health(n)`** (new
+  built-ins) let a fight scale with the party when it starts. The Foreman is slower and
+  weaker; the Murk Warden is a skeleton (no wither effect), with less health and fewer, slower
+  summons for one player.
+- A component whose root isn't defined yet (`<beacon_lamp>`) still has its `pub fn`s:
+  `beacon.light()` is called through its ref (it was dropped silently, so "Light the beacon."
+  did nothing but the ending).
+- The game hides the name of an invisible mob, so the fen-glass couldn't show a shade's true
+  name: the shades aren't invisible any more, and `show_name` on an invisible mob warns.

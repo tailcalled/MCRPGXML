@@ -515,6 +515,27 @@ pub fn bossbar_set(id: &str, field: &str, value: &str) -> String {
     format!("bossbar set {id} {field} {value}")
 }
 
+/// The `execute store` target "the executor's `max_health` attribute base" (a mob: `/data`
+/// can't change a player). The game loads `attributes` before `Health` [JAR
+/// `LivingEntity.readAdditionalSaveData`], so set this first.
+pub fn store_max_health_self() -> &'static str {
+    "store result entity @s attributes[{id:\"minecraft:max_health\"}].base double 1"
+}
+
+/// The `execute store` target "the executor's health" (a mob), clamped by the game to its
+/// maximum.
+pub fn store_health_self() -> &'static str {
+    "store result entity @s Health float 1"
+}
+
+/// The range of the `max_health` attribute [JAR `Attributes.MAX_HEALTH`: 1..1024].
+pub const MAX_HEALTH_RANGE: (i32, i32) = (1, 1024);
+
+/// How many entities a selector finds, as a command's result (`execute store ... run` it).
+pub fn count_entities(selector: &str) -> String {
+    format!("execute if entity {selector}")
+}
+
 /// The `execute store` target "boss bar `id`'s value" (or `max`).
 pub fn store_bossbar(id: &str, field: &str) -> String {
     format!("store result bossbar {id} {field}")

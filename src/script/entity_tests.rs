@@ -502,6 +502,43 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
     let ns = "last_lamplighter";
     s.call(&format!("{ns}:load"), None);
     let warden = "last_lamplighter/map/gulls_tooth/shore/sea/area/sea_stack/pillar/lighthouse/tower/building/lamp_room/room/warden";
+    // The bosses scale with the party: four players online when they wake.
+    {
+        let mut s4 = Sim::new(&c.pack);
+        for e in entities(&c) {
+            let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+            s4.add_entity(&e.id, &e.tags, &data);
+        }
+        s4.call(&format!("{ns}:load"), None);
+        for n in ["a", "b", "c", "d", "e"] {
+            s4.join(n);
+        }
+        s4.call(&format!("{ns}:{warden}/wake"), None);
+        let st = |s: &Sim, h: &str| s.score(h, &format!("{ns}.state"));
+        assert_eq!(
+            st(&s4, &format!("#{warden}.max_hp")),
+            Some(330),
+            "clamped to 4"
+        );
+        assert_eq!(st(&s4, &format!("#{warden}.shades")), Some(2));
+        let wake = c
+            .pack
+            .functions()
+            .map(|(id, _)| id.to_string())
+            .find(|id| id.ends_with("/foreman/wake"))
+            .expect("the foreman's wake");
+        s4.call(&wake, None);
+        let hp = s4
+            .scores
+            .iter()
+            .find(|((h, _), _)| h.ends_with("/foreman.max_hp"))
+            .map(|(_, v)| *v);
+        assert_eq!(hp, Some(115));
+        let fb = (0..s4.entities.len())
+            .find(|&e| s4.kinds[e].1.contains("The Foreman"))
+            .expect("the foreman");
+        assert_eq!(s4.health[fb], 115.0);
+    }
     let boss_tag = format!("{ns}.e.{}", format!("{warden}/boss").replace('/', "."));
     let boss = s.tagged(&boss_tag).expect("the warden is in the world");
     // Phase 3 sends it to the edge of its room: spots on the room's floor, where it stands.
@@ -531,12 +568,17 @@ fn the_lamplighter_finale_runs_from_the_lamp_room_to_the_echo() {
         "woken"
     );
     let phase = |s: &Sim| s.score(&format!("#{warden}.phase"), &format!("{ns}.state"));
+    let state = |s: &Sim, n: &str| s.score(&format!("#{warden}.{n}"), &format!("{ns}.state"));
+    // Alone: tuned for one player (120 health, one shade a summoning).
+    assert_eq!(state(&s, "max_hp"), Some(120));
+    assert_eq!(state(&s, "shades"), Some(1));
+    assert_eq!(s.health[boss], 120.0);
     s.run_ticks(u64::from(WATCH_TICKS) * 2);
-    s.health[boss] = 150.0;
+    s.health[boss] = 75.0;
     s.run_ticks(u64::from(WATCH_TICKS));
     assert_eq!(phase(&s), Some(2));
     s.run_ticks(200);
-    s.health[boss] = 70.0;
+    s.health[boss] = 35.0;
     s.run_ticks(u64::from(WATCH_TICKS));
     assert_eq!(phase(&s), Some(3));
     // The summoning loop has brought shades by now.
@@ -855,4 +897,55 @@ fn a_pub_fn_of_a_component_with_a_placeholder_root_is_called_through_its_ref() {
     let h = c.report.handlers.iter().find(|h| h.event == "use").unwrap();
     s.call(&h.function.to_string(), Some(0));
     assert_eq!(s.score("#m/map/area/beacon.burning", "m.state"), Some(1));
+}
+
+#[test]
+fn set_max_health_scales_a_boss_with_the_party_size() {
+    let c = build(&map(
+        "state seen: int = 0;
+    state near: int = 0;
+    fn go() {
+        seen = party.size();
+        near = party.near(boss, 24).size();
+        boss.set_max_health(40 + 20 * party.size());
+        boss.wake();
+    }",
+        "<zombie ref=\"boss\" name=\"B\" health={40} dormant bossbar=\"red\"/>
+         <lever on:use={go}/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.join("sam");
+    s.join("kim");
+    let h = c.report.handlers.iter().find(|h| h.event == "use").unwrap();
+    s.call(&h.function.to_string(), Some(0));
+    assert_eq!(st(&s, "seen"), Some(3));
+    assert_eq!(st(&s, "near"), Some(3), "the sim puts every player near");
+    let boss = ent(&s, "boss");
+    assert_eq!(s.health[boss], 100.0, "healed to the new maximum");
+    assert!(
+        s.kinds[boss]
+            .1
+            .contains("attributes[{id:\"minecraft:max_health\"}].base=100;"),
+        "{}",
+        s.kinds[boss].1
+    );
+    // The attribute comes first (the game clamps `Health` to the maximum), and the bar's
+    // maximum follows (hundredths).
+    let f: Vec<String> = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .collect();
+    let at = |needle: &str| f.iter().position(|l| l.contains(needle)).unwrap();
+    assert!(at("store result entity @s attributes") < at("store result entity @s Health"));
+    assert!(
+        f.iter()
+            .any(|l| l.contains("store result bossbar m:m/map/area/boss max"))
+    );
+    // Clamped to the attribute's range.
+    assert!(
+        f.iter()
+            .any(|l| l.contains("matches 1025.. run scoreboard players set"))
+    );
 }
