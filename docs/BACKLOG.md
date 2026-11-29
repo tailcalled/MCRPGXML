@@ -80,6 +80,12 @@ it came from. Remove items when they're done (the commit message says so).
   (and check other examples for the same assumption).
 
 ## Layout
+- **A component whose root is a `contents` group doesn't spill** (user question, confirmed in
+  `src/layout/mod.rs`): the group returns its children as separate items, but the component node
+  around it then sees several children and packs them into one container (`packed(inst, None,
+  kids)`), undoing `contents`. A component should be as transparent as its root: return the items
+  directly, with the component's placement attributes (`side`, `at`...) as their defaults, like
+  the group's. Add a test (a component rooted in `<group>` placing two things beside the road).
 - **`<turn dir="left|right" angle={90}/>`** (user idea, 2026-11-29; agreed in principle): changes the
   route's heading for everything after it (between areas, or between sites in an area's route), with
   a natural curve; zero size otherwise. Allows switchbacks, a road curling round a lake, maps that
