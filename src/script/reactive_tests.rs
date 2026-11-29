@@ -832,7 +832,12 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
     assert_eq!(hall.results.len(), 2);
     let water = |s: &crate::world::BlockState| s.id() == "minecraft:water";
     assert!(hall.results[0].iter().any(|c| water(&c.state)));
-    assert!(hall.results[1].iter().all(|c| c.state.is_air()));
+    // Drained: the water and the grate gone, the steps dry.
+    assert!(
+        hall.results[1]
+            .iter()
+            .all(|c| c.state.is_air() || c.state.id().ends_with("_stairs"))
+    );
     // The flooded hall's water is still water: every water block has water or a solid block
     // on its four sides and below (docs/research/minecraft-tech.md §11).
     let w = &c.world;
@@ -848,6 +853,34 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
             );
         }
     }
+    // The steps down into the basin are under water while it is flooded (waterlogged) and dry
+    // once drained (play-test of v4: dry stairs in the water).
+    let wet_top = hall
+        .positions
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| water(&hall.results[0][*i].state))
+        .map(|(_, p)| p.y)
+        .max()
+        .unwrap();
+    let logged = |s: &crate::world::BlockState| {
+        s.properties()
+            .iter()
+            .any(|(k, v)| k == "waterlogged" && v == "true")
+    };
+    let mut steps = 0;
+    for (i, p) in hall.positions.iter().enumerate() {
+        let (flooded, drained) = (&hall.results[0][i].state, &hall.results[1][i].state);
+        if flooded.id().ends_with("_stairs") {
+            steps += 1;
+            assert_eq!(logged(flooded), p.y <= wet_top, "the flooded step at {p}");
+            assert!(
+                !logged(drained),
+                "the drained step at {p} still holds water"
+            );
+        }
+    }
+    assert!(steps >= 6, "the steps change with the water ({steps})");
     // Drained, the cistern is walkable: along the road through the hall, down the steps,
     // across the basin's floor and up the other side, never more than a block at a step.
     let mut drained = c.world.clone();

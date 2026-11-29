@@ -14,10 +14,10 @@
 //!    beside the sea), that neighbour's ground is raised to the level. A river's steps become
 //!    rock ledges (weirs) this way. Raising ground only ever removes water, so one pass in a
 //!    fixed order settles everything.
-//! 4. The world's rim is raised so no water touches the end of the written world, and the
-//!    coasts of the scenery (beyond `wild`) are made too high to climb out of the water onto,
-//!    so nobody swims round the edge. (Invisible barriers can't stand in water: barrier
-//!    blocks can't be waterlogged, so they would leave a seam in the surface.)
+//! 4. The world's rim is raised so no water touches the end of the written world. Coasts stay
+//!    as they are: a swimmer who climbs out beyond the edge meets invisible barriers on the
+//!    land (the barrier flood and `walk::seal`), never a wall. (v2 to v4 raised the scenery's
+//!    coasts two above the water, which read as a stone wall round the sea: play-test of v4.)
 
 use super::features::SEA_LEVEL;
 use super::grid::Grid;
@@ -35,7 +35,6 @@ pub fn fill(
     plan_kind: &Grid<WaterKind>,
     road: &Grid<u8>,
     deck: &Grid<i32>,
-    wild: &Grid<bool>,
 ) -> (Grid<i32>, Grid<WaterKind>, Grid<i32>) {
     // Road columns stay dry, except under a bridge.
     let dry = |i: usize| road.v[i] == 1 && deck.v[i] == NO_WATER;
@@ -97,21 +96,6 @@ pub fn fill(
         }
     }
     let fall = falls(hi, &mut water, &mut kind);
-    // Coasts of the scenery: nobody climbs out of the sea beyond the edge. (Rivers and lakes
-    // keep natural banks there; the barrier fallback seals what a swimmer could reach.)
-    for i in 0..n {
-        if water.v[i] != NO_WATER || !wild.v[i] {
-            continue;
-        }
-        let top = hi
-            .neighbours(i)
-            .filter(|&j| water.v[j] != NO_WATER && kind.v[j] == WaterKind::Sea)
-            .map(|j| water.v[j])
-            .max();
-        if let Some(l) = top {
-            hi.v[i] = hi.v[i].max(l + 2);
-        }
-    }
     (water, kind, fall)
 }
 
@@ -231,8 +215,7 @@ mod tests {
         hi.set(4, 5, 61);
         let road = hi.like(0u8);
         let deck = hi.like(NO_WATER);
-        let wild = hi.like(false);
-        let (water, _, fall) = fill(&mut hi, &plan, &kind, &road, &deck, &wild);
+        let (water, _, fall) = fill(&mut hi, &plan, &kind, &road, &deck);
         assert_eq!(water.at(6, 5), 64);
         assert_eq!(hi.at(4, 5), 64, "the gap was banked up");
         assert_eq!(hi.at(10, 5), 64, "the lower pool's first row is a ledge");
@@ -256,8 +239,7 @@ mod tests {
         }
         let road = hi.like(0u8);
         let deck = hi.like(NO_WATER);
-        let wild = hi.like(false);
-        let (water, _, fall) = fill(&mut hi, &plan, &kind, &road, &deck, &wild);
+        let (water, _, fall) = fill(&mut hi, &plan, &kind, &road, &deck);
         for x in 4..8 {
             assert_eq!(water.at(x, 10), 63, "the lower pool reaches the step");
             assert_eq!(fall.at(x, 10), 66, "water falls from the upper pool");

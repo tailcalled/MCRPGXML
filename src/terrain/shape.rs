@@ -178,14 +178,34 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     // The ambient land level: the road's level without its local climbs (a lower envelope,
     // smoothed), so a hill the road climbs over still stands above the land around it.
     let ambient = ambient_levels(&route);
+    // Away from the road the level comes from the road's stretch abreast (by x), averaged
+    // over a window as wide as the distance, not from the nearest road point: far from a
+    // winding road the nearest point jumps from one bend to another along lines across the
+    // land, and the land stepped there (play-test of v4: seams of 1 to 3 blocks of bare
+    // rock either side of the road at Emberwick).
+    let mut prefix = vec![0.0f64; ambient.len() + 1];
+    for (k, a) in ambient.iter().enumerate() {
+        prefix[k + 1] = prefix[k] + f64::from(*a);
+    }
+    let abreast = |x: i32, dr: f32| -> Option<f32> {
+        let n = ambient.len() as i32;
+        let first = route.first()?.0;
+        let k = (x - first).clamp(0, n - 1);
+        let r = (0.8 * dr).round() as i32;
+        let (lo, hi) = ((k - r).max(0), (k + r).min(n - 1));
+        let sum = prefix[hi as usize + 1] - prefix[lo as usize];
+        Some((sum / f64::from(hi - lo + 1)) as f32)
+    };
     let k_valley = noise::sub(seed, "valley");
     let mut reference: Vec<f32> = (0..w * d)
         .map(|i| {
             let k = near.v[i];
+            let (x, _) = base.xz(i);
             let a = if k < 0 {
                 LAND as f32
             } else {
-                ambient[k as usize]
+                let at = ambient[k as usize];
+                abreast(x, dr.v[i]).map_or(at, |far| lerp(at, far, smoothstep(4.0, 24.0, dr.v[i])))
             };
             // The land rises gently away from the road, as in a valley.
             let (x, z) = base.xz(i);
@@ -701,17 +721,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     }
 
     // --- Water.
-    let wild = Grid {
-        x0,
-        z0,
-        w,
-        d,
-        v: (0..w * d)
-            .map(|i| strip.v[i] > band_start.v[i] + RING[edge_at(i).index()])
-            .collect(),
-    };
     let (mut water, mut water_kind, mut fall) =
-        super::water::fill(&mut hi, &plan, &plan_kind, &road, &deck, &wild);
+        super::water::fill(&mut hi, &plan, &plan_kind, &road, &deck);
 
     // --- Invisible barriers wherever a player could still get out.
     let barrier = barriers(

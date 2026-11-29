@@ -240,6 +240,208 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     underground_holds(&o);
     village_keeps_its_ground(&o);
     causeway_holds(&o);
+    side_chambers_have_corridors(&o);
+    no_seams(&o);
+    no_walls(&o);
+}
+
+/// No generated walls: no ridge one or two columns wide standing two or more above both
+/// sides (a wall along a land edge), and no shore column standing two or more above the
+/// water beside it with lower land behind it (a wall round the water). Barriers are invisible
+/// blocks only (play-test of v4: a 2-high stone wall round the water near Gull's Tooth, from
+/// raising the scenery's coasts). The world's raised rim aside.
+fn no_walls(o: &Out) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let rim = 8;
+    let h = |x: i32, z: i32| g.get(x, z).unwrap();
+    let wet = |x: i32, z: i32| s.water.get(x, z).is_some_and(|w| w != shape::NO_WATER);
+    let (mut shore, mut walled, mut ridges) = (0usize, Vec::new(), Vec::new());
+    for z in g.z0 + rim..g.z0 + g.d as i32 - rim {
+        for x in g.x0 + rim..g.x0 + g.w as i32 - rim {
+            if wet(x, z) || s.road.get(x, z) != Some(0) || s.occupied.get(x, z) == Some(true) {
+                continue;
+            }
+            let c = h(x, z);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if wet(x + dx, z + dz) {
+                    shore += 1;
+                    let level = s.water.get(x + dx, z + dz).unwrap();
+                    let (bx, bz) = (x - dx, z - dz);
+                    if c >= level + 2 && !wet(bx, bz) && h(bx, bz) < c {
+                        walled.push((x, z));
+                    }
+                }
+            }
+            // One or two wide, two above both sides (not on the rough mountain over an
+            // underground stretch, nor on a sea stack's ledged faces).
+            let stack = o.forms.iter().any(|(p, lo, hi)| {
+                p.ends_with("/sea_stack")
+                    && (lo.0 - 12..=hi.0 + 12).contains(&x)
+                    && (lo.1 - 12..=hi.1 + 12).contains(&z)
+            });
+            if s.caves.mountain_x(x) || stack {
+                continue;
+            }
+            for (dx, dz) in [(1, 0), (0, 1)] {
+                for width in 1..=2 {
+                    let after = (x + dx * width, z + dz * width);
+                    let top = (0..width).map(|k| h(x + dx * k, z + dz * k)).min().unwrap();
+                    if top >= h(x - dx, z - dz) + 2 && top >= h(after.0, after.1) + 2 {
+                        ridges.push((x, z));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "walls: {} of {shore} shore columns stand 2 over the water with lower land behind, {} ridge columns",
+        walled.len(),
+        ridges.len()
+    );
+    assert!(
+        walled.len() * 50 <= shore,
+        "{} of {shore} shore columns wall the water in, e.g. {:?}",
+        walled.len(),
+        &walled[..walled.len().min(8)]
+    );
+    assert!(
+        ridges.len() <= 20,
+        "{} columns are walls (a narrow ridge two above both sides), e.g. {:?}",
+        ridges.len(),
+        &ridges[..ridges.len().min(8)]
+    );
+}
+
+/// No seams in the land: no straight line of 2+ block steps in otherwise gentle land (a
+/// step much steeper than the land either side of it) (play-test of v4: across the road either side of Emberwick, steps of 1 to 3 blocks of
+/// bare rock where the land's level came from the nearest road point, which jumps from one
+/// bend of a winding road to another far from it). Counted per line across x and along z;
+/// the mountains over underground stretches (their mouths' cliffs) and the world's raised rim
+/// aside.
+fn no_seams(o: &Out) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let rim = 8;
+    let (x0, x1) = (g.x0 + rim, g.x0 + g.w as i32 - 1 - rim);
+    let (z0, z1) = (g.z0 + rim, g.z0 + g.d as i32 - 1 - rim);
+    let h = |x: i32, z: i32| g.get(x, z).unwrap();
+    let dry = |x: i32, z: i32| {
+        s.water.get(x, z) == Some(shape::NO_WATER)
+            && s.water.get(x + 1, z) == Some(shape::NO_WATER)
+            && s.water.get(x, z + 1) == Some(shape::NO_WATER)
+    };
+    // A step of 2 or more between a and b, much steeper than the land either side of it.
+    let seam = |o: i32, a: i32, b: i32, c: i32| {
+        let step = (b - a).abs();
+        step >= 2 && 2 * step - (a - o).abs() - (c - b).abs() >= 3
+    };
+    let mut worst = (0, String::new());
+    for x in x0..x1 {
+        if s.caves.mountain_x(x) || s.caves.mountain_x(x + 1) {
+            continue;
+        }
+        let n = (z0 + 1..z1)
+            .filter(|&z| {
+                dry(x, z)
+                    && seam(h(x - 1, z), h(x, z), h(x + 1, z), h(x + 2, z))
+                    && (h(x, z + 1) - h(x, z - 1)).abs() <= 1
+            })
+            .count();
+        if n > worst.0 {
+            worst = (n, format!("across x {x}|{}", x + 1));
+        }
+    }
+    for z in z0..z1 {
+        let xs: Vec<i32> = (x0 + 1..x1)
+            .filter(|&x| {
+                !s.caves.mountain_x(x)
+                    && dry(x, z)
+                    && seam(h(x, z - 1), h(x, z), h(x, z + 1), h(x, z + 2))
+                    && (h(x + 1, z) - h(x - 1, z)).abs() <= 1
+            })
+            .collect();
+        if xs.len() > worst.0 {
+            worst = (xs.len(), format!("along z {z}|{} (x {xs:?})", z + 1));
+        }
+    }
+    eprintln!("the worst seam: {} columns {}", worst.0, worst.1);
+    assert!(
+        worst.0 <= 20,
+        "a seam: {} columns step 2 or more {} where the land along it is smooth",
+        worst.0,
+        worst.1
+    );
+}
+
+/// The Underdelve's side chambers stand at the ends of their side paths: the walk from the
+/// hall to each goes along a corridor of carved rock at least 7 blocks long (play-test of v4:
+/// the chambers stood right against the hall), never a shortcut.
+fn side_chambers_have_corridors(o: &Out) {
+    let s = o.terrain.shaped();
+    let caves = &s.caves;
+    let find = |name: &str| -> Vec<&SiteGround> {
+        s.sites
+            .iter()
+            .filter(|(p, _)| p.to_string().contains(name))
+            .map(|(_, g)| g)
+            .collect()
+    };
+    let hall = find("/hall_floor");
+    assert_eq!(hall.len(), 1, "the hall's floor");
+    let hall = hall[0];
+    let mut chambers: Vec<&SiteGround> = find("/valve_chamber");
+    chambers.extend(find("/foreman_office"));
+    // A chamber may be several sites (the building, its contents): one footprint per chamber.
+    chambers.retain(|g| g.max.0 - g.min.0 >= 6 && g.max.1 - g.min.1 >= 6);
+    chambers.sort_by_key(|g| (g.min, g.max));
+    chambers.dedup_by_key(|g| (g.min, g.max));
+    assert!(
+        chambers.len() >= 4,
+        "four side chambers, found {}",
+        chambers.len()
+    );
+    // Carved distance from the hall (a flood over carved columns, 4-connected).
+    let mut dist = caves.cells.like(i32::MAX);
+    let mut queue = std::collections::VecDeque::new();
+    for z in hall.min.1..=hall.max.1 {
+        for x in hall.min.0..=hall.max.0 {
+            if let Some(i) = dist.idx(x, z) {
+                dist.v[i] = 0;
+                queue.push_back((x, z));
+            }
+        }
+    }
+    let mut guard = 0;
+    while let Some((x, z)) = queue.pop_front() {
+        guard += 1;
+        assert!(guard < 10_000_000, "flood guard");
+        let d = dist.get(x, z).unwrap();
+        for (nx, nz) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+            let Some(j) = dist.idx(nx, nz) else { continue };
+            if dist.v[j] == i32::MAX && caves.cells.v[j].carved() {
+                dist.v[j] = d + 1;
+                queue.push_back((nx, nz));
+            }
+        }
+    }
+    for g in chambers {
+        let near = (g.min.1..=g.max.1)
+            .flat_map(|z| (g.min.0..=g.max.0).map(move |x| (x, z)))
+            .filter_map(|(x, z)| dist.get(x, z))
+            .min()
+            .unwrap();
+        eprintln!(
+            "chamber at {:?}: {near} blocks of corridor from the hall",
+            g.min
+        );
+        assert!(
+            (7..i32::MAX).contains(&near),
+            "the chamber at {:?} .. {:?} is {near} blocks from the hall, not at the end of a corridor",
+            g.min,
+            g.max
+        );
+    }
 }
 
 /// Gull's Tooth's causeway: the road runs on it a block over the water, walkable (no step
@@ -483,15 +685,36 @@ fn underground_holds(o: &Out) {
         .iter()
         .find(|r| r.0 == last + 6)
         .expect("road beyond");
-    let reach = walk::reaches(
-        &o.terrain,
-        &o.world,
-        (o.spawn.x, o.spawn.z),
-        (past.0, past.1),
+    // A grate (iron bars: the lamplighter's sluice grate while the hall is flooded) closes
+    // the way completely; with it gone (drained) the way is open. (Play-test of v4: the grate
+    // stood in the hall and you could walk round it.)
+    let bars: Vec<BlockPos> = caves
+        .cells
+        .v
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.carved())
+        .flat_map(|(i, c)| {
+            let (x, z) = caves.cells.xz(i);
+            (c.floor..=c.top + 1).map(move |y| BlockPos::new(x, y, z))
+        })
+        .filter(|&p| id_at(&o.world, p) == "minecraft:iron_bars")
+        .collect();
+    let reach = |w: &crate::world::World| {
+        walk::reaches(&o.terrain, w, (o.spawn.x, o.spawn.z), (past.0, past.1))
+    };
+    let mut open = o.world.clone();
+    let air = open.block(&crate::world::BlockState::parse("air").unwrap());
+    for &p in &bars {
+        open.set_block(p, air).unwrap();
+    }
+    assert!(
+        bars.is_empty() || !reach(&o.world),
+        "the grate is shut, but the road beyond the mountain can be walked to"
     );
     assert!(
-        reach,
-        "the road beyond the mountain can be walked to from the spawn"
+        reach(&open),
+        "the road beyond the mountain can be walked to from the spawn (the grate open)"
     );
     for &(x_in, x_out) in &caves.stretches {
         // Through each mouth the road's height changes by at most a block per step (the
@@ -534,7 +757,7 @@ fn underground_holds(o: &Out) {
                 continue;
             }
             assert!(
-                walk::reaches(&o.terrain, &o.world, (mx, mz), c),
+                walk::reaches(&o.terrain, &open, (mx, mz), c),
                 "can't walk from the road inside to what stands at {c:?} ({:?} .. {:?})",
                 sg.min,
                 sg.max
@@ -1066,6 +1289,8 @@ component tmap() {
     for seed in 0..3 {
         let o = run(src, seed).unwrap();
         no_way_out(&o);
+        no_walls(&o);
+        no_seams(&o);
         o.terrain.water_is_stable().unwrap();
         let s = o.terrain.shaped();
         // Beyond the sea edge's band, the land is under the sea.
@@ -1407,4 +1632,72 @@ component tmap() {
         "the village's pieces aren't grounded one by one: {:?}",
         s.sites.keys().map(|p| p.to_string()).collect::<Vec<_>>()
     );
+}
+
+#[test]
+#[ignore]
+fn debug_dump_columns() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
+    let o = run_checked(&crate::check::check_path(&path), 0).unwrap();
+    let s = o.terrain.shaped();
+    // DUMP=z,x0,x1 (a row along x) or DUMPX=x,z0,z1 (a column along z).
+    let row = std::env::var("DUMP").ok();
+    let v: Vec<i32> = row
+        .clone()
+        .or_else(|| std::env::var("DUMPX").ok())
+        .unwrap_or_else(|| "40,100,200".into())
+        .split(',')
+        .map(|t| t.parse().unwrap())
+        .collect();
+    for k in v[1]..=v[2] {
+        let (x, z) = if row.is_some() { (k, v[0]) } else { (v[0], k) };
+        let i = s.surface.idx(x, z).unwrap();
+        let id = id_at(&o.world, BlockPos::new(x, s.surface.v[i], z));
+        let near = s
+            .route
+            .iter()
+            .min_by_key(|r| (r.0 - x) * (r.0 - x) + (r.1 - z) * (r.1 - z))
+            .unwrap();
+        eprintln!("  nearest route point {:?}", near);
+        eprintln!(
+            "({x},{z}): surf {} nat {} strip {:.1} band {:.1} edges {:?} blend {:?} road {} wall {} barrier {} {id}",
+            s.surface.v[i],
+            s.natural.v[i],
+            s.strip.v[i],
+            s.band_start.v[i],
+            s.edges.v[i],
+            s.area_blend.v[i],
+            s.road.v[i],
+            s.wall.v[i],
+            s.barrier.v[i]
+        );
+    }
+    for a in &s.areas {
+        eprintln!("area {:?} {:?}..{:?}", a.path.to_string(), a.min, a.max);
+    }
+    // Seams across the road: per x, the columns stepping 2+ to x + 1 where the land along z
+    // is smooth there (a step in x only).
+    let g = &s.surface;
+    let mut per_x: Vec<(usize, i32, Vec<i32>)> = Vec::new();
+    for x in g.x0 + 1..g.x0 + g.w as i32 - 2 {
+        let mut zs = Vec::new();
+        for z in g.z0 + 1..g.z0 + g.d as i32 - 1 {
+            let h = |x: i32, z: i32| g.get(x, z).unwrap();
+            let dx = (h(x + 1, z) - h(x, z)).abs();
+            let dz = (h(x, z + 1) - h(x, z - 1)).abs();
+            if dx >= 2 && dz <= 1 && s.water.get(x, z) == Some(shape::NO_WATER) {
+                zs.push(z);
+            }
+        }
+        per_x.push((zs.len(), x, zs));
+    }
+    per_x.sort_by(|a, b| b.0.cmp(&a.0));
+    for (n, x, zs) in per_x.iter().take(12) {
+        eprintln!(
+            "seam x {x}|{}: {n} columns, z {:?}",
+            x + 1,
+            &zs[..zs.len().min(40)]
+        );
+    }
 }
