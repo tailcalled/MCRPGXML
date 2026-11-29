@@ -48,9 +48,14 @@ goes in the main room, and the other rooms are named slots (`<bed slot="bedroom"
 
 Attachments (exterior details; see below): `window_sill(odds, flowers)` (an upside-down stair
 under `odds` of the windows, flowers on `flowers` of those while `wear` is low), `door_hood`
-(a little roof over a door no eave shelters), `chimney(height)` (on the ridge), `woodshed(depth)`
+(a little roof over a door no eave shelters), `chimney(height)` (`at="ridge"`: a stack `height`
+tall on the ridge; `at="gable"`: a stack from the ground against a gable end, through the
+roof's edge to two blocks over the ridge, with a breast and sloping shoulders), `woodshed(depth)`
 (a lean-to with a woodpile against a side wall), `gallery(width)` (a balcony round a floor,
-`width` deep with a rail at its edge). The templates include them with v1's odds.
+`width` deep with a rail at its edge), `balcony(width, depth)` (outside an upper floor's door:
+`<floor>...<balcony at="door"/></floor>`). The templates include them with v1's odds; houses,
+farmhouses, cottages, smithies and taverns mostly put their chimney at a gable, the tavern
+(60%) and the house (30%) get a balcony.
 
 Sizes and roofs default to small shuffle bags (`size: Size = 8x7 | 9x7 | ...`), so a row of
 cottages varies.
@@ -111,7 +116,9 @@ growing up to 5 times), `radius` (round towers), `shape` (`rect`, `round`), `sto
 (floor-to-floor height, 4), `stairs` (`auto`, `flight`, `spiral`, `ladder`), `sign` (text by the
 door), and the looks the shell generator reads: `walls` (`auto`: plain, a stone ground floor or
 timber framing, picked per building as in v1; `plain`, `timber`, `stone` (stone to the corners
-and beams), `stone_base`) and `windows` (`plain`; `arched`: tall lancets under a pointed head,
+and beams: long-and-short quoins at the corners and a string course at every floor line and
+under the eaves, of a dressed partner of `palette.stone`: cobblestone gets stone bricks, stone
+bricks polished andesite, sandstone cut sandstone...), `stone_base`) and `windows` (`plain`; `arched`: tall lancets under a pointed head,
 evenly spaced; `slit`: few and narrow). `<roof>`: `kind` (`gable`, `steep`, `hip`, `shed`,
 `flat` with a parapet, `cone` (a spire on a square body), `open`), `overhang` (0 to 2).
 `<floor>`: `below`, `open_sides` (posts and a rail instead of walls). `<room>`: `weight` (its
@@ -154,12 +161,16 @@ written `at` one of them is an attachment, built **at every mark of that name**:
 | `side_wall` | one of the free side walls, picked per building | as above |
 | `eaves` | under the eaves on the sides the roof comes down to | the wall's length x 1; 1 |
 | `ridge` | a cell on top of the roof along its ridge, away from the ends | 1 x 1; the roof's height |
+| `gable` | outside one gable end (of a gable or steep roof) where a chimney stack fits: off the middle (the gable window), no window or door on or beside it, clear past the verge; the end a `side_wall` didn't take. Where none fits, the ridge's spot | 1 x the verge's depth plus one (at least 2); two over the ridge. At the ridge: as `ridge` |
 | `floor_edge` | each floor's outline, from the body's corner | the body (`box.round` for a round one); the story |
 
 Written in the building (or a `<roof>`), it uses all of that body's marks; in a `<floor>`, only
-that floor's (windows, doors, its edge); in a `<wing>`, the wing's. A floor with an attachment at
-its edge (a gallery) gets an outside door onto it. Per-mark variety is the attachment's own
-business: layout runs its `build` once per mark, so `chance` draws differ at each window.
+that floor's (windows, doors, its edge); in a `<wing>`, the wing's. An upper floor with an
+attachment at its edge (a gallery) or at `door` (a balcony) gets an outside door onto it: the
+ones its rooms ask for (`door="street"`...), else one at the front. Per-mark variety is the
+attachment's own business: layout runs its `build` once per mark, so `chance` draws differ at
+each window. Where two attachments want the same cell the first wins, and a floor's own come
+before the building's: a balcony over the front door stands in for its door hood.
 
 Attachments are measured by layout like wings: the building's footprint grows to hold them.
 At realize the shell is drawn first and an attachment only fills cells the shell left empty
@@ -300,10 +311,14 @@ left out). `Size` has `.w` and `.d` (`for x in 0..size.w`).
 
 `rmlc render <map> --out <dir>` writes, besides `top.png` and `oblique.png`, close-ups of every
 building and village (up to 24): `site_NN_<name>_se.png` and `_nw.png` (oblique, from two
-corners) and `_plan.png` (from above; a building cut away just above its ground floor).
+corners) and `_plan.png` (from above; a building cut away just above its ground floor). A
+building's close-up reaches 3 blocks past it, but stops short of other buildings, so a
+neighbour isn't cut through (its sills and eaves would hang in the air without their walls).
+Stairs are drawn as their slab and their step.
 `--ground hills` builds on rolling test ground (`layout/hills.rs`) instead of the flat
 stand-in, to see foundations and steps on slopes. `examples/village/map.rml` shows the library
-on its own. v1 and v2 side by side: `out/structures-v2/` (its README says what to look at).
+on its own. v1 and v2 side by side: `out/structures-v2/`; v2 and v2.1: `out/structures-v2.1/`
+(their READMEs say what to look at).
 
 ## Tests
 
@@ -322,7 +337,10 @@ on its own. v1 and v2 side by side: `out/structures-v2/` (its README says what t
   **Every stair of every building in the examples and the test town is walked** on its drawn
   shell: straight onto the first step, each step entered from its low front and one block up,
   landings level, two blocks of headroom all the way, straight off onto the floor above; ladders
-  reach it.
+  reach it. **Nothing of any of them floats** (flat ground, and the test town on hills): every
+  block of the shell, wings and attachments is joined, face or edge, through the building's
+  own blocks to one standing on the ground. Quoins; a gable chimney outside a gable end on
+  footings; a balcony with its door.
 - `tests/build_examples.rs`: the village example builds byte-identically with every building
   drawn and no warnings; the lamplighter map builds with its buildings.
 
@@ -356,5 +374,6 @@ on its own. v1 and v2 side by side: `out/structures-v2/` (its README says what t
    now that the landforms are native and visible everywhere: the lamplighter's `hall` had to be
    defined. Should near-miss suggestions only be warnings for names that are placeholders
    elsewhere?
-3. **Attachment marks on wings' and upper floors' walls**: wall runs are ground-floor marks of
-   each body; a balcony on one upper wall (not the whole floor's edge) has no mark yet.
+3. **Attachment marks on upper floors' walls**: wall runs are ground-floor marks of each body.
+   A balcony on one upper wall now stands at that floor's `door` (the floor gets one); a whole
+   wall run per floor (a jetty, a long gallery on one side) still has no mark.

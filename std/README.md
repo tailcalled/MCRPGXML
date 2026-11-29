@@ -6,7 +6,7 @@ features and a few low-level `build` helpers are native (user, 2026-11-29). See 
 
 | file | what |
 |---|---|
-| `buildings.rml` | `house`, `farmhouse`, `cottage`, `smithy`, `tavern`, `tower`, `stilt_hut`, `chapel`; attachments `window_sill`, `door_hood`, `chimney`, `woodshed`, `gallery` |
+| `buildings.rml` | `house`, `farmhouse`, `cottage`, `smithy`, `tavern`, `tower`, `stilt_hut`, `chapel`; attachments `window_sill`, `door_hood`, `chimney`, `woodshed`, `gallery`, `balcony` |
 | `rooms.rml` | furniture (`bed`, `table`, `counter`, `hearth`...) and room kinds (`bedroom`, `storeroom`, `study`...) |
 | `places.rml` | `village`, `square`, `plaza`, `well`, `bench`, `signpost`, `milestone`, `notice_board`, `gate`...; `tree`, `thicket`, `patch`, `fenced` |
 | `landforms.rml` | compositions of the native landforms: `islet`, `pool`, `beach` |
