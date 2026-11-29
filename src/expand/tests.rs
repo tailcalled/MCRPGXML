@@ -1098,3 +1098,72 @@ fn rest_forwarding_is_deterministic_and_keyed_by_the_use() {
     });
     assert!(differs);
 }
+
+// ===================== errors from library code =====================
+
+/// A library component that checks its param; a wrapper passing it on by name.
+const CHECKED_LAMP: &str = r#"
+component lamp(height: int = 3) {
+    <group>
+        {% if height > 5 %}
+            {error("a lamp is at most 5 high", at: height, notes: ["it would hit the ceiling"])}
+        {% endif %}
+        {% if height == 0 %}
+            {warning("a lamp of height 0 is just a post", at: height)}
+        {% endif %}
+        <block:lantern/>
+    </group>
+}
+component tall_lamp(h: int) { <lamp height={h}/> }
+"#;
+
+#[test]
+fn error_reports_where_the_user_wrote_the_value() {
+    let src = map_with(CHECKED_LAMP, "<lamp height={9}/>");
+    let errs = expand_errors(&src);
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    let e = &errs[0];
+    assert!(e.contains("error: a lamp is at most 5 high"), "{e}");
+    assert!(e.contains("<lamp height={9}/>"), "points at the use: {e}");
+    assert!(e.contains("note: it would hit the ceiling"), "{e}");
+    assert!(e.contains("note: reported by `lamp` (main.rml:5)"), "{e}");
+    // Through a param passed on by name: the user's `h`, not the library's `height={h}`.
+    let errs = expand_errors(&map_with(CHECKED_LAMP, "<tall_lamp h={7}/>"));
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert!(errs[0].contains("<tall_lamp h={7}/>"), "{}", errs[0]);
+    // A value that holds: nothing.
+    assert!(expand_errors(&map_with(CHECKED_LAMP, "<lamp height={4}/>")).is_empty());
+}
+
+#[test]
+fn warning_is_a_warning_and_a_default_reports_at_the_use() {
+    let c = checked(&map_with(CHECKED_LAMP, "<lamp height={0}/>"));
+    let e = expand_map(&c, 0);
+    assert_eq!(e.diagnostics.len(), 1);
+    let d = &e.diagnostics[0];
+    assert_eq!(d.severity, crate::syntax::diag::Severity::Warning);
+    assert_eq!(d.message, "a lamp of height 0 is just a post");
+    // `at:` a defaulted param: where the component was used.
+    let decls = "component post(h: int = 9) {
+    <group>{% if h > 5 %}{error(\"too tall\", at: h)}{% endif %}<block:oak_fence/></group>
+}";
+    let errs = expand_errors(&map_with(decls, "<post/>"));
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert!(errs[0].contains("<post/>"), "{}", errs[0]);
+}
+
+#[test]
+fn error_runs_in_compile_time_functions() {
+    let decls = "component gauge(n: int) {
+    <group>{% if check(n) %}<block:lever/>{% endif %}</group>
+    fn check(v: int) -> bool {
+        if v < 0 { error(\"a gauge reads from 0\", at: v); }
+        return true;
+    }
+}";
+    let errs = expand_errors(&map_with(decls, "<gauge n={-1}/>"));
+    assert_eq!(errs.len(), 1, "{errs:#?}");
+    assert!(errs[0].contains("a gauge reads from 0"), "{}", errs[0]);
+    // A function's own param isn't traced: the use of the component.
+    assert!(errs[0].contains("<gauge n={-1}/>"), "{}", errs[0]);
+}

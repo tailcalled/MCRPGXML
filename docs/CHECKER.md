@@ -11,7 +11,7 @@ where this file and the design disagree, the design wins and this file lists the
 - **Prelude** (`src/check/prelude.rml`, parsed like any file): element kinds, opaque built-in
   types (`Party`, `Box`...), the prelude enums (`Side`, `Layout`, `Share`, `Difficulty`, `Rarity`,
   `SpawnTrigger`), placement properties, a few standard inherited properties, the native elements
-  (`map area group floor room spawner quest step reward drop trade pickup lore page`), one
+  (`map area group floor room spawner quest step reward drop trade pickup lore page record`), one
   shared signature per vanilla registry (`native vanilla block/item/entity`), and the script API
   the examples use. It uses `native ...;` declarations, which only the prelude may contain.
 - **Scopes**: a file sees its own declarations, then those of files it imports without `as` (their
@@ -35,6 +35,19 @@ where this file and the design disagree, the design wins and this file lists the
   `{% pick %}` among an element's children is an error suggesting `<group slot="x">` around
   the block (the group takes the slot's type, and its contents are checked against it).
   `{% pick %}` branches are checked like the children around them.
+- **Records** (`<record>`, kind `Record`, LANGUAGE.md §5): a record, or a component whose root
+  is one, fits any slot that holds elements (it takes no space), in markup only (not as a
+  value). Such a component's name is a value of type `Ty::Records` (`NameRef::Records`), whose
+  one member `all` is a list of its records (`NameRef::RecordsAll`, type `[Record (<note>)]`);
+  any other member is an error saying so. Their members are a component's (`pub fn`s; state
+  only from tests).
+- **`when` blocks** (`when value { }`, LANGUAGE.md §9): `value` is checked as a condition (a
+  `bool`, or a `bool?` read counting none as false), the block like a handler in which `player`
+  may be none. Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`
+  and `on`).
+- **`error` / `warning`** (prelude `native fn error(message: text, at: Any = none, notes: [text]
+  = [])`): `Any`, only in the prelude, takes any value. They run in expansion (EXPANSION.md,
+  "Errors from library code"); called from runtime code they're unsupported there (a warning).
 - **Attributes**: fixed (`ref id slot style layout`, `on:`), then a param, then a placement
   property, then a declared inherited property, then (on a use of a component with `..rest`) a
   forwarded param. No component may declare a param named like a fixed attribute; a `ref`
@@ -155,10 +168,13 @@ may be none.
   after a statement that can wait (`wait`, `wait until` (its condition too), a dialogue line,
   `choose` (its options' bodies), a call statement of a function that waits, and a loop body
   that waits, from its start), since the player who started the call may have left. The error
-  note says which. `talk`, `use`, `enter`, `leave`, `pickup` have a player; custom events run
-  as whoever emitted them and count as having one. Narrowest readings: a `pub fn` called from
-  another component, and a function bound to a custom event, start with `player` present;
-  calls through refs aren't followed. Tests and compile-time code see `player` as present.
+  note says which. `talk`, `use`, `enter`, `leave`, `pickup` have a player. A `pub fn`, a
+  custom event's handler (`on rang { }`, and a function bound with `on:rang={f}`) and a `when`
+  block may have none (user, optional values follow-up: the caller is unknown, and there is no
+  cross-component analysis); a function that needs a player takes a `Player` param, so the
+  requirement is checked at each call (`gift(player)` after a wait is the usual error;
+  `gift(player?)` runs only if there is one). Calls through refs aren't followed. Tests and
+  compile-time code see `player` as present.
 - **Tables**: `FileTables::guarded` holds every member access and call that may not run (a link
   after an `x?`, a read of an optional, a call with an `x?` argument, and links after those);
   expansion and the script compiler test presence from it (see SCRIPT.md, "Optional values").

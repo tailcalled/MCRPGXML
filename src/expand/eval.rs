@@ -33,6 +33,23 @@ pub(super) struct Frame<'a> {
     /// The attributes the component's use forwarded through `..rest`, for the element that
     /// spreads them (`{..rest}`).
     pub rest: Vec<Forwarded<'a>>,
+    /// Where the user wrote each param's value (through params passed on by name: a
+    /// library component's `<record title={title}>` leads back to the use that wrote
+    /// `title`). `error(..., at: x)` reports there.
+    pub srcs: Vec<(String, Span)>,
+    /// Where this instance was written (its use; a param without a source reports here).
+    pub at: Option<Span>,
+}
+
+impl Frame<'_> {
+    /// Where the user wrote param `name`'s value, else where the instance was written.
+    pub fn src(&self, name: &str) -> Option<Span> {
+        self.srcs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, s)| *s)
+            .or(self.at)
+    }
 }
 
 /// One attribute forwarded through `..rest`: evaluated where it was written (the use), and
@@ -491,6 +508,8 @@ impl<'a> Expander<'a> {
             | NameRef::Enum(_)
             | NameRef::Alias(_)
             | NameRef::Step(..)
+            | NameRef::Records(_)
+            | NameRef::RecordsAll(_)
             | NameRef::Placeholder => self.unknown(e.span),
         }
     }
@@ -511,6 +530,18 @@ impl<'a> Expander<'a> {
             Some(NameRef::Style(s)) => Val::Styles(vec![s]),
             Some(NameRef::ItemComponent(c)) => {
                 Val::V(Value::ItemComponent(self.ck.env.comp(c).name.clone()))
+            }
+            // Every record of a type is known once the whole map is expanded: at runtime.
+            Some(NameRef::RecordsAll(c)) => {
+                let name = self.ck.env.comp(c).name.clone();
+                self.diags.push(
+                    crate::syntax::diag::Diagnostic::error(
+                        e.span,
+                        format!("`{name}.all` is only known at runtime"),
+                    )
+                    .note("it lists the records of the whole map, which is still being expanded here; use it in a handler or function (`for r in {name}.all { ... }`)"),
+                );
+                self.unknown(e.span)
             }
             Some(NameRef::Step(_, key)) => match self.value(cx, base) {
                 Value::Ref(t) => Val::V(Value::Ref(Target::Step {
@@ -609,6 +640,16 @@ impl<'a> Expander<'a> {
         let is_native = matches!(info.target, FnRef::Native(_));
         if is_native && recv.is_none() {
             match func.as_str() {
+                // `error(msg, at: x)`, `warning(...)`: a library's own compile-time check,
+                // reported where the user wrote `x`.
+                "error" | "warning" => {
+                    let at = args.iter().enumerate().find_map(|(i, a)| {
+                        let p = info.args.get(i).and_then(|p| param_names.get(*p))?;
+                        (p == "at").then_some(&a.value)
+                    });
+                    self.report(cx, e, func == "error", at, &vals);
+                    return Val::V(Value::Unknown(String::new()));
+                }
                 // `chance(p)`: an independent seeded draw at compile time, /random at runtime.
                 "chance" => {
                     let p = match vals.first().map(|(_, v)| v) {
@@ -784,6 +825,86 @@ impl<'a> Expander<'a> {
                 ))
             }
             _ => None,
+        }
+    }
+}
+
+impl<'a> Expander<'a> {
+    /// Where the user wrote the value `e` stands for: a param's source (through params
+    /// passed on by name), else the use of the component whose code this is.
+    fn user_span(&self, cx: &Cx<'_, 'a>, e: &'a Expr) -> Option<Span> {
+        let mut e = e;
+        while let ExprKind::Paren(x) = &e.kind {
+            e = x;
+        }
+        match (&e.kind, self.ck.table(e.span.file).names.get(&e.id)) {
+            (ExprKind::Name(_), Some(NameRef::Param(_, n))) => cx.env.frame.src(n),
+            _ => cx.env.frame.at,
+        }
+    }
+
+    /// `error(message, at: x, notes: [...])` / `warning(...)` (docs/EXPANSION.md, "Errors
+    /// from library code"): a diagnostic where the user wrote `x` (else the use of the
+    /// component calling it), with the notes and a last one naming the check. Reported
+    /// once per place and message (a template expanded twice reports once).
+    fn report(
+        &mut self,
+        cx: &Cx<'_, 'a>,
+        e: &'a Expr,
+        error: bool,
+        at: Option<&'a Expr>,
+        vals: &[(String, Value)],
+    ) {
+        use crate::syntax::diag::Diagnostic;
+        let what = if error { "error" } else { "warning" };
+        let get = |n: &str| vals.iter().find(|(p, _)| p == n).map(|(_, v)| v);
+        let message = match get("message") {
+            Some(Value::Text(t)) => t.clone(),
+            _ => {
+                self.diags.push(
+                    Diagnostic::error(
+                        e.span,
+                        format!("`{what}(...)` needs a message known at compile time"),
+                    )
+                    .note(
+                        "it runs while the map is compiled, so its text can't read runtime state",
+                    ),
+                );
+                return;
+            }
+        };
+        let span = at
+            .and_then(|x| self.user_span(cx, x))
+            .or(cx.env.frame.at)
+            .unwrap_or(e.span);
+        let mut d = if error {
+            Diagnostic::error(span, message)
+        } else {
+            Diagnostic::warning(span, message)
+        };
+        if let Some(Value::List(notes)) = get("notes") {
+            for n in notes {
+                d = d.note(n.to_text());
+            }
+        }
+        if span != e.span {
+            let by = cx
+                .env
+                .frame
+                .comp
+                .map(|c| format!("`{}`", self.ck.env.comp(c).name))
+                .unwrap_or_else(|| "a check".into());
+            d = d.note(format!(
+                "reported by {by} ({})",
+                super::explain::location(&self.ck.program.sources, e.span)
+            ));
+        }
+        let dup = self
+            .diags
+            .iter()
+            .any(|x| x.severity == d.severity && x.message == d.message && x.span == d.span);
+        if !dup {
+            self.diags.push(d);
         }
     }
 }

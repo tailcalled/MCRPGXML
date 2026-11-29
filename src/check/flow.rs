@@ -37,22 +37,35 @@ pub enum Guard {
 const PLAYER_EVENTS: [&str; 5] = ["talk", "use", "enter", "leave", "pickup"];
 
 /// Why `player` may be none in a handler of `event`, or `None` when it is the player who
-/// caused it. A custom event's handlers run as whoever emitted it, so they count as having
-/// one (the narrowest reading; see CHECKER.md).
+/// caused it. A custom event's handlers run as whoever emitted it, which the handler can't
+/// know (user, optional values follow-up: no cross-component analysis), so `player` may be
+/// none there too.
 pub fn event_without_player(event: &str) -> Option<String> {
     if PLAYER_EVENTS.contains(&event) {
         return None;
     }
-    match event {
-        "hurt" | "death" => Some(format!(
-            "in a `{event}` handler `player` is the attacker only when a player attacked"
-        )),
-        "spawn" | "tick" | "start" | "started" | "done" => Some(format!(
-            "a `{event}` handler runs with no player (as the server or the entity)"
-        )),
-        _ => None,
-    }
+    Some(match event {
+        "hurt" | "death" => {
+            format!("in a `{event}` handler `player` is the attacker only when a player attacked")
+        }
+        "spawn" | "tick" | "start" | "started" | "done" => {
+            format!("a `{event}` handler runs with no player (as the server or the entity)")
+        }
+        _ => format!(
+            "`{event}` is a custom event: its handler runs as whoever emitted it, which may be no player"
+        ),
+    })
 }
+
+/// Why `player` may be none in a `pub fn` (user, optional values follow-up).
+pub fn pub_fn_without_player(name: &str) -> String {
+    format!(
+        "`{name}` is a `pub fn`, so its caller is unknown; a function that needs a player takes one as a param (`p: Player`, called with `player` or `player?`)"
+    )
+}
+
+/// Why `player` may be none in a `when` block.
+pub const WHEN_NO_PLAYER: &str = "a `when` block runs when its value turns true, which may happen with no player (a timer checks inventories)";
 
 /// The note for `player` after a wait.
 pub const AFTER_WAIT: &str = "after a wait (`wait`, a dialogue line, `choose`, or a call that waits) the player who started this may have left";
@@ -287,6 +300,14 @@ impl<'a> Checker<'a> {
         let Some((file, members)) = self.comp_members(c) else {
             return out;
         };
+        for m in members {
+            if let Member::Fn(f) = m
+                && f.public
+            {
+                out.entry(f.name.name.clone())
+                    .or_insert_with(|| pub_fn_without_player(&f.name.name));
+            }
+        }
         // Each round can only add functions, so the number of functions bounds the rounds.
         let fns = self.env.comp(c).fns.len();
         for _ in 0..=fns {
@@ -303,6 +324,7 @@ impl<'a> Checker<'a> {
                         event_without_player(&o.event.name).is_some(),
                         format!("`on {}`", o.event.name),
                     ),
+                    Member::When(w) => (&w.body, true, "a `when` block".to_string()),
                     Member::State(_) | Member::Bubble(_) => continue,
                 };
                 let mut calls = Vec::new();

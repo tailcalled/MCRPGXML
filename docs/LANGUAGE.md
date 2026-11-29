@@ -60,7 +60,7 @@ element values inside expressions (`spawn_near(boss, <murk_shade count={2}/>)`).
 - **Keywords are fixed (reserved), not contextual**, but script and markup have separate sets:
   - **Script keywords** can never be used as identifiers in script (variables, params, functions,
     state, refs used from script): `import as component fn pub state let if else for in while
-    return wait until fork parallel cutscene emit on bubble test style extends enum inherit
+    return wait until fork parallel cutscene emit on bubble when test style extends enum inherit
     property choose true false none exclusive queued restarting`. (`native` too, if the prelude
     uses it.)
   - **Markup names** (tags and attributes) are not affected by script keywords: `<area style={...}>`,
@@ -198,10 +198,49 @@ Component members, after the markup:
 | `fn f(args) -> T { }` | a private function (handlers are just functions) |
 | `pub fn f(args) { }` | callable from outside: `lighthouse.light_beacon()`, `#oswins_chest.unlock()` |
 | `on event { }` | handles an event arriving at this component's markup from inside (§9) |
+| `when value { }` | runs each time `value` (usually reading runtime state) turns true (§9) |
 | `bubble event;` | lets an event from inside pass out of this component (§9) |
 | `fn build(box: Box) { }` | compile-time block generation (§10) |
 
 Params with defaults are optional. Defaults may be random (`height: int = 3~5`): one pick per placed instance.
+
+**Records** (docs/proposals/quests-in-std.md revision 2). `<record>` is a native element for
+data the map keeps rather than a thing in the world: it is accepted **anywhere** an element is
+(in an area, an entity, another record) and takes no space. A component whose root is a
+`<record>` defines a **record type** named after itself, the way an item component defines an
+item type, and carries its params, state, functions and `#id`s like any component:
+
+```
+component note(n: int, children: [Element] = []) {
+    <record>{children}</record>
+    state read: bool = false;
+    pub fn mark() { read = true; }
+}
+fn read_all() { for x in note.all { x.mark(); } }
+```
+
+`note.all` lists every `note` record in the map, in source order (one written once but placed
+several times, in a `{% for %}`, in tree order). It is known once the whole map is expanded, so
+it is used in runtime code (a `for` over it is unrolled at compile time); in compile-time code
+(markup, defaults) it is an error. A record type's only member is `all`. Not yet: a record
+knowing its parent record (how to type `parent` is an open question).
+
+**Errors from library code.** `error(message, at: value, notes: [...])` and `warning(...)`,
+called in compile-time code (markup `{...}` and `{% %}`, defaults, compile-time functions),
+report a diagnostic **where the user wrote `value`**: for a param of the component calling it,
+where its value was written, followed back through params passed on by name (a library's
+`<lamp height={h}/>` leads to the user's `<tall_lamp h={7}/>`); anything else (a local, a
+computed value, a param left at its default) reports at the use of the component. The notes go
+under it, then one naming the check ("reported by `lamp` (lamps.rml:12)").
+
+```
+component lamp(height: int = 3) {
+    <group>
+        {% if height > 5 %}{error("a lamp is at most 5 high", at: height)}{% endif %}
+        <lantern/>
+    </group>
+}
+```
 
 **Forwarding attributes** (user decision 2026-11-29). A component may end its params with
 `..rest` and spread it onto elements of its markup (any number of them):
@@ -397,6 +436,14 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   Blocks swap through one "diff" structure template per chunk per distinct look, placed when
   the state changes, or when the chunk loads if it wasn't loaded (docs/SCRIPT.md, "Reactive
   blocks"). Blocks of an `{% if %}` inside another change only with the outer one, for now.
+- **`when` blocks**: `when value { ... }` in a component runs its block each time `value` turns
+  true. The value is usually a reactive param or reads state (`when open { ... }` with
+  `<gate open={pulled >= 3}/>`; `when party.has(key) { ... }`), watched like a reactive
+  attribute: on each assignment to what it reads, or once a second for inventories. A value
+  that holds on the first load counts as turning true then; `/reload` doesn't run a block again.
+  `player` is optional inside (a timer may be what noticed). A value the runtime can't watch (an
+  entity's `health`) is a warning: the block never runs. Policies (`exclusive`...) don't apply
+  to `when` blocks.
 
 ## 10. The script language
 
@@ -440,6 +487,10 @@ caused the current event: who clicked, entered or picked up; for `hurt`/`death` 
 if it is a player, else nobody; nobody for `tick`, `spawn`, `start`), `party` (everyone).
 Where it may be nobody, `player` is a `Player?` (§3): in those handlers, and after a wait (the
 player may have left), so an action is written `player?.give(x)` or after `if player != none`.
+Inside a `pub fn` and a custom event's handler the caller is unknown, so `player` is optional
+there too; a function that needs a player takes one as a param (`pub fn give_lantern(p:
+Player)`, called `give_lantern(player)` or `give_lantern(player?)`), so the requirement is checked
+at each call. A `Player` param is the player the call runs as: the argument must be `player`.
 Escape hatch: `command("raw mcfunction");`, runtime only.
 
 ## 11. Multiplayer
@@ -855,7 +906,8 @@ docs/SCRIPT.md "Optional values", docs/GRAMMAR.md):
 - No cross-component "player may be none" analysis. Inside a `pub fn` or a custom-event handler
   (caller unknown) the implicit `player` is optional; a function that needs a player takes one as a
   parameter (`pub fn give_lantern(p: Player)`, called `give_lantern(player)` or `(player?)`), so the
-  requirement is local and checked at each call site. (**Not yet applied.**)
+  requirement is local and checked at each call site. (**Applied**, §10, docs/CHECKER.md
+  "Optional values": the probes' `pub fn`s that act on `player` were adjusted.)
 - `!` on a `bool?` stays an error (`!(by.alive ?? false)`).
 
 2026-11-29, custom layout (user): per-child custom layout functions (Houdini-style `fn layout(kids)`)
@@ -863,3 +915,8 @@ are **shelved**. They aren't naturally a component feature, and we add them only
 ambitious test map shows a real need. The smaller proposal, builds that adapt to the size of their
 laid-out markup and place it where they want, stays in the backlog (Layout).
 
+2026-11-29, quests in std, the general features (**applied**; docs/proposals/quests-in-std.md
+revision 2): `<record>` and record types (`T.all`, §5), `when` blocks (§9), compile-time
+`error(msg, at: value)` / `warning(...)` reporting where the user wrote the value (§5).
+**The port of the quest system itself is not done**: keeping every quest test unchanged needs
+language decisions first (docs/proposals/quests-in-std.md, "Blockers found while implementing").

@@ -87,6 +87,8 @@ pub enum Ty {
     Opaque(u16),
     /// `a..b`: iterable in `for`.
     Range,
+    /// A record type as a value (`quest` in `quest.all`): the component rooted in `<record>`.
+    Records(CompId),
     Fn(FnRef),
     /// The literal `none` before it meets an expected `T?`.
     NoneLit,

@@ -127,6 +127,7 @@ impl<'a> Compiler<'a> {
                 Slot::Elem => {
                     elems.next();
                 }
+                Slot::Player => scope.push((name.clone(), Local::Player)),
                 Slot::Other(_) => {}
             }
         }
@@ -854,6 +855,32 @@ impl<'g, 'a> Gen<'g, 'a> {
         f: &mut Function,
         k: &Cont,
     ) -> bool {
+        // Every record of a type (`for q in quest.all`): known at compile time, so the loop
+        // is unrolled, one block per record, in order, then the rest.
+        if let Some(NameRef::RecordsAll(c)) = self.c.ck.table(self.decl.file).names.get(&iter.id) {
+            let records = self.c.records_of(*c);
+            let after = self.new_block("next");
+            let mut fa = Function::new();
+            self.block(rest, &mut fa, k);
+            self.blocks.push((after.clone(), fa));
+            let mut next = after;
+            for p in records.iter().rev() {
+                let bid = self.new_block("body");
+                let mut fb = Function::new();
+                fb.comment(&format!(
+                    "{}: `for {var} in {}` at {p}.",
+                    self.unit.what,
+                    self.c.src(iter.span)
+                ));
+                self.scope.push((var.to_string(), Local::Elem(p.clone())));
+                self.block(&body.stmts, &mut fb, &Cont::Jump(next));
+                self.scope.pop();
+                self.blocks.push((bid.clone(), fb));
+                next = bid;
+            }
+            f.cmd(cmd::return_run(&cmd::call(&next.to_string())));
+            return true;
+        }
         let ExprKind::Range { lo, hi, inclusive } = &iter.kind else {
             self.skip(f, &Unsup::new(iter.span, "a `for` loop over a list"));
             return false;

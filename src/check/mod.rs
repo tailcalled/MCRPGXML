@@ -183,6 +183,10 @@ pub enum NameRef {
     Alias(FileId),
     /// A quest step: `#biscuit.find`.
     Step(ElementRef, String),
+    /// A record type used as a value (`quest` in `quest.all`).
+    Records(CompId),
+    /// Every record of a type: `quest.all`.
+    RecordsAll(CompId),
     /// A member of a placeholder.
     Placeholder,
 }

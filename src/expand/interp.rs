@@ -61,8 +61,8 @@ pub const MAX_BLOCKS: usize = 200_000;
 pub const BOX_LIMIT: i32 = 256;
 
 /// The native functions a compile-time function may call (the evaluator computes them).
-const COMPILE_TIME_NATIVES: [&str; 7] = [
-    "chance", "effect", "List.len", "stairs", "slab", "wall_of", "dyed",
+const COMPILE_TIME_NATIVES: [&str; 9] = [
+    "chance", "effect", "List.len", "stairs", "slab", "wall_of", "dyed", "error", "warning",
 ];
 
 /// A local box position: `(x, y, z)`, `(0, 0, 0)` is the bottom centre.
@@ -347,6 +347,19 @@ impl<'a> Expander<'a> {
                 props: props.clone(),
                 comp: Some(*comp),
                 rest: Vec::new(),
+                srcs: inst
+                    .attrs
+                    .iter()
+                    .filter(|a| {
+                        a.role == Role::Param
+                            && matches!(
+                                a.from,
+                                super::Provenance::Written | super::Provenance::Forwarded { .. }
+                            )
+                    })
+                    .filter_map(|a| Some((a.name.clone(), a.span?)))
+                    .collect(),
+                at: Some(inst.span),
             }),
             props,
             scopes: vec![Vec::new()],
@@ -534,7 +547,7 @@ impl<'a> Expander<'a> {
             );
             return None;
         }
-        let errors = self.diags.len();
+        let errors = self.error_count();
         let saved_picks = std::mem::take(&mut self.picks);
         self.call_depth += 1;
         let mut run = Run {
@@ -573,7 +586,7 @@ impl<'a> Expander<'a> {
         if run.gave_up || !ok {
             return None;
         }
-        if self.diags.len() > errors {
+        if self.error_count() > errors {
             return Some(Value::Unknown(self.src(span).to_string()));
         }
         Some(run.ret.unwrap_or(Value::None))
@@ -893,6 +906,14 @@ impl<'a> Expander<'a> {
                 .note("only `let` variables (and loop variables) can change in `build`; state changes at runtime"),
         );
         Flow::Abort
+    }
+
+    /// How many errors (not warnings) expansion has reported so far.
+    fn error_count(&self) -> usize {
+        self.diags
+            .iter()
+            .filter(|d| d.severity == crate::syntax::diag::Severity::Error)
+            .count()
     }
 
     /// A statement that is an expression: a `Box` call, or another call.

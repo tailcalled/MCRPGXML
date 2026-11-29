@@ -23,6 +23,9 @@ native kind Drop;
 native kind Trade;
 native kind Lore;
 native kind Page;
+// A record (`<record>`): data the map keeps, not a thing in the world. A component whose root
+// is a `<record>` defines a record type named after itself (`quest.all`).
+native kind Record;
 // A terrain feature. It takes the kind of what it holds: `<pillar><lighthouse/></pillar>`
 // goes wherever the lighthouse may (the checker treats it as transparent for kinds).
 native kind Landform;
@@ -160,6 +163,10 @@ native component drop(chance: real = 1.0, children: [Item]) -> Drop;
 native component trade(cost: Item, cost2: Item? = none, result: Item) -> Trade;
 native component pickup(look: Block? = none, children: [Item]) -> Prop;
 native component lore(children: text) -> Lore;
+// A record (docs/LANGUAGE.md §5, "Records"): accepted anywhere, takes no space. A component
+// whose root is a `<record>` defines a record type named after it: `quest.all` lists every
+// such record in the map, in source order (at runtime: `for q in quest.all { ... }`).
+native component record(children: [Element] = []) -> Record;
 native component page(children: text) -> Page;
 
 // ===================== Terrain features (docs/TERRAIN.md) =====================
@@ -241,6 +248,13 @@ native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
 native fn spawn_near(at: Element, what: Entity);
 native fn command(line: text);
 native fn assert(cond: bool);
+// A library's own compile-time checks (docs/EXPANSION.md, "Errors from library code"): an
+// error or warning where the user wrote `at` (a param of the component calling it, followed
+// back through params passed on by name; anything else: where the component was used), with
+// `notes` under it. Only at compile time: in markup, defaults, `{% %}` and compile-time
+// functions.
+native fn error(message: text, at: Any = none, notes: [text] = []);
+native fn warning(message: text, at: Any = none, notes: [text] = []);
 
 native fn Party.say(line: text);
 native fn Party.title(title: text, subtitle: text = "");

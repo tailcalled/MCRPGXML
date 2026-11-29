@@ -293,6 +293,7 @@ impl Env {
             },
             Ty::Opaque(i) => self.opaque[*i as usize].clone(),
             Ty::Range => "a range".into(),
+            Ty::Records(c) => format!("the record type `{}`", self.comp(*c).name),
             Ty::Fn(_) => "a function".into(),
             Ty::NoneLit => "none".into(),
             Ty::Unknown => "a placeholder".into(),
@@ -713,6 +714,11 @@ impl<'a> Checker<'a> {
             if let Some(t) = builtin_type(n) {
                 return t;
             }
+            // The prelude's `Any`: a param of a built-in that takes every value
+            // (`error(msg, at: x)`).
+            if n == "Any" && file == self.prelude {
+                return Ty::Unknown;
+            }
             if let Some(k) = self.env.kind_id(n) {
                 return Ty::kind(k);
             }
@@ -882,6 +888,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 Member::Bubble(b) => bubbles.push((b.event.name.clone(), b.event.span)),
+                Member::When(_) => {}
             }
         }
         if c.markup.is_none() && declared_kind.is_none() {

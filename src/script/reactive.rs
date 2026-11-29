@@ -195,7 +195,11 @@ impl<'a> Compiler<'a> {
 
     /// Registers `update` as a watcher of every score `conds` read (polled when they read
     /// inventories).
-    fn watch<'i>(&mut self, update: &ResourceId, conds: impl Iterator<Item = &'i super::ir::Ir>) {
+    pub(super) fn watch<'i>(
+        &mut self,
+        update: &ResourceId,
+        conds: impl Iterator<Item = &'i super::ir::Ir>,
+    ) {
         let mut hs = BTreeSet::new();
         let mut items = false;
         for c in conds {

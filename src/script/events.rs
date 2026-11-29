@@ -230,6 +230,9 @@ impl<'a> Compiler<'a> {
                         ));
                     }
                 },
+                Slot::Player => {
+                    return Err(Unsup::new(at, "a handler param of type `Player`"));
+                }
                 Slot::Other(t) => {
                     return Err(Unsup::new(at, format!("a handler param of type `{t}`")));
                 }
