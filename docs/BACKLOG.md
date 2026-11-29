@@ -56,16 +56,16 @@ it came from. Remove items when they're done (the commit message says so).
   wisps (small floating soul lanterns) barely show; bare gnarled birches can look low and sprawling.
 
 ## Layout
-- **Custom layout functions** (user idea, 2026-11-29; attractive, not urgent): today a component with
-  both a `build` and markup runs `build` first (its blocks give the footprint and marks), then the
-  engine lays out the markup children into that footprint; the component never sees its children's
-  sizes. Proposal (precedent: CSS Houdini's Layout API): an optional `fn layout(kids)` receives the
-  measured children (sizes, attributes), sets each one's local position and facing, and returns
-  the component's footprint; `build` then runs knowing where the children went (a cart bed sized to
-  its cargo, chairs around a table, shelves holding given items, a ring of stones). Fits measure →
-  build → place; costs: rotation of custom positions, once per reactive variant (largest reserved),
-  rerun in the two-pass facing, an iteration cap. Long-term payoff: `grid`, `scatter` and maybe
-  `split` could move from native code to std RML.
+- **Builds that adapt to their markup** (user proposal, 2026-11-29): lay out a component's markup
+  first, the normal way, as one block; then run `build` knowing that block's size
+  (`contents.size`), so the build sizes itself around it and places the whole block where it wants
+  (`box.place(contents, x, y, z)` or at a mark) instead of at the origin. The build never moves
+  individual children. Example: a cart bed or fenced plot that grows with its cargo. Mostly a change
+  of order (markup before build) plus one handle; reactive variants reserve the largest block.
+- **Custom per-child layout functions** (separate, harder; not urgent): an optional `fn layout(kids)`
+  placing each measured child itself (precedent: CSS Houdini's Layout API), so `grid`/`scatter`
+  could later move to std RML. Costs: rotation of custom positions, once per reactive variant,
+  reruns in the two-pass facing, an iteration cap.
 - **A component whose root is a `contents` group doesn't spill** (user question, confirmed in
   `src/layout/mod.rs`): the group returns its children as separate items, but the component node
   around it then sees several children and packs them into one container (`packed(inst, None,
