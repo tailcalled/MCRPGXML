@@ -6,11 +6,13 @@ it came from. Remove items when they're done (the commit message says so).
 ## Runtime (script compiler)
 - **Runtime `|` choices** (not supported yet; needed in general, e.g. a random line of dialogue
   each time).
-- **A spawner's template is expanded once per slot** (proposed): `<spawner count={3}>` expands its
-  entity template 3 times at compile time, each with its own random picks, and a respawn reuses its
-  slot's version. Shades sharing a name is the semantics working as designed (a param default is
-  picked once per placed `<murk_shade>`, user agrees); with per-slot templates the example moves the
-  `true_name` pick into the template, so each shade gets its own name without runtime `|`.
+- **A spawner's children are its slots** (decided, user 2026-11-29; replaces `count`): each child
+  is one mob, re-summoned in its own slot when it dies, keeping that child's own compile-time random
+  picks. Several are written with `{% for %}` inside the spawner; mixed groups are just different
+  children. No implicit loop. Shades sharing a name was the semantics working as designed (a param
+  default is picked once per placed `<murk_shade>`); the example moves the `true_name` pick into the
+  per-slot child (e.g. a `shade_body` component) so each shade gets its own name. Update the
+  examples and probes that use `count=`.
 - **Region boxes are only ~3 blocks tall** (`enter`/`leave`): e.g. the lamp room wakes the Warden
   only for players standing on its floor; a player flying through above it (creative) never
   triggers it. Consider covering the room's full height.

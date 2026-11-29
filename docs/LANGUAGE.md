@@ -827,3 +827,8 @@ see §8):
   did nothing but the ending).
 - The game hides the name of an invisible mob, so the fen-glass couldn't show a shade's true
   name: the shades aren't invisible any more, and `show_name` on an invisible mob warns.
+
+2026-11-29, spawners (user; **not yet applied**, see docs/BACKLOG.md):
+- A `<spawner>`'s children are its slots: one mob per child, re-summoned in its slot, keeping the
+  child's compile-time random picks. `count` goes away; several mobs are a `{% for %}` inside it.
+
