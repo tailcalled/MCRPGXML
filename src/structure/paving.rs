@@ -53,6 +53,7 @@ pub fn draw(p: &Paving, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &R
     let mix: &[&str] = match base.as_str() {
         "dirt_path" => &["coarse_dirt", "gravel"],
         "gravel" => &["cobblestone", "coarse_dirt"],
+        "packed_mud" | "mud" => &["mud", "moss_block", "coarse_dirt"],
         _ => &["gravel"],
     };
     for &(x, z) in &p.streets {

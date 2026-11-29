@@ -1136,9 +1136,9 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
-        // A param of the element.
+        // A param of the element (a group's own params are only its layout's: `size`).
         if let Some(sig) = sig
-            && !self.is_transparent(sig)
+            && (!self.is_transparent(sig) || name != "children")
         {
             let comp = self.env.comp(sig);
             if let Some(p) = comp.param(name).cloned() {

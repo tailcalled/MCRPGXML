@@ -223,6 +223,8 @@ pub struct Skeleton {
     pub route: Vec<(i32, i32)>,
     /// Footprints of everything placed (x/z, inclusive), for the playable strip.
     pub extent: ((i32, i32), (i32, i32)),
+    /// Paved cells (a village's streets, side paths): nothing grows on them or near them.
+    pub paths: Vec<(i32, i32)>,
 }
 
 fn path_key(seed: u64, path: &Path) -> u64 {
@@ -265,12 +267,23 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
         .map(underground)
         .collect();
     let (lo, hi) = (layout.root.min, layout.root.max());
+    let mut paths = Vec::new();
+    for p in layout.root.walk() {
+        if let crate::layout::Thing::Paving(pv) = &p.thing {
+            let (w0, d0) = pv.size;
+            for &(x, z) in &pv.streets {
+                let (cx, cz) = p.turn.cell(x, z, w0, d0);
+                paths.push((p.min.x + cx, p.min.z + cz));
+            }
+        }
+    }
     Skeleton {
         landforms,
         areas,
         undergrounds,
         route,
         extent: ((lo.x, lo.z), (hi.x, hi.z)),
+        paths,
     }
 }
 

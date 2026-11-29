@@ -197,23 +197,77 @@ component tree(species: Wood = "oak", shape: TreeShape = "round", leaves: real =
     fn build(box: Box) {
         let log = log_of(species);
         let leaf = leaves_of(species);
+        if shape == TreeShape.gnarled {
+            // Each one differs: its height, where and which way its trunk leans, how many
+            // branches it puts out, which way, how far and how high, and what is left of
+            // its crown (clumps at the branch tips).
+            let h = 4~7;
+            let x = 0;
+            let z = 0;
+            let ldx = (0~2) - 1;
+            let ldz = if ldx == 0 { 1 | -1 } else { (0~2) - 1 };
+            let lean = 0.25~0.5;
+            let steps = 0;
+            let mx = 0;
+            let mz = 0;
+            for y in 0..h {
+                box.set(x, y, z, log);
+                if y >= 1 && y < h - 1 && steps < 2 && chance(lean) {
+                    steps = steps + 1;
+                    // A step aside (at most two: it leans, it doesn't crawl).
+                    x = x + ldx;
+                    box.set(x, y, z, log);
+                    z = z + if ldx == 0 { ldz } else { 0 };
+                    box.set(x, y, z, log);
+                }
+                if y == h / 2 {
+                    mx = x;
+                    mz = z;
+                }
+            }
+            let n = 2~4;
+            for i in 0..n {
+                // From the top, or lower down the trunk.
+                let low = i > 0 && chance(0.4);
+                let bx = if low { mx } else { x };
+                let bz = if low { mz } else { z };
+                let by = if low { h / 2 } else { h - 1 - (0~1) };
+                let d = 0~7;
+                let dx = if d == 0 || d == 1 || d == 7 { 1 } else if d >= 3 && d <= 5 { -1 } else { 0 };
+                let dz = if d >= 1 && d <= 3 { 1 } else if d >= 5 { -1 } else { 0 };
+                let len = 1~3;
+                for k in 1..len + 1 {
+                    bx = bx + dx;
+                    box.set(bx, by, bz, log, facing: if dx == 0 { "y" } else { "x" });
+                    bz = bz + dz;
+                    box.set(bx, by, bz, log, facing: if dz == 0 { "y" } else { "z" });
+                    // Rising as it reaches out, now and then.
+                    if chance(0.5) {
+                        by = by + 1;
+                        box.set(bx, by, bz, log);
+                    }
+                }
+                // What is left of the crown: a sparse clump at the tip.
+                if leaves > 0.0 {
+                    for cx in -1..2 {
+                        for cy in 0..2 {
+                            for cz in -1..2 {
+                                if chance(leaves * 0.55) {
+                                    box.set(bx + cx, by + cy, bz + cz, leaf);
+                                }
+                            }
+                        }
+                    }
+                    box.set(bx, by, bz, log);
+                }
+            }
+            return;
+        }
         let h = if shape == TreeShape.tall { 6~8 } else { 4~5 };
         let bx = 0;
         let bz = 0;
         for y in 0..h {
-            // A gnarled trunk leans over half way up.
-            if shape == TreeShape.gnarled && y == h / 2 {
-                bx = 1 | -1;
-                bz = 0 | 1;
-            }
             box.set(bx, y, bz, log);
-        }
-        if shape == TreeShape.gnarled {
-            // Bare branches reaching out.
-            box.set(bx - 1, h - 1, bz, log, facing: "x");
-            box.set(bx - 2, h, bz, log);
-            box.set(bx, h - 2, bz + 1, log, facing: "z");
-            box.set(bx, h - 1, bz + 2, log);
         }
         let r = if shape == TreeShape.tall { 1 } else { 2 };
         let top = if shape == TreeShape.tall { h + 1 } else { h };

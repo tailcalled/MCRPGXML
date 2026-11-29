@@ -78,15 +78,15 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 | Element | Layout |
 |---|---|
 | `<map>` | `route`: its children one after another eastwards (+x), joined by 6 to 12 blocks of connecting road; each area's road jogs up to 10 blocks north or south of the previous one, and the connector eases between them. The road always advances east, so it never crosses itself. |
-| `<area>` | `route` (below) |
+| `<area>` | `route` (below); inside another area, a side path ("Side paths") |
 | `<group>` (and a `{% pick %}`'s chosen branch, which leaves no node) | `contents`: the children join the parent's layout. `<group layout="...">` arranges them itself. |
 | `layout="scatter"` | random spots with a free block between, in a square that grows until they fit (8 growths at most) |
 | `layout="grid"` | equal cells in a square-ish grid; `spacing` free blocks between cells, `jitter` moves each child up to that many blocks inside its cell |
 | `layout="stack"` | on top of each other, centred |
 | `<building>` (its floors `stack`ed, each `split` into rooms) | measured whole: footprint, rooms by `weight` with inner walls and doors, stairs to every floor, then each room's furniture `anchor`ed; its shell is a leaf (`Thing::Shell`) drawn at realize. docs/STRUCTURES.md |
-| `anchor` (`<room>`'s default, `<group layout="anchor">`, a build with `<group layout="anchor">` markup) | things at `wall`, `corner`, `center`, `door`, `behind`, `floor`... of the space, keeping doors and stairs free and connected (docs/STRUCTURES.md) |
+| `anchor` (`<room>`'s default, `<group layout="anchor">` (with `size`: a fixed space), a build with `<group layout="anchor">` markup) | things at `wall`, `corner`, `center`, `door`, `behind`, `floor`... of the space, keeping doors and stairs free and connected (docs/STRUCTURES.md) |
 | `<area layout="cluster">` (the standard `village`) | the square in the middle, the rest packed round it facing it, streets from every door, an outline for `walls`; the cluster turns as a whole to face its road (docs/STRUCTURES.md) |
-| `overlay` | not implemented: children packed in rows, one warning per layout |
+| `overlay` | on a build with `<group layout="anchor">` markup: every child shares its footprint, each avoiding the earlier ones ("Overlay"); elsewhere packed in rows, one warning per layout |
 | a component instance | its root element (one child: the component is the item, so its `side` counts; placement attributes on the root element count too) |
 | a component with markup and `fn build` | its blocks, with its markup children at its marks (`at="hearth"`) or packed beside it |
 | a reactive `{% if %}` (`Switch`) | one item: its initial case packed in rows, in a footprint as large as its largest case (see "Reactive footprints") |
@@ -114,6 +114,46 @@ width grows instead. Too little room is an error saying how much is missing ("3 
 this area's road need 11 blocks of length, but `length` is 6: 5 missing"), except when the
 misfit involves a placeholder, whose size is only a stand-in: then it's a warning and the area
 grows. A final check reports any overlap of two leaves as a layout bug.
+
+### Side paths
+
+An `<area>` inside another area (or inside a site along a route, like the lamplighter's hall
+in a `<group layout="route">`) is a **side path** (`route::side_path`; LANGUAGE.md §8, "An
+`<area>` inside a site is a side path off it"). It is placed on its `side` like any other
+thing beside the road (unsided ones alternate), and it is a short winding path heading *away*
+from the road:
+
+- written facing forward like everything else: the path starts at its front edge (which the
+  parent turns to face its road: a side path on the left heads north, on the right south) and
+  winds on through control points every 6 to 10 blocks, up to 5 blocks sideways, never more
+  than one block sideways per block along; one or two blocks wide;
+- its children go along it in order, from 5 blocks in: each beside the path, alternating
+  sides and turned to face it (`side="left"`, `"right"` or `"center"` say which; `center` is
+  on it); the **last child stands at its end**, where it leads. Underground everything stands
+  on the path. `length` is the least length of the path;
+- the path's cells are the area's `road` (they turn with it). The parent joins it to its own
+  road (from the path's cell nearest the road straight across) and draws path and join as a
+  `Thing::Paving` on the real ground, in the side area's `palette.path` (with a little
+  variety). The terrain keeps plants and trees off every paved cell (village streets too).
+  Underground the tunnel's carving makes the passage instead (docs/TERRAIN.md).
+
+So the lamplighter's `wisp_trail` is plain markup, `<area length={length}>` holding its wisps
+and what's at its end, and its trail winds off the boardwalk into the marsh.
+
+### Overlay
+
+`layout="overlay"` on a component whose build's markup is `<group layout="anchor">`
+(`<fenced layout="overlay">` in the lamplighter's `dead_orchard`) gives every child the build's
+whole footprint, laid out in order, each avoiding what the earlier ones placed (and the build's
+own low blocks, a fence's posts): a child `<group layout="grid">` spreads its children evenly
+over the space (each near its cell's middle, `jitter` blocks off), any other group scatters
+its children at random free spots, and any other child goes at a random free spot. What doesn't
+fit is an error.
+
+A `<group layout="anchor" size={3x2}>` is a **fixed space**: its children are anchored in it,
+and what doesn't fit is an error, never growth. Written `at` a mark of a build (the
+lamplighter's `wrecked_cart`: `<group layout="anchor" size={3x2} at="cargo">{children}</group>`
+over a `box.mark("cargo", ...)` on its bed) it is a component with children of a fixed size.
 
 ### Facing (rotation)
 
@@ -320,7 +360,8 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
   order and a road that only advances east; sided children keep order and sides; scattered props
   stay off the road; build props measured from their blocks; determinism and seeding; editing one
   element leaves the others in place; "missing" errors; placeholder markers and warnings;
-  reactive `{% if %}` at its initial case; grid and stack.
+  reactive `{% if %}` at its initial case; grid and stack; a side path heads away from the road
+  on its side, its drawn path meets the road, and its last thing stands at its end.
 - `tests/build_examples.rs`: tiny builds byte-identically twice (and differs by seed), its report
   matches the world; the lamplighter map builds without errors, mostly as markers.
 - `scripts/smoke-test.sh --map examples/tiny/map.rml` loads the build on the real server and
@@ -333,7 +374,6 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
   puts everything on the road (docs/TERRAIN.md, "Underground").
 - Turns only in quarter steps, and areas never turn. A thing facing a spot keeps the turn
   decided before its container's second pass, so it may face slightly off the spot.
-- Nested areas sit beside the road like any other child; nothing connects them (no side path).
 - Only the initial state is drawn; reactive things reserve room for their other variants, but a
   reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
   `side`s), and only boolean reads of a build are tried both ways.
@@ -362,8 +402,11 @@ Each with the narrowest reading implemented now.
    of a build's variants).
 5. **`overlay` and "no overlaps".** `overlay` gives every child the whole footprint (`dead_orchard`:
    a fence, a grid of trees and a scatter of hay in one space). That contradicts "no overlaps"
-   unless later children treat earlier ones' blocks as obstacles. Proposal: overlay children are
-   laid out in order, each avoiding what the earlier ones placed. Not implemented (packed).
+   unless later children treat earlier ones' blocks as obstacles. **Implemented** for a
+   component whose build's markup is `<group layout="anchor">` (`<fenced layout="overlay">`):
+   the children are laid out in order, each avoiding what the earlier ones placed ("Overlay").
+   `layout="overlay"` elsewhere is still packed in rows (with a warning): only a build gives
+   the shared space a size.
 6. **`side` on a `contents` group.** `<group side="left">...</group>` adds nothing to the world,
    so its children join the parent's layout; does its `side` (or `at`) apply to each of them?
    **Decided (user, 2026-11-29; docs/proposals/structures.md):** yes, they are defaults for its

@@ -340,3 +340,74 @@ fn grid_and_stack_groups() {
     assert_eq!(g1.min.x, g4.min.x);
     assert!(g4.min.z > g1.min.z);
 }
+
+/// An `<area>` inside an area is a side path (docs/LAYOUT.md, "Side paths"): a winding path
+/// heading away from the road on its side, joined to the road, its things beside it and the
+/// last one at its end.
+#[test]
+fn an_area_inside_an_area_is_a_side_path_away_from_the_road() {
+    let src = format!(
+        "{POST}component m() {{ <map title=\"t\"><area length={{60}}>\
+         <area side=\"left\" length={{18}}><post/><post/><chest/></area>\
+         <area side=\"right\"><barrel/></area>\
+         </area></map> }}"
+    );
+    for seed in 0..4 {
+        let checked = check_str(&src);
+        let exp = crate::expand::expand_map(&checked, seed);
+        let root = exp.root.expect("map");
+        let initial = Initial::new(&root);
+        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let l = layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
+        assert!(l.diagnostics.iter().all(|d| d.severity != Severity::Error));
+        let all = l.root.walk();
+        let main = all
+            .iter()
+            .find(|p| p.path.to_string().ends_with("map/area"))
+            .expect("the area");
+        let road_z = |x: i32| main.road.iter().find(|q| q.x == x).map(|q| q.z);
+        for (side, last) in [("map/area/area", "chest"), ("map/area/area#2", "barrel")] {
+            let sp = all
+                .iter()
+                .find(|p| p.path.to_string().ends_with(side))
+                .expect("the side area");
+            assert!(!sp.road.is_empty());
+            // It heads away from the road: on its side, ever further from it.
+            let off = |q: &BlockPos| road_z(q.x).map_or(0, |z| q.z - z);
+            let north = side.ends_with("area/area");
+            let far = sp.road.iter().map(|q| off(q).abs()).max().unwrap();
+            let near = sp.road.iter().map(|q| off(q).abs()).min().unwrap();
+            assert!(far >= near + 5, "{side}: from {near} to {far} off the road");
+            assert!(
+                sp.road.iter().all(|q| (off(q) < 0) == north),
+                "{side}: on its side"
+            );
+            // Joined: the drawn path reaches the road.
+            let paving = all
+                .iter()
+                .find(|p| p.path == sp.path.child("path"))
+                .expect("its path is drawn");
+            let Thing::Paving(pv) = &paving.thing else {
+                panic!("a paving")
+            };
+            assert!(
+                pv.streets.iter().any(|&(x, z)| {
+                    let (wx, wz) = (paving.min.x + x, paving.min.z + z);
+                    road_z(wx).is_some_and(|rz| (wz - rz).abs() == route::ROAD_HALF + 1)
+                }),
+                "{side}: the path meets the road"
+            );
+            // The last thing stands at its far end.
+            let end = all
+                .iter()
+                .find(|p| p.path.to_string().ends_with(&format!("{side}/{last}")))
+                .expect("the last thing");
+            let tip = sp.road.iter().max_by_key(|q| off(q).abs()).unwrap();
+            let d = (end.min.x - tip.x).abs() + (end.min.z - tip.z).abs();
+            assert!(
+                d <= 3,
+                "{side}: the {last} is at the end of the path ({d} away)"
+            );
+        }
+    }
+}

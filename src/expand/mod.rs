@@ -80,6 +80,9 @@ pub enum Kind {
         comp: CompId,
         name: String,
         build: bool,
+        /// Its build takes a `shell: Shell`: an attachment, run by layout against the shell
+        /// of the building it is in (docs/STRUCTURES.md, "Attachments").
+        attachment: bool,
     },
     /// A native element (`map`, `area`, `room`, `group`, `pick`, `quest`...).
     Native(String),
