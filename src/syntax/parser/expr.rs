@@ -6,7 +6,7 @@
 //! | 2 | `..` `..=` | none |
 //! | 3 | `\|\|` | left |
 //! | 4 | `&&` | left |
-//! | 5 | `==` `!=` `<` `<=` `>` `>=` | none |
+//! | 5 | `==` `!=` `<` `<=` `>` `>=`, `is T` | none |
 //! | 6 | `??` (fallback) | right |
 //! | 7 | `+` `-` | left |
 //! | 8 | `*` `/` `%` | left |
@@ -77,6 +77,24 @@ impl Parser<'_, '_> {
     /// Parses an expression whose operators are all at `min` or tighter.
     fn expr_bp(&mut self, min: u8) -> PResult<Expr> {
         let mut lhs = self.unary()?;
+        // `x is T`: at the level of comparisons, and like them not chained.
+        if CMP >= min && self.at_word("is") {
+            self.bump();
+            let ty = self.ty()?;
+            let span = lhs.span.to(ty.span);
+            lhs = Expr {
+                id: self.id(),
+                kind: ExprKind::Is(Box::new(lhs), ty),
+                span,
+            };
+            if let Some((_, CMP)) = infix(self.peek()) {
+                self.error(
+                    Diagnostic::error(self.span(), "comparisons can't be chained")
+                        .note("add parentheses, or combine conditions with `&&`"),
+                );
+                return Err(Reported);
+            }
+        }
         while let Some((op, level)) = infix(self.peek()) {
             if level < min {
                 break;

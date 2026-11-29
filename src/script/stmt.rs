@@ -428,6 +428,24 @@ impl<'g, 'a> Gen<'g, 'a> {
                     .push((name.to_string(), Local::OptVar(h, set, num)));
             }
             Ok(RVal::Elem(p)) => self.scope.push((name.to_string(), Local::Elem(p))),
+            // `let p = party.random();`: chosen once; tagged if it is used more than once.
+            Ok(RVal::Picked(pk)) => {
+                let local = match pk {
+                    super::lower::Picked::Random if self.used_again(name, value) => {
+                        let tag = format!(
+                            "{}.r.{}.{}",
+                            self.names.ns,
+                            self.unit.path.replace('/', "."),
+                            super::names::segment(name)
+                        );
+                        f.cmd(cmd::tag_remove(cmd::ALL_PLAYERS, &tag));
+                        f.cmd(cmd::tag_add(cmd::RANDOM_PLAYER, &tag));
+                        super::lower::Picked::Tag(tag)
+                    }
+                    pk => pk,
+                };
+                self.scope.push((name.to_string(), Local::Picked(local)));
+            }
             Ok(RVal::Text(pieces)) if Piece::plain(&pieces).is_some() => {
                 let t = Piece::plain(&pieces).unwrap_or_default();
                 self.scope.push((name.to_string(), Local::Text(t)));
@@ -437,6 +455,67 @@ impl<'g, 'a> Gen<'g, 'a> {
                 &Unsup::new(value.span, "a local holding this kind of value"),
             ),
             Err(u) => self.skip(f, &u),
+        }
+    }
+
+    /// Whether the local `name` (bound to `value`) may be used more than once after it: the
+    /// word occurs more than once in the rest of the function's source. Over-counting (a
+    /// comment, a string) only makes a `let` of `party.random()` tag its player.
+    fn used_again(&self, name: &str, value: &Expr) -> bool {
+        let body = self.decl.body.span;
+        let src = self.c.src(crate::syntax::source::Span {
+            file: body.file,
+            start: value.span.end,
+            end: body.end,
+        });
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut n = 0;
+        for (i, _) in src.match_indices(name) {
+            let before = src[..i].chars().next_back();
+            let after = src[i + name.len()..].chars().next();
+            if !before.is_some_and(word) && !after.is_some_and(word) {
+                n += 1;
+            }
+        }
+        n > 1
+    }
+
+    /// The commands of `g` (compiled for the player a call runs as), run as the chosen player
+    /// `pk`: one command as `@r` directly; more under a tag, so they all reach the same player.
+    fn as_picked(&mut self, pk: &super::lower::Picked, g: &Function, f: &mut Function) {
+        use super::lower::Picked;
+        let cmds: Vec<&String> = g
+            .lines()
+            .iter()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let tag = match pk {
+            Picked::Random if cmds.len() <= 1 => {
+                for c in cmds {
+                    f.cmd(format!("execute as {} run {c}", cmd::RANDOM_PLAYER));
+                }
+                return;
+            }
+            Picked::Random => {
+                let tag = format!("{}.r.{}", self.names.ns, self.unit.path.replace('/', "."));
+                f.cmd(cmd::tag_remove(cmd::ALL_PLAYERS, &tag));
+                f.cmd(cmd::tag_add(cmd::RANDOM_PLAYER, &tag));
+                Some(tag)
+            }
+            Picked::Tag(t) => {
+                let sel = format!("@a[tag={t},limit=1]");
+                for c in cmds {
+                    f.cmd(format!("execute as {sel} run {c}"));
+                }
+                return;
+            }
+        };
+        if let Some(t) = tag {
+            let sel = format!("@a[tag={t},limit=1]");
+            for c in cmds {
+                f.cmd(format!("execute as {sel} run {c}"));
+            }
+            f.cmd(cmd::tag_remove(cmd::ALL_PLAYERS, &t));
         }
     }
 
@@ -668,6 +747,23 @@ impl<'g, 'a> Gen<'g, 'a> {
                     },
                     _ => None,
                 };
+                // A player chosen at runtime (`party.random()`): the call runs as them.
+                if let Some(RVal::Picked(pk)) = &recv {
+                    let pk = pk.clone();
+                    if !name.starts_with("Player.") {
+                        self.skip(
+                            f,
+                            &Unsup::new(e.span, format!("`{name}` on a chosen player")),
+                        );
+                        return false;
+                    }
+                    let mut g = Function::new();
+                    match self.native(&name, Some(RVal::Player), &by_param, e, &mut g) {
+                        Ok(()) => self.as_picked(&pk, &g, f),
+                        Err(u) => self.skip(f, &u),
+                    }
+                    return false;
+                }
                 if let Err(u) = self.native(&name, recv, &by_param, e, f) {
                     self.skip(f, &u);
                 }
@@ -855,10 +951,10 @@ impl<'g, 'a> Gen<'g, 'a> {
         f: &mut Function,
         k: &Cont,
     ) -> bool {
-        // Every record of a type (`for q in quest.all`): known at compile time, so the loop
-        // is unrolled, one block per record, in order, then the rest.
-        if let Some(NameRef::RecordsAll(c)) = self.c.ck.table(self.decl.file).names.get(&iter.id) {
-            let records = self.c.records_of(*c);
+        // Every record of a type (`for q in quest.all`), or the elements of a list param
+        // (`for s in children`): known at compile time, so the loop is unrolled, one block
+        // per element, in order, then the rest.
+        if let Some(records) = self.c.elements_of(&self.key.inst, self.decl.file, iter) {
             let after = self.new_block("next");
             let mut fa = Function::new();
             self.block(rest, &mut fa, k);
@@ -1285,13 +1381,15 @@ impl<'g, 'a> Gen<'g, 'a> {
                 let base = format!("{}.spawn{n}", self.unit.path);
                 self.c.spawn_near(&base, f, &at, built, span)
             }
-            "Party.say" | "Player.actionbar" => {
+            "Party.say" | "Player.actionbar" | "Player.tell" => {
                 let pieces = self.c.text(&lx!(self), need(0, "text")?)?;
                 let mut em = self.emitter(Piece::has_call(&pieces));
                 let ok = if name == "Party.say" {
                     text::emit(&mut em, f, &[], &pieces, &|c| {
                         wrapped(cmd::tellraw(&party, c))
                     })
+                } else if name == "Player.tell" {
+                    text::emit(&mut em, f, &[], &pieces, &|c| cmd::tellraw(cmd::SELF, c))
                 } else {
                     text::emit(&mut em, f, &[], &pieces, &|c| {
                         cmd::title(cmd::SELF, TitleKind::Actionbar, c)
@@ -1380,20 +1478,25 @@ impl<'g, 'a> Gen<'g, 'a> {
                 f.cmd(cmd::spawnpoint(cmd::ALL_PLAYERS, p));
                 Ok(())
             }
-            "Quest.start" | "Quest.complete" | "Quest.advance" => {
-                let Some(RVal::Elem(q)) = recv else {
-                    return Err(Unsup::new(span, format!("`{name}` on this value")));
-                };
-                let what = name.trim_start_matches("Quest.");
-                let id = self
-                    .names
-                    .id(&format!("{}.{what}", super::names::fn_path(&q)));
-                f.cmd(cmd::call(&id.to_string()));
-                Ok(())
-            }
             "Party.give" | "Player.give" => {
                 let item = need(0, "item")?;
-                let Some(stack) = self.c.give_stack(self.key.inst.clone(), item)? else {
+                // An item element of a list (`for item in children`): its stack.
+                let elem = match &item.kind {
+                    ExprKind::Name(_) => match self.c.lower(&lx!(self), item) {
+                        Ok(RVal::Elem(p)) => Some(p),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let stack = match elem {
+                    Some(p) => {
+                        let node = self.c.tree.node(&p);
+                        let st = node.and_then(|n| crate::items::stack(&self.c.initial, n));
+                        Some(st.ok_or_else(|| Unsup::new(item.span, "giving this element"))?)
+                    }
+                    None => self.c.give_stack(self.key.inst.clone(), item)?,
+                };
+                let Some(stack) = stack else {
                     return Ok(());
                 };
                 let n = match arg(1) {

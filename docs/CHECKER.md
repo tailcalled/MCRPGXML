@@ -11,7 +11,8 @@ where this file and the design disagree, the design wins and this file lists the
 - **Prelude** (`src/check/prelude.rml`, parsed like any file): element kinds, opaque built-in
   types (`Party`, `Box`...), the prelude enums (`Side`, `Layout`, `Share`, `Difficulty`, `Rarity`,
   `SpawnTrigger`), placement properties, a few standard inherited properties, the native elements
-  (`map area group floor room spawner quest step reward drop trade pickup lore page record`), one
+  (`map area group floor room spawner drop trade pickup lore page record`; quests are std code,
+  `std/quests.rml`), one
   shared signature per vanilla registry (`native vanilla block/item/entity`), and the script API
   the examples use. It uses `native ...;` declarations, which only the prelude may contain.
 - **Scopes**: a file sees its own declarations, then those of files it imports without `as` (their
@@ -37,10 +38,41 @@ where this file and the design disagree, the design wins and this file lists the
   `{% pick %}` branches are checked like the children around them.
 - **Records** (`<record>`, kind `Record`, LANGUAGE.md §5): a record, or a component whose root
   is one, fits any slot that holds elements (it takes no space), in markup only (not as a
-  value). Such a component's name is a value of type `Ty::Records` (`NameRef::Records`), whose
-  one member `all` is a list of its records (`NameRef::RecordsAll`, type `[Record (<note>)]`);
-  any other member is an error saying so. Their members are a component's (`pub fn`s; state
-  only from tests).
+  value), **except a slot that names record types**: `children: [step | reward]` takes only
+  those (any other child is the usual "can't go here" error at its tag, "allowed here: the
+  records `<step>`, `<reward>`"). A record type is a **type**: its name in a type
+  (`[step]`, `task?`) is `Elem { kind: Record, comp: Some(step) }`, shown as `step`. Record
+  types are found before components are collected (`Env::record_types`, from each component's
+  markup root), so a param may name one declared later or in an imported file. As a value
+  the name is `Ty::Records` (`NameRef::Records`), whose one member `all` is a list of its
+  records (`NameRef::RecordsAll`, type `[note]`); any other member is an error saying so.
+  Their members are a component's.
+- **Public members** (LANGUAGE.md §5): from outside a component, `pub fn`s can be called and
+  `pub state` and `pub let` read (`#q.started`, `#q.two.active`; `NameRef::State` /
+  `NameRef::Let` on the member expression). Private state, `let`s and refs are still only for
+  tests ("`secret` is inside component `counter`; only tests can reach it", suggesting `pub
+  state` / `pub let` / a `pub fn`). Assigning another component's `pub state` is an error ("it
+  can be read from outside but only assigned inside it"); assigning a `let` member always is
+  ("it is computed"). A `let` member's value is checked in the component's scope with `player`
+  optional, against its declared type. Params, state, `let`s and functions share one namespace.
+- **`#id.name`** (LANGUAGE.md §7): after a member of the component, the element with
+  `ref="name"` that the author wrote inside the element `#id` names (between its tags, at any
+  depth, through templates; `NameRef::Inner`), typed as that element. What a component builds
+  in its own markup is never reachable this way (it stays "inside component ..."). Unknown
+  members list the component's public members and the refs written inside.
+- **`x is T`**: `x` must be an element (or a union of element types), `T` a record type or an
+  element kind that `x` may be (else "`x` is a `[...]`, so it is never a `T`"); the result is a
+  `bool`. Like `x != none` narrows optionals, `x is T` narrows `x` (a local or param) to `T`
+  in the `then` branch of an `if` and on the right of `&&` (`Scope::types`, alongside the
+  presence facts), so `s is step && s.ready` finds `ready` on `step`.
+- **`for` members** (`for s in children { when ... }`): the list must be a list of elements
+  (a list param of elements, `T.all`); each `when` is checked with the loop variable bound to
+  the element type, like a `when` block.
+- **Text markup** (LANGUAGE.md §3, `crate::syntax::rich`): every string literal checked as
+  `text` (and every quoted text child in markup) must have valid tags, closed in order within
+  it: an error at the string ("text markup: unknown text tag `<golden>`"), noting the tags and
+  that a literal `<` is `<<`. Raw strings and `command("...")`'s argument (a raw command,
+  `Checker::raw_text`) are not markup.
 - **`when` blocks** (`when value { }`, LANGUAGE.md §9): `value` is checked as a condition (a
   `bool`, or a `bool?` read counting none as false), the block like a handler in which `player`
   may be none. Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`
@@ -77,7 +109,7 @@ where this file and the design disagree, the design wins and this file lists the
   unknown attribute that is no near-miss stays a placeholder property (one warning), as on any
   element, since the standard properties aren't all declared yet.
   Using `rest` as a value (`{rest}`, `loot={rest}`) is an error: it can only be spread.
-- **Names**: locals, then the component's params, state, refs and functions, then declarations,
+- **Names**: locals, then the component's params, state, `let`s, refs and functions, then declarations,
   then built-ins. A dotted name's first segment decides: import alias, enum, property namespace,
   or a value whose member follows; a first segment that is two of the first three is an error.
 - **Expressions and statements**: bidirectional checking. See "Numbers" and "String literals".
@@ -91,9 +123,11 @@ where this file and the design disagree, the design wins and this file lists the
   `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`; the others none. An `on hurt` member
   takes an element param, then the same values. A mismatch says what the event sends
   ("then any of `death`'s values from the start, in order: (by: Entity?)").
-- **`share` is required** (user, 2026-11-29) on every item in a `<reward>` or `<drop>` (looking
-  through `{% for %}`/`{% if %}`/`{% pick %}` and `<group>`): an error naming the two choices and
-  what each means there.
+- **`share` is required** (user, 2026-11-29) on every item in a `<drop>` and in a record whose
+  `children` are items (`children: [Item]`, like std's `<reward>`; looking through `{% for %}`/
+  `{% if %}`/`{% pick %}` and `<group>`): an error naming the two choices and what each means
+  there. (A script gives those items, so who gets them must be said; the check is the
+  checker's because the std can't yet inspect a child element's attributes at compile time.)
 - **`#id`s**: unique in the whole program; unknown ones are errors with a suggestion. An id is
   visible in the file that declares it and in files that import that file directly (with or
   without `as`: ids aren't qualified); using one from elsewhere is an error naming the declaring

@@ -223,6 +223,18 @@ impl<'a> Expander<'a> {
             ExprKind::None => Val::V(Value::None),
             ExprKind::Name(_) => self.name(cx, e),
             ExprKind::Id(i) => Val::V(Value::Ref(Target::Id(i.name.clone()))),
+            // What an element is: known to the script compiler, which unrolls loops over
+            // elements (docs/SCRIPT.md, "Records at runtime"), not while expanding.
+            ExprKind::Is(..) => {
+                self.diags.push(
+                    crate::syntax::diag::Diagnostic::error(
+                        e.span,
+                        "`x is T` is only known at runtime, not while the map is expanded",
+                    )
+                    .note("use it in a handler, a function or a `when` value"),
+                );
+                self.unknown(e.span)
+            }
             ExprKind::List(xs) => {
                 let vals: Vec<Val<'a>> = xs.iter().map(|x| self.eval(cx, x)).collect();
                 if !vals.is_empty() && vals.iter().all(|v| matches!(v, Val::Markup(_))) {
@@ -483,6 +495,14 @@ impl<'a> Expander<'a> {
                 .param(n)
                 .cloned()
                 .unwrap_or_else(|| self.unknown(e.span)),
+            // A `let` member: its value, computed here.
+            NameRef::Let(c, n) => match crate::check::let_decl(self.ck, *c, n) {
+                Some(l) => {
+                    let v = self.value(cx, &l.value);
+                    Val::V(v)
+                }
+                None => self.unknown(e.span),
+            },
             NameRef::State(_, n) => runtime(Residual::State {
                 owner: owner(),
                 name: n.clone(),
@@ -507,7 +527,7 @@ impl<'a> Expander<'a> {
             NameRef::Fn(_)
             | NameRef::Enum(_)
             | NameRef::Alias(_)
-            | NameRef::Step(..)
+            | NameRef::Inner(..)
             | NameRef::Records(_)
             | NameRef::RecordsAll(_)
             | NameRef::Placeholder => self.unknown(e.span),
@@ -543,10 +563,10 @@ impl<'a> Expander<'a> {
                 );
                 self.unknown(e.span)
             }
-            Some(NameRef::Step(_, key)) => match self.value(cx, base) {
-                Value::Ref(t) => Val::V(Value::Ref(Target::Step {
-                    quest: Box::new(t),
-                    key,
+            Some(NameRef::Inner(_, name)) => match self.value(cx, base) {
+                Value::Ref(t) => Val::V(Value::Ref(Target::Inner {
+                    of: Box::new(t),
+                    name,
                 })),
                 _ => self.unknown(e.span),
             },
@@ -576,8 +596,9 @@ impl<'a> Expander<'a> {
                     _ => self.unknown(e.span),
                 }
             }
-            // Runtime fields: `#lens.started`, `boss.health`; tests reading inner state.
-            Some(NameRef::Native(_) | NameRef::State(..) | NameRef::Ref(..)) => {
+            // Runtime fields: `#lens.started`, `boss.health`; public state and `let`s of
+            // another component; tests reading inner state.
+            Some(NameRef::Native(_) | NameRef::State(..) | NameRef::Let(..) | NameRef::Ref(..)) => {
                 match self.value(cx, base) {
                     // `size.w`, `size.d`: a Size's width and depth.
                     Value::Size(w, d) if m.name == "w" || m.name == "d" => {

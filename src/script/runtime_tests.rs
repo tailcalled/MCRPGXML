@@ -34,10 +34,12 @@ fn build(src: &str) -> Compiled {
     build_with(src, Choices::Chat)
 }
 
-/// A map `m` with one lever (`on:use={go}`), plus `members` and extra `markup` in its area.
+/// A map `m` with one lever (`on:use={go}`), plus `members` and extra `markup` in its area
+/// (which may use std/quests.rml).
 fn map(members: &str, markup: &str) -> String {
     format!(
-        "component m() {{
+        "import \"std/quests.rml\";
+component m() {{
     <map title=\"T\">
         <area length={{20}}>
             <lever on:use={{go}}/>
@@ -82,11 +84,14 @@ fn warnings(c: &Compiled) -> Vec<String> {
 
 /// A progress flag of the map's only quest (`step: None`) or of its `step`-th step (0-based).
 fn progress(c: &Compiled, s: &Sim, step: Option<usize>, flag: &str) -> Option<i32> {
-    let steps: Vec<String> = c.report.steps.iter().map(|(p, _)| p.to_string()).collect();
+    let steps: Vec<String> = c.report.steps().into_iter().map(|(p, _)| p).collect();
     let name = match step {
         Some(i) => format!("#{}.{flag}", steps[i]),
-        // The quest is the steps' parent.
-        None => format!("#{}.{flag}", steps[0].rsplit_once('/').unwrap().0),
+        // The quest holds the steps in its record: `<quest>/record/<step>`.
+        None => {
+            let record = steps[0].rsplit_once('/').unwrap().0;
+            format!("#{}.{flag}", record.rsplit_once('/').unwrap().0)
+        }
     };
     s.score(&name, "m.state")
 }
@@ -101,21 +106,21 @@ fn quest_steps_are_done_in_order_and_watched_only_while_active() {
     fn go() { b = 1; }
     pub fn first() { a = 1; }",
         "<quest id=\"q\" title=\"Q\" active>
-            <step key=\"one\" done={a >= 1}>\"Do A.\"</step>
-            <step key=\"two\" done={b >= 1}>\"Do B.\"</step>
+            <step ref=\"one\" done={a >= 1}>\"Do A.\"</step>
+            <step ref=\"two\" done={b >= 1}>\"Do B.\"</step>
         </quest>",
     ));
     let mut s = loaded(&c);
     // `two`'s condition holds first, but `two` isn't active yet.
     fire(&c, &mut s, "use", 0);
-    assert_eq!(progress(&c, &s, Some(1), "done"), Some(0));
-    assert_eq!(progress(&c, &s, Some(0), "done"), Some(0));
-    assert_eq!(progress(&c, &s, None, "done"), Some(0));
+    assert_eq!(progress(&c, &s, Some(1), "completed"), Some(0));
+    assert_eq!(progress(&c, &s, Some(0), "completed"), Some(0));
+    assert_eq!(progress(&c, &s, None, "completed"), Some(0));
     // Doing A completes `one`; `two` is active now and already holds; so is the quest done.
     s.call("m:m/first", Some(0));
-    assert_eq!(progress(&c, &s, Some(0), "done"), Some(1));
-    assert_eq!(progress(&c, &s, Some(1), "done"), Some(1));
-    assert_eq!(progress(&c, &s, None, "done"), Some(1));
+    assert_eq!(progress(&c, &s, Some(0), "completed"), Some(1));
+    assert_eq!(progress(&c, &s, Some(1), "completed"), Some(1));
+    assert_eq!(progress(&c, &s, None, "completed"), Some(1));
     let said = s.said();
     let i = said.iter().position(|l| l.contains("Done: Do A.")).unwrap();
     let j = said.iter().position(|l| l.contains("Done: Do B.")).unwrap();
@@ -135,15 +140,15 @@ fn advance_completes_the_active_step_and_complete_finishes_the_quest() {
     state on_two: bool = false;
     pub fn ask() { on_two = #q.two.active; }",
         "<quest id=\"q\" title=\"Q\">
-            <step key=\"one\">\"One.\"</step>
-            <step key=\"two\">\"Two.\"</step>
-            <step key=\"three\">\"Three.\"</step>
+            <step ref=\"one\">\"One.\"</step>
+            <step ref=\"two\">\"Two.\"</step>
+            <step ref=\"three\">\"Three.\"</step>
         </quest>",
     ));
     let mut s = loaded(&c);
     // Not started: advance does nothing.
     fire(&c, &mut s, "use", 0);
-    assert_eq!(progress(&c, &s, Some(0), "done"), Some(0));
+    assert_eq!(progress(&c, &s, Some(0), "completed"), Some(0));
     s.call("m:m/begin", Some(0));
     s.call("m:m/ask", Some(0));
     assert_eq!(
@@ -152,19 +157,19 @@ fn advance_completes_the_active_step_and_complete_finishes_the_quest() {
         "step two isn't active before one"
     );
     fire(&c, &mut s, "use", 0);
-    assert_eq!(progress(&c, &s, Some(0), "done"), Some(1));
-    assert_eq!(progress(&c, &s, Some(1), "done"), Some(0));
+    assert_eq!(progress(&c, &s, Some(0), "completed"), Some(1));
+    assert_eq!(progress(&c, &s, Some(1), "completed"), Some(0));
     s.call("m:m/ask", Some(0));
     assert_eq!(st(&s, "on_two"), Some(1));
     fire(&c, &mut s, "use", 0);
-    assert_eq!(progress(&c, &s, Some(1), "done"), Some(1));
-    assert_eq!(progress(&c, &s, Some(2), "done"), Some(0));
-    assert_eq!(progress(&c, &s, None, "done"), Some(0));
+    assert_eq!(progress(&c, &s, Some(1), "completed"), Some(1));
+    assert_eq!(progress(&c, &s, Some(2), "completed"), Some(0));
+    assert_eq!(progress(&c, &s, None, "completed"), Some(0));
     s.call("m:m/finish", Some(0));
-    assert_eq!(progress(&c, &s, None, "done"), Some(1));
+    assert_eq!(progress(&c, &s, None, "completed"), Some(1));
     // Steps not done stay so; advancing a finished quest does nothing.
     fire(&c, &mut s, "use", 0);
-    assert_eq!(progress(&c, &s, Some(2), "done"), Some(0));
+    assert_eq!(progress(&c, &s, Some(2), "completed"), Some(0));
 }
 
 #[test]
@@ -173,11 +178,11 @@ fn the_quest_log_shows_running_quests_and_their_active_step() {
         "fn go() { #q.advance(); }
     pub fn begin() { #q.start(); }",
         "<quest id=\"q\" title=\"Find the Cat\">
-            <step key=\"find\">\"Look past the gate.\"</step>
-            <step key=\"home\">\"Tell Pip.\"</step>
+            <step ref=\"find\">\"Look past the gate.\"</step>
+            <step ref=\"home\">\"Tell Pip.\"</step>
         </quest>
         <quest id=\"r\" title=\"Main\" active>
-            <step key=\"go\">\"Walk.\"</step>
+            <step ref=\"walk\">\"Walk.\"</step>
         </quest>",
     ));
     // No sidebar (user, second play-test): the journal and chat are the quest UI.
@@ -232,7 +237,7 @@ fn the_quest_log_shows_running_quests_and_their_active_step() {
 }
 
 const JOURNAL_QUEST: &str = "<quest id=\"q\" title=\"Errand\" active>
-            <step key=\"a\">\"Go.\"</step>
+            <step ref=\"a\">\"Go.\"</step>
         </quest>";
 
 #[test]
@@ -299,13 +304,14 @@ fn a_map_without_quests_has_no_journal() {
 #[test]
 fn pips_quest_needs_the_cat_found_before_it_completes() {
     let c = build(
-        "component m() {
+        "import \"std/quests.rml\";
+component m() {
     <map title=\"T\">
         <area length={20}>
             <villager ref=\"pip\" name=\"Pip\" ai={false} on:talk={talk}>
                 <quest id=\"biscuit\" title=\"Where's Biscuit?\">
-                    <step key=\"find\">\"Find the cat.\"</step>
-                    <step key=\"return_home\">\"Tell Pip.\"</step>
+                    <step ref=\"find\">\"Find the cat.\"</step>
+                    <step ref=\"return_home\">\"Tell Pip.\"</step>
                 </quest>
             </villager>
             <cat ref=\"cat\" name=\"Biscuit\" on:talk={found}/>
@@ -347,13 +353,13 @@ fn pips_quest_needs_the_cat_found_before_it_completes() {
     // Talking to Pip again doesn't finish it: the cat isn't found.
     s.call(&pip, Some(0));
     s.call(&pip, Some(0));
-    assert_eq!(progress(&c, &s, None, "done"), Some(0));
+    assert_eq!(progress(&c, &s, None, "completed"), Some(0));
     s.call(&cat, Some(0));
-    assert_eq!(progress(&c, &s, Some(0), "done"), Some(1));
+    assert_eq!(progress(&c, &s, Some(0), "completed"), Some(1));
     s.call(&cat, Some(0));
-    assert_eq!(progress(&c, &s, Some(1), "done"), Some(0));
+    assert_eq!(progress(&c, &s, Some(1), "completed"), Some(0));
     s.call(&pip, Some(0));
-    assert_eq!(progress(&c, &s, None, "done"), Some(1));
+    assert_eq!(progress(&c, &s, None, "completed"), Some(1));
 }
 
 #[test]
@@ -709,10 +715,22 @@ fn runtime_probe_runs_like_the_smoke_test_expects() {
     s.run_ticks(40);
     assert_eq!(state(&s, "#runtime_probe.asked"), Some(1));
     assert_eq!(state(&s, "#runtime_probe.chose"), Some(0));
-    assert_eq!(state(&s, "#runtime_probe/map/errand/step.done"), Some(0));
-    assert_eq!(state(&s, "#runtime_probe/map/errand/step#2.done"), Some(0));
-    assert_eq!(state(&s, "#runtime_probe/map/chores/step.done"), Some(1));
-    assert_eq!(state(&s, "#runtime_probe/map/chores/step#2.done"), Some(0));
+    assert_eq!(
+        state(&s, "#runtime_probe/map/errand/record/one.completed"),
+        Some(0)
+    );
+    assert_eq!(
+        state(&s, "#runtime_probe/map/errand/record/two.completed"),
+        Some(0)
+    );
+    assert_eq!(
+        state(&s, "#runtime_probe/map/chores/record/a.completed"),
+        Some(1)
+    );
+    assert_eq!(
+        state(&s, "#runtime_probe/map/chores/record/b.completed"),
+        Some(0)
+    );
     // The journal's keeper runs (and finds nobody) as on the server: `execute if function`
     // succeeds.
     assert_eq!(s.call(&format!("{ns}:quests/journal/keep"), None), Some(1));

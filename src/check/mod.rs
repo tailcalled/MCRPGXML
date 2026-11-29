@@ -181,8 +181,11 @@ pub enum NameRef {
     Native(String),
     Id(String),
     Alias(FileId),
-    /// A quest step: `#biscuit.find`.
-    Step(ElementRef, String),
+    /// A `let` member of a component (`#q.running`, or `running` inside it).
+    Let(CompId, String),
+    /// An element with `ref="find"` that the author wrote inside the markup of the element
+    /// before the dot (`#biscuit.find`): the element it names.
+    Inner(ElementRef, String),
     /// A record type used as a value (`quest` in `quest.all`).
     Records(CompId),
     /// Every record of a type: `quest.all`.
@@ -245,16 +248,38 @@ pub fn check(mut program: Program) -> Checked {
     }
 }
 
+/// The `let` member `name` of user component `c`.
+pub fn let_decl<'a>(ck: &'a Checked, c: CompId, name: &str) -> Option<&'a ast::LetDecl> {
+    let info = ck.env.comp(c);
+    let Some(ast::Item::Component(comp)) = ck
+        .program
+        .files
+        .get(info.file.0 as usize)?
+        .items
+        .get(info.item?)
+    else {
+        return None;
+    };
+    comp.members.iter().find_map(|m| match m {
+        ast::Member::Let(l) if l.name.name == name => Some(l),
+        _ => None,
+    })
+}
+
 /// Loads `root` (and its imports) from disk and checks it.
 pub fn check_path(root: &std::path::Path) -> Checked {
     check(crate::syntax::load(root))
 }
 
-/// Checks one in-memory file (named `main.rml`, with no imports). For tests and tools.
+/// Checks one in-memory file (named `main.rml`), which may import the standard library
+/// (`import "std/quests.rml";`, read from disk) but nothing else. For tests and tools.
 pub fn check_str(text: &str) -> Checked {
+    let std_dir = crate::syntax::loader::normalize(&crate::syntax::loader::std_dir());
     let mut read = |p: &std::path::Path| {
         if p == std::path::Path::new("main.rml") {
             Ok(text.to_string())
+        } else if p.starts_with(&std_dir) {
+            std::fs::read_to_string(p)
         } else {
             Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -297,6 +322,8 @@ pub(crate) struct Checker<'a> {
     pending_handlers: Vec<events::PendingHandler>,
     /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
     pending_events: Vec<(String, Span)>,
+    /// String literals that aren't text shown to players (`command("...")`'s): no markup.
+    raw_text: BTreeSet<NodeId>,
     /// Where the expression `synth` checks next sits (consumed by it): for `x?`, which only
     /// goes before `.` or as a call argument, and for chains, whose outermost link is optional.
     pos_next: flow::Pos,
@@ -320,6 +347,7 @@ impl<'a> Checker<'a> {
             elements: BTreeMap::new(),
             pending_handlers: Vec::new(),
             pending_events: Vec::new(),
+            raw_text: BTreeSet::new(),
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),
         }

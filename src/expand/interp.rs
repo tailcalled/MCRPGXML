@@ -490,9 +490,16 @@ impl<'a> Expander<'a> {
             ExprKind::Member(base, _) => {
                 !matches!(
                     names.get(&e.id),
-                    Some(NameRef::State(..) | NameRef::Native(_) | NameRef::Ref(..))
+                    Some(
+                        NameRef::State(..)
+                            | NameRef::Let(..)
+                            | NameRef::Native(_)
+                            | NameRef::Ref(..)
+                            | NameRef::Inner(..)
+                    )
                 ) && self.pure_expr(base)
             }
+            ExprKind::Is(..) => false,
             ExprKind::List(xs) | ExprKind::Choice(xs) => xs.iter().all(|x| self.pure_expr(x)),
             ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) => self.pure_expr(x),
             ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } => {

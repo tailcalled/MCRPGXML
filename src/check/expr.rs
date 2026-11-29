@@ -44,6 +44,8 @@ pub(super) struct Scope {
     frames: Vec<BTreeMap<String, Local>>,
     /// Names proven present here (narrowed by `if x != none` and the like), innermost last.
     narrow: Vec<BTreeSet<String>>,
+    /// Element names proven to be of a type here (`if s is step`), alongside `narrow`.
+    types: Vec<BTreeMap<String, Ty>>,
     /// Why `player` may be none here; `None` while it is the player who caused the event.
     pub player_none: Option<String>,
 }
@@ -57,6 +59,7 @@ impl Scope {
             ret: None,
             frames: vec![BTreeMap::new()],
             narrow: vec![BTreeSet::new()],
+            types: vec![BTreeMap::new()],
             player_none: None,
         }
     }
@@ -64,11 +67,13 @@ impl Scope {
     pub fn push(&mut self) {
         self.frames.push(BTreeMap::new());
         self.narrow.push(BTreeSet::new());
+        self.types.push(BTreeMap::new());
     }
 
     pub fn pop(&mut self) {
         self.frames.pop();
         self.narrow.pop();
+        self.types.pop();
     }
 
     pub fn define(&mut self, name: &str, ty: Ty, mutable: bool) {
@@ -82,11 +87,18 @@ impl Scope {
 
     /// A region where `names` are present (a branch of `if x != none`).
     fn push_narrow(&mut self, names: Vec<String>) {
+        self.push_narrow_typed(names, Vec::new());
+    }
+
+    /// A region where `names` are present and each of `types` has its type (`s is step`).
+    fn push_narrow_typed(&mut self, names: Vec<String>, types: Vec<(String, Ty)>) {
         self.narrow.push(names.into_iter().collect());
+        self.types.push(types.into_iter().collect());
     }
 
     fn pop_narrow(&mut self) {
         self.narrow.pop();
+        self.types.pop();
     }
 
     /// `names` are present from here to the end of the block (after `if x == none { return; }`).
@@ -105,6 +117,9 @@ impl Scope {
         for f in &mut self.narrow {
             f.remove(name);
         }
+        for f in &mut self.types {
+            f.remove(name);
+        }
     }
 
     /// After a statement that waits: the player may have left.
@@ -117,6 +132,9 @@ impl Scope {
 
     /// `t` as seen here: an optional name that is narrowed is present.
     fn seen(&self, name: &str, t: Ty) -> Ty {
+        if let Some(n) = self.types.iter().rev().find_map(|f| f.get(name)) {
+            return n.clone();
+        }
         match t {
             Ty::Opt(inner) if self.narrowed(name) => *inner,
             t => t,
@@ -375,6 +393,46 @@ impl<'a> Checker<'a> {
                             self.check_cond(&mut fsc, &w.cond);
                             self.check_block(&mut fsc, &w.body);
                         }
+                        Member::Let(l) => {
+                            let ty = self
+                                .env
+                                .comp(c)
+                                .lets
+                                .get(&l.name.name)
+                                .map(|l| l.ty.clone())
+                                .unwrap_or(Ty::Error);
+                            let mut lsc = Scope::new(Some(c), file, false);
+                            lsc.player_none = Some(flow::LET_NO_PLAYER.to_string());
+                            self.check_expr(&mut lsc, &l.value, Some(&ty));
+                        }
+                        Member::For(fw) => {
+                            let mut isc = Scope::new(Some(c), file, false);
+                            let it = self.synth(&mut isc, &fw.iter, None);
+                            let elem = match &it {
+                                Ty::List(t)
+                                    if matches!(t.slot_elem(), Ty::Elem(_) | Ty::Union(_)) =>
+                                {
+                                    (**t).clone()
+                                }
+                                t if t.is_lenient() => Ty::Unknown,
+                                t => {
+                                    let shown = self.env.show(t);
+                                    self.error(
+                                        Diagnostic::error(fw.iter.span, format!("a `for` among a component's members runs over a list of elements, found `{shown}`"))
+                                            .note("the elements are known when the map is compiled: a list param (`children`) or every record of a type (`step.all`)"),
+                                    );
+                                    Ty::Error
+                                }
+                            };
+                            for w in &fw.whens {
+                                let mut fsc = Scope::new(Some(c), file, false);
+                                fsc.player_none = Some(flow::WHEN_NO_PLAYER.to_string());
+                                fsc.ret = Some(Ty::Unit);
+                                fsc.define(&fw.var.name, elem.clone(), false);
+                                self.check_cond(&mut fsc, &w.cond);
+                                self.check_block(&mut fsc, &w.body);
+                            }
+                        }
                         Member::Bubble(_) => {}
                     }
                 }
@@ -403,7 +461,17 @@ impl<'a> Checker<'a> {
 
     /// A block in a region where `names` are present.
     fn check_block_narrowed(&mut self, sc: &mut Scope, b: &'a ast::Block, names: Vec<String>) {
-        sc.push_narrow(names);
+        self.check_block_typed(sc, b, names, Vec::new());
+    }
+
+    fn check_block_typed(
+        &mut self,
+        sc: &mut Scope,
+        b: &'a ast::Block,
+        names: Vec<String>,
+        types: Vec<(String, Ty)>,
+    ) {
+        sc.push_narrow_typed(names, types);
         self.check_block(sc, b);
         sc.pop_narrow();
     }
@@ -443,7 +511,8 @@ impl<'a> Checker<'a> {
             if i == 0 {
                 first_true = t.clone();
             }
-            self.check_block_narrowed(sc, b, t);
+            let types = self.type_facts(sc.file, c);
+            self.check_block_typed(sc, b, t, types);
             sc.pop_narrow();
             failed.extend(f);
         }
@@ -685,7 +754,28 @@ impl<'a> Checker<'a> {
                     return;
                 }
             },
+            // Another component's `pub state` is read-only outside it (tests may set it).
+            (ExprKind::Member(..), Some(NameRef::State(c, n)))
+                if Some(*c) != sc.owner && !sc.in_test =>
+            {
+                let comp = self.env.comp(*c).name.clone();
+                self.error(
+                    Diagnostic::error(target.span, format!("`{n}` is state of component `{comp}`: it can be read from outside but only assigned inside it"))
+                        .note("call a `pub fn` of that component that assigns it"),
+                );
+                return;
+            }
             (_, Some(NameRef::State(..))) => true,
+            (_, Some(NameRef::Let(_, n))) => {
+                self.error(
+                    Diagnostic::error(
+                        target.span,
+                        format!("`{n}` is a `let` member: it is computed, so it can't be assigned"),
+                    )
+                    .note("assign the state it is computed from"),
+                );
+                return;
+            }
             (_, Some(NameRef::Placeholder)) => true,
             (_, Some(NameRef::Param(..))) => {
                 self.error(
@@ -861,6 +951,48 @@ impl<'a> Checker<'a> {
         false
     }
 
+    /// `x is T`: `x` an element, `T` a record type or an element kind it may be.
+    fn is_expr(&mut self, sc: &mut Scope, x: &'a Expr, t: &'a ast::Type) -> Ty {
+        let xt = self.synth_rec(sc, x, None);
+        let tt = self.resolve_type(t, sc.file);
+        if tt.is_lenient() || xt.is_lenient() {
+            return Ty::Bool;
+        }
+        let shown = self.text_of(x.span);
+        if !matches!(tt, Ty::Elem(_)) {
+            let ts = self.env.show(&tt);
+            self.error(
+                Diagnostic::error(
+                    t.span,
+                    format!("`is` tests what an element is, but `{ts}` is not an element type"),
+                )
+                .note("write a record type (`s is step`) or an element kind (`x is Item`)"),
+            );
+            return Ty::Error;
+        }
+        let is_elem = xt.alternatives().iter().all(|a| matches!(a, Ty::Elem(_)));
+        if !is_elem {
+            let xs = self.env.show(&xt);
+            self.error(Diagnostic::error(
+                x.span,
+                format!("`is` tests what an element is, but `{shown}` is a `{xs}`"),
+            ));
+            return Ty::Error;
+        }
+        if !fits(&tt, &xt) {
+            let (xs, ts) = (self.env.show(&xt), self.env.show(&tt));
+            self.error(
+                Diagnostic::error(
+                    t.span,
+                    format!("`{shown}` is a `{xs}`, so it is never a `{ts}`"),
+                )
+                .note("`x is T` tests one of the types `x` may have"),
+            );
+            return Ty::Error;
+        }
+        Ty::Bool
+    }
+
     fn synth(&mut self, sc: &mut Scope, e: &'a Expr, hint: Option<&Ty>) -> Ty {
         let pos = std::mem::replace(&mut self.pos_next, Pos::Plain);
         match &e.kind {
@@ -949,6 +1081,7 @@ impl<'a> Checker<'a> {
                 self.join_or_report(&ta, &tb, e.span, "the branches of this `if`")
             }
             ExprKind::Element(el) => self.element_value(sc, el, hint),
+            ExprKind::Is(x, t) => self.is_expr(sc, x, t),
             ExprKind::Range { lo, hi, .. } => {
                 self.check_expr(sc, lo, Some(&Ty::Int));
                 self.check_expr(sc, hi, Some(&Ty::Int));
@@ -1100,7 +1233,12 @@ impl<'a> Checker<'a> {
                 // The right side runs only when the left decides nothing: narrowed by it.
                 self.check_cond(sc, a);
                 let (t, f) = self.facts(sc.file, a);
-                sc.push_narrow(if op == And { t } else { f });
+                let types = if op == And {
+                    self.type_facts(sc.file, a)
+                } else {
+                    Vec::new()
+                };
+                sc.push_narrow_typed(if op == And { t } else { f }, types);
                 self.check_cond(sc, b);
                 sc.pop_narrow();
                 Ty::Bool
@@ -1304,6 +1442,26 @@ impl<'a> Checker<'a> {
 
     /// A string literal: text, or (where expected) an enum value, a registry id or an event.
     /// `key` is the node the conversion is recorded under (the expression or attribute).
+    /// Text markup in a text literal (`<gold>...</gold>`, `crate::syntax::rich`): known
+    /// tags, closed in order.
+    pub(super) fn check_markup(&mut self, s: &StrLit) {
+        if s.raw {
+            return;
+        }
+        let lits = s.parts.iter().filter_map(|p| match p {
+            ast::StrPart::Lit(t, _) => Some(t.as_str()),
+            ast::StrPart::Expr(_) => None,
+        });
+        if let Err(m) = crate::syntax::rich::check(lits) {
+            self.error(
+                Diagnostic::error(s.span, format!("text markup: {m}")).note(format!(
+                    "text tags: {}; a literal `<` is `<<`",
+                    crate::syntax::rich::tag_list()
+                )),
+            );
+        }
+    }
+
     pub(super) fn check_str(
         &mut self,
         sc: &mut Scope,
@@ -1312,9 +1470,18 @@ impl<'a> Checker<'a> {
         key: ast::NodeId,
     ) -> Ty {
         self.check_interpolations(sc, s);
-        let Some(hint) = hint else { return Ty::Text };
+        let raw = self.raw_text.contains(&key);
+        let Some(hint) = hint else {
+            if !raw {
+                self.check_markup(s);
+            }
+            return Ty::Text;
+        };
         let alts = hint.alternatives();
         if alts.iter().any(|t| matches!(t, Ty::Text) || t.is_lenient()) {
+            if !raw {
+                self.check_markup(s);
+            }
             return Ty::Text;
         }
         let adaptable: Vec<Ty> = alts
@@ -1491,6 +1658,11 @@ impl<'a> Checker<'a> {
             if let Some(s) = comp.states.get(n) {
                 let t = s.ty.clone();
                 self.record(file, node, NameRef::State(c, n.to_string()));
+                return t;
+            }
+            if let Some(l) = comp.lets.get(n) {
+                let t = l.ty.clone();
+                self.record(file, node, NameRef::Let(c, n.to_string()));
                 return t;
             }
             if let Some(r) = comp.refs.get(n) {
@@ -1963,10 +2135,31 @@ impl<'a> Checker<'a> {
                     self.record(file, node, NameRef::Fn(FnRef::User(c, name.to_string())));
                     return Ty::Fn(FnRef::User(c, name.to_string()));
                 }
+                // `pub state` and `pub let` are readable from outside (LANGUAGE.md §5).
+                let public = comp
+                    .states
+                    .get(name)
+                    .filter(|s| s.public)
+                    .map(|s| (s.ty.clone(), NameRef::State(c, name.to_string())))
+                    .or_else(|| {
+                        comp.lets
+                            .get(name)
+                            .filter(|l| l.public)
+                            .map(|l| (l.ty.clone(), NameRef::Let(c, name.to_string())))
+                    });
+                if let Some((t, r)) = public {
+                    self.record(file, node, r);
+                    return t;
+                }
                 let inside = comp
                     .states
                     .get(name)
                     .map(|s| (s.ty.clone(), NameRef::State(c, name.to_string())))
+                    .or_else(|| {
+                        comp.lets
+                            .get(name)
+                            .map(|l| (l.ty.clone(), NameRef::Let(c, name.to_string())))
+                    })
                     .or_else(|| {
                         comp.refs
                             .get(name)
@@ -1976,13 +2169,23 @@ impl<'a> Checker<'a> {
                     if !sc.in_test {
                         self.error(
                             Diagnostic::error(m.span, format!("`{name}` is inside component `{}`; only tests can reach it", comp.name))
-                                .note("expose it with a `pub fn` (e.g. `pub fn is_lit() -> bool { return burning; }`)"),
+                                .note("make it public (`pub state`, `pub let x: T = ...;`) or expose a `pub fn`"),
                         );
                         return Ty::Error;
                     }
                     self.record(file, node, r);
                     return t;
                 }
+            }
+            // An element the author named inside this one's markup: `#biscuit.find`.
+            if let Some(r) = et.el
+                && let Some(t) = self.inner_ref(r, name)
+            {
+                self.record(file, node, NameRef::Inner(r, name.to_string()));
+                return t;
+            }
+            if let Some(c) = user_comp {
+                let comp = self.env.comp(c).clone();
                 // Its root is a placeholder: the members that root would have are unknown.
                 if comp.kind.is_lenient() {
                     self.record(file, node, NameRef::Placeholder);
@@ -1994,20 +2197,24 @@ impl<'a> Checker<'a> {
                         .filter(|(_, f)| f.public || sc.in_test)
                         .map(|(n, _)| n.clone()),
                 );
+                cands.extend(
+                    comp.states
+                        .iter()
+                        .filter(|(_, s)| s.public || sc.in_test)
+                        .map(|(n, _)| n.clone()),
+                );
+                cands.extend(
+                    comp.lets
+                        .iter()
+                        .filter(|(_, l)| l.public || sc.in_test)
+                        .map(|(n, _)| n.clone()),
+                );
                 if sc.in_test {
-                    cands.extend(comp.states.keys().cloned());
                     cands.extend(comp.refs.keys().cloned());
                 }
             }
-            // Quest steps by key: `#biscuit.find`.
-            if let Some(r) = et.el
-                && let Some(step) = self.quest_step(r, name)
-            {
-                self.record(file, node, NameRef::Step(r, name.to_string()));
-                return step;
-            }
             if let Some(r) = et.el {
-                cands.extend(self.quest_step_keys(r));
+                cands.extend(self.inner_refs(r).into_iter().map(|(k, _)| k));
             }
         }
         let mut receivers = self.env.receivers(bt);
@@ -2067,34 +2274,26 @@ impl<'a> Checker<'a> {
         Ty::Unknown
     }
 
-    /// The `<step key="...">` children of a quest element.
-    fn quest_steps(&self, r: ElementRef) -> Vec<(String, &'a ast::Element)> {
+    /// The elements with a `ref` that the author wrote inside element `r`'s markup (its
+    /// children, at any depth, through templates): `#biscuit.find` is the one with
+    /// `ref="find"` written between `<quest id="biscuit">` and `</quest>`. What a component
+    /// builds itself is never among them (LANGUAGE.md §7).
+    fn inner_refs(&self, r: ElementRef) -> Vec<(String, &'a ast::Element)> {
         let Some(el) = self.elements.get(&r).copied() else {
             return Vec::new();
         };
-        let is_quest = matches!(
-            self.tables[r.file.0 as usize].elements.get(&r.node).map(|i| &i.target),
-            Some(TagTarget::Native(n)) if self.env.comp(*n).name == "quest"
-        );
-        if !is_quest {
-            return Vec::new();
-        }
         let mut out = Vec::new();
         let mut stack: Vec<&'a Node> = el.children.iter().collect();
         while let Some(n) = stack.pop() {
             match n {
                 Node::Element(c) => {
-                    let is_step = matches!(
-                        self.tables[r.file.0 as usize].elements.get(&c.id).map(|i| &i.target),
-                        Some(TagTarget::Native(s)) if self.env.comp(*s).name == "step"
-                    );
-                    if is_step
-                        && let Some(k) = c.attrs.iter().find(|a| a.name.text() == "key")
+                    if let Some(k) = c.attrs.iter().find(|a| a.name.text() == "ref")
                         && let ast::AttrValue::Str(s) = &k.value
-                        && let Some(key) = s.as_plain()
+                        && let Some(name) = s.as_plain()
                     {
-                        out.push((key, c));
+                        out.push((name, c));
                     }
+                    stack.extend(c.children.iter());
                 }
                 Node::For(f) => stack.extend(f.body.iter()),
                 Node::If(i) => {
@@ -2115,12 +2314,8 @@ impl<'a> Checker<'a> {
         out
     }
 
-    fn quest_step_keys(&self, r: ElementRef) -> Vec<String> {
-        self.quest_steps(r).into_iter().map(|(k, _)| k).collect()
-    }
-
-    fn quest_step(&self, r: ElementRef, key: &str) -> Option<Ty> {
-        let (_, el) = self.quest_steps(r).into_iter().find(|(k, _)| k == key)?;
+    fn inner_ref(&self, r: ElementRef, name: &str) -> Option<Ty> {
+        let (_, el) = self.inner_refs(r).into_iter().find(|(k, _)| k == name)?;
         Some(self.element_ty(ElementRef {
             file: r.file,
             node: el.id,
@@ -2194,6 +2389,12 @@ impl<'a> Checker<'a> {
             return Ty::Unknown;
         };
         let name = self.fn_name(&f);
+        // `command("...")` is a raw command, not text shown to anyone: no markup.
+        if name == "command" {
+            for a in args {
+                self.raw_text.insert(a.value.id);
+            }
+        }
         let mut filled: Vec<Option<Span>> = vec![None; sig.params.len()];
         let mut arg_params = Vec::new();
         let mut positional = 0usize;

@@ -42,8 +42,8 @@ pub struct BuildReport {
     pub handlers: Vec<crate::script::HandlerInfo>,
     /// Click boxes in the initial world: element path, tag, block position.
     pub interactions: Vec<(String, String, BlockPos)>,
-    /// Quest steps: path and the `holder objective` of their done flag.
-    pub steps: Vec<(String, String)>,
+    /// Every record: its type and path (`step`, `tiny_hollow/map/first_light/record/lamp`).
+    pub records: Vec<(String, String)>,
     pub state_objective: String,
     pub var_objective: String,
     /// Buildings and villages (clusters), for close-up renders: a name, the box (the
@@ -172,10 +172,10 @@ impl BuildReport {
                     (i.path.to_string(), i.tag.clone(), p)
                 })
                 .collect(),
-            steps: script
-                .steps
+            records: script
+                .records
                 .iter()
-                .map(|(p, h)| (p.to_string(), format!("{} {}", h.name, h.obj)))
+                .map(|(t, p)| (t.clone(), p.to_string()))
                 .collect(),
             state_objective: script.state_objective.clone(),
             var_objective: script.var_objective.clone(),
@@ -183,6 +183,16 @@ impl BuildReport {
             ids: id_boxes(layout),
             swaps: r.swaps.iter().map(crate::swaps::SwapReport::new).collect(),
         }
+    }
+
+    /// The records of std/quests.rml's `step` type (tests): path, and nothing.
+    #[cfg(test)]
+    pub fn steps(&self) -> Vec<(String, String)> {
+        self.records
+            .iter()
+            .filter(|(t, _)| t == "step")
+            .map(|(_, p)| (p.clone(), String::new()))
+            .collect()
     }
 
     /// Labelled overlays for `rmlc render`: area outlines, the spawn, chests, placeholder
@@ -281,8 +291,6 @@ impl BuildReport {
             text(&mut s, "INTERACTION_TAG", tag);
             text(&mut s, "INTERACTION_PATH", path);
         }
-        let steps: Vec<&str> = self.steps.iter().map(|(_, h)| h.as_str()).collect();
-        text(&mut s, "STEP_HOLDERS", &steps.join(","));
         let _ = writeln!(s, "AREAS={}", self.areas.len());
         // `BOX_<id>`: an `#id`'d element's box as selector arguments (`x=..,dx=..`), for the
         // smoke test's `{box:<id>}`.

@@ -3,6 +3,8 @@
 // (the full command is in docs/SCRIPT.md, "Testing"). The interpreter test
 // `script::reactive_tests::reactive_probe_runs_like_the_smoke_test_expects` runs the same steps.
 
+import "std/quests.rml";
+
 // An item component: sold and bought by the trader by its identity tag.
 component probe_oil() {
     <honey_bottle name="Probe Oil"/>
@@ -17,7 +19,7 @@ component probe_note() {
 
 component reactive_probe() {
     <map title="Reactive Probe">
-        <quest id="lost" title="Lost"><step key="find">"Find the cat."</step></quest>
+        <quest id="lost" title="Lost"><step ref="find">"Find the cat."</step></quest>
         <area length={24}>
             <lever on:use={toggle}/>
             <probe_note/>

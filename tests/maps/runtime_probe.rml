@@ -6,6 +6,8 @@
 // (the full command is in docs/SCRIPT.md, "Testing"). The interpreter test
 // `script::runtime_tests::runtime_probe_runs_like_the_smoke_test_expects` runs the same steps.
 
+import "std/quests.rml";
+
 // An item component on a honey bottle that can't be drunk.
 component probe_oil() {
     <honey_bottle name="Probe Oil" stack={8} consumable={false}/>
@@ -22,13 +24,13 @@ component runtime_probe() {
     <map title="Runtime Probe">
         // The second step's condition holds early, but the step isn't active yet.
         <quest id="errand" title="Errand" active>
-            <step key="first">"Do the first thing."</step>
-            <step key="second" done={seconds >= 1}>"Do the second thing."</step>
+            <step ref="one">"Do the first thing."</step>
+            <step ref="two" done={seconds >= 1}>"Do the second thing."</step>
         </quest>
         // Advanced once: its first step is done, the second is the active one.
         <quest id="chores" title="Chores" active>
-            <step key="a">"Sweep."</step>
-            <step key="b">"Mop."</step>
+            <step ref="a">"Sweep."</step>
+            <step ref="b">"Mop."</step>
         </quest>
         <area length={24}>
             <lever on:use={ask}/>

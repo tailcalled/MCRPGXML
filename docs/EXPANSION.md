@@ -167,10 +167,22 @@ maps to the property it sets, and a style declaration's to the style it `extends
 instance's scope like a state initialiser, and kept in `Instance::whens` (in member order) for
 the script compiler, which watches it (docs/SCRIPT.md, "`when` blocks").
 
-**Records.** `<record>` is a native node like `<quest>`; layout skips it. `T.all` (every record
+**Records.** `<record>` is a native node; layout skips it (and everything inside it). `T.all` (every record
 of a type) is only known once the whole tree is expanded, so in compile-time code it is an
 error ("`note.all` is only known at runtime"); runtime code iterates it (SCRIPT.md, "Records at
-runtime").
+runtime"). So does `x is T`: what an element is, is decided by the script compiler, which
+unrolls loops over known elements; written in compile-time code it is an error.
+
+**Elements of a markup param.** Where a component places a markup param (`{children}`), each
+top-level node expanded from it records the instance and the param (`Instance::placed_from`),
+so runtime code can loop over the param's elements as placed (`for s in children`, SCRIPT.md
+"Records at runtime"). A node already marked by an inner component keeps its mark.
+
+**`let` members.** A `let` member read in compile-time code (markup, defaults, state
+initialisers) is its value, evaluated there, in the component's scope; read through another
+element (`#q.running`, `#q.started` for a `pub state`) it is a runtime member
+(`Residual::Member` of a `Target`), like a quest flag was. `#id.name` (the author's `ref`
+inside `#id`) is `Target::Inner`.
 
 ### Errors from library code
 

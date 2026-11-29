@@ -19,16 +19,17 @@ leads back to its source element, and the same sources always give the same name
 |---|---|---|
 | Objectives | `<ns>.state` (state and progress), `<ns>.var` (function variables) | `tiny_hollow.state` |
 | A component's state | holder `#<instance path>.<state>` in `<ns>.state` | `#tiny_hollow.lamp_lit` |
-| Quest / step progress | `#<quest path>.started`, `.done`; `#<step path>.done` | `#tiny_hollow/map/first_light/step.done` |
+| Quest / step progress (std/quests.rml's `pub state`) | `#<quest path>.started`, `.completed`; `#<step path>.active`, `.completed` | `#tiny_hollow/map/first_light/record/lamp.completed` |
 | A function of an instance | `<ns>:<instance path>/<fn>` | `tiny_hollow:tiny_hollow/light` |
 | An `on event` member | `<ns>:<instance path>/on.<event>` | `last_lamplighter:last_lamplighter/on.lit` |
 | Pieces of a function | `<fn>.k<n>` (continuation), `.if<n>`, `.loop<n>`, `.body<n>`, `.next<n>`, `.until<n>`, `.branch<n>` (of a `parallel`); for one that waits `.begin` (its body), `.end` | `.../wayshrine/try_light.k2` |
 | Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
-| `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise`; the last value `#<instance path>.when` in `<ns>.state` | `tiny_hollow:tiny_hollow/when.check` |
-| Quest functions | `<quest path>.check`, `.start`, `.advance`, `.complete`; `<step path>.complete`, `.try`; `quests/show` (the log, for one player) | |
-| Quest log | trigger `quests`; the journal: advancement `<ns>:quests/journal`, `quests/journal/used`, `/restore`, `/keep`, `/check`, `#sys.journals` | |
+| `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise`; the last value `#<instance path>.when` in `<ns>.state`; in a `for` member, per element `when-2.e1.check`, `.rise`, `#<instance>.when-2.e1` (numbered by position in the list) | `tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check` |
+| Quests (std code) | the quest's and steps' functions like any component's: `<quest path>/start`, `/advance`, `/complete`, `/next_step`...; `<step path>/begin`, `/finish` | `tiny_hollow:tiny_hollow/map/first_light/advance` |
+| The journal (`on journal`) | `quests/show` (runs every `on journal`, as the player); trigger `quests`; the item: advancement `<ns>:quests/journal`, `quests/journal/used`, `/restore`, `/keep`, `/check`, `#sys.journals` | |
+| Chosen players (`party.random()` in a `let` used twice) | tag `<ns>.r.<function path with dots>.<name>` | |
 | Attackers (`hurt`/`death`) | `<ns>:sys/ent/attacker`, `sys/ent/attacker_id`; `#sys.by`, `#sys.by_player`, `#sys.ent_eid`, `#sys.hp_lost`; tag `<ns>.known` on attackers; `<element>.hurt` | |
 | `choose` | trigger `<ns>.choice`, `<ns>.chooser` (on players); pieces `<fn>.option<n>`, `.choice<n>` (the wait), `.choices<n>` (chat lines) | |
 | Pickups | `#<pickup path>.taken` in `<ns>.state`; `<pickup path>.click` | |
@@ -534,7 +535,16 @@ random ones, for every operator and int/real mix.
 
 ## Text
 
-Strings with `{...}` become chat components. An `int` is a score component. A `bool`, an enum
+Strings with `{...}` become chat components. **Text markup** (LANGUAGE.md §3, `crate::syntax::
+rich`) styles them: the tags in the literal pieces open and close styles that carry over to the
+pieces between them (a score inside `<gold>...</gold>` is gold); a colour alone is a
+`{"text":...,"color":...}` part, other styles add `bold`/`italic`/`underlined`/`strikethrough`,
+`hover_event` (`show_text`) and `click_event` (`open_url`, `copy_to_clipboard`,
+`suggest_command`, `run_command`) [JAR `Style$Serializer`, `ClickEvent$OpenUrl` (`url`),
+`$CopyToClipboard` (`value`), `$SuggestCommand`/`$RunCommand` (`command`), `HoverEvent$ShowText`
+(`value`)]. It applies to chat (`party.say`, `player.tell`, dialogue lines), titles and the
+action bar; elsewhere (item names, signs, books, `choose` option labels) text is still shown as
+written. An `int` is a score component. A `bool`, an enum
 or a `real` needs formatting the chat can't do, so the command is emitted once per case under
 an `execute if score` condition: `true`/`false`, the variant names, and for a real its sign
 case, then the whole part and two decimal digits as score components (`-1.05`, `0.40`, as the
@@ -673,13 +683,24 @@ looks.
 
 ## Built-ins
 
-Supported: `party.say(text)` (chat to everyone), `player.actionbar(text)`, `party.title(title,
-subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spread:)` at an
+Supported: `party.say(text)` (chat to everyone), `player.tell(text)` (chat to that player),
+`player.actionbar(text)`, `party.title(title, subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spread:)` at an
 element's position (constant volume, pitch, count, spread; particles that need options are a
-warning), `party.checkpoint(at)`, `command("...")` (a constant raw command), `quest.start()`,
-`quest.advance()`, `quest.complete()`, `chance(p)`, reading `#quest.done/.started/.active` and
-`#quest.step.done/.active`, the item checks, takes and gifts (`player.holds/has/count/take/give`,
-`party.has/count/take/give`; see Items), `choose` (see Choices).
+warning), `party.checkpoint(at)`, `command("...")` (a constant raw command), `chance(p)`,
+reading another component's `pub state` and `pub let` (`#q.started`, `#q.two.active`: the state's
+score, or the `let`'s value lowered in that instance), `x.share` (an element's placement, known
+when compiled), `x is T` (known when compiled: the element's component or kind), the item
+checks, takes and gifts (`player.holds/has/count/take/give`, `party.has/count/take/give`, also of
+an item element of a list param: `for item in children { party.give(item); }`; see Items),
+`choose` (see Choices).
+
+**`party.random()`** is a `Player`: one online player, chosen where it is used. A call on it
+runs as that player: one command as `execute as @r run ...`; several (text with runtime cases)
+under a tag, so they reach the same player. Kept in a `let` and used more than once (the name
+occurs again in the rest of the function), it is chosen once: `tag @a remove T`, `tag @r add
+T`, then `execute as @a[tag=T,limit=1] run ...` for each use (the tag stays until the next
+choice). Only `Player.*` actions take one; passing it as a `Player` param is unsupported (that
+param is the player the call runs as).
 
 `party.checkpoint(at)` sets every online player's spawn point to the road spot nearest the
 element (elements are often solid; the road always has room to stand) and records it in
@@ -688,11 +709,12 @@ elements share the spot.
 
 Entities: their fields and methods, `party.near`, `party.any`, `party.effect`, `spawn_near`
 (see Entities, Spawners). `wait if c { 8s } else { 15s };` chooses among durations known at
-compile time. `choose` and `quest.advance()` are supported (see Choices, Quests).
+compile time. `choose` is supported (see Choices).
 
 Not supported yet (a warning; the statement is left out): `cutscene`,
 `party.fade_out/in`, room and floor methods (`lock_doors`, `unlock_doors`), `swing`,
-`quest.hint`, runtime `|` choices, lists, text state. A left-out statement is a comment
+passing text to a function (so std's `quest.hint(...)` is left out), runtime `|` choices, lists,
+text state. A left-out statement is a comment
 in the generated function too. Note that leaving out an `if` whose condition is unsupported
 leaves out its branches as well.
 
@@ -703,7 +725,10 @@ turns true. Expansion evaluates `value` per component instance, like a reactive 
 (`Instance::whens`: a param reads what the use gave it, usually a residual reading state); the
 compiler lowers it and watches it like a reactive `{% if %}`: every assignment to a score it
 reads calls `<instance>/when.check`, and one reading inventories is checked by the poll timer
-(`quests.poll`, every 20 ticks) instead. The check computes the value; if it holds it runs
+(`quests.poll`, every 20 ticks) instead, under a guard: the leading conjuncts of the value that
+read only scores (`execute if score #<step>.active ... matches 1 run .../when-2.e1.check`), so a
+quest step watching inventories costs one condition a second while it isn't active. The check
+computes the value; if it holds it runs
 `.rise`, else it sets `#<instance>.when` to 0. `.rise` returns if `#<instance>.when` is already
 1, else sets it and starts the block (`<instance>/when`, a unit like a handler with no params;
 one that waits gets a frame). On load the remembered values are set only if unset, then every
@@ -712,6 +737,13 @@ run it again. A check called from an assignment runs inline, as whoever assigned
 optional in the block regardless. Cost: nothing per tick; per assignment to what it reads, the
 check (one condition) and a call; per second, polled checks.
 
+**In a `for` member** (`for s in children { when s is step && s.ready { advance(); } }`): one
+block per element of the list (a list param of elements, or `T.all`), known when the map is
+compiled. The value is lowered from the source with the loop variable bound to the element (not
+from expansion, which doesn't know the elements), and the block is a unit specialised to that
+element (`UnitKey::elems`), like a function taking an element. An element for which the value is
+never true (`s is step` for a reward) gets no block.
+
 ## Records at runtime
 
 A record (`<record>`, LANGUAGE.md §5) is a component instance like any other: its state,
@@ -719,70 +751,85 @@ functions and events compile as usual, and layout gives it no space (its script'
 nearest placed ancestor). `for x in T.all { ... }` in runtime code is **unrolled**: the records
 of type `T` in source order (tree order for one written once and placed several times) each get
 a block `<fn>.body<n>` with `x` bound to that record, chained into the rest (`.next<n>`), so
-`return` and waits inside work as in any block. Any other `for` over a list is still
-unsupported (a warning).
+`return` and waits inside work as in any block. So is a `for` over a **list param of elements**
+(`for s in children`): its elements as the component's markup placed them (`{children}`:
+expansion marks each node it placed from a markup param, `Instance::placed_from`), in tree
+order. A `&&`/`||` whose left side is known (`s is step` for one element) doesn't lower its
+right side, and an `if` known false doesn't compile its branch, so `if s is step { s.begin(); }`
+compiles only for the steps. Any other `for` over a list is still unsupported (a warning).
 
 ## Quests
 
-Each quest has `#<quest>.started` (from `active`, or `quest.start()`) and `#<quest>.done`;
-each step `#<step>.done`.
+Quests are **std code**: `std/quests.rml` (docs/proposals/quests-in-std.md, revision 3,
+implemented) defines `<quest>`, `<step>` and `<reward>` as records, on the general features:
+`pub state` / `pub let`, `#id.ref`, `for` members with `when` blocks, `x is T`, text markup,
+`player.tell` and `party.random()`. A map imports it (`import "std/quests.rml";`); one that
+wants other quests writes its own on the same features. The compiler knows nothing about
+quests except the journal (below).
 
-**Steps are sequential** (LANGUAGE.md decision log, first full play-test): only the first step
-that isn't done is *active* (`#q.step.active`: the quest runs, the step before it is done and it
-isn't), and a step's `done={...}` condition is only checked while its step is active. A
-condition that holds early (the cat already found when Pip asks) completes its step as soon as
-the step becomes active. `quest.advance()` completes the active step (nothing if the quest
-isn't running); `quest.complete()` finishes the quest (its rewards, its `on:done`), leaving the
-steps that weren't done as they are. The last step done completes the quest.
+**What std's quest does** (read `std/quests.rml`; it is short):
+- A quest has `pub state started` (from `active`, or `start()`) and `completed`, and `pub let
+  running`; a step has `pub state active` and `completed` (latched: a step stays completed
+  when its `done` later turns false). They are ordinary state: `#<quest path>.started`,
+  `#<step path>.completed` in `<ns>.state` (a step's path is `<quest>/record/<ref>`).
+- **Steps are sequential**: only the first step not completed is active. `when started` (it
+  also fires on the first load, for an `active` quest) makes the first one active; one `when`
+  per step (`for s in children { when s is step && s.ready { advance(); } }`, `ready` being
+  `active && done`) completes the active step when its `done` holds, so a condition that held
+  early completes its step as soon as it becomes active. `advance()` completes the active step
+  ("Done:", then the next is active, "Next:", or the quest completes); `complete()` completes
+  the quest ("Quest complete:", its rewards, `emit done`), leaving the steps that weren't done
+  as they are. `start()` says "New quest: ... (right-click your Quest Journal)" and the first
+  step's "Next:", and emits `started`.
+- **Watching costs what it did natively**: each step's `when` is checked on every assignment to
+  what its `done` reads (nothing per tick), and a step reading inventories is polled once a
+  second by `quests.poll`, guarded by its `active` score (one condition a second while the step
+  isn't active, as the native quest check was guarded by its quest running).
+- **Rewards** (`<reward>`, `grant()` when the quest completes): `share="each"` to every online
+  player; `share="one"` to the player who completed it, or, with nobody (the timer completed a
+  step that reads inventories), to one random party member (`party.random()`; revision 3
+  dropped the error this used to be).
+- **The quest log** (`on journal`, below): every quest hears the event, and the first in
+  `quest.all` prints the whole log to the player: "== Quests ==", "No quests yet." if none
+  started, then every quest started so far (`main` ones first, then in source order): a
+  finished one as `<title> (complete)`, a running one in gold; its steps done as `[x]` and the
+  active one as `[ ]` (later steps aren't shown: they appear one by one, as "Next:" says).
+- Chat lines use text markup (`<gold>[{title}] </gold><green>Done: </green>{s.text}`), which
+  compiles to the same coloured components the native quest wrote.
 
-A step's `done={...}` is a value expansion computed (usually a residual reading state). The
-compiler knows every assignment to state, so instead of polling, each assignment to a score
-some `done` reads calls that quest's `.check`, which completes the active step if its condition
-holds; completing a step calls the check again (the next step may already hold) and re-checks
-the quests that read the step. On load every check runs once. A step whose `done` reads
-inventories (`party.has(...)`) is polled once a second instead (its quest's check, and the
-condition only while the step is active: a condition needing commands of its own goes in
-`<step>.try`), and a completed quest gives its `<reward>` items (see Items). A `done` reading
-something the runtime can't watch yet (an entity's `health`) is a warning: that step never
-completes by itself.
-
-**The quest log** is shared by the party, like all quest state. **There is no sidebar** (user,
-second play-test: it was too wide, and vanilla can't change its font or place).
-- **Chat**: `New quest: <title>  (right-click your Quest Journal)` and `[<title>] Next: <first
-  step>` when a quest starts, `[<title>] Done: <step>` and `[<title>] Next: <next step>` when a
-  step is done, `Quest complete: <title>`. An `active` quest is running from the start, so it
-  has no "New quest" line; the journal lists it.
-- **The full log** (`<ns>:quests/show`, as one player, in their chat only): every quest started
-  so far, `main` ones first, then in source order; a finished one as `<title> (complete)`, a
-  running one with `[x]` for its steps done and `[ ]` for the active one (later steps aren't
-  shown: they appear one by one, as "Next:" says).
-- **The quest journal** (`src/script/journal.rs`; the item is spelled in the version layer,
-  `commands::journal_item`, research minecraft-tech.md §22). Every player carries one, and
-  right-clicking it shows them the full log. It is a book (`minecraft:book` is a plain `Item`, so
-  its use is the `consumable` component's) with `custom_data {rml:{journal:1b}}`, `item_name
-  "Quest Journal"`, a lore line, `max_stack_size 1`, a glint, `enchantable` removed (an
-  enchanting table would make it an enchanted book), an instant `consumable` (`consume_seconds
-  0`, no animation, particles or sound), `use_cooldown` 1 s (its own group: a held right-click
-  can't flood chat) and `use_remainder`: a *spent* copy (`spent:1b`, no `consumable`). A
-  right-click consumes it at once, which fires the hidden `consume_item` advancement
-  `<ns>:quests/journal`; its reward `quests/journal/used` (as the player) revokes it and runs
-  `quests/show`. The spent copy left in the hand is replaced by a full journal on the next tick
-  (the tick function: `execute as @a if items entity @s weapon.* <spent> run
-  .../restore`, which `item replace`s either hand). **Keeping one** (`quests/journal/check`, as
-  each player): on being placed (first join), then every second (`quests/journal/keep`, a
-  `schedule` loop): spent copies outside the hands are taken; a player with exactly one is left
-  alone; with more, all are taken and one is given; with none, one goes into the last hotbar slot
-  if it is free (`item replace ... hotbar.8`), else wherever `give` puts it. Dropped journals
-  vanish (`kill` of item entities holding one, every second, before anyone can pick them up:
-  a thrown item can't be picked up for 2 s). So a journal comes back within a second after a
-  death (the dropped one vanishes; the new one arrives once the player respawned), a drop, or
-  one left in a chest. Cost: per second, about 5 commands per player and one selector over item
-  entities; per tick, one selector over players. Narrowest readings: a journal used as a crafting
-  ingredient (a book with ink and a feather makes a book and quill: recipes ignore components)
-  or put in a chiseled bookshelf is replaced, not prevented.
-- **`/trigger quests`** (an objective named just `quests`, since players type it) shows the
-  same log. The tick function enables the trigger for every player and runs `quests/show` as
-  any player who used it (one selector per tick).
+**The journal** (`src/script/journal.rs`; the item is spelled in the version layer,
+`commands::journal_item`, research minecraft-tech.md §22). This is what stayed native, because
+it is Minecraft plumbing rather than quest logic: an item, an advancement and a trigger. It is
+behind one small general built-in, the broadcast event **`journal`**: "a player opened their
+journal". `<ns>:quests/show` (as that player) resets their trigger and runs every `on journal`
+handler in the map (tree order). Everything below exists only in a map with an `on journal`
+handler (so a map without quests has no journal).
+- **The item.** Every player carries one, and right-clicking it opens the journal. It is a
+  book (`minecraft:book` is a plain `Item`, so its use is the `consumable` component's) with
+  `custom_data {rml:{journal:1b}}`, `item_name "Quest Journal"`, a lore line, `max_stack_size
+  1`, a glint, `enchantable` removed (an enchanting table would make it an enchanted book), an
+  instant `consumable` (`consume_seconds 0`, no animation, particles or sound), `use_cooldown` 1 s
+  (its own group: a held right-click can't flood chat) and `use_remainder`: a *spent* copy
+  (`spent:1b`, no `consumable`). A right-click consumes it at once, which fires the hidden
+  `consume_item` advancement `<ns>:quests/journal`; its reward `quests/journal/used` (as the
+  player) revokes it and runs `quests/show`. The spent copy left in the hand is replaced by a
+  full journal on the next tick (the tick function: `execute as @a if items entity @s weapon.*
+  <spent> run .../restore`, which `item replace`s either hand). **Keeping one**
+  (`quests/journal/check`, as each player): on being placed (first join), then every second
+  (`quests/journal/keep`, a `schedule` loop): spent copies outside the hands are taken; a player
+  with exactly one is left alone; with more, all are taken and one is given; with none, one
+  goes into the last hotbar slot if it is free (`item replace ... hotbar.8`), else wherever
+  `give` puts it. Dropped journals vanish (`kill` of item entities holding one, every second,
+  before anyone can pick them up: a thrown item can't be picked up for 2 s). So a journal comes
+  back within a second after a death (the dropped one vanishes; the new one arrives once the
+  player respawned), a drop, or one left in a chest. Cost: per second, about 5 commands per
+  player and one selector over item entities; per tick, one selector over players. Narrowest
+  readings: a journal used as a crafting ingredient (a book with ink and a feather makes a book
+  and quill: recipes ignore components) or put in a chiseled bookshelf is replaced, not
+  prevented.
+- **`/trigger quests`** (an objective named just `quests`, since players type it) opens the
+  journal too. The tick function enables the trigger for every player and runs `quests/show`
+  as any player who used it (one selector per tick).
 
 **Needs a client**: that right-clicking the journal consumes it instantly and fires the
 advancement (the trigger only fires for a real player; MCFantasyLife's ability items use the
@@ -904,8 +951,8 @@ console goes on without a choice.
   ```sh
   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
-      --expect 'if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1' \
-      --expect 'if score #tiny_hollow/map/first_light.done tiny_hollow.state matches 1' \
+      --expect 'if score #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state matches 1' \
+      --expect 'if score #tiny_hollow/map/first_light.completed tiny_hollow.state matches 1' \
       --expect 'if block {swap:lamp_post} {swap:lamp_post:1}' \
       --expect 'if block {swap:garden/area/if} {swap:garden/area/if:1}' \
       --expect 'if score #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state matches 0'
@@ -929,7 +976,7 @@ console goes on without a choice.
       --expect 'if score #script_probe.total script_probe.state matches 10' \
       --expect 'if score #script_probe.x script_probe.state matches 297' \
       --expect 'if score #script_probe.branch script_probe.state matches 2' \
-      --expect 'if score #script_probe/map/probe/step.done script_probe.state matches 1' \
+      --expect 'if score #script_probe/map/probe/record/sum.completed script_probe.state matches 1' \
       --expect 'if score #script_probe.waited script_probe.state matches 11' \
       --expect 'if score #script_probe.held script_probe.state matches 1' \
       --expect 'if score #script_probe.seen script_probe.state matches 0' \
@@ -1031,10 +1078,10 @@ console goes on without a choice.
       --call runtime_probe:quests/journal/keep \
       --expect 'if score #runtime_probe.asked runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe.chose runtime_probe.state matches 0' \
-      --expect 'if score #runtime_probe/map/errand/step.done runtime_probe.state matches 0' \
-      --expect 'if score #runtime_probe/map/errand/step#2.done runtime_probe.state matches 0' \
-      --expect 'if score #runtime_probe/map/chores/step.done runtime_probe.state matches 1' \
-      --expect 'if score #runtime_probe/map/chores/step#2.done runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/errand/record/one.completed runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/errand/record/two.completed runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/chores/record/a.completed runtime_probe.state matches 1' \
+      --expect 'if score #runtime_probe/map/chores/record/b.completed runtime_probe.state matches 0' \
       --expect 'if function runtime_probe:quests/journal/keep' \
       --expect 'unless entity @e[type=minecraft:item,tag=probe_journal]' \
       --expect 'if entity @e[type=minecraft:item,tag=probe_book]' \

@@ -292,6 +292,7 @@ impl<'a> Expander<'a> {
             note: None,
             children,
             script_items: Vec::new(),
+            placed_from: None,
         })
     }
 
@@ -346,12 +347,22 @@ impl<'a> Expander<'a> {
                 let cx = self.cx(env);
                 match self.eval(&cx, x) {
                     Val::Markup(thunks) => {
+                        // `{children}`: the elements of a markup param, placed here.
+                        let param = match (&x.kind, self.ck.table(x.span.file).names.get(&x.id)) {
+                            (ast::ExprKind::Name(_), Some(crate::check::NameRef::Param(_, n))) => {
+                                Some((env.frame.path.clone(), n.clone()))
+                            }
+                            _ => None,
+                        };
                         for t in thunks {
                             let start = out.len();
                             self.pieces(&t.pieces, &t.env, parent, props, sibs, out);
-                            if t.from_slot {
-                                for i in &mut out[start..] {
+                            for i in &mut out[start..] {
+                                if t.from_slot {
                                     i.slot = None;
+                                }
+                                if i.placed_from.is_none() {
+                                    i.placed_from = param.clone();
                                 }
                             }
                         }
@@ -403,6 +414,7 @@ impl<'a> Expander<'a> {
             note: None,
             children: Vec::new(),
             script_items: Vec::new(),
+            placed_from: None,
         }
     }
 
@@ -1278,13 +1290,16 @@ impl<'a> Expander<'a> {
         ] {
             let mut found: Vec<(&'a ast::Expr, ast::NodeId)> = Vec::new();
             for m in &decl.members {
-                let body = match m {
-                    Member::Fn(f) if f.name.name != "build" => &f.body,
-                    Member::On(o) => &o.body,
-                    Member::When(w) => &w.body,
+                let bodies: Vec<&'a ast::Block> = match m {
+                    Member::Fn(f) if f.name.name != "build" => vec![&f.body],
+                    Member::On(o) => vec![&o.body],
+                    Member::When(w) => vec![&w.body],
+                    Member::For(fw) => fw.whens.iter().map(|w| &w.body).collect(),
                     _ => continue,
                 };
-                give_args(self.ck, &body.stmts, which, &mut found);
+                for body in bodies {
+                    give_args(self.ck, &body.stmts, which, &mut found);
+                }
             }
             self.script_elements(found, env, &path.child(parent), props, inst);
         }

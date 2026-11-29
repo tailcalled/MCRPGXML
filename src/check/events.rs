@@ -23,10 +23,9 @@ use crate::syntax::source::{FileId, Span};
 pub const ELEMENT_EVENTS: [&str; 9] = [
     "talk", "use", "enter", "leave", "spawn", "hurt", "death", "tick", "pickup",
 ];
-/// Events quests and steps fire.
-pub const QUEST_EVENTS: [&str; 2] = ["started", "done"];
-/// Broadcast to every component with an `on start`.
-pub const BROADCAST_EVENTS: [&str; 1] = ["start"];
+/// Broadcast to every component with an `on start` (once per world), or an `on journal` (as
+/// a player who opened their journal: docs/SCRIPT.md, "Quests").
+pub const BROADCAST_EVENTS: [&str; 2] = ["start", "journal"];
 
 /// The values a built-in event sends after the element it happened to, in order (user,
 /// 2026-11-29): `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`. `by` is whoever
@@ -53,7 +52,7 @@ pub enum BuiltinValue {
 }
 
 fn is_builtin_event(e: &str) -> bool {
-    ELEMENT_EVENTS.contains(&e) || QUEST_EVENTS.contains(&e) || BROADCAST_EVENTS.contains(&e)
+    ELEMENT_EVENTS.contains(&e) || BROADCAST_EVENTS.contains(&e)
 }
 
 /// An `on:x={f}` binding waiting for every `emit` to be known.
@@ -191,7 +190,6 @@ impl<'a> Checker<'a> {
                         all.extend(
                             ELEMENT_EVENTS
                                 .iter()
-                                .chain(&QUEST_EVENTS)
                                 .chain(&BROADCAST_EVENTS)
                                 .map(|s| s.to_string()),
                         );
@@ -243,7 +241,6 @@ impl<'a> Checker<'a> {
         known.extend(
             ELEMENT_EVENTS
                 .iter()
-                .chain(&QUEST_EVENTS)
                 .chain(&BROADCAST_EVENTS)
                 .map(|s| s.to_string()),
         );
@@ -340,12 +337,7 @@ impl<'a> Checker<'a> {
                 None => {
                     let known: Vec<String> = sent.keys().cloned().collect();
                     let mut all = known.clone();
-                    all.extend(
-                        ELEMENT_EVENTS
-                            .iter()
-                            .chain(&QUEST_EVENTS)
-                            .map(|s| s.to_string()),
-                    );
+                    all.extend(ELEMENT_EVENTS.iter().map(|s| s.to_string()));
                     let mut d = Diagnostic::error(
                         h.event_span,
                         format!("`<{}>` never fires `{}`", h.tag, h.event),

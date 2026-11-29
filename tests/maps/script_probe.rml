@@ -4,6 +4,8 @@
 // (the full command is in docs/SCRIPT.md). `tests/script_probe.rs` runs the same steps in the
 // compiler's test interpreter, so both must agree.
 
+import "std/quests.rml";
+
 // Pulling the lever emits `pulled` out of the lever component; the room's binding counts it,
 // a line of dialogue follows, and `bubble` passes the event on to the map.
 component probe_lever() -> Prop {
@@ -49,7 +51,7 @@ component probe_room() {
 component script_probe() {
     <map title="Script Probe">
         <quest id="probe" title="Probe" active>
-            <step key="sum" done={total >= 10}>"Sum to ten."</step>
+            <step ref="sum" done={total >= 10}>"Sum to ten."</step>
             // Completed from the console (as the server): `give` fails for want of a player,
             // but the function must load, which parses the item arguments.
             <reward>
@@ -59,7 +61,7 @@ component script_probe() {
         </quest>
         // A step reading inventories is polled once a second while the quest runs.
         <quest id="gems" title="Gems" active>
-            <step key="two" done={party.count(probe_gem) >= 2}>"Carry two probe gems."</step>
+            <step ref="two" done={party.count(probe_gem) >= 2}>"Carry two probe gems."</step>
         </quest>
         <probe_room/>
     </map>

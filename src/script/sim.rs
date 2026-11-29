@@ -996,6 +996,14 @@ impl Json<'_> {
                 self.i += 1;
                 JsonV::Obj(v)
             }
+            // `"bold":true`: a bare word, kept as text (only `text` and `score` are shown).
+            c if c.is_ascii_alphabetic() => {
+                let start = self.i;
+                while self.peek().is_ascii_alphanumeric() {
+                    self.i += 1;
+                }
+                JsonV::Str(String::from_utf8_lossy(&self.s[start..self.i]).into_owned())
+            }
             c => panic!("text component: unexpected {}", c as char),
         }
     }

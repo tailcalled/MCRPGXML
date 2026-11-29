@@ -506,8 +506,15 @@ impl<'a> Checker<'a> {
                 owner,
             },
         );
-        // A record goes anywhere an element does (it takes no space).
-        let anywhere = !value && self.is_record_kind(&ty) && e_holds_elements(expected);
+        // A record goes anywhere an element does (it takes no space), except where the
+        // slot names the record types it holds (`children: [step | reward]`).
+        let typed = expected.is_some_and(|e| {
+            let inner = e.slot_elem();
+            inner.alternatives().iter().any(|t| {
+                matches!(t.slot_elem(), Ty::Elem(x) if x.comp.is_some() && self.is_record_kind(&Ty::Elem(x.clone())))
+            })
+        });
+        let anywhere = !value && !typed && self.is_record_kind(&ty) && e_holds_elements(expected);
         if let Some(e) = expected
             && !fits(&ty, e)
             && !anywhere
@@ -624,9 +631,13 @@ impl<'a> Checker<'a> {
     /// The kinds allowed for an expected type, for "allowed here" notes.
     pub(super) fn allowed_text(&self, e: &Ty) -> String {
         let mut kinds: Vec<String> = Vec::new();
+        let mut records: Vec<String> = Vec::new();
         let mut other: Vec<String> = Vec::new();
         for a in e.alternatives() {
             let (list, s) = match a {
+                Ty::Elem(x) if x.comp.is_some() && self.is_record_kind(a) => {
+                    (&mut records, format!("`<{}>`", self.env.show(a)))
+                }
                 Ty::Elem(_) => (&mut kinds, format!("`{}`", self.env.show(a))),
                 Ty::Text => (&mut other, "quoted text".to_string()),
                 t => (&mut other, format!("`{}`", self.env.show(t))),
@@ -638,6 +649,9 @@ impl<'a> Checker<'a> {
         let mut parts = Vec::new();
         if !kinds.is_empty() {
             parts.push(format!("elements of kind {}", kinds.join(", ")));
+        }
+        if !records.is_empty() {
+            parts.push(format!("the records {}", records.join(", ")));
         }
         parts.extend(other);
         parts.join("; ")
@@ -668,6 +682,7 @@ impl<'a> Checker<'a> {
             Node::Element(el) => self.check_element(sc, el),
             Node::Text(s) => {
                 self.check_interpolations(sc, s);
+                self.check_markup(s);
                 if let Some(p) = parent {
                     self.check_text_child(sc.file, p, s.span, "quoted text", &Ty::Text);
                 }
@@ -800,11 +815,23 @@ impl<'a> Checker<'a> {
         for a in &el.attrs {
             self.check_attr(sc, el, a, &info, sig, placeholder, &mut given);
         }
-        if let TagTarget::Native(n) = info.target {
-            let name = self.env.comp(n).name.clone();
-            if name == "reward" || name == "drop" {
-                self.share_required(file, &name, &el.children);
+        // Items a script gives (a `<drop>`'s, a record's like std's `<reward>`) say who gets
+        // them.
+        let gives = match info.target {
+            TagTarget::Native(n) => self.env.comp(n).name == "drop",
+            TagTarget::Component(c) => {
+                let comp = self.env.comp(c);
+                let item = self.env.kind_id("Item");
+                self.env.record_types.values().any(|r| *r == c)
+                    && comp.param("children").is_some_and(|p| {
+                        matches!(&p.ty, Ty::List(t) if matches!(&**t, Ty::Elem(e) if Some(e.kind) == item))
+                    })
             }
+            _ => false,
+        };
+        if gives {
+            let name = el.name.text();
+            self.share_required(file, &name, &el.children);
         }
         // Slot children fill params too.
         for child in &el.children {

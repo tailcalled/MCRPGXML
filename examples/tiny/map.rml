@@ -4,6 +4,9 @@
 // to see the expanded tree and where every value came from, and `cargo run -- build
 // examples/tiny/map.rml --out out/tiny` to turn it into a world.
 
+// Quests, steps and rewards come from the standard library.
+import "std/quests.rml";
+
 // An inherited property: set on any element, it flows into everything inside it.
 inherit property gloom: real = 0.0;
 
@@ -56,7 +59,7 @@ component crossroads(sign: Prop, children: [Prop | Entity] = []) {
 component tiny_hollow() {
     <map title="Tiny Hollow" style={weathered}>
         <quest id="first_light" title="First Light" main active>
-            <step key="lamp" done={lamp_lit}>"Light the lamp in the garden."</step>
+            <step ref="lamp" done={lamp_lit}>"Light the lamp in the garden."</step>
         </quest>
 
         // Reactive: the garden's gloom follows the map's `lamp_lit` state, so its

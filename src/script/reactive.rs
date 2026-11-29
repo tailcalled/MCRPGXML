@@ -202,15 +202,20 @@ impl<'a> Compiler<'a> {
     ) {
         let mut hs = BTreeSet::new();
         let mut items = false;
-        for c in conds {
-            super::quest::reads(c, &mut hs);
-            items |= super::quest::reads_items(c);
+        let conds_vec: Vec<&super::ir::Ir> = conds.collect();
+        for c in conds_vec.iter().copied() {
+            super::poll::reads(c, &mut hs);
+            items |= super::poll::reads_items(c);
         }
         for h in hs {
             self.watchers.entry(h).or_default().insert(update.clone());
         }
         if items {
-            self.polled_switches.push(update.clone());
+            let guard = match conds_vec.as_slice() {
+                [c] => super::when::poll_guard(&self.names, c),
+                _ => None,
+            };
+            self.polled_switches.push((update.clone(), guard));
         }
     }
 

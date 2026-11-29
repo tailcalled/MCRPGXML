@@ -30,7 +30,7 @@ impl Parser<'_, '_> {
             if self.eat(Punct::RBrace) {
                 return Ok(stmts);
             }
-            if self.at_eof() || self.at_member_start() || self.at_item_start() {
+            if self.at_eof() || self.at_member_start_in_block() || self.at_item_start() {
                 self.error(
                     Diagnostic::error(
                         self.span(),
@@ -64,7 +64,7 @@ impl Parser<'_, '_> {
 
     /// Skips past the next `;` at this nesting level, or up to a closing `}`.
     fn recover_stmt(&mut self) {
-        self.skip_until(|p| p.at(Punct::Semi) || p.at_member_start() || p.at_item_start());
+        self.skip_until(|p| p.at(Punct::Semi) || p.at_member_start_in_block() || p.at_item_start());
         self.eat(Punct::Semi);
     }
 
@@ -297,7 +297,7 @@ impl Parser<'_, '_> {
             if self.eat(Punct::RBrace) {
                 break;
             }
-            if self.at_eof() || self.at_member_start() || self.at_item_start() {
+            if self.at_eof() || self.at_member_start_in_block() || self.at_item_start() {
                 self.error(
                     Diagnostic::error(
                         self.span(),

@@ -358,6 +358,21 @@ impl Walker<'_> {
                                 self.expr(&w.cond, &id, w.cond.span.start);
                                 self.block(&w.body, &id, w.body.span.start);
                             }
+                            Member::Let(l) => {
+                                let id = format!(
+                                    "{base}/{}",
+                                    msibs.next(&format!("let:{}", l.name.name))
+                                );
+                                self.expr(&l.value, &id, l.value.span.start);
+                            }
+                            Member::For(fw) => {
+                                let id = format!("{base}/{}", msibs.next("for"));
+                                self.expr(&fw.iter, &id, fw.iter.span.start);
+                                for w in &fw.whens {
+                                    self.expr(&w.cond, &id, fw.span.start);
+                                    self.block(&w.body, &id, fw.span.start);
+                                }
+                            }
                             Member::Bubble(_) => {}
                         }
                     }
@@ -524,6 +539,7 @@ impl Walker<'_> {
             ExprKind::Paren(x)
             | ExprKind::Opt(x)
             | ExprKind::Member(x, _)
+            | ExprKind::Is(x, _)
             | ExprKind::Unary(_, x) => self.expr(x, root, start),
             ExprKind::If(c, a, b) => {
                 self.expr(c, root, start);

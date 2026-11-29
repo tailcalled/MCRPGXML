@@ -25,12 +25,17 @@ component lamp_oil() {
 }
 "#;
 
+/// Checks in-memory files; `import "std/..."` reads the standard library from disk.
 fn check_files(files: &[(&str, &str)]) -> Checked {
     let map: BTreeMap<PathBuf, String> = files
         .iter()
         .map(|(p, t)| (PathBuf::from(p), t.to_string()))
         .collect();
+    let std_dir = crate::syntax::loader::normalize(&crate::syntax::loader::std_dir());
     let mut read = move |p: &Path| {
+        if p.starts_with(&std_dir) {
+            return std::fs::read_to_string(p);
+        }
         map.get(p)
             .cloned()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))
@@ -132,9 +137,10 @@ component m() {
 fn reward_and_drop_items_must_say_who_gets_them() {
     one_error(
         r#"component m() {
-    <map title="T"><quest title="Q"><step key="a">"A."</step>
+    <map title="T"><quest title="Q"><step ref="a">"A."</step>
         <reward><emerald count={2}/></reward></quest></map>
-}"#,
+}
+import "std/quests.rml";"#,
         &[
             "error: `<emerald>` in a `<reward>` needs `share`: who gets it",
             "`share=\"each\"` (every player gets one) or `share=\"one\"` (only the player who finished the quest)",
@@ -220,7 +226,8 @@ fn ambiguous_root_suggests_registry_prefixes() {
 fn unknown_id_suggests_a_near_one() {
     one_error(
         r#"component c() { <area><quest id="biscuit" title="x"/></area>
-    fn f() { #biscut.start(); } }"#,
+    fn f() { #biscut.start(); } }
+import "std/quests.rml";"#,
         &["unknown id `#biscut`", "did you mean `#biscuit`?"],
     );
 }
@@ -228,7 +235,8 @@ fn unknown_id_suggests_a_near_one() {
 #[test]
 fn duplicate_id_names_both_places() {
     one_error(
-        r#"component c() { <area><quest id="q" title="a"/><quest id="q" title="b"/></area> }"#,
+        r#"component c() { <area><quest id="q" title="a"/><quest id="q" title="b"/></area> }
+import "std/quests.rml";"#,
         &[
             "main.rml:1:55: error: duplicate id `#q`",
             "note: main.rml:1:30: first declared here",
@@ -240,7 +248,8 @@ fn duplicate_id_names_both_places() {
 fn id_inside_a_component_placed_twice() {
     one_error(
         r#"component inner() { <quest id="q" title="a"/> }
-component m() { <map title="m"><area><inner/><inner/></area></map> }"#,
+component m() { <map title="m"><area><inner/><inner/></area></map> }
+import "std/quests.rml";"#,
         &[
             "`id=\"q\"` is inside component `inner`, which is placed more than once",
             "main.rml:2:39: `<inner>` placed here",
@@ -253,7 +262,8 @@ component m() { <map title="m"><area><inner/><inner/></area></map> }"#,
 fn id_inside_a_component_placed_in_a_loop() {
     one_error(
         r#"component inner() { <quest id="q" title="a"/> }
-component m() { <map title="m"><area>{% for i in 0..3 %}<inner/>{% endfor %}</area></map> }"#,
+component m() { <map title="m"><area>{% for i in 0..3 %}<inner/>{% endfor %}</area></map> }
+import "std/quests.rml";"#,
         &["placed more than once", "placed in a loop here"],
     );
 }
@@ -587,8 +597,9 @@ test "reach in" { <shrine ref="s"/> assert(s.burning); sim.run(1s); s.lamp; }"#,
 fn quest_steps_are_members_of_the_quest() {
     one_error(
         r#"component c() {
-    <area><quest id="q" title="Q"><step key="find">"Find it."</step></quest></area>
-    fn f() { if #q.find.active && #q.fnd.done { } } }"#,
+    <area><quest id="q" title="Q"><step ref="find">"Find it."</step></quest></area>
+    fn f() { if #q.find.active && #q.fnd.completed { } } }
+import "std/quests.rml";"#,
         &["has no member `fnd`", "did you mean `find`?"],
     );
 }
@@ -711,7 +722,8 @@ fn types_are_recorded_for_expressions() {
 
 // ===================== #ids follow imports =====================
 
-const QUESTS: &str = r#"component main_quest() { <quest id="road" title="The Road"/> }"#;
+const QUESTS: &str = r#"component main_quest() { <quest id="road" title="The Road"/> }
+import "std/quests.rml";"#;
 
 fn warnings(c: &Checked) -> Vec<String> {
     c.program
@@ -815,7 +827,7 @@ fn a_test_using_an_id_its_world_lacks_is_an_error() {
         (
             "t.rml",
             r#"import "quests.rml";
-test "no quest" { <area/> let p = sim.join(); assert(#road.done); }"#,
+test "no quest" { <area/> let p = sim.join(); assert(#road.completed); }"#,
         ),
         ("quests.rml", QUESTS),
     ]);
@@ -1117,7 +1129,7 @@ fn rest_spread_many_times_forwards_what_every_target_takes() {
     assert_eq!(n, 2);
     // A param only one target takes isn't forwarded, and the error says which target lacks it.
     one_error(
-        "component job(..rest) { <group><quest title=\"Errand\" {..rest}/><chest {..rest}/></group> }\ncomponent c() { <area><job main/></area> }",
+        "component job(..rest) { <group><quest title=\"Errand\" {..rest}/><chest {..rest}/></group> }\ncomponent c() { <area><job main/></area> }\nimport \"std/quests.rml\";",
         &[
             "`<job>` can't take `main`: it forwards its attributes to `<chest>` too, which takes no `main`",
         ],
@@ -1175,7 +1187,7 @@ fn rest_is_opaque() {
 #[test]
 fn rest_required_params_are_required_at_the_use() {
     // `<quest>` needs a `title`; forwarded, the use must give it (the quest itself doesn't).
-    let decls = "component job(..rest) { <quest {..rest}/> }";
+    let decls = "component job(..rest) { <quest {..rest}/> }\nimport \"std/quests.rml\";";
     no_errors(&format!(
         "{decls}\ncomponent c() {{ <area><job title=\"Errand\"/></area> }}"
     ));
@@ -1579,5 +1591,147 @@ component m() {
     one_error(
         &lever("fn go() { wait 1s; gift(player); } pub fn gift(p: Player) { p.give(emerald); }"),
         &["`player` may be none"],
+    );
+}
+
+// ===================== quests in std: the general features =====================
+
+/// A record type with public state, a `let` and a private state, placed with an id.
+const COUNTER: &str = r#"component counter(step: int = 1, children: [Element] = []) {
+    <record>{children}</record>
+    pub state count: int = 0;
+    state secret: int = 0;
+    pub let big: bool = count >= 10 * step;
+    pub fn bump() { count += step; }
+}
+"#;
+
+#[test]
+fn pub_state_and_pub_let_are_readable_from_outside_without_parens() {
+    no_errors(&format!(
+        "{COUNTER}component m() {{ <map title=\"m\"><counter id=\"c\"/></map>
+    state seen: bool = false;
+    fn f() {{ if #c.big || #c.count > 3 {{ seen = true; }} #c.bump(); }} }}"
+    ));
+    one_error(
+        &format!(
+            "{COUNTER}component m() {{ <map title=\"m\"><counter id=\"c\"/></map> fn f() {{ if #c.secret > 0 {{ }} }} }}"
+        ),
+        &[
+            "`secret` is inside component `counter`; only tests can reach it",
+            "make it public (`pub state`, `pub let x: T = ...;`) or expose a `pub fn`",
+        ],
+    );
+    one_error(
+        &format!(
+            "{COUNTER}component m() {{ <map title=\"m\"><counter id=\"c\"/></map> fn f() {{ #c.count = 3; }} }}"
+        ),
+        &[
+            "`count` is state of component `counter`: it can be read from outside but only assigned inside it",
+        ],
+    );
+    one_error(
+        &format!(
+            "{COUNTER}component m() {{ <map title=\"m\"><counter id=\"c\"/></map> fn f() {{ #c.big = true; }} }}"
+        ),
+        &["`big` is a `let` member: it is computed, so it can't be assigned"],
+    );
+}
+
+#[test]
+fn an_id_reaches_refs_the_author_wrote_inside_it_never_a_components_own() {
+    let lib = r#"component crate_of(children: [Prop] = []) -> Prop {
+    <group><chest ref="lid"/>{children}</group>
+    pub fn open() { }
+}
+"#;
+    // The author's `<barrel ref="mine"/>`, inside `#c`'s markup: reachable as `#c.mine`.
+    no_errors(&format!(
+        "{lib}component m() {{ <map title=\"m\"><area><crate_of id=\"c\"><barrel ref=\"mine\"/></crate_of></area></map>
+    fn f() {{ #c.open(); sound(#c.mine, \"block.barrel.open\"); }} }}"
+    ));
+    // The component's own `<chest ref="lid">` stays hidden.
+    one_error(
+        &format!("{lib}component m() {{ <map title=\"m\"><area><crate_of id=\"c\"><barrel ref=\"mine\"/></crate_of></area></map>
+    fn f() {{ sound(#c.lid, \"block.chest.open\"); }} }}"),
+        &["`lid` is inside component `crate_of`; only tests can reach it"],
+    );
+}
+
+const STEPS: &str = r#"component task(done: bool = false) {
+    <record/>
+    pub state active: bool = false;
+    pub let ready: bool = active && done;
+}
+component prize(children: [Item] = []) {
+    <record>{children}</record>
+}
+component job(children: [task | prize] = []) {
+    <record>{children}</record>
+    for t in children {
+        when t is task && t.ready { finish(); }
+    }
+    fn finish() {
+        for t in children {
+            if t is task { if t.active { } }
+        }
+    }
+}
+"#;
+
+#[test]
+fn is_narrows_a_union_of_record_types() {
+    no_errors(&format!(
+        "{STEPS}component m() {{ <map title=\"m\"><job><task/><prize><emerald share=\"each\"/></prize></job></map> }}"
+    ));
+    // Without the test, `ready` isn't a member of every alternative.
+    one_error(
+        &format!(
+            "{STEPS}component z(children: [task | prize] = []) {{ <record>{{children}}</record> fn f() {{ for t in children {{ if t.ready {{ }} }} }} }}"
+        ),
+        &["has no member `ready`"],
+    );
+    one_error(
+        &format!("{STEPS}component z(n: int = 0) {{ <record/> fn f() {{ if n is task {{ }} }} }}"),
+        &["`is` tests what an element is, but `n` is a `int`"],
+    );
+}
+
+#[test]
+fn a_record_typed_slot_takes_only_those_records() {
+    // A record goes anywhere, except where the slot names the record types it holds.
+    let e = one_error(
+        &format!(
+            "{STEPS}component note() {{ <record/> }}
+component m() {{ <map title=\"m\"><job><task/><note/></job></map> }}"
+        ),
+        &[
+            "`<note>` (note) can't go here: expected `task | prize`",
+            "allowed here: the records `<task>`, `<prize>`",
+        ],
+    );
+    assert!(e.contains("main.rml:21:45:"), "at the `<note>`: {e}");
+    // Elsewhere a record is still accepted anywhere.
+    no_errors(&format!(
+        "{STEPS}component m() {{ <map title=\"m\"><area><task/></area></map> }}"
+    ));
+}
+
+#[test]
+fn text_markup_is_checked_in_text_literals() {
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { party.say("<golden>Hi</golden>"); } }"#,
+        &[
+            "text markup: unknown text tag `<golden>`",
+            "a literal `<` is `<<`",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { party.say("<b>Hi"); } }"#,
+        &["text markup: `<b>` is never closed (write `</b>`)"],
+    );
+    no_errors(
+        r#"component m() { <map title="m"/> state n: int = 0;
+    fn f() { party.say("<gold>[{n}]</gold> <hover text='more'><b>Done</b></hover> 1 << 2"); command("say <not markup>"); } }"#,
     );
 }

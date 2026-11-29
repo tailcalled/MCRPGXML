@@ -13,7 +13,7 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
 - Whitespace and comments (`// ...`, `/* ... */`, not nested) can go between any two tokens,
   in markup too.
 - `word = [A-Za-z_][A-Za-z0-9_]*`. **Script keywords are reserved** (user decision, LANGUAGE.md
-  §2): `import as component fn pub state let if else for in while return wait until fork
+  §2): `import as component fn pub state let if else for in is while return wait until fork
   parallel cutscene emit on bubble when test style extends enum inherit property choose true false
   none native exclusive queued restarting` can't be a name in any script position:
   declarations, params, state, functions, locals, loop variables, member names after `.`,
@@ -72,13 +72,19 @@ tagname   = registry ":" word | dotted                  // item:armor_stand, lam
 registry  = "item" | "block" | "entity"
 
 markup_root = element | tmpl_if                         // exactly one
-member    = "state" word ":" type "=" expr ";"
+member    = "pub"? "state" word ":" type "=" expr ";"    // `pub`: readable from outside
+          | "pub"? "let" word ":" type "=" expr ";"      // a read-only value, computed when read
           | "pub"? policy? "fn" word params ("->" type)? block
           | policy? "on" word params? block
           | "when" expr block                            // runs each time expr turns true
+          | "for" word "in" expr "{" ("when" expr block)* "}"   // one set of `when`s per element
           | "bubble" word ";"
 policy    = "exclusive" | "queued" | "restarting"        // how overlapping calls behave
 ```
+
+`let` and `for` are statements too; inside a block they never end it (error recovery treats
+only the unambiguous member starts as the end of a block missing its `}`: `state x:`, `fn f(`,
+`pub ...`, `on e {`, `bubble e;`, a policy word).
 
 A policy goes right before `fn` or `on` (after `pub`): `pub queued fn f() { }`,
 `exclusive on talk { }`. Anything else after a policy word is an error saying so. The checker
@@ -184,7 +190,7 @@ Binary operators, loosest first:
 | 2 | `..` `..=` | none (`a..b..c` is an error) |
 | 3 | `\|\|` | left |
 | 4 | `&&` | left |
-| 5 | `==` `!=` `<` `<=` `>` `>=` | none (`a < b < c` is an error) |
+| 5 | `==` `!=` `<` `<=` `>` `>=`, `x is T` | none (`a < b < c` is an error) |
 | 6 | `??` fallback | right: `a ?? b ?? c` is `a ?? (b ?? c)` |
 | 7 | `+` `-` | left |
 | 8 | `*` `/` `%` | left |
@@ -196,6 +202,10 @@ So `0..2~4` is `0..(2~4)`, `2 * 3~5` is `2 * (3~5)`, `(8~15) * 1s` needs its par
 `-3~5` is `(-3)~5`, and `"oak" | "birch"` or `0..2 | 3..5` take the whole expression.
 
 `<` at the start of an operand begins an element; after an operand it is less-than.
+
+`x is T` (T a type: a record type or an element kind) tests what an element is; it sits with the
+comparisons, so `s is step && s.ready` is `(&& (is s step) (. s ready))`, and like them it
+doesn't chain (`s is step == true` is an error).
 
 **Optional values** (user decision 2026-11-29, LANGUAGE.md §3). `x?` is a postfix operator as
 tight as `.` and calls: `by?.effect("slowness")` is `(call (. (? by) effect) ...)`,

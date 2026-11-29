@@ -7,6 +7,7 @@
 // import cycles.
 
 import "lamplight.rml";
+import "std/quests.rml";
 
 // The quest and the state its steps watch. The map places this once and forwards what happens
 // along the road to it by calling its functions (through a `ref` on the placement).
@@ -15,10 +16,10 @@ component main_quest() {
     // A step completes by itself when its `done` condition becomes true (it is watched like any
     // reactive attribute); other steps are advanced from script.
     <quest id="the_road_dark" title="The Road Gone Dark" main active>
-        <step key="lantern" done={party.has(oswins_lantern)}>"Ask Mira the chandler about Oswin."</step>
-        <step key="fen" done={lamps_lit >= 2}>"Relight the wayshrine in the Mirefen."</step>
-        <step key="delve" done={lamps_lit >= 3}>"Find a way through the Underdelve."</step>
-        <step key="beacon" done={ending_chosen}>"Climb Gull's Tooth and find Oswin."</step>
+        <step ref="lantern" done={party.has(oswins_lantern)}>"Ask Mira the chandler about Oswin."</step>
+        <step ref="fen" done={lamps_lit >= 2}>"Relight the wayshrine in the Mirefen."</step>
+        <step ref="delve" done={lamps_lit >= 3}>"Find a way through the Underdelve."</step>
+        <step ref="beacon" done={ending_chosen}>"Climb Gull's Tooth and find Oswin."</step>
     </quest>
 
     state lamps_lit: int = 1;        // Emberwick's shrine never went out

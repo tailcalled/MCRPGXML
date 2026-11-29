@@ -7,9 +7,10 @@
 //! module supplies.
 //!
 //! - [`Initial::lookup`] gives the initial value of one runtime read: a component's `state`
-//!   (its initial value, per instance), a quest's `started`/`active` (its `active` attribute),
-//!   a quest's or step's `done` (false). Everything else (entity health, `party.has(...)`)
-//!   has no initial value; a condition reading it counts as false.
+//!   (its initial value, per instance), read inside it or from outside as a `pub state`
+//!   (`#biscuit.started`, `#q.two.completed`). Everything else (entity health,
+//!   `party.has(...)`, a `let` member) has no initial value; a condition reading it counts as
+//!   false.
 //! - [`Initial::children`] is an instance's children as the initial world has them: a
 //!   `Switch` is replaced by the children of the case that holds initially.
 //!
@@ -19,15 +20,18 @@
 use std::collections::BTreeMap;
 
 use crate::expand::value::{Read, Target, Value};
-use crate::expand::{Instance, Kind};
+use crate::expand::{Instance, Kind, Path};
 
 /// The initial state of a whole expanded tree.
 #[derive(Clone, Debug, Default)]
 pub struct Initial {
     /// `(owner path, state name)` -> initial value.
     states: BTreeMap<(String, String), Value>,
-    /// Quest `id` -> whether it starts active.
-    quests: BTreeMap<String, bool>,
+    /// The elements values name: `#id`s, and `(owner instance, ref)` (in tree order).
+    ids: BTreeMap<String, Path>,
+    refs: BTreeMap<(Path, String), Vec<Path>>,
+    /// Each node's owner (the instance whose markup wrote it).
+    owners: BTreeMap<Path, Path>,
 }
 
 impl Initial {
@@ -38,14 +42,38 @@ impl Initial {
                 init.states
                     .insert((n.path.to_string(), s.name.clone()), s.init.clone());
             }
-            if n.kind == Kind::Native("quest".into())
-                && let Some(id) = &n.id
-            {
-                let active = matches!(n.attr("active").map(|a| &a.value), Some(Value::Bool(true)));
-                init.quests.insert(id.clone(), active);
+            if let Some(id) = &n.id {
+                init.ids.entry(id.clone()).or_insert(n.path.clone());
             }
+            if let Some(r) = &n.ref_name {
+                init.refs
+                    .entry((n.owner.clone(), r.clone()))
+                    .or_default()
+                    .push(n.path.clone());
+            }
+            init.owners.insert(n.path.clone(), n.owner.clone());
         }
         init
+    }
+
+    /// The node a value names.
+    pub fn target(&self, t: &Target) -> Option<Path> {
+        match t {
+            Target::Id(id) => self.ids.get(id).cloned(),
+            Target::Ref { owner, name } => {
+                let owner = Path(owner.split('/').map(String::from).collect());
+                self.refs.get(&(owner, name.clone()))?.first().cloned()
+            }
+            Target::Inner { of, name } => {
+                let of = self.target(of)?;
+                let owner = self.owners.get(&of)?;
+                self.refs
+                    .get(&(owner.clone(), name.clone()))?
+                    .iter()
+                    .find(|p| p.0.starts_with(&of.0) && p.0.len() > of.0.len())
+                    .cloned()
+            }
+        }
     }
 
     /// The initial value of one runtime read, if it has one.
@@ -67,14 +95,14 @@ impl Initial {
                     v => Some(v.clone()),
                 }
             }
-            Read::Field { of, field } => match (of, field.as_str()) {
-                (Target::Id(q), "started" | "active") => {
-                    self.quests.get(q).map(|a| Value::Bool(*a))
-                }
-                (Target::Id(q), "done") if self.quests.contains_key(q) => Some(Value::Bool(false)),
-                (Target::Step { .. }, "done" | "active") => Some(Value::Bool(false)),
-                _ => None,
-            },
+            // Another component's `pub state` (`#biscuit.started`): its initial value.
+            Read::Field { of, field } => {
+                let p = self.target(of)?;
+                self.lookup(&Read::State {
+                    owner: p.to_string(),
+                    name: field.clone(),
+                })
+            }
             Read::Builtin(_) | Read::Call(_) => None,
         }
     }
@@ -153,15 +181,17 @@ mod tests {
     }
 
     #[test]
-    fn quests_start_as_their_active_attribute() {
+    fn public_state_read_from_outside_starts_as_its_initial_value() {
         let mut init = Initial::default();
-        init.quests.insert("q".into(), true);
+        init.states
+            .insert(("m/q".into(), "started".into()), Value::Bool(true));
+        init.ids
+            .insert("q".into(), Path(vec!["m".into(), "q".into()]));
         let f = |field: &str| Read::Field {
             of: Target::Id("q".into()),
             field: field.into(),
         };
         assert_eq!(init.lookup(&f("started")), Some(Value::Bool(true)));
-        assert_eq!(init.lookup(&f("done")), Some(Value::Bool(false)));
         assert_eq!(init.lookup(&f("health")), None);
     }
 }

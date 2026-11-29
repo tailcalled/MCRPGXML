@@ -5,11 +5,31 @@
 //! condition: a `bool` (`true`/`false`), an enum (its variant name) and a `real` (sign, whole
 //! part, then two decimal digits from score components: `-1.05`, `0.40`, as the compiler's
 //! own `Fixed` display prints them). At most [`MAX_CASES`] lines per piece of text.
+//!
+//! Text markup (`<gold>...</gold>`, `crate::syntax::rich`) styles the parts: tags in the
+//! literal pieces open and close styles, which carry over to the pieces between them (a
+//! score inside `<b>...</b>` is bold).
 
 use super::ir::{Emitter, Ir, Num, Opnd};
 use crate::datapack::Function;
 use crate::expand::value::Fixed;
+use crate::syntax::rich::{Style, Styler};
 use crate::version::commands::{self as cmd, TextPart};
+
+/// `part` in `style`: a colour alone on plain text stays a coloured text part (what chat
+/// lines always used); anything else is a styled part.
+fn styled(part: TextPart, style: &Style) -> TextPart {
+    if *style == Style::default() {
+        return part;
+    }
+    match part {
+        TextPart::Text { text, color: None } if style.is_color_only() => TextPart::Text {
+            text,
+            color: style.color.map(String::from),
+        },
+        p => TextPart::Styled(Box::new(p), style.clone()),
+    }
+}
 
 /// Most command variants one text may need (product of its cases).
 pub const MAX_CASES: usize = 16;
@@ -105,20 +125,27 @@ pub fn emit(
         parts: prefix.to_vec(),
     }];
     let obj = e.names.var_obj.clone();
+    let mut styler = Styler::default();
     for p in pieces {
+        let st = styler.style();
         match p {
             Piece::Lit(t) => {
-                for v in &mut variants {
-                    v.parts.push(TextPart::plain(t));
+                for (text, style) in styler.feed(t) {
+                    for v in &mut variants {
+                        v.parts.push(styled(TextPart::plain(&text), &style));
+                    }
                 }
             }
             Piece::Int(ir) => {
                 let h = score(e, f, ir);
                 for v in &mut variants {
-                    v.parts.push(TextPart::Score {
-                        holder: h.0.clone(),
-                        objective: h.1.clone(),
-                    });
+                    v.parts.push(styled(
+                        TextPart::Score {
+                            holder: h.0.clone(),
+                            objective: h.1.clone(),
+                        },
+                        &st,
+                    ));
                 }
             }
             Piece::Real(ir) => {
@@ -149,9 +176,14 @@ pub fn emit(
                 f.cmd(cmd::score_op(&tens.name, &tens.obj, "=", &a.name, &a.obj));
                 f.cmd(cmd::score_op(&tens.name, &tens.obj, "/=", &c.name, &c.obj));
                 f.cmd(cmd::score_op(&a.name, &a.obj, "%=", &c.name, &c.obj));
-                let sc = |h: &crate::script::Holder| TextPart::Score {
-                    holder: h.name.clone(),
-                    objective: obj.clone(),
+                let sc = |h: &crate::script::Holder| {
+                    styled(
+                        TextPart::Score {
+                            holder: h.name.clone(),
+                            objective: obj.clone(),
+                        },
+                        &st,
+                    )
                 };
                 let mut next = Vec::new();
                 for v in variants {
@@ -164,10 +196,10 @@ pub fn emit(
                         });
                         let mut parts = v.parts.clone();
                         if neg {
-                            parts.push(TextPart::plain("-"));
+                            parts.push(styled(TextPart::plain("-"), &st));
                         }
                         parts.push(sc(&whole));
-                        parts.push(TextPart::plain("."));
+                        parts.push(styled(TextPart::plain("."), &st));
                         parts.push(sc(&tens));
                         parts.push(sc(&a));
                         next.push(Variant { conds, parts });
@@ -183,7 +215,7 @@ pub fn emit(
                         let mut conds = v.conds.clone();
                         conds.push(cmd::matches(&hn, &ho, &i.to_string()));
                         let mut parts = v.parts.clone();
-                        parts.push(TextPart::plain(w));
+                        parts.push(styled(TextPart::plain(w), &st));
                         next.push(Variant { conds, parts });
                     }
                 }

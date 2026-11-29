@@ -22,9 +22,9 @@
 //!   lines, `parallel` and calls of waiting functions split a function into pieces chained by
 //!   `return run function`; each call of a function that waits runs on a frame of its own
 //!   ([`frames`]: a marker entity holding its variables, player and resume point).
-//! - **Quests** ([`quest`]): a step whose `done` reads state completes when that state is
-//!   assigned (the compiler knows every assignment), with a chat message; one reading
-//!   inventories is polled once a second; rewards are given by `share`.
+//! - **Quests** are std code (std/quests.rml) on records, `when` blocks and text markup;
+//!   the compiler only keeps the quest journal and `/trigger quests` ([`journal`]: the
+//!   built-in `journal` event), and the poll timer for what reads inventories ([`poll`]).
 //! - **Items**: `player.holds/has/count/take`, `party.has/count/take` lower to `execute if
 //!   items` and `clear` with a predicate on the item component tag (`crate::items`).
 //!
@@ -42,7 +42,7 @@ pub(crate) mod journal;
 mod lower;
 pub mod names;
 mod pickup;
-mod quest;
+mod poll;
 pub mod reactive;
 #[cfg(test)]
 mod reactive_tests;
@@ -133,8 +133,8 @@ pub struct Script {
     /// [`entities`]), by element path.
     pub riders: BTreeMap<Path, crate::world::Entity>,
     pub handlers: Vec<HandlerInfo>,
-    /// Quest steps: path and the score that says it is done.
-    pub steps: Vec<(Path, Holder)>,
+    /// Every record in the map: its type (the component) and path, in tree order.
+    pub records: Vec<(String, Path)>,
     pub state_objective: String,
     pub var_objective: String,
     pub diagnostics: Vec<Diagnostic>,
@@ -249,6 +249,8 @@ pub struct Decl<'a> {
     pub ret: Option<&'a ast::Type>,
     pub policy: Option<ast::Policy>,
     pub span: Span,
+    /// The loop variable of a `when` inside a `for` member: bound to the unit's element.
+    pub each: Option<&'a str>,
 }
 
 /// Something the runtime can't do yet.
@@ -286,10 +288,9 @@ pub struct Compiler<'a> {
     asyncness: BTreeMap<UnitKey, bool>,
     /// What each unit's body calls (see [`calls`]).
     bodies: BTreeMap<UnitKey, std::rc::Rc<calls::Body>>,
-    /// Quest check functions to call when a holder is assigned.
+    /// Checks and updates to call when a holder is assigned (`when` blocks, reactive
+    /// `{% if %}`s).
     pub watchers: BTreeMap<Holder, BTreeSet<ResourceId>>,
-    /// Quests whose steps read inventories: (quest path, its check), polled ([`quest`]).
-    pub polled: Vec<(Path, ResourceId)>,
     /// The initial world (reward stacks are read from it).
     pub initial: crate::reactive::Initial,
     /// Checkpoint positions (index + 1 is the `#checkpoint` value).
@@ -301,7 +302,6 @@ pub struct Compiler<'a> {
     pub interactions: Vec<Interaction>,
     pub entity_tags: BTreeMap<Path, Vec<String>>,
     pub handlers: Vec<HandlerInfo>,
-    pub steps: Vec<(Path, Holder)>,
     /// The `when` blocks, lowered ([`when`]).
     pub when_list: Vec<when::When>,
     /// Every case of each reactive `{% if %}`, placed ([`reactive`]).
@@ -313,7 +313,7 @@ pub struct Compiler<'a> {
     /// when the runtime can't watch them (it keeps its initial look).
     pub build_conds: Vec<Option<Vec<ir::Ir>>>,
     /// Updates of switches whose conditions read inventories (polled with the quests).
-    pub polled_switches: Vec<ResourceId>,
+    pub polled_switches: Vec<(ResourceId, Option<String>)>,
     /// Elements clicked on directly (a trading villager): the click tag on their own entity.
     pub self_clicks: BTreeMap<Path, String>,
     /// Click boxes of elements in reactive `{% if %}`s, with the switches around them: they
@@ -331,6 +331,8 @@ pub struct Compiler<'a> {
     pub chooses: i32,
     /// Entity events, boss bars and what the entity runtime builds at the end ([`entities`]).
     pub ents: entities::EntState,
+    /// How deep `let` members are being lowered (see [`lower`]).
+    pub let_depth: u32,
 }
 
 impl<'a> Compiler<'a> {
@@ -360,7 +362,6 @@ impl<'a> Compiler<'a> {
             bodies: BTreeMap::new(),
             watchers: BTreeMap::new(),
             checkpoints: Vec::new(),
-            polled: Vec::new(),
             initial: crate::reactive::Initial::new(root),
             load: Function::new(),
             tick: Function::new(),
@@ -368,7 +369,6 @@ impl<'a> Compiler<'a> {
             interactions: Vec::new(),
             entity_tags: BTreeMap::new(),
             handlers: Vec::new(),
-            steps: Vec::new(),
             when_list: Vec::new(),
             switches,
             switch_conds: Vec::new(),
@@ -385,6 +385,7 @@ impl<'a> Compiler<'a> {
             choices: crate::compile::Choices::Chat,
             chooses: 0,
             ents: entities::EntState::default(),
+            let_depth: 0,
         }
     }
 
@@ -397,16 +398,15 @@ impl<'a> Compiler<'a> {
         // their updates and checks, so these come before anything assigning is compiled.
         self.reactive_watch();
         self.whens();
-        self.quests();
         self.states();
         self.entity_setup();
         self.element_events();
         self.pickups();
         self.start_event();
-        self.quest_inits();
+        self.journal_event();
         self.when_functions();
         self.reactive();
-        self.poll_quests();
+        self.poll_timer();
         self.every_function();
         while let Some(k) = self.queue.pop_front() {
             self.compile_unit(&k);
@@ -420,6 +420,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn finish(mut self) -> Script {
+        let records = self.records();
         let mut place = std::mem::take(&mut self.place);
         if !self.checkpoints.is_empty() {
             place.comment("The party's last checkpoint (party.checkpoint), if one was reached.");
@@ -457,7 +458,7 @@ impl<'a> Compiler<'a> {
             entity_tags: self.entity_tags,
             riders,
             handlers: self.handlers,
-            steps: self.steps,
+            records,
             state_objective: self.names.state_obj.clone(),
             var_objective: self.names.var_obj.clone(),
             diagnostics: self.diags,
@@ -548,6 +549,7 @@ impl<'a> Compiler<'a> {
                     ret: f.ret.as_ref(),
                     policy: f.policy.map(|(p, _)| p),
                     span: f.name.span,
+                    each: None,
                 }),
                 _ => None,
             }),
@@ -566,23 +568,18 @@ impl<'a> Compiler<'a> {
                     ret: None,
                     policy: o.policy.map(|(p, _)| p),
                     span: o.event.span,
+                    each: None,
                 }),
-            MemberRef::When(n) => members
-                .iter()
-                .filter_map(|mem| match mem {
-                    Member::When(w) => Some(w),
-                    _ => None,
-                })
-                .nth(*n)
-                .map(|w| Decl {
-                    comp,
-                    file,
-                    params: &[],
-                    body: &w.body,
-                    ret: None,
-                    policy: None,
-                    span: w.kw,
-                }),
+            MemberRef::When(n) => ast::whens(members).get(*n).map(|(w, each)| Decl {
+                comp,
+                file,
+                params: &[],
+                body: &w.body,
+                ret: None,
+                policy: None,
+                span: w.kw,
+                each: each.map(|f| f.var.name.as_str()),
+            }),
         }
     }
 
@@ -599,6 +596,58 @@ impl<'a> Compiler<'a> {
         // Stable: the nodes come in path order.
         rs.sort_by_key(|n| (n.span.file.0, n.span.start));
         rs.into_iter().map(|n| n.path.clone()).collect()
+    }
+
+    /// The elements a list known at compile time holds, for a loop over it in runtime code
+    /// (unrolled): every record of a type (`quest.all`), or the elements of a list param of
+    /// the instance (`children`), as its markup placed them. `None` for any other list.
+    pub fn elements_of(&self, inst: &Path, file: FileId, iter: &ast::Expr) -> Option<Vec<Path>> {
+        match self.ck.table(file).names.get(&iter.id)? {
+            crate::check::NameRef::RecordsAll(c) => Some(self.records_of(*c)),
+            crate::check::NameRef::Param(c, p) => {
+                let ty = &self.ck.env.comp(*c).param(p)?.ty;
+                let elems = matches!(ty, Ty::List(t) if t.alternatives().iter().all(|a| matches!(a, Ty::Elem(_))));
+                elems.then(|| self.param_elements(inst, p))
+            }
+            _ => None,
+        }
+    }
+
+    /// The elements of the markup param `param` of the instance at `inst`, where its markup
+    /// placed them (`{children}`), in tree order.
+    pub fn param_elements(&self, inst: &Path, param: &str) -> Vec<Path> {
+        let Some(n) = self.tree.node(inst) else {
+            return Vec::new();
+        };
+        n.walk()
+            .into_iter()
+            .filter(|c| {
+                c.placed_from
+                    .as_ref()
+                    .is_some_and(|(i, p)| i == inst && p == param)
+                    && !matches!(c.kind, Kind::Text(_) | Kind::Switch | Kind::Case { .. })
+            })
+            .map(|c| c.path.clone())
+            .collect()
+    }
+
+    /// Every record (an instance of a component rooted in `<record>`) with its type, in
+    /// tree order: for the build report.
+    fn records(&self) -> Vec<(String, Path)> {
+        let record = self.ck.env.kind_id("Record");
+        self.tree
+            .root
+            .walk()
+            .into_iter()
+            .filter_map(|n| match &n.kind {
+                Kind::Component { comp, name, .. }
+                    if matches!(&self.ck.env.comp(*comp).kind, Ty::Elem(e) if Some(e.kind) == record) =>
+                {
+                    Some((name.clone(), n.path.clone()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// The `on event` members of a component instance.
@@ -738,6 +787,11 @@ impl<'a> Compiler<'a> {
     pub fn param_scope(&self, key: &UnitKey, decl: &Decl<'a>) -> Vec<(String, lower::Local)> {
         let mut out = Vec::new();
         let mut elems = key.elems.iter();
+        if let Some(var) = decl.each
+            && let Some(e) = elems.next()
+        {
+            out.push((var.to_string(), lower::Local::Elem(e.clone())));
+        }
         for p in decl.params {
             if let Ty::Elem(_) = self.ty(decl.file, &p.ty)
                 && let Some(e) = elems.next()

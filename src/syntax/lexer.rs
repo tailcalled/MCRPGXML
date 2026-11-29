@@ -56,6 +56,7 @@ pub const SCRIPT_KEYWORDS: &[&str] = &[
     "else",
     "for",
     "in",
+    "is",
     "while",
     "return",
     "wait",

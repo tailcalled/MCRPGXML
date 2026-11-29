@@ -15,7 +15,11 @@ fn checked(main: &str) -> Checked {
         .iter()
         .map(|(p, t)| (PathBuf::from(p), t.to_string()))
         .collect();
+    let std_dir = crate::syntax::loader::normalize(&crate::syntax::loader::std_dir());
     let mut read = move |p: &FsPath| {
+        if p.starts_with(&std_dir) {
+            return std::fs::read_to_string(p);
+        }
         files
             .get(p)
             .cloned()
@@ -157,8 +161,7 @@ component note(n: int, children: text) {
     let body = r#"<chest><note n={2}>
             "The fog "
             "came in.\nIt  stayed."
-        </note></chest>
-        <quest title="Q"><step key="s">"Find "  "it."</step></quest>"#;
+        </note><book><lore>"Find "  "it."</lore></book></chest>"#;
     let root = expand(&map_with(decls, body));
     let book = node(&root, "m/map/area/chest/note/written_book");
     assert_eq!(attr(book, "title"), text("Page 2,  of 3"));
@@ -168,9 +171,9 @@ component note(n: int, children: text) {
         Kind::Text(text("The fog came in.\nIt  stayed."))
     );
     // Text children of a native element join into one text node.
-    let step = node(&root, "m/map/area/quest/step");
-    assert_eq!(step.children.len(), 1);
-    assert_eq!(step.children[0].kind, Kind::Text(text("Find it.")));
+    let lore = node(&root, "m/map/area/chest/book/lore");
+    assert_eq!(lore.children.len(), 1);
+    assert_eq!(lore.children[0].kind, Kind::Text(text("Find it.")));
 }
 
 #[test]
@@ -696,11 +699,11 @@ component fog() -> Prop { fn build(box: Box) { } }
 
 #[test]
 fn quest_flags_and_runtime_calls_are_reactive_reads() {
-    let src = r#"
+    let src = r#"import "std/quests.rml";
 component m() {
     <map title="T">
-        <quest id="q" title="Q"><step key="s" done={party.has(emerald)}>"Find it."</step></quest>
-        <area><chest locked={!#q.s.done}/></area>
+        <quest id="q" title="Q"><step ref="s" done={party.has(emerald)}>"Find it."</step></quest>
+        <area><chest locked={!#q.s.completed}/></area>
     </map>
 }
 "#;
@@ -709,18 +712,18 @@ component m() {
     let Value::Runtime(r) = attr(chest, "locked") else {
         panic!("runtime");
     };
-    assert_eq!(r.to_string(), "!#q.s.done");
+    assert_eq!(r.to_string(), "!#q.s.completed");
     assert_eq!(
         r.reads(),
         vec![Read::Field {
-            of: value::Target::Step {
-                quest: Box::new(value::Target::Id("q".into())),
-                key: "s".into()
+            of: value::Target::Inner {
+                of: Box::new(value::Target::Id("q".into())),
+                name: "s".into()
             },
-            field: "done".into()
+            field: "completed".into()
         }]
     );
-    let step = node(&root, "m/map/q/step");
+    let step = node(&root, "m/map/q/record/s");
     let Value::Runtime(d) = attr(step, "done") else {
         panic!("runtime");
     };

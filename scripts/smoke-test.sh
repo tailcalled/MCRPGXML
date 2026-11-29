@@ -23,7 +23,7 @@
 # The tiny map's check (light() sets the state and completes the quest step):
 #   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
 #       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
-#       --expect 'if score #tiny_hollow/map/first_light/step.done tiny_hollow.state matches 1'
+#       --expect 'if score #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state matches 1'
 #
 # The server runs in a scratch directory (a copy of nothing from the repo except the generated
 # world); `server/` only provides server.jar, eula.txt and the bundler's library cache.

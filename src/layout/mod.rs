@@ -430,9 +430,7 @@ pub type LateBuild<'c> = dyn FnMut(
 const PLACEMENT: [&str; 4] = ["at", "side", "facing", "along"];
 
 /// Elements that take no space (LANGUAGE.md §8: "Non-spatial elements take no space").
-pub(super) const NON_SPATIAL: [&str; 8] = [
-    "quest", "step", "reward", "drop", "trade", "lore", "page", "record",
-];
+pub(super) const NON_SPATIAL: [&str; 5] = ["drop", "trade", "lore", "page", "record"];
 
 impl<'c> Measurer<'c> {
     pub(super) fn new(initial: &'c Initial, builds: &'c Builds, rng: Rng) -> Measurer<'c> {
