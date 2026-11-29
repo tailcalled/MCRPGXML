@@ -858,3 +858,8 @@ docs/SCRIPT.md "Optional values", docs/GRAMMAR.md):
   requirement is local and checked at each call site. (**Not yet applied.**)
 - `!` on a `bool?` stays an error (`!(by.alive ?? false)`).
 
+2026-11-29, custom layout (user): per-child custom layout functions (Houdini-style `fn layout(kids)`)
+are **shelved**. They aren't naturally a component feature, and we add them only if the planned
+ambitious test map shows a real need. The smaller proposal, builds that adapt to the size of their
+laid-out markup and place it where they want, stays in the backlog (Layout).
+

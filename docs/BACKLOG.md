@@ -62,10 +62,6 @@ it came from. Remove items when they're done (the commit message says so).
   (`box.place(contents, x, y, z)` or at a mark) instead of at the origin. The build never moves
   individual children. Example: a cart bed or fenced plot that grows with its cargo. Mostly a change
   of order (markup before build) plus one handle; reactive variants reserve the largest block.
-- **Custom per-child layout functions** (separate, harder; not urgent): an optional `fn layout(kids)`
-  placing each measured child itself (precedent: CSS Houdini's Layout API), so `grid`/`scatter`
-  could later move to std RML. Costs: rotation of custom positions, once per reactive variant,
-  reruns in the two-pass facing, an iteration cap.
 - **A component whose root is a `contents` group doesn't spill** (user question, confirmed in
   `src/layout/mod.rs`): the group returns its children as separate items, but the component node
   around it then sees several children and packs them into one container (`packed(inst, None,
