@@ -51,7 +51,7 @@ component lake(depth: int = 3, size: Size = 16x12) {
 }
 
 // A river across the road: it winds down a valley from the scenery on one side to the other,
-// stepping down in pools, under a bridge where the road crosses.
+// falling from pool to pool where it comes downhill, under a bridge where the road crosses.
 component river(width: int = 5, depth: int = 2) {
     <channel width={width} depth={depth}/>
 }
