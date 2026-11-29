@@ -1435,3 +1435,16 @@ reactive blocks (docs/SCRIPT.md, "Reactive blocks"):
   `FullChunkStatus.ENTITY_TICKING` and `ServerLevel.areEntitiesLoaded`. It says nothing about
   the chunks around it, so entities that wandered into a neighbouring chunk may not be loaded
   yet when it passes (why a hidden spawner sweeps its mobs, docs/SCRIPT.md "Spawners").
+
+## 26. Riders loaded from the world need a position (2026-11-29) [SERVER]
+
+A rider written in a vehicle's `Passengers` without `Pos` (or at y 0) loads riding its vehicle,
+and `on passengers` from the vehicle finds it, but in a freshly generated world `@e[...]`
+selectors don't find the rider itself (tested 18 s after its chunk loaded, still missing; its
+`Pos` stayed at y 0). Once the chunk has been saved and loaded again, they do. Written at its
+vehicle's position, it is found at once and the vehicle moves it to its seat (a marker on a
+1.4-scale skeleton at y 99 sat at y 101.79). Symptom in play: the lamplighter's Warden, reached
+through his watch marker (`execute as @e[type=marker,tag=...] on vehicle`), never woke in fresh
+worlds; on a re-saved copy of the same world he woke fine. So `version::chunk::entity_nbt` writes
+every rider at its vehicle's `Pos`. (Riders added by `/summon ... {Passengers:[...]}` need none;
+§20.)

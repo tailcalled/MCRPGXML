@@ -468,14 +468,22 @@ pub fn entity_data(e: &Entity) -> Compound {
         }
     }
     mob_traits(&mut c, &e.mob);
-    // Riders: full entity data with their id (no position: riding sets it) [SERVER: a marker
-    // riding a summoned zombie, docs/research/minecraft-tech.md §20].
+    // Riders: full entity data with their id, at their vehicle's position. A summoned rider
+    // needs no position (riding sets it) [SERVER: a marker riding a summoned zombie,
+    // docs/research/minecraft-tech.md §20], but one loaded from the world file keeps the `Pos` it
+    // is saved with until its vehicle moves it, and without one (y 0, far below its vehicle) a
+    // fresh world's `@e[...]` selectors don't find it until the chunk is saved and loaded again
+    // [SERVER: the lamplighter's Warden, whose `wake()` reaches him through his marker, stayed
+    // dormant in fresh worlds; play-test 2026-11-29, minecraft-tech.md §26].
     if !e.passengers.is_empty() {
+        let pos = Tag::List(e.pos.iter().map(|&v| Tag::Double(v)).collect());
         let list = e
             .passengers
             .iter()
             .map(|p| {
-                let mut d = Compound::new().with("id", p.id.as_str());
+                let mut d = Compound::new()
+                    .with("id", p.id.as_str())
+                    .with("Pos", pos.clone());
                 for (k, v) in entity_data(p).iter() {
                     d.insert(k, v.clone());
                 }
@@ -846,6 +854,17 @@ mod tests {
             nbt.contains("equipment:{mainhand:{id:\"minecraft:emerald\",count:2,"),
             "{nbt}"
         );
+    }
+
+    /// A rider is written at its vehicle's position: loaded from the world without one, a fresh
+    /// world's selectors don't find it (the Warden's watch marker; play-test 2026-11-29).
+    #[test]
+    fn riders_are_written_at_their_vehicles_position() {
+        let mut e = Entity::new("skeleton", [629.5, 99.0, 92.5], 7);
+        e.passengers.push(Entity::new("marker", [0.0, 0.0, 0.0], 8));
+        let nbt = Tag::Compound(entity_nbt(&e)).to_snbt();
+        let rider = &nbt[nbt.find("Passengers:[").expect("a rider")..];
+        assert!(rider.contains("Pos:[629.5d,99d,92.5d]"), "{rider}");
     }
 
     #[test]
