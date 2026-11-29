@@ -260,6 +260,56 @@ pub fn look_views(world: &World, k: usize, x: i32, z: i32, r: i32) -> Result<Vie
     Ok(views)
 }
 
+/// How far a site's close-up reaches past its box on each side (blocks of context).
+const SITE_MARGIN: i32 = 3;
+
+/// The box a site's close-up shows: the site and up to [`SITE_MARGIN`] blocks round it, but
+/// for a building, each side stops short of the other buildings' boxes. A neighbour cut
+/// through by the view's edge would leave its eaves and window sills hanging in the air
+/// without the walls they belong to.
+fn site_area(
+    b: &BlockBox,
+    floor: Option<i32>,
+    sites: &[(String, BlockBox, Option<i32>)],
+) -> BlockBox {
+    let overlaps = |a: &BlockBox, o: &BlockBox| {
+        a.min.x <= o.max.x && o.min.x <= a.max.x && a.min.z <= o.max.z && o.min.z <= a.max.z
+    };
+    // Other buildings (not villages, which hold this one) that this site's box doesn't touch.
+    let others: Vec<&BlockBox> = sites
+        .iter()
+        .filter(|(_, o, f)| floor.is_some() && f.is_some() && o != b && !overlaps(b, o))
+        .map(|(_, o, _)| o)
+        .collect();
+    // Margins: -x, +x, -z, +z.
+    let mut m = [SITE_MARGIN; 4];
+    let area =
+        |m: &[i32; 4]| BlockBox::new(b.min.offset(-m[0], -6, -m[2]), b.max.offset(m[1], 2, m[3]));
+    // Shrink a side while the view reaches into another building (each pass shrinks one
+    // margin by one, so at most 4 * SITE_MARGIN passes).
+    for _ in 0..4 * SITE_MARGIN {
+        let a = area(&m);
+        let Some(o) = others.iter().find(|o| overlaps(&a, o)) else {
+            break;
+        };
+        // The side that reaches into it the least far is the one to pull back.
+        let reach = [
+            o.max.x - a.min.x + 1,
+            a.max.x - o.min.x + 1,
+            o.max.z - a.min.z + 1,
+            a.max.z - o.min.z + 1,
+        ];
+        let side = (0..4)
+            .filter(|&i| m[i] > 0 && reach[i] <= m[i])
+            .min_by_key(|&i| reach[i]);
+        match side {
+            Some(i) => m[i] -= 1,
+            None => break,
+        }
+    }
+    area(&m)
+}
+
 /// Close-ups of sites (buildings, villages): an oblique view of each from the south-east
 /// and one from the north-west, and for a building a plan cut away just above its ground
 /// floor (to see the rooms). At most `max` sites; names are `site_<n>_<name>_<view>.png`.
@@ -274,7 +324,7 @@ pub fn site_views(
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        let area = BlockBox::new(b.min.offset(-3, -6, -3), b.max.offset(3, 2, 3));
+        let area = site_area(b, *floor, sites);
         for facing in [Facing::SouthEast, Facing::NorthWest] {
             let mut o = Oblique::of(area);
             o.facing = facing;
@@ -364,6 +414,25 @@ pub fn write(dir: &Path, views: &Views) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_close_up_stops_short_of_its_neighbours() {
+        let bx = |x0, z0, x1, z1| BlockBox::new(BlockPos::new(x0, 0, z0), BlockPos::new(x1, 9, z1));
+        let me = bx(10, 10, 20, 20);
+        // A neighbour two blocks east, a village round both, one far away north.
+        let sites = vec![
+            ("village".to_string(), bx(0, 0, 40, 40), None),
+            ("me".to_string(), me, Some(1)),
+            ("east".to_string(), bx(23, 12, 30, 18), Some(1)),
+            ("far".to_string(), bx(10, -20, 20, -10), Some(1)),
+        ];
+        let a = site_area(&me, Some(1), &sites);
+        assert_eq!((a.min.x, a.max.x), (10 - SITE_MARGIN, 22));
+        assert_eq!((a.min.z, a.max.z), (10 - SITE_MARGIN, 20 + SITE_MARGIN));
+        // A village keeps its full margin.
+        let v = site_area(&sites[0].1, None, &sites);
+        assert_eq!(v.min.x, -SITE_MARGIN);
+    }
 
     #[test]
     fn content_bounds_cover_exactly_the_written_blocks() {

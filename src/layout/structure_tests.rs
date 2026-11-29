@@ -408,6 +408,12 @@ fn buildings_meet_sloping_ground() {
         // except on stilts.
         with_layout(TOWN, seed, &hills, |l| {
             for (p, plan) in shells(l) {
+                // Nothing of it floats on the slope either (attachments' footings included).
+                let style = crate::structure::style_of(p.inst, &|v| v.clone());
+                let key = crate::rng::Rng::new(seed).fork_path(p.path.segments());
+                let g = local_ground(p, plan, &hills);
+                let d = crate::structure::shell::draw(plan, &style, &g, &key);
+                nothing_floats(&d.blocks, &g, &p.path.to_string());
                 let stand = p.min.y + 1;
                 let (w0, d0) = plan.size;
                 if crate::structure::shell::on_stilts(plan, &local_ground(p, plan, &hills)) {
@@ -567,7 +573,54 @@ fn walk_stairs(plan: &Plan, b: &crate::structure::Blocks, what: &str) {
     }
 }
 
-/// Every stair of every building in a layout, walked on its drawn shell (flat ground).
+/// Checks that nothing of a drawn building (its shell, wings and attachments) floats: every
+/// block is joined, through other blocks of the building, to one standing on the
+/// ground (`ground(x, z)`: the stand level, so a block at or below it rests on the ground).
+fn nothing_floats(b: &crate::structure::Blocks, ground: &dyn Fn(i32, i32) -> i32, what: &str) {
+    let mut seen: BTreeSet<(i32, i32, i32)> = BTreeSet::new();
+    let mut queue: VecDeque<(i32, i32, i32)> = VecDeque::new();
+    for &p in b.map.keys().filter(|p| b.solid(**p)) {
+        if p.1 <= ground(p.0, p.2) {
+            seen.insert(p);
+            queue.push_back(p);
+        }
+    }
+    // Faces and edges: a roof's courses of stairs climb diagonally, each stair's tall half
+    // against the course above (they touch along an edge; corners alone don't count).
+    let mut steps = Vec::new();
+    for dx in -1i32..=1 {
+        for dy in -1i32..=1 {
+            for dz in -1i32..=1 {
+                let n = dx.abs() + dy.abs() + dz.abs();
+                if n == 1 || n == 2 {
+                    steps.push((dx, dy, dz));
+                }
+            }
+        }
+    }
+    while let Some((x, y, z)) = queue.pop_front() {
+        for &(dx, dy, dz) in &steps {
+            let q = (x + dx, y + dy, z + dz);
+            if b.solid(q) && seen.insert(q) {
+                queue.push_back(q);
+            }
+        }
+    }
+    let floating: Vec<String> = b
+        .map
+        .iter()
+        .filter(|(p, _)| b.solid(**p) && !seen.contains(*p))
+        .map(|(p, bl)| format!("{bl} at {p:?}"))
+        .collect();
+    assert!(
+        floating.is_empty(),
+        "{what}: {} blocks float: {:?}",
+        floating.len(),
+        &floating[..floating.len().min(12)]
+    );
+}
+
+/// Every building in a layout, drawn on flat ground: every stair walked, nothing floating.
 fn walk_all(l: &Layout<'_>, initial: &Initial, seed: u64) -> usize {
     let mut n = 0;
     for (p, plan) in shells(l) {
@@ -575,6 +628,7 @@ fn walk_all(l: &Layout<'_>, initial: &Initial, seed: u64) -> usize {
         let key = crate::rng::Rng::new(seed).fork_path(p.path.segments());
         let d = crate::structure::shell::draw(plan, &style, &|_, _| -1, &key);
         walk_stairs(plan, &d.blocks, &p.path.to_string());
+        nothing_floats(&d.blocks, &|_, _| -1, &p.path.to_string());
         n += plan.bodies().iter().map(|b| b.stairs.len()).sum::<usize>();
     }
     n
@@ -594,10 +648,10 @@ fn walk_example(path: &str, seed: u64) -> usize {
 }
 
 #[test]
-fn every_stair_in_every_example_building_is_walkable() {
+fn every_stair_in_every_example_building_is_walkable_and_nothing_floats() {
     let mut n = 0;
     for seed in [0, 1] {
-        for ex in ["village", "lamplighter"] {
+        for ex in ["village", "lamplighter", "landforms", "tiny"] {
             n += walk_example(
                 &format!("{}/examples/{ex}/map.rml", env!("CARGO_MANIFEST_DIR")),
                 seed,
@@ -608,9 +662,9 @@ fn every_stair_in_every_example_building_is_walkable() {
 }
 
 #[test]
-fn every_stair_in_the_test_town_is_walkable() {
-    for seed in [0, 7, 42] {
-        let checked = check_with_std(&format!("{STD}{TOWN}"));
+fn every_stair_in_the_test_town_is_walkable_and_nothing_floats() {
+    for (seed, town) in [(0, TOWN), (7, TOWN), (42, TOWN), (0, V2), (3, V2)] {
+        let checked = check_with_std(&format!("{STD}{town}"));
         let exp = crate::expand::expand_map(&checked, seed);
         let root = exp.root.expect("a map");
         let initial = Initial::new(&root);
