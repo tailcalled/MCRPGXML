@@ -25,6 +25,7 @@
 mod env;
 mod events;
 mod expr;
+mod flow;
 mod markup;
 mod policy;
 mod rest;
@@ -34,7 +35,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::syntax::ast::{self, NodeId, Registry};
@@ -108,6 +109,11 @@ pub struct FileTables {
     pub handlers: BTreeMap<NodeId, Handler>,
     /// Resolved type annotations (`ast::Type` ids).
     pub types: BTreeMap<NodeId, Ty>,
+    /// Member accesses and calls that may not run because something before them is none
+    /// (docs/CHECKER.md, "Optional values"): a member of an `x?` (`by?.effect(...)`), a read
+    /// of an optional (`by.health`), a call with an `x?` argument (`heal(by?, 4)`), and every
+    /// link of a chain after one of those. The chain's outermost node gives the optional.
+    pub guarded: BTreeSet<NodeId>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -187,6 +193,9 @@ pub enum Conversion {
     Registry(RegistryKind, String),
     Event(String),
     IntToReal,
+    /// A `bool?` read used as a condition (`if by.alive`, `if player?.holds(x)`): none
+    /// counts as false.
+    AbsentFalse,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -284,6 +293,12 @@ pub(crate) struct Checker<'a> {
     pending_handlers: Vec<events::PendingHandler>,
     /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
     pending_events: Vec<(String, Span)>,
+    /// Where the expression `synth` checks next sits (consumed by it): for `x?`, which only
+    /// goes before `.` or as a call argument, and for chains, whose outermost link is optional.
+    pos_next: flow::Pos,
+    /// Chain links that may not run, and whether a `?` was written (`Explicit`) or the
+    /// absence comes only from reading an optional (`Implicit`, where an action is an error).
+    guard_kind: BTreeMap<(FileId, NodeId), flow::Guard>,
 }
 
 impl<'a> Checker<'a> {
@@ -301,6 +316,8 @@ impl<'a> Checker<'a> {
             elements: BTreeMap::new(),
             pending_handlers: Vec::new(),
             pending_events: Vec::new(),
+            pos_next: flow::Pos::Plain,
+            guard_kind: BTreeMap::new(),
         }
     }
 

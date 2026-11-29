@@ -91,6 +91,17 @@ the type out when it is obvious from the value (as in Rust).
 | `[T]`, `T?`, `A \| B` | Lists, optionals (`none`), unions |
 | Element kinds | `Map`, `Area`, `Site`, `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Quest`, ... |
 
+**Optional values** (`T?`): a value that may be none (`by` in a `hurt` handler, a param
+declared `key: ItemType? = none`, `player` where nobody caused the event). Reading through
+one gives an optional without ceremony: `by.health` is an `int?`. An *action* on one is
+explicit: `by?.effect("slowness")` runs only if `by` is there, and a plain `by.effect(...)` is
+an error suggesting `?.`. A `?` after a call argument makes the whole call conditional:
+`heal(by?, 4)` runs only if `by` is there (a call that returns a value then gives an
+optional). `x ?? d` is `x`, or `d` when it is none: `by.health ?? 0`. After a check the value
+counts as present: `if by != none { by.wake(); }`, `if by == none { return; }`, and `if
+by.alive { ... }` (a `bool?` read as a condition counts none as false). Passing an optional
+where it isn't accepted is an error listing the three ways: `x?`, `x ?? d`, or check it first.
+
 **String literals adapt to the expected type**: where an enum, block, entity type, sound or
 particle is expected, a string literal is checked as one. Items are the exception: where an
 `ItemType` is expected, a vanilla item is its bare name (`party.has(emerald)`), like an item
@@ -412,7 +423,7 @@ also go on handlers: `exclusive on talk { }`. A prefix on a function that never 
 nothing and is a warning. Each statement of a `parallel` is a branch with a copy of the
 function's locals, so a branch can read them but not change them. (Runtime details:
 docs/SCRIPT.md, "Frames".)
-Operators: `+ - * / %`, `== != < <= > >=`, `! && ||`, `~`, `|`.
+Operators: `+ - * / %`, `== != < <= > >=`, `! && ||`, `~`, `|`, and for optionals `x?.m()`, `f(x?)`, `x ?? d` (§3; precedence in docs/GRAMMAR.md).
 
 **Dialogue is ordinary code:**
 - `speaker: "line";` shows a line from that speaker, then waits until it's read. The speaker is a
@@ -425,7 +436,10 @@ Operators: `+ - * / %`, `== != < <= > >=`, `! && ||`, `~`, `|`.
 
 Context values: `here` (this component's position or main mark), `player` (the player who
 caused the current event: who clicked, entered or picked up; for `hurt`/`death` the attacker
-if it is a player, else nobody; nobody for `tick`, `spawn`, `start`), `party` (everyone). Escape hatch: `command("raw mcfunction");`, runtime only.
+if it is a player, else nobody; nobody for `tick`, `spawn`, `start`), `party` (everyone).
+Where it may be nobody, `player` is a `Player?` (§3): in those handlers, and after a wait (the
+player may have left), so an action is written `player?.give(x)` or after `if player != none`.
+Escape hatch: `command("raw mcfunction");`, runtime only.
 
 ## 11. Multiplayer
 
@@ -802,7 +816,8 @@ see §8):
 - **`share` has no default**: every `<reward>` and `<drop>` item must say `share="each"` or
   `share="one"` (a checker error otherwise).
 
-2026-11-29, optional values (user; **not yet applied**):
+2026-11-29, optional values (user; **applied**, §3, docs/CHECKER.md "Optional values",
+docs/SCRIPT.md "Optional values", docs/GRAMMAR.md):
 - An action on a value that may be absent is explicit: `by?.effect("slowness")` runs only if `by`
   exists; a plain `by.effect(...)` on an optional is an error suggesting `?.`.
 - A read gives an optional without ceremony: `by.health` is `real?`.

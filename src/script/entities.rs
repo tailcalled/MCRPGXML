@@ -235,6 +235,7 @@ impl<'a> Compiler<'a> {
 
     /// The entity an expression names at runtime.
     pub fn ent_ref(&self, lx: &Lx<'_>, e: &Expr) -> Result<EntRef, Unsup> {
+        let e = super::lower::strip_opt(e);
         if let ExprKind::Name(n) = &e.kind {
             match lx
                 .scope

@@ -101,7 +101,7 @@ fn hurt_and_death_say_who_did_it_and_run_as_an_attacking_player() {
         lost = amount;
         hits += 1;
         if by == none { unknown += 1; }
-        player.give(emerald);
+        player?.give(emerald);
     }
     fn died(by: Entity?) { if by != none { burnt += 1; } }",
         "<zombie ref=\"z\" name=\"Z\" health={20} on:hurt={hit} on:death={died}/>
@@ -145,6 +145,61 @@ fn hurt_and_death_say_who_did_it_and_run_as_an_attacking_player() {
     s.health[z] = 0.0;
     s.run_ticks(u64::from(WATCH_TICKS));
     assert_eq!(st(&s, "burnt"), Some(1), "death says who did it too");
+}
+
+#[test]
+fn optional_values_skip_when_none_at_runtime() {
+    use super::sim::Who;
+    let c = build(&map(
+        "state marked: int = 0;
+    state hp: int = 0;
+    state alive_hits: int = 0;
+    state seen: int = 0;
+    state safe: int = 0;
+    fn mark(e: Entity?) { marked += 1; }
+    fn hit(z: Entity, by: Entity?) {
+        by?.effect(\"slowness\", duration: 2s);
+        mark(by?);
+        hp = by.health ?? -1;
+        if by.alive { alive_hits += 1; }
+        let h = by.health;
+        if h != none { seen += 1; }
+        if by == none { return; }
+        safe += 1;
+    }",
+        "<zombie ref=\"z\" name=\"Z\" health={20} on:hurt={hit}/>
+         <wolf ref=\"w\" name=\"W\" health={8}/>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let z = ent(&s, "z");
+    let w = ent(&s, "w");
+    s.run_ticks(u64::from(WATCH_TICKS));
+    // Nobody attacked: every `?` skips, `??` falls back, `if by.alive` is false.
+    s.health[z] = 16.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "marked"), Some(0));
+    assert_eq!(st(&s, "hp"), Some(-1));
+    assert_eq!(st(&s, "alive_hits"), Some(0));
+    assert_eq!(st(&s, "seen"), Some(0));
+    assert_eq!(st(&s, "safe"), Some(0));
+    assert!(!s.log.iter().any(|l| l.contains("slowness")), "{:?}", s.log);
+    // The wolf attacked: everything runs, on the wolf.
+    s.attackers.insert(z, Who::Entity(w));
+    s.health[z] = 12.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(st(&s, "marked"), Some(1));
+    assert_eq!(st(&s, "hp"), Some(8));
+    assert_eq!(st(&s, "alive_hits"), Some(1));
+    assert_eq!(st(&s, "seen"), Some(1));
+    assert_eq!(st(&s, "safe"), Some(1));
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.starts_with("entity:") && l.contains("minecraft:slowness")),
+        "{:?}",
+        s.log
+    );
 }
 
 #[test]
@@ -688,6 +743,8 @@ fn entity_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(st(&s, "hurts"), Some(1));
     assert_eq!(st(&s, "low"), Some(1));
     assert_eq!(st(&s, "deaths"), Some(1));
+    assert_eq!(st(&s, "by_hp"), Some(-1), "no attacker: the fallback");
+    assert_eq!(st(&s, "attributed"), Some(0));
     assert_eq!(st(&s, "up"), Some(0));
     assert_eq!(st(&s, "losses"), Some(2));
     assert!(st(&s, "births").unwrap() >= 3, "respawned");

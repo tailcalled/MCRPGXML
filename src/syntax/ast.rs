@@ -638,6 +638,8 @@ pub enum BinOp {
     Or,
     /// `a~b`: a random value in the inclusive range.
     Random,
+    /// `a ?? b`: `a`, or `b` when `a` is none.
+    Coalesce,
 }
 
 impl BinOp {
@@ -658,6 +660,7 @@ impl BinOp {
             And => "&&",
             Or => "||",
             Random => "~",
+            Coalesce => "??",
         }
     }
 }
@@ -695,6 +698,10 @@ pub enum ExprKind {
     Member(Box<Expr>, Ident),
     /// `callee(args)`
     Call(Box<Expr>, Vec<Arg>),
+    /// `x?`: "if `x` is there". Only before `.` (`by?.effect(...)`) or as a call argument
+    /// (`heal(by?, 4)`): the whole member chain or call then runs only when `x` is present
+    /// (the checker rejects it elsewhere).
+    Opt(Box<Expr>),
     /// `if c { a } else { b }`; an `else if` chain nests in `else`.
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     /// An element as a value: `<murk_shade count={2}/>`.
@@ -742,6 +749,7 @@ impl Expr {
                 format!("[{}]", xs.join(" "))
             }
             Paren(e) => e.sexpr(),
+            Opt(e) => format!("(? {})", e.sexpr()),
             Member(t, m) => format!("(. {} {})", t.sexpr(), m.name),
             Call(c, args) => {
                 let mut s = format!("(call {}", c.sexpr());

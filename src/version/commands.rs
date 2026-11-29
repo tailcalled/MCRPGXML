@@ -40,6 +40,11 @@ pub const ALL_PLAYERS: &str = "@a";
 pub const SELF: &str = "@s";
 /// The executor if it is a player (nothing when a function runs as the server).
 pub const SELF_PLAYER: &str = "@s[type=minecraft:player]";
+
+/// The `execute` condition "the executor is a player" (`player != none`, `player?.f()`).
+pub fn self_is_player() -> String {
+    format!("if entity {SELF_PLAYER}")
+}
 /// One random online player.
 pub const RANDOM_PLAYER: &str = "@r";
 

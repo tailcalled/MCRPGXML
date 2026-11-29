@@ -1250,3 +1250,302 @@ fn a_policy_on_a_function_that_never_waits_is_a_warning() {
     assert!(w[1].contains("`on talk`"));
     assert!(w[2].contains("`queued` changes nothing here: `fn forks`"));
 }
+
+// ===================== optional values =====================
+
+/// A map whose zombie's `hurt` handler is `fn hit(z: Entity, by: Entity?) { body }`, with a
+/// helper `fn hurt_it(e: Entity)` and `fn count(k: int) -> int`.
+fn on_hurt(body: &str) -> String {
+    format!(
+        r#"component m() {{
+    <map title="T"><area><zombie ref="zed" on:hurt={{hit}}/></area></map>
+    state n: int = 0;
+    fn hurt_it(e: Entity) {{ }}
+    fn count(k: int) -> int {{ return k; }}
+    fn hit(z: Entity, by: Entity?) {{ {body} }}
+}}"#
+    )
+}
+
+#[test]
+fn an_action_on_an_optional_needs_question_dot() {
+    one_error(
+        &on_hurt(r#"by.effect("slowness");"#),
+        &[
+            "`by` may be none, so calling `effect` on it needs `?.`",
+            "write `by?.effect(...)`: it runs only if `by` is there",
+            "or check it first: `if by != none { by.effect(...); }`",
+        ],
+    );
+    no_errors(&on_hurt(r#"by?.effect("slowness"); by?.teleport_to(zed);"#));
+    // A read through the optional is optional too, so an action on it needs `?.` as well.
+    one_error(
+        &on_hurt("by.room.lock_doors();"),
+        &["`by.room` may be none, so calling `lock_doors` on it needs `?.`"],
+    );
+    // Once a `?` is written, the whole chain runs only if `by` is there.
+    no_errors(&on_hurt("by?.room.lock_doors(); by.room?.lock_doors();"));
+}
+
+#[test]
+fn a_read_of_an_optional_is_optional() {
+    let c = no_errors(&on_hurt("let h = by.health; let a = by?.alive;"));
+    let types: Vec<String> = c.tables[0]
+        .expr_types
+        .values()
+        .map(|t| c.env.show(t))
+        .collect();
+    assert!(types.contains(&"int?".to_string()), "{types:?}");
+    assert!(types.contains(&"bool?".to_string()), "{types:?}");
+    one_error(
+        &on_hurt("n = by.health;"),
+        &[
+            "expected `int`, found this value of type `int?`",
+            "`by.health` may be none: write `by.health ?? default` for a fallback, or check it first: `if by.health != none { ... }`",
+        ],
+    );
+    one_error(
+        &on_hurt("if by.health > 3 { }"),
+        &["`>` needs two numbers", "`by.health ?? default`"],
+    );
+    one_error(
+        &on_hurt(r#"party.say("hp {by.health}");"#),
+        &[
+            "a `int?` can't be written into text",
+            "`by.health ?? default`",
+        ],
+    );
+}
+
+#[test]
+fn passing_an_optional_lists_the_three_ways() {
+    one_error(
+        &on_hurt("hurt_it(by);"),
+        &[
+            "expected `Entity`, found this value of type `Entity?`",
+            "`by` may be none; there are three ways:",
+            "`by?` makes the whole call run only when it is there",
+            "`by ?? default` uses a fallback when it is none",
+            "or check it first: `if by != none { ... }`",
+        ],
+    );
+    no_errors(&on_hurt("hurt_it(by?); hurt_it(by ?? zed);"));
+    // A value-returning call with an `x?` argument gives an optional.
+    no_errors(&on_hurt(
+        "let k: int? = count(by.health?); n = count(by.health?) ?? 0;",
+    ));
+    one_error(
+        &on_hurt("n = count(by.health?);"),
+        &["expected `int`, found this value of type `int?`"],
+    );
+}
+
+#[test]
+fn question_mark_only_goes_before_a_dot_or_after_an_argument() {
+    one_error(
+        &on_hurt("let x = by?;"),
+        &[
+            "`by?` can't go here",
+            "`?` goes before `.`",
+            "for a value, write `by ?? default`",
+        ],
+    );
+    one_error(&on_hurt("let x = (by?).health;"), &["`by?` can't go here"]);
+    // On a value that is never none it changes nothing: a warning.
+    let c = no_errors(&on_hurt("zed?.wake();"));
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("`zed` is never none here, so `?` changes nothing")),
+        "{:?}",
+        warnings(&c)
+    );
+    let c = no_errors(&on_hurt("if by != none { by?.wake(); }"));
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("`by` is never none here (it was checked above)")),
+        "{:?}",
+        warnings(&c)
+    );
+}
+
+#[test]
+fn coalesce_gives_a_fallback_of_the_same_type() {
+    no_errors(&on_hurt(
+        "n = by.health ?? 0; let r: real = by.health ?? 0.5;",
+    ));
+    one_error(
+        &on_hurt(r#"n = by.health ?? "lots";"#),
+        &["the fallback is a `text`, but the value it stands in for is a `int`"],
+    );
+    let c = no_errors(&on_hurt("n = n ?? 1;"));
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("`n` is never none here, so `??` changes nothing")),
+        "{:?}",
+        warnings(&c)
+    );
+}
+
+#[test]
+fn checking_for_none_narrows_an_optional() {
+    for body in [
+        "if by != none { by.wake(); n = by.health; }",
+        "if none != by { by.wake(); }",
+        "if by == none { return; } by.wake();",
+        "if by == none { n = 1; return; } else if n > 2 { return; } by.wake();",
+        "if by == none { } else { by.wake(); }",
+        "if by != none && by.health > 3 { by.wake(); }",
+        "if by == none || by.health > 3 { } else { by.wake(); }",
+        "if !(by == none) { by.wake(); }",
+        "if by.alive { by.wake(); }",
+        "if n > 1 && by.alive { by.wake(); }",
+        "if by?.alive { by.wake(); }",
+        "while by != none { by.wake(); wait 1s; }",
+        "if by != none { n = 1; } else { return; } by.wake();",
+    ] {
+        no_errors(&on_hurt(body));
+    }
+}
+
+#[test]
+fn narrowing_stops_where_it_no_longer_holds() {
+    for (body, why) in [
+        ("if by != none { } by.wake();", "after the `if`"),
+        (
+            "if by == none { n = 1; } by.wake();",
+            "the branch doesn't leave",
+        ),
+        ("if by != none || n > 1 { by.wake(); }", "`||`"),
+        ("if by.alive || n > 1 { by.wake(); }", "`||` with a read"),
+        ("if by == none { by.wake(); }", "the wrong branch"),
+        (
+            "if by != none { } else { by.wake(); }",
+            "the else of `!= none`",
+        ),
+        (
+            "let t: Entity? = by; if t != none { t = none; t.wake(); }",
+            "assigned",
+        ),
+        (
+            "if by != none { let by: Entity? = zed; by.wake(); }",
+            "a new binding",
+        ),
+    ] {
+        let c = check_src(&on_hurt(body));
+        let errs = errors(&c);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("may be none, so calling `wake`")),
+            "{why}: {body}\n{errs:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_bool_read_in_a_condition_counts_none_as_false() {
+    let c = no_errors(&on_hurt("if by.alive { } while by?.alive { wait 1s; }"));
+    let n = c.tables[0]
+        .conversions
+        .values()
+        .filter(|v| **v == Conversion::AbsentFalse)
+        .count();
+    assert_eq!(n, 2);
+    one_error(
+        &on_hurt("if !by.alive { }"),
+        &[
+            "expected `bool`, found this value of type `bool?`",
+            "`by.alive ?? default`",
+        ],
+    );
+    one_error(
+        &on_hurt("let b: bool? = by.alive; if b { }"),
+        &["expected `bool`, found this value of type `bool?`"],
+    );
+}
+
+/// A map with a lever whose `use` handler is `go`, and the given members.
+fn lever(members: &str) -> String {
+    format!(
+        r#"component m() {{
+    <map title="T"><area><block:lever on:use={{go}}/></area></map>
+    {members}
+}}"#
+    )
+}
+
+#[test]
+fn player_may_be_none_without_a_triggering_player() {
+    // A click has a player; an action on it is fine.
+    no_errors(&lever("fn go() { player.give(emerald); }"));
+    one_error(
+        &lever("fn go() { } on start { player.give(emerald); }"),
+        &[
+            "`player` may be none, so calling `give` on it needs `?.`",
+            "`player` may be none here: a `start` handler runs with no player",
+        ],
+    );
+    no_errors(&lever("fn go() { } on start { player?.give(emerald); }"));
+    one_error(
+        &lever("fn go() { } on death { player.give(emerald); }"),
+        &["`player` is the attacker only when a player attacked"],
+    );
+    // A function bound to an event without a player, and one called from such a handler.
+    one_error(
+        r#"component m() {
+    <map title="T"><area><zombie on:tick={t}/></area></map>
+    fn t() { player.give(emerald); }
+}"#,
+        &["`t` handles `tick` (`on:tick`)"],
+    );
+    one_error(
+        &lever("fn go() { } on start { helper(); } fn helper() { player.give(emerald); }"),
+        &["`helper` is called from `on start`, where `player` may be none"],
+    );
+    one_error(
+        &lever("fn go() { wait 1s; helper(); } fn helper() { player.give(emerald); }"),
+        &["`helper` is called from `fn go`, where `player` may be none"],
+    );
+}
+
+#[test]
+fn player_may_have_left_after_a_wait() {
+    one_error(
+        &lever("fn go() { wait 1s; player.give(emerald); }"),
+        &[
+            "`player` may be none, so calling `give` on it needs `?.`",
+            "after a wait (`wait`, a dialogue line, `choose`, or a call that waits) the player who started this may have left",
+        ],
+    );
+    for body in [
+        "fn go() { player.give(emerald); wait 1s; player?.give(emerald); }",
+        "fn go() { wait 1s; if player != none { player.give(emerald); } }",
+        "fn go() { wait 1s; if player == none { return; } player.give(emerald); }",
+        "fn go() { if n > 1 { player.give(emerald); } else { wait 1s; } }",
+        "fn go() { wait 1s; if player?.holds(emerald) { } }",
+        "fn go() { slow(); player?.actionbar(\"x\"); } fn slow() { wait 1s; }",
+        "fn go() { fork slow(); player.actionbar(\"x\"); } fn slow() { wait 1s; }",
+    ] {
+        let src = format!("state n: int = 0; {body}");
+        no_errors(&lever(&src));
+    }
+    for body in [
+        "fn go() { if n > 1 { wait 1s; } player.give(emerald); }",
+        "fn go() { if player != none { wait 1s; player.give(emerald); } }",
+        "fn go() { slow(); player.actionbar(\"x\"); } fn slow() { wait 1s; }",
+        "fn go() { for i in 0..3 { player.give(emerald); wait 1s; } }",
+        "fn go() { choose { \"a\" => player.give(emerald), } }",
+        "fn go() { while n < 3 { player.give(emerald); wait 1s; } }",
+    ] {
+        let src = format!("state n: int = 0; {body}");
+        let c = check_src(&lever(&src));
+        let errs = errors(&c);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("`player` may be none, so calling")),
+            "{body}\n{errs:#?}"
+        );
+    }
+}

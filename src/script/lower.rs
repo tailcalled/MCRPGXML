@@ -69,6 +69,9 @@ pub enum Local {
     /// Any entity or none (`by` in a `hurt` handler): the score holding its `<ns>.eid` (0:
     /// none).
     AnyEnt(super::Holder),
+    /// A number that may be none (`let h = by.health;`): its value, and a bool score that is
+    /// 1 while it is set.
+    OptVar(super::Holder, super::Holder, Num),
 }
 
 /// What an expression lowers to.
@@ -88,6 +91,18 @@ pub enum RVal {
     Spots(Vec<[f64; 3]>),
     /// Any entity or none (an `Entity?` param): its id's score, 0 for none.
     AnyEnt(super::Holder),
+    /// A number that may be none (`by.health`, `player?.holds(x)`): whether it is there (a
+    /// bool), and its value when it is.
+    OptNum(Ir, Ir),
+}
+
+/// The value inside any `x?` (`by` in `by?`): what lowers, while the chain or call around it
+/// tests its presence.
+pub fn strip_opt(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Opt(x) => strip_opt(x),
+        _ => e,
+    }
 }
 
 /// Where an expression is lowered: the component instance, the file (for the checker's
@@ -120,7 +135,7 @@ impl<'a> Compiler<'a> {
     pub fn elem_of(&self, lx: &Lx<'_>, e: &Expr) -> Result<Path, Unsup> {
         let not = || Unsup::new(e.span, format!("`{}` as an element", self.src(e.span)));
         match &e.kind {
-            ExprKind::Paren(x) => self.elem_of(lx, x),
+            ExprKind::Paren(x) | ExprKind::Opt(x) => self.elem_of(lx, x),
             ExprKind::Name(n) => match self.name_ref(lx.file, e) {
                 Some(NameRef::Local) => match lx.local(&n.name) {
                     Some(Local::Elem(p) | Local::Ent(p, _)) => Ok(p.clone()),
@@ -247,17 +262,18 @@ impl<'a> Compiler<'a> {
                 Slot::Elem => {}
                 // The same entity the caller has (one of a spawner's mobs, in its handler).
                 Slot::Ent(h) => {
-                    let src = by_param
-                        .get(i)
-                        .copied()
-                        .flatten()
-                        .and_then(|a| match &a.kind {
-                            ExprKind::Name(n) => match lx.local(&n.name) {
-                                Some(Local::Ent(_, src)) => Some(src.clone()),
+                    let src =
+                        by_param
+                            .get(i)
+                            .copied()
+                            .flatten()
+                            .and_then(|a| match &strip_opt(a).kind {
+                                ExprKind::Name(n) => match lx.local(&n.name) {
+                                    Some(Local::Ent(_, src)) => Some(src.clone()),
+                                    _ => None,
+                                },
                                 _ => None,
-                            },
-                            _ => None,
-                        });
+                            });
                     match src {
                         Some(src) => out.push((h.clone(), Ir::Score(src, Num::Int))),
                         None => {
@@ -270,18 +286,21 @@ impl<'a> Compiler<'a> {
                 }
                 // The same entity (or none) the caller has.
                 Slot::AnyEnt(h) => {
-                    let src = by_param
-                        .get(i)
-                        .copied()
-                        .flatten()
-                        .and_then(|a| match &a.kind {
-                            ExprKind::Name(n) => match lx.local(&n.name) {
-                                Some(Local::AnyEnt(src)) => Some(Ir::Score(src.clone(), Num::Int)),
+                    let src =
+                        by_param
+                            .get(i)
+                            .copied()
+                            .flatten()
+                            .and_then(|a| match &strip_opt(a).kind {
+                                ExprKind::Name(n) => match lx.local(&n.name) {
+                                    Some(Local::AnyEnt(src)) => {
+                                        Some(Ir::Score(src.clone(), Num::Int))
+                                    }
+                                    _ => None,
+                                },
+                                ExprKind::None => Some(Ir::Const(0, Num::Int)),
                                 _ => None,
-                            },
-                            ExprKind::None => Some(Ir::Const(0, Num::Int)),
-                            _ => None,
-                        });
+                            });
                     match src {
                         Some(ir) => out.push((h.clone(), ir)),
                         None => {
@@ -325,10 +344,11 @@ impl<'a> Compiler<'a> {
         Ok(out)
     }
 
-    /// Lowers to a runtime number.
+    /// Lowers to a runtime number. An optional one is only accepted where the checker knows
+    /// it is there (narrowed), so its value is what counts.
     pub fn num(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<Ir, Unsup> {
         match self.lower(lx, e)? {
-            RVal::Num(ir) => Ok(ir),
+            RVal::Num(ir) | RVal::OptNum(_, ir) => Ok(ir),
             _ => Err(Unsup::new(
                 e.span,
                 format!("`{}` as a number", self.src(e.span)),
@@ -361,15 +381,117 @@ impl<'a> Compiler<'a> {
     }
 
     pub fn lower(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<RVal, Unsup> {
-        let v = self.lower_inner(lx, e)?;
-        let widen = matches!(
-            self.ck.table(lx.file).conversions.get(&e.id),
-            Some(Conversion::IntToReal)
-        );
-        Ok(match v {
-            RVal::Num(ir) if widen => RVal::Num(ir::widen(ir)),
-            v => v,
+        // A member access or call that may not run (docs/CHECKER.md, "Optional values"): its
+        // value is there only when what it tests is.
+        let guarded = self.ck.table(lx.file).guarded.contains(&e.id);
+        let present = if guarded {
+            Some(self.presence(lx, e)?)
+        } else {
+            None
+        };
+        let v = match present.as_ref().and_then(Ir::as_const) {
+            Some(0) => RVal::Const(Value::None),
+            _ => match self.lower_inner(lx, e)? {
+                RVal::Num(ir) => match present {
+                    Some(p) if p.as_const().is_none() => RVal::OptNum(p, ir),
+                    _ => RVal::Num(ir),
+                },
+                v => v,
+            },
+        };
+        Ok(match (self.ck.table(lx.file).conversions.get(&e.id), v) {
+            (Some(Conversion::IntToReal), RVal::Num(ir)) => RVal::Num(ir::widen(ir)),
+            (Some(Conversion::IntToReal), RVal::OptNum(p, ir)) => RVal::OptNum(p, ir::widen(ir)),
+            // A `bool?` as a condition: none is false.
+            (Some(Conversion::AbsentFalse), RVal::OptNum(p, ir)) => {
+                RVal::Num(Ir::And(Box::new(p), Box::new(ir)))
+            }
+            (Some(Conversion::AbsentFalse), RVal::Const(Value::None)) => RVal::Num(Ir::bool(false)),
+            (_, v) => v,
         })
+    }
+
+    /// Whether a guarded chain runs: every value it tests is there (the `x` of each `x?`
+    /// before `.` or among a call's arguments, and the optional a read reads through).
+    pub fn presence(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<Ir, Unsup> {
+        fn tests<'e>(
+            guarded: &std::collections::BTreeSet<ast::NodeId>,
+            e: &'e Expr,
+            out: &mut Vec<&'e Expr>,
+        ) {
+            match &e.kind {
+                ExprKind::Member(base, _) => match &base.kind {
+                    ExprKind::Opt(x) => out.push(x),
+                    _ if guarded.contains(&base.id) => tests(guarded, base, out),
+                    _ => out.push(base),
+                },
+                ExprKind::Call(callee, args) => {
+                    if guarded.contains(&callee.id) {
+                        tests(guarded, callee, out);
+                    }
+                    for a in args {
+                        if let ExprKind::Opt(x) = &a.value.kind {
+                            out.push(x);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ck: &'a crate::check::Checked = self.ck;
+        let mut found = Vec::new();
+        tests(&ck.table(lx.file).guarded, e, &mut found);
+        let mut all = Ir::bool(true);
+        for x in found {
+            let v = self.lower(lx, x)?;
+            let p = self.rval_present(&v);
+            all = ir::binary(BinOp::And, all, p).map_err(|m| Unsup::new(x.span, m))?;
+        }
+        Ok(all)
+    }
+
+    /// Whether a value is there, as a bool: an entity id names an entity the selector finds,
+    /// `player` is a player, an optional number is set; `none` never is, anything else always.
+    pub fn rval_present(&self, v: &RVal) -> Ir {
+        match v {
+            RVal::AnyEnt(h) => Ir::Inv(Box::new(Inv::Test(
+                self.ent_context(&super::entities::EntRef::Id(h.clone())),
+            ))),
+            RVal::Player => Ir::Inv(Box::new(Inv::Test(cmd::self_is_player()))),
+            RVal::OptNum(p, _) => p.clone(),
+            RVal::Const(Value::None) => Ir::bool(false),
+            _ => Ir::bool(true),
+        }
+    }
+
+    /// `a ?? b`.
+    fn coalesce(&self, a: RVal, b: RVal, span: Span) -> Result<RVal, Unsup> {
+        let pick = |p: Ir, x: Ir, y: Ir| -> Result<Ir, Unsup> {
+            if x.has_call() || y.has_call() {
+                return Err(Unsup::new(span, "a function call in a `??`"));
+            }
+            let (x, y) = if x.num() == Num::Real || y.num() == Num::Real {
+                (ir::widen(x), ir::widen(y))
+            } else {
+                (x, y)
+            };
+            let n = x.num();
+            Ok(Ir::If(Box::new(p), Box::new(x), Box::new(y), n))
+        };
+        match (a, b) {
+            (RVal::Const(Value::None), b) => Ok(b),
+            (RVal::OptNum(p, x), RVal::Num(y)) => Ok(RVal::Num(pick(p, x, y)?)),
+            (RVal::OptNum(p, x), RVal::OptNum(q, y)) => Ok(RVal::OptNum(
+                Ir::Or(Box::new(p.clone()), Box::new(q)),
+                pick(p, x, y)?,
+            )),
+            (RVal::OptNum(p, x), RVal::Const(Value::None)) => Ok(RVal::OptNum(p, x)),
+            (RVal::Const(_) | RVal::Num(_) | RVal::Text(_) | RVal::Elem(_), _) => {
+                // Never none here: the checker warned.
+                Err(Unsup::new(span, "`??` on a value that is never none"))
+            }
+            _ => Err(Unsup::new(span, "`??` on this value at runtime")),
+        }
     }
 
     fn lower_inner(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<RVal, Unsup> {
@@ -385,6 +507,8 @@ impl<'a> Compiler<'a> {
             ExprKind::None => Ok(RVal::Const(Value::None)),
             ExprKind::Str(s) => self.lower_str(lx, s, e.id),
             ExprKind::Paren(x) => self.lower(lx, x),
+            // Its presence is tested by the chain around it (`presence`).
+            ExprKind::Opt(x) => self.lower(lx, x),
             ExprKind::Name(n) => self.lower_name(lx, e, &n.name),
             ExprKind::Id(_) => Ok(RVal::Elem(self.elem_of(lx, e)?)),
             ExprKind::Member(base, m) => self.lower_member(lx, e, base, &m.name),
@@ -454,7 +578,28 @@ impl<'a> Compiler<'a> {
     }
 
     fn binary(&self, op: BinOp, a: RVal, b: RVal, span: Span) -> Result<RVal, Unsup> {
+        if op == BinOp::Coalesce {
+            return self.coalesce(a, b, span);
+        }
+        let eq = matches!(op, BinOp::Eq | BinOp::Ne);
         match (a, b) {
+            // `x == none` for a value that may be none: whether it is missing.
+            (v @ (RVal::OptNum(..) | RVal::Player), RVal::Const(Value::None))
+            | (RVal::Const(Value::None), v @ (RVal::OptNum(..) | RVal::Player))
+                if eq =>
+            {
+                let p = self.rval_present(&v);
+                Ok(RVal::Num(if op == BinOp::Ne { p } else { ir::not(p) }))
+            }
+            // `by.health == 3`: equal only when it is there.
+            (RVal::OptNum(p, x), RVal::Num(y)) | (RVal::Num(y), RVal::OptNum(p, x)) if eq => {
+                let c = ir::binary(op, x, y).map_err(|m| Unsup::new(span, m))?;
+                Ok(RVal::Num(if op == BinOp::Eq {
+                    Ir::And(Box::new(p), Box::new(c))
+                } else {
+                    Ir::Or(Box::new(ir::not(p)), Box::new(c))
+                }))
+            }
             (RVal::Num(x), RVal::Num(y)) => {
                 if matches!(op, BinOp::And | BinOp::Or) && y.has_call() {
                     return Err(Unsup::new(
@@ -526,6 +671,10 @@ impl<'a> Compiler<'a> {
                 Some(Local::Elem(p) | Local::Ent(p, _)) => Ok(RVal::Elem(p.clone())),
                 Some(Local::Var(h, n)) => Ok(RVal::Num(Ir::Score(h.clone(), *n))),
                 Some(Local::AnyEnt(h)) => Ok(RVal::AnyEnt(h.clone())),
+                Some(Local::OptVar(h, set, n)) => Ok(RVal::OptNum(
+                    Ir::Score(set.clone(), Num::Bool),
+                    Ir::Score(h.clone(), *n),
+                )),
                 Some(Local::Text(t)) => Ok(RVal::Text(vec![Piece::Lit(t.clone())])),
                 None => Err(Unsup::new(e.span, format!("the local `{name}`"))),
             },

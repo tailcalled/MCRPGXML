@@ -57,6 +57,8 @@ component entity_probe() {
     state entries: int = 0;
     state hellos: int = 0;
     state up: bool = false;
+    state by_hp: int = 0;
+    state attributed: int = 0;
 
     pub fn begin() {
         dummy.wake();
@@ -65,16 +67,26 @@ component entity_probe() {
         up = dummy.alive;
     }
 
-    fn hurt() {
+    // `by` is whoever hurt it, if anyone: the console's `damage` has no attacker, so every
+    // `?` below skips, `??` falls back and the early `return` is taken.
+    fn hurt(z: Entity, by: Entity?) {
         hurts += 1;
         if dummy.health < 30 {
             low = true;
         }
+        by?.effect("glowing", duration: 5s);
+        by_hp = by.health ?? -1;
+        if by == none {
+            return;
+        }
+        attributed += 1;
     }
 
+    // `player` is the attacker only when a player attacked: nobody here.
     fn died() {
         deaths += 1;
         up = dummy.alive;
+        player?.actionbar("The dummy falls.");
     }
 
     fn born(m: Entity) {

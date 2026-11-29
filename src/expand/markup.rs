@@ -1337,7 +1337,10 @@ fn give_args<'a>(
                 sub.push(callee);
                 sub.extend(args.iter().map(|a| &a.value));
             }
-            ExprKind::Paren(x) | ExprKind::Unary(_, x) | ExprKind::Member(x, _) => sub.push(x),
+            ExprKind::Paren(x)
+            | ExprKind::Opt(x)
+            | ExprKind::Unary(_, x)
+            | ExprKind::Member(x, _) => sub.push(x),
             ExprKind::Binary(_, a, b) => sub.extend([&**a, &**b]),
             ExprKind::If(c, a, b) => sub.extend([&**c, &**a, &**b]),
             _ => {}

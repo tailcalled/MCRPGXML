@@ -381,7 +381,7 @@ impl<'a> Expander<'a> {
                 ) && self.pure_expr(base)
             }
             ExprKind::List(xs) | ExprKind::Choice(xs) => xs.iter().all(|x| self.pure_expr(x)),
-            ExprKind::Paren(x) | ExprKind::Unary(_, x) => self.pure_expr(x),
+            ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) => self.pure_expr(x),
             ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } => {
                 self.pure_expr(a) && self.pure_expr(b)
             }
@@ -559,6 +559,27 @@ impl<'a> Expander<'a> {
             }
             v => Some(v),
         }
+    }
+
+    /// Whether a guarded call statement doesn't run here (`by?.f()` with `by` none).
+    fn run_absent(&mut self, run: &mut Run<'a, '_>, e: &'a Expr) -> bool {
+        let locals: Vec<(String, Val<'a>)> = run
+            .scopes
+            .iter()
+            .flatten()
+            .map(|(n, v)| (n.clone(), Val::V(v.clone())))
+            .collect();
+        let env = Env {
+            frame: run.frame.clone(),
+            locals: Rc::new(locals),
+        };
+        let cx = Cx {
+            env: &env,
+            props: &run.props,
+        };
+        let absent = self.absent(&cx, e);
+        self.picks.clear();
+        absent
     }
 
     fn eval_int(&mut self, run: &mut Run<'a, '_>, e: &'a Expr, what: &str) -> Option<i32> {
@@ -780,6 +801,10 @@ impl<'a> Expander<'a> {
 
     /// A statement that is an expression: a `Box` call, or another call.
     fn expr_stmt(&mut self, run: &mut Run<'a, '_>, e: &'a Expr) -> Flow {
+        // `x?.f()`, `f(x?)`: nothing happens when `x` is none.
+        if self.run_absent(run, e) {
+            return Flow::Next;
+        }
         let ExprKind::Call(callee, args) = &e.kind else {
             return match self.run_eval(run, e) {
                 Some(_) => Flow::Next,

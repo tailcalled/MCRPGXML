@@ -779,6 +779,61 @@ component tower(floors: int = 3) {
 }
 
 #[test]
+fn optional_values_at_compile_time() {
+    let decls = r#"
+component probe(v: int = 0, w: int = 0, k: int? = none, r: real = 0.0) -> Prop {
+    fn build(box: Box) { }
+}
+component post(h: int? = none) -> Prop {
+    fn up(n: int) -> int { return n + 1; }
+    fn build(box: Box) {
+        box.set(0, h ?? 7, 0, "stone");
+        box.set(1, up(h?) ?? 0, 0, "stone");
+        box.set(h?, 9, 0, "stone");
+    }
+}
+component holder(h: int? = none, s: Size? = none) {
+    <group>
+        <probe v={h ?? 7} w={s?.w ?? s.d ?? 1} k={twice(h?)} r={h ?? 0.5}/>
+        <post h={h}/>
+    </group>
+    fn twice(n: int) -> int { return n * 2; }
+}
+"#;
+    let src = map_with(decls, "<holder/><holder h={3} s={5x4}/>");
+    let root = expand(&src);
+    let none = node(&root, "m/map/area/holder/group/probe");
+    assert_eq!(attr(none, "v"), Value::Int(7), "the fallback");
+    assert_eq!(attr(none, "w"), Value::Int(1), "a read of none is none");
+    assert_eq!(
+        attr(none, "k"),
+        Value::None,
+        "a call with a missing `x?` is none"
+    );
+    assert_eq!(attr(none, "r"), real("0.5"));
+    let some = node(&root, "m/map/area/holder#2/group/probe");
+    assert_eq!(attr(some, "v"), Value::Int(3));
+    assert_eq!(attr(some, "w"), Value::Int(5));
+    assert_eq!(attr(some, "k"), Value::Int(6));
+    assert_eq!(attr(some, "r"), real("3.0"), "the int side widens");
+    // In `build`: `h ?? 7`, a conditional value call, and a call statement that runs only when
+    // `h` is there.
+    let c = checked(&src);
+    let p = node(&root, "m/map/area/holder/group/post");
+    let (bx, errs) = interp::Builder::new(&c, 0).run(p, &|_| None);
+    assert!(errs.is_empty(), "{errs:?}");
+    let mut keys: Vec<_> = bx.blocks.keys().copied().collect();
+    keys.sort();
+    assert_eq!(keys, vec![(0, 7, 0), (1, 0, 0)]);
+    let p = node(&root, "m/map/area/holder#2/group/post");
+    let (bx, errs) = interp::Builder::new(&c, 0).run(p, &|_| None);
+    assert!(errs.is_empty(), "{errs:?}");
+    let mut keys: Vec<_> = bx.blocks.keys().copied().collect();
+    keys.sort();
+    assert_eq!(keys, vec![(0, 3, 0), (1, 4, 0), (3, 9, 0)]);
+}
+
+#[test]
 fn state_initial_values_are_evaluated_per_instance() {
     let decls = r#"
 component shrine(lit: bool = false) -> Prop {

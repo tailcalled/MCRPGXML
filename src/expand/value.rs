@@ -533,6 +533,7 @@ pub fn binary(op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
             (Bool(x), Bool(y)) => Ok(Bool(if op == And { *x && *y } else { *x || *y })),
             _ => mismatch(),
         },
+        Coalesce => Ok(if *a == None { b.clone() } else { a.clone() }),
         Eq | Ne => {
             let eq = match as_reals(a, b) {
                 Some((x, y)) => x == y,
