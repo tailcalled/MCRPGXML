@@ -20,6 +20,10 @@ it came from. Remove items when they're done (the commit message says so).
 - **Optional values** (decided 2026-11-29, see the LANGUAGE.md decision log "optional values"):
   `x?.method()`, reads giving optionals, `f(x?)` conditional calls, `??`, flow narrowing, and
   the error listing the three ways. Use it for `by` in `hurt`/`death` handlers.
+- **Quests in std** (accepted in principle, `docs/proposals/quests-in-std.md` revision 2), after
+  optional values: `<record>` + record types named by their component (`quest.all`), `when`
+  blocks on reactive values, compile-time `error(msg, at: value)` pointing at the user's span;
+  then port quests to `std/quests.rml` with every existing quest test and error test unchanged.
 
 ## Structures
 - **Floating attachment pieces on the tavern** (main session, structures v2 review): in
