@@ -86,9 +86,9 @@ pub(super) struct Expander<'a> {
     pub(super) compile_time_fns: BTreeMap<(CompId, String), bool>,
     /// Nested compile-time function calls (guard).
     pub(super) call_depth: usize,
-    /// What `box.size`, `box.height` and `box.round` read in the build being run (an
-    /// attachment's mark; docs/STRUCTURES.md, "Attachments").
-    pub(super) mark: super::interp::MarkCx,
+    /// The building shell an attachment's build is run against (`shell.marks(...)`, `box.at`;
+    /// docs/STRUCTURES.md, "Attachments"); `None` in other builds.
+    pub(super) shell: Option<std::rc::Rc<super::interp::ShellCx>>,
 }
 
 impl<'a> Expander<'a> {
@@ -108,7 +108,7 @@ impl<'a> Expander<'a> {
             defaults: Rc::new(BTreeMap::new()),
             compile_time_fns: BTreeMap::new(),
             call_depth: 0,
-            mark: Default::default(),
+            shell: None,
         };
         ex.defaults = ex.property_defaults();
         ex
@@ -1021,13 +1021,21 @@ impl<'a> Expander<'a> {
                     _ => None,
                 },
             );
+        let build_fn = decl.and_then(|d| {
+            d.members.iter().find_map(|m| match m {
+                Member::Fn(f) if f.name.name == "build" => Some(f),
+                _ => None,
+            })
+        });
         let kind = Kind::Component {
             comp: c,
             name: comp.name.clone(),
-            build: decl.is_some_and(|d| {
-                d.members
+            build: build_fn.is_some(),
+            // `fn build(box: Box, shell: Shell)`: an attachment of a building's shell.
+            attachment: build_fn.is_some_and(|f| {
+                f.params
                     .iter()
-                    .any(|m| matches!(m, Member::Fn(f) if f.name.name == "build"))
+                    .any(|p| matches!(&p.ty.kind, ast::TypeKind::Named(n) if n.text() == "Shell"))
             }),
         };
         let tag = comp.name.clone();

@@ -37,7 +37,7 @@ use std::rc::Rc;
 use super::anchor::{self, Space};
 use super::ground::Ground;
 use super::{Item, Kid, Measurer, Placed, Size3, Thing};
-use crate::expand::interp::{BuildBox, MarkCx};
+use crate::expand::interp::{BuildBox, Claim, MarkCx, ShellCx, ShellMark};
 use crate::expand::value::Value;
 use crate::expand::{Instance, Kind, Path};
 use crate::rng::Rng;
@@ -87,10 +87,12 @@ struct RoomSrc<'t> {
     items: Vec<Item<'t>>,
 }
 
-/// An attachment: a `build` (or a block) placed `at` a shell mark.
+/// An attachment: a component whose `build` takes the shell (it asks for its own marks), or
+/// a block `at` a shell mark.
 struct AttachSrc<'t> {
     inst: &'t Instance,
-    at: String,
+    /// `at`, as written (a block goes at one mark of that name).
+    at: Option<String>,
 }
 
 struct FloorSrc<'t> {
@@ -98,6 +100,8 @@ struct FloorSrc<'t> {
     floor: Option<&'t Instance>,
     rooms: Vec<RoomSrc<'t>>,
     open_sides: bool,
+    /// `stairs` written on the floor: how the floor below climbs up to it (`none`: not at all).
+    stairs: Option<String>,
     attach: Vec<AttachSrc<'t>>,
 }
 
@@ -185,24 +189,42 @@ fn gather<'t>(
     }
 }
 
-/// An attachment's mark, if `c` is one: a `build` component or a block `at` a shell mark.
-fn attachment_at(m: &Measurer<'_>, chain: &[&Instance], c: &Instance) -> Option<String> {
-    let is_part = matches!(c.kind, Kind::Component { build: true, .. })
-        || matches!(
-            c.kind,
-            Kind::Vanilla {
-                registry: Registry::Block,
-                ..
-            }
-        );
-    if !is_part {
-        return None;
-    }
+/// `c` as an attachment, if it is one: a component whose build takes the shell, or a block
+/// `at` a shell mark. A `build` that doesn't take the shell but is written at a shell mark
+/// gets a warning saying how to write it (`Some(None)`: handled, nothing to attach).
+fn attachment<'t>(
+    m: &mut Measurer<'_>,
+    chain: &[&Instance],
+    c: &'t Instance,
+) -> Option<Option<AttachSrc<'t>>> {
     let at = m
         .attrs
         .text(c, "at")
-        .or_else(|| chain.iter().rev().find_map(|w| m.attrs.text(w, "at")))?;
-    SHELL_MARKS.contains(&at.as_str()).then_some(at)
+        .or_else(|| chain.iter().rev().find_map(|w| m.attrs.text(w, "at")));
+    let at_mark = at.as_deref().is_some_and(|a| SHELL_MARKS.contains(&a));
+    match &c.kind {
+        Kind::Component {
+            attachment: true, ..
+        } => Some(Some(AttachSrc { inst: c, at })),
+        Kind::Vanilla {
+            registry: Registry::Block,
+            ..
+        } if at_mark => Some(Some(AttachSrc { inst: c, at })),
+        Kind::Component { build: true, .. } if at_mark => {
+            m.warn_once(
+                Diagnostic::warning(
+                    c.span,
+                    format!(
+                        "`<{}>` is written at a mark of the building's shell, but its build doesn't take the shell, so it is left out",
+                        c.tag
+                    ),
+                )
+                .note("an attachment's build asks the shell for its marks: `fn build(box: Box, shell: Shell) { for w in shell.marks(\"window\") { let b = box.at(w); b.set(0, 0, 0, ...); } }` (docs/STRUCTURES.md, \"Attachments\")"),
+            );
+            Some(None)
+        }
+        _ => None,
+    }
 }
 
 fn not_here(m: &mut Measurer<'_>, o: &Instance, what: &str, note: &str) {
@@ -258,8 +280,8 @@ fn rooms_of<'t>(
                 names,
                 items,
             });
-        } else if let Some(at) = attachment_at(m, &chain, c) {
-            attach.push(AttachSrc { inst: c, at });
+        } else if let Some(a) = attachment(m, &chain, c) {
+            attach.extend(a);
         } else {
             not_here(
                 m,
@@ -319,6 +341,7 @@ fn body_of<'t>(
                     floor: Some(c),
                     rooms,
                     open_sides: attr_bool(m, c, "open_sides").unwrap_or(false),
+                    stairs: m.attrs.text(c, "stairs").filter(|s| s != "auto"),
                     attach: fattach,
                 };
                 if attr_bool(m, c, "below").unwrap_or(false) {
@@ -405,8 +428,8 @@ fn body_of<'t>(
                 });
             }
             _ => {
-                if let Some(at) = attachment_at(m, &chain, c) {
-                    attach.push(AttachSrc { inst: c, at });
+                if let Some(a) = attachment(m, &chain, c) {
+                    attach.extend(a);
                 } else {
                     not_here(
                         m,
@@ -427,6 +450,7 @@ fn body_of<'t>(
             floor: None,
             rooms: Vec::new(),
             open_sides: false,
+            stairs: None,
             attach: Vec::new(),
         });
     }
@@ -480,6 +504,32 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
         .chain(wings.iter().map(|w| &w.body))
         .map(initial_size)
         .collect();
+    // A centred wing sits exactly in the middle of the wall it shares: where its width and
+    // the wall's differ in parity (a 6-wide tower on a 9-wide nave), it is one block wider.
+    // (Both grow by two when they grow, so this holds.)
+    for (k, w) in wings.iter().enumerate() {
+        if w.align != Align::Center
+            || w.toward.is_some()
+            || w.to.is_some()
+            || w.body.spec.shape == Shape::Round
+            || main.spec.shape == Shape::Round
+        {
+            continue;
+        }
+        let along_x = matches!(w.side, Dir::North | Dir::South);
+        let wall = if along_x { sizes[0].0 } else { sizes[0].1 };
+        let (ww, wd) = &mut sizes[k + 1];
+        let square = *ww == *wd;
+        let own = if along_x { &mut *ww } else { &mut *wd };
+        if (wall - *own) % 2 != 0 && *own < wall {
+            *own += 1;
+            if square {
+                // A square tower stays square.
+                *ww = (*ww).max(*wd);
+                *wd = *ww;
+            }
+        }
+    }
     let mut attempt = 0;
     let mut ladders = false;
     loop {
@@ -689,7 +739,8 @@ fn lay_out<'t>(
             )));
         }
     }
-    // 5. Windows, marks and the attachments at them.
+    // 5. The marks, the attachments' claims, the windows (around the claims), then the
+    //    attachments against the whole shell.
     let mut extent: Option<Rect> = None;
     for (k, b) in bodies.iter_mut().enumerate() {
         let others: Vec<(Rect, Rect)> = rects
@@ -703,9 +754,11 @@ fn lay_out<'t>(
                 .iter()
                 .any(|(r, e)| r.contains(x, z) || e.contains(x, z))
         };
-        b.plan.windows = windows(&b.plan, &covered);
-        let marks = marks(&b.plan, &covered);
-        attach(m, b, &marks);
+        let mut marks = marks(&b.plan, &covered);
+        let claims = attach(m, b, &marks, true);
+        b.plan.windows = windows(&b.plan, &covered, &claims);
+        marks.extend(window_marks(&b.plan));
+        attach(m, b, &marks, false);
     }
     // 6. Furniture in every room.
     let mut missing = 0;
@@ -1145,7 +1198,7 @@ fn outside_doors(
         let opens_out = i > ground
             && f.attach
                 .iter()
-                .any(|a| a.at == "floor_edge" || a.at == "door");
+                .any(|a| matches!(a.at.as_deref(), Some("floor_edge" | "door")));
         let mut want: Vec<(usize, Dir)> = Vec::new();
         for (k, rm) in f.rooms.iter().enumerate() {
             let side = match rm.door.as_deref() {
@@ -1294,11 +1347,18 @@ fn stairs_and_attic(
     for i in 0..levels.saturating_sub(1) {
         let mut r = rng.fork(&format!("stairs{i}"));
         let needs = (room_needs(b.src, i), room_needs(b.src, i + 1));
-        let kind = if ladders {
-            "ladder"
-        } else {
-            b.src.spec.stairs.as_str()
-        };
+        // `stairs` on the floor above, else the body's.
+        let own = b
+            .src
+            .floors
+            .get(i + 1)
+            .and_then(|f| f.stairs.as_deref())
+            .unwrap_or(b.src.spec.stairs.as_str());
+        if own == "none" {
+            // No way up: the floor is a real volume under its roof, with nothing to reach.
+            continue;
+        }
+        let kind = if ladders { "ladder" } else { own };
         match stairs(
             &b.plan,
             i,
@@ -1367,8 +1427,9 @@ fn room_needs(src: &BodySrc<'_>, i: usize) -> Vec<i32> {
 
 /// The windows of a body's outer walls, at irregular spacing (even, for arched ones),
 /// never beside a door, where stairs lean on the wall, where an inner wall meets it, or
-/// where another body covers the wall.
-fn windows(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Window> {
+/// where another body covers the wall, nor on a stretch an attachment claimed (the spacing
+/// starts again beyond it).
+fn windows(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool, claims: &[Claim]) -> Vec<Window> {
     let mut no_window: BTreeSet<(i32, i32, usize)> = BTreeSet::new();
     for (i, fp) in plan.floors.iter().enumerate() {
         for d in &fp.doors {
@@ -1431,6 +1492,16 @@ fn windows(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Window> {
                 continue;
             }
             let pos_along = if d.axis() == "z" { x } else { z };
+            // A claimed stretch (a woodshed's, a chimney's): no window, and the spacing of
+            // the next one counts from here, so windows don't crowd its edge.
+            let (wy0, wy1) = (y0 + 1, y0 + 2);
+            if claims
+                .iter()
+                .any(|c| c.y0 <= wy1 && c.y1 >= wy0 && c.cells.contains(&(x, z)))
+            {
+                last.insert(d, pos_along);
+                continue;
+            }
             let gap = last.get(&d).map_or(9, |&p| (pos_along - p).abs());
             let mut r = spot_rng(&key, (x, y0, z), "win");
             let want = match plan.window_look {
@@ -1464,8 +1535,69 @@ struct Mark {
     cx: MarkCx,
 }
 
-/// The shell's marks: each window, each outside door, the wall runs, the eaves, the ridge,
-/// each floor's edge.
+impl Mark {
+    /// As an attachment's build sees it.
+    fn shell_mark(&self, plan: &Plan) -> ShellMark {
+        let side = match self.name {
+            "ridge" => "top",
+            "floor_edge" => "all",
+            _ => match self.dir {
+                Dir::North => "front",
+                Dir::South => "back",
+                Dir::West => "left",
+                Dir::East => "right",
+            },
+        };
+        // Along the mark (+x) is `dir.cw()`: towards the front (-z) is 1.
+        let toward_front = -self.dir.cw().step().1;
+        ShellMark {
+            name: self.name.to_string(),
+            floor: self.floor.map(|f| f as i32 - plan.cellars as i32),
+            origin: self.origin,
+            dir: self.dir,
+            cx: self.cx,
+            side,
+            toward_front: if side == "top" || side == "all" {
+                0
+            } else {
+                toward_front
+            },
+        }
+    }
+}
+
+/// The windows' marks (once the windows are planned, after the attachments' claims).
+fn window_marks(plan: &Plan) -> Vec<Mark> {
+    let rows = if plan.window_look == WindowLook::Arched {
+        (plan.story - 3).max(2)
+    } else if plan.story >= 5 && plan.window_look == WindowLook::Plain {
+        2
+    } else {
+        1
+    };
+    plan.windows
+        .iter()
+        .map(|w| {
+            let (dx, dz) = w.dir.step();
+            let y = plan.floor_y(w.floor);
+            Mark {
+                name: "window",
+                floor: Some(w.floor),
+                origin: (w.x + dx, y, w.z + dz),
+                dir: w.dir,
+                cx: MarkCx {
+                    w: 1,
+                    d: 1,
+                    height: rows,
+                    round: false,
+                },
+            }
+        })
+        .collect()
+}
+
+/// The shell's marks but its windows' ([`window_marks`]): each outside door, the wall runs,
+/// the eaves, the ridge, a gable end, each floor's edge.
 fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
     let mut out = Vec::new();
     let heights = shell::roof_heights(plan);
@@ -1477,31 +1609,6 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
             .filter(|&h| h > y)
             .map_or(99, |h| h - y)
     };
-    let rows = |_: usize| {
-        if plan.window_look == WindowLook::Arched {
-            (plan.story - 3).max(2)
-        } else if plan.story >= 5 && plan.window_look == WindowLook::Plain {
-            2
-        } else {
-            1
-        }
-    };
-    for w in &plan.windows {
-        let (dx, dz) = w.dir.step();
-        let y = plan.floor_y(w.floor);
-        out.push(Mark {
-            name: "window",
-            floor: Some(w.floor),
-            origin: (w.x + dx, y, w.z + dz),
-            dir: w.dir,
-            cx: MarkCx {
-                w: 1,
-                d: 1,
-                height: rows(w.floor),
-                round: false,
-            },
-        });
-    }
     for (i, fp) in plan.floors.iter().enumerate() {
         for d in fp.doors.iter().filter(|d| d.exterior) {
             let (dx, dz) = d.dir.step();
@@ -1630,20 +1737,8 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
                 round: false,
             },
         });
-        // Where no gable end has room (or the roof has none), `gable` is the ridge's spot.
-        let gable = gable_mark(plan, peak, side_wall, covered).unwrap_or(Mark {
-            name: "gable",
-            floor: None,
-            origin: (x, peak + 1, z),
-            dir: Dir::North,
-            cx: MarkCx {
-                w: 1,
-                d: 1,
-                height: peak + 1 - top,
-                round: false,
-            },
-        });
-        out.push(gable);
+        // A gable end where a chimney stack fits, if any (a chimney falls back to the ridge).
+        out.extend(gable_mark(plan, peak, side_wall, covered));
     }
     for i in plan.cellars..plan.floors.len() {
         out.push(Mark {
@@ -1664,7 +1759,8 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
 
 /// The `gable` mark: outside one gable end of a gable or steep roof, a spot where a chimney
 /// stack fits, from the ground up past the ridge: a wall cell away from the corners and off
-/// the middle (the gable window), with no window or door on it or beside it, and nothing
+/// the middle (the gable window), with no door on it or beside it (the windows are planned
+/// later, around what a chimney claims), and nothing
 /// covering the ground out to beyond the verge. The end the `side_wall` (a woodshed) didn't
 /// take is preferred. `peak` is the ridge's height.
 fn gable_mark(
@@ -1754,86 +1850,93 @@ fn gable_mark(
     })
 }
 
-/// Builds every attachment of a body at each of its marks, into the plan.
-fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark]) {
+/// Runs every attachment of a body against its shell (`marks`). A `dry` run only collects
+/// what they claim (the windows aren't planned yet; nothing is kept); otherwise what they
+/// build goes into the plan.
+fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool) -> Vec<Claim> {
     // A floor's own attachments (a gallery, a balcony) first: where two want the same cell
     // the first wins, so a balcony over the front door stands in for its door hood.
-    let mut all: Vec<(&Instance, &str, Option<usize>)> = Vec::new();
+    let mut all: Vec<(&AttachSrc<'_>, Option<usize>)> = Vec::new();
     for (i, f) in b.src.floors.iter().enumerate() {
         for a in &f.attach {
-            all.push((a.inst, &a.at, Some(i)));
+            all.push((a, Some(i)));
         }
     }
-    for a in &b.src.attach {
-        all.push((a.inst, &a.at, None));
+    for a in b.src.attach.iter().chain(&b.src.roof.attach) {
+        all.push((a, None));
     }
-    for a in &b.src.roof.attach {
-        all.push((a.inst, &a.at, None));
-    }
-    for (inst, at, floor) in all {
-        for mk in marks.iter().filter(|mk| {
-            mk.name == at && (floor.is_none() || mk.floor.is_none() || mk.floor == floor)
-        }) {
-            let bx = match &inst.kind {
-                Kind::Vanilla { id, .. } => {
-                    let mut bx = BuildBox::default();
+    let mut claims = Vec::new();
+    for (a, floor) in all {
+        // In a floor, only that floor's marks (and the body's own).
+        let shell = Rc::new(ShellCx {
+            marks: marks
+                .iter()
+                .filter(|mk| floor.is_none() || mk.floor.is_none() || mk.floor == floor)
+                .map(|mk| mk.shell_mark(&b.plan))
+                .collect(),
+            key: b.plan.key,
+        });
+        let bx = match &a.inst.kind {
+            // A block at one of the marks of its name (picked per building).
+            Kind::Vanilla { id, .. } => {
+                let mut bx = BuildBox::default();
+                let here: Vec<&ShellMark> = shell
+                    .marks
+                    .iter()
+                    .filter(|mk| Some(&mk.name) == a.at.as_ref())
+                    .collect();
+                if !here.is_empty() && !dry {
+                    let mut r = Rng::new(b.plan.key)
+                        .fork_path(a.inst.path.segments())
+                        .fork("at");
+                    let mk = here[r.below(here.len() as u64) as usize];
+                    let block = match BlockState::parse(id) {
+                        Ok(s) => {
+                            let s = crate::version::block_states::rotate(&s, mk.turn()).to_string();
+                            s.strip_prefix("minecraft:")
+                                .map(str::to_string)
+                                .unwrap_or(s)
+                        }
+                        Err(_) => id.clone(),
+                    };
                     bx.blocks.insert(
-                        (0, 0, 0),
+                        mk.at((0, 0, 0)),
                         crate::expand::interp::BoxBlock {
-                            block: id.clone(),
-                            span: inst.span,
+                            block,
+                            span: a.inst.span,
                         },
                     );
-                    bx
                 }
-                _ => match m.late.as_mut() {
-                    Some(late) => {
-                        let (bx, diags) = late(inst, mk.cx);
+                bx
+            }
+            _ => match m.late.as_mut() {
+                Some(late) => {
+                    let (bx, diags) = late(a.inst, &shell, dry);
+                    if !dry {
                         for d in diags {
                             m.warn_once(d);
                         }
-                        bx
                     }
-                    None => m.builds.boxes.get(&inst.path).cloned().unwrap_or_default(),
-                },
-            };
-            b.plan.attached.push(place_box(&bx, mk));
+                    bx
+                }
+                None => BuildBox::default(),
+            },
+        };
+        if dry {
+            claims.extend(bx.claims);
+            continue;
         }
+        b.plan.attached.push(Attached {
+            blocks: bx.blocks.into_iter().map(|(p, bb)| (p, bb.block)).collect(),
+            footings: bx
+                .footings
+                .into_iter()
+                .map(|((x, z), (y, bl))| ((x, z), y, bl))
+                .collect(),
+            signs: bx.signs.into_iter().collect(),
+        });
     }
-}
-
-/// An attachment's box turned to face out of its mark and moved there.
-fn place_box(bx: &BuildBox, mk: &Mark) -> Attached {
-    let (rx, rz) = mk.dir.cw().step();
-    let (bx_, bz) = mk.dir.opposite().step();
-    let (ox, oy, oz) = mk.origin;
-    let at = |(x, y, z): (i32, i32, i32)| (ox + x * rx + z * bx_, oy + y, oz + x * rz + z * bz);
-    let turn = Turn::facing(mk.dir.name()).unwrap_or(Turn::NONE);
-    let turned = |b: &str| match BlockState::parse(b) {
-        Ok(s) => {
-            let s = crate::version::block_states::rotate(&s, turn).to_string();
-            s.strip_prefix("minecraft:")
-                .map(str::to_string)
-                .unwrap_or(s)
-        }
-        Err(_) => b.to_string(),
-    };
-    Attached {
-        blocks: bx
-            .blocks
-            .iter()
-            .map(|(&p, b)| (at(p), turned(&b.block)))
-            .collect(),
-        footings: bx
-            .footings
-            .iter()
-            .map(|(&(x, z), (y, b))| {
-                let (px, py, pz) = at((x, *y, z));
-                ((px, pz), py, turned(b))
-            })
-            .collect(),
-        signs: bx.signs.iter().map(|(&p, l)| (at(p), l.clone())).collect(),
-    }
+    claims
 }
 
 /// Anchors every room's furniture, on every level (the attic last): the rooms' items by

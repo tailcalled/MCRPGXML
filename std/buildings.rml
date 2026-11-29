@@ -11,102 +11,126 @@
 import "rooms.rml";
 
 // ===================== Attachments =====================
-// Exterior details, placed `at` a mark of the building's shell and built at every mark of
-// that name (each window, each door...). Each is written facing out of the building: its
-// front at -z, the wall behind it at +z, (0, 0, 0) the cell just outside the mark at its
-// floor's level. `box.size.w` is the mark's length along the wall, `box.height` the room up
-// to the eaves. The shell wins: an attachment only fills cells the shell left empty.
+// Exterior details of a building. An attachment's build takes the building's shell,
+// `fn build(box: Box, shell: Shell)`, and asks it for the marks it wants by the name in its
+// `at` param: `shell.marks(at)` (every window, every door...) or `shell.mark(at)` (one,
+// picked per building; `none` if there is none). `box.at(mark)` is a box facing out of the
+// mark: its front at -z, the wall behind it at +z, (0, 0, 0) the cell just outside the mark
+// at its floor's level; `size.w` is the mark's length along the wall, `height` the room up to
+// the eaves. Attachments run before the shell plans its windows: `shell.claim(mark, from,
+// to)` keeps a stretch of wall free of them. The shell wins: an attachment only fills cells
+// the shell left empty.
 
 // A sill under a window (an upside-down stair) on `odds` of the windows, and on `flowers`
 // of those a pot of flowers, while the place is lived in.
-component window_sill(odds: real = 0.5, flowers: real = 0.4) -> Prop {
-    fn build(box: Box) {
-        if chance(odds) {
-            box.set(0, 0, 0, stairs(palette.floor, top: true), facing: "south");
-            if wear < 0.4 && chance(flowers) {
-                box.set(0, 1, 0, "potted_poppy" | "potted_dandelion" | "potted_red_tulip"
-                    | "potted_azure_bluet" | "potted_cornflower");
-            }
-        }
-    }
-}
-
-// A little roof over an outside door, where no eave shelters it.
-component door_hood() -> Prop {
-    fn build(box: Box) {
-        if box.height > 4 {
-            for x in -1..2 {
-                box.set(x, 3, 0, palette.roof, facing: "south");
-            }
-        }
-    }
-}
-
-// A chimney of the palette's stone. On the ridge (`at="ridge"`), a stack `height` blocks
-// tall. At a gable end (`at="gable"`, where one fits), a stack against the wall from the
-// ground up through the roof's edge to two blocks over the ridge (`box.height`), as deep
-// as the verge (`box.size.d`).
-component chimney(height: int = 2) -> Prop {
-    fn build(box: Box) {
-        if box.size.d > 1 {
-            for z in 0..box.size.d {
-                box.footing(0, -1, -z, palette.stone);
-                for y in 0..box.height {
-                    box.set(0, y, -z, palette.stone);
+component window_sill(at: text = "window", odds: real = 0.5, flowers: real = 0.4) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        for w in shell.marks(at) {
+            if chance(odds) {
+                let b = box.at(w);
+                b.set(0, 0, 0, stairs(palette.floor, top: true), facing: "south");
+                if wear < 0.4 && chance(flowers) {
+                    b.set(0, 1, 0, "potted_poppy" | "potted_dandelion" | "potted_red_tulip"
+                        | "potted_azure_bluet" | "potted_cornflower");
                 }
-                box.set(0, box.height, -z, slab(palette.stone));
+            }
+        }
+    }
+}
+
+// A little roof over each outside door where no eave shelters it.
+component door_hood(at: text = "door") -> Prop {
+    fn build(box: Box, shell: Shell) {
+        for d in shell.marks(at) {
+            if d.height > 4 {
+                let b = box.at(d);
+                for x in -1..2 {
+                    b.set(x, 3, 0, palette.roof, facing: "south");
+                }
+            }
+        }
+    }
+}
+
+// A chimney of the palette's stone. At a gable end (`at="gable"`, where one fits), a stack
+// against the wall from the ground up through the roof's edge to two blocks over the ridge
+// (`height` of the mark), as deep as the verge (`size.d`), with a breast round the hearth;
+// the wall behind it gets no windows. Where no gable end has room, and with `at="ridge"`, a
+// stack `height` blocks tall on the ridge.
+component chimney(at: text = "gable", height: int = 2) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        // (With the `??` operator: `shell.mark(at) ?? shell.mark("ridge")`.)
+        let spot = if shell.marks(at).len() > 0 { shell.mark(at) } else { shell.mark("ridge") };
+        let b = box.at(spot);
+        if b.size.d > 1 {
+            shell.claim(spot, -1, 1);
+            for z in 0..b.size.d {
+                b.footing(0, -1, -z, palette.stone);
+                for y in 0..b.height {
+                    b.set(0, y, -z, palette.stone);
+                }
+                b.set(0, b.height, -z, slab(palette.stone));
                 // The breast round the hearth, three wide, its shoulders sloping in.
                 for x in [-1, 1] {
-                    box.footing(x, -1, -z, palette.stone);
+                    b.footing(x, -1, -z, palette.stone);
                     for y in 0..2 {
-                        box.set(x, y, -z, palette.stone);
+                        b.set(x, y, -z, palette.stone);
                     }
-                    box.set(x, 2, -z, stairs(palette.stone), facing: if x < 0 { "east" } else { "west" });
+                    b.set(x, 2, -z, stairs(palette.stone), facing: if x < 0 { "east" } else { "west" });
                 }
             }
         } else {
             for y in 0..height {
-                box.set(0, y, 0, palette.stone);
+                b.set(0, y, 0, palette.stone);
             }
-            box.set(0, height, 0, slab(palette.stone));
+            b.set(0, height, 0, slab(palette.stone));
         }
     }
 }
 
-// A woodshed against a wall (`at="side_wall"`): a lean-to `depth` blocks deep, open at one
-// end, a stack of logs inside, its roof sloping down away from the house.
-component woodshed(depth: int = 3) -> Prop {
-    fn build(box: Box) {
+// A woodshed against a side wall (`at="side_wall"`, one per building): a lean-to `depth`
+// blocks deep, flush against the wall, its roof sloping down away from the house, open at the
+// end towards the building's front, a stack of logs at the closed end. The wall behind it
+// gets no windows.
+component woodshed(at: text = "side_wall", depth: int = 3) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        let wall = shell.mark(at);
+        let b = box.at(wall);
         let a = 1;
-        let b = box.size.w - 2;
-        if b - a >= 2 {
-            for k in 1..depth + 1 {
+        let e = b.size.w - 2;
+        if e - a >= 2 {
+            shell.claim(wall, a - 1, e + 1, depth + 2);
+            // The closed end: away from the front.
+            let closed = if b.toward_front > 0 { a } else { e };
+            let pile = (e - a) / 2;
+            for k in 0..depth {
                 let z = -k;
                 let top = depth + 1 - k;
-                for x in a..b + 1 {
-                    box.footing(x, -2, z, palette.stone);
-                    box.set(x, -1, z, palette.path);
+                for x in a..e + 1 {
+                    b.footing(x, -2, z, palette.stone);
+                    b.set(x, -1, z, palette.path);
                     for y in 0..top {
-                        box.set(x, y, z, "air");
+                        b.set(x, y, z, "air");
                     }
-                    if k == depth && (x == a || x == b) {
+                    let off = if x > closed { x - closed } else { closed - x };
+                    if k == depth - 1 && (x == a || x == e) {
                         for y in 0..top {
-                            box.set(x, y, z, palette.frame, facing: "y");
+                            b.set(x, y, z, palette.frame, facing: "y");
                         }
-                    } else if x == b || k == depth {
+                    } else if x == closed || k == depth - 1 {
                         for y in 0..top {
-                            box.set(x, y, z, palette.wall);
+                            b.set(x, y, z, palette.wall);
                         }
-                    } else if 2 * x > a + b && k < depth && chance(0.85) {
+                    } else if off <= pile && chance(0.85) {
                         // The woodpile.
                         for y in 0..top - 1 {
-                            box.set(x, y, z, palette.frame, facing: "x");
+                            b.set(x, y, z, palette.frame, facing: "x");
                         }
                     }
                 }
                 // The roof, one past each end, under the house's own eave.
-                for x in a - 1..b + 2 {
-                    box.set(x, top, z, palette.roof, facing: "south");
+                for x in a - 1..e + 2 {
+                    b.set(x, top, z, palette.roof, facing: "south");
                 }
             }
         }
@@ -115,42 +139,48 @@ component woodshed(depth: int = 3) -> Prop {
 
 // A balcony outside an upper floor's door, `width` blocks along the wall and `depth` out, a
 // rail round it and brackets under it. Put it in the floor: `<floor><bedroom door="street"/>
-// <balcony at="door"/></floor>`; that floor gets an outside door (the one its rooms ask for,
-// else one at the front).
-component balcony(width: int = 3, depth: int = 2) -> Prop {
-    fn build(box: Box) {
+// <balcony/></floor>`; that floor gets an outside door (the one its rooms ask for, else one
+// at the front).
+component balcony(at: text = "door", width: int = 3, depth: int = 2) -> Prop {
+    fn build(box: Box, shell: Shell) {
         let half = width / 2;
-        for x in -half..width - half {
-            for k in 0..depth {
-                box.set(x, -1, -k, palette.floor);
-                if k == depth - 1 || x == -half || x == width - half - 1 {
-                    if k > 0 || x != 0 {
-                        box.set(x, 0, -k, palette.post);
+        for d in shell.marks(at) {
+            let b = box.at(d);
+            for x in -half..width - half {
+                for k in 0..depth {
+                    b.set(x, -1, -k, palette.floor);
+                    if k == depth - 1 || x == -half || x == width - half - 1 {
+                        if k > 0 || x != 0 {
+                            b.set(x, 0, -k, palette.post);
+                        }
                     }
                 }
-            }
-            // A bracket under the front edge where it meets the wall's line.
-            if x == -half || x == width - half - 1 {
-                box.set(x, -2, 0, stairs(palette.floor, top: true), facing: "south");
+                // A bracket under the front edge where it meets the wall's line.
+                if x == -half || x == width - half - 1 {
+                    b.set(x, -2, 0, stairs(palette.floor, top: true), facing: "south");
+                }
             }
         }
     }
 }
 
 // A balcony round a floor (a lighthouse's): `width` blocks of floor outside the walls, a
-// rail at its edge. Put it in the floor it rings: `<floor><gallery at="floor_edge"/></floor>`;
-// that floor gets a door onto it.
-component gallery(width: int = 2) -> Prop {
-    fn build(box: Box) {
-        let w = box.size.w;
-        let d = box.size.d;
-        for x in -width..w + width {
-            for z in -width..d + width {
-                let k = ring(x, z, w, d, box.round, width);
-                if k >= 1 && k <= width {
-                    box.set(x, -1, z, palette.floor);
-                    if k == width {
-                        box.set(x, 0, z, palette.post);
+// rail at its edge. Put it in the floor it rings: `<floor><gallery/></floor>`; that floor
+// gets a door onto it.
+component gallery(at: text = "floor_edge", width: int = 2) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        for edge in shell.marks(at) {
+            let b = box.at(edge);
+            let w = b.size.w;
+            let d = b.size.d;
+            for x in -width..w + width {
+                for z in -width..d + width {
+                    let k = ring(x, z, w, d, b.round, width);
+                    if k >= 1 && k <= width {
+                        b.set(x, -1, z, palette.floor);
+                        if k == width {
+                            b.set(x, 0, z, palette.post);
+                        }
                     }
                 }
             }
@@ -192,11 +222,11 @@ component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size
         <floor>
             <bedroom>{bedroom}</bedroom>
             <bedroom/>
-            {% if chance(0.3) %}<balcony at="door"/>{% endif %}
+            {% if chance(0.3) %}<balcony/>{% endif %}
         </floor>
         <roof kind={roof}/>
-        <window_sill at="window"/>
-        <door_hood at="door"/>
+        <window_sill/>
+        <door_hood/>
         {% if chimney %}<chimney at={"gable" | "gable" | "ridge"}/>{% endif %}
     </building>
 }
@@ -217,10 +247,10 @@ component farmhouse(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] =
             <floor><kitchen door="yard">{kitchen}</kitchen></floor>
             <roof/>
         </wing>
-        <window_sill at="window"/>
-        <door_hood at="door"/>
-        <chimney at="gable"/>
-        {% if chance(0.5) %}<woodshed at="side_wall"/>{% endif %}
+        <window_sill/>
+        <door_hood/>
+        <chimney/>
+        {% if chance(0.5) %}<woodshed/>{% endif %}
     </building>
 }
 
@@ -243,10 +273,10 @@ component cottage(residents: int = 1, size: Size = 8x7 | 9x7 | 8x8 | 10x7 | 9x8,
             </room>
         </floor>
         <roof kind={roof}/>
-        <window_sill at="window"/>
-        <door_hood at="door"/>
+        <window_sill/>
+        <door_hood/>
         {% if chance(0.6) %}<chimney at={"gable" | "ridge"}/>{% endif %}
-        {% if chance(0.4) %}<woodshed at="side_wall"/>{% endif %}
+        {% if chance(0.4) %}<woodshed/>{% endif %}
     </building>
 }
 
@@ -259,10 +289,10 @@ component smithy(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] = []
             <storeroom>{store}</storeroom>
         </floor>
         <roof/>
-        <window_sill at="window"/>
-        <door_hood at="door"/>
-        <chimney at="gable" height={3}/>
-        {% if chance(0.6) %}<woodshed at="side_wall"/>{% endif %}
+        <window_sill/>
+        <door_hood/>
+        <chimney height={3}/>
+        {% if chance(0.6) %}<woodshed/>{% endif %}
     </building>
 }
 
@@ -285,12 +315,12 @@ component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 
             <bedroom>{bedroom}</bedroom>
             <bedroom/>
             <bedroom/>
-            {% if chance(0.6) %}<balcony at="door"/>{% endif %}
+            {% if chance(0.6) %}<balcony/>{% endif %}
         </floor>
         <roof/>
-        <window_sill at="window"/>
-        <door_hood at="door"/>
-        <chimney at="gable"/>
+        <window_sill/>
+        <door_hood/>
+        <chimney/>
     </building>
 }
 
@@ -307,7 +337,7 @@ component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spi
             {children}
         {% endif %}
         <roof kind={roof}/>
-        <window_sill at="window" odds={0.3}/>
+        <window_sill odds={0.3}/>
     </building>
 }
 
@@ -326,13 +356,14 @@ component stilt_hut(height: int = 3, size: Size = 8x7 | 8x6 | 9x7,
                 </room>
             </floor>
             <roof kind="hip"/>
-            <window_sill at="window" odds={0.3} flowers={0.0}/>
+            <window_sill odds={0.3} flowers={0.0}/>
         </building>
     </stilts>
 }
 
 // A chapel: a tall stone nave under a steep roof, arched windows, pews facing the altar
-// (which marks `altar`); with a `tower` at the front, the way in, its bell chamber on top.
+// (which marks `altar`); with a `tower` at the front, the way in, its bell chamber on top
+// (not climbable: `stairs="none"`; nothing up there to see).
 component chapel(size: Size = 9x15 | 9x14 | 10x15, tower: bool = true,
                  children: [Prop | Entity] = []) {
     <building size={size} story={7} walls="stone" windows="arched">
@@ -346,7 +377,7 @@ component chapel(size: Size = 9x15 | 9x14 | 10x15, tower: bool = true,
         <roof kind="steep"/>
         {% if tower %}
             <wing side="front" size={6x6} story={5} walls="stone" windows="slit"
-                  stairs="ladder">
+                  stairs="none">
                 <floor><room door="street"/></floor>
                 <floor><room/></floor>
                 <floor><room/></floor>

@@ -16,7 +16,6 @@ const EXPECTED_PLACEHOLDERS: &[&str] = &[
     "property jitter",
     "property light",
     "property path",
-    "property spacing",
     "property time",
     "property trees",
     "property weather",

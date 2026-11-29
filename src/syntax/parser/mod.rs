@@ -764,7 +764,13 @@ impl<'t, 'd> Parser<'t, 'd> {
         self.expect(Punct::LBrace, "to start the enum's variants")?;
         let mut variants = Vec::new();
         while !self.at(Punct::RBrace) {
-            variants.push(self.ident("a variant name or `}`")?);
+            // A variant may be called `none` (`stairs="none"`: it is written as a string,
+            // never as the keyword); other keywords are reserved as everywhere.
+            let v = self.markup_ident("a variant name or `}`")?;
+            if v.name != "none" {
+                self.check_not_keyword(&v);
+            }
+            variants.push(v);
             if !self.eat(Punct::Comma) && !self.at(Punct::RBrace) {
                 return Err(self.expected("`,` or `}` after the variant"));
             }

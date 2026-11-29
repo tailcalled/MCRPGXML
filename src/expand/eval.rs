@@ -477,12 +477,31 @@ impl<'a> Expander<'a> {
                 _ => self.unknown(e.span),
             },
             // The build's mark (an attachment's): `box.size`, `box.height`, `box.round`.
-            Some(NameRef::Native(n)) if n.starts_with("Box.") => match n.as_str() {
-                "Box.size" => Val::V(Value::Size(self.mark.w, self.mark.d)),
-                "Box.height" => Val::V(Value::Int(self.mark.height)),
-                "Box.round" => Val::V(Value::Bool(self.mark.round)),
-                _ => self.unknown(e.span),
-            },
+            // A shell's mark (an attachment's), or a box at one: `mark.size`, `box.height`...
+            Some(NameRef::Native(n)) if n.starts_with("Box.") || n.starts_with("Mark.") => {
+                let base_v = self.value(cx, base);
+                let k = super::interp::mark_index(
+                    &base_v,
+                    if n.starts_with("Box.") { "Box" } else { "Mark" },
+                );
+                let mark = k
+                    .and_then(|k| usize::try_from(k).ok())
+                    .and_then(|k| self.shell.as_ref()?.marks.get(k).cloned());
+                let cx_ = mark.as_ref().map(|m| m.cx).unwrap_or_default();
+                match n.split_once('.').map_or("", |(_, f)| f) {
+                    "size" => Val::V(Value::Size(cx_.w, cx_.d)),
+                    "height" => Val::V(Value::Int(cx_.height)),
+                    "round" => Val::V(Value::Bool(cx_.round)),
+                    "floor" => Val::V(Value::Int(mark.as_ref().and_then(|m| m.floor).unwrap_or(0))),
+                    "side" => Val::V(Value::Text(
+                        mark.as_ref().map_or("front", |m| m.side).to_string(),
+                    )),
+                    "toward_front" => {
+                        Val::V(Value::Int(mark.as_ref().map_or(0, |m| m.toward_front)))
+                    }
+                    _ => self.unknown(e.span),
+                }
+            }
             // Runtime fields: `#lens.started`, `boss.health`; tests reading inner state.
             Some(NameRef::Native(_) | NameRef::State(..) | NameRef::Ref(..)) => {
                 match self.value(cx, base) {
@@ -635,6 +654,9 @@ impl<'a> Expander<'a> {
         if matches!(recv_val, Some(Value::Unknown(_))) {
             return self.unknown(e.span);
         }
+        if let Some(v) = self.shell_call(cx, &func, recv_val.as_ref(), &vals) {
+            return Val::V(v);
+        }
         // The component's own function, run at compile time when it can be (no state, no
         // runtime-only features, known arguments: docs/EXPANSION.md, Q7).
         if let FnRef::User(c, n) = &info.target
@@ -654,6 +676,72 @@ impl<'a> Expander<'a> {
             recv: recv_val.map(|v| Box::new(v.residual())),
             args: vals.into_iter().map(|(_, v)| v.residual()).collect(),
         })
+    }
+
+    /// An attachment asking its building's shell (docs/STRUCTURES.md, "Attachments"):
+    /// `shell.marks(name)`, `shell.mark(name)`, `box.at(mark)`, `mark.beside(name)`. A mark
+    /// is a `Native` value carrying its index in the shell's marks. Outside an attachment
+    /// the shell has no marks.
+    fn shell_call(
+        &mut self,
+        cx: &Cx<'_, 'a>,
+        func: &str,
+        recv: Option<&Value>,
+        vals: &[(String, Value)],
+    ) -> Option<Value> {
+        let mark = |k: usize| Value::Native {
+            func: "Mark".into(),
+            args: vec![("i".into(), Value::Int(k as i32))],
+        };
+        let arg = |name: &str| vals.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+        let marks: Vec<super::interp::ShellMark> = self
+            .shell
+            .as_ref()
+            .map(|s| s.marks.clone())
+            .unwrap_or_default();
+        match func {
+            "Shell.marks" | "Shell.mark" => {
+                let name = arg("name")?.to_text();
+                let found: Vec<usize> = (0..marks.len())
+                    .filter(|&k| marks[k].name == name)
+                    .collect();
+                if func == "Shell.marks" {
+                    return Some(Value::List(found.into_iter().map(mark).collect()));
+                }
+                if found.is_empty() {
+                    return Some(Value::None);
+                }
+                // One of them, seeded by the shell and the attachment's path.
+                let key = self.shell.as_ref().map_or(0, |s| s.key);
+                let mut r = crate::rng::Rng::new(key)
+                    .fork_path(cx.env.frame.path.segments())
+                    .fork(&name);
+                Some(mark(found[r.below(found.len() as u64) as usize]))
+            }
+            "Box.at" => {
+                let k = match arg("mark")? {
+                    Value::None => -1,
+                    v => super::interp::mark_index(v, "Mark")?,
+                };
+                Some(Value::Native {
+                    func: "Box".into(),
+                    args: vec![("i".into(), Value::Int(k))],
+                })
+            }
+            "Mark.beside" => {
+                let k = usize::try_from(super::interp::mark_index(recv?, "Mark")?).ok()?;
+                let me = marks.get(k)?;
+                let name = arg("name")?.to_text();
+                let within = match arg("within") {
+                    Some(Value::Int(n)) => *n,
+                    _ => 1,
+                };
+                Some(Value::Bool(
+                    marks.iter().any(|o| o.name == name && me.beside(o, within)),
+                ))
+            }
+            _ => None,
+        }
     }
 }
 

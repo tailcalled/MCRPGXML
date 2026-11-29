@@ -87,6 +87,86 @@ pub struct BuildBox {
     /// `box.footing`: columns filled from `(x, y, z)` down to the ground at realize, by
     /// `(x, z)`: the top y and the block.
     pub footings: BTreeMap<(i32, i32), (i32, String)>,
+    /// An attachment's `shell.claim`s: stretches of wall the shell keeps free of windows.
+    pub claims: Vec<Claim>,
+}
+
+/// A stretch of a building's wall an attachment claims (`shell.claim`): the shell plans no
+/// window there. In the building's frame.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Claim {
+    /// The wall cells.
+    pub cells: Vec<(i32, i32)>,
+    /// The heights claimed (inclusive), from the mark's level.
+    pub y0: i32,
+    pub y1: i32,
+}
+
+/// One of a building's marks, as an attachment's build sees it (docs/STRUCTURES.md,
+/// "Attachments"), in the building's frame.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ShellMark {
+    pub name: String,
+    /// The floor it belongs to (windows, doors, floor edges): 0 the ground floor, 1 the one
+    /// above, -1 a cellar.
+    pub floor: Option<i32>,
+    /// The cell just outside the mark, at its level: (0, 0, 0) of `box.at(mark)`.
+    pub origin: BoxPos,
+    /// Out of the building: `box.at(mark)` faces this way (its front, -z, points out).
+    pub dir: crate::structure::Dir,
+    pub cx: MarkCx,
+    /// Which wall of the building it is on (`front`, `back`, `left`, `right`; `top` for the
+    /// ridge, `all` for a floor's edge).
+    pub side: &'static str,
+    /// Along the mark (its +x), the way to the building's front: 1, -1, or 0 (a mark on the
+    /// front or back wall).
+    pub toward_front: i32,
+}
+
+impl ShellMark {
+    /// A position of `box.at(mark)` in the building's frame.
+    pub fn at(&self, (x, y, z): BoxPos) -> BoxPos {
+        let (rx, rz) = self.dir.cw().step();
+        let (bx, bz) = self.dir.opposite().step();
+        let (ox, oy, oz) = self.origin;
+        (ox + x * rx + z * bx, oy + y, oz + x * rz + z * bz)
+    }
+
+    /// The turn of blocks placed in `box.at(mark)`.
+    pub fn turn(&self) -> crate::world::Turn {
+        crate::world::Turn::facing(self.dir.name()).unwrap_or(crate::world::Turn::NONE)
+    }
+
+    /// Where along its wall it is (the coordinate that varies along it) and the wall's line.
+    fn along(&self) -> (i32, i32) {
+        let (x, _, z) = self.origin;
+        if self.dir.axis() == "z" {
+            (x, z)
+        } else {
+            (z, x)
+        }
+    }
+
+    /// Whether `other` is on the same wall and level, within `within` cells along it.
+    pub fn beside(&self, other: &ShellMark, within: i32) -> bool {
+        let (a, line) = self.along();
+        let (b, oline) = other.along();
+        self.dir == other.dir
+            && line == oline
+            && self.origin.1 == other.origin.1
+            && (a - b).abs() <= within
+            && self.origin != other.origin
+    }
+}
+
+/// The shell an attachment's build is run against: the marks it may ask for. Layout runs
+/// each attachment twice: first before the shell has windows (to collect its claims: no
+/// `window` marks yet, and nothing it places is kept), then with everything.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ShellCx {
+    pub marks: Vec<ShellMark>,
+    /// Seeds `shell.mark(name)`'s pick (with the attachment's path).
+    pub key: u64,
 }
 
 impl BuildBox {
@@ -173,28 +253,29 @@ impl<'a> Builder<'a> {
         inst: &Instance,
         initial: &dyn Fn(&Read) -> Option<Value>,
     ) -> (BuildBox, Vec<crate::syntax::diag::Diagnostic>) {
-        self.run_at(inst, initial, MarkCx::default())
+        self.run_in(inst, initial, None)
     }
 
-    /// [`Builder::run`] for an attachment at a mark: `box.size`, `box.height` and `box.round`
-    /// read `mark`.
-    pub fn run_at(
+    /// [`Builder::run`] for an attachment, against a building's `shell`: `shell.marks(...)`
+    /// gives its marks, and blocks placed through `box.at(mark)` land at them (everything
+    /// in the building's frame).
+    pub fn run_in(
         &mut self,
         inst: &Instance,
         initial: &dyn Fn(&Read) -> Option<Value>,
-        mark: MarkCx,
+        shell: Option<Rc<ShellCx>>,
     ) -> (BuildBox, Vec<crate::syntax::diag::Diagnostic>) {
         let before = self.ex.diags.len();
-        self.ex.mark = mark;
+        self.ex.shell = shell;
         let out = self.ex.run_build(inst, initial);
-        self.ex.mark = MarkCx::default();
+        self.ex.shell = None;
         let diags = self.ex.diags.split_off(before);
         (out, diags)
     }
 }
 
-/// The mark an attachment is built at (docs/STRUCTURES.md, "Attachments"): what `box.size`,
-/// `box.height` and `box.round` read. Outside an attachment: 1 x 1, height 4.
+/// A mark's extent (docs/STRUCTURES.md, "Attachments"): what `mark.size`, `mark.height` and
+/// `mark.round` (and `box.size`... of `box.at(mark)`) read. Outside one: 1 x 1, height 4.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MarkCx {
     /// Along the mark (a wall's length; 1 for a window or a door).
@@ -275,6 +356,21 @@ impl<'a> Expander<'a> {
             ret: None,
             gave_up: false,
         };
+        // The build's own params: the box (its whole frame) and, for an attachment, the shell.
+        for p in &f.params {
+            if let ast::TypeKind::Named(n) = &p.ty.kind {
+                let func = n.text();
+                if func == "Box" || func == "Shell" {
+                    run.scopes[0].push((
+                        p.name.name.clone(),
+                        Value::Native {
+                            func,
+                            args: Vec::new(),
+                        },
+                    ));
+                }
+            }
+        }
         self.block(&mut run, body);
         // Stair corners and fence/pane joins the game computes on placement but not on load
         // (only for properties the build left out).
@@ -822,7 +918,21 @@ impl<'a> Expander<'a> {
             }
         }
         let arg = |i: usize| by_param.get(&i).copied();
+        // Which box a `Box` call places into: the build's own, or one `box.at(mark)` gave.
+        let place = if func.starts_with("Box.") && matches!(run.mode, Mode::Build { .. }) {
+            match self.place_of(run, callee) {
+                Some(p) => p,
+                None => return Flow::Abort,
+            }
+        } else {
+            Place::Own
+        };
+        if matches!(place, Place::Nowhere) {
+            // `box.at(none)`: a mark the building doesn't have; nothing is placed.
+            return Flow::Next;
+        }
         match func.as_str() {
+            "Shell.claim" if matches!(run.mode, Mode::Build { .. }) => self.claim(run, e, &arg),
             "Box.set" | "Box.clear" | "Box.mark" if matches!(run.mode, Mode::Build { .. }) => {
                 // Box.set(x, y, z, block); Box.clear(x, y, z); Box.mark(name, x, y, z).
                 let first = usize::from(func == "Box.mark");
@@ -846,7 +956,7 @@ impl<'a> Expander<'a> {
                     }
                     *slot = n;
                 }
-                let pos = (xyz[0], xyz[1], xyz[2]);
+                let pos = place.pos((xyz[0], xyz[1], xyz[2]));
                 match func.as_str() {
                     "Box.set" => {
                         let Some(a) = arg(3) else {
@@ -868,7 +978,7 @@ impl<'a> Expander<'a> {
                             return Flow::Abort;
                         };
                         let block = match shaped(&block, facing.as_deref(), None) {
-                            Ok(b) => b,
+                            Ok(b) => place.block(b),
                             Err(m) => {
                                 self.error(e.span, m);
                                 return Flow::Abort;
@@ -932,13 +1042,78 @@ impl<'a> Expander<'a> {
             | "Box.footing"
                 if matches!(run.mode, Mode::Build { .. }) =>
             {
-                self.box_helper(run, e, &func, &arg)
+                self.box_helper(run, e, &func, &arg, &place)
             }
             _ => match self.run_eval(run, e) {
                 Some(_) => Flow::Next,
                 None => Flow::Abort,
             },
         }
+    }
+
+    /// The box a `Box` call's receiver is: the build's own (`box`), one at a shell mark
+    /// (`box.at(mark)`), or nowhere (`box.at(none)`). `None`: an error was reported.
+    fn place_of(&mut self, run: &mut Run<'a, '_>, callee: &'a Expr) -> Option<Place> {
+        let ExprKind::Member(base, _) = &callee.kind else {
+            return Some(Place::Own);
+        };
+        let v = self.run_eval(run, base)?;
+        Some(match mark_index(&v, "Box") {
+            None => Place::Own,
+            Some(k) if k < 0 => Place::Nowhere,
+            Some(k) => match self.shell.as_ref().and_then(|s| s.marks.get(k as usize)) {
+                Some(m) => Place::At(Box::new(m.clone())),
+                None => Place::Nowhere,
+            },
+        })
+    }
+
+    /// `shell.claim(mark, from, to, height)`: the wall behind `mark` from `from` to `to`
+    /// (along it, in `box.at(mark)`'s x) and `height` blocks up from the mark's level is kept
+    /// free of windows.
+    fn claim(
+        &mut self,
+        run: &mut Run<'a, '_>,
+        e: &'a Expr,
+        arg: &dyn Fn(usize) -> Option<&'a Expr>,
+    ) -> Flow {
+        let Some(m) = arg(0).and_then(|a| self.run_eval(run, a)) else {
+            return Flow::Abort;
+        };
+        let mut ints = [0i32; 3];
+        for (i, slot) in ints.iter_mut().enumerate() {
+            *slot = match arg(i + 1) {
+                Some(a) => match self.eval_int(run, a, "a claim's extent") {
+                    Some(n) => n,
+                    None => return Flow::Abort,
+                },
+                None => 99,
+            };
+        }
+        let [from, to, height] = ints;
+        let Some(mark) = mark_index(&m, "Mark").and_then(|k| {
+            self.shell
+                .as_ref()?
+                .marks
+                .get(usize::try_from(k).ok()?)
+                .cloned()
+        }) else {
+            // Not a mark of this shell (a build run outside a building): nothing to claim.
+            let _ = e;
+            return Flow::Next;
+        };
+        let cells = (from.min(to)..=from.max(to))
+            .map(|x| {
+                let (cx, _, cz) = mark.at((x, 0, 1));
+                (cx, cz)
+            })
+            .collect();
+        run.out.claims.push(Claim {
+            cells,
+            y0: mark.origin.1,
+            y1: mark.origin.1 + height.max(1) - 1,
+        });
+        Flow::Next
     }
 
     /// The building helpers: `box.fill`, `box.wall`, `box.roof`, `box.door`, `box.window`
@@ -950,6 +1125,7 @@ impl<'a> Expander<'a> {
         e: &'a Expr,
         func: &str,
         arg: &dyn Fn(usize) -> Option<&'a Expr>,
+        place: &Place,
     ) -> Flow {
         use crate::structure::{self, Dir, brush};
         let int = |me: &mut Self, run: &mut Run<'a, '_>, i: usize| -> Option<i32> {
@@ -1094,11 +1270,13 @@ impl<'a> Expander<'a> {
                     for (k, chunk) in chunks.into_iter().enumerate() {
                         let q = (p.0, p.1 + n - 1 - k as i32, p.2);
                         b.set(q, format!("{wood}_wall_sign[facing=north]"));
-                        run.out.signs.insert(q, chunk.to_vec());
+                        run.out.signs.insert(place.pos(q), chunk.to_vec());
                     }
                 } else {
                     b.set(p, format!("{wood}_sign[rotation=8]"));
-                    run.out.signs.insert(p, structure::shell::sign_lines(&text));
+                    run.out
+                        .signs
+                        .insert(place.pos(p), structure::shell::sign_lines(&text));
                 }
             }
             "Box.footing" => {
@@ -1107,13 +1285,17 @@ impl<'a> Expander<'a> {
                 };
                 let p = (ints[0], ints[1], ints[2]);
                 b.set(p, block.clone());
-                run.out.footings.insert((p.0, p.2), (p.1, block));
+                let q = place.pos(p);
+                run.out
+                    .footings
+                    .insert((q.0, q.2), (q.1, place.block(block)));
             }
             _ => {
                 b.set((ints[0], ints[1], ints[2]), style.glass.clone());
             }
         }
         for (p, block) in b.map {
+            let (p, block) = (place.pos(p), place.block(block));
             if run.out.blocks.len() >= MAX_BLOCKS && !run.out.blocks.contains_key(&p) {
                 self.error(
                     e.span,
@@ -1243,5 +1425,52 @@ pub fn resolve_initial(v: &Value, initial: &dyn Fn(&Read) -> Option<Value>) -> V
         Value::Runtime(r) => r.eval(initial).unwrap_or_else(|| v.clone()),
         Value::List(xs) => Value::List(xs.iter().map(|x| resolve_initial(x, initial)).collect()),
         v => v.clone(),
+    }
+}
+
+/// Where a `Box` call places its blocks.
+enum Place {
+    /// The build's own box (for an attachment: the building's frame).
+    Own,
+    /// `box.at(mark)`: turned to face out of the mark, (0, 0, 0) the cell just outside it.
+    At(Box<ShellMark>),
+    /// `box.at(none)`: a mark the building doesn't have; nothing is placed.
+    Nowhere,
+}
+
+impl Place {
+    fn pos(&self, p: BoxPos) -> BoxPos {
+        match self {
+            Place::At(m) => m.at(p),
+            _ => p,
+        }
+    }
+
+    /// A block turned with the box it is placed in.
+    fn block(&self, b: String) -> String {
+        let Place::At(m) = self else {
+            return b;
+        };
+        match crate::world::BlockState::parse(&b) {
+            Ok(s) => {
+                let s = crate::version::block_states::rotate(&s, m.turn()).to_string();
+                s.strip_prefix("minecraft:")
+                    .map(str::to_string)
+                    .unwrap_or(s)
+            }
+            Err(_) => b,
+        }
+    }
+}
+
+/// The index a `Mark` value (`func` "Mark") or a box at a mark (`func` "Box") carries:
+/// `None` for the build's own box (or another value), negative for `box.at(none)`.
+pub(super) fn mark_index(v: &Value, func: &str) -> Option<i32> {
+    match v {
+        Value::Native { func: f, args } if f == func => args.iter().find_map(|(n, v)| match v {
+            Value::Int(k) if n == "i" => Some(*k),
+            _ => None,
+        }),
+        _ => None,
     }
 }

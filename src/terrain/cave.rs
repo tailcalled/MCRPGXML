@@ -273,11 +273,15 @@ pub fn plan<T: Copy>(
         }
     }
 
-    // Side passages: from the middle of each side area's road straight to what it leads off,
-    // then along its road.
+    // Side passages: from where each side path (an area inside the underground one) comes
+    // nearest the route straight to what it leads off, then along the path.
     for u in unders {
         for road in &u.side_roads {
-            let Some(&(mx, mz)) = road.get(road.len() / 2) else {
+            let near = |&&(x, z): &&(i32, i32)| {
+                let rz = route.iter().find(|r| r.0 == x).map_or(z, |r| r.1);
+                ((z - rz).abs(), x, z)
+            };
+            let Some(&(mx, mz)) = road.iter().min_by_key(near) else {
                 continue;
             };
             let floor = surface_at(mx);
@@ -311,9 +315,12 @@ pub fn plan<T: Copy>(
                     }
                 }
             }
+            // Three wide whichever way the path winds.
             for &(x, z) in road {
-                for dz in -1..=1 {
-                    let t = floor + 4 - i32::from(dz != 0 && noise::unit(k_roof, x, z + dz) < 0.4);
+                for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+                    let edge = dx != 0 || dz != 0;
+                    let t =
+                        floor + 4 - i32::from(edge && noise::unit(k_roof, x + dx, z + dz) < 0.4);
                     let c = Cell {
                         floor,
                         top: t,
@@ -321,7 +328,7 @@ pub fn plan<T: Copy>(
                         road: false,
                         slab: false,
                     };
-                    carve(&mut caves.cells, x, z + dz, c, false);
+                    carve(&mut caves.cells, x + dx, z + dz, c, false);
                 }
             }
         }

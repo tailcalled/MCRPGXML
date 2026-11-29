@@ -76,8 +76,14 @@ fn disjoint(a: &Rect, b: &Rect) -> bool {
 
 /// Checks a plan's floors: rooms inside the walls and apart, every room reachable from the
 /// entrance through doors (ground floor) or from the stairs (upper floors), and a flight or
-/// ladder up to every floor, standing in rooms on both.
+/// ladder up to every floor, standing in rooms on both ([`check_stairs`]).
 fn check_plan(plan: &Plan) {
+    check_rooms(plan);
+    check_stairs(plan);
+}
+
+/// [`check_plan`] without the stairs (a building with `stairs="none"`).
+fn check_rooms(plan: &Plan) {
     assert!(!plan.floors.is_empty());
     for (i, fp) in plan.floors.iter().enumerate() {
         for (k, r) in fp.rooms.iter().enumerate() {
@@ -147,7 +153,10 @@ fn check_plan(plan: &Plan) {
             }
         }
     }
-    // Stairs to every floor (and the attic).
+}
+
+/// A flight or ladder up to every floor (and the attic), standing in rooms on both.
+fn check_stairs(plan: &Plan) {
     let levels = plan.floors.len() + usize::from(plan.attic.is_some());
     assert_eq!(plan.stairs.len(), levels - 1);
     for (i, st) in plan.stairs.iter().enumerate() {
@@ -519,12 +528,14 @@ fn walk_stairs(plan: &Plan, b: &crate::structure::Blocks, what: &str) {
             }
             let (ax, az) = st.approach;
             assert!(solid((ax, y0 - 1, az)), "{at}: floor under the approach");
-            for y in y0..y0 + 2 {
+            // Three blocks over the approach: the first step steps up from it.
+            for y in y0..y0 + 3 {
                 assert!(!solid((ax, y, az)), "{at}: headroom at the approach");
             }
             let mut prev = st.approach;
             let mut surface = 0;
-            for (&c, (h, dir)) in st.steps.iter().zip(st.rises()) {
+            let rises = st.rises();
+            for (k, (&c, &(h, dir))) in st.steps.iter().zip(&rises).enumerate() {
                 let m = Dir::of_step(c.0 - prev.0, c.1 - prev.1).expect("next to the last");
                 let y = y0 + h - 1;
                 match dir {
@@ -549,7 +560,10 @@ fn walk_stairs(plan: &Plan, b: &crate::structure::Blocks, what: &str) {
                         assert!(solid((c.0, y, c.1)), "{at}: the landing at {c:?} is solid");
                     }
                 }
-                for yy in y + 1..y + 3 {
+                // Two free blocks over every step and landing, a third where the next cell
+                // steps up (the head rises before the feet move on).
+                let up_next = rises.get(k + 1).is_some_and(|r| r.1.is_some());
+                for yy in y + 1..y + if up_next { 4 } else { 3 } {
                     assert!(!solid((c.0, yy, c.1)), "{at}: headroom over {c:?} at {yy}");
                 }
                 surface = h;
@@ -700,8 +714,16 @@ fn wings_share_a_wall_and_a_door() {
             let chapel = plan_of(l, "chapel");
             assert_eq!(chapel.wings.len(), 1, "the tower");
             let tower = &chapel.wings[0];
-            check_plan(tower);
+            // `stairs="none"`: real floors under its own roof, but no way up.
+            check_rooms(tower);
+            assert!(tower.stairs.is_empty(), "the tower isn't climbable");
             assert!(tower.floors.len() >= 3);
+            // Centred on the nave's front wall exactly (its width made the wall's parity).
+            assert_eq!(
+                tower.body.x0 + tower.body.x1,
+                chapel.body.x0 + chapel.body.x1,
+                "the tower is centred"
+            );
             // The tower stands in front, sharing the nave's front wall, and is the way in.
             assert!(tower.body.z0 < chapel.body.z0);
             let shared: Vec<_> = chapel.floors[0]
@@ -742,6 +764,52 @@ fn cellars_attics_and_stilts() {
     });
 }
 
+/// The woodshed (user play-test): flush against a side wall, open towards the building's
+/// front (-z) and closed at the back, whichever side it is on, and no window on the ground
+/// floor's wall behind it (it claims that stretch before the shell plans its windows).
+#[test]
+fn a_woodshed_is_flush_faces_the_front_and_claims_its_wall() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <building size={9x7}><floor><room door=\"street\"/></floor><roof/>\
+        <window_sill odds={1.0}/><woodshed/></building>\
+        <building size={10x8}><floor><room door=\"street\"/></floor><roof/>\
+        <window_sill odds={1.0}/><woodshed/></building>\
+        </area></map> }";
+    let mut sides = BTreeSet::new();
+    for seed in 0..6 {
+        with_layout(src, seed, &FlatGround, |l| {
+            for (_, plan) in shells(l) {
+                let shed = &plan.attached[1];
+                let b = plan.body;
+                let west = shed.blocks.iter().any(|((x, _, _), _)| *x < b.x0);
+                sides.insert(west);
+                let next_to_wall = if west { b.x0 - 1 } else { b.x1 + 1 };
+                let row: BTreeMap<i32, &str> = shed
+                    .blocks
+                    .iter()
+                    .filter(|((x, y, _), _)| *x == next_to_wall && *y == 1)
+                    .map(|((_, _, z), bl)| (*z, bl.as_str()))
+                    .collect();
+                assert!(row.len() >= 3, "flush against the wall: {row:?}");
+                let (front, back) = (
+                    row.first_key_value().unwrap(),
+                    row.last_key_value().unwrap(),
+                );
+                assert_eq!(*front.1, "air", "open at the front end: {row:?}");
+                assert_ne!(*back.1, "air", "closed at the back end: {row:?}");
+                let wall_x = if west { b.x0 } else { b.x1 };
+                assert!(
+                    !plan.windows.iter().any(|w| w.floor == plan.cellars
+                        && w.x == wall_x
+                        && (*front.0..=*back.0).contains(&w.z)),
+                    "no window behind the woodshed"
+                );
+            }
+        });
+    }
+    assert_eq!(sides.len(), 2, "woodsheds on both sides were checked");
+}
+
 #[test]
 fn attachments_stand_at_every_mark() {
     with_layout(V2, 2, &FlatGround, |l| {
@@ -749,11 +817,12 @@ fn attachments_stand_at_every_mark() {
             .into_iter()
             .find(|(p, _)| p.path.to_string().ends_with("area/building/shell"))
             .expect("the plain building");
-        // A sill under every window (odds 1), a chimney, a woodshed.
-        let sills = plan
-            .attached
+        // A sill under every window (odds 1), a chimney, a woodshed: one attachment each.
+        assert_eq!(plan.attached.len(), 3);
+        let sills = plan.attached[0]
+            .blocks
             .iter()
-            .filter(|a| a.blocks.iter().any(|(_, b)| b.contains("half=top")))
+            .filter(|(_, b)| b.contains("half=top"))
             .count();
         assert!(!plan.windows.is_empty());
         assert_eq!(sills, plan.windows.len(), "one sill per window");

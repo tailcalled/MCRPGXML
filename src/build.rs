@@ -41,20 +41,29 @@ pub struct Builds {
     pub bags: Option<Bags>,
 }
 
-/// Runs attachments' builds during layout, at their marks (`box.size`, `box.height`...),
-/// drawing on from the build stage's bags.
+/// Runs attachments' builds during layout, against their building's shell (its marks),
+/// drawing on from the build stage's bags. A `dry` run (to collect its claims before the
+/// shell has windows) leaves the bags as they were.
 pub fn attachment_builder<'a>(
     checked: &'a Checked,
     builds: &Builds,
     initial: &'a Initial,
 ) -> impl FnMut(
     &Instance,
-    crate::expand::interp::MarkCx,
+    &std::rc::Rc<crate::expand::interp::ShellCx>,
+    bool,
 ) -> (crate::expand::interp::BuildBox, Vec<Diagnostic>)
 + 'a {
     let bags = builds.bags.clone().unwrap_or_else(|| Bags::new(checked, 0));
     let mut builder = Builder::with_bags(checked, bags);
-    move |inst, mark| builder.run_at(inst, &|r: &Read| initial.lookup(r), mark)
+    move |inst, shell, dry| {
+        let before = dry.then(|| builder.snapshot());
+        let out = builder.run_in(inst, &|r: &Read| initial.lookup(r), Some(shell.clone()));
+        if let Some(b) = before {
+            builder.restore(b);
+        }
+        out
+    }
 }
 
 impl Builds {

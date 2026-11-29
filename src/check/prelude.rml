@@ -32,6 +32,8 @@ native type Party;      // everyone (party.*), or a group of players (party.near
 native type Player;     // the player who caused the current event
 native type Camera;     // cutscene camera
 native type Box;        // a component's own build box (fn build(box: Box))
+native type Shell;      // a building's shell, to an attachment (fn build(box: Box, shell: Shell))
+native type Mark;       // one of a shell's marks (a window, a wall, the ridge...)
 native type Effect;     // a mob effect instance: effect("speed", level: 1)
 native type Sim;        // the test simulator (tests only)
 native type SimPlayer;  // a simulated player (tests only)
@@ -50,7 +52,8 @@ enum Cave { natural, worked }
 // Buildings (docs/STRUCTURES.md).
 enum Roof { gable, steep, hip, shed, flat, cone, open }
 enum Outline { rect, round }
-enum Stairs { auto, flight, spiral, ladder }
+// How a building's floors are climbed; `none`: no way up (a tower with nothing up there).
+enum Stairs { auto, flight, spiral, ladder, none }
 enum Enclosure { open, palisade, fence, wall }
 // The sixteen dye colours (beds, candles, wool, carpets, glass).
 enum Color { white, orange, magenta, light_blue, yellow, lime, pink, gray, light_gray, cyan,
@@ -137,10 +140,12 @@ native component roof(kind: Roof = Roof.gable, overhang: int = 1,
 native component stilts(height: int = 3, children: [Building]) -> Building;
 // <group> is transparent: its children are checked against what the parent
 // expects, and it takes the parent's kind. (Handled by the checker; this gives the params.)
-native component group(children: [Element] = []) -> Element;
+// `size` with `layout="anchor"`: a fixed space (a cart's bed); what doesn't fit is an error.
+native component group(size: Size? = none, children: [Element] = []) -> Element;
 // One story of a building, split into its rooms; `below`: a cellar, under the ground floor
-// (several stack downwards); `open_sides`: posts and a rail instead of walls (a lamp room).
-native component floor(below: bool = false, open_sides: bool = false,
+// (several stack downwards); `open_sides`: posts and a rail instead of walls (a lamp room);
+// `stairs="none"`: no stairs up to it from the floor below.
+native component floor(below: bool = false, open_sides: bool = false, stairs: Stairs = Stairs.auto,
                        children: [Room | Prop] = []) -> Floor;
 native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
 native component spawner(count: int = 1, respawn: duration? = none, leash: int? = none,
@@ -277,12 +282,38 @@ native fn Box.window(x: int, y: int, z: int);
 native fn Box.sign(x: int, y: int, z: int, text: text, wall: bool = false);
 // From (x, y, z) down to the ground, at realize: posts, plinths and props on uneven ground.
 native fn Box.footing(x: int, y: int, z: int, block: Block);
-// An attachment's mark (docs/STRUCTURES.md, "Attachments"): `size.w` along the mark (a wall's
-// length; 1 for a window or a door), `size.d` across it (a floor edge: the building's depth),
-// `height` up to the eaves above it, `round` for a round building's floor edge. Outside an
-// attachment: the build's own size is unknown, so 1 x 1, height 4.
+// A box at a shell's mark (`box.at(mark)`): the mark's `size`, `height`, `round`, `floor`,
+// `side` and `toward_front` (below).
+// The build's own box: its size is unknown, so 1 x 1, height 4.
 native let Box.height: int;
 native let Box.round: bool;
+native let Box.floor: int;
+native let Box.side: text;
+native let Box.toward_front: int;
+// An attachment (docs/STRUCTURES.md, "Attachments") is a component whose build takes the
+// building's shell, `fn build(box: Box, shell: Shell)`, and asks it for marks: every one of a
+// name (`shell.marks("window")`) or one picked per building (`shell.mark("gable")`, `none`
+// if the building has none). `box.at(mark)` is a box facing out of the mark ((0, 0, 0) the
+// cell just outside it, the wall behind at +z); a box at `none` places nothing.
+// `shell.claim(mark, from, to, height)` keeps the wall behind the mark free of windows from
+// `from` to `to` along it (the box's x), `height` blocks up.
+native fn Shell.marks(name: text) -> [Mark];
+native fn Shell.mark(name: text) -> Mark?;
+native fn Shell.claim(mark: Mark?, from: int, to: int, height: int = 99);
+native fn Box.at(mark: Mark?) -> Box;
+// A mark: `size.w` along it (a wall's length; 1 for a window or a door), `size.d` across it
+// (a floor edge: the building's depth), `height` up to the eaves above it, `round` for a
+// round building's floor edge; its `floor` (0 the ground floor), the `side` of the building
+// it is on (front, back, left, right; top for the ridge), `toward_front` (1 or -1: which way
+// along it, in x, the building's front is; 0 on the front or back wall), and whether a mark
+// called `name` is `beside` it on the same wall, within `within` cells.
+native let Mark.size: Size;
+native let Mark.height: int;
+native let Mark.round: bool;
+native let Mark.floor: int;
+native let Mark.side: text;
+native let Mark.toward_front: int;
+native fn Mark.beside(name: text, within: int = 1) -> bool;
 native let Size.w: int;
 native let Size.d: int;
 

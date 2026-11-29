@@ -346,6 +346,7 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
             item,
         });
     }
+    join_side_paths(m, &mut kids, &road_at, (len, width));
     marks::place(
         m,
         inst,
@@ -390,6 +391,278 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         at_owner: None,
         defaults: None,
     }
+}
+
+/// Blocks of path before the first thing along a side path.
+const LEAD: i32 = 5;
+/// Free blocks between a side path and the things beside it.
+const PATH_GAP: i32 = 1;
+/// The largest sideways swing of a side path.
+const PATH_SWING: f64 = 5.0;
+
+/// An `<area>` inside another area (or inside a site along a route): a **side path**, a
+/// short winding path heading away from the road it leads off, with its children along it
+/// (docs/LAYOUT.md, "Side paths"). Written facing forward like everything else: the path
+/// starts at the front edge (z = 0, which the parent turns to face its road) and winds on
+/// towards +z. The last child stands at its end (where it leads); the ones before it stand
+/// beside it, alternating sides and facing it, unless they say `side` (`center`: on it).
+/// Underground everything stands on the path (a passage runs through it). `length` is the
+/// least length of the path. The path's cells are the item's `road` (so it turns with it);
+/// the parent joins it to its own road and draws it ([`join_side_paths`]).
+pub(super) fn side_path<'t>(
+    m: &mut Measurer<'_>,
+    inst: &'t Instance,
+    kids: Vec<Item<'t>>,
+) -> Item<'t> {
+    let under = m.underground;
+    let (kids, at_marks) = marks::split(m, inst, kids, &spots::MIDDLE, None);
+    let mut rng = m.rng.fork_path(inst.path.segments()).fork("side path");
+    let n = kids.len();
+    // Where each thing goes: -1 left of the path (lower x), 1 right, 0 on it; the last at
+    // its end.
+    let mut next = if rng.chance(0.5) { -1 } else { 1 };
+    let mut placed: Vec<(i32, Item<'t>)> = Vec::with_capacity(n);
+    for (i, k) in kids.into_iter().enumerate() {
+        let side = match m.placement(&k, "side").as_deref() {
+            Some("left") => -1,
+            Some("right") => 1,
+            Some("center" | "across") => 0,
+            _ if under || i + 1 == n => 0,
+            _ => {
+                next = -next;
+                -next
+            }
+        };
+        // Facing the path: from its left a quarter turn clockwise (front east), from its
+        // right anticlockwise; on it, back towards the road it leads off.
+        let auto = match side {
+            -1 => Turn::CW,
+            1 => Turn::CCW,
+            _ => Turn::NONE,
+        };
+        let t = m.facing(&k, auto);
+        placed.push((side, k.turned(t)));
+    }
+    // Along the path (z): each thing beside it after the one before; on it, the path runs
+    // through it; the last thing ends it.
+    let mut z = LEAD;
+    let mut zs = Vec::with_capacity(n);
+    for (i, (side, item)) in placed.iter().enumerate() {
+        zs.push(z);
+        let end = i + 1 == n && *side == 0;
+        z += item.size.d + if end { 0 } else { ALONG_GAP };
+    }
+    let want = m.attrs.int(inst, "length").unwrap_or(0).max(0);
+    let mut len = z.max(want).max(LEAD + 2);
+    // The last thing on the path: the path ends at it (a longer `length` pushes it on).
+    if let Some((0, item)) = placed.last() {
+        let i = placed.len() - 1;
+        let shift = len - (zs[i] + item.size.d);
+        zs[i] += shift.max(0);
+        len = len.max(zs[i] + 1);
+    }
+    let path_end = match placed.last() {
+        Some((0, _)) => zs[placed.len() - 1],
+        _ => len,
+    };
+    // The path's centre line: a meander through control points every 6 to 10 blocks,
+    // turning at most one block sideways per block along.
+    let mut ctrl = Vec::new();
+    let mut at = 0;
+    while at <= path_end + 12 {
+        ctrl.push((at, rng.range_f64(-PATH_SWING, PATH_SWING)));
+        at += rng.range_i32(6, 10);
+    }
+    ctrl[0].1 = 0.0;
+    let mut xs: Vec<i32> = Vec::with_capacity(path_end.max(1) as usize + 1);
+    let mut k = 0;
+    for zz in 0..=path_end {
+        while k + 2 < ctrl.len() && ctrl[k + 1].0 <= zz {
+            k += 1;
+        }
+        let ((z0, a), (z1, b)) = (ctrl[k], ctrl[k + 1]);
+        let f = (f64::from(zz - z0) / f64::from((z1 - z0).max(1))).clamp(0.0, 1.0);
+        let s = f * f * (3.0 - 2.0 * f);
+        let mut x = (a + (b - a) * s).round() as i32;
+        if let Some(&p) = xs.last() {
+            x = x.clamp(p - 1, p + 1);
+        }
+        xs.push(x);
+    }
+    let x_at = |zz: i32| xs[zz.clamp(0, path_end) as usize];
+    // Each thing's corner, relative to the path's start.
+    let mut corners = Vec::with_capacity(n);
+    for (i, (side, item)) in placed.iter().enumerate() {
+        let (w, d) = (item.size.w, item.size.d);
+        let z0 = zs[i];
+        let span = (z0..z0 + d).map(x_at);
+        let x = match side {
+            -1 => span.min().unwrap_or(0) - PATH_GAP - w,
+            1 => span.max().unwrap_or(0) + 1 + PATH_GAP + 1,
+            _ => x_at(z0) - w / 2,
+        };
+        corners.push((x, z0));
+    }
+    // The path's cells: the centre line, joined where it steps sideways, and a second
+    // block beside it here and there, so it isn't a ruled line.
+    let mut cells: Vec<(i32, i32)> = Vec::new();
+    for zz in 0..=path_end {
+        let x = x_at(zz);
+        if zz > 0 && x_at(zz - 1) != x {
+            cells.push((x_at(zz - 1), zz));
+        }
+        cells.push((x, zz));
+        if rng.chance(0.45) {
+            cells.push((x + 1, zz));
+        }
+    }
+    // Into the footprint: a block of margin round everything.
+    let lo = cells
+        .iter()
+        .map(|c| c.0)
+        .chain(corners.iter().map(|c| c.0))
+        .min()
+        .unwrap_or(0)
+        - 1;
+    let mut out: Vec<Kid<'t>> = Vec::with_capacity(n);
+    for ((_, item), (x, z)) in placed.into_iter().zip(corners) {
+        out.push(Kid {
+            dx: x - lo,
+            dy: 0,
+            dz: z,
+            item,
+        });
+    }
+    let before = out.first().map(|k| (k.dx, k.dz));
+    marks::place(m, inst, &mut out, at_marks, &spots::MIDDLE, None);
+    // Placing things at marks may shift everything (none at a negative offset): the path too.
+    let (sx, sz) = match (before, out.first()) {
+        (Some((x, z)), Some(k)) => (k.dx - x, k.dz - z),
+        _ => (0, 0),
+    };
+    let road: Vec<(i32, i32)> = cells.iter().map(|&(x, z)| (x - lo + sx, z + sz)).collect();
+    let points = spots::points(m, &out, vec![spots::middle(&out)]);
+    spots::face(m, inst, &mut out, &spots::MIDDLE, &points, None);
+    let (s, y0) = bounds_of(&out);
+    let w = road
+        .iter()
+        .map(|c| c.0 + 2)
+        .chain(out.iter().map(|k| k.dx + k.item.size.w + 1))
+        .max()
+        .unwrap_or(1)
+        .max(s.w);
+    let d = road
+        .iter()
+        .map(|c| c.1 + 1)
+        .chain(out.iter().map(|k| k.dz + k.item.size.d))
+        .max()
+        .unwrap_or(1)
+        .max(s.d);
+    Item {
+        inst,
+        path: inst.path.clone(),
+        thing: Thing::Area,
+        size: Size3 { w, h: s.h, d },
+        y0: if out.is_empty() { 0 } else { y0 },
+        stand_in: out.iter().any(|k| k.item.stand_in),
+        kids: out,
+        road_z: None,
+        road,
+        turn: Turn::NONE,
+        loose: false,
+        at_owner: None,
+        defaults: None,
+    }
+}
+
+/// Joins the side paths among an area's children (`kids`, placed) to its road (`road_at`):
+/// from each path's cell nearest the road straight across to it, and draws the path and the
+/// join on the ground, in the side path's palette (a [`Thing::Paving`] in the area).
+/// Underground the tunnel's carving makes the passage instead.
+fn join_side_paths<'t>(
+    m: &Measurer<'_>,
+    kids: &mut Vec<Kid<'t>>,
+    road_at: &dyn Fn(i32) -> i32,
+    (len, width): (i32, i32),
+) {
+    let mut pavings = Vec::new();
+    for k in kids.iter() {
+        let Some(sp) = side_path_of(&k.item) else {
+            continue;
+        };
+        if m.underground {
+            continue;
+        }
+        let cells: Vec<(i32, i32)> = item_road(&k.item)
+            .into_iter()
+            .map(|(x, z)| (x + k.dx, z + k.dz))
+            .collect();
+        let Some(&(sx, sz)) = cells
+            .iter()
+            .min_by_key(|&&(x, z)| ((z - road_at(x)).abs(), x, z))
+        else {
+            continue;
+        };
+        let mut streets = cells.clone();
+        let rz = road_at(sx);
+        let dir = (rz - sz).signum();
+        let mut z = sz;
+        for _ in 0..width.max(1) {
+            if (z - rz).abs() <= ROAD_HALF {
+                break;
+            }
+            streets.push((sx, z));
+            z += dir;
+        }
+        streets.retain(|&(x, z)| (0..len).contains(&x) && (0..width).contains(&z));
+        streets.sort_unstable();
+        streets.dedup();
+        pavings.push(Kid {
+            dx: 0,
+            dy: 0,
+            dz: 0,
+            item: Item {
+                inst: sp,
+                path: sp.path.child("path"),
+                thing: Thing::Paving(std::rc::Rc::new(crate::structure::paving::Paving {
+                    size: (len, width),
+                    streets,
+                    enclosure: crate::structure::paving::Enclosure::None,
+                    ring: Vec::new(),
+                })),
+                size: Size3 {
+                    w: len,
+                    h: 3,
+                    d: width,
+                },
+                y0: -1,
+                kids: Vec::new(),
+                road_z: None,
+                road: Vec::new(),
+                stand_in: false,
+                turn: Turn::NONE,
+                loose: false,
+                at_owner: None,
+                defaults: None,
+            },
+        });
+    }
+    kids.extend(pavings);
+}
+
+/// The side path an item is (looking through wrappers): its `<area>` instance.
+fn side_path_of<'t>(item: &Item<'t>) -> Option<&'t Instance> {
+    let mut it = item;
+    for _ in 0..64 {
+        if it.thing == Thing::Area && it.road_z.is_none() && !it.road.is_empty() {
+            return Some(it.inst);
+        }
+        match it.kids.as_slice() {
+            [k] => it = &k.item,
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Whether an area is `underground` (its road runs through a tunnel in the mountain).

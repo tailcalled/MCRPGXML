@@ -545,6 +545,12 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         &surface_sites,
         seed,
     );
+    // Paths (streets, side paths) are kept clear like the sites: plants and trees keep off.
+    for &(x, z) in &sk.paths {
+        if let Some(i) = occupied.idx(x, z) {
+            occupied.v[i] = true;
+        }
+    }
     // What stands inside a mountain stands on its carved floor.
     for s in sites.iter().filter(|s| s.room.is_some()) {
         let c = (s.min.0 + s.max.0) / 2;

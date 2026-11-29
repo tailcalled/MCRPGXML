@@ -193,16 +193,29 @@ impl Stair {
 
     /// The cells of the floor above that are open: there people's heads would reach the
     /// slab (`story` is the floor-to-floor height; the last step stands in the slab itself).
+    /// Someone standing on a cell needs two free blocks over its surface, and a third where
+    /// the next cell steps up (stepping up lifts the head before the feet move on), so the
+    /// floor above opens over every cell whose headroom reaches its slab.
     pub fn holes(&self, story: i32) -> Vec<(i32, i32)> {
         match self.kind {
             StairKind::Ladder => self.steps.clone(),
-            StairKind::Flight => self
-                .steps
-                .iter()
-                .zip(self.rises())
-                .filter(|(_, (h, _))| *h >= story - 2 && *h < story)
-                .map(|(c, _)| *c)
-                .collect(),
+            StairKind::Flight => {
+                let rises = self.rises();
+                let mut out = Vec::new();
+                // The approach (surface 0) steps up onto the first step.
+                if 3 >= story {
+                    out.push(self.approach);
+                }
+                for (k, &c) in self.steps.iter().enumerate() {
+                    let h = rises[k].0;
+                    let up_next = rises.get(k + 1).is_some_and(|r| r.1.is_some());
+                    let need = if up_next { 3 } else { 2 };
+                    if h < story && h + need >= story {
+                        out.push(c);
+                    }
+                }
+                out
+            }
         }
     }
 }

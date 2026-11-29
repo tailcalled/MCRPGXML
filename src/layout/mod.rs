@@ -199,9 +199,10 @@ impl<'t> Item<'t> {
     }
 
     /// Whether layout may turn it: anything except an area or what wraps one (an area's road
-    /// always runs east, along the route).
+    /// always runs east, along the route). A side path (`route::side_path`) turns: it heads
+    /// away from the road it leads off.
     pub fn can_turn(&self) -> bool {
-        self.road_z.is_none() && route::item_road(self).is_empty()
+        self.road_z.is_none()
     }
 
     /// The item turned by `t` in its own footprint: the footprint (w and d swap on odd
@@ -230,6 +231,10 @@ impl<'t> Item<'t> {
                 }
             })
             .collect();
+        // A side path's road turns with it.
+        for c in &mut self.road {
+            *c = t.cell(c.0, c.1, w, d);
+        }
         (self.size.w, self.size.d) = t.size(w, d);
         self.turn = self.turn.then(t);
     }
@@ -407,12 +412,17 @@ pub(crate) struct Measurer<'c> {
     /// Inside an `<area underground>`: its areas lay their things on the road (a tunnel runs
     /// through them), side areas on their own side.
     pub(super) underground: bool,
+    /// Inside an `<area>` (or a `<group layout="route">`): an `<area>` here is a side path
+    /// off it ([`route::side_path`]).
+    pub(super) in_area: bool,
 }
 
-/// Runs a `build` at an attachment's mark: the box, and its diagnostics.
+/// Runs an attachment's `build` against its building's shell (`dry`: only for its claims,
+/// drawing nothing from the bags): the box, and its diagnostics.
 pub type LateBuild<'c> = dyn FnMut(
         &Instance,
-        crate::expand::interp::MarkCx,
+        &std::rc::Rc<crate::expand::interp::ShellCx>,
+        bool,
     ) -> (crate::expand::interp::BuildBox, Vec<Diagnostic>)
     + 'c;
 
@@ -439,6 +449,7 @@ impl<'c> Measurer<'c> {
             late: None,
             stilts: None,
             underground: false,
+            in_area: false,
         }
     }
 
@@ -540,11 +551,19 @@ impl<'c> Measurer<'c> {
                 vec![Item::container(inst, Thing::Container, kids)]
             }
             Kind::Native(n) if n == "area" || n == "map" => {
-                let before = self.underground;
+                // An area inside another area (or a site along a route) is a side path off
+                // it (`route::side_path`).
+                let side = self.in_area && n == "area";
+                let (before, before_in) = (self.underground, self.in_area);
                 self.underground |= route::is_underground(self, inst);
+                self.in_area = n == "area";
                 let kids = self.children_items(inst);
-                let item = self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids));
-                self.underground = before;
+                let item = if side {
+                    self.two_pass(inst, kids, |m, kids| route::side_path(m, inst, kids))
+                } else {
+                    self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))
+                };
+                (self.underground, self.in_area) = (before, before_in);
                 vec![item]
             }
             Kind::Native(n) => {
@@ -562,7 +581,10 @@ impl<'c> Measurer<'c> {
                     }
                     return items;
                 }
+                let before_in = self.in_area;
+                self.in_area |= layout == "route";
                 let kids = self.children_items(inst);
+                self.in_area = before_in;
                 if kids.is_empty() {
                     return Vec::new();
                 }
@@ -586,11 +608,16 @@ impl<'c> Measurer<'c> {
                 };
                 let built = Item::leaf(inst, inst.path.clone(), Thing::Built, size, y0);
                 // A build with markup `<group layout="anchor">`: its children are anchored
-                // in the build's footprint (a plaza, a square).
+                // in the build's footprint (a plaza, a square). One `at` a mark of the build
+                // is a space of its own there (a cart's bed), laid out below.
                 if let [g] = inst.children.as_slice()
                     && g.kind == Kind::Native("group".into())
                     && self.attrs.text(g, "layout").as_deref() == Some("anchor")
+                    && g.attr("at").is_none()
                 {
+                    if self.attrs.text(inst, "layout").as_deref() == Some("overlay") {
+                        return vec![self.overlaid_build(inst, built, g)];
+                    }
                     let kids = self.children_items(g);
                     return vec![self.anchored_build(inst, built, kids)];
                 }
@@ -950,6 +977,103 @@ impl<'c> Measurer<'c> {
         item
     }
 
+    /// `layout="overlay"` on a component whose build's markup is `<group layout="anchor">`
+    /// (`<fenced layout="overlay">`): every child shares the build's whole footprint, laid
+    /// out in order, each avoiding what the earlier ones placed (docs/LAYOUT.md, question 5).
+    /// A child `<group>` lays its own children out over the space by its layout (`grid`: an
+    /// even spread of cells, each thing near its cell's middle, `jitter` blocks off it;
+    /// anything else: random free spots); any other child goes at a random free spot. What
+    /// doesn't fit is an error.
+    fn overlaid_build<'t>(
+        &mut self,
+        inst: &'t Instance,
+        built: Item<'t>,
+        g: &'t Instance,
+    ) -> Item<'t> {
+        let (w, d) = (built.size.w, built.size.d);
+        let mut occ = pack::Occupancy::new(w, d);
+        if let (Some(bx), Some((lo, _))) = (
+            self.builds.boxes.get(&inst.path),
+            self.builds.extent(&inst.path),
+        ) {
+            for (&(x, y, z), b) in &bx.blocks {
+                if (0..=1).contains(&y) && crate::version::families::base(&b.block) != "air" {
+                    occ.mark(x - lo.0, z - lo.2, 1, 1);
+                }
+            }
+        }
+        let mut kids = vec![Kid {
+            dx: 0,
+            dy: 0,
+            dz: 0,
+            item: built,
+        }];
+        let mut misfits: Vec<Item<'t>> = Vec::new();
+        let children: Vec<&'t Instance> = g.children.iter().collect();
+        for c in children {
+            let group = matches!(&c.kind, Kind::Native(n) if n == "group");
+            let layout = if group {
+                self.attrs.text(c, "layout").unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let items = if group {
+                self.children_items(c)
+            } else {
+                self.items(c)
+            };
+            let mut rng = self.rng.fork_path(c.path.segments()).fork("overlay");
+            let n = items.len() as i32;
+            // A grid's cells over the whole space (inside a one-block margin).
+            let cols = if layout == "grid" && n > 0 {
+                ((f64::from(n) * f64::from(w) / f64::from(d.max(1)))
+                    .sqrt()
+                    .ceil() as i32)
+                    .clamp(1, n)
+            } else {
+                1
+            };
+            let rows = (n + cols - 1) / cols.max(1);
+            let jitter = self.attrs.int(c, "jitter").unwrap_or(0).max(0);
+            for (i, item) in items.into_iter().enumerate() {
+                let (iw, id) = (item.size.w, item.size.d);
+                let spot = if layout == "grid" {
+                    let (col, row) = (i as i32 % cols, i as i32 / cols);
+                    let cx =
+                        1 + (2 * col + 1) * (w - 2) / (2 * cols) + rng.range_i32(-jitter, jitter);
+                    let cz = 1
+                        + (2 * row + 1) * (d - 2) / (2 * rows.max(1))
+                        + rng.range_i32(-jitter, jitter);
+                    occ.nearest_spot(cx - iw / 2, cz - id / 2, iw, id, pack::GAP)
+                        .or_else(|| occ.nearest_spot(cx - iw / 2, cz - id / 2, iw, id, 0))
+                } else {
+                    occ.random_spot(&mut rng, iw, id, pack::GAP)
+                        .or_else(|| occ.random_spot(&mut rng, iw, id, 0))
+                };
+                match spot {
+                    Some((x, z)) => {
+                        occ.mark(x, z, iw, id);
+                        let mut item = item;
+                        item.at_owner = Some(inst.path.clone());
+                        kids.push(Kid {
+                            dx: x,
+                            dy: 0,
+                            dz: z,
+                            item,
+                        });
+                    }
+                    None => misfits.push(item),
+                }
+            }
+        }
+        let space = anchor::Space::new(w, d);
+        anchor::report_misfits(self, inst, &space, &misfits, inst.tag.as_str());
+        let mut item = Item::container(inst, Thing::Container, kids);
+        item.size.w = item.size.w.max(w);
+        item.size.d = item.size.d.max(d);
+        item
+    }
+
     /// Things `at="behind"` a component's own build: just behind its back (+z), facing the
     /// same way, centred; things packed beyond move back to make room.
     fn place_behind<'t>(&mut self, kids: &mut Vec<Kid<'t>>, behind: Vec<Item<'t>>) {
@@ -1026,6 +1150,14 @@ impl<'c> Measurer<'c> {
                 }
             },
             "pack" => pack::pack(kids),
+            "anchor" if self.attrs.size(inst).is_some() => {
+                // A fixed space (a cart's bed): what doesn't fit is an error, never growth.
+                let (w, d) = self.attrs.size(inst).unwrap_or((1, 1));
+                let space = anchor::Space::new(w.max(1), d.max(1));
+                let (placed, misfits) = anchor::anchor(self, inst, &space, kids);
+                anchor::report_misfits(self, inst, &space, &misfits, "group");
+                placed
+            }
             "anchor" => {
                 // A space just big enough: a square-ish floor that grows until all fit.
                 let area: i32 = kids.iter().map(|k| (k.size.w + 1) * (k.size.d + 1)).sum();
@@ -1061,7 +1193,15 @@ impl<'c> Measurer<'c> {
         marks::place(self, inst, &mut placed, at, offered, None);
         let points = spots::points(self, &placed, vec![spots::middle(&placed)]);
         spots::face(self, inst, &mut placed, offered, &points, None);
-        Item::container(inst, Thing::Container, placed)
+        let mut item = Item::container(inst, Thing::Container, placed);
+        if layout == "anchor"
+            && let Some((w, d)) = self.attrs.size(inst)
+        {
+            // A fixed space is the footprint, even where nothing stands.
+            item.size.w = item.size.w.max(w);
+            item.size.d = item.size.d.max(d);
+        }
+        item
     }
 
     fn finish(&mut self) {
