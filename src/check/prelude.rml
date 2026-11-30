@@ -27,6 +27,9 @@ native kind Record;
 // A terrain feature. It takes the kind of what it holds: `<pillar><lighthouse/></pillar>`
 // goes wherever the lighthouse may (the checker treats it as transparent for kinds).
 native kind Landform;
+// A bend in a route (`<turn>`): between the areas of a map, or between the things along an
+// area's road. It takes no space of its own.
+native kind Turn;
 
 // ===================== Opaque built-in types =====================
 native type Party;      // everyone (party.*), or a group of players (party.near(...))
@@ -65,6 +68,10 @@ enum Windows { plain, arched, slit }
 // Where a wing sits along the wall it shares (start: the front or left end).
 enum Align { start, center, end }
 enum Corner { front_left, front_right, back_left, back_right }
+// Which way a `<turn>` goes, and where `<turn align=...>` turns to line the road up with the
+// block grid (`nearest`: the closest of north, east, south and west).
+enum TurnDir { left, right }
+enum Snap { left, nearest, right }
 
 // ===================== Placement properties =====================
 // Allowed on every element, read by the parent's layout or by the compiler. `ref`, `id`,
@@ -104,11 +111,20 @@ inherit property palette.path: Block = "dirt_path";
 
 // ===================== Native elements =====================
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
-                     children: [Area] = []) -> Map;
+                     children: [Area | Turn] = []) -> Map;
 // `underground`: the road runs through a tunnel inside a mountain, and what stands along it
 // gets carved space (docs/TERRAIN.md, "Underground").
 native component area(walls: Enclosure = Enclosure.open, underground: bool = false,
-                      children: [Area | Site | Building | Prop | Entity] = []) -> Area;
+                      children: [Area | Site | Building | Prop | Entity | Turn] = []) -> Area;
+// The route turns here: everything after it heads the new way (docs/LAYOUT.md, "Turns").
+// `dir` and `angle` (degrees, any angle: the road runs diagonally, buildings beside it stay on
+// the block grid); or `align`, which turns until the road lines up with the block grid (to
+// the nearest of north, east, south and west, or the next one left or right; already lined
+// up, it does nothing). The road curves round naturally.
+native component turn(dir: TurnDir? = none, angle: int = 90, align: Snap? = none) -> Turn;
+// Where the players start (and face): a spot on the ground, turned like anything else. At most
+// one per map; without one, players start at the beginning of the road.
+native component spawn() -> Prop;
 // A building (docs/STRUCTURES.md): its floors stacked (`<floor below>` for cellars), each
 // split into its rooms, a `<roof>` on top (gable without one), `<wing>`s against it; the
 // shell (foundation, walls, windows, doors, stairs, roof) is generated from the palette roles

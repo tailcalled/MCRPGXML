@@ -48,8 +48,7 @@ pub fn profile(
     if n == 0 {
         return Ok(Vec::new());
     }
-    let x0 = route[0].0;
-    let index = |x: i32| (x - x0).clamp(0, n as i32 - 1) as usize;
+    let index = |k: usize| k.min(n - 1);
     let mut needs: Vec<Need> = Vec::new();
     for lf in landforms {
         let (hard, level) = match lf.form {
@@ -58,15 +57,11 @@ pub fn profile(
             Form::Sea if lf.wraps_area => (false, LAND as f32),
             _ => continue,
         };
-        // Shallows hold the road low only on what they carry (not their margin).
-        let m = if lf.form == Form::Flats {
-            crate::layout::landform::MARGIN
-        } else {
-            0
-        };
+        // (Shallows hold the road low only on what they carry, not their margin: their
+        // stretch, `along`, is abreast of that.)
         needs.push(Need {
-            from: index(lf.min.0 + m),
-            to: index(lf.max.0 - m),
+            from: index(lf.along.0),
+            to: index(lf.along.1),
             level,
             hard,
             form: lf.form,
@@ -329,6 +324,8 @@ mod tests {
             toward: Toward::Right,
             width: 5,
             key: 0,
+            // The test routes run east from x = 0, one point per x.
+            along: (x0.max(0) as usize, x1.max(0) as usize),
         }
     }
 

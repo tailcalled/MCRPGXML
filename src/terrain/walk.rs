@@ -386,8 +386,7 @@ pub fn seal(s: &Shaped, world: &mut World, start: (i32, i32)) -> Result<usize, W
             return false;
         }
         // Over road inside a mountain (on the mountain, not in its tunnel): past its foot.
-        let over_tunnel =
-            s.caves.mountain_x(s.surface.xz(i).0) && (cave.is_some() || s.strip.v[i] >= 1.0);
+        let over_tunnel = s.mountain.v[i] && (cave.is_some() || s.strip.v[i] >= 1.0);
         (s.strip.v[i] >= s.band_start.v[i] + SEAL_RING[e.index()] || over_tunnel)
             && s.water.v[i] == NO_WATER
     };

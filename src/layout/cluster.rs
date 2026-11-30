@@ -407,6 +407,7 @@ pub(super) fn cluster<'t>(
             kids: Vec::new(),
             road_z: None,
             road: Vec::new(),
+            reach: Vec::new(),
             stand_in: false,
             turn: Turn::NONE,
             loose: false,

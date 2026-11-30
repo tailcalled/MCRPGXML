@@ -402,6 +402,7 @@ impl<'a> Checker<'a> {
             ),
             notes: Vec::new(),
             labels: Vec::new(),
+            files: None,
         };
         self.placeholders.insert(
             key,

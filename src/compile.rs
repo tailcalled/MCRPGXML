@@ -503,7 +503,7 @@ fn compile_on(
         match crate::layout::layout_with(&root, &builds, &initial, base, seed, &mut late) {
             Ok(l) => l,
             Err(d) => {
-                diags.push(d);
+                diags.push(*d);
                 return Err(diags);
             }
         };
