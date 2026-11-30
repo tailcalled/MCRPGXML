@@ -130,7 +130,7 @@ pub struct ElementInfo {
 pub enum TagTarget {
     /// A user component.
     Component(CompId),
-    /// A native element (`<room>`, `<quest>`...); `<group>` is transparent.
+    /// A native element (`<room>`, `<record>`...); `<group>` is transparent.
     Native(CompId),
     /// A vanilla id; `sig` is the shared signature of its registry.
     Vanilla {

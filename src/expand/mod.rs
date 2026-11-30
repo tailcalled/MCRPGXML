@@ -84,7 +84,7 @@ pub enum Kind {
         /// of the building it is in (docs/STRUCTURES.md, "Attachments").
         attachment: bool,
     },
-    /// A native element (`map`, `area`, `room`, `group`, `pick`, `quest`...).
+    /// A native element (`map`, `area`, `room`, `group`, `record`...).
     Native(String),
     /// A vanilla block, item or entity.
     Vanilla { registry: Registry, id: String },

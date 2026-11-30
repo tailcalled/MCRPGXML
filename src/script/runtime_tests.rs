@@ -84,7 +84,12 @@ fn warnings(c: &Compiled) -> Vec<String> {
 
 /// A progress flag of the map's only quest (`step: None`) or of its `step`-th step (0-based).
 fn progress(c: &Compiled, s: &Sim, step: Option<usize>, flag: &str) -> Option<i32> {
-    let steps: Vec<String> = c.report.steps().into_iter().map(|(p, _)| p).collect();
+    let steps: Vec<String> = c
+        .report
+        .records_of("step")
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
     let name = match step {
         Some(i) => format!("#{}.{flag}", steps[i]),
         // The quest holds the steps in its record: `<quest>/record/<step>`.

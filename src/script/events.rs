@@ -61,7 +61,7 @@ pub enum Receiver {
 }
 
 impl<'a> Compiler<'a> {
-    /// Starts a unit without waiting for it (an event, `fork`, `start`, quest `on:done`):
+    /// Starts a unit without waiting for it (an event, `fork`, `start`):
     /// params set, then run. A function that can wait gets a new frame (subject to its
     /// policy); `top` says the start isn't made from inside a call (a click, `on start`), so
     /// the new call may run at once. Otherwise it runs once the current piece has yielded,

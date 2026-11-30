@@ -88,7 +88,7 @@ fn tiny_lighting_the_lamp_sets_state_says_and_completes_the_step() {
     s.join("alex");
     s.call("tiny_hollow:load", None);
     let lit = |s: &Sim| s.score("#tiny_hollow.lamp_lit", "tiny_hollow.state");
-    let (step, _) = &c.report.steps()[0];
+    let (step, _) = &c.report.records_of("step")[0];
     let step_done = |s: &Sim| s.score(&format!("#{step}.completed"), "tiny_hollow.state");
     assert_eq!(lit(&s), Some(0));
     assert_eq!(step_done(&s), Some(0));
@@ -753,7 +753,7 @@ component m() {
 ",
     );
     let mut s = loaded(&c);
-    let (step, _) = &c.report.steps()[0];
+    let (step, _) = &c.report.records_of("step")[0];
     let done = |s: &Sim| s.score(&format!("#{step}.completed"), "m.state");
     use_lever(&c, &mut s);
     assert_eq!(done(&s), Some(0));
@@ -917,7 +917,7 @@ fn script_probe_runs_like_the_smoke_test_expects() {
     s.run_ticks(20);
     let gems = c
         .report
-        .steps()
+        .records_of("step")
         .into_iter()
         .find(|(path, _)| path.to_string().contains("gems"))
         .expect("the gems step");
@@ -1101,7 +1101,7 @@ component m() {{
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let mut s = loaded(&c);
     s.join("sam");
-    let (step, _) = &c.report.steps()[0];
+    let (step, _) = &c.report.records_of("step")[0];
     let done = |s: &Sim| s.score(&format!("#{step}.completed"), "m.state");
     s.give(1, "gem", 2);
     assert_eq!(

@@ -311,7 +311,8 @@ pub struct Compiler<'a> {
     /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
     /// when the runtime can't watch them (it keeps its initial look).
     pub build_conds: Vec<Option<Vec<ir::Ir>>>,
-    /// Updates of switches whose conditions read inventories (polled with the quests).
+    /// Updates of switches (and `when` checks) whose conditions read inventories, checked after
+    /// inventory changes ([`poll`]).
     pub polled_switches: Vec<(ResourceId, Option<String>)>,
     /// Elements clicked on directly (a trading villager): the click tag on their own entity.
     pub self_clicks: BTreeMap<Path, String>,
@@ -393,7 +394,7 @@ impl<'a> Compiler<'a> {
             .comment("Runtime scripts (docs/SCRIPT.md): function variables and temporaries.");
         self.load
             .cmd(crate::version::commands::objective_add(&self.names.var_obj));
-        // What reactive `{% if %}`s and quests read: assignments (and quest progress) call
+        // What reactive `{% if %}`s and `when` blocks read: assignments call
         // their updates and checks, so these come before anything assigning is compiled.
         self.reactive_watch();
         self.whens();

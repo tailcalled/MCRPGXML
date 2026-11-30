@@ -1,6 +1,6 @@
 //! Item stacks from the expanded tree: what an item element (`<emerald count={3}/>`, an item
 //! component like `<oswins_lantern/>`) is as a [`ItemStack`], wherever it ends up: a chest
-//! (realize), an entity's hands (realize), a quest reward or a pickup (`crate::script`).
+//! (realize), an entity's hands (realize), a script's `give` or a pickup (`crate::script`).
 //!
 //! An item component's stack is its root item's, with the component's `count`, and is
 //! tagged with the component's name ([`ItemStack::component`]): that tag is the item's
