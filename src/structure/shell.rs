@@ -451,13 +451,6 @@ fn draw_body(
             let hinge = if r.chance(0.5) { "left" } else { "right" };
             let facing = if d.exterior { d.dir.opposite() } else { d.dir };
             brush::door(b, (d.x, y0, d.z), facing, &style.door, hinge);
-            if d.exterior {
-                // A lintel over an outside door.
-                b.set(
-                    (d.x, y0 + 2, d.z),
-                    with_axis(&style.trim, d.dir.cw().axis()),
-                );
-            }
         }
     }
     let gkey = key.fork("windows");
@@ -502,6 +495,42 @@ fn draw_body(
                             .unwrap_or_else(|| style.stone_stairs.clone());
                         b.set(q, stairs_top(&st, side.opposite()));
                     }
+                }
+            }
+        }
+    }
+
+    // Lintels over the outside doors, where the style asks for them (`lintel`): a beam of
+    // the frame across the door and a block either side, or in a stone wall a course of its
+    // dressed stone, so it reads as part of the wall. Corners and windows keep their blocks.
+    if style.lintel {
+        let window_cells: BTreeSet<(i32, i32, i32)> = plan
+            .windows
+            .iter()
+            .flat_map(|w| {
+                let y0 = plan.floor_y(w.floor);
+                (y0 + 1..y0 + s).map(move |y| (w.x, y, w.z))
+            })
+            .collect();
+        for &(i, y0) in &levels {
+            let Some(fp) = plan.level(i) else { continue };
+            for d in fp.doors.iter().filter(|d| d.exterior) {
+                let (ax, az) = d.dir.cw().step();
+                for k in -1..=1 {
+                    let (x, z) = (d.x + k * ax, d.z + k * az);
+                    let p = (x, y0 + 2, z);
+                    if !outer.contains(&(x, z)) || is_corner(x, z) || window_cells.contains(&p) {
+                        continue;
+                    }
+                    let Some(here) = b.get(p) else { continue };
+                    let stone = families::base(here) == families::base(&style.stone)
+                        || families::base(here) == families::base(&style.quoin);
+                    let lintel = if stone {
+                        style.quoin.clone()
+                    } else {
+                        with_axis(&style.frame, d.dir.cw().axis())
+                    };
+                    b.set(p, lintel);
                 }
             }
         }
