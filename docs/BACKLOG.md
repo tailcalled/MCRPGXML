@@ -94,6 +94,12 @@ it came from. Remove items when they're done (the commit message says so).
   (`box.place(contents, x, y, z)` or at a mark) instead of at the origin. The build never moves
   individual children. Example: a cart bed or fenced plot that grows with its cargo. Mostly a change
   of order (markup before build) plus one handle; reactive variants reserve the largest block.
+  **Interaction with marks (2026-11-30):** today a component's markup child can stand `at` a mark of
+  the component's own build (the build runs first; `wrecked_cart`'s `at="cargo"`). Once markup is
+  laid out before the build, that is circular: the build should place the laid-out markup itself
+  (`box.place(contents, ...)`), so `at=` on the component's own build marks goes away; siblings'
+  marks stay (resolved by staging, docs/LAYOUT.md). Also settle `at` on a box group ("place me")
+  vs on a `contents` group ("default for my children").
 - **An underground area doesn't turn** (route layout batch 1, 2026-11-30): a `<turn>` inside an
   `<area underground>`, or one that leaves its road heading other than east, is an error. The
   tunnel, its rooms, side passages, forecourts and the mountain's mouths (`terrain/cave.rs`) are
