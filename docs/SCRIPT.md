@@ -317,7 +317,8 @@ the entities in each. `src/script/reactive.rs` makes them come and go:
   ticks (`schedule ... replace`), until the chunks load. Nothing runs per tick.
 - Entities of the initial case are written into the world by realize with the same tags; summoned
   ones are built by the same function (`realize::make_entity`: name, `ai`, equipment, offers),
-  without a UUID (the game gives a fresh one).
+  without a UUID (the game gives a fresh one); an entity with re-applied values (its name, data,
+  equipment) is then written in the look the state gives now ("Re-applied values at runtime").
 - Blocks in cases change too (next section). A click box on a block in a case comes and goes
   with the case, as an entity's does.
 - A condition the runtime can't lower (a warning) leaves the switch as the initial world has it.
@@ -489,6 +490,9 @@ function sets `rshown` to the initial look if it has none, then runs the update.
   bringing it back, a spawner's mob, `spawn_near`) runs `rone` right after it is made.
 - **Containers**: `data modify block <pos> Items set value [...]`: the whole contents of that
   look (what players took comes back with a change; nothing is put back while the look stays).
+  A container in a reactive `{% if %}` is written only while that switch's blocks show its case
+  (`#<switch>.blocks`); when the case comes back its template puts back the initial look, so
+  the switch's `place` sets the container's `rshown` to the initial look and runs its update.
 - **Signs**: `data merge block <pos> {front_text:..., back_text:...}`, the lines wrapped at
   compile time per look. Realize reports where each building's sign went
   (`Realized::signs`); the block functions are written after realize.
@@ -660,7 +664,7 @@ that looks next to the old (pre-26) baby.
 each item with its chance (`random value 0..99`); the drop says `share` (no default: a checker
 error); `share="one"` drops one item entity, `share="each"` one per player within 32 blocks, owned by them (`Owner` set to their UUID, so only they
 can pick it up). A mob with drops has no vanilla loot (`DeathLootTable` names a table the
-datapack doesn't have, which the game treats as empty [JAR]).
+datapack doesn't have, which the game treats as empty [JAR]). Reactive `{% if %}`s around or in the drops are decided at the death ("Where reactive `{% if %}` works", "Decided at runtime").
 
 **Boss bars.** `bossbar="red"` (a colour: pink, blue, red, green, yellow, purple, white; other
 text is a warning and white): a `/bossbar` per element, `<ns>:<element path>`, made on load
@@ -677,7 +681,7 @@ block) makes its mobs. **Each entity element in it is one slot** (user, 2026-11-
 made again in that slot when it dies, as the same element, so it keeps that element's own
 compile-time picks (a name drawn from a bag, a `chance` trident). Several mobs are several
 children, usually a `{% for %}`; a mixed group is just different children. There is no `count`
-(a checker error on spawners and entities). Every 20 ticks `sys/spawners` checks each spawner
+(a checker error on spawners and entities). A reactive `{% if %}` among its children is decided at each spawn: slot `i` is the `i`-th entity of the look the state gives then ("Decided at runtime"). Every 20 ticks `sys/spawners` checks each spawner
 whose chunk is loaded (with `trigger="near"`, only while a player is within `radius`, default 8):
 - `leash={16}`: its mobs further away than that are teleported back to its middle.
 - The first time (`<spawner>.fill`), one mob for each slot appears on its cell. More than 16
@@ -776,7 +780,7 @@ styled step text styled). A colour alone is a `{"text":...,"color":...}` part; o
 | chat (`party.say`, `player.tell`, dialogue lines), titles, the action bar, `choose` labels (chat link and dialog button) | JSON text components in the command | [SERVER] every form loads (runtime probe `styled`, `ask` with `CHOICES=dialog`) |
 | item `name` (`item_name`, the item's own name: not italic), `<lore>` lines, written book `<page>`s | NBT text components (`chunk::rich_text`: a string tag when plain, else `{text:"",extra:[{text,color,bold:1b,...}]}`), in chunk NBT and item arguments | [SERVER] the probe's badge and book are stored as written (`if data block {chest} ...`) |
 | entity `name` (`CustomName`), `Entity.show_name`, boss bar names | NBT / JSON text components | [SERVER] the probe's styled villager's `CustomName` |
-| signs (`building sign`, `Box.sign`) | `front_text.messages`, NBT text components; wrapped on the plain text, styles put back per character (`rich::restyle`) | the same codec as item names; no probe sign yet |
+| signs (`building sign`, `Box.sign`) | `front_text.messages`, NBT text components; wrapped on the plain text, styles put back per character (`rich::restyle`) | the same codec as item names; [SERVER] the reactive probe's sign, rewritten by `data merge block` |
 
 A book's `title` and `author` are plain strings in the game (`WrittenBookContent`), as are
 commands, placements and every other native `text` param: a `<text>` written there is a checker
@@ -803,9 +807,12 @@ component the game fills in when the line is sent [JAR `ComponentUtils.resolveSt
 (`script::text::Piece::Hover`, `TextPart::Hovered`); words in it (`bool`s, enums) split the
 command like anywhere else. A click's command or URL is a plain string, so a runtime `bool` or
 enum in it splits the command (one per value, `Piece::Click`), and a runtime number is a checker
-error (CHECKER.md, "Styled text"). In item names, lore, signs and books (NBT written when the
-map is built) a runtime value shows as its initial value, and a runtime *choice* (an `{% if %}`
-or an `if` reading state) is an error (see "Where reactive `{% if %}` works"). [SERVER: the runtime probe's
+error (CHECKER.md, "Styled text"). Text written into the world (item names, lore, books, entity
+names, signs) follows its place's sink ("Where reactive `{% if %}` works"): where the place is
+re-applied or decided (an entity's name, a sign, the items of a container, equipment, a drop or
+a pickup) a runtime choice (an `{% if %}`, an `if`) picks between texts known when compiled; a
+runtime number there is a "not yet" error, and anything runtime in a fixed place (an item
+given by a script) is an error, no longer a frozen initial value. [SERVER: the runtime probe's
 `live_text` loads.] **Needs a client**: that the hover shows the score's current value.
 
 ## Items
@@ -989,8 +996,8 @@ everywhere. A param of the element that depends on runtime state, or on a local,
 `party.give` is `give @a ...`. `has`, `count`, `holds` and `take` take only an item type: an
 element there is a checker error explaining that they match by identity.
 
-Not done yet: `party.any(..., holding:)`, `party.near(...)` as a receiver, and drops (not
-realized yet; when they are, they use `crate::items` and so get the tag). Pickups: see below.
+Not done yet: `party.any(..., holding:)`, `party.near(...)` as a receiver. Drops use
+`crate::items`, so they get the tag. Pickups: see below.
 
 ## Pickups
 
@@ -1012,7 +1019,9 @@ tag). Right-clicking it runs `<pickup>.click` as the player:
    pickup and on the elements around it in its component's markup, that component's `on
    pickup` members, and on outward with `bubble pickup;` (like an `emit`).
 
-A pickup in a reactive `{% if %}` comes and goes with its case (as an entity), and isn't
+Its items are decided at the click: a reactive `{% if %}` among them gives the items of the look
+the state gives then (the display shows the initial look's first item). A pickup in a reactive
+`{% if %}` comes and goes with its case (as an entity), and isn't
 summoned again once taken.
 
 Why not a dropped `item` entity (no despawn, no pickup delay)? Picking one up is the game's
@@ -1390,6 +1399,8 @@ console goes on without a choice.
       --call reactive_probe:reactive_probe/begin \
       --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/toggle \
       --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/gifts \
+      --call reactive_probe:reactive_probe/raise \
+      --run 'kill @e[type=minecraft:pillager,name="Dropper"]' \
       --expect 'if entity @e[type=minecraft:cat,name="Probe Cat",tag=reactive_probe.case.reactive_probe.map.area.if]' \
       --expect 'unless entity @e[type=minecraft:wolf]' \
       --expect 'if entity @e[type=minecraft:fox,name="Probe Fox"]' \
@@ -1407,9 +1418,22 @@ console goes on without a choice.
       --expect 'if score #reactive_probe.begun reactive_probe.state matches 1' \
       --expect 'if score #reactive_probe.flipped reactive_probe.state matches 1' \
       --expect 'if score #reactive_probe/map/area/probe_note.seen reactive_probe.state matches 1' \
-      --expect 'if score #reactive_probe/map/area/villager/probe_note.seen reactive_probe.state matches 1'
+      --expect 'if score #reactive_probe/map/area/villager/probe_note.seen reactive_probe.state matches 1' \
+      --expect 'if data entity @e[type=minecraft:vindicator,name="Alert Guard",limit=1] {Silent:1b,equipment:{mainhand:{id:"minecraft:iron_axe"}}}' \
+      --expect 'unless entity @e[type=minecraft:vindicator,name="Guard"]' \
+      --expect 'if entity @e[type=minecraft:villager,name="Mira"]' \
+      --expect 'if data block {sign} front_text{messages:["Closed"]}' \
+      --expect 'if items block {chest} container.* minecraft:iron_ingot' \
+      --expect 'unless items block {chest} container.* minecraft:bread' \
+      --expect 'if score #reactive_probe.drops reactive_probe.state matches 1' \
+      --expect 'if entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:emerald"}}]' \
+      --expect 'unless entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:bread"}}]'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
-  # the map's two records.)
+  # the map's two records. Then the second area: raising the alarm re-applies the guard's name,
+  # `silent` and main hand, reveals Mira's name, rewrites the sign and the chest; the dropper,
+  # killed after, drops what the alarm chooses at its death. The smoke server keeps every
+  # chunk loaded; `script::sink_tests` runs each sink in the interpreter with its target's
+  # chunk unloaded, then loaded, and checks the retry writes it.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,
   # styled text in chat, items, books and names, and bound items (tests/maps/runtime_probe.rml).
   # A bound item with no thrower is kept when claimed; one whose thrower isn't online isn't
