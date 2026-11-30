@@ -1461,6 +1461,56 @@ fn logs_inside_crowns(o: &Out) {
 }
 
 #[test]
+fn a_build_on_footings_meets_the_ground_as_it_is() {
+    // A well (every column on a `box.footing`, as std's) on rough ground: nothing is levelled under it,
+    // and its footings reach down to the ground (play-test of v3/v4: props levelled their
+    // footprint exactly).
+    let src = r#"
+component well() -> Prop {
+    fn build(box: Box) {
+        for x in 0..3 { for z in 0..3 {
+            box.set(x, 0, z, "cobblestone");
+            box.footing(x, -1, z, "cobblestone");
+        } }
+    }
+}
+component tmap() {
+    <map title="T" edge="forest">
+        <area length={50} roughness={1.0}><well side="left"/><well side="right"/></area>
+    </map>
+}
+"#;
+    let o = run(src, 4).unwrap_or_else(|d| panic!("{d:?}"));
+    let s = o.terrain.shaped();
+    let mut n = 0;
+    for (p, g) in s
+        .sites
+        .iter()
+        .filter(|(p, _)| p.to_string().contains("/well"))
+    {
+        n += 1;
+        for z in g.min.1..=g.max.1 {
+            for x in g.min.0..=g.max.0 {
+                let i = s.surface.idx(x, z).unwrap();
+                assert_eq!(
+                    s.surface.v[i], s.natural.v[i],
+                    "{p}: levelled at ({x}, {z})"
+                );
+                // Solid from the footing down to the ground.
+                for y in s.surface.v[i] + 1..g.floor_y - 1 {
+                    let id = id_at(&o.world, BlockPos::new(x, y, z));
+                    assert!(
+                        walk::solid(&id),
+                        "{p}: a gap under it at ({x}, {y}, {z}): {id}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(n, 2, "two wells");
+}
+
+#[test]
 fn a_forest_treeline_alone_keeps_a_player_in() {
     // Every edge forest: the treeline (trunks three apart, leaves down to one block above the
     // ground) must hold a 1.8-block player without any invisible barrier.

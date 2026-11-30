@@ -69,6 +69,10 @@ pub enum Contact {
     /// Paving (`box.pave`: a square, a plaza): the ground under it is only eased, and the
     /// paving follows it.
     Paved,
+    /// A build with a `box.footing` under every column (a well, a causeway): the ground stays
+    /// as it is and the footings reach down to it; it stands at the upper quartile of the
+    /// ground under it (on the road, at the road's level).
+    Footed,
 }
 
 /// The shaped terrain of one map.
@@ -103,6 +107,21 @@ pub fn build(
         })
         .map(|(p, _)| p.clone())
         .collect();
+    // Builds that meet the ground themselves: every column they stand on has a
+    // `box.footing` down to the ground (their level isn't forced on the land).
+    let footed: BTreeSet<Path> = builds
+        .boxes
+        .iter()
+        .filter(|(_, bx)| {
+            !bx.footings.is_empty()
+                && bx.paves.is_empty()
+                && bx
+                    .blocks
+                    .keys()
+                    .all(|p| bx.footings.contains_key(&(p.0, p.2)))
+        })
+        .map(|(p, _)| p.clone())
+        .collect();
     let sites: Vec<SiteIn> = units(&layout.root, &paved)
         .into_iter()
         .map(|p| {
@@ -122,6 +141,8 @@ pub fn build(
                     Contact::Paved
                 } else if has_shell(p) {
                     Contact::Building
+                } else if footed.contains(&p.path) && p.thing == Thing::Built {
+                    Contact::Footed
                 } else {
                     Contact::Level
                 },

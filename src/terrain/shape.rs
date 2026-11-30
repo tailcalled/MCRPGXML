@@ -2022,7 +2022,9 @@ pub(super) fn level_sites(
         };
         // A building stands at the upper quartile (its plinth steps down the rest of the
         // slope); everything else at the median.
-        let pick = if s.contact == Contact::Building {
+        let pick = if s.contact == Contact::Building
+            || (s.contact == Contact::Footed && on_road.is_empty())
+        {
             under[under.len() * 3 / 4]
         } else {
             median
@@ -2040,7 +2042,9 @@ pub(super) fn level_sites(
             },
         );
         // A building meets the ground as it is (its foundation, its steps): nothing moves.
-        if (s.single && floor == median) || (s.contact == Contact::Building && wet == NO_WATER) {
+        // So does a build standing on footings.
+        let meets = matches!(s.contact, Contact::Building | Contact::Footed);
+        if (s.single && floor == median) || (meets && wet == NO_WATER) {
             continue;
         }
         // Paving is eased toward its level, never flattened: it follows the ground gently.

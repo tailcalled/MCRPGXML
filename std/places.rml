@@ -68,15 +68,17 @@ component plaza(size: Size = 7x7, surface: Block = palette.stone, shape: PlazaSh
 // A well: a ring of stone round the water, two posts and a little roof.
 component well() -> Prop {
     fn build(box: Box) {
+        // Every column stands on a footing down to the ground, so the well meets the ground
+        // as it is (no levelled pad under it: docs/TERRAIN.md, "Ground contact").
         for x in 0..3 {
             for z in 0..3 {
                 if x == 1 && z == 1 {
                     box.set(1, -1, 1, "water");
                     box.set(1, -2, 1, "water");
-                    box.set(1, -3, 1, palette.stone);
+                    box.footing(1, -3, 1, palette.stone);
                 } else {
-                    box.set(x, -1, z, palette.stone);
                     box.set(x, 0, z, palette.stone);
+                    box.footing(x, -1, z, palette.stone);
                 }
             }
         }
