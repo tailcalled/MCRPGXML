@@ -23,9 +23,9 @@ use crate::syntax::source::{FileId, Span};
 pub const ELEMENT_EVENTS: [&str; 9] = [
     "talk", "use", "enter", "leave", "spawn", "hurt", "death", "tick", "pickup",
 ];
-/// Broadcast to every component with an `on start` (once per world), or an `on journal` (as
-/// a player who opened their journal: docs/SCRIPT.md, "Quests").
-pub const BROADCAST_EVENTS: [&str; 2] = ["start", "journal"];
+/// Broadcast to every component with an `on start` (once per world), or an `on join` (as a
+/// player joining the map: their first join, `first` true, and each time they come back).
+pub const BROADCAST_EVENTS: [&str; 2] = ["start", "join"];
 
 /// The values a built-in event sends after the element it happened to, in order (user,
 /// 2026-11-29): `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`. `by` is whoever
@@ -38,6 +38,7 @@ pub fn builtin_values(event: &str) -> &'static [(&'static str, BuiltinValue)] {
             ("amount", BuiltinValue::Real),
         ],
         "death" => &[("by", BuiltinValue::Attacker)],
+        "join" => &[("first", BuiltinValue::Bool)],
         _ => &[],
     }
 }
@@ -49,6 +50,8 @@ pub enum BuiltinValue {
     Attacker,
     /// `real`.
     Real,
+    /// `bool`.
+    Bool,
 }
 
 fn is_builtin_event(e: &str) -> bool {
@@ -285,6 +288,7 @@ impl<'a> Checker<'a> {
             .map(|(_, v)| match v {
                 BuiltinValue::Attacker => Ty::opt(entity.clone()),
                 BuiltinValue::Real => Ty::Real,
+                BuiltinValue::Bool => Ty::Bool,
             })
             .collect()
     }

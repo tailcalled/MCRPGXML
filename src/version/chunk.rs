@@ -113,6 +113,69 @@ fn text(s: &str) -> Tag {
     Tag::String(s.to_string())
 }
 
+/// Styled text as an NBT text component: a string tag when it has no style, else
+/// `{text:"",extra:[{text:..,color:..,bold:1b,..},..]}` (every extra a compound, since an NBT
+/// list holds one tag type) [JAR `ComponentSerialization`: the same codec as JSON, with NBT
+/// ops; `Style$Serializer` keys; `extra` children inherit nothing from the empty root].
+pub fn rich_text(r: &[crate::syntax::rich::Rich]) -> Tag {
+    use crate::syntax::rich::{Rich, Style, runs};
+    if let [Rich::Text(t)] = r {
+        return text(t);
+    }
+    if r.is_empty() {
+        return text("");
+    }
+    let extra: Vec<Tag> = runs(r, &Style::default())
+        .into_iter()
+        .map(|(t, st)| Tag::Compound(styled_run(&t, &st)))
+        .collect();
+    Tag::Compound(
+        Compound::new()
+            .with("text", "")
+            .with("extra", Tag::List(extra)),
+    )
+}
+
+/// One run of styled text as an NBT compound.
+fn styled_run(t: &str, st: &crate::syntax::rich::Style) -> Compound {
+    use crate::syntax::rich::Click;
+    let mut c = Compound::new().with("text", t);
+    if let Some(col) = st.color {
+        c.insert("color", col);
+    }
+    for (on, key) in [
+        (st.bold, "bold"),
+        (st.italic, "italic"),
+        (st.underlined, "underlined"),
+        (st.strikethrough, "strikethrough"),
+    ] {
+        if on {
+            c.insert(key, true);
+        }
+    }
+    if let Some(h) = &st.hover {
+        c.insert(
+            "hover_event",
+            Compound::new()
+                .with("action", "show_text")
+                .with("value", rich_text(h)),
+        );
+    }
+    if let Some(k) = &st.click {
+        let (action, key, v) = match k {
+            Click::Url(v) => ("open_url", "url", v),
+            Click::Copy(v) => ("copy_to_clipboard", "value", v),
+            Click::Suggest(v) => ("suggest_command", "command", v),
+            Click::Run(v) => ("run_command", "command", v),
+        };
+        c.insert(
+            "click_event",
+            Compound::new().with("action", action).with(key, v.as_str()),
+        );
+    }
+    c
+}
+
 /// The key under `minecraft:custom_data` that holds our data, and the field naming an item
 /// component: an item component's stacks carry `{rml:{item:"<component>"}}`
 /// (docs/SCRIPT.md, "Items").
@@ -124,22 +187,59 @@ pub fn item_identity(component: &str) -> Compound {
     Compound::new().with(DATA_KEY, Compound::new().with(ITEM_FIELD, component))
 }
 
+/// The field marking a bound item's stacks (`{rml:{item:"x",bound:1b}}`) and the spent copy
+/// a usable item leaves (`spent:1b`).
+pub const BOUND_FIELD: &str = "bound";
+pub const SPENT_FIELD: &str = "spent";
+
+/// A stack's `custom_data`: its identity, and the bound and spent marks.
+fn item_data(item: &ItemStack) -> Option<Compound> {
+    let mut rml = Compound::new();
+    if let Some(c) = &item.component {
+        rml.insert(ITEM_FIELD, c.as_str());
+    }
+    if item.bound {
+        rml.insert(BOUND_FIELD, true);
+    }
+    if item.spent {
+        rml.insert(SPENT_FIELD, true);
+    }
+    (!rml.is_empty()).then(|| Compound::new().with(DATA_KEY, rml))
+}
+
+/// How a usable item is used (minecraft-tech.md §22): consumed at once, with no animation,
+/// sound or particles, which fires `minecraft:consume_item` [JAR `Consumable`:
+/// `consume_seconds`, `animation`, `sound`, `has_consume_particles`].
+fn instant_consumable() -> Compound {
+    Compound::new()
+        .with("consume_seconds", 0.0f32)
+        .with("animation", "none")
+        .with("sound", "minecraft:intentionally_empty")
+        .with("has_consume_particles", false)
+}
+
+/// The cooldown group of a usable item component (its own, so a held right-click runs it at
+/// most once a second) [JAR `UseCooldown` `seconds`, `cooldown_group`].
+pub fn use_cooldown_group(component: &str) -> String {
+    format!("rml:{component}")
+}
+
 /// An item stack's data components (26.3 names): `custom_name`, `lore`, and `custom_data`
 /// carrying its identity. Shared by chunk NBT and command item arguments, so a chest's item
 /// and a `give`n one are the same [SERVER: chest items; `give` loads, minecraft-tech.md §18].
 pub fn item_components(item: &ItemStack) -> Compound {
     let mut components = Compound::new();
     if let Some(name) = &item.custom_name {
-        components.insert("minecraft:custom_name", text(name));
+        components.insert("minecraft:custom_name", rich_text(name));
     }
     if !item.lore.is_empty() {
         components.insert(
             "minecraft:lore",
-            Tag::List(item.lore.iter().map(|l| text(l)).collect()),
+            Tag::List(item.lore.iter().map(|l| rich_text(l)).collect()),
         );
     }
-    if let Some(c) = &item.component {
-        components.insert("minecraft:custom_data", item_identity(c));
+    if let Some(d) = item_data(item) {
+        components.insert("minecraft:custom_data", d);
     }
     if let Some(r) = &item.rarity {
         components.insert("minecraft:rarity", r.as_str());
@@ -153,12 +253,41 @@ pub fn item_components(item: &ItemStack) -> Compound {
     if let Some(b) = &item.book {
         components.insert("minecraft:written_book_content", book_content(b));
     }
+    // A usable item component (docs/SCRIPT.md, "Using items"): instantly consumed, leaving its
+    // spent copy (`use_remainder` holds an `ItemStackTemplate` `{id, count, components}`), at
+    // most once a second, and never enchanted (a book would turn into an enchanted book).
+    if item.usable
+        && !item.spent
+        && let Some(c) = &item.component
+    {
+        components.insert("minecraft:consumable", instant_consumable());
+        components.insert(
+            "minecraft:use_cooldown",
+            Compound::new()
+                .with("seconds", 1.0f32)
+                .with("cooldown_group", use_cooldown_group(c)),
+        );
+        let mut spent = item.clone();
+        spent.spent = true;
+        spent.count = 1;
+        components.insert(
+            "minecraft:use_remainder",
+            Compound::new()
+                .with("id", item.id.as_str())
+                .with("components", item_components(&spent)),
+        );
+    }
+    if item.usable {
+        components.insert("!minecraft:enchantable", Compound::new());
+    }
     // A removed default component: `"!minecraft:consumable":{}` in NBT,
     // `[!minecraft:consumable]` in an item argument [JAR `DataComponentPatch`: the `!` prefix,
     // a unit value]. Only those the base item has.
     for c in use_components(&item.id) {
-        let off = (item.no_consume && CONSUME_COMPONENTS.contains(&c))
-            || (item.no_equip && EQUIP_COMPONENTS.contains(&c));
+        let ours = item.usable && matches!(c, "consumable" | "use_remainder" | "use_cooldown");
+        let off = !ours
+            && ((item.no_consume && CONSUME_COMPONENTS.contains(&c))
+                || (item.no_equip && EQUIP_COMPONENTS.contains(&c)));
         if off {
             components.insert(&format!("!minecraft:{c}"), Compound::new());
         }
@@ -182,7 +311,7 @@ fn book_content(b: &crate::world::Book) -> Compound {
         .with("author", b.author.as_str())
         .with(
             "pages",
-            Tag::List(b.pages.iter().map(|p| text(p)).collect()),
+            Tag::List(b.pages.iter().map(|p| rich_text(p)).collect()),
         )
 }
 
@@ -425,7 +554,7 @@ pub fn entity_data(e: &Entity) -> Compound {
         Tag::List(vec![Tag::Float(e.yaw), Tag::Float(e.pitch)]),
     );
     if let Some(name) = &e.custom_name {
-        c.insert("CustomName", text(name));
+        c.insert("CustomName", rich_text(name));
     }
     let flags = [
         ("CustomNameVisible", e.name_visible),
@@ -873,7 +1002,10 @@ mod tests {
         book.book = Some(crate::world::Book {
             title: "Oswin's Journal, p. 2 (the long-winded part)".into(),
             author: "Oswin Hale".into(),
-            pages: vec!["The fen was dry.".into(), "A bell rang.".into()],
+            pages: vec![
+                crate::world::things::plain_text("The fen was dry."),
+                crate::world::things::plain_text("A bell rang."),
+            ],
         });
         assert_eq!(
             Tag::Compound(item_nbt(&book)).to_snbt(),

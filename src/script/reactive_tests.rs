@@ -62,7 +62,7 @@ fn loaded(c: &Compiled) -> Sim {
                 .iter()
                 .any(|t| t.contains(".case.") || t.contains(".swap."))
             {
-                s.add_entity(&e.id, &e.tags, e.custom_name.as_deref().unwrap_or(""));
+                s.add_entity(&e.id, &e.tags, &e.name_plain().unwrap_or_default());
             }
         }
     }
@@ -653,7 +653,7 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
                 .iter()
                 .any(|t| t.contains(".case.") || t.contains(".swap."))
             {
-                s.add_entity(&e.id, &e.tags, e.custom_name.as_deref().unwrap_or(""));
+                s.add_entity(&e.id, &e.tags, &e.name_plain().unwrap_or_default());
             }
         }
     }
@@ -695,7 +695,7 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
         .world
         .chunks()
         .flat_map(|(_, ch)| ch.entities().iter())
-        .find(|e| e.custom_name.as_deref() == Some("Trader"))
+        .find(|e| e.name_plain().as_deref() == Some("Trader"))
         .expect("the trader");
     assert!(
         v.tags
@@ -775,7 +775,7 @@ fn lamplighter_biscuit_appears_once_pip_asks() {
         .world
         .chunks()
         .flat_map(|(_, ch)| ch.entities().iter())
-        .find(|e| e.custom_name.as_deref() == Some("Bram"))
+        .find(|e| e.name_plain().as_deref() == Some("Bram"))
         .expect("Bram");
     assert_eq!(bram.offers.len(), 4);
     // Food for the road: Bram and the tavern's cook sell it.
@@ -783,7 +783,7 @@ fn lamplighter_biscuit_appears_once_pip_asks() {
         .world
         .chunks()
         .flat_map(|(_, ch)| ch.entities().iter())
-        .find(|e| e.custom_name.as_deref() == Some("Nell"))
+        .find(|e| e.name_plain().as_deref() == Some("Nell"))
         .expect("Nell");
     assert_eq!(nell.offers.len(), 3);
     assert!(

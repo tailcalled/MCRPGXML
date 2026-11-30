@@ -20,6 +20,7 @@ use crate::expand::value::Value;
 use crate::expand::{Instance, Kind};
 use crate::reactive::Initial;
 use crate::syntax::ast::Registry;
+use crate::syntax::rich::{self, Rich, Style};
 use crate::world::{Book, ItemStack};
 
 /// The most of one item a stack may hold here (`count` is clamped to `1..=64`).
@@ -36,15 +37,19 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
         Some(Value::Int(n)) => Some(n.clamp(1, MAX_STACK) as u8),
         _ => None,
     };
-    let text = |i: &Instance| -> String {
-        i.children
-            .iter()
-            .filter_map(|t| match &t.kind {
-                Kind::Text(v) => Some(initial.value(v).to_text()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("")
+    // An element's text children, styled or not (a runtime value shows as its source).
+    let text = |i: &Instance| -> Vec<Rich> {
+        let mut out = Vec::new();
+        for t in &i.children {
+            if let Kind::Text(v) = &t.kind {
+                let v = initial.value(v);
+                rich::push(
+                    &mut out,
+                    v.rich().unwrap_or_else(|| vec![Rich::Text(v.to_text())]),
+                );
+            }
+        }
+        out
     };
     match &inst.kind {
         Kind::Vanilla {
@@ -52,8 +57,8 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
             id,
         } => {
             let mut stack = ItemStack::new(id, count(inst).unwrap_or(1));
-            if let Some(Value::Text(name)) = attr(inst, "name") {
-                stack = stack.named(&name);
+            if let Some(name) = attr(inst, "name").and_then(|v| v.rich()) {
+                stack = stack.named_rich(name);
             }
             if let Some(Value::Enum { variant, .. }) = attr(inst, "rarity")
                 && variant != "common"
@@ -66,29 +71,26 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
             }
             stack.no_consume = matches!(attr(inst, "consumable"), Some(Value::Bool(false)));
             stack.no_equip = matches!(attr(inst, "equippable"), Some(Value::Bool(false)));
+            stack.bound = matches!(attr(inst, "bound"), Some(Value::Bool(true)));
+            // A `use` handler on an item component's root (docs/SCRIPT.md, "Using items");
+            // only an item component has the identity its use is recognised by.
+            stack.usable = inst.handlers.iter().any(|h| h.event == "use");
             let mut pages = Vec::new();
             for c in initial.children(inst) {
                 if c.kind == Kind::Native("lore".into()) {
-                    let lines: Vec<String> = c
-                        .children
-                        .iter()
-                        .filter_map(|t| match &t.kind {
-                            Kind::Text(v) => Some(initial.value(v).to_text()),
-                            _ => None,
-                        })
-                        .collect();
-                    stack = stack.with_lore(&lines.join(" "));
+                    stack = stack.with_lore_rich(text(c));
                 } else if c.kind == Kind::Native("page".into()) {
-                    pages.extend(split_page(&text(c), PAGE_CHARS));
+                    pages.extend(split_rich(&text(c), PAGE_CHARS));
                 }
             }
             if stack.id == "minecraft:written_book" {
+                // A book's title and author are plain strings in the game.
                 let title = match attr(inst, "title") {
-                    Some(Value::Text(t)) => t,
-                    _ => stack.custom_name.clone().unwrap_or_default(),
+                    Some(v @ (Value::Text(_) | Value::Rich(_))) => v.to_text(),
+                    _ => stack.name_plain().unwrap_or_default(),
                 };
                 let author = match attr(inst, "author") {
-                    Some(Value::Text(t)) => t,
+                    Some(v @ (Value::Text(_) | Value::Rich(_))) => v.to_text(),
                     _ => String::new(),
                 };
                 stack.book = Some(Book {
@@ -105,6 +107,7 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
                 .into_iter()
                 .find_map(|c| stack(initial, c))?;
             let mut s = root.of_component(name);
+            s.usable = s.usable || is_usable(inst);
             if let Some(n) = count(inst) {
                 s.count = n;
             }
@@ -112,6 +115,61 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
         }
         _ => None,
     }
+}
+
+/// Whether an item component instance has a `use` handler on its root item.
+pub fn is_usable(inst: &Instance) -> bool {
+    inst.children
+        .iter()
+        .any(|c| c.handlers.iter().any(|h| h.event == "use"))
+}
+
+/// Splits a page's (styled) text into pages of at most `max` characters, at spaces. Plain
+/// text goes through [`split_page`]; styled text that fits stays as it is, and longer styled
+/// text is split word by word, each word keeping its style.
+pub fn split_rich(text: &[Rich], max: usize) -> Vec<Vec<Rich>> {
+    let plain = rich::plain(text);
+    let styled = text.iter().any(|r| matches!(r, Rich::Span(..)));
+    if !styled {
+        return split_page(&plain, max)
+            .into_iter()
+            .map(|p| vec![Rich::Text(p)])
+            .collect();
+    }
+    if plain.chars().count() <= max {
+        return vec![text.to_vec()];
+    }
+    let words: Vec<(String, Style)> = rich::runs(text, &Style::default())
+        .into_iter()
+        .flat_map(|(t, st)| {
+            t.split(' ')
+                .filter(|w| !w.is_empty())
+                .map(|w| (w.to_string(), st.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut pages: Vec<Vec<Rich>> = Vec::new();
+    let mut cur: Vec<Rich> = Vec::new();
+    let mut len = 0;
+    for (w, st) in words {
+        let n = w.chars().count();
+        if len > 0 && len + 1 + n > max {
+            pages.push(std::mem::take(&mut cur));
+            len = 0;
+        }
+        let piece = if len > 0 { format!(" {w}") } else { w };
+        len += piece.chars().count();
+        let r = if st == Style::default() {
+            Rich::Text(piece)
+        } else {
+            Rich::Span(st, vec![Rich::Text(piece)])
+        };
+        rich::push(&mut cur, [r]);
+    }
+    if !cur.is_empty() || pages.is_empty() {
+        pages.push(cur);
+    }
+    pages
 }
 
 /// Splits a page's text into pages of at most `max` characters, at spaces (a word longer
@@ -164,5 +222,26 @@ mod tests {
         assert_eq!(split_page("abcdefghij k", 4), vec!["abcd", "efgh", "ij k"]);
         // Runs of spaces collapse.
         assert_eq!(split_page("a  b", 10), vec!["a b"]);
+    }
+
+    #[test]
+    fn styled_pages_split_at_words_keeping_their_style() {
+        use crate::syntax::rich::{Rich, Style};
+        let gold = Style::of_tag("gold");
+        let r = vec![
+            Rich::Text("one ".into()),
+            Rich::Span(gold.clone(), vec![Rich::Text("two three".into())]),
+        ];
+        assert_eq!(super::split_rich(&r, 20), vec![r.clone()]);
+        assert_eq!(
+            super::split_rich(&r, 7),
+            vec![
+                vec![
+                    Rich::Text("one".into()),
+                    Rich::Span(gold.clone(), vec![Rich::Text(" two".into())])
+                ],
+                vec![Rich::Span(gold, vec![Rich::Text("three".into())])],
+            ]
+        );
     }
 }

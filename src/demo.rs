@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(w.biome_name(w.get_biome(l.plains)), "minecraft:plains");
         assert!(!l.platform.contains(l.outside));
         let npc = &w.chunk(l.villager.chunk()).unwrap().entities()[0];
-        assert_eq!(npc.custom_name.as_deref(), Some(l.villager_name.as_str()));
+        assert_eq!(npc.name_plain().as_deref(), Some(l.villager_name.as_str()));
         assert_eq!(npc.block_pos(), l.villager);
     }
 }

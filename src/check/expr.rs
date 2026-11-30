@@ -1418,50 +1418,31 @@ impl<'a> Checker<'a> {
     pub(super) fn check_interpolations(&mut self, sc: &mut Scope, s: &'a StrLit) {
         for p in &s.parts {
             if let StrPart::Expr(x) = p {
-                let t = self.check_expr(sc, x, None);
-                if !printable(&t) {
-                    let shown = self.env.show(&t);
-                    let mut d = Diagnostic::error(
-                        x.span,
-                        format!("a `{shown}` can't be written into text"),
-                    );
-                    if matches!(t, Ty::Opt(_)) {
-                        for n in self.optional_notes(x.span, false) {
-                            d = d.note(n);
-                        }
-                    } else {
-                        d = d.note(
-                            "interpolate numbers, durations, bools, text, enum values or ids",
-                        );
-                    }
-                    self.error(d);
-                }
+                self.check_printable(sc, x);
             }
+        }
+    }
+
+    /// A value written into text (`"{n} lamps"`, `{n}` in `<text>`): something that prints.
+    pub(super) fn check_printable(&mut self, sc: &mut Scope, x: &'a Expr) {
+        let t = self.check_expr(sc, x, None);
+        if !printable(&t) {
+            let shown = self.env.show(&t);
+            let mut d =
+                Diagnostic::error(x.span, format!("a `{shown}` can't be written into text"));
+            if matches!(t, Ty::Opt(_)) {
+                for n in self.optional_notes(x.span, false) {
+                    d = d.note(n);
+                }
+            } else {
+                d = d.note("interpolate numbers, durations, bools, text, enum values or ids");
+            }
+            self.error(d);
         }
     }
 
     /// A string literal: text, or (where expected) an enum value, a registry id or an event.
     /// `key` is the node the conversion is recorded under (the expression or attribute).
-    /// Text markup in a text literal (`<gold>...</gold>`, `crate::syntax::rich`): known
-    /// tags, closed in order.
-    pub(super) fn check_markup(&mut self, s: &StrLit) {
-        if s.raw {
-            return;
-        }
-        let lits = s.parts.iter().filter_map(|p| match p {
-            ast::StrPart::Lit(t, _) => Some(t.as_str()),
-            ast::StrPart::Expr(_) => None,
-        });
-        if let Err(m) = crate::syntax::rich::check(lits) {
-            self.error(
-                Diagnostic::error(s.span, format!("text markup: {m}")).note(format!(
-                    "text tags: {}; a literal `<` is `<<`",
-                    crate::syntax::rich::tag_list()
-                )),
-            );
-        }
-    }
-
     pub(super) fn check_str(
         &mut self,
         sc: &mut Scope,
@@ -1470,18 +1451,11 @@ impl<'a> Checker<'a> {
         key: ast::NodeId,
     ) -> Ty {
         self.check_interpolations(sc, s);
-        let raw = self.raw_text.contains(&key);
         let Some(hint) = hint else {
-            if !raw {
-                self.check_markup(s);
-            }
             return Ty::Text;
         };
         let alts = hint.alternatives();
         if alts.iter().any(|t| matches!(t, Ty::Text) || t.is_lenient()) {
-            if !raw {
-                self.check_markup(s);
-            }
             return Ty::Text;
         }
         let adaptable: Vec<Ty> = alts
@@ -2385,12 +2359,6 @@ impl<'a> Checker<'a> {
             return Ty::Unknown;
         };
         let name = self.fn_name(&f);
-        // `command("...")` is a raw command, not text shown to anyone: no markup.
-        if name == "command" {
-            for a in args {
-                self.raw_text.insert(a.value.id);
-            }
-        }
         let mut filled: Vec<Option<Span>> = vec![None; sig.params.len()];
         let mut arg_params = Vec::new();
         let mut positional = 0usize;
@@ -2438,6 +2406,11 @@ impl<'a> Checker<'a> {
             arg_params.push(idx);
             let pt = sig.params[idx].ty.clone();
             self.check_at(sc, &a.value, Some(&pt), Pos::Arg);
+            if matches!(f, FnRef::Native(_))
+                && !super::text::rich_param(&name, &sig.params[idx].name)
+            {
+                self.plain_only(&a.value, &format!("`{name}`'s `{}`", sig.params[idx].name));
+            }
         }
         for (i, p) in sig.params.iter().enumerate() {
             if filled[i].is_none() && !p.has_default {
@@ -2474,6 +2447,10 @@ impl<'a> Checker<'a> {
             ));
             return Ty::Error;
         };
+        if super::text::is_text_element(el) {
+            self.check_text_element(sc, el);
+            return Ty::Text;
+        }
         let errors_before = self.diags.iter().filter(|d| d.is_error()).count();
         let t = self.resolve_element(owner, sc.file, el, hint, true);
         let mismatch = hint.is_some_and(|h| !fits(&t, h));

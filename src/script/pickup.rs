@@ -115,8 +115,8 @@ impl<'a> Compiler<'a> {
                 }
             ));
             self.give_shared(&mut f, stack, u32::from(stack.count), one);
-            shown.push(match &stack.custom_name {
-                Some(name) => name.clone(),
+            shown.push(match stack.name_plain() {
+                Some(name) => name,
                 None => item.tag.replace('_', " "),
             });
         }

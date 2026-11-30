@@ -214,6 +214,8 @@ native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.
                     // `false` switches the base item's behaviour off: eating or drinking it
                     // (`<honey_bottle name="Lamp Oil" consumable={false}/>`), wearing it.
                     consumable: bool = true, equippable: bool = true,
+                    // `bound`: it can't be dropped (Q puts it back) and is kept on death.
+                    bound: bool = false,
                     children: [Lore | Page] = []) -> Item;
 native vanilla entity(name: text? = none, health: int? = none,
                       speed: real? = none, scale: real? = none, silent: bool = false,

@@ -6,14 +6,14 @@
 //! part, then two decimal digits from score components: `-1.05`, `0.40`, as the compiler's
 //! own `Fixed` display prints them). At most [`MAX_CASES`] lines per piece of text.
 //!
-//! Text markup (`<gold>...</gold>`, `crate::syntax::rich`) styles the parts: tags in the
-//! literal pieces open and close styles, which carry over to the pieces between them (a
-//! score inside `<b>...</b>` is bold).
+//! Styled text (`<text><gold>...</gold></text>`, `crate::syntax::rich`) is a
+//! [`Piece::Styled`] around its pieces: everything inside gets its style (a score inside
+//! `<b>...</b>` is bold); an inner style adds to the outer one.
 
 use super::ir::{Emitter, Ir, Num, Opnd};
 use crate::datapack::Function;
 use crate::expand::value::Fixed;
-use crate::syntax::rich::{Style, Styler};
+use crate::syntax::rich::{Rich, Style};
 use crate::version::commands::{self as cmd, TextPart};
 
 /// `part` in `style`: a colour alone on plain text stays a coloured text part (what chat
@@ -47,6 +47,8 @@ pub enum Piece {
     /// One of these texts, by the value of `Ir` (0 is the first): a runtime `|` choice
     /// (`"Hello." | "Again?"`, drawn by `random value` each time the text is shown).
     Pick(Ir, Vec<Vec<Piece>>),
+    /// These pieces in a style (a style element of `<text>`).
+    Styled(Style, Vec<Piece>),
 }
 
 impl Piece {
@@ -61,6 +63,29 @@ impl Piece {
             // Enum names are filled in by the caller ([`Piece::enum_words`]).
             (Num::Enum(_), _) => Piece::Word(ir, Vec::new()),
         }
+    }
+
+    /// Styled text known when compiled, as pieces.
+    pub fn of_rich(r: &[Rich]) -> Vec<Piece> {
+        r.iter()
+            .map(|x| match x {
+                Rich::Text(t) => Piece::Lit(t.clone()),
+                Rich::Span(st, xs) => Piece::Styled(st.clone(), Piece::of_rich(xs)),
+            })
+            .collect()
+    }
+
+    /// The styled text, if it has no runtime parts.
+    pub fn rich(pieces: &[Piece]) -> Option<Vec<Rich>> {
+        let mut out = Vec::new();
+        for p in pieces {
+            match p {
+                Piece::Lit(t) => crate::syntax::rich::push(&mut out, [Rich::Text(t.clone())]),
+                Piece::Styled(st, ps) => out.push(Rich::Span(st.clone(), Piece::rich(ps)?)),
+                _ => return None,
+            }
+        }
+        Some(out)
     }
 
     /// Joins adjacent literals.
@@ -82,6 +107,7 @@ impl Piece {
             Piece::Lit(_) => false,
             Piece::Int(ir) | Piece::Real(ir) | Piece::Word(ir, _) => ir.has_call(),
             Piece::Pick(ir, alts) => ir.has_call() || alts.iter().any(|a| Piece::has_call(a)),
+            Piece::Styled(_, ps) => Piece::has_call(ps),
         })
     }
 
@@ -94,6 +120,7 @@ impl Piece {
                 Piece::Pick(_, alts) => alts
                     .iter()
                     .fold(0usize, |m, a| m.saturating_add(Piece::cases(a))),
+                Piece::Styled(_, ps) => Piece::cases(ps),
                 _ => 1,
             })
         })
@@ -134,7 +161,7 @@ pub fn emit(
         conds: Vec::new(),
         parts: prefix.to_vec(),
     }];
-    let variants = expand(e, f, start, pieces);
+    let variants = expand(e, f, start, pieces, &Style::default());
     for v in variants {
         let parts = merge_parts(v.parts);
         let line = make(&cmd::text_component(&parts));
@@ -153,18 +180,19 @@ fn expand(
     f: &mut Function,
     mut variants: Vec<Variant>,
     pieces: &[Piece],
+    style: &Style,
 ) -> Vec<Variant> {
     let obj = e.names.var_obj.clone();
-    let mut styler = Styler::default();
+    let st = style.clone();
     for p in pieces {
-        let st = styler.style();
         match p {
             Piece::Lit(t) => {
-                for (text, style) in styler.feed(t) {
-                    for v in &mut variants {
-                        v.parts.push(styled(TextPart::plain(&text), &style));
-                    }
+                for v in &mut variants {
+                    v.parts.push(styled(TextPart::plain(t), &st));
                 }
+            }
+            Piece::Styled(inner, ps) => {
+                variants = expand(e, f, variants, ps, &st.within(inner));
             }
             Piece::Int(ir) => {
                 let h = score(e, f, ir);
@@ -267,7 +295,7 @@ fn expand(
                             }
                         })
                         .collect();
-                    next.extend(expand(e, f, under, alt));
+                    next.extend(expand(e, f, under, alt, &st));
                 }
                 variants = next;
             }

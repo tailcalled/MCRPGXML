@@ -1745,20 +1745,42 @@ component m() {{ <map title=\"m\"><job><task/><note/></job></map> }}"
 }
 
 #[test]
-fn text_markup_is_checked_in_text_literals() {
+fn styled_text_is_a_text_element_checked_like_markup() {
     one_error(
-        r#"component m() { <map title="m"/> fn f() { party.say("<golden>Hi</golden>"); } }"#,
+        r#"component m() { <map title="m"/> fn f() { party.say(<text><golden>"Hi"</golden></text>); } }"#,
         &[
-            "text markup: unknown text tag `<golden>`",
-            "a literal `<` is `<<`",
+            "`<golden>` can't be inside `<text>`",
+            "inside `<text>`: quoted strings, `{...}` values and style elements",
         ],
     );
     one_error(
-        r#"component m() { <map title="m"/> fn f() { party.say("<b>Hi"); } }"#,
-        &["text markup: `<b>` is never closed (write `</b>`)"],
+        r#"component m() { <map title="m"/> fn f() { party.say(<text><hover>"Hi"</hover></text>); } }"#,
+        &["`<hover>` needs `text={...}`"],
     );
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { party.say(<text><click run="/a" url="b">"Hi"</click></text>); } }"#,
+        &["`<click>` does one thing"],
+    );
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { party.say(<text><b bold>"Hi"</b></text>); } }"#,
+        &[
+            "unknown attribute `bold` on `<b>`",
+            "`<b>` takes no attributes",
+        ],
+    );
+    // Where the game needs a bare string, styled text is an error.
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { command(<text><b>"say hi"</b></text>); } }"#,
+        &["`command`'s `line` takes plain text, not styled text"],
+    );
+    one_error(
+        r#"component m() { <map title="m"><area><chest><written_book title={<text><b>"T"</b></text>}/></chest></area></map> }"#,
+        &["`title` on `<written_book>` takes plain text, not styled text"],
+    );
+    // Plain strings are plain: a `<` is a `<`.
     no_errors(
-        r#"component m() { <map title="m"/> state n: int = 0;
-    fn f() { party.say("<gold>[{n}]</gold> <hover text='more'><b>Done</b></hover> 1 << 2"); command("say <not markup>"); } }"#,
+        r#"component m() { <map title="m"><area><villager name={<text><gold>"Pip"</gold></text>} ai={false} invulnerable/></area></map>
+    state n: int = 0;
+    fn f() { party.say(<text><gold>"[{n}]"</gold>" "<hover text={<text><i>"more"</i></text>}><b>"Done"</b></hover>" 1 < 2"</text>); party.say("a <b> c"); command("say <not markup>"); } }"#,
     );
 }

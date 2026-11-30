@@ -439,7 +439,7 @@ impl<'a> Compiler<'a> {
         let mut alts = Vec::with_capacity(vals.len());
         for v in vals {
             match v {
-                RVal::Text(_) | RVal::Const(Value::Text(_)) | RVal::Num(_) => {
+                RVal::Text(_) | RVal::Const(Value::Text(_) | Value::Rich(_)) | RVal::Num(_) => {
                     let pieces = self.rval_text(v, span)?;
                     if Piece::has_call(&pieces) {
                         return Err(Unsup::new(span, "a function call inside a `|` choice"));
@@ -473,6 +473,7 @@ impl<'a> Compiler<'a> {
                 }
                 _ => Piece::of_num(ir),
             }]),
+            RVal::Const(Value::Rich(r)) => Ok(Piece::of_rich(&r)),
             RVal::Const(v) => Ok(vec![Piece::Lit(v.to_text())]),
             _ => Err(Unsup::new(span, "this value as text")),
         }
@@ -682,11 +683,74 @@ impl<'a> Compiler<'a> {
             }
             ExprKind::Choice(xs) => self.choice(lx, xs, e.span),
             ExprKind::List(_) => unsup("a list at runtime"),
+            ExprKind::Element(el) if crate::syntax::rich::is_text_element(el) => {
+                Ok(RVal::Text(Piece::merge(self.text_nodes(lx, &el.children)?)))
+            }
             ExprKind::Element(_) => unsup("making elements at runtime"),
             ExprKind::Range { .. } => unsup("a range here"),
             ExprKind::Size(..) => unsup("a size at runtime"),
             ExprKind::Error => unsup("this expression"),
         }
+    }
+
+    /// The content of a `<text>` element (or a style element in it) as pieces of text.
+    fn text_nodes(&mut self, lx: &Lx<'_>, nodes: &[ast::Node]) -> Result<Vec<Piece>, Unsup> {
+        use crate::syntax::rich;
+        let mut out = Vec::new();
+        for n in nodes {
+            match n {
+                ast::Node::Text(s) => {
+                    let v = self.lower_str(lx, s, ast::NodeId(u32::MAX))?;
+                    out.extend(self.rval_text(v, s.span)?);
+                }
+                ast::Node::Expr(x) => {
+                    let v = self.lower(lx, x)?;
+                    out.extend(self.rval_text(v, x.span)?);
+                }
+                ast::Node::Element(c) if rich::is_text_element(c) => {
+                    out.extend(self.text_nodes(lx, &c.children)?);
+                }
+                ast::Node::Element(c) => {
+                    let st = self.text_style(lx, c)?;
+                    let inner = self.text_nodes(lx, &c.children)?;
+                    out.push(Piece::Styled(st, Piece::merge(inner)));
+                }
+                _ => return Err(Unsup::new(n.span(), "this inside `<text>`")),
+            }
+        }
+        Ok(out)
+    }
+
+    /// A style element's style; a hover text and a click's command must be known when the
+    /// map is compiled.
+    fn text_style(
+        &mut self,
+        lx: &Lx<'_>,
+        c: &ast::Element,
+    ) -> Result<crate::syntax::rich::Style, Unsup> {
+        use crate::syntax::rich::{Click, Style};
+        let tag = c.name.text();
+        let mut st = Style::of_tag(&tag);
+        for a in &c.attrs {
+            let name = a.name.text();
+            let v = match &a.value {
+                ast::AttrValue::Str(s) => self.lower_str(lx, s, a.id)?,
+                ast::AttrValue::Expr(e) => self.lower(lx, e)?,
+                ast::AttrValue::Flag => continue,
+            };
+            let pieces = self.rval_text(v, a.span)?;
+            if tag == "hover" {
+                st.hover =
+                    Some(Piece::rich(&pieces).ok_or_else(|| {
+                        Unsup::new(a.span, "a hover text that changes at runtime")
+                    })?);
+            } else if let Some(t) = Piece::plain(&pieces) {
+                st.click = Click::new(&name, t);
+            } else {
+                return Err(Unsup::new(a.span, "a click action that changes at runtime"));
+            }
+        }
+        Ok(st)
     }
 
     fn binary(&self, op: BinOp, a: RVal, b: RVal, span: Span) -> Result<RVal, Unsup> {
@@ -729,7 +793,9 @@ impl<'a> Compiler<'a> {
                     v => RVal::Const(v),
                 })
                 .map_err(|m| Unsup::new(span, m)),
-            (a @ (RVal::Text(_) | RVal::Const(Value::Text(_))), b) if op == BinOp::Add => {
+            (a @ (RVal::Text(_) | RVal::Const(Value::Text(_) | Value::Rich(_))), b)
+                if op == BinOp::Add =>
+            {
                 let mut p = self.rval_text(a, span)?;
                 p.extend(self.rval_text(b, span)?);
                 Ok(RVal::Text(p))
@@ -1277,6 +1343,7 @@ impl<'a> Compiler<'a> {
             Value::Bool(b) => RVal::Num(Ir::bool(*b)),
             Value::Enum { ty, variant } => RVal::Num(self.enum_const(ty, variant, span)?),
             Value::Text(t) => RVal::Text(vec![Piece::Lit(t.clone())]),
+            Value::Rich(r) => RVal::Text(Piece::of_rich(r)),
             Value::Ref(t) => RVal::Elem(
                 self.tree
                     .target(t)
@@ -1354,6 +1421,11 @@ impl<'a> Compiler<'a> {
                         Ir::If(Box::new(c), Box::new(x), Box::new(y), n)
                     }
                 }))
+            }
+            Residual::Styled(st, a) => {
+                let inner = self.residual(a, span)?;
+                let pieces = self.rval_text(inner, span)?;
+                Ok(RVal::Text(vec![Piece::Styled(st.clone(), pieces)]))
             }
             Residual::Builtin(b) => Err(Unsup::new(span, format!("`{b}` here"))),
             Residual::Range(..) => Err(Unsup::new(span, "a range here")),

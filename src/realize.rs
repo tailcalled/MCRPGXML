@@ -1069,8 +1069,8 @@ pub fn make_entity(
         .tagged(ns)
         .tagged(&crate::script::names::entity_tag(ns, &inst.path));
     e.yaw = turn.yaw();
-    if let Some(Value::Text(name)) = attr("name") {
-        e = e.named(&name);
+    if let Some(name) = attr("name").and_then(|v| v.rich()) {
+        e = e.named_rich(name);
     }
     let flag = |n: &str| matches!(attr(n), Some(Value::Bool(true)));
     // Only what is written (docs/SCRIPT.md, "Entities"; user, 2026-11-29): `ai={false}` stands

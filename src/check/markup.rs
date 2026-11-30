@@ -451,6 +451,8 @@ impl<'a> Checker<'a> {
         parent: Option<&ParentSlots>,
     ) {
         match node {
+            // Styled text: checked as text, not resolved as an element (`super::text`).
+            Node::Element(el) if super::text::is_text_element(el) => {}
             Node::Element(el) => {
                 let exp = match parent {
                     Some(p) => p.expect_for(self, el),
@@ -679,10 +681,15 @@ impl<'a> Checker<'a> {
         parent: Option<&ast::Element>,
     ) {
         match node {
+            Node::Element(el) if super::text::is_text_element(el) => {
+                self.check_text_element(sc, el);
+                if let Some(p) = parent {
+                    self.check_text_child(sc.file, p, el.span, "styled text", &Ty::Text);
+                }
+            }
             Node::Element(el) => self.check_element(sc, el),
             Node::Text(s) => {
                 self.check_interpolations(sc, s);
-                self.check_markup(s);
                 if let Some(p) = parent {
                     self.check_text_child(sc.file, p, s.span, "quoted text", &Ty::Text);
                 }
@@ -1117,6 +1124,15 @@ impl<'a> Checker<'a> {
                     .attrs
                     .insert(a.id, AttrTarget::Param(name.to_string()));
                 self.check_attr_value(sc, a, &p.ty);
+                let comp = self.env.comp(sig);
+                let native = comp.origin != Origin::User;
+                let owner = comp.name.clone();
+                if native
+                    && !super::text::rich_param(&owner, name)
+                    && let AttrValue::Expr(e) = &a.value
+                {
+                    self.plain_only(e, &format!("`{name}` on `<{}>`", el.name.text()));
+                }
                 return;
             }
             // An item component is a stack: it takes `count` like a vanilla item.
@@ -1152,6 +1168,9 @@ impl<'a> Checker<'a> {
                 .attrs
                 .insert(a.id, AttrTarget::Placement(name.to_string()));
             self.check_attr_value(sc, a, &t);
+            if let AttrValue::Expr(e) = &a.value {
+                self.plain_only(e, &format!("the placement `{name}`"));
+            }
             return;
         }
         match self.lookup_decl(file, name, |d| matches!(d, DeclRef::Prop(_))) {

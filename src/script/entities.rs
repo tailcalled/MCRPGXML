@@ -695,16 +695,18 @@ impl<'a> Compiler<'a> {
             let name = n
                 .and_then(|n| n.attr("name"))
                 .map(|a| self.initial.value(&a.value));
-            let name = match name {
-                Some(Value::Text(t)) => t,
-                _ => n.map(|n| n.tag.clone()).unwrap_or_default(),
+            let name = match name.as_ref().and_then(Value::rich) {
+                Some(r) => r,
+                None => vec![crate::syntax::rich::Rich::Text(
+                    n.map(|n| n.tag.clone()).unwrap_or_default(),
+                )],
             };
             let t = self.names.sys("bar");
             load.cmd(format!(
                 "execute store success score {} {} run {}",
                 t.name,
                 t.obj,
-                cmd::bossbar_add(&id, &cmd::text_component(&[cmd::TextPart::plain(&name)]))
+                cmd::bossbar_add(&id, &cmd::rich_component(&name))
             ));
             let dormant = matches!(
                 n.and_then(|n| n.attr("dormant"))

@@ -62,7 +62,7 @@ fn entities(c: &Compiled) -> Vec<&Entity> {
 fn named<'c>(c: &'c Compiled, name: &str) -> &'c Entity {
     entities(c)
         .into_iter()
-        .find(|e| e.custom_name.as_deref() == Some(name))
+        .find(|e| e.name_plain().as_deref() == Some(name))
         .unwrap_or_else(|| panic!("no entity named {name}"))
 }
 

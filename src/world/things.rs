@@ -2,7 +2,15 @@
 //! (chest contents, sign text), item stacks, and entities (mobs, NPCs, markers).
 //!
 //! These say *what* is there; `crate::version` turns them into the NBT of the target version.
-//! Text here is plain text (the version layer wraps it as a text component).
+//! Text shown to players (names, lore, book pages) is styled text ([`Rich`]: plain text is a
+//! single [`Rich::Text`]); the version layer writes it as a text component.
+
+use crate::syntax::rich::Rich;
+
+/// Plain text as styled text.
+pub fn plain_text(s: &str) -> Vec<Rich> {
+    vec![Rich::Text(s.to_string())]
+}
 
 /// An item stack, e.g. in a chest.
 #[derive(Debug, Clone, PartialEq)]
@@ -11,9 +19,9 @@ pub struct ItemStack {
     pub id: String,
     pub count: u8,
     /// Shown instead of the item's normal name.
-    pub custom_name: Option<String>,
+    pub custom_name: Option<Vec<Rich>>,
     /// Tooltip lines under the name.
-    pub lore: Vec<String>,
+    pub lore: Vec<Vec<Rich>>,
     /// The item component this stack is (`oswins_lantern`), if any: its identity, which
     /// `player.has(oswins_lantern)` and the like check (written as `custom_data` by the
     /// version layer; docs/SCRIPT.md, "Items"). `None` for a plain vanilla item.
@@ -31,6 +39,14 @@ pub struct ItemStack {
     pub no_consume: bool,
     /// It can't be worn (`equippable={false}`).
     pub no_equip: bool,
+    /// `bound={true}`: it can't be dropped and is kept on death (docs/SCRIPT.md, "Bound
+    /// items"); marked in its `custom_data`.
+    pub bound: bool,
+    /// An item component with a `use` handler: a right-click runs it (docs/SCRIPT.md, "Using
+    /// items"); the version layer makes it instantly consumable, leaving a spent copy.
+    pub usable: bool,
+    /// The spent copy a use leaves in the hand (it can't be used; it is swapped back).
+    pub spent: bool,
 }
 
 /// What a written book holds.
@@ -38,8 +54,8 @@ pub struct ItemStack {
 pub struct Book {
     pub title: String,
     pub author: String,
-    /// Plain text, one string per page.
-    pub pages: Vec<String>,
+    /// One text per page.
+    pub pages: Vec<Vec<Rich>>,
 }
 
 impl ItemStack {
@@ -57,6 +73,9 @@ impl ItemStack {
             book: None,
             no_consume: false,
             no_equip: false,
+            bound: false,
+            usable: false,
+            spent: false,
         }
     }
 
@@ -66,14 +85,27 @@ impl ItemStack {
         self
     }
 
-    pub fn named(mut self, name: &str) -> Self {
-        self.custom_name = Some(name.to_string());
+    pub fn named(self, name: &str) -> Self {
+        self.named_rich(plain_text(name))
+    }
+
+    pub fn named_rich(mut self, name: Vec<Rich>) -> Self {
+        self.custom_name = Some(name);
         self
     }
 
-    pub fn with_lore(mut self, line: &str) -> Self {
-        self.lore.push(line.to_string());
+    pub fn with_lore(self, line: &str) -> Self {
+        self.with_lore_rich(plain_text(line))
+    }
+
+    pub fn with_lore_rich(mut self, line: Vec<Rich>) -> Self {
+        self.lore.push(line);
         self
+    }
+
+    /// Its name without styles, if it has one.
+    pub fn name_plain(&self) -> Option<String> {
+        self.custom_name.as_deref().map(crate::syntax::rich::plain)
     }
 }
 
@@ -163,7 +195,7 @@ pub struct Entity {
     pub pitch: f32,
     /// Every entity needs a unique id; derive it from the element's [`crate::rng::Rng`] path.
     pub uuid: u128,
-    pub custom_name: Option<String>,
+    pub custom_name: Option<Vec<Rich>>,
     /// Show the name above the head even when not looked at.
     pub name_visible: bool,
     /// No movement or AI goals (statues, shopkeepers).
@@ -273,10 +305,20 @@ impl Entity {
     }
 
     /// Builder: a visible name.
-    pub fn named(mut self, name: &str) -> Self {
-        self.custom_name = Some(name.to_string());
+    pub fn named(self, name: &str) -> Self {
+        self.named_rich(plain_text(name))
+    }
+
+    /// Builder: a visible (styled) name.
+    pub fn named_rich(mut self, name: Vec<Rich>) -> Self {
+        self.custom_name = Some(name);
         self.name_visible = true;
         self
+    }
+
+    /// Its name without styles, if it has one.
+    pub fn name_plain(&self) -> Option<String> {
+        self.custom_name.as_deref().map(crate::syntax::rich::plain)
     }
 
     /// Builder: tag the entity.

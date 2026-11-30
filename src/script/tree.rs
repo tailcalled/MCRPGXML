@@ -50,13 +50,15 @@ impl<'t> Tree<'t> {
         t.index(root, None);
         // Elements scripts spawn (`spawn_near(at, <x/>)`, built under `<instance>/spawn`): their
         // entities' handlers and functions run like any other's.
+        // Items scripts give that are used by right-click: their functions run too
+        // (`super::held`).
         let spawned: Vec<(&'t Instance, Path)> = t
             .nodes
             .values()
             .flat_map(|n| {
                 n.script_items
                     .iter()
-                    .filter(|(_, i)| is_spawned(&i.path))
+                    .filter(|(_, i)| is_spawned(&i.path) || crate::items::is_usable(i))
                     .map(|(_, i)| (i, n.path.clone()))
             })
             .collect();

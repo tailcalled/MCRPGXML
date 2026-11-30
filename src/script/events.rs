@@ -250,6 +250,16 @@ impl<'a> Compiler<'a> {
             if n.handlers.is_empty() || super::pickup::is_pickup(n) {
                 continue;
             }
+            // An item's `use` is a right-click with it in hand ([`super::held`]).
+            if matches!(
+                &n.kind,
+                Kind::Vanilla {
+                    registry: crate::syntax::ast::Registry::Item,
+                    ..
+                }
+            ) {
+                continue;
+            }
             let mut clicks = Vec::new();
             for b in self.entity_events(n) {
                 if b.event == "use" || b.event == "talk" {

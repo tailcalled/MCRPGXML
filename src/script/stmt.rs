@@ -1678,7 +1678,7 @@ impl<'g, 'a> Gen<'g, 'a> {
                     );
                 }
                 let pieces = self.c.text(&lx!(self), need(0, "name")?)?;
-                let t = Piece::plain(&pieces)
+                let t = Piece::rich(&pieces)
                     .ok_or_else(|| Unsup::new(span, "a name with runtime values in it"))?;
                 f.cmd(self.c.ent_run(r, &cmd::show_name_self(&t)));
                 Ok(())

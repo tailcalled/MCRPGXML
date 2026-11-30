@@ -22,9 +22,8 @@
 //!   lines, `parallel` and calls of waiting functions split a function into pieces chained by
 //!   `return run function`; each call of a function that waits runs on a frame of its own
 //!   ([`frames`]: a marker entity holding its variables, player and resume point).
-//! - **Quests** are std code (std/quests.rml) on records, `when` blocks and text markup;
-//!   the compiler only keeps the quest journal and `/trigger quests` ([`journal`]: the
-//!   built-in `journal` event), and the poll timer for what reads inventories ([`poll`]).
+//! - **Players and their items** ([`held`]): the `join` event, items used by right-click,
+//!   bound items; what reads inventories is checked after inventory changes ([`poll`]).
 //! - **Items**: `player.holds/has/count/take`, `party.has/count/take` lower to `execute if
 //!   items` and `clear` with a predicate on the item component tag (`crate::items`).
 //!
@@ -37,8 +36,8 @@ mod entities;
 mod entity_tests;
 mod events;
 mod frames;
+mod held;
 mod ir;
-pub(crate) mod journal;
 mod lower;
 pub mod names;
 mod pickup;
@@ -403,10 +402,12 @@ impl<'a> Compiler<'a> {
         self.element_events();
         self.pickups();
         self.start_event();
-        self.journal_event();
+        self.item_uses();
         self.when_functions();
         self.reactive();
-        self.poll_timer();
+        let thrown = self.bound_items();
+        let poll = self.poll_timer(thrown.as_ref());
+        self.join_event(poll.as_ref());
         self.every_function();
         while let Some(k) = self.queue.pop_front() {
             self.compile_unit(&k);

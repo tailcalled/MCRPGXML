@@ -100,6 +100,8 @@ pub enum Value {
     Real(Fixed),
     Bool(bool),
     Text(String),
+    /// Styled text (a `<text>` element, or text that interpolates one): LANGUAGE.md §3.
+    Rich(Vec<crate::syntax::rich::Rich>),
     /// In ticks.
     Duration(i64),
     /// `7x7`: width x depth.
@@ -161,6 +163,7 @@ impl Value {
     pub fn to_text(&self) -> String {
         match self {
             Value::Text(t) => t.clone(),
+            Value::Rich(r) => crate::syntax::rich::plain(r),
             Value::Enum { variant, .. } => variant.clone(),
             Value::Id { id, .. } => id.clone(),
             Value::Event(e) => e.clone(),
@@ -168,6 +171,77 @@ impl Value {
             other => other.to_string(),
         }
     }
+}
+
+impl Value {
+    /// Text known when compiled (plain or styled) as styled text.
+    pub fn rich(&self) -> Option<Vec<crate::syntax::rich::Rich>> {
+        match self {
+            Value::Text(t) => Some(vec![crate::syntax::rich::Rich::Text(t.clone())]),
+            Value::Rich(r) => Some(r.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// Two texts known when compiled, one after the other: plain if both are, else styled.
+pub fn join_text(a: &Value, b: &Value) -> Value {
+    if let (Value::Text(x), Value::Text(y)) = (a, b) {
+        return Value::Text(format!("{x}{y}"));
+    }
+    let mut r = a.rich().unwrap_or_default();
+    crate::syntax::rich::push(&mut r, b.rich().unwrap_or_default());
+    Value::Rich(r)
+}
+
+/// Styled text as markup: `"[Q] "<b>"now"</b>`.
+fn show_rich(r: &[crate::syntax::rich::Rich]) -> String {
+    use crate::syntax::rich::{Click, Rich};
+    let mut out = String::new();
+    for x in r {
+        match x {
+            Rich::Text(t) => out.push_str(&quote(t)),
+            Rich::Span(st, xs) => {
+                let mut tags: Vec<(String, String)> = Vec::new();
+                if let Some(c) = st.color {
+                    tags.push((c.to_string(), c.to_string()));
+                }
+                for (on, t) in [
+                    (st.bold, "b"),
+                    (st.italic, "i"),
+                    (st.underlined, "u"),
+                    (st.strikethrough, "s"),
+                ] {
+                    if on {
+                        tags.push((t.to_string(), t.to_string()));
+                    }
+                }
+                if let Some(h) = &st.hover {
+                    tags.push((
+                        format!("hover text={{<text>{}</text>}}", show_rich(h)),
+                        "hover".into(),
+                    ));
+                }
+                if let Some(c) = &st.click {
+                    let (k, v) = match c {
+                        Click::Run(v) => ("run", v),
+                        Click::Url(v) => ("url", v),
+                        Click::Copy(v) => ("copy", v),
+                        Click::Suggest(v) => ("suggest", v),
+                    };
+                    tags.push((format!("click {k}={}", quote(v)), "click".into()));
+                }
+                for (open, _) in &tags {
+                    out.push_str(&format!("<{open}>"));
+                }
+                out.push_str(&show_rich(xs));
+                for (_, close) in tags.iter().rev() {
+                    out.push_str(&format!("</{close}>"));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Source-like text: `"spruce_planks"`, `0.45`, `Difficulty.normal`, `30s`, `[2, 3]`.
@@ -178,6 +252,7 @@ impl fmt::Display for Value {
             Value::Real(x) => write!(f, "{x}"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Text(t) => write!(f, "{}", quote(t)),
+            Value::Rich(r) => write!(f, "<text>{}</text>", show_rich(r)),
             Value::Duration(t) => write!(f, "{}", duration_text(*t)),
             Value::Size(w, d) => write!(f, "{w}x{d}"),
             Value::Enum { ty, variant } => write!(f, "{ty}.{variant}"),
@@ -281,6 +356,8 @@ pub enum Residual {
     If(Box<Residual>, Box<Residual>, Box<Residual>),
     /// `lo..hi` with a runtime bound (only ever an error: `{% for %}` runs at compile time).
     Range(Box<Residual>, Box<Residual>, bool),
+    /// Styled text around runtime text (a style element of `<text>` holding a runtime value).
+    Styled(crate::syntax::rich::Style, Box<Residual>),
     /// A call that runs at runtime: `party.has(oswins_lantern)`, or a component's function.
     Call {
         func: String,
@@ -344,7 +421,7 @@ impl Residual {
                 }),
                 b => b.collect_reads(out),
             },
-            Residual::Unary(_, a) => a.collect_reads(out),
+            Residual::Unary(_, a) | Residual::Styled(_, a) => a.collect_reads(out),
             Residual::Binary(_, a, b) => {
                 a.collect_reads(out);
                 b.collect_reads(out);
@@ -382,6 +459,10 @@ impl Residual {
                 _ => None,
             },
             Residual::Unary(op, a) => unary(*op, &a.eval(lookup)?).ok(),
+            Residual::Styled(st, a) => Some(Value::Rich(vec![crate::syntax::rich::Rich::Span(
+                st.clone(),
+                a.eval(lookup)?.rich()?,
+            )])),
             Residual::Binary(BinOp::And, a, b) => match a.eval(lookup)? {
                 Value::Bool(false) => Some(Value::Bool(false)),
                 Value::Bool(true) => b.eval(lookup),
@@ -434,6 +515,17 @@ impl fmt::Display for Residual {
             Residual::Unary(UnOp::Neg, a) => write!(f, "-{}", paren(a)),
             Residual::Binary(op, a, b) => write!(f, "{} {} {}", paren(a), op.text(), paren(b)),
             Residual::If(c, a, b) => write!(f, "if {c} {{ {a} }} else {{ {b} }}"),
+            Residual::Styled(st, a) => {
+                let shown = show_rich(&[crate::syntax::rich::Rich::Span(
+                    st.clone(),
+                    vec![crate::syntax::rich::Rich::Text("\u{1}".into())],
+                )]);
+                write!(
+                    f,
+                    "<text>{}</text>",
+                    shown.replace("\"\u{1}\"", &format!("{{{a}}}"))
+                )
+            }
             Residual::Range(a, b, inc) => {
                 write!(
                     f,
@@ -591,6 +683,7 @@ pub fn binary(op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
                 (Add, Duration(x), Duration(y)) => Ok(Duration(x + y)),
                 (Sub, Duration(x), Duration(y)) => Ok(Duration(x - y)),
                 (Add, Text(x), Text(y)) => Ok(Text(format!("{x}{y}"))),
+                (Add, Text(_) | Rich(_), Text(_) | Rich(_)) => Ok(join_text(a, b)),
                 (Mul, Int(n), Duration(d)) | (Mul, Duration(d), Int(n)) => {
                     Ok(Duration(d * i64::from(*n)))
                 }
