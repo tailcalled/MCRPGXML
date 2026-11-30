@@ -211,6 +211,11 @@ kind** saying how its changes are observed, and a reactive value watches the uni
      (`road={boardwalk}`); the terrain asks it for its deck height and footprint (as `causeway`
      builds its embankment today).
   The lamplighter's `path="boardwalk"` (a placeholder property on the Mirefen) stays until 3 exists.
+  **User feedback (2026-12-01), to discuss further:** 1 is fine. 2 may be the way, but it makes
+  ordinary markup act as a loop (avoided elsewhere) and can't be set by a style. 3: a boardwalk
+  might not need it (a log border plus log pillars repeated along the road, like lampposts going
+  down), though scripting road styles in RML is attractive; the causeway is fixed to straight
+  today, while real roads bend, climb and turn.
 - **The Mirefen isn't wet where it matters** (user, 2026-12-01): the wetland's pools come from
   noise, the road corridor is held dry, and nothing guarantees water round an islet, so the road
   never crosses water and the wisp trail's islet is a small hill. A marsh is wet round its road
