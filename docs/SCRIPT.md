@@ -1151,7 +1151,11 @@ console goes on without a choice.
   `src/script/text_tests.rs`: `{% for %}`/`{% if %}`/`{% pick %}` inside `<text>` in runtime
   code and in markup (an item name and lore), a runtime `{% if %}` as cases, a hover text with
   a score, clicks split by a `bool` and an enum, a runtime hover reaching chat through a text
-  param. `src/script/runtime_tests.rs` also has bound items put into containers (the checks
+  param. The `{% if %}` audit ("Where reactive `{% if %}` works"):
+  `check::tests::a_reactive_if_inside_something_written_once_is_an_error` (every error case
+  read directly, and the places where it works) and
+  `expand::tests::a_runtime_choice_reaching_something_written_once_through_a_param_is_an_error`.
+  `src/script/runtime_tests.rs` also has bound items put into containers (the checks
   per container block of the built world, the ender chest, the cursor, the macro).
 - `src/script/when_tests.rs`: `when` blocks (each time the value turns true, not again while
   it holds, again after it was false; a value holding on the first load; `/reload`; a reactive
