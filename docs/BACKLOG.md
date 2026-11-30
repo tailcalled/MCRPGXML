@@ -34,6 +34,10 @@ it came from. Remove items when they're done (the commit message says so).
   (CHECKER.md, "`share` is required").
 
 ## Structures
+- **The differently coloured block above doors** (a lintel/trim block) nearly always looks bad
+  (user, 2026-11-30): drop it, or make it read as part of the wall (same material family, or a
+  proper lintel spanning the frame) only where a style asks for it.
+- **The chapel tower's wall pokes through the tower's roof** (user, turns map).
 - From structures v2's report: round towers often get ladders; no dormers; the `hall` vs `hill`
   near-miss (STRUCTURES.md open question 2).
 - From v2.1: the render colour table gives cobblestone, stone bricks and polished andesite
