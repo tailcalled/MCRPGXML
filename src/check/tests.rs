@@ -1735,3 +1735,26 @@ fn text_markup_is_checked_in_text_literals() {
     fn f() { party.say("<gold>[{n}]</gold> <hover text='more'><b>Done</b></hover> 1 << 2"); command("say <not markup>"); } }"#,
     );
 }
+
+#[test]
+fn a_layout_a_native_element_does_not_implement_is_an_error() {
+    one_error(
+        r#"component m() { <map title="M" layout="grid"><area/></map> }"#,
+        &[
+            "`<map>` can't use `layout=\"grid\"`",
+            "allowed here: `route`",
+            "roads between its areas",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="M"><area layout="stack"/></map> }"#,
+        &["`<area>` can't use", "`route`, `cluster`"],
+    );
+    one_error(
+        r#"component m() { <map title="M"><area><hill layout="grid"/></area></map> }"#,
+        &["`<hill>` takes no `layout`", "packed on its top"],
+    );
+    no_errors(
+        r#"component m() { <map title="M" layout="route"><area layout="cluster"/><area><group layout="grid"/></area></map> }"#,
+    );
+}

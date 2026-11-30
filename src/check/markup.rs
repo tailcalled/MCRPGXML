@@ -49,6 +49,44 @@ pub(super) fn root_element(node: &ast::Node) -> Option<&ast::Element> {
 }
 
 /// The plain text of a string attribute (`ref="x"`), if it is one.
+/// The layouts a native element's layout code implements, with why (`None`: any layout,
+/// as for `<group>`; layouts not implemented there are packed in rows with a warning). A
+/// value outside the list would be silently ignored, so it is an error.
+fn native_layouts(tag: &str) -> Option<(&'static [&'static str], &'static str)> {
+    Some(match tag {
+        "map" => (
+            &["route"],
+            "a map needs roads between its areas, and only `route` makes them (`hub` is planned)",
+        ),
+        "area" => (
+            &["route", "cluster"],
+            "an area lays its children along its road (`route`), or packs them round a square with streets (`cluster`, as `<village>` does)",
+        ),
+        "building" | "wing" => (
+            &["stack"],
+            "a building stacks its floors; arrange things inside its rooms instead",
+        ),
+        "floor" | "roof" => (
+            &["split"],
+            "a floor is split into its rooms; arrange things inside a room instead",
+        ),
+        "room" => (
+            &["anchor"],
+            "a room anchors its furniture at its walls, corners and doors (docs/STRUCTURES.md)",
+        ),
+        "stilts" | "spawner" | "pickup" | "drop" | "trade" | "lore" | "record" | "page" => (
+            &[],
+            "its children aren't arranged by a layout; wrap them in a `<group layout=\"...\">`",
+        ),
+        "hill" | "mountain" | "sea_stack" | "lake" | "marsh" | "shore" | "ridge" | "river"
+        | "shallows" => (
+            &[],
+            "a landform's children are packed on its top; wrap them in a `<group layout=\"...\">` to arrange them",
+        ),
+        _ => return None,
+    })
+}
+
 fn plain_attr(a: &ast::Attr) -> Option<String> {
     match &a.value {
         AttrValue::Str(s) => s.as_plain(),
@@ -1162,6 +1200,26 @@ impl<'a> Checker<'a> {
                     _ => Ty::Unknown,
                 };
                 self.check_attr_value(sc, a, &exp);
+                if let TagTarget::Native(n) = &info.target
+                    && let Some(v) = plain_attr(a)
+                {
+                    let tag = self.env.comp(*n).name.clone();
+                    if let Some((allowed, why)) = native_layouts(&tag)
+                        && !allowed.contains(&v.as_str())
+                    {
+                        let list = allowed
+                            .iter()
+                            .map(|l| format!("`{l}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let what = if allowed.is_empty() {
+                            format!("`<{tag}>` takes no `layout`")
+                        } else {
+                            format!("`<{tag}>` can't use `layout=\"{v}\"`: allowed here: {list}")
+                        };
+                        self.error(Diagnostic::error(a.span, what).note(why));
+                    }
+                }
                 return;
             }
             _ => {}
