@@ -135,6 +135,18 @@ it came from. Remove items when they're done (the commit message says so).
   faces (outcrops, small overhangs, boulders) instead of clean steps; a foot zone of scree,
   boulders and bushes; scattered trees and shrubs on ledges. Compare renders against the
   screenshot's view.
+  **Root cause (user's reading, checked 2026-11-30 against the built world's heights, seed 42):**
+  the screenshot's terraces and staircases are symptoms. Emberwick's whole area rectangle
+  (x ~-20..120, z ~36..172) is one floor within ±2 blocks of the village level, ~140 blocks wide,
+  interior included; at its edge the land climbs ~1 block per block for 30+ blocks (north: +2 to
+  +36 in 36; south: +3 to +33 in 24; the south-east spur 0 to +48 in ~40). Cause: the playable
+  strip (road reach + up to 32 blocks of area width each side + 9 around every site; Emberwick's
+  sites spread over ~140 blocks, partly the symmetric-width layout issue) is targeted at the road's
+  level, and the edge may only begin 6-20 blocks past it, so all relief is squeezed into a narrow
+  band. The user's model: reserve footprints (+ a small margin) and walkable connections like any
+  other reservation; elsewhere the natural land, rising toward the mountains gradually from well
+  inside the area, not from a line round everything. **On hold: the user is reviewing the rest of
+  the map and will approve the mission.**
 - Emberwick's valley floor is still a broad, nearly flat meadow inside the spurs; the
   playable strip's width (up to 32 blocks either side) is all open grass.
 - Spurs can bring the barrier ring (invisible) onto a spur's low foot in an open meadow.
