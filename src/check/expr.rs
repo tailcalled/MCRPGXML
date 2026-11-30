@@ -699,6 +699,9 @@ impl<'a> Checker<'a> {
             StmtKind::Choose(opts) => {
                 for o in opts {
                     self.check_interpolations(sc, &o.text);
+                    if let Some(el) = &o.styled {
+                        self.check_text_element(sc, el);
+                    }
                     if let Some(c) = &o.cond {
                         self.check_cond(sc, c);
                     }
@@ -1418,50 +1421,31 @@ impl<'a> Checker<'a> {
     pub(super) fn check_interpolations(&mut self, sc: &mut Scope, s: &'a StrLit) {
         for p in &s.parts {
             if let StrPart::Expr(x) = p {
-                let t = self.check_expr(sc, x, None);
-                if !printable(&t) {
-                    let shown = self.env.show(&t);
-                    let mut d = Diagnostic::error(
-                        x.span,
-                        format!("a `{shown}` can't be written into text"),
-                    );
-                    if matches!(t, Ty::Opt(_)) {
-                        for n in self.optional_notes(x.span, false) {
-                            d = d.note(n);
-                        }
-                    } else {
-                        d = d.note(
-                            "interpolate numbers, durations, bools, text, enum values or ids",
-                        );
-                    }
-                    self.error(d);
-                }
+                self.check_printable(sc, x);
             }
+        }
+    }
+
+    /// A value written into text (`"{n} lamps"`, `{n}` in `<text>`): something that prints.
+    pub(super) fn check_printable(&mut self, sc: &mut Scope, x: &'a Expr) {
+        let t = self.check_expr(sc, x, None);
+        if !printable(&t) {
+            let shown = self.env.show(&t);
+            let mut d =
+                Diagnostic::error(x.span, format!("a `{shown}` can't be written into text"));
+            if matches!(t, Ty::Opt(_)) {
+                for n in self.optional_notes(x.span, false) {
+                    d = d.note(n);
+                }
+            } else {
+                d = d.note("interpolate numbers, durations, bools, text, enum values or ids");
+            }
+            self.error(d);
         }
     }
 
     /// A string literal: text, or (where expected) an enum value, a registry id or an event.
     /// `key` is the node the conversion is recorded under (the expression or attribute).
-    /// Text markup in a text literal (`<gold>...</gold>`, `crate::syntax::rich`): known
-    /// tags, closed in order.
-    pub(super) fn check_markup(&mut self, s: &StrLit) {
-        if s.raw {
-            return;
-        }
-        let lits = s.parts.iter().filter_map(|p| match p {
-            ast::StrPart::Lit(t, _) => Some(t.as_str()),
-            ast::StrPart::Expr(_) => None,
-        });
-        if let Err(m) = crate::syntax::rich::check(lits) {
-            self.error(
-                Diagnostic::error(s.span, format!("text markup: {m}")).note(format!(
-                    "text tags: {}; a literal `<` is `<<`",
-                    crate::syntax::rich::tag_list()
-                )),
-            );
-        }
-    }
-
     pub(super) fn check_str(
         &mut self,
         sc: &mut Scope,
@@ -1470,18 +1454,11 @@ impl<'a> Checker<'a> {
         key: ast::NodeId,
     ) -> Ty {
         self.check_interpolations(sc, s);
-        let raw = self.raw_text.contains(&key);
         let Some(hint) = hint else {
-            if !raw {
-                self.check_markup(s);
-            }
             return Ty::Text;
         };
         let alts = hint.alternatives();
         if alts.iter().any(|t| matches!(t, Ty::Text) || t.is_lenient()) {
-            if !raw {
-                self.check_markup(s);
-            }
             return Ty::Text;
         }
         let adaptable: Vec<Ty> = alts
@@ -2118,63 +2095,55 @@ impl<'a> Checker<'a> {
         let mut cands: Vec<String> = Vec::new();
         let mut user_comp = None;
         if let Ty::Elem(et) = bt {
+            // Its public members first (`pub fn`, `pub state`, `pub let`; a test reaches
+            // every member), then the refs the author wrote inside its markup, which a
+            // public member hides silently (user, 2026-11-30), then its private members,
+            // which only say that they are private.
+            let mut private = None;
             if let Some(c) = et.comp
                 && self.env.comp(c).origin == Origin::User
             {
                 user_comp = Some(c);
                 let comp = self.env.comp(c).clone();
                 if let Some(f) = comp.fns.get(name) {
-                    if !f.public && !sc.in_test {
-                        self.error(
-                            Diagnostic::error(m.span, format!("`{name}` is not `pub` in component `{}`", comp.name))
-                                .label(f.span, "declared here")
-                                .note("only `pub fn`s can be called from outside a component (tests may reach anything)"),
-                        );
-                        return Ty::Error;
+                    if f.public || sc.in_test {
+                        self.record(file, node, NameRef::Fn(FnRef::User(c, name.to_string())));
+                        return Ty::Fn(FnRef::User(c, name.to_string()));
                     }
-                    self.record(file, node, NameRef::Fn(FnRef::User(c, name.to_string())));
-                    return Ty::Fn(FnRef::User(c, name.to_string()));
+                    private = Some(
+                        Diagnostic::error(m.span, format!("`{name}` is not `pub` in component `{}`", comp.name))
+                            .label(f.span, "declared here")
+                            .note("only `pub fn`s can be called from outside a component (tests may reach anything)"),
+                    );
                 }
                 // `pub state` and `pub let` are readable from outside (LANGUAGE.md §5).
-                let public = comp
+                let member = comp
                     .states
                     .get(name)
-                    .filter(|s| s.public)
-                    .map(|s| (s.ty.clone(), NameRef::State(c, name.to_string())))
+                    .map(|s| (s.public, s.ty.clone(), NameRef::State(c, name.to_string())))
                     .or_else(|| {
                         comp.lets
                             .get(name)
-                            .filter(|l| l.public)
-                            .map(|l| (l.ty.clone(), NameRef::Let(c, name.to_string())))
-                    });
-                if let Some((t, r)) = public {
-                    self.record(file, node, r);
-                    return t;
-                }
-                let inside = comp
-                    .states
-                    .get(name)
-                    .map(|s| (s.ty.clone(), NameRef::State(c, name.to_string())))
-                    .or_else(|| {
-                        comp.lets
-                            .get(name)
-                            .map(|l| (l.ty.clone(), NameRef::Let(c, name.to_string())))
+                            .map(|l| (l.public, l.ty.clone(), NameRef::Let(c, name.to_string())))
                     })
                     .or_else(|| {
-                        comp.refs
-                            .get(name)
-                            .map(|r| (self.element_ty(r.el), NameRef::Ref(c, name.to_string())))
+                        comp.refs.get(name).map(|r| {
+                            (
+                                false,
+                                self.element_ty(r.el),
+                                NameRef::Ref(c, name.to_string()),
+                            )
+                        })
                     });
-                if let Some((t, r)) = inside {
-                    if !sc.in_test {
-                        self.error(
-                            Diagnostic::error(m.span, format!("`{name}` is inside component `{}`; only tests can reach it", comp.name))
-                                .note("make it public (`pub state`, `pub let x: T = ...;`) or expose a `pub fn`"),
-                        );
-                        return Ty::Error;
+                if let Some((public, t, r)) = member {
+                    if public || sc.in_test {
+                        self.record(file, node, r);
+                        return t;
                     }
-                    self.record(file, node, r);
-                    return t;
+                    private.get_or_insert_with(|| {
+                        Diagnostic::error(m.span, format!("`{name}` is inside component `{}`; only tests can reach it", comp.name))
+                            .note("make it public (`pub state`, `pub let x: T = ...;`) or expose a `pub fn`")
+                    });
                 }
             }
             // An element the author named inside this one's markup: `#biscuit.find`.
@@ -2183,6 +2152,10 @@ impl<'a> Checker<'a> {
             {
                 self.record(file, node, NameRef::Inner(r, name.to_string()));
                 return t;
+            }
+            if let Some(d) = private {
+                self.error(d);
+                return Ty::Error;
             }
             if let Some(c) = user_comp {
                 let comp = self.env.comp(c).clone();
@@ -2389,12 +2362,6 @@ impl<'a> Checker<'a> {
             return Ty::Unknown;
         };
         let name = self.fn_name(&f);
-        // `command("...")` is a raw command, not text shown to anyone: no markup.
-        if name == "command" {
-            for a in args {
-                self.raw_text.insert(a.value.id);
-            }
-        }
         let mut filled: Vec<Option<Span>> = vec![None; sig.params.len()];
         let mut arg_params = Vec::new();
         let mut positional = 0usize;
@@ -2442,6 +2409,11 @@ impl<'a> Checker<'a> {
             arg_params.push(idx);
             let pt = sig.params[idx].ty.clone();
             self.check_at(sc, &a.value, Some(&pt), Pos::Arg);
+            if matches!(f, FnRef::Native(_))
+                && !super::text::rich_param(&name, &sig.params[idx].name)
+            {
+                self.plain_only(&a.value, &format!("`{name}`'s `{}`", sig.params[idx].name));
+            }
         }
         for (i, p) in sig.params.iter().enumerate() {
             if filled[i].is_none() && !p.has_default {
@@ -2478,6 +2450,10 @@ impl<'a> Checker<'a> {
             ));
             return Ty::Error;
         };
+        if super::text::is_text_element(el) {
+            self.check_text_element(sc, el);
+            return Ty::Text;
+        }
         let errors_before = self.diags.iter().filter(|d| d.is_error()).count();
         let t = self.resolve_element(owner, sc.file, el, hint, true);
         let mismatch = hint.is_some_and(|h| !fits(&t, h));

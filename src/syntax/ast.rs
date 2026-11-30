@@ -638,7 +638,11 @@ pub enum Speaker {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct ChooseOption {
+    /// The label as a string; for a styled label (`styled`), its plain text is unknown here
+    /// and this is empty.
     pub text: StrLit,
+    /// A styled label: `<text>...</text> => ...`.
+    pub styled: Option<Box<Element>>,
     pub cond: Option<Expr>,
     /// A `{ block }`, or a single statement wrapped in a block.
     pub body: Block,

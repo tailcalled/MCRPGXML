@@ -190,6 +190,22 @@ impl Sim {
     /// Puts `n` of an item into a player's inventory (the first stack given is held).
     pub fn give(&mut self, player: usize, key: &str, n: i32) {
         self.inventories[player].push((key.to_string(), n));
+        self.inventory_changed(player);
+    }
+
+    /// The game's `inventory_changed` advancement trigger: runs the datapack's
+    /// `<ns>:sys/inventory` reward as the player, if it has one.
+    pub fn inventory_changed(&mut self, player: usize) {
+        let f = self
+            .functions
+            .keys()
+            .find(|id| id.ends_with(":sys/inventory"))
+            .cloned();
+        if let Some(f) = f
+            && !self.left.contains(&player)
+        {
+            self.run_fn(&f, Who::Player(player), false);
+        }
     }
 
     /// How many of an item a player carries.
@@ -518,7 +534,14 @@ impl Sim {
                 let key = item_key(pred);
                 let max: i32 = max.parse().unwrap();
                 let ps = self.players_of(sel, who);
-                let total: i32 = ps.into_iter().map(|p| self.clear(p, &key, max)).sum();
+                let mut total = 0;
+                for p in ps {
+                    let n = self.clear(p, &key, max);
+                    if max > 0 && n > 0 {
+                        self.inventory_changed(p);
+                    }
+                    total += n;
+                }
                 // No player, or nothing matched: the command fails.
                 Flow::Next((total > 0).then_some(total))
             }
@@ -531,6 +554,7 @@ impl Sim {
                 for p in ps {
                     self.give(p, &key, n);
                 }
+
                 Flow::Next(any.then_some(1))
             }
             ["item", "replace", "entity", sel, slot, "with", .., count] => {
@@ -643,6 +667,12 @@ impl Sim {
                             args.push(toks.next().unwrap());
                             args.push(toks.next().unwrap());
                             args.push(toks.next().unwrap());
+                        }
+                        // `if data entity <sel> <path>`: entity data isn't modelled (false).
+                        "data" => {
+                            for _ in 0..3 {
+                                args.push(toks.next().unwrap());
+                            }
                         }
                         k => panic!("execute if {k}"),
                     }
@@ -801,6 +831,7 @@ impl Sim {
             "entity" => !self.selector(args[0], who).is_empty(),
             // Every chunk is loaded in tests.
             "loaded" => true,
+            "data" => false,
             "items" => {
                 let key = item_key(args[2]);
                 let Some(i) = slot_index(args[1]) else {
@@ -846,26 +877,22 @@ fn health_in(data: &str) -> f64 {
 
 /// The item an item predicate or item argument means: the component name in its
 /// `custom_data` (`*[minecraft:custom_data~{rml:{item:"x"}}]`, `id[...custom_data={rml:{item:
-/// "x"}}]`), else the id before `[` (a vanilla item).
+/// "x"}}]`; `x(spent)` for a usable item's spent copy, whose data says `spent:1b` before
+/// its `use_remainder`), else the id before `[` (a vanilla item).
 pub fn item_key(s: &str) -> String {
-    // The quest journal (its first `custom_data` says which copy it is).
-    if let Some(i) = s.find("rml:{journal:1b") {
-        return if s[i..].starts_with("rml:{journal:1b,spent:1b") {
-            JOURNAL_SPENT.into()
-        } else {
-            JOURNAL.into()
-        };
-    }
     if let Some(i) = s.find("item:\"") {
         let rest = &s[i + 6..];
-        return rest[..rest.find('"').unwrap()].to_string();
+        let name = &rest[..rest.find('"').unwrap()];
+        // A usable item's spent copy (the predicate or argument names it).
+        let data = &rest[..rest.find('}').unwrap_or(rest.len())];
+        return if data.contains("spent:1b") {
+            format!("{name}(spent)")
+        } else {
+            name.to_string()
+        };
     }
     s.split('[').next().unwrap().to_string()
 }
-
-/// The inventory key of a ready quest journal, and of a spent copy.
-pub const JOURNAL: &str = "rml:journal";
-pub const JOURNAL_SPENT: &str = "rml:journal(spent)";
 
 /// Which stack of the modelled inventory a slot is: the first is in the main hand
 /// (`weapon.*` means it too), `hotbar.<n>` the n-th. The off hand and an item entity's

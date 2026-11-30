@@ -30,6 +30,7 @@ mod markup;
 mod policy;
 mod rest;
 mod suggest;
+mod text;
 pub mod types;
 
 #[cfg(test)]
@@ -129,7 +130,7 @@ pub struct ElementInfo {
 pub enum TagTarget {
     /// A user component.
     Component(CompId),
-    /// A native element (`<room>`, `<quest>`...); `<group>` is transparent.
+    /// A native element (`<room>`, `<record>`...); `<group>` is transparent.
     Native(CompId),
     /// A vanilla id; `sig` is the shared signature of its registry.
     Vanilla {
@@ -322,8 +323,6 @@ pub(crate) struct Checker<'a> {
     pending_handlers: Vec<events::PendingHandler>,
     /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
     pending_events: Vec<(String, Span)>,
-    /// String literals that aren't text shown to players (`command("...")`'s): no markup.
-    raw_text: BTreeSet<NodeId>,
     /// Where the expression `synth` checks next sits (consumed by it): for `x?`, which only
     /// goes before `.` or as a call argument, and for chains, whose outermost link is optional.
     pos_next: flow::Pos,
@@ -347,7 +346,6 @@ impl<'a> Checker<'a> {
             elements: BTreeMap::new(),
             pending_handlers: Vec::new(),
             pending_events: Vec::new(),
-            raw_text: BTreeSet::new(),
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),
         }

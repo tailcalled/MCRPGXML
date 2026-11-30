@@ -15,7 +15,7 @@ use crate::files::FileTree;
 use crate::nbt::{self, Compound};
 use crate::version;
 
-/// A namespaced resource id, `namespace:path` (e.g. `rml_demo:quests/start`).
+/// A namespaced resource id, `namespace:path` (e.g. `rml_demo:sys/start`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ResourceId {
     pub namespace: String,

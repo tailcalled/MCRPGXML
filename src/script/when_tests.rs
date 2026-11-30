@@ -162,8 +162,11 @@ fn a_when_reading_inventories_is_polled() {
     ));
     let mut s = loaded(&c);
     s.give(0, "gem", 1);
-    s.run_ticks(19);
-    assert_eq!(st(&s, "got"), Some(0), "checked once a second");
+    assert_eq!(
+        st(&s, "got"),
+        Some(0),
+        "checked the tick after the inventory changed"
+    );
     s.run_ticks(1);
     assert_eq!(st(&s, "got"), Some(1));
     s.run_ticks(40);

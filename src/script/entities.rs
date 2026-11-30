@@ -695,16 +695,18 @@ impl<'a> Compiler<'a> {
             let name = n
                 .and_then(|n| n.attr("name"))
                 .map(|a| self.initial.value(&a.value));
-            let name = match name {
-                Some(Value::Text(t)) => t,
-                _ => n.map(|n| n.tag.clone()).unwrap_or_default(),
+            let name = match name.as_ref().and_then(Value::rich) {
+                Some(r) => r,
+                None => vec![crate::syntax::rich::Rich::Text(
+                    n.map(|n| n.tag.clone()).unwrap_or_default(),
+                )],
             };
             let t = self.names.sys("bar");
             load.cmd(format!(
                 "execute store success score {} {} run {}",
                 t.name,
                 t.obj,
-                cmd::bossbar_add(&id, &cmd::text_component(&[cmd::TextPart::plain(&name)]))
+                cmd::bossbar_add(&id, &cmd::rich_component(&name))
             ));
             let dormant = matches!(
                 n.and_then(|n| n.attr("dormant"))
@@ -951,15 +953,15 @@ impl<'a> Compiler<'a> {
             if chance <= 0 {
                 continue;
             }
+            let one = matches!(
+                d.attr("share").map(|a| self.initial.value(&a.value)),
+                Some(Value::Enum { variant, .. }) if variant == "one"
+            );
             for item in self.initial.children(d) {
                 let Some(stack) = crate::items::stack(&self.initial, item) else {
                     continue;
                 };
                 k += 1;
-                let one = matches!(
-                    item.attr("share").map(|a| self.initial.value(&a.value)),
-                    Some(Value::Enum { variant, .. }) if variant == "one"
-                );
                 let summon = cmd::summon_item_here(&stack, &tag);
                 let lines: Vec<String> = if one {
                     vec![summon, cmd::tag_remove(&format!("@e[tag={tag}]"), &tag)]

@@ -33,8 +33,9 @@ pub enum Guard {
     Implicit,
 }
 
-/// Built-in events whose handlers have a player: who clicked, entered, left or picked up.
-const PLAYER_EVENTS: [&str; 6] = ["talk", "use", "enter", "leave", "pickup", "journal"];
+/// Built-in events whose handlers have a player: who clicked, entered, left, picked up or
+/// joined.
+const PLAYER_EVENTS: [&str; 6] = ["talk", "use", "enter", "leave", "pickup", "join"];
 
 /// Why `player` may be none in a handler of `event`, or `None` when it is the player who
 /// caused it. A custom event's handlers run as whoever emitted it, which the handler can't

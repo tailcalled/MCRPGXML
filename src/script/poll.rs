@@ -1,19 +1,18 @@
-//! The poll timer, and what an IR expression reads.
+//! Watching inventories, and what an IR expression reads.
 //!
 //! Inventories change without an assignment the compiler could see, so a reactive `{% if %}`
 //! or a `when` block whose value reads them (`party.has(x)`, `party.count(x) >= 5`) is
-//! checked by `<ns>:quests.poll` every [`POLL_TICKS`] ticks instead; a `when` check only
-//! while the leading conjuncts of its value that read scores hold ([`super::when::poll_guard`]:
-//! a quest step's `active && party.has(x)` costs one condition while the step isn't
-//! active). The name is the quest system's (std/quests.rml, whose steps are the usual
-//! reason a map has one), kept so per-tick costs stay comparable.
+//! checked by `<ns>:sys/poll` after a player's inventory changes (a hidden `inventory_changed`
+//! advancement) instead; a `when` check only while the leading conjuncts of its value that
+//! read scores hold ([`super::when::poll_guard`]: a quest step's `active && party.has(x)`
+//! costs one condition while the step isn't active).
 
 use std::collections::BTreeSet;
 
 use super::Compiler;
 use super::ir::Ir;
 use super::names::Holder;
-use crate::datapack::Function;
+use crate::datapack::{Function, ResourceId};
 use crate::version::commands as cmd;
 
 /// The score holders an expression reads.
@@ -57,34 +56,51 @@ pub(super) fn reads_items(ir: &Ir) -> bool {
     }
 }
 
-/// How often what reads inventories is checked, in ticks.
-pub const POLL_TICKS: u32 = 20;
-
 impl Compiler<'_> {
-    /// The timer: every [`POLL_TICKS`] ticks, each polled update or `when` check (under its
-    /// guard). Started on load (`replace`, so a `/reload` doesn't start a second timer).
-    pub fn poll_timer(&mut self) {
-        if self.polled_switches.is_empty() {
-            return;
+    /// What reads inventories, checked after a change (docs/SCRIPT.md, "Watching
+    /// inventories"): `<ns>:sys/poll` runs each polled update or `when` check (under its
+    /// guard), and `extra` (thrown bound items going back). A hidden `inventory_changed`
+    /// advancement schedules it for the next tick as the server (`replace`: many changes in a
+    /// tick run it once), so nothing runs while nobody's inventory changes. It also runs once
+    /// after loading and after a player joins (`super::held`). Returns its id, if the map has
+    /// anything to check.
+    pub fn poll_timer(&mut self, extra: Option<&ResourceId>) -> Option<ResourceId> {
+        if self.polled_switches.is_empty() && extra.is_none() {
+            return None;
         }
-        let id = self.names.id("quests.poll");
+        let names = self.names.clone();
+        let id = names.id("sys/poll");
         let mut f = Function::new();
-        f.comment(&format!(
-            "Reactive `{{% if %}}`s and `when` blocks reading inventories: checked every {POLL_TICKS} ticks."
-        ));
+        f.comment(
+            "After an inventory changed: reactive `{% if %}`s and `when` blocks reading inventories.",
+        );
         for (u, guard) in &self.polled_switches {
             match guard {
                 Some(g) => f.cmd(cmd::when(g, &cmd::call(&u.to_string()))),
                 None => f.cmd(cmd::call(&u.to_string())),
             };
         }
-        f.cmd(cmd::schedule_replace(&id.to_string(), POLL_TICKS));
+        if let Some(x) = extra {
+            f.cmd(cmd::call(&x.to_string()));
+        }
         f.cmd(cmd::return_value(1));
+        self.emit_fn(id.clone(), f);
+
+        let adv = names.id("sys/inventory");
+        let mut g = Function::new();
+        g.comment("As a player whose inventory changed: check what watches inventories next tick.");
+        g.cmd(cmd::advancement_revoke_self(&adv.to_string()));
+        g.cmd(cmd::schedule_replace(&id.to_string(), 1));
+        g.cmd(cmd::return_value(1));
+        self.emit_fn(adv.clone(), g);
+        self.advancements.insert(
+            adv.clone(),
+            cmd::advancement_on_inventory_changed(&adv.to_string()),
+        );
         self.load
-            .comment("Start the timer for what watches inventories.");
-        self.load
-            .cmd(cmd::schedule_replace(&id.to_string(), POLL_TICKS));
-        self.emit_fn(id, f);
+            .comment("What watches inventories: checked once now, then after each change.");
+        self.load.cmd(cmd::schedule_replace(&id.to_string(), 1));
+        Some(id)
     }
 
     /// Gives `count` of `stack`: to every online player, or with `one` to the player running

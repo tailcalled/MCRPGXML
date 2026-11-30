@@ -1,13 +1,13 @@
-// std/quests.rml: quests, their steps and rewards (docs/LANGUAGE.md §9 "Quests";
-// docs/SCRIPT.md "Quests"). Written on records, `when` blocks, `pub state` / `pub let`
-// and text markup; the compiler only keeps the journal item and `/trigger quests` (the
-// built-in `journal` event). A map that wants other quests doesn't import this file and
-// writes its own on the same features.
+// std/quests.rml: quests, their steps and rewards, and the quest journal (docs/LANGUAGE.md
+// §9 "Quests"; docs/SCRIPT.md "Quests"). Written on general features only: records, `when`
+// blocks, `pub state` / `pub let`, styled text (`<text>`), the `join` event and a usable,
+// bound item. The compiler knows nothing about quests: a map that wants other quests doesn't
+// import this file and writes its own on the same features.
 //
 //     <quest id="biscuit" title="Where's Biscuit?">
 //         <step ref="find">"Find Pip's cat."</step>
 //         <step ref="home" done={#pip.told}>"Bring the news back to Pip."</step>
-//         <reward><emerald count={3} share="each"/></reward>
+//         <reward share="each"><emerald count={3}/></reward>
 //     </quest>
 //
 // From outside: `#biscuit.start()`, `.advance()`, `.complete()`; read `#biscuit.started`,
@@ -31,15 +31,24 @@ component quest(title: text, main: bool = false, active: bool = false,
     when started { begin_steps(); }
 
     // The active step's `done` holds: that step is done. Checked when what `done` reads
-    // changes (once a second for inventories), and only while the step is active.
+    // changes (after inventory changes, for inventories), and only while the step is active.
     for s in children {
         when s is step && s.ready { advance(); }
+    }
+
+    // Every player gets the quest journal when they first join (from the first quest only).
+    on join(first: bool) {
+        if !first { return; }
+        for q in quest.all {
+            if q == here { player.give(quest_journal); }
+            return;
+        }
     }
 
     // Starts the quest; nothing if it runs or ran.
     pub fn start() {
         if started { return; }
-        party.say("<gold>New quest: </gold>{title}<gray>  (right-click your Quest Journal)</gray>");
+        party.say(<text><gold>"New quest: "</gold>{title}<gray>"  (right-click your Quest Journal)"</gray></text>);
         announce_first();
         started = true;
         emit started;
@@ -50,7 +59,7 @@ component quest(title: text, main: bool = false, active: bool = false,
         if !started || completed { return; }
         for s in children {
             if s is step && s.active {
-                party.say("<gold>[{title}] </gold><green>Done: </green>{s.text}");
+                party.say(<text><gold>"[{title}] "</gold><green>"Done: "</green>{s.text}</text>);
                 s.finish();
                 next_step();
                 return;
@@ -64,7 +73,7 @@ component quest(title: text, main: bool = false, active: bool = false,
         for s in children {
             if s is step && s.active { s.stop(); }
         }
-        party.say("<gold>Quest complete: </gold>{title}");
+        party.say(<text><gold>"Quest complete: "</gold>{title}</text>);
         completed = true;
         for r in children {
             if r is reward { r.grant(); }
@@ -79,7 +88,7 @@ component quest(title: text, main: bool = false, active: bool = false,
     fn announce_first() {
         for s in children {
             if s is step {
-                party.say("<gold>[{title}] </gold><yellow>Next: </yellow>{s.text}");
+                party.say(<text><gold>"[{title}] "</gold><yellow>"Next: "</yellow>{s.text}</text>);
                 return;
             }
         }
@@ -100,7 +109,7 @@ component quest(title: text, main: bool = false, active: bool = false,
         if completed { return; }
         for s in children {
             if s is step && !s.completed {
-                party.say("<gold>[{title}] </gold><yellow>Next: </yellow>{s.text}");
+                party.say(<text><gold>"[{title}] "</gold><yellow>"Next: "</yellow>{s.text}</text>);
                 s.begin();
                 return;
             }
@@ -108,18 +117,36 @@ component quest(title: text, main: bool = false, active: bool = false,
         complete();
     }
 
-    // The journal (right-click, or `/trigger quests`): every quest hears it, and the first
-    // in `quest.all` shows the player the whole log.
-    on journal {
-        for q in quest.all {
-            if q == here { show_log(); }
-            return;
+    // This quest in the log, for `p`: nothing before it starts; its steps done, and the
+    // active one (later steps appear one by one, as "Next:" says).
+    pub fn show(p: Player) {
+        if !started { return; }
+        if completed {
+            p.tell(<text><green>{title}</green><gray>" (complete)"</gray></text>);
+        } else {
+            p.tell(<text><gold>{title}</gold></text>);
+        }
+        for s in children {
+            if s is step && s.completed {
+                p.tell(<text><gray>"  [x] "{s.text}</gray></text>);
+            } else if s is step && s.active {
+                p.tell("  [ ] {s.text}");
+            }
         }
     }
+}
 
-    fn show_log() {
-        player.tell("<gold>== Quests ==</gold>");
-        if !any_started() { player.tell("<gray>No quests yet.</gray>"); }
+// The quest journal: every player gets one on their first join (`quest`'s `on join`). It is
+// bound (it can't be dropped and is kept on death); right-clicking it shows the player every
+// started quest, main quests first.
+component quest_journal() {
+    <book name="Quest Journal" stack={1} glint bound on:use={open}>
+        <lore>"Right-click: your quests"</lore>
+    </book>
+
+    fn open() {
+        player.tell(<text><gold>"== Quests =="</gold></text>);
+        if !any_started() { player.tell(<text><gray>"No quests yet."</gray></text>); }
         for q in quest.all {
             if q.is_main { q.show(player); }
         }
@@ -133,24 +160,6 @@ component quest(title: text, main: bool = false, active: bool = false,
             if q.started { return true; }
         }
         return false;
-    }
-
-    // This quest in the log, for `p`: nothing before it starts; its steps done, and the
-    // active one (later steps appear one by one, as "Next:" says).
-    pub fn show(p: Player) {
-        if !started { return; }
-        if completed {
-            p.tell("<green>{title}</green><gray> (complete)</gray>");
-        } else {
-            p.tell("<gold>{title}</gold>");
-        }
-        for s in children {
-            if s is step && s.completed {
-                p.tell("<gray>  [x] {s.text}</gray>");
-            } else if s is step && s.active {
-                p.tell("  [ ] {s.text}");
-            }
-        }
     }
 }
 
@@ -176,15 +185,16 @@ component step(done: bool = false, children: text) {
     }
 }
 
-// What a quest gives when it completes. Each item says who gets it: `share="each"` (every
-// player gets one) or `share="one"` (the player who completed the quest; a random party
-// member when nobody did, as when a step watching inventories completes it).
-component reward(children: [Item]) {
+// What a quest gives when it completes, and to whom: `share="each"` (every player gets the
+// items) or `share="one"` (the player who completed the quest; a random party member when
+// nobody did, as when a step watching inventories completes it). Items shared differently go
+// in two rewards.
+component reward(share: Share, children: [Item]) {
     <record>{children}</record>
 
     pub fn grant() {
         for item in children {
-            if item.share == Share.each {
+            if share == Share.each {
                 party.give(item);
             } else if player != none {
                 player.give(item);

@@ -21,7 +21,7 @@
 //!   its own whose caller is this one; this frame resumes at `REST` when the callee ends.
 //! - `parallel { a; b; }`: each statement is a branch on a frame of its own (with a copy of
 //!   the function's variables); the function resumes when every branch has ended.
-//! - `fork`, `emit` and quest `on:done` start calls of functions that wait without waiting
+//! - `fork` and `emit` start calls of functions that wait without waiting
 //!   for them: the new frame first runs once the current piece has yielded (same tick).
 
 use std::collections::BTreeMap;
@@ -587,7 +587,7 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
     }
 
-    /// After a state changes: re-check the quests that watch it.
+    /// After a state changes: re-check what watches it (reactive `{% if %}`s, `when` blocks).
     fn watch(&self, h: &super::Holder, f: &mut Function) {
         if let Some(checks) = self.c.watchers.get(h) {
             for id in checks {
@@ -1678,7 +1678,7 @@ impl<'g, 'a> Gen<'g, 'a> {
                     );
                 }
                 let pieces = self.c.text(&lx!(self), need(0, "name")?)?;
-                let t = Piece::plain(&pieces)
+                let t = Piece::rich(&pieces)
                     .ok_or_else(|| Unsup::new(span, "a name with runtime values in it"))?;
                 f.cmd(self.c.ent_run(r, &cmd::show_name_self(&t)));
                 Ok(())

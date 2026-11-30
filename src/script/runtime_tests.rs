@@ -84,7 +84,12 @@ fn warnings(c: &Compiled) -> Vec<String> {
 
 /// A progress flag of the map's only quest (`step: None`) or of its `step`-th step (0-based).
 fn progress(c: &Compiled, s: &Sim, step: Option<usize>, flag: &str) -> Option<i32> {
-    let steps: Vec<String> = c.report.steps().into_iter().map(|(p, _)| p).collect();
+    let steps: Vec<String> = c
+        .report
+        .records_of("step")
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
     let name = match step {
         Some(i) => format!("#{}.{flag}", steps[i]),
         // The quest holds the steps in its record: `<quest>/record/<step>`.
@@ -213,11 +218,10 @@ fn the_quest_log_shows_running_quests_and_their_active_step() {
             .iter()
             .any(|l| l == "alex: Quest complete: Find the Cat")
     );
-    // `/trigger quests`: every quest started, in chat, for that player only.
+    // The journal (std/quests.rml): using it shows every quest started, in chat, for that
+    // player only.
     s.join("sam");
-    s.call("m:tick", None);
-    assert!(s.trigger(0, "quests", 1));
-    s.call("m:tick", None);
+    s.call("m:item/quest_journal", Some(0));
     let shown = s.said();
     let new: Vec<&String> = shown.iter().filter(|l| l.starts_with("alex:")).collect();
     for want in [
@@ -231,59 +235,82 @@ fn the_quest_log_shows_running_quests_and_their_active_step() {
         assert!(new.iter().any(|l| *l == want), "{want} in {new:?}");
     }
     assert!(!shown.iter().any(|l| l.starts_with("sam: == Quests")));
-    // It can be run again.
-    s.call("m:tick", None);
-    assert!(s.trigger(0, "quests", 1));
+    // It can be used again.
+    let before = s.said().len();
+    s.call("m:item/quest_journal", Some(0));
+    assert!(s.said().len() > before);
 }
 
 const JOURNAL_QUEST: &str = "<quest id=\"q\" title=\"Errand\" active>
             <step ref=\"a\">\"Go.\"</step>
         </quest>";
 
+const JOURNAL: &str = "quest_journal";
+const JOURNAL_SPENT: &str = "quest_journal(spent)";
+
 #[test]
-fn every_player_keeps_one_quest_journal_and_using_it_shows_the_log() {
-    use super::sim::{JOURNAL, JOURNAL_SPENT};
+fn every_player_gets_a_bound_quest_journal_and_using_it_shows_the_log() {
     let c = build(&map("fn go() { }", JOURNAL_QUEST));
     let adv = c
         .pack
         .advancements()
-        .find(|(id, _)| id.path == "quests/journal")
+        .find(|(id, _)| id.path == "item/quest_journal")
         .map(|(_, a)| a.to_string())
         .expect("the journal's advancement");
     assert!(adv.contains("minecraft:consume_item"), "{adv}");
     let mut s = loaded(&c);
-    // Placing a new player gives them one at once.
+    // Placing a new player (their first join) gives them one at once, bound.
     s.call("m:player/place", Some(0));
     assert_eq!(s.count(0, JOURNAL), 1);
+    let gives: Vec<&String> = s.log.iter().filter(|l| l.contains("give")).collect();
+    assert!(gives.is_empty(), "{gives:?}");
+    let give = c
+        .pack
+        .functions()
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .find(|l| l.starts_with("give") && l.contains("quest_journal"))
+        .expect("the journal's give");
+    assert!(give.contains("bound:1b"), "{give}");
+    assert!(give.contains("minecraft:use_remainder="), "{give}");
     // Using it: the advancement's reward shows the log; the hand holds the spent copy
     // (`use_remainder`), which the next tick makes a full journal again.
-    s.inventories[0].insert(0, (JOURNAL_SPENT.into(), 1));
     s.inventories[0].retain(|(k, _)| k != JOURNAL);
-    s.call("m:quests/journal/used", Some(0));
+    s.inventories[0].insert(0, (JOURNAL_SPENT.into(), 1));
+    s.call("m:item/quest_journal", Some(0));
     assert!(
         s.log
             .iter()
-            .any(|l| l == "alex: advancement revoke @s only m:quests/journal"),
+            .any(|l| l == "alex: advancement revoke @s only m:item/quest_journal"),
         "{:?}",
         s.log
     );
     assert!(s.said().iter().any(|l| l == "alex:   [ ] Go."));
-    s.call("m:tick", None);
+    s.run_ticks(1);
     assert_eq!(s.inventories[0][0], (JOURNAL.to_string(), 1));
     assert_eq!(s.count(0, JOURNAL_SPENT), 0);
-    // Lost (dropped, died, left in a chest): back within a second; a second one is taken.
-    s.join("sam");
-    s.inventories[0].clear();
-    s.run_ticks(u64::from(super::journal::KEEP_TICKS));
+    // Coming back (`on join`, not first) gives no second one; a new player gets theirs.
+    s.set("alex", "m.left", 1);
+    s.call("m:tick", None);
+    assert_eq!(s.score("alex", "m.left"), None);
     assert_eq!(s.count(0, JOURNAL), 1);
-    assert_eq!(
-        s.count(1, JOURNAL),
-        1,
-        "a player who joined later has one too"
-    );
-    s.give(1, JOURNAL, 1);
-    s.run_ticks(u64::from(super::journal::KEEP_TICKS));
+    s.join("sam");
+    s.call("m:player/place", Some(1));
     assert_eq!(s.count(1, JOURNAL), 1);
+    // Bound items come back after a death or a drop: the wait runs each tick while any do.
+    let tick: Vec<String> = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.path == "tick")
+        .map(|(_, f)| f.lines().to_vec())
+        .unwrap();
+    assert!(
+        tick.iter()
+            .any(|l| l.contains("scores={m.bound=1..}") && l.ends_with("m:sys/bound/wait")),
+        "{tick:?}"
+    );
+    s.set("alex", "m.bound", 1);
+    s.call("m:tick", None);
+    assert_eq!(s.score("alex", "m.bound"), None, "nothing to wait for");
 }
 
 #[test]
@@ -292,12 +319,12 @@ fn a_map_without_quests_has_no_journal() {
     assert!(
         !c.pack
             .functions()
-            .any(|(id, _)| id.path.contains("journal"))
+            .any(|(id, _)| id.path.contains("journal") || id.path.starts_with("item/"))
     );
     assert!(
         !c.pack
             .advancements()
-            .any(|(id, _)| id.path.contains("journal"))
+            .any(|(id, _)| id.path.contains("journal") || id.path.starts_with("item/"))
     );
 }
 
@@ -533,6 +560,45 @@ fn choose_offers_clickable_chat_lines_by_default() {
 }
 
 #[test]
+fn a_styled_option_label_is_a_styled_link_and_a_styled_button() {
+    let chooser = "state picked: int = 0;
+    fn go() {
+        choose {
+            <text><gold>\"Gold\"</gold>\" it is.\"</text> => { picked = 1; },
+        }
+    }";
+    let c = build(&map(chooser, ""));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(2);
+    let link = s
+        .log
+        .iter()
+        .find(|l| l.contains("run_command"))
+        .expect("a link")
+        .clone();
+    assert!(
+        link.contains("{\"text\":\"Gold\",\"color\":\"gold\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/trigger m.choice set "),
+        "{link}"
+    );
+    assert_eq!(
+        s.render(link.split_once("tellraw @s ").unwrap().1),
+        "  [Gold it is.]"
+    );
+    let c = build_with(&map(chooser, ""), Choices::Dialog);
+    let mut s = loaded(&c);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(2);
+    let d = dialogs(&s, "alex");
+    assert!(
+        d.iter()
+            .any(|l| l.contains("label:[\"\",{\"text\":\"Gold\",\"color\":\"gold\"},\" it is.\"]")),
+        "{d:?}"
+    );
+}
+
+#[test]
 fn choose_without_a_player_goes_on_at_once() {
     let c = build(&map(
         "state after: int = 0;
@@ -551,7 +617,7 @@ fn choose_without_a_player_goes_on_at_once() {
 
 // --- pickups ----------------------------------------------------------------------------------
 
-const PICKUPS: &str = "<pickup><emerald count={2}/><coin share=\"one\"/></pickup>";
+const PICKUPS: &str = "<pickup share=\"one\"><emerald count={2}/><coin/></pickup>";
 
 fn pickup_map(members: &str) -> String {
     format!(
@@ -607,8 +673,8 @@ fn picking_up_gives_by_share_fires_the_event_and_happens_once() {
         .clone();
     let click = format!("m:{path}.click");
     s.call(&click, Some(1));
-    // Emeralds to everyone, the coin to Sam only.
-    assert_eq!(s.count(0, "minecraft:emerald"), 2);
+    // `share="one"`: everything to Sam only.
+    assert_eq!(s.count(0, "minecraft:emerald"), 0);
     assert_eq!(s.count(1, "minecraft:emerald"), 2);
     assert_eq!(s.count(0, "coin"), 0);
     assert_eq!(s.count(1, "coin"), 1);
@@ -622,7 +688,7 @@ fn picking_up_gives_by_share_fires_the_event_and_happens_once() {
     );
     // Once.
     s.call(&click, Some(0));
-    assert_eq!(s.count(0, "minecraft:emerald"), 2);
+    assert_eq!(s.count(0, "minecraft:emerald"), 0);
     assert_eq!(st(&s, "got"), Some(1));
 }
 
@@ -731,9 +797,9 @@ fn runtime_probe_runs_like_the_smoke_test_expects() {
         state(&s, "#runtime_probe/map/chores/record/b.completed"),
         Some(0)
     );
-    // The journal's keeper runs (and finds nobody) as on the server: `execute if function`
-    // succeeds.
-    assert_eq!(s.call(&format!("{ns}:quests/journal/keep"), None), Some(1));
+    // What runs after an inventory change (the polled checks, thrown bound items going back)
+    // runs as on the server: `execute if function` succeeds.
+    assert_eq!(s.call(&format!("{ns}:sys/poll"), None), Some(1));
     assert_eq!(state(&s, "#runtime_probe.got"), Some(1));
     assert_eq!(
         state(&s, "#runtime_probe/map/area/group/pickup.taken"),
@@ -774,4 +840,48 @@ fn runtime_probe_runs_like_the_smoke_test_expects() {
             .any(|n| n.contains("pages:[\"The first page.\"]") && n.contains("author:\"Probe\"")),
         "{nbt:?}"
     );
+}
+
+#[test]
+fn an_item_component_with_a_use_handler_runs_it_when_used() {
+    let c = build(&format!(
+        "component lamp() -> Item {{
+    <lantern name=\"Lamp\" on:use={{lit}}/>
+    fn lit() {{ player.tell(\"The lamp flares.\"); }}
+}}
+{}",
+        map(
+            "fn go() { }
+    fn g() { }",
+            "<chest><lamp/><emerald on:use={g}/></chest>"
+        )
+    ));
+    // A plain item can't be recognised in hand: a warning.
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("`on:use` on an item works only on an item component's root item")),
+        "{:?}",
+        warnings(&c)
+    );
+    let adv = c
+        .pack
+        .advancements()
+        .find(|(id, _)| id.path == "item/lamp")
+        .map(|(_, a)| a.to_string())
+        .expect("the lamp's advancement");
+    assert!(adv.contains("{rml:{item:\\\"lamp\\\"}}"), "{adv}");
+    // No click box for an item in a chest.
+    assert!(
+        c.report
+            .interactions
+            .iter()
+            .all(|(p, _, _)| !p.contains("lamp"))
+    );
+    let mut s = loaded(&c);
+    s.inventories[0].insert(0, ("lamp(spent)".into(), 1));
+    s.call("m:item/lamp", Some(0));
+    assert!(s.said().iter().any(|l| l == "alex: The lamp flares."));
+    s.run_ticks(1);
+    assert_eq!(s.inventories[0][0], ("lamp".to_string(), 1));
 }

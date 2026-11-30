@@ -78,7 +78,7 @@ pub fn entity_overlays(world: &World, area: Option<&BlockBox>) -> Vec<Overlay> {
             let p = e.block_pos();
             if area.is_none_or(|a| a.contains(p)) {
                 let mut o = Overlay::point(p).color(colors::MAGENTA);
-                o.label = e.custom_name.clone();
+                o.label = e.name_plain();
                 out.push(o);
             }
         }

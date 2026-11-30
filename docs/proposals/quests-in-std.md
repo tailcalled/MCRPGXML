@@ -11,6 +11,12 @@ none. Also native still: the checker's `share` rule for items in a record's `chi
 revision 3's list (reported for review): `x is T` with narrowing, `for x in list { when ... }`
 members, `pub state` (readable state; `pub let` alone would have needed renamed holders).
 
+**Follow-ups (user, 2026-11-30; applied, LANGUAGE.md decision log):** the journal moved to std
+too (`quest_journal`: a usable, bound item given `on join`), so nothing about quests is native
+any more; `/trigger quests` and the `journal` event are gone; `share` moved to the reward
+(`<reward share="each">`), so the checker's `share` rule is gone; text markup became the
+`<text>` element; inventories are watched through `inventory_changed` instead of a timer.
+
 Revision 2's history follows.
 
 Status (revision 2): **accepted in principle** (user, 2026-11-29). **The three general features are

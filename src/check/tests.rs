@@ -134,32 +134,36 @@ component m() {
 }
 
 #[test]
-fn reward_and_drop_items_must_say_who_gets_them() {
+fn share_goes_on_the_reward_or_drop_not_the_item() {
+    one_error(
+        r#"component m() {
+    <map title="T"><quest title="Q"><step ref="a">"A."</step>
+        <reward share="each"><emerald count={2} share="one"/></reward></quest></map>
+}
+import "std/quests.rml";"#,
+        &[
+            "main.rml:3:49: error: `share` goes on the container, not on `<emerald>`",
+            "write it on the `<reward>`, `<drop>` or `<pickup>` holding the items",
+        ],
+    );
     one_error(
         r#"component m() {
     <map title="T"><quest title="Q"><step ref="a">"A."</step>
         <reward><emerald count={2}/></reward></quest></map>
 }
 import "std/quests.rml";"#,
-        &[
-            "error: `<emerald>` in a `<reward>` needs `share`: who gets it",
-            "`share=\"each\"` (every player gets one) or `share=\"one\"` (only the player who finished the quest)",
-        ],
+        &["missing", "share"],
     );
     one_error(
         r#"component m() {
-    <map title="T"><area><zombie><drop chance={0.5}>
-        {% if true %}<group><emerald/></group>{% endif %}
-    </drop></zombie></area></map>
+    <map title="T"><area><zombie><drop chance={0.5}><emerald/></drop></zombie></area></map>
 }"#,
-        &[
-            "`<emerald>` in a `<drop>` needs `share`",
-            "a single item for whoever picks it up",
-        ],
+        &["missing", "share"],
     );
     no_errors(
         r#"component m() {
-    <map title="T"><area><zombie><drop><emerald share="one"/><bread share="each"/></drop></zombie></area></map>
+    <map title="T"><area><zombie><drop share="one"><emerald/><bread/></drop></zombie></area>
+        <area><pickup><emerald/></pickup><pickup share="one"><bread/></pickup></area></map>
 }"#,
     );
 }
@@ -1658,6 +1662,29 @@ fn an_id_reaches_refs_the_author_wrote_inside_it_never_a_components_own() {
     );
 }
 
+#[test]
+fn a_public_member_hides_an_authors_ref_of_its_name_and_a_private_one_doesnt() {
+    let lib = r#"component crate_of(children: [Prop] = []) -> Prop {
+    <group>{children}</group>
+    pub fn open() { }
+    fn shut() { }
+}
+"#;
+    // `#c.open` is the `pub fn`, silently; `#c.shut` is the author's barrel (`shut` is private).
+    no_errors(&format!(
+        "{lib}component m() {{ <map title=\"m\"><area><crate_of id=\"c\"><barrel ref=\"open\"/><barrel ref=\"shut\"/></crate_of></area></map>
+    fn f() {{ #c.open(); sound(#c.shut, \"block.barrel.open\"); }} }}"
+    ));
+    // No ref of that name: the private member says so.
+    one_error(
+        &format!(
+            "{lib}component m() {{ <map title=\"m\"><area><crate_of id=\"c\"/></area></map>
+    fn f() {{ #c.shut(); }} }}"
+        ),
+        &["`shut` is not `pub` in component `crate_of`"],
+    );
+}
+
 const STEPS: &str = r#"component task(done: bool = false) {
     <record/>
     pub state active: bool = false;
@@ -1682,7 +1709,7 @@ component job(children: [task | prize] = []) {
 #[test]
 fn is_narrows_a_union_of_record_types() {
     no_errors(&format!(
-        "{STEPS}component m() {{ <map title=\"m\"><job><task/><prize><emerald share=\"each\"/></prize></job></map> }}"
+        "{STEPS}component m() {{ <map title=\"m\"><job><task/><prize><emerald/></prize></job></map> }}"
     ));
     // Without the test, `ready` isn't a member of every alternative.
     one_error(
@@ -1718,20 +1745,42 @@ component m() {{ <map title=\"m\"><job><task/><note/></job></map> }}"
 }
 
 #[test]
-fn text_markup_is_checked_in_text_literals() {
+fn styled_text_is_a_text_element_checked_like_markup() {
     one_error(
-        r#"component m() { <map title="m"/> fn f() { party.say("<golden>Hi</golden>"); } }"#,
+        r#"component m() { <map title="m"/> fn f() { party.say(<text><golden>"Hi"</golden></text>); } }"#,
         &[
-            "text markup: unknown text tag `<golden>`",
-            "a literal `<` is `<<`",
+            "`<golden>` can't be inside `<text>`",
+            "inside `<text>`: quoted strings, `{...}` values and style elements",
         ],
     );
     one_error(
-        r#"component m() { <map title="m"/> fn f() { party.say("<b>Hi"); } }"#,
-        &["text markup: `<b>` is never closed (write `</b>`)"],
+        r#"component m() { <map title="m"/> fn f() { party.say(<text><hover>"Hi"</hover></text>); } }"#,
+        &["`<hover>` needs `text={...}`"],
     );
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { party.say(<text><click run="/a" url="b">"Hi"</click></text>); } }"#,
+        &["`<click>` does one thing"],
+    );
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { party.say(<text><b bold>"Hi"</b></text>); } }"#,
+        &[
+            "unknown attribute `bold` on `<b>`",
+            "`<b>` takes no attributes",
+        ],
+    );
+    // Where the game needs a bare string, styled text is an error.
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { command(<text><b>"say hi"</b></text>); } }"#,
+        &["`command`'s `line` takes plain text, not styled text"],
+    );
+    one_error(
+        r#"component m() { <map title="m"><area><chest><written_book title={<text><b>"T"</b></text>}/></chest></area></map> }"#,
+        &["`title` on `<written_book>` takes plain text, not styled text"],
+    );
+    // Plain strings are plain: a `<` is a `<`.
     no_errors(
-        r#"component m() { <map title="m"/> state n: int = 0;
-    fn f() { party.say("<gold>[{n}]</gold> <hover text='more'><b>Done</b></hover> 1 << 2"); command("say <not markup>"); } }"#,
+        r#"component m() { <map title="m"><area><villager name={<text><gold>"Pip"</gold></text>} ai={false} invulnerable/></area></map>
+    state n: int = 0;
+    fn f() { party.say(<text><gold>"[{n}]"</gold>" "<hover text={<text><i>"more"</i></text>}><b>"Done"</b></hover>" 1 < 2"</text>); party.say("a <b> c"); command("say <not markup>"); } }"#,
     );
 }

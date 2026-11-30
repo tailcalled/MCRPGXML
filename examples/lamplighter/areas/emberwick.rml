@@ -103,7 +103,7 @@ component chandlery() {
             </room>
             <workshop door="yard">
                 <chest id="oswins_chest" at="corner" locked>
-                    <oswins_lantern share="one"/>
+                    <oswins_lantern/>
                     <bread count={6}/>
                     <journal_page n={1}>
                         "The fog came in off the sea tonight and the Gull's Tooth light was dark. "
@@ -233,11 +233,9 @@ component pip() {
         <quest id="biscuit" title="Where's Biscuit?">
             <step ref="find">"Find Pip's cat somewhere past the east gate."</step>
             <step ref="return_home">"Bring the news back to Pip."</step>
-            // `share` is per reward item: "each" gives every player a copy, "one" only the finisher.
-            <reward>
-                <emerald count={3} share="each"/>
-                <cookie count={6} share="one"/>
-            </reward>
+            // `share`: "each" gives every player a copy, "one" only the finisher.
+            <reward share="each"><emerald count={3}/></reward>
+            <reward share="one"><cookie count={6}/></reward>
         </quest>
     </villager>
 

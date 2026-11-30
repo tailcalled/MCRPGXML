@@ -222,7 +222,7 @@ fn a_random_player_kept_in_a_let_and_used_twice_is_tagged() {
         "component m() {
     <map title=\"T\"><area length={20}><lever on:use={go}/></area></map>
     fn go() {
-        party.random().tell(\"<b>You</b> were picked.\");
+        party.random().tell(<text><b>\"You\"</b>\" were picked.\"</text>);
         let p = party.random();
         p.give(emerald, 2);
         p.tell(\"Again.\");
@@ -272,7 +272,7 @@ fn text_markup_becomes_styled_text_components() {
     <map title=\"T\"><area length={20}><lever on:use={go}/></area></map>
     state n: int = 4;
     fn go() {
-        party.say(\"<gold>[{n}]</gold> <i><hover text='a hint'>look</hover></i> <url href='https://example.org'>site</url> 1 << 2\");
+        party.say(<text><gold>\"[{n}]\"</gold>\" \"<i><hover text=\"a hint\">\"look\"</hover></i>\" \"<click url=\"https://example.org\">\"site\"</click>\" 1 < 2\"</text>);
     }
 }",
     );

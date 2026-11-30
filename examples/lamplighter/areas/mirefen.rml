@@ -110,8 +110,8 @@ component hesper() {
         <quest id="lens" title="Through a Glass, Murkily">
             <step ref="caps" done={party.count(glowcap) >= 5}>"Bring Hesper five glowcaps."</step>
             <step ref="hand_in">"Give them to Hesper."</step>
-            <reward>
-                <fen_glass share="each"/>
+            <reward share="each">
+                <fen_glass/>
             </reward>
         </quest>
     </witch>

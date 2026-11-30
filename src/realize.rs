@@ -823,7 +823,7 @@ impl Realizer<'_> {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
         }
         for (&pos, lines) in &bx.signs {
-            let side = SignSide::lines(lines);
+            let side = SignSide::rich_lines(lines);
             let be = BlockEntity::Sign {
                 front: side.clone(),
                 back: side,
@@ -897,7 +897,7 @@ impl Realizer<'_> {
         for ((x, y, z), lines) in &drawn.signs {
             let (cx, cz) = p.turn.cell(*x, *z, w0, d0);
             let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
-            let side = SignSide::lines(lines);
+            let side = SignSide::rich_lines(lines);
             let be = BlockEntity::Sign {
                 front: side.clone(),
                 back: side,
@@ -1069,8 +1069,8 @@ pub fn make_entity(
         .tagged(ns)
         .tagged(&crate::script::names::entity_tag(ns, &inst.path));
     e.yaw = turn.yaw();
-    if let Some(Value::Text(name)) = attr("name") {
-        e = e.named(&name);
+    if let Some(name) = attr("name").and_then(|v| v.rich()) {
+        e = e.named_rich(name);
     }
     let flag = |n: &str| matches!(attr(n), Some(Value::Bool(true)));
     // Only what is written (docs/SCRIPT.md, "Entities"; user, 2026-11-29): `ai={false}` stands

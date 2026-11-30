@@ -3,7 +3,7 @@
 //! any generated name, and the same sources always give the same names (docs/SCRIPT.md,
 //! "Naming").
 //!
-//! - Objectives: `<ns>.state` (component state, quest progress, `#loaded`, `#started`,
+//! - Objectives: `<ns>.state` (component state, per-element flags, `#loaded`, `#started`,
 //!   `#checkpoint`) and `<ns>.var` (function locals and params, return values, temporaries).
 //! - State: holder `#<instance path>.<state>` in `<ns>.state`, e.g. `#tiny_hollow.lamp_lit`
 //!   (the path as `explain` prints it; holders may contain any character but a space).
@@ -12,7 +12,7 @@
 //!   outside `[a-z0-9_-]` becomes `_` (so `.` is free for the suffixes below). `on event`
 //!   members are `<instance>/on.<event>`. Pieces of one function (continuations, branches,
 //!   loops) are `<function>.<kind><n>`, its epilogue `<function>.end`. Per-element dispatch is
-//!   `<element path>.click`, per-quest `<quest path>.check`/`.complete`.
+//!   `<element path>.click`.
 //! - Function variables: `#<function path>.<name>` in `<ns>.var`; temporaries `#t<n>`.
 
 use crate::datapack::ResourceId;
@@ -96,7 +96,7 @@ impl Names {
         }
     }
 
-    /// A quest's or step's progress flag (`done`, `started`).
+    /// A per-element flag in `<ns>.state` (a pickup's `taken`).
     pub fn progress(&self, node: &Path, flag: &str) -> Holder {
         Holder {
             name: format!("#{node}.{flag}"),

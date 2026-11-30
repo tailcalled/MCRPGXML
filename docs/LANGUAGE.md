@@ -103,26 +103,30 @@ counts as present: `if by != none { by.wake(); }`, `if by == none { return; }`, 
 by.alive { ... }` (a `bool?` read as a condition counts none as false). Passing an optional
 where it isn't accepted is an error listing the three ways: `x?`, `x ?? d`, or check it first.
 
-**Text markup** (user, quests-in-std revision 3): text takes a small, strict set of inline
-tags, compiled to styled chat components: `party.say("<gold>[{title}]</gold> <green>Done:</green>
-{step}")`.
+**Styled text** (user, 2026-11-30; it replaced tags inside strings): a `<text>` element is a
+`text` value, written wherever text goes: `party.say(<text><gold>"[{title}] "</gold><green>"Done:
+"</green>{step}</text>)`, a dialogue line `npc: <text>...</text>;`, an attribute
+(`name={<text><b>"Pip"</b></text>}`), a text child (`<step><text>...</text></step>`), a `choose`
+label. Inside it: quoted strings (which may interpolate), `{...}` values, and style elements,
+which nest and are checked like other elements:
 
-| Tag | Effect |
+| Element | Effect |
 |---|---|
 | `<gold>`, `<red>`, `<gray>`... | a colour: Minecraft's sixteen named colours (`black dark_blue dark_green dark_aqua dark_red dark_purple gold gray dark_gray blue green aqua red light_purple yellow white`) |
 | `<b>` `<i>` `<u>` `<s>` | bold, italic, underlined, struck through |
-| `<hover text='...'>` | shows the text when the pointer is over it |
-| `<url href='...'>` | a click opens the web page (the game asks first) |
-| `<copy text='...'>` | a click copies the text |
-| `<suggest command='...'>` | a click puts the command in the chat box |
-| `<run command='...'>` | a click runs the command as the player (only `/trigger` works for players who aren't operators) |
+| `<hover text={...}>` | shows the text (plain or styled) when the pointer is over it |
+| `<click url="...">` | a click opens the web page (the game asks first) |
+| `<click copy="...">` | a click copies the text |
+| `<click suggest="...">` | a click puts the command in the chat box |
+| `<click run="...">` | a click runs the command as the player (only `/trigger` works for players who aren't operators) |
 
-Tags nest and close in order (`</gold>`) inside the string that opens them; attribute values are
-plain text in single quotes; a literal `<` is `<<`. Anything else (an unknown tag, one never
-closed) is an error at the string. Text interpolated from a value keeps its own tags, and what
-is open carries over it (`<gold>{n}</gold>` shows the number in gold). It applies where text is
-shown in chat, titles and the action bar (not yet in item names, signs and books, where tags
-show as written). `command("...")` is a raw command, never markup.
+**Styled and plain text are one type, `text`** (Minecraft has one text-component type), and a
+plain string literal is plain: a `<` in it is a `<`. Text interpolated from a value keeps its
+style. Styled text shows wherever text is shown to players: chat, dialogue, titles, the action
+bar, boss bars, item names and lore, entity names, signs, book pages, `choose` labels. Where
+Minecraft needs a bare string (a command, a book's title or author, a placement, an id...), a
+`<text>` written there is a checker error; styled text reaching such a place through a param
+shows as its plain text.
 
 **`x is T`** tests what an element is: its record type or component (`s is step`), or its kind
 (`x is Item`). Like `x != none`, it narrows: after `if s is step` (and on the right of `&&`)
@@ -167,7 +171,7 @@ A component may also state it when its root is a vanilla name that is both a blo
 
 ```
 <chest id="oswins_chest" at="corner" locked>
-    <oswins_lantern share="one"/>
+    <oswins_lantern/>
     <journal_page n={1}>"The fog came in off the sea tonight..."</journal_page>
 </chest>
 ```
@@ -329,7 +333,7 @@ An attribute on an element is one of three things:
   (dynamic scope), until something closer sets it again. This is the mixin mechanism: the lamp
   doesn't know it's in a ruin, but it reads `wear` and loses its cap.
 - **A placement property** (`side`, `at`, `along`, `facing`, `weight`, `length`, `approach`,
-  `layout`, `ref`, `id`, `slot`, `share`, `style`, `on:*`): read by the parent's layout or
+  `layout`, `ref`, `id`, `slot`, `style`, `on:*`): read by the parent's layout or
   by the compiler, and allowed on any element, including component uses.
 
 Plus, on a use of a component that forwards (`..rest`, §5), a param of the element it forwards
@@ -470,10 +474,15 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 - **Events**: elements fire `talk`, `use`, `enter`, `leave`, `spawn`, `hurt`, `death`, `tick`
   (period set by `tick={1s}`), and a `<pickup>` fires `pickup` when taken (it bubbles like an
   `emit`); std's quests emit `started` and `done`, its steps `done`. `start` is broadcast to
-  every component with an `on start` (once per world); **`journal`** to every component with an
-  `on journal`, as the player who opened their journal (right-clicked the journal item every
-  player keeps, or ran `/trigger quests`; it exists only in a map with such a handler: std's
-  quests show the quest log there). Custom events: `emit name(value);`.
+  every component with an `on start` (once per world); **`join`** to every component with an
+  `on join(first: bool)`, as a player who joins the map: `first` on their first join, false each
+  time they come back. Custom events: `emit name(value);`.
+- **Items in hand**: an item component whose root item has `on:use={f}` is used by
+  right-clicking it in hand, which runs `f` (a function of the item component) as that player
+  (`component quest_journal() { <book name="Quest Journal" on:use={open}/> fn open() {...} }`).
+  An item's stacks carry only its type, so `f` runs in one instance of the item component per
+  type. `bound={true}` on an item: it can't be dropped (Q puts it back) and is kept on death
+  (given back on respawn).
 - **An explicit `emit` always leaves its component**: it arrives at the element where the component
   was placed, in the parent component's markup (`<wayshrine on:lit={cleanse}/>`), and bubbles up
   through that markup.
@@ -495,7 +504,7 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 - **`when` blocks**: `when value { ... }` in a component runs its block each time `value` turns
   true. The value is usually a reactive param or reads state (`when open { ... }` with
   `<gate open={pulled >= 3}/>`; `when party.has(key) { ... }`), watched like a reactive
-  attribute: on each assignment to what it reads, or once a second for inventories. A value
+  attribute: on each assignment to what it reads, or after an inventory changes for inventories. A value
   that holds on the first load counts as turning true then; `/reload` doesn't run a block again.
   `player` is optional inside (a timer may be what noticed). A value the runtime can't watch (an
   entity's `health`) is a warning: the block never runs. Policies (`exclusive`...) don't apply
@@ -560,10 +569,12 @@ The party shares one world state; inventories, positions and health are per play
 - `holds` means either hand; `has` and `count` mean anywhere in the inventory. A `take` is all
   or nothing and says whether it took (`if party.take(glowcap, 5) { ... }`): if the party has
   fewer than `n`, nothing is taken. (Runtime details: docs/SCRIPT.md, "Items".)
-- Rewards and drops say per item who gets them, always (no default): `share="each"` (everyone
-  gets a copy) or `share="one"` (only the player who finished the quest; for a drop, a single
-  item). A `share="one"` reward on a quest that completed with no player (a step watching
-  inventories, checked by a timer) goes to one random party member (revision 3).
+- Rewards and drops say who gets their items, always (no default), on the container:
+  `<reward share="each">`, `<drop share="one">` (`<pickup share=...>` too, `each` by default).
+  `share="each"`: everyone gets a copy; `share="one"`: only the player who finished the quest
+  (for a drop, a single item; for a pickup, the one who picked it up). A `share="one"` reward
+  on a quest that completed with no player (a step watching inventories) goes to one random
+  party member (revision 3).
 - `player.tell(text)`: a chat line for that player only (`party.say` is for everyone).
 - `player.give(x)`, `party.give(x, n)`: `x` is an item type (`lamp_oil`) or an item element built
   when the map is compiled (`<journal_page n={3}/>`).
@@ -653,7 +664,7 @@ scripts compiling to mcfunction or running statically; multiplayer with shared q
 - `emit` always leaves the component; events from inside need `bubble name;` to pass through.
 - `on:event={fn}` bindings are back (handlers are plain functions).
 - `layout` is an attribute on any container; `<area>` stays generic. `<group>` replaces `<template>`, since it can also lay things out.
-- Quests are markup (world content). Reward sharing is per item (`share=`).
+- Quests are markup (world content). Reward sharing is per container (`share=`, 2026-11-30).
 - Generated props must give layout information: they are measured from their blocks and can `mark` spots.
 - Imports are per file and static; `import ... as lamp` qualifies names with a dot (`lamp.x`).
 - `real` is two-decimal fixed-point, with the same semantics at compile time and runtime.
@@ -996,3 +1007,30 @@ lint is dropped: with no completing player the reward goes to a random party mem
 covers the whole column over its footprint; one inside a building covers its full story.
 (**Not yet applied**; BACKLOG.md, Runtime.)
 
+2026-11-30, quest port follow-ups (user; **applied**):
+- **Styled text is markup** (§3): `<text>...</text>` holds strings, `{expr}` and style
+  elements (colours, `b`/`i`/`u`/`s`, `<hover text={...}>`, `<click run|url|copy|suggest=...>`),
+  type-checked like other elements; tags inside strings are gone, so string literals are plain
+  again. One type `text` for both. It works in chat, dialogue, titles, the action bar, boss
+  bars, item names and lore, entity names, signs, book pages and `choose` labels; a native
+  param that needs a bare string rejects a `<text>`. (Implementer's choices, for review:
+  `{% %}` blocks aren't allowed inside `<text>`; `<click>` takes exactly one of its four
+  attributes; a hover text and a click command must be known when the map is compiled.)
+- **`share` moves to the container**: `<reward share="each">`, `<drop share="one">`; it is
+  std's `reward` param and `drop`'s attribute (and `pickup`'s, `each` by default), no longer an
+  item's; the native rule is gone. `share` on an item is an error saying where it goes. Items
+  shared differently go in two rewards.
+- **`#id.name`**: a component's public members take priority over refs the author wrote inside
+  its markup, silently; a ref and a function of the same name inside one component stay an
+  error. (No step the port had renamed needed it: the renames, `go`→`walk`,
+  `first`/`second`→`one`/`two`, avoided functions of the *enclosing* component, which is that
+  error.)
+- **The journal moves to std; the compiler knows nothing about quests.** General features:
+  `on join(first: bool)` (one event; `first` on the first join, false on each return), item
+  components used by right-click (`on:use` on the root item, one handler per type), and
+  `bound={true}` items (can't be dropped, kept on death). std's `quest_journal` is a usable,
+  bound book the first quest gives each player on their first join; `/trigger quests`, the
+  `journal` event and the compiler's journal item are gone.
+- **Inventory watching** (main session): what reads inventories is checked the tick after a
+  player's inventory changes (an `inventory_changed` advancement), on load and on join,
+  instead of by a timer every second (`<ns>:sys/poll`, renamed from `quests.poll`).

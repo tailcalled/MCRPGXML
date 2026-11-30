@@ -55,11 +55,14 @@ where this file and the design disagree, the design wins and this file lists the
   can be read from outside but only assigned inside it"); assigning a `let` member always is
   ("it is computed"). A `let` member's value is checked in the component's scope with `player`
   optional, against its declared type. Params, state, `let`s and functions share one namespace.
-- **`#id.name`** (LANGUAGE.md §7): after a member of the component, the element with
-  `ref="name"` that the author wrote inside the element `#id` names (between its tags, at any
-  depth, through templates; `NameRef::Inner`), typed as that element. What a component builds
-  in its own markup is never reachable this way (it stays "inside component ..."). Unknown
-  members list the component's public members and the refs written inside.
+- **`#id.name`** (LANGUAGE.md §7): the component's public members first (`pub fn`, `pub
+  state`, `pub let`; a test reaches every member), then the element with `ref="name"` that the
+  author wrote inside the element `#id` names (between its tags, at any depth, through
+  templates; `NameRef::Inner`), typed as that element, then the component's private members,
+  which only report that they are private. A public member hides an author's ref of its name
+  silently (user, 2026-11-30); a private one doesn't. What a component builds in its own markup
+  is never reachable this way (it stays "inside component ..."). Unknown members list the
+  component's public members and the refs written inside.
 - **`x is T`**: `x` must be an element (or a union of element types), `T` a record type or an
   element kind that `x` may be (else "`x` is a `[...]`, so it is never a `T`"); the result is a
   `bool`. Like `x != none` narrows optionals, `x is T` narrows `x` (a local or param) to `T`
@@ -68,11 +71,20 @@ where this file and the design disagree, the design wins and this file lists the
 - **`for` members** (`for s in children { when ... }`): the list must be a list of elements
   (a list param of elements, `T.all`); each `when` is checked with the loop variable bound to
   the element type, like a `when` block.
-- **Text markup** (LANGUAGE.md §3, `crate::syntax::rich`): every string literal checked as
-  `text` (and every quoted text child in markup) must have valid tags, closed in order within
-  it: an error at the string ("text markup: unknown text tag `<golden>`"), noting the tags and
-  that a literal `<` is `<<`. Raw strings and `command("...")`'s argument (a raw command,
-  `Checker::raw_text`) are not markup.
+- **Styled text** (LANGUAGE.md §3, "Text"; `check::text`): a `<text>` element is a `text`
+  value, as an expression, an attribute value, a text child of an element or a `choose` label.
+  It isn't resolved as an element: its content is checked instead. Inside it go quoted strings
+  (interpolations print), `{...}` values that print, nested `<text>`, and style elements: the
+  sixteen colours, `<b>` `<i>` `<u>` `<s>` (no attributes), `<hover text={...}>` (text, styled or
+  not) and `<click run|url|copy|suggest="...">` (exactly one, a bare string). Anything else is
+  an error at its tag listing what is allowed; a `{% %}` block inside is an error too. Plain
+  string literals are plain text: a `<` in them is a `<`. **Where the game needs a bare
+  string**, a `<text>` written there is an error ("`command`'s `line` takes plain text, not
+  styled text"): every native param of type `text` except those that show text to players
+  (`check::text::rich_param`: item and entity `name`, a building's `sign`, `Box.sign`,
+  `party.say`, `party.title`, `player.tell`, `player.actionbar`, `Entity.show_name`), and every
+  placement. User components' `text` params take either; styled text that reaches a bare-string
+  use through one (a book's `title` from a param) is shown as its plain text.
 - **`when` blocks** (`when value { }`, LANGUAGE.md §9): `value` is checked as a condition (a
   `bool`, or a `bool?` read counting none as false), the block like a handler in which `player`
   may be none. Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`
@@ -120,14 +132,14 @@ where this file and the design disagree, the design wins and this file lists the
   the placed component's outgoing events) and `f` must take: optionally the firing element (a
   first param it fits, never optional), then any prefix of the event's values, in order (user,
   2026-11-29). Built-in events send values too (`check::events::builtin_values`):
-  `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`; the others none. An `on hurt` member
+  `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`, `join(first: bool)` (an `on join`
+  member: the player joins, the first time or again); the others none. An `on hurt` member
   takes an element param, then the same values. A mismatch says what the event sends
   ("then any of `death`'s values from the start, in order: (by: Entity?)").
-- **`share` is required** (user, 2026-11-29) on every item in a `<drop>` and in a record whose
-  `children` are items (`children: [Item]`, like std's `<reward>`; looking through `{% for %}`/
-  `{% if %}`/`{% pick %}` and `<group>`): an error naming the two choices and what each means
-  there. (A script gives those items, so who gets them must be said; the check is the
-  checker's because the std can't yet inspect a child element's attributes at compile time.)
+- **`share`** is a param of the container (user, 2026-11-30): `<drop share=...>` (required, no
+  default), `<pickup share=...>` (`each` by default) and std's `<reward share=...>` (required);
+  a missing one is the ordinary missing-param error. `share` written on an item is an error
+  saying where it goes ("`share` goes on the container, not on `<emerald>`").
 - **`#id`s**: unique in the whole program; unknown ones are errors with a suggestion. An id is
   visible in the file that declares it and in files that import that file directly (with or
   without `as`: ids aren't qualified); using one from elsewhere is an error naming the declaring

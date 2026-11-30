@@ -82,8 +82,8 @@ pub struct BoxBlock {
 pub struct BuildBox {
     pub blocks: BTreeMap<BoxPos, BoxBlock>,
     pub marks: BTreeMap<String, BoxPos>,
-    /// The text of the signs `box.sign` placed (in lines).
-    pub signs: BTreeMap<BoxPos, Vec<String>>,
+    /// The text of the signs `box.sign` placed (in lines of styled text).
+    pub signs: BTreeMap<BoxPos, Vec<Vec<crate::syntax::rich::Rich>>>,
     /// `box.footing`: columns filled from `(x, y, z)` down to the ground at realize, by
     /// `(x, z)`: the top y and the block.
     pub footings: BTreeMap<(i32, i32), (i32, String)>,
@@ -1317,10 +1317,13 @@ impl<'a> Expander<'a> {
                 brush::door(&mut b, (ints[0], ints[1], ints[2]), d, &style.door, "left");
             }
             "Box.sign" => {
-                let text = match arg(3).map(|a| self.run_eval(run, a)) {
-                    Some(Some(v)) => v.to_text(),
+                let rich = match arg(3).map(|a| self.run_eval(run, a)) {
+                    Some(Some(v)) => v
+                        .rich()
+                        .unwrap_or_else(|| crate::world::things::plain_text(&v.to_text())),
                     _ => return Flow::Abort,
                 };
+                let text = crate::syntax::rich::plain(&rich);
                 let wall = match arg(4).map(|a| self.run_eval(run, a)) {
                     Some(Some(Value::Bool(b))) => b,
                     Some(None) => return Flow::Abort,
@@ -1330,7 +1333,8 @@ impl<'a> Expander<'a> {
                 let p = (ints[0], ints[1], ints[2]);
                 // Written facing forward: readable from the front (-z). A text longer than
                 // one sign starts on wall signs above it, so it reads down to this one.
-                let lines = structure::shell::wrap_sign(&text);
+                let lines =
+                    crate::syntax::rich::restyle(&structure::shell::wrap_sign(&text), &rich);
                 if wall {
                     let chunks: Vec<_> = lines.chunks(structure::shell::SIGN_LINES).collect();
                     let n = chunks.len() as i32;
@@ -1343,7 +1347,7 @@ impl<'a> Expander<'a> {
                     b.set(p, format!("{wood}_sign[rotation=8]"));
                     run.out
                         .signs
-                        .insert(place.pos(p), structure::shell::sign_lines(&text));
+                        .insert(place.pos(p), structure::shell::sign_lines_rich(&rich));
                 }
             }
             "Box.footing" => {

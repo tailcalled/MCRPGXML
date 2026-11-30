@@ -13,7 +13,7 @@
 use std::rc::Rc;
 
 use super::markup::Expander;
-use super::value::{self, Fixed, Residual, Target, Value};
+use super::value::{self, Fixed, Residual, Target, Value, join_text};
 use super::{Path, Pick, PropKey, Props, Provenance};
 use crate::check::types::{CompId, FnRef, StyleId};
 use crate::check::{Conversion, NameRef};
@@ -278,6 +278,9 @@ impl<'a> Expander<'a> {
                 }
                 _ => self.unknown(e.span),
             },
+            ExprKind::Element(el) if crate::syntax::rich::is_text_element(el) => {
+                Val::V(self.eval_text(cx, &el.children))
+            }
             ExprKind::Element(el) => Val::Markup(vec![Rc::new(Thunk {
                 pieces: vec![Piece::Elem(el)],
                 env: cx.env.clone(),
@@ -435,31 +438,91 @@ impl<'a> Expander<'a> {
             Some(Conversion::Event(ev)) => return Value::Event(ev.clone()),
             _ => {}
         }
-        let mut known = String::new();
+        // Text so far; styled once a styled value is interpolated (it keeps its style).
+        let mut known = Value::Text(String::new());
         let mut parts: Vec<Residual> = Vec::new();
+        let empty = || Value::Text(String::new());
         for p in &s.parts {
             match p {
                 // Verbatim: a string is exactly what is between its quotes.
-                StrPart::Lit(t, _) => known.push_str(t),
+                StrPart::Lit(t, _) => known = join_text(&known, &Value::Text(t.clone())),
                 StrPart::Expr(x) => match self.value(cx, x) {
                     Value::Runtime(r) => {
-                        parts.push(Residual::Const(Value::Text(std::mem::take(&mut known))));
+                        parts.push(Residual::Const(std::mem::replace(&mut known, empty())));
                         parts.push((*r).clone());
                     }
-                    v => known.push_str(&v.to_text()),
+                    v @ Value::Rich(_) => known = join_text(&known, &v),
+                    v => known = join_text(&known, &Value::Text(v.to_text())),
                 },
             }
         }
         if parts.is_empty() {
-            return Value::Text(known);
+            return known;
         }
-        parts.push(Residual::Const(Value::Text(known)));
+        parts.push(Residual::Const(known));
         let joined = parts
             .into_iter()
             .filter(|p| *p != Residual::Const(Value::Text(String::new())))
             .reduce(|a, b| Residual::Binary(BinOp::Add, Box::new(a), Box::new(b)))
             .unwrap_or(Residual::Const(Value::Text(String::new())));
         Value::Runtime(Rc::new(joined))
+    }
+
+    /// The content of a `<text>` element (or of a style element in it): styled text, or a
+    /// runtime value when it shows runtime state.
+    pub(super) fn eval_text(&mut self, cx: &Cx<'_, 'a>, nodes: &'a [ast::Node]) -> Value {
+        use crate::syntax::rich::{self, Click, Rich, Style};
+        let mut parts: Vec<Value> = Vec::new();
+        for n in nodes {
+            let v = match n {
+                ast::Node::Text(s) => self.eval_str(cx, s, ast::NodeId(u32::MAX)),
+                ast::Node::Expr(x) => match self.value(cx, x) {
+                    v @ (Value::Runtime(_) | Value::Text(_) | Value::Rich(_)) => v,
+                    v => Value::Text(v.to_text()),
+                },
+                ast::Node::Element(c) if rich::is_text_element(c) => {
+                    self.eval_text(cx, &c.children)
+                }
+                ast::Node::Element(c) => {
+                    let tag = c.name.text();
+                    let mut st = Style::of_tag(&tag);
+                    for a in &c.attrs {
+                        let v = match &a.value {
+                            ast::AttrValue::Str(s) => self.eval_str(cx, s, a.id),
+                            ast::AttrValue::Expr(e) => self.value(cx, e),
+                            ast::AttrValue::Flag => continue,
+                        };
+                        if tag == "hover" {
+                            st.hover =
+                                Some(v.rich().unwrap_or_else(|| vec![Rich::Text(v.to_text())]));
+                        } else {
+                            st.click = Click::new(&a.name.text(), v.to_text());
+                        }
+                    }
+                    match self.eval_text(cx, &c.children) {
+                        Value::Runtime(r) => {
+                            Value::Runtime(Rc::new(Residual::Styled(st, Box::new((*r).clone()))))
+                        }
+                        v => Value::Rich(vec![Rich::Span(st, v.rich().unwrap_or_default())]),
+                    }
+                }
+                _ => continue,
+            };
+            parts.push(v);
+        }
+        if parts.iter().any(Value::is_runtime) {
+            let joined = parts
+                .into_iter()
+                .map(|p| p.residual())
+                .reduce(|a, b| Residual::Binary(BinOp::Add, Box::new(a), Box::new(b)))
+                .unwrap_or(Residual::Const(Value::Text(String::new())));
+            return Value::Runtime(Rc::new(joined));
+        }
+        let mut out: Vec<Rich> = Vec::new();
+        for p in parts {
+            rich::push(&mut out, p.rich().unwrap_or_default());
+        }
+        Value::Rich(out)
     }
 
     /// A property's value in `cx`; a runtime one is shown by its name.

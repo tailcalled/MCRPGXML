@@ -61,7 +61,7 @@ pub enum Receiver {
 }
 
 impl<'a> Compiler<'a> {
-    /// Starts a unit without waiting for it (an event, `fork`, `start`, quest `on:done`):
+    /// Starts a unit without waiting for it (an event, `fork`, `start`):
     /// params set, then run. A function that can wait gets a new frame (subject to its
     /// policy); `top` says the start isn't made from inside a call (a click, `on start`), so
     /// the new call may run at once. Otherwise it runs once the current piece has yielded,
@@ -248,6 +248,36 @@ impl<'a> Compiler<'a> {
         for n in nodes {
             // A pickup's click picks it up, and runs its `use` handlers ([`super::pickup`]).
             if n.handlers.is_empty() || super::pickup::is_pickup(n) {
+                continue;
+            }
+            // An item's `use` is a right-click with it in hand ([`super::held`]), for the root
+            // item of an item component only (its stacks carry the component's identity).
+            if matches!(
+                &n.kind,
+                Kind::Vanilla {
+                    registry: crate::syntax::ast::Registry::Item,
+                    ..
+                }
+            ) {
+                let root = self
+                    .tree
+                    .parent
+                    .get(&n.path)
+                    .and_then(|p| self.tree.node(p))
+                    .is_some_and(|p| matches!(p.kind, Kind::Component { .. }));
+                if !root {
+                    for b in n.handlers.iter().filter(|h| h.event == "use") {
+                        self.warn(
+                            b.span,
+                            "`on:use` on an item works only on an item component's root item"
+                                .into(),
+                            Some(
+                                "write the item as a component (`component lamp() { <lantern on:use={f}/> fn f() {...} }`): its stacks are what a right-click is recognised by"
+                                    .into(),
+                            ),
+                        );
+                    }
+                }
                 continue;
             }
             let mut clicks = Vec::new();

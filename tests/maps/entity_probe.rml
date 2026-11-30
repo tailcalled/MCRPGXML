@@ -32,7 +32,7 @@ component entity_probe() {
             <zombie ref="dummy" name="Dummy" health={40} dormant bossbar="red"
                     on:hurt={hurt} on:death={died}>
                 <iron_helmet slot="head"/>
-                <drop><probe_gem share="one"/></drop>
+                <drop share="one"><probe_gem/></drop>
             </zombie>
             // Settings as written: health, size, knockback, an effect; it stays dormant.
             <skeleton name="Statue" health={30} scale={1.5} knockback_resistance={0.5}
@@ -46,7 +46,7 @@ component entity_probe() {
                 {% for i in 0..2 %}
                     <husk name="Probe Mob" health={10} speed={1.2}
                           on:spawn={born} on:death={lost}>
-                        <drop chance={0.5}><emerald share="each"/></drop>
+                        <drop share="each" chance={0.5}><emerald/></drop>
                     </husk>
                 {% endfor %}
             </spawner>

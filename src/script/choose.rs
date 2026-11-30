@@ -43,7 +43,10 @@ pub fn chooser_objective(ns: &str) -> String {
 }
 
 struct Opt<'a> {
+    /// The label's plain text (for comments and the "> label" echo).
     text: String,
+    /// A styled label (`<text>...</text> => ...`), known when compiled.
+    rich: Option<Vec<crate::syntax::rich::Rich>>,
     cond: Option<Ir>,
     body: &'a Block,
 }
@@ -65,7 +68,33 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
         let mut options = Vec::new();
         for o in opts {
-            let Some(text) = o.text.as_plain() else {
+            let rich = match &o.styled {
+                None => None,
+                Some(el) => {
+                    let pieces = match self.c.text_nodes(&lx!(self), &el.children) {
+                        Ok(p) => p,
+                        Err(u) => {
+                            self.skip(f, &u);
+                            return false;
+                        }
+                    };
+                    match super::text::Piece::rich(&pieces) {
+                        Some(r) => Some(r),
+                        None => {
+                            self.skip(
+                                f,
+                                &Unsup::new(el.span, "an option text that changes at runtime"),
+                            );
+                            return false;
+                        }
+                    }
+                }
+            };
+            let plain = match &rich {
+                Some(r) => Some(crate::syntax::rich::plain(r)),
+                None => o.text.as_plain(),
+            };
+            let Some(text) = plain else {
                 self.skip(
                     f,
                     &Unsup::new(o.text.span, "an option text with `{...}` in it"),
@@ -88,6 +117,7 @@ impl<'g, 'a> Gen<'g, 'a> {
             };
             options.push(Opt {
                 text,
+                rich,
                 cond,
                 body: &o.body,
             });
@@ -159,14 +189,12 @@ impl<'g, 'a> Gen<'g, 'a> {
             &cmd::text_component(&[TextPart::colored("Choose:", "gray")]),
         ));
         for (i, o) in options.iter().enumerate() {
-            let line = cmd::tellraw(
-                cmd::SELF,
-                &cmd::link_component(
-                    &format!("  [{}]", o.text),
-                    "aqua",
-                    &cmd::trigger_set_typed(&choice, value(i + 1)),
-                ),
-            );
+            let run = cmd::trigger_set_typed(&choice, value(i + 1));
+            let link = match &o.rich {
+                None => cmd::link_component(&format!("  [{}]", o.text), "aqua", &run),
+                Some(r) => cmd::rich_link_component(r, "aqua", &run),
+            };
+            let line = cmd::tellraw(cmd::SELF, &link);
             match &o.cond {
                 None => fc.cmd(line),
                 Some(c) => {
@@ -293,7 +321,10 @@ impl<'g, 'a> Gen<'g, 'a> {
                 .enumerate()
                 .filter(|(i, _)| shown(*i))
                 .map(|(i, o)| cmd::DialogButton {
-                    label: cmd::text_component(&[TextPart::plain(&o.text)]),
+                    label: match &o.rich {
+                        Some(r) => cmd::rich_component(r),
+                        None => cmd::text_component(&[TextPart::plain(&o.text)]),
+                    },
                     command: cmd::trigger_set(choice, value(i + 1)),
                 })
                 .collect();

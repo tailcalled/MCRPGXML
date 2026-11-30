@@ -185,12 +185,12 @@ impl BuildReport {
         }
     }
 
-    /// The records of std/quests.rml's `step` type (tests): path, and nothing.
+    /// The records of a record type (tests): path, and nothing.
     #[cfg(test)]
-    pub fn steps(&self) -> Vec<(String, String)> {
+    pub fn records_of(&self, ty: &str) -> Vec<(String, String)> {
         self.records
             .iter()
-            .filter(|(t, _)| t == "step")
+            .filter(|(t, _)| t == ty)
             .map(|(_, p)| (p.clone(), String::new()))
             .collect()
     }

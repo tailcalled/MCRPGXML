@@ -451,6 +451,8 @@ impl<'a> Checker<'a> {
         parent: Option<&ParentSlots>,
     ) {
         match node {
+            // Styled text: checked as text, not resolved as an element (`super::text`).
+            Node::Element(el) if super::text::is_text_element(el) => {}
             Node::Element(el) => {
                 let exp = match parent {
                     Some(p) => p.expect_for(self, el),
@@ -679,10 +681,15 @@ impl<'a> Checker<'a> {
         parent: Option<&ast::Element>,
     ) {
         match node {
+            Node::Element(el) if super::text::is_text_element(el) => {
+                self.check_text_element(sc, el);
+                if let Some(p) = parent {
+                    self.check_text_child(sc.file, p, el.span, "styled text", &Ty::Text);
+                }
+            }
             Node::Element(el) => self.check_element(sc, el),
             Node::Text(s) => {
                 self.check_interpolations(sc, s);
-                self.check_markup(s);
                 if let Some(p) = parent {
                     self.check_text_child(sc.file, p, s.span, "quoted text", &Ty::Text);
                 }
@@ -815,24 +822,6 @@ impl<'a> Checker<'a> {
         for a in &el.attrs {
             self.check_attr(sc, el, a, &info, sig, placeholder, &mut given);
         }
-        // Items a script gives (a `<drop>`'s, a record's like std's `<reward>`) say who gets
-        // them.
-        let gives = match info.target {
-            TagTarget::Native(n) => self.env.comp(n).name == "drop",
-            TagTarget::Component(c) => {
-                let comp = self.env.comp(c);
-                let item = self.env.kind_id("Item");
-                self.env.record_types.values().any(|r| *r == c)
-                    && comp.param("children").is_some_and(|p| {
-                        matches!(&p.ty, Ty::List(t) if matches!(&**t, Ty::Elem(e) if Some(e.kind) == item))
-                    })
-            }
-            _ => false,
-        };
-        if gives {
-            let name = el.name.text();
-            self.share_required(file, &name, &el.children);
-        }
         // Slot children fill params too.
         for child in &el.children {
             if let Node::Element(c) = child
@@ -950,58 +939,6 @@ impl<'a> Checker<'a> {
         }
         for child in &el.children {
             self.check_node(sc, child, Some(el));
-        }
-    }
-
-    /// Every item in a `<reward>` or `<drop>` says who gets it: `share` has no default (user,
-    /// 2026-11-29). Looks through `{% for %}`/`{% if %}`/`{% pick %}` and `<group>`.
-    fn share_required(&mut self, file: FileId, parent: &str, nodes: &[Node]) {
-        for n in nodes {
-            match n {
-                Node::Element(c) => {
-                    let group = matches!(
-                        self.tables[file.0 as usize].elements.get(&c.id).map(|i| &i.target),
-                        Some(TagTarget::Native(g)) if self.is_transparent(*g)
-                    );
-                    if group {
-                        self.share_required(file, parent, &c.children);
-                        continue;
-                    }
-                    if c.attrs.iter().any(|a| a.name.text() == "share") {
-                        continue;
-                    }
-                    let tag = c.name.text();
-                    let what = if parent == "drop" {
-                        "a single item for whoever picks it up"
-                    } else {
-                        "only the player who finished the quest"
-                    };
-                    self.error(
-                        Diagnostic::error(
-                            c.name.span,
-                            format!("`<{tag}>` in a `<{parent}>` needs `share`: who gets it"),
-                        )
-                        .note(format!(
-                            "write `share=\"each\"` (every player gets one) or `share=\"one\"` ({what})"
-                        )),
-                    );
-                }
-                Node::For(f) => self.share_required(file, parent, &f.body),
-                Node::If(i) => {
-                    for (_, b) in &i.branches {
-                        self.share_required(file, parent, b);
-                    }
-                    if let Some(b) = &i.else_body {
-                        self.share_required(file, parent, b);
-                    }
-                }
-                Node::Pick(p) => {
-                    for b in &p.branches {
-                        self.share_required(file, parent, &b.body);
-                    }
-                }
-                Node::Text(_) | Node::Expr(_) => {}
-            }
         }
     }
 
@@ -1187,6 +1124,15 @@ impl<'a> Checker<'a> {
                     .attrs
                     .insert(a.id, AttrTarget::Param(name.to_string()));
                 self.check_attr_value(sc, a, &p.ty);
+                let comp = self.env.comp(sig);
+                let native = comp.origin != Origin::User;
+                let owner = comp.name.clone();
+                if native
+                    && !super::text::rich_param(&owner, name)
+                    && let AttrValue::Expr(e) = &a.value
+                {
+                    self.plain_only(e, &format!("`{name}` on `<{}>`", el.name.text()));
+                }
                 return;
             }
             // An item component is a stack: it takes `count` like a vanilla item.
@@ -1222,6 +1168,9 @@ impl<'a> Checker<'a> {
                 .attrs
                 .insert(a.id, AttrTarget::Placement(name.to_string()));
             self.check_attr_value(sc, a, &t);
+            if let AttrValue::Expr(e) = &a.value {
+                self.plain_only(e, &format!("the placement `{name}`"));
+            }
             return;
         }
         match self.lookup_decl(file, name, |d| matches!(d, DeclRef::Prop(_))) {
@@ -1275,6 +1224,19 @@ impl<'a> Checker<'a> {
             .attrs
             .insert(a.id, AttrTarget::Placeholder(name.to_string()));
         if placeholder {
+            self.check_attr_value(sc, a, &Ty::Unknown);
+            return;
+        }
+        // `share` was once written per item (user, 2026-11-30: it moved to the container).
+        if name == "share" {
+            self.error(
+                Diagnostic::error(
+                    a.name.span,
+                    format!("`share` goes on the container, not on `<{}>`", el.name.text()),
+                )
+                .note("write it on the `<reward>`, `<drop>` or `<pickup>` holding the items: `<reward share=\"each\">...</reward>`")
+                .note("`share=\"each\"`: every player gets the items; `share=\"one\"`: one player does"),
+            );
             self.check_attr_value(sc, a, &Ty::Unknown);
             return;
         }

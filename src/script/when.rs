@@ -4,8 +4,8 @@
 //! The value is lowered in its component instance (a param reads what expansion computed
 //! for it, usually a residual reading state), and watched like a reactive `{% if %}`: every
 //! assignment to a score it reads calls `<instance>/when.check` (`when-2.check` for the
-//! second block...), and a value reading inventories is checked by the poll timer once a
-//! second instead ([`super::poll::POLL_TICKS`]). The check remembers the last value in
+//! second block...), and a value reading inventories is checked after inventory changes
+//! instead ([`super::poll`]). The check remembers the last value in
 //! `#<instance>.when` (in `<ns>.state`): if the value holds and didn't before, `.rise` sets
 //! it and starts the block (a unit like a handler, `<instance>/when`); if it doesn't hold,
 //! it clears it. On load the remembered value is set only if it has none yet (so `/reload`

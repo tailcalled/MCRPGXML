@@ -5,9 +5,9 @@
 //! Every case of each switch is placed beforehand ([`crate::switches`]). At runtime each
 //! switch with entities has two scores in `<ns>.state`: `#<switch>.shown` (the case whose
 //! entities are in the world; the number of cases for "none") and `#<switch>.want` (the case
-//! that should be). Every assignment to a score its conditions read (state, quest progress)
-//! calls `<switch>.update`, as with quest checks ([`super::quest`]); conditions reading
-//! inventories are polled with the quests. The update computes `want`; if it differs from
+//! that should be). Every assignment to a score its conditions read (component state)
+//! calls `<switch>.update`, as with `when` checks ([`super::when`]); conditions reading
+//! inventories are checked after inventory changes ([`super::poll`]). The update computes `want`; if it differs from
 //! `shown`, `<switch>.apply` removes every entity tagged with the switch (`kill`) and summons
 //! the entities (and click boxes) of the case now shown, each only if every switch around it
 //! shows its case too.

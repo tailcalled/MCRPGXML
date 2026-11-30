@@ -13,6 +13,13 @@ component probe_oil() {
     <honey_bottle name="Probe Oil" stack={8} consumable={false}/>
 }
 
+// A bound item with a styled name and lore (styled text in item NBT; `bound` in its data).
+component probe_badge() {
+    <emerald name={<text><gold>"Probe "</gold><b>"Badge"</b></text>} bound>
+        <lore><text><gray>"Can't be "</gray><i>"dropped"</i>"."</text></lore>
+    </emerald>
+}
+
 // A written book with its text.
 component probe_page(n: int, children: text) {
     <written_book title="Probe Journal, p. {n}" author="Probe">
@@ -37,7 +44,13 @@ component runtime_probe() {
             <chest>
                 <probe_oil count={2}/>
                 <probe_page n={1}>"The first page."</probe_page>
+                <probe_badge/>
+                <written_book title="Styled" author="Probe">
+                    <page><text><gold>"A gold "</gold><b>"page"</b>"."</text></page>
+                </written_book>
             </chest>
+            // A styled name on an entity.
+            <villager name={<text><gold>"Styled "</gold><b>"Sam"</b></text>} ai={false} invulnerable/>
             <villager ref="mira" name="Mira" ai={false}/>
             <group on:pickup={picked}>
                 <pickup><emerald count={3}/></pickup>
@@ -59,6 +72,7 @@ component runtime_probe() {
         choose {
             "Yes." => { chose = 1; },
             "Only if." if seconds > 5 => { chose = 2; },
+            <text><gold>"Maybe"</gold>"."</text> => { chose = 3; },
         }
         asked += 1;
     }
@@ -75,12 +89,12 @@ component runtime_probe() {
         got += 1;
     }
 
-    // Text markup and a chosen player: never called, but the server parses every styled
+    // Styled text and a chosen player: never called, but the server parses every styled
     // component (bold, hover, each click action) when the functions load.
     pub fn styled() {
-        party.say("<b>Bold</b> <i><u><s>marks</s></u></i> <hover text='a hint'><url href='https://example.org'>site</url></hover> <copy text='copied'>copy</copy> <suggest command='/trigger quests'>log</suggest> <run command='/trigger quests'>now</run> {seconds}");
+        party.say(<text><b>"Bold"</b>" "<i><u><s>"marks"</s></u></i>" "<hover text={<text><gold>"a hint"</gold></text>}><click url="https://example.org">"site"</click></hover>" "<click copy="copied">"copy"</click>" "<click suggest="/help">"log"</click>" "<click run="/help">"now"</click>" {seconds}"</text>);
         let p = party.random();
-        p.tell("<gold>You</gold> were picked.");
-        p.actionbar("<red>{seconds}</red>");
+        p.tell(<text><gold>"You"</gold>" were picked."</text>);
+        p.actionbar(<text><red>{seconds}</red></text>);
     }
 }

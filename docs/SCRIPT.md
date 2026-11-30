@@ -28,7 +28,10 @@ leads back to its source element, and the same sources always give the same name
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
 | `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise`; the last value `#<instance path>.when` in `<ns>.state`; in a `for` member, per element `when-2.e1.check`, `.rise`, `#<instance>.when-2.e1` (numbered by position in the list) | `tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check` |
 | Quests (std code) | the quest's and steps' functions like any component's: `<quest path>/start`, `/advance`, `/complete`, `/next_step`...; `<step path>/begin`, `/finish` | `tiny_hollow:tiny_hollow/map/first_light/advance` |
-| The journal (`on journal`) | `quests/show` (runs every `on journal`, as the player); trigger `quests`; the item: advancement `<ns>:quests/journal`, `quests/journal/used`, `/restore`, `/keep`, `/check`, `#sys.journals` | |
+| Joining (`on join`) | `<ns>:sys/join/first` (from `player/place`), `sys/join/again`; objective `<ns>.left` (`leave_game`) | |
+| Using items | advancement and function `<ns>:item/<item component>`; `sys/items/restore`, `sys/items/restore_player` | `tiny_hollow:item/quest_journal` |
+| Bound items | `<ns>:sys/bound/wait`, `/drops`, `/thrown`, `/claim`, `/back`, `/pid`; objective `<ns>.bound` (`deathCount`), `<ns>.pid` (also the frames'); tags `<ns>.kept` (item entities), `<ns>.bound_me`; `#sys.bound_pid`, `#sys.bound_n` | |
+| Watching inventories | `<ns>:sys/poll`; advancement and function `<ns>:sys/inventory` | |
 | Chosen players (`party.random()` in a `let` used twice) | tag `<ns>.r.<function path with dots>.<name>` | |
 | Attackers (`hurt`/`death`) | `<ns>:sys/ent/attacker`, `sys/ent/attacker_id`; `#sys.by`, `#sys.by_player`, `#sys.ent_eid`, `#sys.hp_lost`; tag `<ns>.known` on attackers; `<element>.hurt` | |
 | `choose` | trigger `<ns>.choice`, `<ns>.chooser` (on players); pieces `<fn>.option<n>`, `.choice<n>` (the wait), `.choices<n>` (chat lines) | |
@@ -81,6 +84,15 @@ are left out).
 - **`start`**: every `on start` of every component instance, once per world, on the first
   tick with a player online (`#started` in `<ns>.state`). It runs as the server, so `player`
   is nobody there.
+- **`join`** (`on join(first: bool)`, a broadcast like `start`): every `on join` of every
+  component instance, as a player who joins the map. `first` is true on their first join: the
+  datapack's `player/place` (which places a player the map hasn't placed, tagged
+  `<ns>.placed`) runs `sys/join/first`. It is false each time they come back: the
+  `leave_game` statistic (`<ns>.left`, `minecraft.custom:minecraft.leave_game`) counts their
+  leaves, and the tick function runs `sys/join/again` (which resets it) as any player whose
+  count is set (one selector per tick, only in a map with `on join` or something watching
+  inventories, which is checked after a join too). [SERVER: the objective and functions load;
+  a real leave and rejoin needs a client.]
 - **Custom events** are resolved at compile time, since expansion knows the whole tree. `emit
   x(v)` from a component instance arrives at the element where the instance was placed, and
   bubbles up through the markup of the component that placed it (skipping the insides of
@@ -99,8 +111,9 @@ are left out).
 **What a handler can take** (user, 2026-11-29; the checker validates it, CHECKER.md
 "Events"): the element the event happened to (a first param it fits), then any prefix of the
 event's values, in order. Custom events send what `emit` gives; built-in ones: `hurt(by:
-Entity?, amount: real)`, `death(by: Entity?)`, the others nothing. **`player` is the player
-who caused the event**: who clicked (`use`, `talk`, `pickup`), who entered or left; for `hurt`
+Entity?, amount: real)`, `death(by: Entity?)`, `join(first: bool)`, the others nothing. **`player` is the player
+who caused the event**: who clicked (`use`, `talk`, `pickup`), who entered or left, who
+joined (`join`); for `hurt`
 and `death` the attacker when it is a player (see Entities); nobody for `tick`, `spawn`,
 `start`, quest `done`.
 
@@ -271,9 +284,9 @@ the entities in each. `src/script/reactive.rs` makes them come and go:
   world; the number of cases for "none") and `#<switch path>.want` in `<ns>.state`. The load
   function sets `shown` to the initial case if it has no value yet, then runs the update.
 - `<switch path>.update` computes `want` (the first case whose condition holds). Every
-  assignment to a score a condition reads calls it, as quest checks are called (state
-  assignments, `quest.start()`, step and quest completion); a condition reading inventories is
-  polled with the quests (`quests.poll`, once a second).
+  assignment to a score a condition reads calls it, as `when` checks are called; a condition
+  reading inventories is checked after inventory changes (`sys/poll`, see "Watching
+  inventories").
 - If `want` differs from `shown` and every chunk the switch's entities stand in is loaded
   (`execute in minecraft:overworld if loaded ...`, one block per chunk), `<switch path>.apply`
   sets `shown`, removes every entity tagged `<ns>.case.<switch path with dots>` (moved 1000
@@ -478,9 +491,9 @@ any baby villager with its own model and texture (`BabyVillagerModel`, `villager
 [CLIENT JAR `VillagerRenderer`]), so his proportions are vanilla 26.3's. **Needs a client**: how
 that looks next to the old (pre-26) baby.
 
-**Drops.** `<drop chance={0.3}><glowcap/></drop>` children: when the entity dies, each item with
-its chance (`random value 0..99`); every item must say `share` (no default: a checker error);
-`share="one"` drops one item entity, `share="each"` one per player within 32 blocks, owned by them (`Owner` set to their UUID, so only they
+**Drops.** `<drop share="each" chance={0.3}><glowcap/></drop>` children: when the entity dies,
+each item with its chance (`random value 0..99`); the drop says `share` (no default: a checker
+error); `share="one"` drops one item entity, `share="each"` one per player within 32 blocks, owned by them (`Owner` set to their UUID, so only they
 can pick it up). A mob with drops has no vanilla loot (`DeathLootTable` names a table the
 datapack doesn't have, which the game treats as empty [JAR]).
 
@@ -580,20 +593,34 @@ the 16-variant budget counts the alternatives' cases added up). A choice of anyt
 
 ## Text
 
-Strings with `{...}` become chat components. **Text markup** (LANGUAGE.md §3, `crate::syntax::
-rich`) styles them: the tags in the literal pieces open and close styles that carry over to the
-pieces between them (a score inside `<gold>...</gold>` is gold); a colour alone is a
-`{"text":...,"color":...}` part, other styles add `bold`/`italic`/`underlined`/`strikethrough`,
-`hover_event` (`show_text`) and `click_event` (`open_url`, `copy_to_clipboard`,
-`suggest_command`, `run_command`) [JAR `Style$Serializer`, `ClickEvent$OpenUrl` (`url`),
-`$CopyToClipboard` (`value`), `$SuggestCommand`/`$RunCommand` (`command`), `HoverEvent$ShowText`
-(`value`)]. It applies to chat (`party.say`, `player.tell`, dialogue lines), titles and the
-action bar; elsewhere (item names, signs, books, `choose` option labels) text is still shown as
-written. An `int` is a score component. A `bool`, an enum
-or a `real` needs formatting the chat can't do, so the command is emitted once per case under
-an `execute if score` condition: `true`/`false`, the variant names, and for a real its sign
-case, then the whole part and two decimal digits as score components (`-1.05`, `0.40`, as the
-compiler prints reals). At most 16 cases per text (more is a warning).
+Strings with `{...}` become chat components. A string literal is plain text (a `<` in it is a
+`<`). **Styled text** is the `<text>` element (LANGUAGE.md §3, "Text"; `crate::syntax::rich`):
+`<text><gold>"[{title}] "</gold><green>"Done: "</green>{s.text}</text>`. Its style elements
+nest; at compile time it is a [`Rich`] tree (`Value::Rich`; a runtime value inside makes it a
+residual with `Residual::Styled` spans), and at runtime its pieces (`script::text::Piece::
+Styled`) give every part inside the style (a score inside `<b>...</b>` is bold; an inner style
+adds to the outer one). Text interpolated from a value keeps its style (`"[x] {s.text}"` shows a
+styled step text styled). A colour alone is a `{"text":...,"color":...}` part; other styles add
+`bold`/`italic`/`underlined`/`strikethrough`, `hover_event` (`show_text`, a component) and
+`click_event` (`open_url`, `copy_to_clipboard`, `suggest_command`, `run_command`) [JAR
+`Style$Serializer`, `ClickEvent$OpenUrl` (`url`), `$CopyToClipboard` (`value`),
+`$SuggestCommand`/`$RunCommand` (`command`), `HoverEvent$ShowText` (`value`)]. Where it goes:
+
+| Where | As | Verified |
+|---|---|---|
+| chat (`party.say`, `player.tell`, dialogue lines), titles, the action bar, `choose` labels (chat link and dialog button) | JSON text components in the command | [SERVER] every form loads (runtime probe `styled`, `ask` with `CHOICES=dialog`) |
+| item `name` (`custom_name`), `<lore>` lines, written book `<page>`s | NBT text components (`chunk::rich_text`: a string tag when plain, else `{text:"",extra:[{text,color,bold:1b,...}]}`), in chunk NBT and item arguments | [SERVER] the probe's badge and book are stored as written (`if data block {chest} ...`) |
+| entity `name` (`CustomName`), `Entity.show_name`, boss bar names | NBT / JSON text components | [SERVER] the probe's styled villager's `CustomName` |
+| signs (`building sign`, `Box.sign`) | `front_text.messages`, NBT text components; wrapped on the plain text, styles put back per character (`rich::restyle`) | the same codec as item names; no probe sign yet |
+
+A book's `title` and `author` are plain strings in the game (`WrittenBookContent`), as are
+commands, placements and every other native `text` param: a `<text>` written there is a checker
+error, and styled text reaching one through a param shows as its plain text. An `int` is a
+score component. A `bool`, an enum or a `real` needs formatting the chat can't do, so the
+command is emitted once per case under an `execute if score` condition: `true`/`false`, the
+variant names, and for a real its sign case, then the whole part and two decimal digits as
+score components (`-1.05`, `0.40`, as the compiler prints reals). At most 16 cases per text
+(more is a warning). A hover text and a click's command must be known when the map is compiled.
 
 ## Items
 
@@ -663,23 +690,67 @@ and must be known at compile time. Takes can be statements (`party.take(glowcap,
 conditions (`if party.take(glowcap, 5) { ... }`); like a call, a take can't sit on the right of
 `&&`/`||` or inside an `if` expression, since it changes something.
 
-**Quest steps** reading inventories (`done={party.has(oswins_lantern)}`, `party.count(glowcap)
->= 5`) can't be watched through assignments, so they are **polled**: `<ns>:quests.poll` runs
-every 20 ticks (started on load with `schedule ... replace`, so `/reload` doesn't start a second
-timer) and runs the check of each such quest that is started and not done. Cost: one command per
-polled quest per second while it isn't active; while it is, its check (a `clear ... 0` per item
-condition and a few score tests). Nothing runs per tick. A quest can be up to a second late.
+**Watching inventories.** What reads inventories (`done={party.has(oswins_lantern)}`,
+`party.count(glowcap) >= 5`, in a `when` value or a reactive `{% if %}`) can't be watched
+through assignments. It is checked by `<ns>:sys/poll`, which runs each such check (a `when`
+check under its guard, see "`when` blocks") and the bound-item drop check. A hidden
+advancement `<ns>:sys/inventory` (trigger `minecraft:inventory_changed`, no conditions: any
+change to a slot of a player's own inventory: picking up, dropping, moving items in a
+container, crafting, `give`, `clear`) runs, as that player, `advancement revoke` and `schedule
+function <ns>:sys/poll 1t replace`, so the checks run once on the next tick as the server
+however many changes there were, and nothing runs while no inventory changes. It also runs
+once after loading and after a player joins (`sys/join/*`). It replaced a timer
+(`quests.poll`, every 20 ticks): changes are noticed a tick later instead of up to a second,
+and an idle map costs nothing. **Not covered**: a player leaving (their items no longer count
+for `party.has`) is noticed at the next inventory change or join; a `when` (which reacts to
+turning true) can't miss anything by it. **Needs a client** (the smoke server has no player):
+that the trigger fires for each kind of change, including a death's drops and `give`/`clear`
+from commands [JAR `InventoryChangeTrigger` is fired by `ServerPlayer`'s container listener on
+every changed slot of the player's inventory, which covers all of them as far as the code
+shows]; how often it fires in real play.
 
-**Rewards.** When a quest completes, each item in its `<reward>` is given with `give` (each says `share`; no default):
-`share="each"` to every online player, `share="one"` to the player who completed
-it (`@s` in the `.complete` function: the player whose action finished the last step).
-**A `share="one"` reward on a quest that can complete by itself is a build error** at the reward
-(LANGUAGE.md decision log, 2026-11-29). The rule, decided statically: a quest can complete by
-itself when one of its steps is polled (its `done` reads inventories), since the poll runs as the
-server. Steps watching state complete as whoever assigned it, usually a player; when that is the
-server after all (an assignment in `on start`, or in a call whose player left), a `share="one"`
-item goes to one random online player (`@r`) as before. A full inventory drops the rest at the
-player's feet.
+**Rewards** (std's `<reward share="...">`, see Quests): `share="each"` to every online player,
+`share="one"` to the player who completed the quest, or one random online player when nobody
+did. A full inventory drops the rest at the player's feet.
+
+**Using items** (`script::held`). An item component whose root item has an `on:use={f}`
+binding (`component quest_journal() { <book ... on:use={open}/> fn open() {...} }`) is used
+by right-clicking it: its stacks (wherever the compiler makes them) are instantly consumable
+(`consumable` with `consume_seconds 0`, no animation, sound or particles), with a
+`use_cooldown` of a second in their own group (`rml:<name>`: a held right-click can't flood
+chat), `enchantable` removed, and `use_remainder`: a *spent* copy (`spent:1b` in its
+`custom_data`, no `consumable`). Consuming it fires the hidden `consume_item` advancement
+`<ns>:item/<name>` (matching the item's identity), whose reward, as the player, revokes it,
+starts the `use` handlers and schedules `<ns>:sys/items/restore` for the next tick, which swaps
+a spent copy in either hand of every player for a full one (`item replace`). Nothing runs per
+tick. **One handler per item type**: a stack carries only its type, so the handlers run in one
+instance of the item component (the first in the tree, path order; an item a script gives is
+indexed for this, under `<instance>/give/<name>`), with that instance's params; the full copy
+put back is that instance's stack. A base item with its own use (food, a bow) keeps none of it:
+the item's `consumable` is ours. [JAR `Item.use` starts from `consumable`; `UseRemainder`,
+`UseCooldown`; minecraft-tech.md §22.] **Needs a client**: that a right-click consumes it
+instantly and fires the advancement, that the swap back doesn't flicker, the cooldown overlay.
+
+**Bound items** (`bound={true}` on an item element; `script::held`): they can't be dropped
+(Q puts them back) and are kept on death. Their stacks carry `bound:1b` in `custom_data`.
+- **Dropped (Q)**: after an inventory change, `sys/poll` runs `sys/bound/drops`: every item
+  entity holding a bound stack, not yet kept, with a `Thrower`, is kept for its thrower
+  (`execute on origin`): their id (`<ns>.pid`, the frames' player id) goes on the item entity,
+  which gets the tag `<ns>.kept`, `PickupDelay:32767s` and `Age:-32768s` (never despawns), and
+  the thrower's `<ns>.bound` is set.
+- **Died**: `<ns>.bound` is a `deathCount` objective, so a death sets it too.
+- **Back to the player**: the tick function runs `sys/bound/wait` as (and at) every player
+  whose `<ns>.bound` is set: bound stacks lying within 8 blocks with no thrower (a death's
+  drops) are kept for them; then every item entity kept for them is moved to them (`tp`),
+  with `PickupDelay:0s` and `Owner` their UUID (only they can pick it up), so the game puts it
+  back in their inventory: at once after a drop, after respawning for a death (while they are
+  dead it waits at their side). When none is left, `<ns>.bound` is reset. Cost per tick: one
+  selector over players with the score (nobody, while nobody waits).
+- A thrower who isn't online can't be found: their item stays kept where it lies. A bound item
+  can still be put into a chest (that isn't dropping it).
+- [SERVER] the claim (`data merge` on an item entity: kept, `PickupDelay`, `Age`) and every
+  function load (runtime probe); a thrown item whose thrower isn't online isn't claimed.
+  **Needs a client**: a real Q-drop and a death (the smoke server has no player).
 
 **Giving.** `player.give(x)`, `player.give(x, n)`, `party.give(x)`, `party.give(x, n)`: `x` is an
 item type (`emerald`, `lamp_oil`) or an item element (`<journal_page n={3}/>`). Expansion builds
@@ -709,8 +780,8 @@ tag). Right-clicking it runs `<pickup>.click` as the player:
 1. once only: `#<pickup>.taken` in `<ns>.state` (a second click, or a second player, gets nothing);
 2. the item display and the click box are removed (`kill @e[tag=<click tag>]`; display and
    interaction entities leave no puff or drops);
-3. each item is given by its `share`: `"each"` (the default) to every online player, `"one"` to
-   the player who picked it up (one random player when the server runs it);
+3. its items are given by the pickup's `share`: `"each"` (the default) to every online player,
+   `"one"` to the player who picked it up (one random player when the server runs it);
 4. the player sees "Picked up: <names>" on the action bar;
 5. `use` handlers bound to the pickup run, then the `pickup` event: `on:pickup` bindings on the
    pickup and on the elements around it in its component's markup, that component's `on
@@ -733,8 +804,7 @@ Supported: `party.say(text)` (chat to everyone), `player.tell(text)` (chat to th
 element's position (constant volume, pitch, count, spread; particles that need options are a
 warning), `party.checkpoint(at)`, `command("...")` (a constant raw command), `chance(p)`,
 reading another component's `pub state` and `pub let` (`#q.started`, `#q.two.active`: the state's
-score, or the `let`'s value lowered in that instance), `x.share` (an element's placement, known
-when compiled), `x is T` (known when compiled: the element's component or kind), the item
+score, or the `let`'s value lowered in that instance), `x is T` (known when compiled: the element's component or kind), the item
 checks, takes and gifts (`player.holds/has/count/take/give`, `party.has/count/take/give`, also of
 an item element of a list param: `for item in children { party.give(item); }`; see Items),
 `choose` (see Choices).
@@ -769,10 +839,11 @@ leaves out its branches as well.
 turns true. Expansion evaluates `value` per component instance, like a reactive attribute
 (`Instance::whens`: a param reads what the use gave it, usually a residual reading state); the
 compiler lowers it and watches it like a reactive `{% if %}`: every assignment to a score it
-reads calls `<instance>/when.check`, and one reading inventories is checked by the poll timer
-(`quests.poll`, every 20 ticks) instead, under a guard: the leading conjuncts of the value that
-read only scores (`execute if score #<step>.active ... matches 1 run .../when-2.e1.check`), so a
-quest step watching inventories costs one condition a second while it isn't active. The check
+reads calls `<instance>/when.check`, and one reading inventories is checked after inventory
+changes (`sys/poll`, see Items, "Watching inventories") instead, under a guard: the leading
+conjuncts of the value that read only scores (`execute if score #<step>.active ... matches 1
+run .../when-2.e1.check`), so a quest step watching inventories costs one condition per
+inventory change while it isn't active. The check
 computes the value; if it holds it runs
 `.rise`, else it sets `#<instance>.when` to 0. `.rise` returns if `#<instance>.when` is already
 1, else sets it and starts the block (`<instance>/when`, a unit like a handler with no params;
@@ -780,7 +851,7 @@ one that waits gets a frame). On load the remembered values are set only if unse
 check runs once, so a value that holds at the start runs its block once, and `/reload` doesn't
 run it again. A check called from an assignment runs inline, as whoever assigned; `player` is
 optional in the block regardless. Cost: nothing per tick; per assignment to what it reads, the
-check (one condition) and a call; per second, polled checks.
+check (one condition) and a call; per inventory change, the checks reading inventories.
 
 **In a `for` member** (`for s in children { when s is step && s.ready { advance(); } }`): one
 block per element of the list (a list param of elements, or `T.all`), known when the map is
@@ -805,12 +876,12 @@ compiles only for the steps. Any other `for` over a list is still unsupported (a
 
 ## Quests
 
-Quests are **std code**: `std/quests.rml` (docs/proposals/quests-in-std.md, revision 3,
-implemented) defines `<quest>`, `<step>` and `<reward>` as records, on the general features:
-`pub state` / `pub let`, `#id.ref`, `for` members with `when` blocks, `x is T`, text markup,
-`player.tell` and `party.random()`. A map imports it (`import "std/quests.rml";`); one that
-wants other quests writes its own on the same features. The compiler knows nothing about
-quests except the journal (below).
+Quests are **std code**: `std/quests.rml` (docs/proposals/quests-in-std.md, revision 3, and the
+follow-ups of 2026-11-30) defines `<quest>`, `<step>`, `<reward>` (records) and
+`quest_journal`, on general features only: `pub state` / `pub let`, `#id.ref`, `for` members
+with `when` blocks, `x is T`, styled text, `player.tell`, `party.random()`, the `join` event and
+a usable, bound item. A map imports it (`import "std/quests.rml";`); one that wants other quests
+writes its own on the same features. **The compiler knows nothing about quests.**
 
 **What std's quest does** (read `std/quests.rml`; it is short):
 - A quest has `pub state started` (from `active`, or `start()`) and `completed`, and `pub let
@@ -826,62 +897,28 @@ quests except the journal (below).
   the quest ("Quest complete:", its rewards, `emit done`), leaving the steps that weren't done
   as they are. `start()` says "New quest: ... (right-click your Quest Journal)" and the first
   step's "Next:", and emits `started`.
-- **Watching costs what it did natively**: each step's `when` is checked on every assignment to
-  what its `done` reads (nothing per tick), and a step reading inventories is polled once a
-  second by `quests.poll`, guarded by its `active` score (one condition a second while the step
-  isn't active, as the native quest check was guarded by its quest running).
-- **Rewards** (`<reward>`, `grant()` when the quest completes): `share="each"` to every online
-  player; `share="one"` to the player who completed it, or, with nobody (the timer completed a
-  step that reads inventories), to one random party member (`party.random()`; revision 3
-  dropped the error this used to be).
-- **The quest log** (`on journal`, below): every quest hears the event, and the first in
-  `quest.all` prints the whole log to the player: "== Quests ==", "No quests yet." if none
-  started, then every quest started so far (`main` ones first, then in source order): a
-  finished one as `<title> (complete)`, a running one in gold; its steps done as `[x]` and the
-  active one as `[ ]` (later steps aren't shown: they appear one by one, as "Next:" says).
-- Chat lines use text markup (`<gold>[{title}] </gold><green>Done: </green>{s.text}`), which
-  compiles to the same coloured components the native quest wrote.
+- **Watching**: each step's `when` is checked on every assignment to what its `done` reads
+  (nothing per tick), and a step reading inventories after inventory changes (Items,
+  "Watching inventories"), guarded by its `active` score.
+- **Rewards** (`<reward share="each">`, `grant()` when the quest completes): `share="each"` to
+  every online player; `share="one"` to the player who completed it, or, with nobody (a step
+  reading inventories completed it), to one random party member (`party.random()`). Items
+  shared differently go in two rewards.
+- **The journal** (`quest_journal`): the first quest in `quest.all` gives one to every player
+  on their first join (`on join(first: bool)`); it is a book (`name="Quest Journal"`, a lore
+  line, `stack={1}`, `glint`, `bound`, `on:use={open}`), so it can't be dropped, is kept on
+  death, and right-clicking it prints the log to that player: "== Quests ==", "No quests yet."
+  if none started, then every quest started so far (`main` ones first, then in source order):
+  a finished one as `<title> (complete)`, a running one in gold; its steps done as `[x]` and
+  the active one as `[ ]` (later steps aren't shown: they appear one by one, as "Next:" says).
+  A map without quests has no journal.
+- Chat lines are styled text (`<text><gold>"[{title}] "</gold><green>"Done: "</green>{s.text}</text>`),
+  which compiles to the same coloured components the native quest wrote.
 
-**The journal** (`src/script/journal.rs`; the item is spelled in the version layer,
-`commands::journal_item`, research minecraft-tech.md §22). This is what stayed native, because
-it is Minecraft plumbing rather than quest logic: an item, an advancement and a trigger. It is
-behind one small general built-in, the broadcast event **`journal`**: "a player opened their
-journal". `<ns>:quests/show` (as that player) resets their trigger and runs every `on journal`
-handler in the map (tree order). Everything below exists only in a map with an `on journal`
-handler (so a map without quests has no journal).
-- **The item.** Every player carries one, and right-clicking it opens the journal. It is a
-  book (`minecraft:book` is a plain `Item`, so its use is the `consumable` component's) with
-  `custom_data {rml:{journal:1b}}`, `item_name "Quest Journal"`, a lore line, `max_stack_size
-  1`, a glint, `enchantable` removed (an enchanting table would make it an enchanted book), an
-  instant `consumable` (`consume_seconds 0`, no animation, particles or sound), `use_cooldown` 1 s
-  (its own group: a held right-click can't flood chat) and `use_remainder`: a *spent* copy
-  (`spent:1b`, no `consumable`). A right-click consumes it at once, which fires the hidden
-  `consume_item` advancement `<ns>:quests/journal`; its reward `quests/journal/used` (as the
-  player) revokes it and runs `quests/show`. The spent copy left in the hand is replaced by a
-  full journal on the next tick (the tick function: `execute as @a if items entity @s weapon.*
-  <spent> run .../restore`, which `item replace`s either hand). **Keeping one**
-  (`quests/journal/check`, as each player): on being placed (first join), then every second
-  (`quests/journal/keep`, a `schedule` loop): spent copies outside the hands are taken; a player
-  with exactly one is left alone; with more, all are taken and one is given; with none, one
-  goes into the last hotbar slot if it is free (`item replace ... hotbar.8`), else wherever
-  `give` puts it. Dropped journals vanish (`kill` of item entities holding one, every second,
-  before anyone can pick them up: a thrown item can't be picked up for 2 s). So a journal comes
-  back within a second after a death (the dropped one vanishes; the new one arrives once the
-  player respawned), a drop, or one left in a chest. Cost: per second, about 5 commands per
-  player and one selector over item entities; per tick, one selector over players. Narrowest
-  readings: a journal used as a crafting ingredient (a book with ink and a feather makes a book
-  and quill: recipes ignore components) or put in a chiseled bookshelf is replaced, not
-  prevented.
-- **`/trigger quests`** (an objective named just `quests`, since players type it) opens the
-  journal too. The tick function enables the trigger for every player and runs `quests/show`
-  as any player who used it (one selector per tick).
-
-**Needs a client**: that right-clicking the journal consumes it instantly and fires the
-advancement (the trigger only fires for a real player; MCFantasyLife's ability items use the
-same pattern, also unverified in a client there), that the spent copy is swapped back without a
-visible flicker, that the cooldown overlay shows, that the item lands in the hotbar, and how
-the log reads in chat. The smoke test verifies that every journal function (with the item
-argument and its components) and the advancement load, and that a dropped journal vanishes.
+Changes from the native journal (2026-11-30): its name is a `custom_name` (italic, like other
+custom items) instead of an `item_name`; it goes to the first free slot (`give`) instead of
+the last hotbar slot; a journal put into a chest stays there (it isn't replaced); there is no
+`/trigger quests` any more.
 
 ## Choices
 
@@ -938,7 +975,7 @@ console goes on without a choice.
   runtime `|` choices (text and numbers, every alternative reachable, one draw each), build
   helpers returning blocks left out,
   calls waiting for waiting functions, `fork`, `emit`/`bubble`, dialogue, text with reals and
-  bools, quests, checkpoints, `start`, item checks, takes, polled steps and rewards (with a
+  bools, quests, checkpoints, `start`, item checks, takes, steps watching inventories and rewards (with a
   modelled inventory), warnings, determinism, and the tiny map's `light()`. Frames:
   overlapping calls keeping their own locals and params, each policy (a caller of an ignored
   `exclusive` call going on, a `restarting` call cancelling what it waits for, and one
@@ -965,15 +1002,17 @@ console goes on without a choice.
   `when` blocks and records. `src/script/tests.rs` also has a `Player` param.
 - `src/script/runtime_tests.rs`: sequential steps (a later step's condition holding early,
   `advance()`, `complete()`, `.active`), Pip's Biscuit quest (talking to Pip twice doesn't
-  finish it before the cat is found), the chat lines and `/trigger quests` (and no sidebar),
-  the quest journal (given on placing, used: the log and the spent copy swapped back, given
-  again when lost, one kept of two; none without quests), `choose` (chat by default; the
+  finish it before the cat is found), the chat lines and the log through the journal (and no
+  sidebar), the quest journal (given on the first join, bound, used: the log and the spent
+  copy swapped back, none on a rejoin, the bound-item wait; none without quests), `choose`
+  (chat by default; styled labels as links and dialog buttons; the
   dialog only for the chooser, waiting, conditions when shown and when answered, the chooser
   leaving, a newer `choose` taking the chooser over, "Later" putting the options in chat, no
   player), pickups (item display, click box, `share`, the `pickup` event, once only), written
   book pages, and the runtime probe. The interpreter models triggers (`scoreboard players
   enable`, a player's `/trigger`, `Sim::answer` clicking an option), hotbar slots and `item
-  replace`, and the journal's copies.
+  replace`, a usable item's spent copy, and the `inventory_changed` trigger (`Sim::give`,
+  `clear` and `give` run `<ns>:sys/inventory` for the player).
 - `src/script/entity_tests.rs`: entities: `hurt`/`death` through the health poll (first sight,
   healing, death once, `.alive`), a dormant boss's wake, bar and effects, `tick`, spawners
   (one mob per slot, each slot keeping its own compile-time pick, a mixed group, ids,
@@ -1076,7 +1115,7 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{sell:{id:"minecraft:bread",count:4}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Nell",limit=1] Offers.Recipes[{sell:{id:"minecraft:cooked_cod"}}]' \
       --expect 'if score #last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/pip/biscuit.started last_lamplighter.state matches 1' \
-      --expect 'if function last_lamplighter:quests/journal/keep' \
+      --expect 'if function last_lamplighter:sys/poll' \
       --run 'schedule function last_lamplighter:last_lamplighter/map/mirefen/marsh/area/wayshrine/kindle 100t' \
       --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
       --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
@@ -1124,25 +1163,32 @@ console goes on without a choice.
       --expect 'if score #reactive_probe/map/area/villager/probe_note.seen reactive_probe.state matches 1'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
   # the map's two records.)
-  # Sequential steps, advance(), the quest journal, choose, pickups, books and undrinkable oil
-  # (tests/maps/runtime_probe.rml). A dropped journal vanishes; a plain book doesn't. Run it
-  # with CHOICES=dialog too, so the dialog commands load.
+  # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,
+  # styled text in chat, items, books and names, and bound items (tests/maps/runtime_probe.rml).
+  # A bound item with no thrower is kept when claimed; one whose thrower isn't online isn't
+  # claimed. Run it with CHOICES=dialog too, so the dialog commands load.
   scripts/smoke-test.sh --map tests/maps/runtime_probe.rml \
       --call runtime_probe:runtime_probe/ask --call runtime_probe:runtime_probe/second \
       --call runtime_probe:runtime_probe/chore \
       --call runtime_probe:runtime_probe/map/area/group/pickup.click \
-      --run 'execute positioned {chest} run summon minecraft:item ~ ~1 ~ {Item:{id:"minecraft:book",count:1,components:{"minecraft:custom_data":{rml:{journal:1b}}}},Tags:["probe_journal"],PickupDelay:32767s}' \
+      --call runtime_probe:item/quest_journal \
+      --run 'execute positioned {chest} run summon minecraft:item ~ ~1 ~ {Item:{id:"minecraft:emerald",count:1,components:{"minecraft:custom_data":{rml:{item:"probe_badge",bound:1b}}}},Tags:["probe_bound"],PickupDelay:40s}' \
+      --run 'execute positioned {chest} run summon minecraft:item ~ ~1 ~ {Item:{id:"minecraft:emerald",count:1,components:{"minecraft:custom_data":{rml:{item:"probe_badge",bound:1b}}}},Tags:["probe_thrown"],Thrower:[I;1,2,3,4],PickupDelay:40s}' \
       --run 'execute positioned {chest} run summon minecraft:item ~ ~1 ~ {Item:{id:"minecraft:book",count:1},Tags:["probe_book"],PickupDelay:32767s}' \
-      --call runtime_probe:quests/journal/keep \
+      --run 'scoreboard players set #sys.bound_pid runtime_probe.var 7' \
+      --run 'execute as @e[type=minecraft:item,tag=probe_bound] run function runtime_probe:sys/bound/claim' \
+      --call runtime_probe:sys/poll \
       --expect 'if score #runtime_probe.asked runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe.chose runtime_probe.state matches 0' \
       --expect 'if score #runtime_probe/map/errand/record/one.completed runtime_probe.state matches 0' \
       --expect 'if score #runtime_probe/map/errand/record/two.completed runtime_probe.state matches 0' \
       --expect 'if score #runtime_probe/map/chores/record/a.completed runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe/map/chores/record/b.completed runtime_probe.state matches 0' \
-      --expect 'if function runtime_probe:quests/journal/keep' \
+      --expect 'if function runtime_probe:sys/poll' \
       --expect 'if function runtime_probe:runtime_probe/styled' \
-      --expect 'unless entity @e[type=minecraft:item,tag=probe_journal]' \
+      --expect 'if entity @e[type=minecraft:item,tag=probe_bound,tag=runtime_probe.kept,scores={runtime_probe.pid=7}]' \
+      --expect 'if data entity @e[type=minecraft:item,tag=probe_bound,limit=1] {PickupDelay:32767s,Age:-32768s}' \
+      --expect 'if entity @e[type=minecraft:item,tag=probe_thrown,tag=!runtime_probe.kept]' \
       --expect 'if entity @e[type=minecraft:item,tag=probe_book]' \
       --expect 'if score #runtime_probe.got runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe/map/area/group/pickup.taken runtime_probe.state matches 1' \
@@ -1152,20 +1198,27 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:item_display,limit=1,tag=runtime_probe.use.runtime_probe.map.area.pickup] item.components."!minecraft:food"' \
       --expect 'if data block {chest} Items[{id:"minecraft:written_book",components:{"minecraft:written_book_content":{author:"Probe",pages:[{raw:"The first page."}]}}}]' \
       --expect 'if data block {chest} Items[{id:"minecraft:honey_bottle",components:{"!minecraft:consumable":{},"minecraft:max_stack_size":8}}]' \
+      --expect 'if data block {chest} Items[{components:{"minecraft:custom_data":{rml:{item:"probe_badge",bound:1b}},"minecraft:custom_name":{extra:[{color:"gold",text:"Probe "}]}}}]' \
+      --expect 'if data block {chest} Items[{id:"minecraft:written_book",components:{"minecraft:written_book_content":{author:"Probe",pages:[{raw:{extra:[{text:"A gold ",color:"gold"}]}}]}}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,limit=1,nbt={CustomName:{extra:[{text:"Styled ",color:"gold"}]}}] CustomName' \
       --expect 'if score #sys.frames runtime_probe.var matches 0'
   ```
 
   Every map's smoke test also checks that natural mob spawning is off (`gamerule spawn_mobs`
   is 0; the map's level.dat sets it). The runtime probe verifies on the server [SERVER] that
-  every quest-log command (`objectives add ... trigger`, `players enable`, the `scores=`
-  selector), the journal's functions (its item argument with every component, `item replace
-  ... hotbar.8`, `if items ... contents`) and its `consume_item` advancement, every chat link
-  (and, with `CHOICES=dialog`, every inline `dialog show`), the pickup advancement and the
-  removed components load; that a dropped journal vanishes and a plain book stays; that steps
+  the journal's functions (its item argument with every component, `item replace`, the
+  `consume_item` and `inventory_changed` advancements), the `join` and bound-item functions
+  (`on origin`, `if data entity`, `data merge`/`data modify` on item entities, the
+  `deathCount` and `leave_game` objectives), every styled chat line, label and link (and, with
+  `CHOICES=dialog`, every inline `dialog show`), the pickup advancement and the removed
+  components load; that styled item names, lore, book pages and an entity name are stored as
+  written; that a claimed bound item is kept (its `pid`, tag, `PickupDelay`, `Age`) and a
+  thrown one whose thrower isn't online isn't; that steps
   are sequential and `advance()` completes the active one; that a `choose` run from the
   console goes on without a choice; that a pickup's click removes its display and box, sets
   `taken` and fires `on:pickup`; that a written book's content and a removed `consumable` are
-  stored as written. **Needs a client**: using the journal (see Quests), the dialog screen and
+  stored as written. **Needs a client**: using the journal (see Items, "Using items"), a bound
+  item dropped with Q or kept through a death, `inventory_changed` firing, the dialog screen and
   its buttons, chat links, reading the book, right-clicking a pickup, and that the oil really
   can't be drunk. The lamplighter run verifies `execute on attacker` and the attacker functions
   load; that a real player's hit makes `player` the attacker needs a client.
@@ -1261,9 +1314,8 @@ console goes on without a choice.
    design doesn't say either way; these were the narrowest readings.
 3. **Items** (see Items): `holds` means either hand; `has`/`count` count the whole inventory
    including armour, crafting grid and cursor; takes are all or nothing and return a bool (the
-   prelude's `take` now returns `bool`); a `share="one"` reward of a quest that completed as
-   the server without being polled (from `on start`, or after its player left) still goes to a
-   random player. `give(<x count={2}/>, 3)` gives 6 (three copies of the element). Narrowest
+   prelude's `take` now returns `bool`); a `share="one"` reward of a quest that completed with
+   no player goes to a random player. `give(<x count={2}/>, 3)` gives 6 (three copies of the element). Narrowest
    readings.
 4. **Dialogue pacing**: 32-block radius, half a second plus 25 characters a second, at most
    8 s (faster since the first play-test). Easy to tune; should a line wait for the *player*

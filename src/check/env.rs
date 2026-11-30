@@ -259,7 +259,7 @@ impl Env {
         self.native_lets.iter().find(|l| l.name == name)
     }
 
-    /// The prelude's native element with this name (`room`, `quest`...).
+    /// The prelude's native element with this name (`room`, `record`...).
     pub fn native_comp(&self, name: &str) -> Option<CompId> {
         self.comps
             .iter()

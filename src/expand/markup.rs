@@ -331,6 +331,14 @@ impl<'a> Expander<'a> {
         out: &mut Vec<Instance>,
     ) {
         match node {
+            // Styled text: a text node, like a quoted string.
+            Node::Element(e) if crate::syntax::rich::is_text_element(e) => {
+                let path = parent.child(sibs.next("text"));
+                let cx = self.cx(env);
+                let v = self.eval_text(&cx, &e.children);
+                self.take_picks();
+                out.push(self.leaf(path, Kind::Text(v), "text", e.span, env, props));
+            }
             Node::Element(e) => {
                 if let Some(i) = self.element(e, env, parent, props, sibs) {
                     out.push(i);
@@ -1348,22 +1356,25 @@ impl<'a> Expander<'a> {
 
     /// `children: text`: the text and `{value}` children joined, evaluated where written.
     fn text_children(&mut self, pieces: &[Piece<'a>], env: &Env<'a>) -> Value {
-        let mut out = String::new();
+        let mut out = Value::Text(String::new());
         for p in pieces {
             let Piece::Node(n) = p else { continue };
             let cx = self.cx(env);
             let v = match n {
                 Node::Text(s) => self.eval_str(&cx, s, ast::NodeId(u32::MAX)),
                 Node::Expr(x) => self.value(&cx, x),
+                Node::Element(e) if crate::syntax::rich::is_text_element(e) => {
+                    self.eval_text(&cx, &e.children)
+                }
                 _ => continue,
             };
             self.take_picks();
             if v.is_runtime() {
                 return v;
             }
-            out.push_str(&v.to_text());
+            out = crate::expand::value::join_text(&out, &printed(v));
         }
-        Value::Text(out)
+        out
     }
 }
 
@@ -1461,6 +1472,14 @@ fn give_args<'a>(
     }
 }
 
+/// A value as text (styled text stays styled).
+fn printed(v: Value) -> Value {
+    match v {
+        Value::Text(_) | Value::Rich(_) => v,
+        v => Value::Text(v.to_text()),
+    }
+}
+
 fn join_text(kids: &mut Vec<Instance>) {
     let mut out: Vec<Instance> = Vec::with_capacity(kids.len());
     for k in kids.drain(..) {
@@ -1468,7 +1487,9 @@ fn join_text(kids: &mut Vec<Instance>) {
             && let Kind::Text(a) = &prev.kind
         {
             let joined = match (a, b) {
-                (Value::Text(x), Value::Text(y)) => Value::Text(format!("{x}{y}")),
+                (Value::Text(_) | Value::Rich(_), Value::Text(_) | Value::Rich(_)) => {
+                    crate::expand::value::join_text(a, b)
+                }
                 (a, b) => Value::Runtime(Rc::new(Residual::Binary(
                     ast::BinOp::Add,
                     Box::new(a.residual()),

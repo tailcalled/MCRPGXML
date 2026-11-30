@@ -76,7 +76,6 @@ native placement facing: text;
 native placement weight: int;
 native placement length: int;
 native placement approach: text;
-native placement share: Share;
 
 // ===================== Standard inherited properties =====================
 // Named in LANGUAGE.md §6 with an obvious type; declared here so their values are checked.
@@ -155,9 +154,12 @@ native component room(door: text? = none, children: [Prop | Entity] = []) -> Roo
 native component spawner(respawn: duration? = none, leash: int? = none,
                          trigger: SpawnTrigger = SpawnTrigger.always, radius: int? = none,
                          children: [Entity]) -> Entity;
-native component drop(chance: real = 1.0, children: [Item]) -> Drop;
+// `share`: who gets the items: `each` (one per player near, only theirs) or `one` (a single
+// item, for whoever picks it up). No default: every drop says.
+native component drop(share: Share, chance: real = 1.0, children: [Item]) -> Drop;
 native component trade(cost: Item, cost2: Item? = none, result: Item) -> Trade;
-native component pickup(look: Block? = none, children: [Item]) -> Prop;
+// `share`: `each` (every online player gets the items) or `one` (only the player who picked it up).
+native component pickup(share: Share = Share.each, look: Block? = none, children: [Item]) -> Prop;
 native component lore(children: text) -> Lore;
 // A record (docs/LANGUAGE.md §5, "Records"): accepted anywhere, takes no space. A component
 // whose root is a `<record>` defines a record type named after it: `quest.all` lists every
@@ -212,6 +214,8 @@ native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.
                     // `false` switches the base item's behaviour off: eating or drinking it
                     // (`<honey_bottle name="Lamp Oil" consumable={false}/>`), wearing it.
                     consumable: bool = true, equippable: bool = true,
+                    // `bound`: it can't be dropped (Q puts it back) and is kept on death.
+                    bound: bool = false,
                     children: [Lore | Page] = []) -> Item;
 native vanilla entity(name: text? = none, health: int? = none,
                       speed: real? = none, scale: real? = none, silent: bool = false,
@@ -363,9 +367,6 @@ native fn Floor.lock_doors();
 native fn Floor.unlock_doors();
 native fn Building.lock_doors();
 native fn Building.unlock_doors();
-
-// The placement `share` written on an element (an item in a reward), `none` if it has none.
-native let Element.share: Share?;
 
 native fn List.len() -> int;
 
