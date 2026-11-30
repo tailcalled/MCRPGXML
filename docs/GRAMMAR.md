@@ -121,6 +121,12 @@ tmpl_pick = "{%" "pick" weight? "%}" child*
 weight    = "weight" int                                // a positive int literal, default 1
 ```
 
+**Styled text** is an element too: `<text>"Hi, "<gold>{name}</gold></text>`, parsed like any
+element (as an expression after `<`, as an attribute value in braces, or as a child). The
+parser gives `text` and the style tags inside it no special meaning; the checker does
+(CHECKER.md, "Styled text"). String literals have no markup of their own: `"a <b> c"` is
+those six characters.
+
 `{% pick %}` keeps one branch, chosen at compile time by weight (user decision 2026-11-29; it
 replaced a `<pick>` element). A `<pick>` tag is a parse error whose note shows the block form.
 A weight is an integer literal from 1 to 1 000 000; anything else is an error and counts as 1.
@@ -160,7 +166,7 @@ stmt      = "let" word (":" type)? "=" expr ";"
           | expr ";"
           | ";"                                          // empty, ignored
 speaker   = word | #id | string
-option    = string ("if" expr)? "=>" (block | simple_stmt)
+option    = (string | element) ("if" expr)? "=>" (block | simple_stmt)   // element: `<text>...</text>`
 ```
 
 `simple_stmt` is any statement with its trailing `;` optional (`"B" => party.say("b"),`).
@@ -249,7 +255,8 @@ or block.
    variables and interpolated strings work). The speaker is a bare word, `#id`, or a string;
    `#a.b: "x"` (a member as speaker) isn't supported.
 6. **`choose` bodies** are a block or one statement whose `;` is optional; options are
-   separated by `,` (trailing allowed). The option text must be a string literal.
+   separated by `,` (trailing allowed). The option text is a string literal or a `<text>`
+   element (styled text; another element there is an error at the parser).
 7. **Markup roots.** A component or test has at most one root: an element or `{% if %}` (a
    `{% for %}` or `{% pick %}` root is an error). It must come right after `{`, before any member. Whether the
    `{% if %}` holds exactly one element is left to the checker.
