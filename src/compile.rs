@@ -543,7 +543,13 @@ fn compile_on(
     let ns = realize::namespace(&name);
     let switches = crate::switches::Switches::new(&layout, &builds, &initial, seed);
     diags.extend(switches.diagnostics.iter().cloned());
-    let script = crate::script::compile(checked, &root, &layout, &switches, &ns, opts.choices);
+    // `{% pick %}`s in runtime text draw on from the builds' bags.
+    let bags = builds
+        .bags
+        .clone()
+        .unwrap_or_else(|| crate::expand::Bags::new(checked, seed));
+    let script =
+        crate::script::compile(checked, &root, &layout, &switches, &ns, opts.choices, bags);
     diags.extend(script.diagnostics.iter().cloned());
     let r = realize::realize_with(
         &layout,
@@ -564,10 +570,21 @@ fn compile_on(
         return Err(diags);
     }
     let report = BuildReport::new(&layout, &r, &title, &script);
+    // Bound items put into containers come back out: one check per container block built.
+    let bound_boxes = if script.bound {
+        crate::script::held::bound_containers(&crate::script::names::Names::new(&ns), &r.world)
+    } else {
+        Vec::new()
+    };
     let mut pack = r.pack;
     let id = |p: &str| crate::datapack::ResourceId::new(&ns, p);
     match (id("load"), id("tick"), id("player/place")) {
-        (Ok(load), Ok(tick), Ok(place)) => script.install(&mut pack, load, tick, place),
+        (Ok(load), Ok(tick), Ok(place)) => {
+            script.install(&mut pack, load, tick, place);
+            for (f_id, f) in bound_boxes {
+                pack.add_function(f_id, f);
+            }
+        }
         _ => {
             diags.push(Diagnostic::error(
                 root.span,

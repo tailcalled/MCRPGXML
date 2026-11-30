@@ -22,6 +22,7 @@ leads back to its source element, and the same sources always give the same name
 | Quest / step progress (std/quests.rml's `pub state`) | `#<quest path>.started`, `.completed`; `#<step path>.active`, `.completed` | `#tiny_hollow/map/first_light/record/lamp.completed` |
 | A function of an instance | `<ns>:<instance path>/<fn>` | `tiny_hollow:tiny_hollow/light` |
 | An `on event` member | `<ns>:<instance path>/on.<event>` | `last_lamplighter:last_lamplighter/on.lit` |
+| `static` members (of a component type) | functions `<ns>:static/<component>/<fn>`, `.../on.<event>`; state `#static/<component>.<state>` in `<ns>.state` (`static/<component>#2` for a second component of that name) | `tiny_hollow:static/quest/on.join` |
 | Pieces of a function | `<fn>.k<n>` (continuation), `.if<n>`, `.loop<n>`, `.body<n>`, `.next<n>`, `.until<n>`, `.branch<n>` (of a `parallel`); for one that waits `.begin` (its body), `.end` | `.../wayshrine/try_light.k2` |
 | Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
@@ -29,8 +30,8 @@ leads back to its source element, and the same sources always give the same name
 | `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise`; the last value `#<instance path>.when` in `<ns>.state`; in a `for` member, per element `when-2.e1.check`, `.rise`, `#<instance>.when-2.e1` (numbered by position in the list) | `tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check` |
 | Quests (std code) | the quest's and steps' functions like any component's: `<quest path>/start`, `/advance`, `/complete`, `/next_step`...; `<step path>/begin`, `/finish` | `tiny_hollow:tiny_hollow/map/first_light/advance` |
 | Joining (`on join`) | `<ns>:sys/join/first` (from `player/place`), `sys/join/again`; objective `<ns>.left` (`leave_game`) | |
-| Using items | advancement and function `<ns>:item/<item component>`; `sys/items/restore`, `sys/items/restore_player` | `tiny_hollow:item/quest_journal` |
-| Bound items | `<ns>:sys/bound/wait`, `/drops`, `/thrown`, `/claim`, `/back`, `/pid`; objective `<ns>.bound` (`deathCount`), `<ns>.pid` (also the frames'); tags `<ns>.kept` (item entities), `<ns>.bound_me`; `#sys.bound_pid`, `#sys.bound_n` | |
+| Using items | advancement and function `<ns>:item/<item component>` (`-2`, `-3`... for further distinct instances); `sys/items/restore`, `sys/items/restore_player`; `use:"<id>"` in the stacks' `custom_data` | `tiny_hollow:item/quest_journal` |
+| Bound items | `<ns>:sys/bound/wait`, `/drops`, `/thrown`, `/claim`, `/back`, `/pid`, `/boxes`, `/again`, `/box`, `/unbox` (macro), `/ender`, `/unender` (macro); objective `<ns>.bound` (`deathCount`), `<ns>.pid` (also the frames'); tags `<ns>.kept` (item entities), `<ns>.bound_me`, `<ns>.inv` (players whose inventory changed), `<ns>.unbox`; `#sys.bound_pid`, `#sys.bound_n` | |
 | Watching inventories | `<ns>:sys/poll`; advancement and function `<ns>:sys/inventory` | |
 | Chosen players (`party.random()` in a `let` used twice) | tag `<ns>.r.<function path with dots>.<name>` | |
 | Attackers (`hurt`/`death`) | `<ns>:sys/ent/attacker`, `sys/ent/attacker_id`; `#sys.by`, `#sys.by_player`, `#sys.ent_eid`, `#sys.hp_lost`; tag `<ns>.known` on attackers; `<element>.hurt` | |
@@ -48,6 +49,17 @@ Path segments are made valid resource paths: lowercase, `#n` (n-th sibling) and 
 `{% for %}` level) become `-`, anything else outside `[a-z0-9_-]` becomes `_`. `.` is never
 in a segment, so the suffixes above can't collide with a path. Score holders and objectives
 have no length limit in 26.3 (read from the jar), so long paths are fine.
+
+**Static members** (LANGUAGE.md §5) are compiled once per component type that the map uses,
+named after `static/<component>` instead of an instance path (`crate::expand::static_path`;
+`static` is a keyword, so no map, and no instance path, starts with it). The script compiler
+stands the type's first instance (path order) in for it where it needs an instance (its
+component, the items its scripts give); the checker guarantees a static member reads nothing
+of that instance. A call or event reaching a static member through any instance becomes the
+one unit (`Compiler::canon`); a broadcast (`start`, `join`) runs a static handler once. A
+static state is one score, initialised once; expansion gives every instance the same initial
+value (computed at the first), and reads of it, inside or through an instance (`#c.total`),
+go to that score.
 
 Every function of every component instance is compiled, even if nothing calls it, so
 `/function <ns>:<instance>/<fn>` always exists (handy for testing by hand). A function taking an
@@ -91,8 +103,9 @@ are left out).
   `leave_game` statistic (`<ns>.left`, `minecraft.custom:minecraft.leave_game`) counts their
   leaves, and the tick function runs `sys/join/again` (which resets it) as any player whose
   count is set (one selector per tick, only in a map with `on join` or something watching
-  inventories, which is checked after a join too). [SERVER: the objective and functions load;
-  a real leave and rejoin needs a client.]
+  inventories, which is checked after a join too). A `static on join` runs once per join (std's
+  quests give the journal this way). [SERVER: the objective and functions load; a real leave
+  and rejoin needs a client.]
 - **Custom events** are resolved at compile time, since expansion knows the whole tree. `emit
   x(v)` from a component instance arrives at the element where the instance was placed, and
   bubbles up through the markup of the component that placed it (skipping the insides of
@@ -621,7 +634,7 @@ styled step text styled). A colour alone is a `{"text":...,"color":...}` part; o
 | Where | As | Verified |
 |---|---|---|
 | chat (`party.say`, `player.tell`, dialogue lines), titles, the action bar, `choose` labels (chat link and dialog button) | JSON text components in the command | [SERVER] every form loads (runtime probe `styled`, `ask` with `CHOICES=dialog`) |
-| item `name` (`custom_name`), `<lore>` lines, written book `<page>`s | NBT text components (`chunk::rich_text`: a string tag when plain, else `{text:"",extra:[{text,color,bold:1b,...}]}`), in chunk NBT and item arguments | [SERVER] the probe's badge and book are stored as written (`if data block {chest} ...`) |
+| item `name` (`item_name`, the item's own name: not italic), `<lore>` lines, written book `<page>`s | NBT text components (`chunk::rich_text`: a string tag when plain, else `{text:"",extra:[{text,color,bold:1b,...}]}`), in chunk NBT and item arguments | [SERVER] the probe's badge and book are stored as written (`if data block {chest} ...`) |
 | entity `name` (`CustomName`), `Entity.show_name`, boss bar names | NBT / JSON text components | [SERVER] the probe's styled villager's `CustomName` |
 | signs (`building sign`, `Box.sign`) | `front_text.messages`, NBT text components; wrapped on the plain text, styles put back per character (`rich::restyle`) | the same codec as item names; no probe sign yet |
 
@@ -632,7 +645,26 @@ score component. A `bool`, an enum or a `real` needs formatting the chat can't d
 command is emitted once per case under an `execute if score` condition: `true`/`false`, the
 variant names, and for a real its sign case, then the whole part and two decimal digits as
 score components (`-1.05`, `0.40`, as the compiler prints reals). At most 16 cases per text
-(more is a warning). A hover text and a click's command must be known when the map is compiled.
+(more is a warning).
+
+**`{% %}` inside `<text>`** are decided when compiled, before the text is built: in markup
+(expansion, `eval_text`) and in runtime code (`lower::text_nodes`) alike, a `{% for %}` is
+unrolled (its range or list must be known), a `{% pick %}` takes the branch its shuffle bag
+draws (in runtime code once per compiled function, i.e. per instance; the build's bags are
+passed on to the script compiler), and an `{% if %}` with a known condition keeps its branch.
+An `{% if %}` reading runtime state becomes a case split like a `bool` (each branch under its
+condition).
+
+**Runtime hover and click values.** A hover text is a whole text component
+(`hover_event: {action: "show_text", value: <component>}`), so a score in it is a score
+component the game fills in when the line is sent [JAR `ComponentUtils.resolveStyle` resolves a
+`HoverEvent$ShowText`'s value along with the line, for `tellraw`, `title` and the rest]
+(`script::text::Piece::Hover`, `TextPart::Hovered`); words in it (`bool`s, enums) split the
+command like anywhere else. A click's command or URL is a plain string, so a runtime `bool` or
+enum in it splits the command (one per value, `Piece::Click`), and a runtime number is a checker
+error (CHECKER.md, "Styled text"). In item names, lore, signs and books (NBT written when the
+map is built) a runtime value shows as its initial value. [SERVER: the runtime probe's
+`live_text` loads.] **Needs a client**: that the hover shows the score's current value.
 
 ## Items
 
@@ -735,10 +767,17 @@ chat), `enchantable` removed, and `use_remainder`: a *spent* copy (`spent:1b` in
 `<ns>:item/<name>` (matching the item's identity), whose reward, as the player, revokes it,
 starts the `use` handlers and schedules `<ns>:sys/items/restore` for the next tick, which swaps
 a spent copy in either hand of every player for a full one (`item replace`). Nothing runs per
-tick. **One handler per item type**: a stack carries only its type, so the handlers run in one
-instance of the item component (the first in the tree, path order; an item a script gives is
-indexed for this, under `<instance>/give/<name>`), with that instance's params; the full copy
-put back is that instance's stack. A base item with its own use (food, a bow) keeps none of it:
+tick. **Handlers run per instance** (user, 2026-11-30): every instance of the item component
+(placed, in a chest, given by a script: indexed under `<instance>/give/<name>`) whose params
+differ (as the initial world has them; `count` aside) is a distinct item: its stacks carry
+`use:"<id>"` in their `custom_data` (`crate::items::use_id`, a hash of the params, so equal
+instances share it and stack together), and it gets its own advancement (`item/<name>`, then
+`item/<name>-2`... in path order of each id's first instance) matching that id, which runs
+that instance's handlers with its params and puts back its stack. An item whose `use` handlers
+are all `static` (std's journal) has no id and one advancement for its type. Lamplighter:
+before and after, one usable item (the journal), 23 advancements; functions 1338 -> 1272
+(the journal's `open` and the quests' `on join` are static now, compiled once instead of per
+quest). A base item with its own use (food, a bow) keeps none of it:
 the item's `consumable` is ours. [JAR `Item.use` starts from `consumable`; `UseRemainder`,
 `UseCooldown`; minecraft-tech.md §22.] **Needs a client**: that a right-click consumes it
 instantly and fires the advancement, that the swap back doesn't flicker, the cooldown overlay.
@@ -758,11 +797,34 @@ instantly and fires the advancement, that the swap back doesn't flicker, the coo
   back in their inventory: at once after a drop, after respawning for a death (while they are
   dead it waits at their side). When none is left, `<ns>.bound` is reset. Cost per tick: one
   selector over players with the score (nobody, while nobody waits).
-- A thrower who isn't online can't be found: their item stays kept where it lies. A bound item
-  can still be put into a chest (that isn't dropping it).
+- **Put into a container** (user, 2026-11-30): moving an item out of a player's inventory in a
+  container screen changes their inventory [JAR `ServerPlayer`'s container listener fires
+  `inventory_changed` for every changed slot of the player's own inventory], so `sys/inventory`
+  tags the player `<ns>.inv`, and the poll runs `sys/bound/boxes` as (and at) each tagged
+  player: their ender chest (`enderchest.*`), then every container block of the built world
+  within 10 blocks of them (the game closes a container screen beyond reach + 4 [JAR
+  `Container.stillValidBlockEntity`]) holding a bound stack: each such slot's stack moves into
+  a new item entity (`item replace entity ... contents from block ~ ~ ~ container.<n>`, a
+  macro per slot), kept for that player (as a thrown one), and the wait brings it back to
+  them. While they carry a bound item on the cursor (`player.cursor`, dragged in the screen:
+  the container's slot changes after their inventory did), they are looked at again each tick.
+  The containers are found after realize (`script::held::bound_containers`, every block entity
+  whose block holds items: chests, barrels, hoppers, dispensers, droppers, furnaces, brewing
+  stands, shulker boxes, decorated pots, chiseled bookshelves). Cost: nothing while no
+  inventory changes; per change, one distance check per container for each changed player.
+  **Limits**: containers that appear only through a reactive change aren't watched, nor
+  entity containers (a chest minecart, a donkey's pack, an allay), item frames or armour
+  stands, nor bundles (a bound item in a bundle is in the player's inventory; a dropped bundle
+  isn't bound). With two players next to a container, the item goes back to the first one
+  whose inventory changed.
+- A thrower who isn't online can't be found: their item stays kept where it lies.
 - [SERVER] the claim (`data merge` on an item entity: kept, `PickupDelay`, `Age`) and every
-  function load (runtime probe); a thrown item whose thrower isn't online isn't claimed.
-  **Needs a client**: a real Q-drop and a death (the smoke server has no player).
+  function load (runtime probe); a thrown item whose thrower isn't online isn't claimed; a
+  bound stack in a chest is moved out into an item entity kept for the player
+  (`sys/bound/box` run at the chest from the console: the macro, `item replace ... from
+  block`, the claim). **Needs a client**: a real Q-drop and a death (the smoke server has no
+  player), a real container screen (the `inventory_changed` trigger, the cursor case, the
+  ender chest).
 
 **Giving.** `player.give(x)`, `player.give(x, n)`, `party.give(x)`, `party.give(x, n)`: `x` is an
 item type (`emerald`, `lamp_oil`) or an item element (`<journal_page n={3}/>`). Expansion builds
@@ -916,10 +978,11 @@ writes its own on the same features. **The compiler knows nothing about quests.*
   every online player; `share="one"` to the player who completed it, or, with nobody (a step
   reading inventories completed it), to one random party member (`party.random()`). Items
   shared differently go in two rewards.
-- **The journal** (`quest_journal`): the first quest in `quest.all` gives one to every player
-  on their first join (`on join(first: bool)`); it is a book (`name="Quest Journal"`, a lore
-  line, `stack={1}`, `glint`, `bound`, `on:use={open}`), so it can't be dropped, is kept on
-  death, and right-clicking it prints the log to that player: "== Quests ==", "No quests yet."
+- **The journal** (`quest_journal`): `quest`'s `static on join(first: bool)` gives one to
+  every player on their first join (once, however many quests); it is a book (`name="Quest
+  Journal"`, a lore line, `stack={1}`, `glint`, `bound`, `on:use={open}` with a `static fn
+  open`, so one detector for the type), so it can't be dropped, is kept on death, comes back
+  out of a container it was put into, and right-clicking it prints the log to that player: "== Quests ==", "No quests yet."
   if none started, then every quest started so far (`main` ones first, then in source order):
   a finished one as `<title> (complete)`, a running one in gold; its steps done as `[x]` and
   the active one as `[ ]` (later steps aren't shown: they appear one by one, as "Next:" says).
@@ -927,10 +990,10 @@ writes its own on the same features. **The compiler knows nothing about quests.*
 - Chat lines are styled text (`<text><gold>"[{title}] "</gold><green>"Done: "</green>{s.text}</text>`),
   which compiles to the same coloured components the native quest wrote.
 
-Changes from the native journal (2026-11-30): its name is a `custom_name` (italic, like other
-custom items) instead of an `item_name`; it goes to the first free slot (`give`) instead of
-the last hotbar slot; a journal put into a chest stays there (it isn't replaced); there is no
-`/trigger quests` any more.
+Changes from the native journal (2026-11-30): it goes to the first free slot (`give`) instead
+of the last hotbar slot; there is no `/trigger quests` any more. (Its name is an `item_name`
+again, not italic, like every item's `name`; a journal put into a chest comes back, since
+the language follow-ups of the same day.)
 
 ## Choices
 
@@ -1008,6 +1071,17 @@ console goes on without a choice.
   (he appears when Pip asks, and once found lands on a free cell inside Pip's house; Bram and
   Nell sell food).
   The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
+- `src/script/static_tests.rs`: `static` members (a static handler running once per join with
+  three instances while each instance's own handler runs once each, a static function and
+  state shared by all, reached from outside through an instance, `/reload` keeping static
+  state, nothing compiled for an unused component, one journal with three quests) and
+  per-instance item use (two charms with different params each running their own handler,
+  equal params sharing an id, a static handler one per type, the restore per instance).
+  `src/script/text_tests.rs`: `{% for %}`/`{% if %}`/`{% pick %}` inside `<text>` in runtime
+  code and in markup (an item name and lore), a runtime `{% if %}` as cases, a hover text with
+  a score, clicks split by a `bool` and an enum, a runtime hover reaching chat through a text
+  param. `src/script/runtime_tests.rs` also has bound items put into containers (the checks
+  per container block of the built world, the ender chest, the cursor, the macro).
 - `src/script/when_tests.rs`: `when` blocks (each time the value turns true, not again while
   it holds, again after it was false; a value holding on the first load; `/reload`; a reactive
   param; the inventory poll; a block that waits; the warning for a value the runtime can't
@@ -1066,7 +1140,7 @@ console goes on without a choice.
       --run 'execute as @e[type=minecraft:villager,tag=script_probe,limit=1] run function script_probe:script_probe/check_hands' \
       --run 'execute store result score #gems script_probe.var if items block {chest} container.* *[minecraft:custom_data~{rml:{item:"probe_gem"}}]' \
       --run 'execute store result score #plain script_probe.var if items block {chest} container.* minecraft:emerald[!minecraft:custom_data~{rml:{}}]' \
-      --run 'item replace block {chest} container.20 with minecraft:emerald[minecraft:custom_name="Probe Gem",minecraft:lore=["For the smoke test."],minecraft:custom_data={rml:{item:"probe_gem"}}] 1' \
+      --run 'item replace block {chest} container.20 with minecraft:emerald[minecraft:item_name="Probe Gem",minecraft:lore=["For the smoke test."],minecraft:custom_data={rml:{item:"probe_gem"}}] 1' \
       --run 'execute store result score #given script_probe.var if items block {chest} container.* *[minecraft:custom_data~{rml:{item:"probe_gem"}}]' \
       --call script_probe:script_probe/gated \
       --call script_probe:script_probe/side_by_side --call script_probe:script_probe/side_by_side \
@@ -1193,6 +1267,9 @@ console goes on without a choice.
       --run 'execute positioned {chest} run summon minecraft:item ~ ~1 ~ {Item:{id:"minecraft:book",count:1},Tags:["probe_book"],PickupDelay:32767s}' \
       --run 'scoreboard players set #sys.bound_pid runtime_probe.var 7' \
       --run 'execute as @e[type=minecraft:item,tag=probe_bound] run function runtime_probe:sys/bound/claim' \
+      --run 'scoreboard players set #sys.bound_pid runtime_probe.var 9' \
+      --run 'execute positioned {chest} run function runtime_probe:sys/bound/box' \
+      --call runtime_probe:item/probe_charm-2 \
       --call runtime_probe:sys/poll \
       --expect 'if score #runtime_probe.asked runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe.chose runtime_probe.state matches 0' \
@@ -1214,7 +1291,11 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:item_display,limit=1,tag=runtime_probe.use.runtime_probe.map.area.pickup] item.components."!minecraft:food"' \
       --expect 'if data block {chest} Items[{id:"minecraft:written_book",components:{"minecraft:written_book_content":{author:"Probe",pages:[{raw:"The first page."}]}}}]' \
       --expect 'if data block {chest} Items[{id:"minecraft:honey_bottle",components:{"!minecraft:consumable":{},"minecraft:max_stack_size":8}}]' \
-      --expect 'if data block {chest} Items[{components:{"minecraft:custom_data":{rml:{item:"probe_badge",bound:1b}},"minecraft:custom_name":{extra:[{color:"gold",text:"Probe "}]}}}]' \
+      --expect 'if entity @e[type=minecraft:item,tag=runtime_probe.kept,scores={runtime_probe.pid=9},nbt={Item:{components:{"minecraft:custom_data":{rml:{item:"probe_badge",bound:1b}},"minecraft:item_name":{extra:[{color:"gold",text:"Probe "}]}}}}]' \
+      --expect 'unless items block {chest} container.* *[minecraft:custom_data~{rml:{bound:1b}}]' \
+      --expect 'if data block {chest} Items[{components:{"minecraft:item_name":"Probe Charm"}}]' \
+      --expect 'if score #static/probe_charm.rubs runtime_probe.state matches 2' \
+      --expect 'if function runtime_probe:runtime_probe/live_text' \
       --expect 'if data block {chest} Items[{id:"minecraft:written_book",components:{"minecraft:written_book_content":{author:"Probe",pages:[{raw:{extra:[{text:"A gold ",color:"gold"}]}}]}}}]' \
       --expect 'if data entity @e[type=minecraft:villager,limit=1,nbt={CustomName:{extra:[{text:"Styled ",color:"gold"}]}}] CustomName' \
       --expect 'if score #sys.frames runtime_probe.var matches 0'
@@ -1229,7 +1310,11 @@ console goes on without a choice.
   `CHOICES=dialog`, every inline `dialog show`), the pickup advancement and the removed
   components load; that styled item names, lore, book pages and an entity name are stored as
   written; that a claimed bound item is kept (its `pid`, tag, `PickupDelay`, `Age`) and a
-  thrown one whose thrower isn't online isn't; that steps
+  thrown one whose thrower isn't online isn't; that a bound badge in the chest is moved out
+  into an item entity kept for player id 9 (with its `item_name` as written); that the second
+  charm's own detector runs its handler (`#static/probe_charm.rubs` is 2) and the charms'
+  names are `item_name`s; that runtime hover texts, click cases and `{% %}` in `<text>` load
+  (`live_text`); that steps
   are sequential and `advance()` completes the active one; that a `choose` run from the
   console goes on without a choice; that a pickup's click removes its display and box, sets
   `taken` and fires `on:pickup`; that a written book's content and a removed `consumable` are

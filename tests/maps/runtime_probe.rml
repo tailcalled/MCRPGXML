@@ -20,6 +20,14 @@ component probe_badge() {
     </emerald>
 }
 
+// A usable item whose handler runs per instance (each distinct `n` has its own detector),
+// counting into `static` state (one copy for the type).
+component probe_charm(n: int) {
+    <emerald name="Probe Charm" on:use={rub}/>
+    static state rubs: int = 0;
+    fn rub() { rubs += n; }
+}
+
 // A written book with its text.
 component probe_page(n: int, children: text) {
     <written_book title="Probe Journal, p. {n}" author="Probe">
@@ -45,6 +53,8 @@ component runtime_probe() {
                 <probe_oil count={2}/>
                 <probe_page n={1}>"The first page."</probe_page>
                 <probe_badge/>
+                <probe_charm n={1}/>
+                <probe_charm n={2}/>
                 <written_book title="Styled" author="Probe">
                     <page><text><gold>"A gold "</gold><b>"page"</b>"."</text></page>
                 </written_book>
@@ -96,5 +106,12 @@ component runtime_probe() {
         let p = party.random();
         p.tell(<text><gold>"You"</gold>" were picked."</text>);
         p.actionbar(<text><red>{seconds}</red></text>);
+    }
+
+    // Runtime text: `{% %}` blocks, a hover text with a score, click actions split by a
+    // bool's and an enum's value. Never called; the server parses every line on load.
+    pub fn live_text() {
+        party.say(<text>{% for i in 1..=2 %}<gold>"{i} "</gold>{% endfor %}{% if seconds > 0 %}"late"{% else %}"early"{% endif %}{% pick %}"!"{% or %}"?"{% endpick %}</text>);
+        party.say(<text><hover text={<text>"Seconds: "<gold>"{seconds}"</gold></text>}>"[?]"</hover>" "<click run="/trigger probe set {asked > 0}">"Ask"</click>" "<click suggest="{chose > 0}"><b>"Chose"</b></click></text>);
     }
 }

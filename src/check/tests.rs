@@ -1838,3 +1838,120 @@ fn a_map_has_at_most_one_spawn() {
         &["one player spawn", "placed more than once"],
     );
 }
+
+#[test]
+fn static_members_belong_to_the_type_and_cant_read_an_instance() {
+    // Static members read other static members, `T.all` and anything global; others call
+    // them freely.
+    no_errors(
+        r#"component note(n: int = 1) {
+    <record/>
+    static state count: int = 0;
+    pub state read: bool = false;
+    pub static let twice: int = count * 2;
+    static on join(first: bool) { if first { tally(); } }
+    pub static fn tally() { count = 0; for x in note.all { if x.read { count += 1; } } }
+    pub static exclusive fn slow() { wait 1s; tally(); }
+    fn mark() { read = true; tally(); count += n; }
+}
+component m() { <map title="m"><area><note/></area></map> }"#,
+    );
+    let cases: [(&str, &[&str]); 8] = [
+        (
+            "static fn f() { let x = n; }",
+            &[
+                "`static fn f` can't read `n`, a param of each `note`",
+                "static here",
+                "drop `static`",
+            ],
+        ),
+        (
+            "static on join(first: bool) { read = true; }",
+            &["`static on join` can't read `read`, state of each `note`"],
+        ),
+        (
+            "static fn f() { mark(); }",
+            &["`static fn f` can't read `mark`, a function of each `note`"],
+        ),
+        (
+            "static fn f() { party.say(\"{label}\"); }",
+            &["can't read `label`, a `let` of each `note`"],
+        ),
+        (
+            "static fn f() { let x = item; }",
+            &["`static fn f` can't read `item`, a ref of each `note`"],
+        ),
+        (
+            "static fn f() { let x = here; }",
+            &["can't read `here`: it belongs to the type `note`"],
+        ),
+        (
+            "static state s: int = n;",
+            &["`static state s` can't read `n`, a param of each `note`"],
+        ),
+        (
+            "static fn f() { emit rung; }",
+            &["`static fn f` can't `emit`"],
+        ),
+    ];
+    for (body, needles) in cases {
+        one_error(
+            &format!(
+                r#"component note(n: int = 1) {{
+    <record><entity:armor_stand ref="item"/></record>
+    pub state read: bool = false;
+    let label: text = "x";
+    fn mark() {{ read = true; }}
+    {body}
+}}
+component m() {{ <map title="m"><area><note/></area></map> }}"#
+            ),
+            needles,
+        );
+    }
+}
+
+#[test]
+fn static_goes_on_functions_handlers_state_and_lets_only() {
+    let c =
+        check_src(r#"component m() { <map title="m"/> state x: bool = false; static when x { } }"#);
+    let errs = errors(&c);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("`fn`, `on`, `state` or `let` after `static`")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn text_takes_blocks_and_runtime_hovers_but_no_runtime_number_in_a_click() {
+    no_errors(
+        r#"enum Mood { calm, cross }
+component m(k: int = 2) {
+    <map title="m"><area><villager name={<text>{% for i in 0..k %}"*"{% endfor %}{% pick %}"Pip"{% or %}"Pim"{% endpick %}</text>} ai={false} invulnerable/></area></map>
+    state n: int = 0;
+    state open: bool = false;
+    state mood: Mood = Mood.calm;
+    fn f() {
+        party.say(<text>{% if open %}<hover text={<text>"{n} lamps"</text>}>"[?]"</hover>{% else %}"shut"{% endif %}</text>);
+        party.say(<text><click run="/trigger door set {open}">"Door"</click><click suggest={"{mood}"}>"Mood"</click><click copy="{k}">"k"</click></text>);
+    }
+}"#,
+    );
+    one_error(
+        r#"component m() { <map title="m"/> state n: int = 0; fn f() { party.say(<text><click run="/trigger t set {n}">"Go"</click></text>); } }"#,
+        &[
+            "`<click run=...>` can't hold a number that changes at runtime: this reads the state `n`",
+            "a click's command is a plain string",
+            "pass a `bool` or an enum",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="m"/> fn f(x: int) { party.say(<text><click copy="{x + 1}">"Go"</click></text>); } }"#,
+        &["this reads the variable `x`"],
+    );
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { party.say(<text>{% for i in true %}"x"{% endfor %}</text>); } }"#,
+        &["`{% for %}` needs a range or a list, found `bool`"],
+    );
+}

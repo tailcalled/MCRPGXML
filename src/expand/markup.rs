@@ -91,6 +91,9 @@ pub(super) struct Expander<'a> {
     /// The building shell an attachment's build is run against (`shell.marks(...)`, `box.at`;
     /// docs/STRUCTURES.md, "Attachments"); `None` in other builds.
     pub(super) shell: Option<std::rc::Rc<super::interp::ShellCx>>,
+    /// The initial values of `static state`, computed at the type's first instance and
+    /// shared by every instance (LANGUAGE.md §5, "Static members").
+    static_inits: BTreeMap<(CompId, String), StateInit>,
 }
 
 impl<'a> Expander<'a> {
@@ -111,6 +114,7 @@ impl<'a> Expander<'a> {
             compile_time_fns: BTreeMap::new(),
             call_depth: 0,
             shell: None,
+            static_inits: BTreeMap::new(),
         };
         ex.defaults = ex.property_defaults();
         ex
@@ -135,7 +139,7 @@ impl<'a> Expander<'a> {
         }
     }
 
-    fn take_picks(&mut self) -> Vec<Pick> {
+    pub(super) fn take_picks(&mut self) -> Vec<Pick> {
         std::mem::take(&mut self.picks)
     }
 
@@ -687,14 +691,22 @@ impl<'a> Expander<'a> {
                 AttrTarget::Id(i) => id = Some(i),
                 AttrTarget::Slot(s) => slot = Some(s),
                 AttrTarget::Handler(event) => {
-                    let func = match self.ck.table(file).handlers.get(&a.id).map(|h| &h.func) {
+                    let target = self.ck.table(file).handlers.get(&a.id).map(|h| &h.func);
+                    let func = match target {
                         Some(FnRef::User(_, n)) => n.clone(),
                         Some(FnRef::Native(f)) => self.ck.env.native_fns[f.0 as usize].name.clone(),
                         _ => self.src(a.span).to_string(),
                     };
+                    let is_static = match target {
+                        Some(FnRef::User(c, n)) => {
+                            self.ck.env.comp(*c).fns.get(n).is_some_and(|f| f.is_static)
+                        }
+                        _ => false,
+                    };
                     handlers.push(HandlerBinding {
                         event,
                         func,
+                        is_static,
                         owner: env.frame.path.clone(),
                         span: a.span,
                     });
@@ -1233,13 +1245,25 @@ impl<'a> Expander<'a> {
         });
         for m in &decl.members {
             if let Member::State(s) = m {
+                let key = (c, s.name.name.clone());
+                if s.static_kw.is_some()
+                    && let Some(init) = self.static_inits.get(&key)
+                {
+                    inst.states.push(init.clone());
+                    continue;
+                }
                 let cx = self.cx(&cenv);
                 let init = self.value(&cx, &s.init);
-                inst.states.push(StateInit {
+                let init = StateInit {
                     name: s.name.name.clone(),
                     init,
                     picks: self.take_picks(),
-                });
+                    static_at: s.static_kw.map(|_| super::static_path(self.ck, c)),
+                };
+                if init.static_at.is_some() {
+                    self.static_inits.insert(key, init.clone());
+                }
+                inst.states.push(init);
             }
         }
         for m in &decl.members {

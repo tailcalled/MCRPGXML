@@ -249,6 +249,7 @@ pub struct EnumDecl {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Member {
+    // `static` members (LANGUAGE.md §5) belong to the component type: one copy per map.
     State(StateDecl),
     Fn(FnDecl),
     On(OnDecl),
@@ -267,6 +268,8 @@ pub enum Member {
 pub struct LetDecl {
     pub id: NodeId,
     pub public: bool,
+    /// `static let`: belongs to the component type, not an instance (the `static` keyword).
+    pub static_kw: Option<Span>,
     pub name: Ident,
     pub ty: Type,
     pub value: Expr,
@@ -281,6 +284,19 @@ pub struct ForWhens {
     pub iter: Expr,
     pub whens: Vec<WhenDecl>,
     pub span: Span,
+}
+
+impl Member {
+    /// The `static` keyword, if this is a static member.
+    pub fn static_kw(&self) -> Option<Span> {
+        match self {
+            Member::State(s) => s.static_kw,
+            Member::Fn(f) => f.static_kw,
+            Member::On(o) => o.static_kw,
+            Member::Let(l) => l.static_kw,
+            Member::Bubble(_) | Member::When(_) | Member::For(_) => None,
+        }
+    }
 }
 
 /// Every `when` block of a component, in member order, with the `for` around it if any:
@@ -303,6 +319,8 @@ pub struct StateDecl {
     pub id: NodeId,
     /// `pub state`: readable (never assignable) from outside (`#biscuit.started`).
     pub public: bool,
+    /// `static state`: one copy per map, not per instance (the `static` keyword).
+    pub static_kw: Option<Span>,
     pub name: Ident,
     pub ty: Type,
     pub init: Expr,
@@ -340,11 +358,13 @@ impl Policy {
     }
 }
 
-/// `[pub] [policy] fn name(params) [-> Type] { body }`
+/// `[pub] [static] [policy] fn name(params) [-> Type] { body }`
 #[derive(Clone, PartialEq, Debug)]
 pub struct FnDecl {
     pub id: NodeId,
     pub public: bool,
+    /// `static fn`: belongs to the component type (the `static` keyword).
+    pub static_kw: Option<Span>,
     /// `exclusive`, `queued` or `restarting`, and where it is written.
     pub policy: Option<(Policy, Span)>,
     pub name: Ident,
@@ -354,10 +374,12 @@ pub struct FnDecl {
     pub span: Span,
 }
 
-/// `[policy] on event[(params)] { body }`
+/// `[static] [policy] on event[(params)] { body }`
 #[derive(Clone, PartialEq, Debug)]
 pub struct OnDecl {
     pub id: NodeId,
+    /// `static on`: runs once per event for the component type, not per instance.
+    pub static_kw: Option<Span>,
     pub policy: Option<(Policy, Span)>,
     pub event: Ident,
     pub params: Vec<Param>,

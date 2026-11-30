@@ -191,12 +191,19 @@ pub fn item_identity(component: &str) -> Compound {
 /// a usable item leaves (`spent:1b`).
 pub const BOUND_FIELD: &str = "bound";
 pub const SPENT_FIELD: &str = "spent";
+/// The field telling apart the stacks of one instance of a usable item component from
+/// another's (`{rml:{item:"x",use:"<id>"}}`), so a use runs that instance's handler
+/// (docs/SCRIPT.md, "Using items").
+pub const USE_FIELD: &str = "use";
 
 /// A stack's `custom_data`: its identity, and the bound and spent marks.
 fn item_data(item: &ItemStack) -> Option<Compound> {
     let mut rml = Compound::new();
     if let Some(c) = &item.component {
         rml.insert(ITEM_FIELD, c.as_str());
+    }
+    if let Some(u) = &item.use_id {
+        rml.insert(USE_FIELD, u.as_str());
     }
     if item.bound {
         rml.insert(BOUND_FIELD, true);
@@ -224,13 +231,15 @@ pub fn use_cooldown_group(component: &str) -> String {
     format!("rml:{component}")
 }
 
-/// An item stack's data components (26.3 names): `custom_name`, `lore`, and `custom_data`
+/// An item stack's data components (26.3 names): `item_name`, `lore`, and `custom_data`
 /// carrying its identity. Shared by chunk NBT and command item arguments, so a chest's item
 /// and a `give`n one are the same [SERVER: chest items; `give` loads, minecraft-tech.md §18].
 pub fn item_components(item: &ItemStack) -> Compound {
     let mut components = Compound::new();
-    if let Some(name) = &item.custom_name {
-        components.insert("minecraft:custom_name", rich_text(name));
+    // `item_name`, not `custom_name`: the item's own name, shown like a vanilla item's (not
+    // italic) [JAR `DataComponents.ITEM_NAME`; minecraft-tech.md §22].
+    if let Some(name) = &item.name {
+        components.insert("minecraft:item_name", rich_text(name));
     }
     if !item.lore.is_empty() {
         components.insert(
@@ -943,7 +952,7 @@ mod tests {
         let nbt = block_entity_nbt(p, "minecraft:chest", &chest).unwrap();
         assert_eq!(
             Tag::from(nbt).to_snbt(),
-            r#"{id:"minecraft:chest",x:1,y:2,z:3,keepPacked:0b,Items:[{id:"minecraft:diamond",count:3,components:{"minecraft:custom_name":"Gem"},Slot:13b}]}"#
+            r#"{id:"minecraft:chest",x:1,y:2,z:3,keepPacked:0b,Items:[{id:"minecraft:diamond",count:3,components:{"minecraft:item_name":"Gem"},Slot:13b}]}"#
         );
         let sign = BlockEntity::sign(["Hi"]);
         let nbt = block_entity_nbt(p, "minecraft:oak_wall_sign", &sign).unwrap();
@@ -970,7 +979,7 @@ mod tests {
             .of_component("gem");
         assert_eq!(
             Tag::Compound(item_nbt(&gem)).to_snbt(),
-            "{id:\"minecraft:emerald\",count:2,components:{\"minecraft:custom_name\":\"Gem\",\"minecraft:custom_data\":{rml:{item:\"gem\"}}}}"
+            "{id:\"minecraft:emerald\",count:2,components:{\"minecraft:item_name\":\"Gem\",\"minecraft:custom_data\":{rml:{item:\"gem\"}}}}"
         );
         assert_eq!(
             Tag::Compound(item_nbt(&ItemStack::new("emerald", 1))).to_snbt(),

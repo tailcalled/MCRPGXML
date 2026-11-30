@@ -90,6 +90,10 @@ impl Compiler<'_> {
         let mut g = Function::new();
         g.comment("As a player whose inventory changed: check what watches inventories next tick.");
         g.cmd(cmd::advancement_revoke_self(&adv.to_string()));
+        if let Some(t) = &self.bound_tag {
+            g.comment("Their bound items may have gone into a container (`sys/bound/boxes`).");
+            g.cmd(cmd::tag_add("@s", t));
+        }
         g.cmd(cmd::schedule_replace(&id.to_string(), 1));
         g.cmd(cmd::return_value(1));
         self.emit_fn(adv.clone(), g);

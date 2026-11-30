@@ -485,7 +485,7 @@ component m() {
     for want in [
         "Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:2},sell:{id:\"minecraft:iron_sword\",count:1},uses:0,maxUses:2147483647,rewardExp:0b,xp:0,priceMultiplier:0f,specialPrice:0,demand:0}",
         // An item component costs its identity only; it is sold with its name.
-        "{buy:{id:\"minecraft:honey_bottle\",count:3,components:{\"minecraft:custom_data\":{rml:{item:\"oil\"}}}},buyB:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:honey_bottle\",count:1,components:{\"minecraft:custom_name\":\"Oil\",\"minecraft:custom_data\":{rml:{item:\"oil\"}}}}",
+        "{buy:{id:\"minecraft:honey_bottle\",count:3,components:{\"minecraft:custom_data\":{rml:{item:\"oil\"}}}},buyB:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:honey_bottle\",count:1,components:{\"minecraft:item_name\":\"Oil\",\"minecraft:custom_data\":{rml:{item:\"oil\"}}}}",
         "VillagerData:{type:\"minecraft:plains\",profession:\"minecraft:weaponsmith\",level:1}",
         "Xp:1",
     ] {
@@ -542,10 +542,10 @@ fn give_takes_an_item_type_or_an_element_built_at_compile_time() {
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let lines = all_lines(&c);
     for want in [
-        "give @s[type=minecraft:player] minecraft:emerald[minecraft:custom_name=\"Gem 1\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 1",
+        "give @s[type=minecraft:player] minecraft:emerald[minecraft:item_name=\"Gem 1\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 1",
         "give @a minecraft:emerald 3",
         // Three of a stack of two.
-        "give @s[type=minecraft:player] minecraft:emerald[minecraft:custom_name=\"Gem 2\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 6",
+        "give @s[type=minecraft:player] minecraft:emerald[minecraft:item_name=\"Gem 2\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 6",
     ] {
         assert!(lines.iter().any(|l| l == want), "{want}\n{lines:#?}");
     }

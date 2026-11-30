@@ -48,6 +48,9 @@ pub(super) struct Scope {
     types: Vec<BTreeMap<String, Ty>>,
     /// Why `player` may be none here; `None` while it is the player who caused the event.
     pub player_none: Option<String>,
+    /// Inside a `static` member (LANGUAGE.md §5): how it is written (`static on join`) and
+    /// where its `static` is. It can't read an instance's params, state or refs.
+    pub in_static: Option<(String, Span)>,
 }
 
 impl Scope {
@@ -61,6 +64,7 @@ impl Scope {
             narrow: vec![BTreeSet::new()],
             types: vec![BTreeMap::new()],
             player_none: None,
+            in_static: None,
         }
     }
 
@@ -339,7 +343,14 @@ impl<'a> Checker<'a> {
                                 .get(&s.name.name)
                                 .map(|s| s.ty.clone());
                             let ty = ty.unwrap_or(Ty::Error);
-                            self.check_expr(&mut sc, &s.init, Some(&ty));
+                            let mut ssc = Scope::new(Some(c), file, false);
+                            ssc.in_static = static_ctx(m, &format!("static state {}", s.name.name));
+                            let sc = if ssc.in_static.is_some() {
+                                &mut ssc
+                            } else {
+                                &mut sc
+                            };
+                            self.check_expr(sc, &s.init, Some(&ty));
                         }
                         Member::Fn(f) => {
                             let Some(sig) = self
@@ -352,6 +363,7 @@ impl<'a> Checker<'a> {
                                 continue;
                             };
                             let mut fsc = Scope::new(Some(c), file, false);
+                            fsc.in_static = static_ctx(m, &format!("static fn {}", f.name.name));
                             fsc.player_none = player_none.get(&f.name.name).cloned();
                             fsc.ret = Some(sig.ret.clone());
                             for p in &sig.params {
@@ -379,6 +391,7 @@ impl<'a> Checker<'a> {
                                 .map(|x| x.params.clone())
                                 .unwrap_or_default();
                             let mut fsc = Scope::new(Some(c), file, false);
+                            fsc.in_static = static_ctx(m, &format!("static on {}", o.event.name));
                             fsc.player_none = flow::event_without_player(&o.event.name);
                             fsc.ret = Some(Ty::Unit);
                             for p in &params {
@@ -402,6 +415,7 @@ impl<'a> Checker<'a> {
                                 .map(|l| l.ty.clone())
                                 .unwrap_or(Ty::Error);
                             let mut lsc = Scope::new(Some(c), file, false);
+                            lsc.in_static = static_ctx(m, &format!("static let {}", l.name.name));
                             lsc.player_none = Some(flow::LET_NO_PLAYER.to_string());
                             self.check_expr(&mut lsc, &l.value, Some(&ty));
                         }
@@ -663,7 +677,13 @@ impl<'a> Checker<'a> {
                     let t = self.check_expr(sc, &a.value, None);
                     tys.push(t);
                 }
-                if let Some(c) = sc.owner {
+                if let Some((what, kw)) = sc.in_static.clone() {
+                    self.error(
+                        Diagnostic::error(event.span, format!("`{what}` can't `emit`: an event leaves the component where one instance was placed, and a static member belongs to no instance"))
+                            .label(kw, "static here")
+                            .note("emit from a member that isn't `static`, or call a `pub fn` of the component that should hear it"),
+                    );
+                } else if let Some(c) = sc.owner {
                     if self.env.comp(c).origin == Origin::Test {
                         self.error(Diagnostic::error(
                             event.span,
@@ -1580,6 +1600,31 @@ impl<'a> Checker<'a> {
 
     // ===================== names =====================
 
+    /// Inside a `static` member, reading `id` (an instance's `what`: a param, state, ref,
+    /// non-static function, `here`) is an error naming it (LANGUAGE.md §5, "Static members").
+    fn static_reads(&mut self, sc: &Scope, id: &Ident, what: &str) {
+        let (Some((member, kw)), Some(c)) = (sc.in_static.clone(), sc.owner) else {
+            return;
+        };
+        let comp = self.env.comp(c).name.clone();
+        let msg = if id.name == "here" {
+            format!(
+                "`{member}` can't read `here`: it belongs to the type `{comp}`, not to one placed `{comp}`"
+            )
+        } else {
+            format!(
+                "`{member}` can't read `{}`, {what} of each `{comp}`",
+                id.name
+            )
+        };
+        self.error(
+            Diagnostic::error(id.span, msg)
+                .label(kw, "static here")
+                .note(format!("a static member belongs to the component type: one copy per map, run once, so no single `{comp}`'s params, state, refs or other members are in reach; it may use the type's `static` members, and `T.all` of a record type"))
+                .note("drop `static` to run it per instance, or make what it reads `static` too"),
+        );
+    }
+
     fn record(&mut self, file: FileId, node: Option<ast::NodeId>, r: NameRef) {
         if let Some(n) = node {
             self.tab(file).names.insert(n, r);
@@ -1630,25 +1675,37 @@ impl<'a> Checker<'a> {
             if let Some(p) = comp.param(n) {
                 let t = sc.seen(n, p.ty.clone());
                 self.record(file, node, NameRef::Param(c, n.to_string()));
+                self.static_reads(sc, id, "a param");
                 return t;
             }
             if let Some(s) = comp.states.get(n) {
-                let t = s.ty.clone();
+                let (t, st) = (s.ty.clone(), s.is_static);
                 self.record(file, node, NameRef::State(c, n.to_string()));
+                if !st {
+                    self.static_reads(sc, id, "state");
+                }
                 return t;
             }
             if let Some(l) = comp.lets.get(n) {
-                let t = l.ty.clone();
+                let (t, st) = (l.ty.clone(), l.is_static);
                 self.record(file, node, NameRef::Let(c, n.to_string()));
+                if !st {
+                    self.static_reads(sc, id, "a `let`");
+                }
                 return t;
             }
             if let Some(r) = comp.refs.get(n) {
                 let t = self.element_ty(r.el);
                 self.record(file, node, NameRef::Ref(c, n.to_string()));
+                self.static_reads(sc, id, "a ref");
                 return t;
             }
-            if comp.fns.contains_key(n) {
+            if let Some(f) = comp.fns.get(n) {
+                let st = f.is_static;
                 self.record(file, node, NameRef::Fn(FnRef::User(c, n.to_string())));
+                if !st {
+                    self.static_reads(sc, id, "a function");
+                }
                 return Ty::Fn(FnRef::User(c, n.to_string()));
             }
             if comp.rest.as_ref().is_some_and(|r| r.name == n) {
@@ -1676,6 +1733,9 @@ impl<'a> Checker<'a> {
         if hint.is_some_and(expects_item) && RegistryKind::Item.contains(n) {
             self.record(file, node, NameRef::VanillaItem(n.to_string()));
             return Ty::Id(RegistryKind::Item);
+        }
+        if n == "here" && self.env.native_let(n).is_some() {
+            self.static_reads(sc, id, "a value");
         }
         if let Some(l) = self.env.native_let(n) {
             let mut t = l.ty.clone();
@@ -2488,4 +2548,9 @@ fn expects_item(t: &Ty) -> bool {
     t.alternatives()
         .iter()
         .any(|a| matches!(a, Ty::Id(RegistryKind::Item)))
+}
+
+/// The `in_static` of a scope for member `m`: how it is written and where its `static` is.
+fn static_ctx(m: &Member, what: &str) -> Option<(String, Span)> {
+    m.static_kw().map(|kw| (what.to_string(), kw))
 }

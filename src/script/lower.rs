@@ -79,6 +79,8 @@ pub enum Local {
     Player,
     /// A player chosen at runtime (`let p = party.random();`).
     Picked(Picked),
+    /// A value known when the map is compiled (a `{% for %}`'s variable inside `<text>`).
+    Const(Value),
 }
 
 /// A player other than the one a call runs as: `party.random()` (LANGUAGE.md §11).
@@ -252,11 +254,11 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok((
-            UnitKey {
+            self.canon(UnitKey {
                 inst,
                 member,
                 elems,
-            },
+            }),
             by_param,
         ))
     }
@@ -693,7 +695,11 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    /// The content of a `<text>` element (or a style element in it) as pieces of text.
+    /// The content of a `<text>` element (or a style element in it) as pieces of text. Its
+    /// `{% %}` blocks are decided when the map is compiled: a `{% for %}` is unrolled, a
+    /// `{% pick %}` draws its branch from its shuffle bag (once per compiled function), and a
+    /// `{% if %}` whose condition is known takes its branch; one reading runtime state shows
+    /// the branch that holds when the text is shown (a case per branch).
     pub(super) fn text_nodes(
         &mut self,
         lx: &Lx<'_>,
@@ -715,26 +721,120 @@ impl<'a> Compiler<'a> {
                     out.extend(self.text_nodes(lx, &c.children)?);
                 }
                 ast::Node::Element(c) => {
-                    let st = self.text_style(lx, c)?;
-                    let inner = self.text_nodes(lx, &c.children)?;
-                    out.push(Piece::Styled(st, Piece::merge(inner)));
+                    let inner = Piece::merge(self.text_nodes(lx, &c.children)?);
+                    out.push(self.text_styled(lx, c, inner)?);
                 }
-                _ => return Err(Unsup::new(n.span(), "this inside `<text>`")),
+                ast::Node::If(i) => out.extend(self.text_if(lx, i, 0)?),
+                ast::Node::For(f) => {
+                    let items = self.text_for_items(lx, f)?;
+                    for item in items {
+                        let mut scope = lx.scope.to_vec();
+                        scope.push((f.var.name.clone(), Local::Const(item)));
+                        let inner = Lx {
+                            inst: lx.inst,
+                            file: lx.file,
+                            scope: &scope,
+                            unit: lx.unit,
+                        };
+                        out.extend(self.text_nodes(&inner, &f.body)?);
+                    }
+                }
+                ast::Node::Pick(p) => {
+                    let weights: Vec<u32> = p.branches.iter().map(|b| b.weight).collect();
+                    if weights.iter().all(|w| *w == 0) {
+                        continue;
+                    }
+                    let chosen = self.bags.pick(lx.file, p.id, &weights);
+                    out.extend(self.text_nodes(lx, &p.branches[chosen].body)?);
+                }
             }
         }
         Ok(out)
     }
 
-    /// A style element's style; a hover text and a click's command must be known when the
-    /// map is compiled.
-    fn text_style(
+    /// `{% if %}` inside `<text>`, from branch `from` on: a condition known when compiled
+    /// takes its branch (or goes on to the next); a runtime one shows either side as a case.
+    fn text_if(&mut self, lx: &Lx<'_>, i: &ast::IfNode, from: usize) -> Result<Vec<Piece>, Unsup> {
+        let Some((cond, body)) = i.branches.get(from) else {
+            return match &i.else_body {
+                Some(b) => self.text_nodes(lx, b),
+                None => Ok(Vec::new()),
+            };
+        };
+        let c = match self.lower(lx, cond)? {
+            RVal::Num(ir) => ir,
+            _ => return Err(Unsup::new(cond.span, "this condition")),
+        };
+        match c.as_const() {
+            Some(0) => self.text_if(lx, i, from + 1),
+            Some(_) => self.text_nodes(lx, body),
+            None => {
+                let then = Piece::merge(self.text_nodes(lx, body)?);
+                let other = Piece::merge(self.text_if(lx, i, from + 1)?);
+                // A `Pick` by the condition's value: 0 (false) is the first.
+                Ok(vec![Piece::Pick(
+                    ir::coerce(c, Num::Bool),
+                    vec![other, then],
+                )])
+            }
+        }
+    }
+
+    /// What a `{% for %}` inside `<text>` runs over: a range or list known when the map is
+    /// compiled.
+    fn text_for_items(&mut self, lx: &Lx<'_>, f: &ast::ForNode) -> Result<Vec<Value>, Unsup> {
+        let runtime = || {
+            Unsup::new(
+                f.iter.span,
+                "a `{% for %}` over values known only at runtime (it is unrolled when the map is compiled)",
+            )
+        };
+        let items: Vec<Value> = match &f.iter.kind {
+            ExprKind::Range { lo, hi, inclusive } => {
+                let bound = |s: &mut Self, x: &Expr| match s.lower(lx, x) {
+                    Ok(RVal::Num(ir)) => ir.as_const(),
+                    _ => None,
+                };
+                let (Some(lo), Some(hi)) = (bound(self, lo), bound(self, hi)) else {
+                    return Err(runtime());
+                };
+                let hi = if *inclusive { hi } else { hi - 1 };
+                (lo..=hi).map(Value::Int).collect()
+            }
+            _ => match self.lower(lx, &f.iter)? {
+                RVal::Const(Value::List(xs)) => xs,
+                RVal::Const(Value::Range { lo, hi, inclusive }) => {
+                    let hi = if inclusive { hi } else { hi - 1 };
+                    (lo..=hi).map(Value::Int).collect()
+                }
+                _ => return Err(runtime()),
+            },
+        };
+        if items.len() > crate::expand::interp::MAX_LOOP {
+            return Err(Unsup::new(
+                f.iter.span,
+                format!(
+                    "a `{{% for %}}` running more than {} times",
+                    crate::expand::interp::MAX_LOOP
+                ),
+            ));
+        }
+        Ok(items)
+    }
+
+    /// A style element around `inner`: its style; a hover text or a click action reading
+    /// runtime values wraps `inner` in a [`Piece::Hover`] or [`Piece::Click`] (a click's
+    /// value may only have words: `bool`s and enums, one command per case).
+    fn text_styled(
         &mut self,
         lx: &Lx<'_>,
         c: &ast::Element,
-    ) -> Result<crate::syntax::rich::Style, Unsup> {
+        inner: Vec<Piece>,
+    ) -> Result<Piece, Unsup> {
         use crate::syntax::rich::{Click, Style};
         let tag = c.name.text();
         let mut st = Style::of_tag(&tag);
+        let mut live: Option<(String, Vec<Piece>)> = None;
         for a in &c.attrs {
             let name = a.name.text();
             let v = match &a.value {
@@ -742,19 +842,32 @@ impl<'a> Compiler<'a> {
                 ast::AttrValue::Expr(e) => self.lower(lx, e)?,
                 ast::AttrValue::Flag => continue,
             };
-            let pieces = self.rval_text(v, a.span)?;
+            let pieces = Piece::merge(self.rval_text(v, a.span)?);
             if tag == "hover" {
-                st.hover =
-                    Some(Piece::rich(&pieces).ok_or_else(|| {
-                        Unsup::new(a.span, "a hover text that changes at runtime")
-                    })?);
+                match Piece::rich(&pieces) {
+                    Some(r) => st.hover = Some(r),
+                    None => live = Some((name, pieces)),
+                }
             } else if let Some(t) = Piece::plain(&pieces) {
                 st.click = Click::new(&name, t);
+            } else if pieces
+                .iter()
+                .any(|p| matches!(p, Piece::Int(_) | Piece::Real(_)))
+            {
+                return Err(Unsup::new(
+                    a.span,
+                    "a number that changes at runtime in a click action",
+                ));
             } else {
-                return Err(Unsup::new(a.span, "a click action that changes at runtime"));
+                live = Some((name, pieces));
             }
         }
-        Ok(st)
+        let body = match live {
+            None => inner,
+            Some((_, v)) if tag == "hover" => vec![Piece::Hover(v, inner)],
+            Some((name, v)) => vec![Piece::Click(name, v, inner)],
+        };
+        Ok(Piece::Styled(st, body))
     }
 
     fn binary(&self, op: BinOp, a: RVal, b: RVal, span: Span) -> Result<RVal, Unsup> {
@@ -858,6 +971,10 @@ impl<'a> Compiler<'a> {
                     Ir::Score(h.clone(), *n),
                 )),
                 Some(Local::Text(t)) => Ok(RVal::Text(vec![Piece::Lit(t.clone())])),
+                Some(Local::Const(v)) => {
+                    let v = v.clone();
+                    self.value_rval(&v, e.span)
+                }
                 Some(Local::Player) => Ok(RVal::Player),
                 Some(Local::Picked(p)) => Ok(RVal::Picked(p.clone())),
                 None => Err(Unsup::new(e.span, format!("the local `{name}`"))),
@@ -928,7 +1045,13 @@ impl<'a> Compiler<'a> {
                 format!("state of type `{}`", self.ck.env.show(&info.ty)),
             )
         })?;
-        Ok(Ir::Score(self.names.state(inst, name), num))
+        // A `static state` has one score for the component type (LANGUAGE.md §5).
+        let at = if info.is_static {
+            crate::expand::static_path(self.ck, comp)
+        } else {
+            inst.clone()
+        };
+        Ok(Ir::Score(self.names.state(&at, name), num))
     }
 
     fn lower_member(&mut self, lx: &Lx<'_>, e: &Expr, base: &Expr, m: &str) -> Result<RVal, Unsup> {
@@ -1433,6 +1556,29 @@ impl<'a> Compiler<'a> {
             }
             Residual::Builtin(b) => Err(Unsup::new(span, format!("`{b}` here"))),
             Residual::Range(..) => Err(Unsup::new(span, "a range here")),
+            Residual::Hovered(h, a) => {
+                let h = self.residual(h, span)?;
+                let hover = Piece::merge(self.rval_text(h, span)?);
+                let a = self.residual(a, span)?;
+                let body = Piece::merge(self.rval_text(a, span)?);
+                Ok(RVal::Text(vec![Piece::Hover(hover, body)]))
+            }
+            Residual::Clicked(attr, v, a) => {
+                let v = self.residual(v, span)?;
+                let value = Piece::merge(self.rval_text(v, span)?);
+                if value
+                    .iter()
+                    .any(|p| matches!(p, Piece::Int(_) | Piece::Real(_)))
+                {
+                    return Err(Unsup::new(
+                        span,
+                        "a number that changes at runtime in a click action",
+                    ));
+                }
+                let a = self.residual(a, span)?;
+                let body = Piece::merge(self.rval_text(a, span)?);
+                Ok(RVal::Text(vec![Piece::Click(attr.clone(), value, body)]))
+            }
             // `party.has(x)` in an attribute (a quest step's `done`).
             Residual::Call {
                 func,

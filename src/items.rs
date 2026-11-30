@@ -108,6 +108,11 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
                 .find_map(|c| stack(initial, c))?;
             let mut s = root.of_component(name);
             s.usable = s.usable || is_usable(inst);
+            // Its use runs this instance's handler: its stacks say which instance (one id per
+            // distinct set of params; docs/SCRIPT.md, "Using items").
+            if s.use_id.is_none() && uses_per_instance(inst) {
+                s.use_id = Some(use_id(initial, inst));
+            }
             if let Some(n) = count(inst) {
                 s.count = n;
             }
@@ -122,6 +127,27 @@ pub fn is_usable(inst: &Instance) -> bool {
     inst.children
         .iter()
         .any(|c| c.handlers.iter().any(|h| h.event == "use"))
+}
+
+/// Whether a use of an item component instance runs a handler of that instance (one that
+/// isn't `static`), so its stacks must say which instance they are.
+pub fn uses_per_instance(inst: &Instance) -> bool {
+    inst.children
+        .iter()
+        .any(|c| c.handlers.iter().any(|h| h.event == "use" && !h.is_static))
+}
+
+/// The id of a usable item component instance in its stacks' `custom_data`: its params as
+/// the initial world has them (not `count`), hashed, so instances with the same params share
+/// one id (and one detector) and stack together. 16 hex digits.
+pub fn use_id(initial: &Initial, inst: &Instance) -> String {
+    let mut key = String::new();
+    for a in &inst.attrs {
+        if a.role == crate::expand::Role::Param && a.name != "count" {
+            key.push_str(&format!("{}={:?};", a.name, initial.value(&a.value)));
+        }
+    }
+    format!("{:016x}", crate::rng::Rng::new(0).fork(&key).key())
 }
 
 /// Splits a page's (styled) text into pages of at most `max` characters, at spaces. Plain

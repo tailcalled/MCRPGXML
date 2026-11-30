@@ -45,7 +45,7 @@ use crate::syntax::loader::Program;
 use crate::syntax::source::{FileId, Span};
 use crate::version::registries::RegistryKind;
 
-pub use env::Env;
+pub use env::{Env, Origin};
 use types::*;
 
 /// Path the prelude is listed under in diagnostics.

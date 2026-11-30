@@ -46,6 +46,8 @@ pub struct FnSig {
 #[derive(Clone, PartialEq, Debug)]
 pub struct UserFn {
     pub public: bool,
+    /// `static fn`: of the component type (LANGUAGE.md §5).
+    pub is_static: bool,
     pub sig: FnSig,
     pub span: Span,
 }
@@ -56,6 +58,8 @@ pub struct StateInfo {
     pub span: Span,
     /// `pub state`: readable from outside (never assignable there).
     pub public: bool,
+    /// `static state`: one copy per map.
+    pub is_static: bool,
 }
 
 /// A `[pub] let name: T = value;` member: a read-only value computed when read.
@@ -64,6 +68,7 @@ pub struct LetInfo {
     pub ty: Ty,
     pub span: Span,
     pub public: bool,
+    pub is_static: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -86,6 +91,8 @@ pub struct OnInfo {
     pub event: String,
     pub params: Vec<ParamSig>,
     pub span: Span,
+    /// `static on`: once per event for the component type.
+    pub is_static: bool,
 }
 
 /// A component, native element, vanilla signature or test.
@@ -936,6 +943,7 @@ impl<'a> Checker<'a> {
                             ty,
                             span: s.name.span,
                             public: s.public,
+                            is_static: s.static_kw.is_some(),
                         },
                     );
                 }
@@ -950,6 +958,7 @@ impl<'a> Checker<'a> {
                             ty,
                             span: l.name.span,
                             public: l.public,
+                            is_static: l.static_kw.is_some(),
                         },
                     );
                 }
@@ -966,6 +975,7 @@ impl<'a> Checker<'a> {
                         f.name.name.clone(),
                         UserFn {
                             public: f.public,
+                            is_static: f.static_kw.is_some(),
                             sig: FnSig { params, ret },
                             span: f.name.span,
                         },
@@ -977,6 +987,7 @@ impl<'a> Checker<'a> {
                         event: o.event.name.clone(),
                         params,
                         span: o.event.span,
+                        is_static: o.static_kw.is_some(),
                     });
                 }
                 Member::Bubble(b) => bubbles.push((b.event.name.clone(), b.event.span)),

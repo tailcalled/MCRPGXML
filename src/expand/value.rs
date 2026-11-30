@@ -358,6 +358,11 @@ pub enum Residual {
     Range(Box<Residual>, Box<Residual>, bool),
     /// Styled text around runtime text (a style element of `<text>` holding a runtime value).
     Styled(crate::syntax::rich::Style, Box<Residual>),
+    /// Text (the second) with a hover text showing runtime values (the first).
+    Hovered(Box<Residual>, Box<Residual>),
+    /// Text (the last) with a click action (`run`, `url`, `copy`, `suggest`) whose value reads
+    /// runtime values.
+    Clicked(String, Box<Residual>, Box<Residual>),
     /// A call that runs at runtime: `party.has(oswins_lantern)`, or a component's function.
     Call {
         func: String,
@@ -431,7 +436,7 @@ impl Residual {
                 a.collect_reads(out);
                 b.collect_reads(out);
             }
-            Residual::Range(a, b, _) => {
+            Residual::Range(a, b, _) | Residual::Hovered(a, b) | Residual::Clicked(_, a, b) => {
                 a.collect_reads(out);
                 b.collect_reads(out);
             }
@@ -489,6 +494,30 @@ impl Residual {
                 Value::Bool(false) => b.eval(lookup),
                 _ => None,
             },
+            Residual::Hovered(h, a) => {
+                let h = h.eval(lookup)?;
+                let style = crate::syntax::rich::Style {
+                    hover: Some(
+                        h.rich()
+                            .unwrap_or_else(|| vec![crate::syntax::rich::Rich::Text(h.to_text())]),
+                    ),
+                    ..Default::default()
+                };
+                Some(Value::Rich(vec![crate::syntax::rich::Rich::Span(
+                    style,
+                    a.eval(lookup)?.rich()?,
+                )]))
+            }
+            Residual::Clicked(attr, v, a) => {
+                let style = crate::syntax::rich::Style {
+                    click: crate::syntax::rich::Click::new(attr, v.eval(lookup)?.to_text()),
+                    ..Default::default()
+                };
+                Some(Value::Rich(vec![crate::syntax::rich::Rich::Span(
+                    style,
+                    a.eval(lookup)?.rich()?,
+                )]))
+            }
             Residual::Range(a, b, inclusive) => match (a.eval(lookup)?, b.eval(lookup)?) {
                 (Value::Int(lo), Value::Int(hi)) => Some(Value::Range {
                     lo,
@@ -525,6 +554,12 @@ impl fmt::Display for Residual {
                     "<text>{}</text>",
                     shown.replace("\"\u{1}\"", &format!("{{{a}}}"))
                 )
+            }
+            Residual::Hovered(h, a) => {
+                write!(f, "<text><hover text={{{h}}}>{{{a}}}</hover></text>")
+            }
+            Residual::Clicked(attr, v, a) => {
+                write!(f, "<text><click {attr}={{{v}}}>{{{a}}}</click></text>")
             }
             Residual::Range(a, b, inc) => {
                 write!(

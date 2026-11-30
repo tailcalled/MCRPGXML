@@ -13,7 +13,7 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
 - Whitespace and comments (`// ...`, `/* ... */`, not nested) can go between any two tokens,
   in markup too.
 - `word = [A-Za-z_][A-Za-z0-9_]*`. **Script keywords are reserved** (user decision, LANGUAGE.md
-  §2): `import as component fn pub state let if else for in is while return wait until fork
+  §2): `import as component fn pub static state let if else for in is while return wait until fork
   parallel cutscene emit on bubble when test style extends enum inherit property choose true false
   none native exclusive queued restarting` can't be a name in any script position:
   declarations, params, state, functions, locals, loop variables, member names after `.`,
@@ -72,10 +72,10 @@ tagname   = registry ":" word | dotted                  // item:armor_stand, lam
 registry  = "item" | "block" | "entity"
 
 markup_root = element | tmpl_if                         // exactly one
-member    = "pub"? "state" word ":" type "=" expr ";"    // `pub`: readable from outside
-          | "pub"? "let" word ":" type "=" expr ";"      // a read-only value, computed when read
-          | "pub"? policy? "fn" word params ("->" type)? block
-          | policy? "on" word params? block
+member    = "pub"? "static"? "state" word ":" type "=" expr ";"  // `pub`: readable from outside
+          | "pub"? "static"? "let" word ":" type "=" expr ";"    // a read-only value, computed when read
+          | "pub"? "static"? policy? "fn" word params ("->" type)? block
+          | "static"? policy? "on" word params? block
           | "when" expr block                            // runs each time expr turns true
           | "for" word "in" expr "{" ("when" expr block)* "}"   // one set of `when`s per element
           | "bubble" word ";"
@@ -89,6 +89,11 @@ only the unambiguous member starts as the end of a block missing its `}`: `state
 A policy goes right before `fn` or `on` (after `pub`): `pub queued fn f() { }`,
 `exclusive on talk { }`. Anything else after a policy word is an error saying so. The checker
 warns when the function never waits (the policy changes nothing then).
+
+`static` (LANGUAGE.md §5, "Static members") goes after `pub` and before a policy:
+`pub static exclusive fn f() { }`, `static on join(first: bool) { }`, `static state n: int = 0;`.
+It goes on `state`, `let`, `fn` and `on` only; before anything else (`when`, `for`, `bubble`)
+it is an error listing where it goes. `static` is a script keyword.
 
 ## Types
 
@@ -125,7 +130,8 @@ weight    = "weight" int                                // a positive int litera
 element (as an expression after `<`, as an attribute value in braces, or as a child). The
 parser gives `text` and the style tags inside it no special meaning; the checker does
 (CHECKER.md, "Styled text"). String literals have no markup of their own: `"a <b> c"` is
-those six characters.
+those six characters. `{% if %}`, `{% for %}` and `{% pick %}` inside a `<text>` parse like
+anywhere in markup.
 
 `{% pick %}` keeps one branch, chosen at compile time by weight (user decision 2026-11-29; it
 replaced a `<pick>` element). A `<pick>` tag is a parse error whose note shows the block form.
