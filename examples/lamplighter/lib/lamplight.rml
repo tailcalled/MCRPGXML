@@ -309,13 +309,16 @@ component arrival(children: [Prop | Entity] = []) {
     <plaza size={7x5} shape="square" surface={palette.path}>{children}</plaza>
 }
 
-// The spot the players start from: a waystone with a lantern. (The map's spawn itself is at
-// the start of the road, beside it.)
+// The spot the players start from: a waystone with a lantern, and the players' spawn in front
+// of it, facing the way it faces.
 component spawn_point() -> Prop {
+    <spawn at="stand"/>
+
     fn build(box: Box) {
         box.set(0, 0, 0, palette.stone);
         box.set(0, 1, 0, wall_of(palette.stone));
         box.set(0, 2, 0, palette.lamp);
+        box.mark("stand", 0, 0, -1);
     }
 }
 
