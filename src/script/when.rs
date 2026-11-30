@@ -106,6 +106,18 @@ impl<'a> Compiler<'a> {
             for (i, (w, each)) in ast::whens(members).into_iter().enumerate() {
                 let seg = segment(i);
                 let Some(fw) = each else {
+                    // A `static when` once for the type, at its static path, with the value
+                    // expansion computed at its first instance (it reads nothing of it).
+                    let at = if w.static_kw.is_some() {
+                        let at = crate::expand::static_path(self.ck, comp);
+                        if self.tree.statics.get(&at).map(|n| &n.path) != Some(&inst) {
+                            plain += 1;
+                            continue;
+                        }
+                        at
+                    } else {
+                        inst.clone()
+                    };
                     let Some(v) = self
                         .tree
                         .node(&inst)
@@ -117,7 +129,7 @@ impl<'a> Compiler<'a> {
                     };
                     plain += 1;
                     let cond = self.value_ir(&v, Num::Bool, w.cond.span);
-                    self.add_when(&inst, i, &seg, Vec::new(), cond, w);
+                    self.add_when(&at, i, &seg, Vec::new(), cond, w);
                     continue;
                 };
                 // `for s in children { when ... }`: one block per element.

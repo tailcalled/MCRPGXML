@@ -29,6 +29,7 @@ mod eval;
 pub mod explain;
 pub mod interp;
 mod markup;
+mod places;
 pub mod value;
 
 #[cfg(test)]
@@ -272,6 +273,10 @@ pub struct Instance {
     /// that component instance and the param. Runtime code iterates such a param over these
     /// (`for s in children`, docs/SCRIPT.md, "Records at runtime").
     pub placed_from: Option<(Path, String)>,
+    /// For a component instance: the properties its component's source reads by name, with
+    /// their values here (by property name, in declaration order). A usable item's id
+    /// includes them (docs/SCRIPT.md, "Using items").
+    pub read_props: Vec<(String, Value)>,
 }
 
 impl Instance {
@@ -324,7 +329,10 @@ impl Expansion {
     }
 
     fn finish(root: Option<Instance>, ex: markup::Expander<'_>) -> Expansion {
-        let diagnostics = ex.diags;
+        let mut diagnostics = ex.diags;
+        if let Some(r) = &root {
+            diagnostics.extend(places::check(r));
+        }
         let mut placeholders: BTreeMap<String, Vec<Path>> = BTreeMap::new();
         if let Some(r) = &root {
             for n in r.walk() {

@@ -4,6 +4,12 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Drops, pickup items and spawner slots decided at runtime** (from the `{% if %}` audit,
+  2026-11-30, SCRIPT.md "Where reactive `{% if %}` works"): an `{% if %}` reading state
+  inside an entity's `<drop>`s, a `<pickup>` or a `<spawner>` is a checker/expansion error
+  now, though each could be decided when it happens (at death, at the click, when the slot
+  spawns; `script::spawners::spawn_jobs` already does it for `spawn_near`). Lift the error
+  for each once its runtime choice is implemented, if a map wants it.
 - **Outdoor regions cover the whole column** (decided, user 2026-11-30): an area's or outdoor
   element's `enter`/`leave` box spans from the world's bottom to its build limit over its
   footprint, so a player flying above it counts as in it. Indoor regions keep the full-story box.

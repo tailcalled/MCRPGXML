@@ -699,6 +699,7 @@ impl<'a> Expander<'a> {
             | NameRef::Inner(..)
             | NameRef::Records(_)
             | NameRef::RecordsAll(_)
+            | NameRef::Type(_)
             | NameRef::Placeholder => self.unknown(e.span),
         }
     }
@@ -763,6 +764,32 @@ impl<'a> Expander<'a> {
                         Val::V(Value::Int(mark.as_ref().map_or(0, |m| m.toward_front)))
                     }
                     _ => self.unknown(e.span),
+                }
+            }
+            // A `pub static` member through the type name (`note.count`, `note.twice`).
+            Some(NameRef::State(c, n))
+                if matches!(
+                    self.ck.table(base.span.file).names.get(&base.id),
+                    Some(NameRef::Type(_))
+                ) =>
+            {
+                runtime(Residual::State {
+                    owner: super::static_path(self.ck, c).to_string(),
+                    name: n,
+                })
+            }
+            Some(NameRef::Let(c, n))
+                if matches!(
+                    self.ck.table(base.span.file).names.get(&base.id),
+                    Some(NameRef::Type(_))
+                ) =>
+            {
+                match crate::check::let_decl(self.ck, c, &n) {
+                    Some(l) => {
+                        let v = self.value(cx, &l.value);
+                        Val::V(v)
+                    }
+                    None => self.unknown(e.span),
                 }
             }
             // Runtime fields: `#lens.started`, `boss.health`; public state and `let`s of

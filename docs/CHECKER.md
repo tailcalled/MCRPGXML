@@ -91,7 +91,7 @@ where this file and the design disagree, the design wins and this file lists the
   `party.say`, `party.title`, `player.tell`, `player.actionbar`, `Entity.show_name`), and every
   placement. User components' `text` params take either; styled text that reaches a bare-string
   use through one (a book's `title` from a param) is shown as its plain text.
-- **Static members** (`static fn`, `static on`, `static state`, `static let`; LANGUAGE.md §5):
+- **Static members** (`static fn`, `static on`, `static state`, `static let`, `static when`; LANGUAGE.md §5):
   belong to the component type, so inside one, a name that resolves to a param, a non-static
   state, `let`, function or ref of the component, or `here`, is an error at the name: "`static
   on join` can't read `title`, a param of each `quest`", with a label at `static` and notes
@@ -99,7 +99,29 @@ where this file and the design disagree, the design wins and this file lists the
   other member static). A static state's initial value is checked the same way. `emit` in a
   static member is an error (an event leaves where one instance was placed). Non-static
   members use static ones freely; from outside, `pub static` members are reached through any
-  instance (`#c.total`), like other public members.
+  instance (`#c.total`), like other public members, or through the type name
+  (`quest_journal.open()`, `note.count`; `NameRef::Type` on the name, `check::expr::type_member`).
+  Through the type name, a non-static member (function, state, `let`, ref, param) is an error
+  "`x` belongs to each `note`; reach it through an instance" (with `for x in note.all` for a
+  record type); a static one that isn't `pub` says so (the component itself and tests reach
+  any); an unknown one lists the `pub static` members. A name that is a local or a member of
+  the enclosing component wins over a component type of that name. `T.all` of a record type is
+  unchanged. A `static when`'s value and block are checked as a static member's.
+- **Reactive `{% if %}` in places written once** (`check::places`, SCRIPT.md "Where reactive
+  `{% if %}` works"): while checking an element's children the checker keeps a stack of the
+  things written once they are inside (`Checker::places`: an item, an entity, a block holding
+  items, a `<pickup>`, a `<spawner>`), and while checking an item's or entity's `name`, a
+  building's `sign` or a `<lore>`/`<page>`'s children, which text is written once
+  (`Checker::text_place`). An `{% if %}` in markup inside one of those whose condition reads
+  state, a `let` or a built-in directly (`runtime_read_in`; markup locals are template loop
+  variables, not runtime) is an error saying why and what to do instead; so is an `{% if %}`
+  in `<text>` in written-once text. A `{% for %}` whose range or list reads runtime state is
+  an error in markup and in `<text>` (in runtime code too: a local there may hold anything,
+  so only state, `let`s and built-ins count). Choices that arrive through a param are found
+  after expansion (`expand::places`), with the same messages.
+- **Properties a component reads** (`FileTables::prop_reads`): every property its source names
+  (bare, `gloom`, or dotted, `palette.wall`) in its markup, members and handlers. A usable
+  item's id hashes their values with its params (SCRIPT.md, "Using items").
 - **`when` blocks** (`when value { }`, LANGUAGE.md §9): `value` is checked as a condition (a
   `bool`, or a `bool?` read counting none as false), the block like a handler in which `player`
   may be none. Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`

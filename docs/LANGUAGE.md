@@ -112,7 +112,10 @@ which nest and are checked like other elements, and `{% if %}`/`{% for %}`/`{% p
 blocks around any of these, decided when the map is compiled, before the text is built
 (`<text>{% for i in 0..stars %}"*"{% endfor %}{% pick %}"Hi"{% or %}"Hello"{% endpick %}</text>`;
 an `{% if %}` whose condition reads runtime state shows the branch that holds when the text is
-shown, like a reactive attribute):
+shown, like a reactive attribute, in text that is shown at runtime: chat, titles, dialogue,
+`choose` labels; in text written into the world once, an item's name or lore, a book page, an
+entity's name, a sign, it is an error; `{% for %}` and `{% pick %}` are always compile time;
+docs/SCRIPT.md, "Where reactive `{% if %}` works"):
 
 | Element | Effect |
 |---|---|
@@ -244,7 +247,7 @@ Component members, after the markup:
 |---|---|
 | `state x: T = v;` | per-instance runtime state, shared by the whole party |
 | `pub state x: T = v;` | state that other components may read (`#biscuit.started`), never assign |
-| `static on event { }`, `static fn`, `static state`, `static let` (`pub static ...`) | a member of the component **type**, not of each instance: one copy per map, compiled only if the component is used at least once; a `static on join` runs once per join however many instances there are. It can't read an instance's params, state, refs or other non-static members (a checker error naming what it read); it may use other static members and `T.all`. Non-static members use static ones freely; from outside a `pub static` member is reached through any instance (`#c.total`) |
+| `static on event { }`, `static fn`, `static state`, `static let`, `static when value { }` (`pub static ...`) | a member of the component **type**, not of each instance: one copy per map, compiled only if the component is used at least once; a `static on join` runs once per join however many instances there are, a `static when` once when its value turns true. It can't read an instance's params, state, refs or other non-static members (a checker error naming what it read); it may use other static members, `T.all` and anything global. Non-static members use static ones freely; from outside a `pub static` member is reached through the type name (`quest_journal.open()`, `note.count`) or through any instance (`#c.total`). A non-static member through the type name is an error ("`x` belongs to each `note`; reach it through an instance"). There is no `static for`: a `for x in list { when ... }` member's list is usually `children`, which belongs to an instance |
 | `pub let x: T = value;` | a read-only value computed from params and state each time it is read: `pub let running: bool = started && !completed;`, read from outside without parens (`#q.running`); without `pub`, for the component's own use |
 | `fn f(args) -> T { }` | a private function (handlers are just functions) |
 | `pub fn f(args) { }` | callable from outside: `lighthouse.light_beacon()`, `#oswins_chest.unlock()` |
@@ -500,7 +503,15 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   right-clicking it in hand, which runs `f` (a function of the item component) as that player
   (`component quest_journal() { <book name="Quest Journal" on:use={open}/> static fn open() {...} }`).
   `f` runs in the instance the item came from, with its params (instances with the same
-  params are the same item); a `static` `f` runs once for the type. `bound={true}` on an item:
+  params, and the same values of the inherited properties the item reads, are the same item); a
+  `static` `f` runs once for the type. **An item's `state` is per component instance, shared by
+  the party, not per stack**: a "charged lantern" (`component lantern() { <lantern ...
+  on:use={burn}/> state charge: int = 3; fn burn() { charge -= 1; } }`) has one `charge` for
+  every stack that came from the same `<lantern/>` (two players each holding one, or a stack of
+  several, all count down the one score), and every stack of another `<lantern/>` instance
+  (different params) has its own. A stack can't carry its own number: per-stack state would
+  need item data rewritten on every use, which the game can't do in place. Give a player
+  their own counter with player-keyed state when that is needed. `bound={true}` on an item:
   it can't be dropped (Q puts it back), is kept on death (given back on respawn), and put into a
   container (a chest, a barrel, the player's ender chest...) it comes back to the player who
   put it there.
@@ -522,6 +533,10 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   Blocks swap through one "diff" structure template per chunk per distinct look, placed when
   the state changes, or when the chunk loads if it wasn't loaded (docs/SCRIPT.md, "Reactive
   blocks"). Blocks of an `{% if %}` inside another change only with the outer one, for now.
+  - inside something made once, an item (its lore, pages), an entity (its equipment, drops,
+    trades), a container's contents, a pickup's items or a spawner's mobs, a runtime `{% if %}`
+    is an error: put it around the whole thing instead (docs/SCRIPT.md, "Where reactive `{% if
+    %}` works", lists every place).
 - **`when` blocks**: `when value { ... }` in a component runs its block each time `value` turns
   true. The value is usually a reactive param or reads state (`when open { ... }` with
   `<gate open={pulled >= 3}/>`; `when party.has(key) { ... }`), watched like a reactive
@@ -1093,7 +1108,7 @@ placed like a loose prop.
 - **Item names** use `item_name` (§3): not italic, like a vanilla item's name; no choice is
   offered (renaming in an anvil isn't something a map needs).
 
-2026-11-30, static follow-ups (user):
+2026-11-30, static follow-ups (user; **applied**):
 - `pub static` members are reachable through the type name too (`quest_journal.open()`), not
   only through an instance.
 - `static when` exists. `for x in list { when ... }` stays a member form (it only generates
@@ -1107,4 +1122,9 @@ placed like a loose prop.
 - A usable item instance's id includes the inherited properties it reads, not only its params.
 - Item components' `state` stays per component instance and shared by the party (not per
   stack): counterintuitive but consistent; say so plainly in the docs.
-
+  (Applied: `T.m` through the type name, `static when`, `static for` an error, item ids with the
+  properties read, the per-instance `state` note in §9; the `{% if %}` audit is SCRIPT.md,
+  "Where reactive `{% if %}` works". Implementer's choices: a record type with no static
+  members keeps its old "has no member" error; reaching a static member of a component the map
+  never places is a build warning, the statement left out, since its static members aren't
+  compiled.)

@@ -18,6 +18,7 @@ use super::types::*;
 use crate::syntax::ast::{self, AttrValue, Expr, ExprKind, Node};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::rich::{self, CLICKS};
+use crate::syntax::source::FileId;
 
 pub use crate::syntax::rich::is_text_element;
 
@@ -82,6 +83,7 @@ impl<'a> Checker<'a> {
                 }
                 Node::For(f) => {
                     let it = self.check_expr(sc, &f.iter, None);
+                    self.for_at_runtime(sc, &f.iter);
                     let var_ty = match it {
                         Ty::Range => Ty::Int,
                         Ty::List(t) => *t,
@@ -108,6 +110,13 @@ impl<'a> Checker<'a> {
                 Node::If(i) => {
                     for (cond, body) in &i.branches {
                         self.check_expr(sc, cond, Some(&Ty::Bool));
+                        // In text written into the world once (an item's name...), a
+                        // runtime condition can't follow the state.
+                        if let Some(tp) = self.text_place
+                            && let Some(what) = self.runtime_read(sc, cond)
+                        {
+                            self.error(super::places::text_choice(tp, cond.span, &what));
+                        }
                         self.check_text_content(sc, body);
                     }
                     if let Some(b) = &i.else_body {
@@ -221,37 +230,58 @@ impl<'a> Checker<'a> {
 
     /// The first thing `e` reads that is only known at runtime (state, a `let` member, a
     /// built-in value, a function's call or, inside a function, a local), as words.
-    fn runtime_read(&self, sc: &Scope, e: &Expr) -> Option<String> {
-        let names = &self.tables[sc.file.0 as usize].names;
+    pub(super) fn runtime_read(&self, sc: &Scope, e: &Expr) -> Option<String> {
+        self.runtime_read_in(sc.file, sc.ret.is_some(), e)
+    }
+
+    /// [`Self::runtime_read`]; `locals`: whether a local counts (inside a function, a
+    /// variable may hold anything; in markup, locals are template loop variables).
+    pub(super) fn runtime_read_in(&self, file: FileId, locals: bool, e: &Expr) -> Option<String> {
+        let names = &self.tables[file.0 as usize].names;
+        let rec = |x: &Expr| self.runtime_read_in(file, locals, x);
         match &e.kind {
             ExprKind::Name(n) => match names.get(&e.id) {
                 Some(super::NameRef::State(..)) => Some(format!("the state `{}`", n.name)),
                 Some(super::NameRef::Let(..)) => Some(format!("the `let` `{}`", n.name)),
                 Some(super::NameRef::Native(_)) => Some(format!("`{}`", n.name)),
-                Some(super::NameRef::Local) if sc.ret.is_some() => {
-                    Some(format!("the variable `{}`", n.name))
-                }
+                Some(super::NameRef::Local) if locals => Some(format!("the variable `{}`", n.name)),
                 _ => None,
             },
             ExprKind::Member(b, m) => match names.get(&e.id) {
                 Some(
                     super::NameRef::State(..) | super::NameRef::Let(..) | super::NameRef::Native(_),
                 ) => Some(format!("`.{}`", m.name)),
-                _ => self.runtime_read(sc, b),
+                _ => rec(b),
             },
             ExprKind::Call(..) => Some("a call".to_string()),
-            ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) => {
-                self.runtime_read(sc, x)
-            }
-            ExprKind::Binary(_, a, b) => self
-                .runtime_read(sc, a)
-                .or_else(|| self.runtime_read(sc, b)),
-            ExprKind::If(c, a, b) => self
-                .runtime_read(sc, c)
-                .or_else(|| self.runtime_read(sc, a))
-                .or_else(|| self.runtime_read(sc, b)),
-            ExprKind::Choice(xs) => xs.iter().find_map(|x| self.runtime_read(sc, x)),
+            ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) => rec(x),
+            ExprKind::Binary(_, a, b) => rec(a).or_else(|| rec(b)),
+            ExprKind::If(c, a, b) => rec(c).or_else(|| rec(a)).or_else(|| rec(b)),
+            ExprKind::Choice(xs) => xs.iter().find_map(rec),
+            ExprKind::Range { lo, hi, .. } => rec(lo).or_else(|| rec(hi)),
             _ => None,
+        }
+    }
+
+    /// A `{% for %}` over `iter` that reads runtime state: an error (it is unrolled when
+    /// the map is compiled, in markup and in `<text>` alike).
+    pub(super) fn for_at_runtime(&mut self, sc: &Scope, iter: &Expr) {
+        if let Some(what) = self.runtime_read_in(sc.file, false, iter) {
+            self.error(
+                Diagnostic::error(iter.span, format!("`{{% for %}}` is unrolled when the map is compiled, but this reads {what}, which changes at runtime"))
+                    .note("make the count a param or a random range (`0..3~5`); to show a runtime value, write `{value}`; to show or hide something, use `{% if %}`"),
+            );
+        }
+    }
+
+    /// An `{% if %}` in markup whose condition reads runtime state, inside something written
+    /// once (an item, an entity...): an error saying why and what to do instead.
+    pub(super) fn reactive_if_here(&mut self, sc: &Scope, cond: &Expr) {
+        let Some(&place) = self.places.last() else {
+            return;
+        };
+        if let Some(what) = self.runtime_read_in(sc.file, false, cond) {
+            self.error(super::places::if_inside(place, cond.span, &what));
         }
     }
 

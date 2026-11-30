@@ -137,15 +137,19 @@ pub fn uses_per_instance(inst: &Instance) -> bool {
         .any(|c| c.handlers.iter().any(|h| h.event == "use" && !h.is_static))
 }
 
-/// The id of a usable item component instance in its stacks' `custom_data`: its params as
-/// the initial world has them (not `count`), hashed, so instances with the same params share
-/// one id (and one detector) and stack together. 16 hex digits.
+/// The id of a usable item component instance in its stacks' `custom_data`: its params and
+/// the inherited properties its component reads, as the initial world has them (not
+/// `count`), hashed, so instances that agree on all of them share one id (and one detector)
+/// and stack together. 16 hex digits.
 pub fn use_id(initial: &Initial, inst: &Instance) -> String {
     let mut key = String::new();
     for a in &inst.attrs {
         if a.role == crate::expand::Role::Param && a.name != "count" {
             key.push_str(&format!("{}={:?};", a.name, initial.value(&a.value)));
         }
+    }
+    for (name, v) in &inst.read_props {
+        key.push_str(&format!("prop {name}={:?};", initial.value(v)));
     }
     format!("{:016x}", crate::rng::Rng::new(0).fork(&key).key())
 }

@@ -164,6 +164,22 @@ impl<'a> Compiler<'a> {
                 },
                 Some(NameRef::Ref(_, r)) => self.tree.ref_node(lx.inst, r).ok_or_else(not),
                 Some(NameRef::Native(b)) if b == "here" => Ok(lx.inst.clone()),
+                // A component type before a `pub static` member (`note.tally()`): its static
+                // members live at its static path, which its first instance stands in for.
+                Some(NameRef::Type(c)) => {
+                    let at = crate::expand::static_path(self.ck, *c);
+                    if self.tree.node(&at).is_some() {
+                        Ok(at)
+                    } else {
+                        Err(Unsup::new(
+                            e.span,
+                            format!(
+                                "`{}`'s static members: the map places no `{0}`, so they aren't compiled",
+                                n.name
+                            ),
+                        ))
+                    }
+                }
                 Some(NameRef::Param(_, p)) => match self.tree.node(lx.inst).and_then(|i| i.attr(p))
                 {
                     Some(a) => match &a.value {

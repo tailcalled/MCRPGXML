@@ -748,7 +748,9 @@ impl<'a> Compiler<'a> {
                 })
                 .nth(*n)
                 .is_some_and(|o| o.static_kw.is_some()),
-            MemberRef::When(_) => false,
+            MemberRef::When(n) => ast::whens(members)
+                .get(*n)
+                .is_some_and(|(w, _)| w.static_kw.is_some()),
         }
     }
 

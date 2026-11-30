@@ -76,7 +76,7 @@ member    = "pub"? "static"? "state" word ":" type "=" expr ";"  // `pub`: reada
           | "pub"? "static"? "let" word ":" type "=" expr ";"    // a read-only value, computed when read
           | "pub"? "static"? policy? "fn" word params ("->" type)? block
           | "static"? policy? "on" word params? block
-          | "when" expr block                            // runs each time expr turns true
+          | "static"? "when" expr block                  // runs each time expr turns true
           | "for" word "in" expr "{" ("when" expr block)* "}"   // one set of `when`s per element
           | "bubble" word ";"
 policy    = "exclusive" | "queued" | "restarting"        // how overlapping calls behave
@@ -92,8 +92,9 @@ warns when the function never waits (the policy changes nothing then).
 
 `static` (LANGUAGE.md §5, "Static members") goes after `pub` and before a policy:
 `pub static exclusive fn f() { }`, `static on join(first: bool) { }`, `static state n: int = 0;`.
-It goes on `state`, `let`, `fn` and `on` only; before anything else (`when`, `for`, `bubble`)
-it is an error listing where it goes. `static` is a script keyword.
+It goes on `state`, `let`, `fn`, `on` and `when` (not `pub static when`) only; `static for`
+is an error saying why (its list is usually `children`, an instance's), and before anything
+else (`bubble`) it is an error listing where it goes. `static` is a script keyword.
 
 ## Types
 

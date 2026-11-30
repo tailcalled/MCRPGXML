@@ -294,7 +294,8 @@ impl Member {
             Member::Fn(f) => f.static_kw,
             Member::On(o) => o.static_kw,
             Member::Let(l) => l.static_kw,
-            Member::Bubble(_) | Member::When(_) | Member::For(_) => None,
+            Member::When(w) => w.static_kw,
+            Member::Bubble(_) | Member::For(_) => None,
         }
     }
 }
@@ -392,6 +393,8 @@ pub struct OnDecl {
 #[derive(Clone, PartialEq, Debug)]
 pub struct WhenDecl {
     pub id: NodeId,
+    /// `static when`: belongs to the component type, compiled once (the `static` keyword).
+    pub static_kw: Option<Span>,
     pub cond: Expr,
     pub body: Block,
     /// The `when` keyword.

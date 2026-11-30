@@ -59,7 +59,13 @@ of that instance. A call or event reaching a static member through any instance 
 one unit (`Compiler::canon`); a broadcast (`start`, `join`) runs a static handler once. A
 static state is one score, initialised once; expansion gives every instance the same initial
 value (computed at the first), and reads of it, inside or through an instance (`#c.total`),
-go to that score.
+go to that score. Through the type name (`note.tally()`, `note.count`; LANGUAGE.md §5) the
+name lowers to the static path (`lower::elem_of`, `NameRef::Type`), so the call or read is the
+same unit or score; a component the map never places has no stand-in instance and no compiled
+static members, so such a use is a warning and the statement is left out. A **`static when`**
+is one check for the type (`static/<component>/when.check`, its last value
+`#static/<component>.when`), lowered from the value expansion computed at the first instance
+(it reads nothing of it).
 
 Every function of every component instance is compiled, even if nothing calls it, so
 `/function <ns>:<instance>/<fn>` always exists (handy for testing by hand). A function taking an
@@ -395,6 +401,58 @@ make variants: only the true/false state under them does (`gloom={if cleansed {0
 **Needs a client:** whether a chunk can be visible to a player before its markers are loaded
 (entity sections load separately); then the chunk shows its old blocks for up to a second.
 
+## Where reactive `{% if %}` works
+
+An `{% if %}` whose condition reads runtime state (state, a `let`, `party`...; LANGUAGE.md §9)
+is reactive only where the compiler can change what it shows after the map is built. Every
+place an `{% if %}` (and `{% for %}`, `{% pick %}`) can be written, and what happens there
+(audit of 2026-11-30; `crate::check::places` holds the error texts):
+
+| Where | Runtime `{% if %}` | How, or what instead |
+|---|---|---|
+| markup that becomes blocks (an area, a room, a building's contents, props) | works | reactive blocks: swaps (above) |
+| entities placed in the world, the whole entity inside the `{% if %}` | works | reactive entities: removed and summoned (above), with their click boxes |
+| a whole container, pickup or spawner inside the `{% if %}` | works | the container is swapped with the blocks, its contents with it (in the template; put back each time its case shows); a pickup comes and goes like an entity (not again once taken); a spawner runs only while its case shows |
+| inside an entity element: equipment, `<drop>`, `<trade>`, its other children | **error** | fixed when the entity is made: put the `{% if %}` around the whole entity (it is replaced when the case changes); a drop can also be given from its `on:death` handler. (`slot=` inside any template block was already an error.) |
+| inside an item element (lore, pages; an item component's markup, even at its root) | **error** | written into each stack when it is made, and a stack in an inventory never changes: decide it when compiled, or give one of two items from a script |
+| a container's contents (`<chest>{% if lit %}<emerald/>{% endif %}</chest>`) | **error** | put in when the map is built; players take them out: put the `{% if %}` around the whole container, or give from a script |
+| a `<pickup>`'s items, a `<spawner>`'s mobs | **error** | fixed when compiled: put the `{% if %}` around the whole pickup or spawner, or give from `on:pickup` |
+| `<text>` in an item's `name`, a `<lore>` line, a book `<page>` | **error** | same as items |
+| `<text>` in an entity's `name` | **error** | set when the entity is made: put the `{% if %}` around the entity, or `e.show_name(<text>...</text>)` from a script, which is runtime text |
+| `<text>` in a building's `sign` | **error** | written when the map is built (a runtime value there made no sign at all) |
+| `<text>` in runtime code: chat (`party.say`, `player.tell`, dialogue lines), titles, the action bar, `e.show_name`, `choose` labels | works | decided when the text is shown: each branch is a case under its condition (Text) |
+| an item element in runtime code (`player.give(<lamp name={<text>{% if lit %}...</text>}/>)`) | **error** | built when the map is compiled (as before for its params) |
+| elements a script spawns (`spawn_near(at, <shade/>)`), the whole entity inside the `{% if %}` | works | decided when spawned (`script::spawners::spawn_jobs`) |
+| `build` functions (`Box.sign(<text>...</text>)`, element values they make) | through variants | a build reading runtime `bool`s is run once per combination (reactive builds, above), so a choice on them is decided per variant and swapped with the blocks; other runtime values aren't variants |
+| defaults (param defaults, `state` initial values, property defaults) | n/a | `{% %}` appear only in markup and `<text>`; a default is evaluated where the instance is expanded, so a runtime value in it lands in one of the places above and is judged there |
+| std components (`std/`) | same rules | std is ordinary code: an `{% if %}` in a std component is judged where it lands |
+
+The same two errors come from two places: the checker reports an `{% if %}` whose condition
+reads state directly (`places` and `text_place` in `check::markup`, tracked while checking an
+element's attributes and children), and expansion reports one whose runtime value arrives
+through a param (`<gem shine={lit}/>` with `{% if shine %}` in the gem's lore;
+`expand::places`, run after expansion, finds every `Kind::Switch` below an item, entity,
+container, pickup or spawner, and every runtime `if` choice in an item's or entity's `name`,
+a `<lore>` or `<page>`, or a building's `sign`). A plain runtime *value* written once
+(`name="Lamp {count}"`) still shows its initial value (Text), and isn't an error.
+
+**`{% for %}`** is unrolled when the map is compiled everywhere: in markup and in `<text>`, in
+markup and in runtime code. A range or list reading runtime state is a checker error ("`{% for
+%}` is unrolled when the map is compiled, but this reads the state `n`") where the read is
+direct (before, in runtime code, it was a warning and the statement was left out), and an
+expansion error in markup where it comes through a param (in runtime code that stays a
+warning, the statement left out).
+
+**`{% pick %}`** is always drawn when the map is compiled: its weights are literal numbers (the
+grammar allows nothing else), markup picks draw from the expression's shuffle bag in expansion
+(`markup::pick_node`, `eval::eval_text`), and a pick in `<text>` in runtime code draws once per
+compiled function (`lower::text_nodes`), never at runtime (a runtime draw would flicker, as a
+structure would).
+
+Not done (BACKLOG.md, Runtime): a `<drop>`, a pickup's items or a spawner's slots could be
+decided at runtime (when the mob dies, when the pickup is clicked, when the slot spawns, as
+`spawn_near` already does); they are errors until then.
+
 ## Entities
 
 `src/script/entities.rs`. Every entity the map has, summons or spawns carries
@@ -653,7 +711,8 @@ unrolled (its range or list must be known), a `{% pick %}` takes the branch its 
 draws (in runtime code once per compiled function, i.e. per instance; the build's bags are
 passed on to the script compiler), and an `{% if %}` with a known condition keeps its branch.
 An `{% if %}` reading runtime state becomes a case split like a `bool` (each branch under its
-condition).
+condition). That is in runtime code; in text written into the world once it is an
+error ("Where reactive `{% if %}` works").
 
 **Runtime hover and click values.** A hover text is a whole text component
 (`hover_event: {action: "show_text", value: <component>}`), so a score in it is a score
@@ -663,7 +722,8 @@ component the game fills in when the line is sent [JAR `ComponentUtils.resolveSt
 command like anywhere else. A click's command or URL is a plain string, so a runtime `bool` or
 enum in it splits the command (one per value, `Piece::Click`), and a runtime number is a checker
 error (CHECKER.md, "Styled text"). In item names, lore, signs and books (NBT written when the
-map is built) a runtime value shows as its initial value. [SERVER: the runtime probe's
+map is built) a runtime value shows as its initial value, and a runtime *choice* (an `{% if %}`
+or an `if` reading state) is an error (see "Where reactive `{% if %}` works"). [SERVER: the runtime probe's
 `live_text` loads.] **Needs a client**: that the hover shows the score's current value.
 
 ## Items
@@ -769,15 +829,24 @@ starts the `use` handlers and schedules `<ns>:sys/items/restore` for the next ti
 a spent copy in either hand of every player for a full one (`item replace`). Nothing runs per
 tick. **Handlers run per instance** (user, 2026-11-30): every instance of the item component
 (placed, in a chest, given by a script: indexed under `<instance>/give/<name>`) whose params
-differ (as the initial world has them; `count` aside) is a distinct item: its stacks carry
-`use:"<id>"` in their `custom_data` (`crate::items::use_id`, a hash of the params, so equal
-instances share it and stack together), and it gets its own advancement (`item/<name>`, then
+differ (as the initial world has them; `count` aside), or whose values of the inherited
+properties its component reads differ (`FileTables::prop_reads`, kept per instance in
+`Instance::read_props`: a charm whose handler reads `bless` is two items in two areas setting
+`bless` differently; a property it never names doesn't matter), is a distinct item: its stacks
+carry `use:"<id>"` in their `custom_data` (`crate::items::use_id`, a hash of those params and
+properties, so equal instances share it and stack together), and it gets its own advancement (`item/<name>`, then
 `item/<name>-2`... in path order of each id's first instance) matching that id, which runs
 that instance's handlers with its params and puts back its stack. An item whose `use` handlers
 are all `static` (std's journal) has no id and one advancement for its type. Lamplighter:
 before and after, one usable item (the journal), 23 advancements; functions 1338 -> 1272
 (the journal's `open` and the quests' `on join` are static now, compiled once instead of per
-quest). A base item with its own use (food, a bow) keeps none of it:
+quest). **State is per instance, not per stack**: an item component's `state` is one score
+per component instance (one per map for `static state`), shared by the party and by every
+stack of that instance: a "charged lantern" with `state charge: int = 3` and `fn burn() {
+charge -= 1; }` counts down one `charge` however many players hold one of its stacks (and
+another `<lantern/>` instance with different params has its own). Stacks can't hold a score,
+and rewriting a stack's data on each use (`item modify`) is per slot, so per-stack counters
+aren't offered. A base item with its own use (food, a bow) keeps none of it:
 the item's `consumable` is ours. [JAR `Item.use` starts from `consumable`; `UseRemainder`,
 `UseCooldown`; minecraft-tech.md §22.] **Needs a client**: that a right-click consumes it
 instantly and fires the advancement, that the swap back doesn't flicker, the cooldown overlay.
@@ -1076,11 +1145,17 @@ console goes on without a choice.
   state shared by all, reached from outside through an instance, `/reload` keeping static
   state, nothing compiled for an unused component, one journal with three quests) and
   per-instance item use (two charms with different params each running their own handler,
-  equal params sharing an id, a static handler one per type, the restore per instance).
+  equal params sharing an id, a static handler one per type, the restore per instance; a
+  property the handler reads splitting the id, one it never reads not), members reached
+  through the type name (`counter.sum()`, `counter.total`), a `static when` compiled once.
   `src/script/text_tests.rs`: `{% for %}`/`{% if %}`/`{% pick %}` inside `<text>` in runtime
   code and in markup (an item name and lore), a runtime `{% if %}` as cases, a hover text with
   a score, clicks split by a `bool` and an enum, a runtime hover reaching chat through a text
-  param. `src/script/runtime_tests.rs` also has bound items put into containers (the checks
+  param. The `{% if %}` audit ("Where reactive `{% if %}` works"):
+  `check::tests::a_reactive_if_inside_something_written_once_is_an_error` (every error case
+  read directly, and the places where it works) and
+  `expand::tests::a_runtime_choice_reaching_something_written_once_through_a_param_is_an_error`.
+  `src/script/runtime_tests.rs` also has bound items put into containers (the checks
   per container block of the built world, the ender chest, the cursor, the macro).
 - `src/script/when_tests.rs`: `when` blocks (each time the value turns true, not again while
   it holds, again after it was false; a value holding on the first load; `/reload`; a reactive

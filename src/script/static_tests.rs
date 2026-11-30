@@ -125,6 +125,43 @@ fn a_static_handler_runs_once_per_event_with_several_instances() {
 }
 
 #[test]
+fn pub_static_members_are_reached_through_the_type_name() {
+    let c = build(
+        &map(
+            "fn go() { counter.sum(); got = counter.total + counter.seen_pub; }",
+            "<counter/><counter/>",
+        )
+        .replace(
+            "static state seen: int = 0;",
+            "static state seen: int = 0;\n    pub static state seen_pub: int = 100;",
+        ),
+    );
+    let mut s = loaded(&c);
+    s.call("m:player/place", Some(0));
+    let go = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.event == "use")
+        .expect("the lever");
+    s.call(&go.function.to_string(), Some(0));
+    // Two instances' `mine` (1 each); `total` is joins (1) + bumps (2); `seen_pub` 100.
+    assert_eq!(stat(&s, "seen"), Some(2));
+    assert_eq!(s.score("#m.got", "m.state"), Some(103));
+    // The call goes to the one static function.
+    let go_fn: Vec<String> = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.to_string() == go.function.to_string())
+        .map(|(_, f)| f.lines().to_vec())
+        .unwrap();
+    assert!(
+        go_fn.iter().any(|l| l.contains("m:static/counter/sum")),
+        "{go_fn:?}"
+    );
+}
+
+#[test]
 fn static_members_of_an_unused_component_are_not_compiled() {
     let c = build(&map("fn go() { }", ""));
     assert!(
@@ -241,4 +278,101 @@ fn each_distinct_instance_of_a_usable_item_runs_its_own_handler() {
                 && l.contains(&format!("use:\"{id2}\"}}"))),
         "{restore:?}"
     );
+}
+
+#[test]
+fn a_static_when_runs_once_for_the_type() {
+    // Three counters; the type's `when` watches a static state and runs its block once
+    // when it turns true, not once per instance.
+    let c = build(&map(
+        "fn go() { counter.sum(); }",
+        "<counter/><counter/><counter/>",
+    )
+    .replace(
+        "static state seen: int = 0;",
+        "static state seen: int = 0;\n    static state rang: int = 0;\n    static when seen >= 3 { rang += 1; }",
+    ));
+    let fns: Vec<String> = c.pack.functions().map(|(id, _)| id.path.clone()).collect();
+    let whens: Vec<&String> = fns.iter().filter(|f| f.contains("/when")).collect();
+    assert!(
+        whens.iter().all(|f| f.starts_with("static/counter/")),
+        "{whens:?}"
+    );
+    assert!(
+        fns.iter().any(|f| f == "static/counter/when.check"),
+        "{fns:?}"
+    );
+    let mut s = loaded(&c);
+    s.call("m:player/place", Some(0));
+    assert_eq!(stat(&s, "rang"), Some(0));
+    let go = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.event == "use")
+        .expect("the lever");
+    s.call(&go.function.to_string(), Some(0));
+    assert_eq!(stat(&s, "seen"), Some(3));
+    assert_eq!(stat(&s, "rang"), Some(1));
+    // `sum` sets `seen` to 0 before counting: false, then true again, so once more.
+    s.call(&go.function.to_string(), Some(0));
+    assert_eq!(stat(&s, "rang"), Some(2));
+}
+
+#[test]
+fn a_usable_item_id_includes_the_properties_it_reads() {
+    // Equal params; `bless` differs between the two areas (the charm's handler reads it),
+    // `gloom` differs too but the charm never reads it.
+    let c = build(
+        r#"
+inherit property bless: int = 1;
+inherit property gloom: real = 0.0;
+component charm(n: int) {
+    <emerald name="Charm" on:use={speak}/>
+    static state total: int = 0;
+    fn speak() { total += n * bless; }
+}
+component m() {
+    <map title="T">
+        <area length={20}><chest><charm n={1}/><charm n={1} gloom={0.5}/></chest></area>
+        <area length={20} bless={10}><chest><charm n={1}/></chest></area>
+    </map>
+}
+"#,
+    );
+    let mut ids: Vec<Option<String>> = c
+        .world
+        .chunks()
+        .flat_map(|(_, ch)| ch.block_entities().values())
+        .filter_map(|b| match b {
+            crate::world::BlockEntity::Container { items, .. } => Some(
+                items
+                    .iter()
+                    .map(|(_, s)| s.use_id.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    ids.sort();
+    ids.dedup();
+    // Same params and same `bless` share an id (a different `gloom` doesn't matter);
+    // a different `bless` gets its own.
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    let advs: Vec<String> = c
+        .pack
+        .advancements()
+        .map(|(id, _)| id.path.clone())
+        .filter(|a| a.starts_with("item/"))
+        .collect();
+    assert_eq!(advs, vec!["item/charm", "item/charm-2"]);
+    // Each runs its handler with its own `bless`.
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    s.call("m:item/charm", Some(0));
+    s.call("m:item/charm-2", Some(0));
+    assert_eq!(s.score("#static/charm.total", "m.state"), Some(11));
 }
