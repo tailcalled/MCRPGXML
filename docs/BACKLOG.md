@@ -130,22 +130,6 @@ it came from. Remove items when they're done (the commit message says so).
     docs/TERRAIN.md); with hills now standing out, the road beside `examples/slope`'s hill is
     on a raised shelf with wide shoulders.
 
-## Terrain v7 (user review of terrain v6, 2026-11-30)
-- **The road climbs to a hilltop beside it** (Emberwick): the road's profile takes the height of
-  landforms *beside* it, pulling a strip up to the hill's top, with a hole between hill and road.
-  Fix: only landforms the road actually crosses set its height; the road follows the natural
-  land under the slope limit and cuts/fills only locally where it must (no wide shoulders).
-  A village on a hill beside the road is reached by an **access road**: perpendicular from the
-  main road, climbing the hill to the village gate (the cluster's entrance street joined to the
-  road as a real road with the slope rules; a first small case of the road graph). Update the
-  `emberwick.rml` comment that says the road climbs to the hilltop.
-- **Things beside a hill land on its skirt** (`<arrival>`, the thicket spill over the hillside):
-  the skirt counts in the hill's footprint for its siblings; a child of the hill meant for its
-  flank says `at="slope"` (a spot landforms offer: a shrine halfway up, trees on the hillside).
-- **Hills look square:** shape a landform from what stands on it (the union of its contents'
-  footprints, grown, smoothed, with a noisy edge) instead of its bounding rectangle; layout
-  keeps rectangles. A stopgap: non-rectangular layout in general may have other uses later.
-
 ## Reactive sinks (decided, user 2026-11-30; LANGUAGE.md decision log "reactivity")
 - **Refactor:** every place a value is written declares a sink (whole-structure, re-apply,
   display-time, fixed); the checker and both passes (`src/check/places.rs`,
@@ -166,6 +150,10 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
+- **A sea stack still holds the road at its top abreast of it** (Gull's Tooth: up to 7 above
+  the land; terrain v7 left it so: its bridge leaves from the road). Under v7's rule only
+  its bridge's start needs the stack's height: a bridge (or steps) that climbs from the
+  road's natural level to the stack's top. Not done in v7: it needs a climbing bridge.
 
 ## Lamplighter example content
 - **Lighting a shrine must be obvious** (user: the soul-lantern → lantern change is barely
