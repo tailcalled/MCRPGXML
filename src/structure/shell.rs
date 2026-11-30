@@ -576,6 +576,24 @@ fn draw_body(
                     }
                 }
             }
+            StairKind::Spiral => {
+                // The newel, through the floor above; the steps and landings on it.
+                for (x, z) in plan.newel().cells() {
+                    for y in y0..=ceiling {
+                        b.set((x, y, z), frame_up.clone());
+                    }
+                }
+                for (&(x, z), (h, dir)) in st.steps.iter().zip(st.rises()) {
+                    let y = y0 + h - 1;
+                    match dir {
+                        Some(d) => b.set((x, y, z), stairs(&style.floor_stairs, d)),
+                        None => b.set((x, y, z), style.floor.clone()),
+                    }
+                    for yy in y + 1..(y + 3).min(ceiling) {
+                        b.set((x, yy, z), "air");
+                    }
+                }
+            }
         }
     }
 

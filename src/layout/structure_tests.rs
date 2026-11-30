@@ -172,7 +172,7 @@ fn check_stairs(plan: &Plan) {
         for c in st.holes(plan.story) {
             assert!(in_room(hi, c), "the hole above the stairs is in a room");
         }
-        if st.kind == StairKind::Flight {
+        if st.kind != StairKind::Ladder {
             let rises = st.rises();
             assert_eq!(
                 rises.last().map(|r| r.0),
@@ -777,6 +777,41 @@ fn no_wall_shows_through_any_roof() {
         }
         assert!(n >= kinds.len() * sizes.len(), "only {n} buildings");
     });
+}
+
+/// Round towers, small to large, climb by a spiral round a newel on every floor (never a
+/// ladder), walkable, nothing floating; `stairs="none"` still gets none.
+#[test]
+fn round_towers_wind_a_spiral_round_a_newel() {
+    let mut src = String::from("component m() { <map title=\"t\"><area>");
+    for r in 3..=6 {
+        src += &format!("<tower radius={{{r}}} floors={{3}}/>");
+    }
+    src += "<tower radius={4} stairs=\"none\"/></area></map> }";
+    for seed in [0, 1] {
+        with_layout(&src, seed, &FlatGround, |l| {
+            let towers = shells(l);
+            assert_eq!(towers.len(), 5);
+            for (p, plan) in &towers[..4] {
+                check_plan(plan);
+                assert!(
+                    plan.stairs.iter().all(|s| s.kind == StairKind::Spiral),
+                    "{}: {:?}",
+                    p.path,
+                    plan.stairs
+                );
+                // Each spiral goes on from the landing of the one below.
+                for w in plan.stairs.windows(2) {
+                    assert_eq!(w[1].approach, w[0].landing);
+                }
+                let key = crate::rng::Rng::new(seed).fork_path(p.path.segments());
+                let d = crate::structure::shell::draw(plan, &Default::default(), &|_, _| -1, &key);
+                walk_stairs(plan, &d.blocks, &p.path.to_string());
+                nothing_floats(&d.blocks, &|_, _| -1, &p.path.to_string());
+            }
+            assert!(towers[4].1.stairs.is_empty());
+        });
+    }
 }
 
 const V2: &str = "component m() { <map title=\"t\"><area>\

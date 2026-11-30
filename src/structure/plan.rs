@@ -139,6 +139,11 @@ pub enum StairKind {
     Flight,
     /// A ladder against a wall.
     Ladder,
+    /// A spiral round a newel post in the middle of a round tower ([`Plan::newel`]): steps
+    /// and landings as in a flight, but winding round over itself, every step resting on the
+    /// newel and the one before (nothing under it), and the next floor's spiral going on
+    /// from its landing.
+    Spiral,
 }
 
 /// The way up from floor `from` to the one above (`from + 1`; for the top floor, the attic).
@@ -199,7 +204,7 @@ impl Stair {
     pub fn holes(&self, story: i32) -> Vec<(i32, i32)> {
         match self.kind {
             StairKind::Ladder => self.steps.clone(),
-            StairKind::Flight => {
+            StairKind::Flight | StairKind::Spiral => {
                 let rises = self.rises();
                 let mut out = Vec::new();
                 // The approach (surface 0) steps up onto the first step.
@@ -326,6 +331,14 @@ impl Plan {
                 let (dx, dz) = d.step();
                 !self.in_body(x + dx, z + dz)
             })
+    }
+
+    /// The cells in the middle of the body a spiral stair winds round (one, or two by two
+    /// when the body's width is even).
+    pub fn newel(&self) -> Rect {
+        let b = self.body;
+        let (cx, cz) = (b.x0 + (b.w() - 1) / 2, b.z0 + (b.d() - 1) / 2);
+        Rect::new(cx, cz, b.x0 + b.w() / 2, b.z0 + b.d() / 2)
     }
 
     /// Whether a cell is inside the outer walls (a floor cell of some room or wall).

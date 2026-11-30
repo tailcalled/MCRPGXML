@@ -1362,16 +1362,37 @@ fn stairs_and_attic(
             continue;
         }
         let kind = if ladders { "ladder" } else { own };
-        match stairs(
-            &b.plan,
-            i,
-            kind,
-            &b.reserved,
-            &b.keeps,
-            (&needs.0, &needs.1),
-            &mut r,
-        ) {
+        // A round tower winds a spiral round a newel, where one fits; else a flight along
+        // its walls (or a ladder).
+        let spiral = if b.plan.shape == Shape::Round && matches!(kind, "spiral" | "auto") {
+            let prev = b
+                .plan
+                .stairs
+                .last()
+                .filter(|s| s.kind == StairKind::Spiral && s.from + 1 == i);
+            spiral_stairs(&b.plan, i, prev, &b.reserved, &b.keeps, &mut r)
+        } else {
+            None
+        };
+        let found = spiral.or_else(|| {
+            stairs(
+                &b.plan,
+                i,
+                kind,
+                &b.reserved,
+                &b.keeps,
+                (&needs.0, &needs.1),
+                &mut r,
+            )
+        });
+        match found {
             Some(st) => {
+                if st.kind == StairKind::Spiral {
+                    for c in b.plan.newel().cells() {
+                        b.reserved[i].insert(c);
+                        b.reserved[i + 1].insert(c);
+                    }
+                }
                 b.reserved[i].insert(st.approach);
                 b.keeps[i].insert(st.approach);
                 for &c in &st.steps {
@@ -2529,6 +2550,99 @@ fn stairs(
         }
     }
     best.map(|(_, s)| s)
+}
+
+/// A spiral up from level `i` round the newel ([`Plan::newel`]), every cell of the ring
+/// round it in a room on both levels: going on from `prev`'s landing (the spiral up to
+/// level `i`) the same way round, or else from a free corner of the ring.
+fn spiral_stairs(
+    plan: &Plan,
+    i: usize,
+    prev: Option<&Stair>,
+    reserved: &[BTreeSet<(i32, i32)>],
+    keeps: &[BTreeSet<(i32, i32)>],
+    r: &mut Rng,
+) -> Option<Stair> {
+    let lower = plan.level(i)?;
+    let upper = plan.level(i + 1)?;
+    let newel = plan.newel();
+    let around = newel.grow(1);
+    // The ring round the newel, clockwise from its north-west corner.
+    let mut ring: Vec<(i32, i32)> = Vec::new();
+    ring.extend((around.x0..around.x1).map(|x| (x, around.z0)));
+    ring.extend((around.z0..around.z1).map(|z| (around.x1, z)));
+    ring.extend((around.x0 + 1..=around.x1).rev().map(|x| (x, around.z1)));
+    ring.extend((around.z0 + 1..=around.z1).rev().map(|z| (around.x0, z)));
+    // The newel and its ring in one room on each level.
+    let one_room = |fp: &FloorPlan| {
+        let mut rooms = around.cells().map(|(x, z)| room_in(plan, fp, x, z));
+        let first = rooms.next()?;
+        first.filter(|_| rooms.all(|r| r == first))
+    };
+    one_room(lower)?;
+    one_room(upper)?;
+    let n = ring.len() as i64;
+    let at = |k: i64| ring[k.rem_euclid(n) as usize];
+    let pos = |c: (i32, i32)| ring.iter().position(|&q| q == c).map(|p| p as i64);
+    // Walks round from `start` (the approach) `dir`-wise until the steps climb a story, with
+    // a landing straight ahead of the last.
+    let walk = |start: i64, dir: i64| -> Option<Stair> {
+        let mut st = Stair {
+            from: i,
+            kind: StairKind::Spiral,
+            approach: at(start),
+            steps: Vec::new(),
+            landing: at(start),
+            wall: Dir::North,
+        };
+        for k in 1..=4 * n {
+            st.steps.push(at(start + dir * k));
+            st.landing = at(start + dir * (k + 1));
+            let rises = st.rises();
+            let (h, d) = *rises.last()?;
+            if h == plan.story && d.is_some() {
+                return rises[0].1.is_some().then_some(st);
+            }
+            if h > plan.story {
+                return None;
+            }
+        }
+        None
+    };
+    if let Some(p) = prev {
+        // On from the landing below, the same way round.
+        let land = pos(p.landing)?;
+        let last = pos(*p.steps.last()?)?;
+        let dir = if (last + 1).rem_euclid(n) == land {
+            1
+        } else {
+            -1
+        };
+        return walk(land, dir);
+    }
+    let free = |lvl: usize, c: &(i32, i32)| !reserved[lvl].contains(c) && !keeps[lvl].contains(c);
+    let mut options: Vec<Stair> = Vec::new();
+    for start in 0..n {
+        for dir in [1, -1] {
+            let Some(st) = walk(start, dir) else { continue };
+            let low_ok = std::iter::once(&st.approach)
+                .chain(&st.steps)
+                .all(|c| free(i, c));
+            let up_ok = st
+                .holes(plan.story)
+                .iter()
+                .chain([&st.landing])
+                .all(|c| free(i + 1, c));
+            if low_ok && up_ok {
+                options.push(st);
+            }
+        }
+    }
+    if options.is_empty() {
+        return None;
+    }
+    let k = r.below(options.len() as u64) as usize;
+    Some(options.swap_remove(k))
 }
 
 /// Puts every building's floor at the level that disturbs the ground least: the upper

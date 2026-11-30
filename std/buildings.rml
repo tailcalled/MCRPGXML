@@ -328,7 +328,8 @@ component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 
 }
 
 // A tower: round (or square), its floors one room each unless you give them, climbed by a
-// stair that winds round the walls.
+// spiral stair round a newel post in its middle (round; where a floor's rooms split the
+// middle, or on a square tower, a stair winding round the walls).
 component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spiral",
                 roof: Roof = "cone", floors: int = 3, children: [Floor | Prop] = []) {
     <building shape={shape} radius={radius} stairs={stairs} story={5}>
