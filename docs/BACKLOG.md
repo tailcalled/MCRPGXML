@@ -124,8 +124,9 @@ it came from. Remove items when they're done (the commit message says so).
   the unused side's land becomes scenery.
 
 ## Terrain v6 (left from v5)
-- **Behind Emberwick the mountain reads as a terraced quarry** (user screenshot, 2026-11-30, the
-  bay north of the dead orchard): (1) equal-height ledges following the contour exactly, each a
+- **Behind Emberwick the mountain reads as a terraced quarry** (user screenshot, 2026-11-30,
+  south-east of Emberwick; the user will write up the full list of problems: **don't start
+  terrain v6 until the user approves its mission**): (1) equal-height ledges following the contour exactly, each a
   stone riser with a grass strip and an exposed dirt edge, repeated all the way up; (2) the bay
   is a smooth round bowl; (3) steep bare stone is a perfect 1-block diagonal staircase; (4) the
   flat meadow meets the first riser abruptly (no foot slope, scree, boulders or bushes);
