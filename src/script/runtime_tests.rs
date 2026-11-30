@@ -841,3 +841,47 @@ fn runtime_probe_runs_like_the_smoke_test_expects() {
         "{nbt:?}"
     );
 }
+
+#[test]
+fn an_item_component_with_a_use_handler_runs_it_when_used() {
+    let c = build(&format!(
+        "component lamp() -> Item {{
+    <lantern name=\"Lamp\" on:use={{lit}}/>
+    fn lit() {{ player.tell(\"The lamp flares.\"); }}
+}}
+{}",
+        map(
+            "fn go() { }
+    fn g() { }",
+            "<chest><lamp/><emerald on:use={g}/></chest>"
+        )
+    ));
+    // A plain item can't be recognised in hand: a warning.
+    assert!(
+        warnings(&c)
+            .iter()
+            .any(|w| w.contains("`on:use` on an item works only on an item component's root item")),
+        "{:?}",
+        warnings(&c)
+    );
+    let adv = c
+        .pack
+        .advancements()
+        .find(|(id, _)| id.path == "item/lamp")
+        .map(|(_, a)| a.to_string())
+        .expect("the lamp's advancement");
+    assert!(adv.contains("{rml:{item:\\\"lamp\\\"}}"), "{adv}");
+    // No click box for an item in a chest.
+    assert!(
+        c.report
+            .interactions
+            .iter()
+            .all(|(p, _, _)| !p.contains("lamp"))
+    );
+    let mut s = loaded(&c);
+    s.inventories[0].insert(0, ("lamp(spent)".into(), 1));
+    s.call("m:item/lamp", Some(0));
+    assert!(s.said().iter().any(|l| l == "alex: The lamp flares."));
+    s.run_ticks(1);
+    assert_eq!(s.inventories[0][0], ("lamp".to_string(), 1));
+}

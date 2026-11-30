@@ -250,7 +250,8 @@ impl<'a> Compiler<'a> {
             if n.handlers.is_empty() || super::pickup::is_pickup(n) {
                 continue;
             }
-            // An item's `use` is a right-click with it in hand ([`super::held`]).
+            // An item's `use` is a right-click with it in hand ([`super::held`]), for the root
+            // item of an item component only (its stacks carry the component's identity).
             if matches!(
                 &n.kind,
                 Kind::Vanilla {
@@ -258,6 +259,25 @@ impl<'a> Compiler<'a> {
                     ..
                 }
             ) {
+                let root = self
+                    .tree
+                    .parent
+                    .get(&n.path)
+                    .and_then(|p| self.tree.node(p))
+                    .is_some_and(|p| matches!(p.kind, Kind::Component { .. }));
+                if !root {
+                    for b in n.handlers.iter().filter(|h| h.event == "use") {
+                        self.warn(
+                            b.span,
+                            "`on:use` on an item works only on an item component's root item"
+                                .into(),
+                            Some(
+                                "write the item as a component (`component lamp() { <lantern on:use={f}/> fn f() {...} }`): its stacks are what a right-click is recognised by"
+                                    .into(),
+                            ),
+                        );
+                    }
+                }
                 continue;
             }
             let mut clicks = Vec::new();
