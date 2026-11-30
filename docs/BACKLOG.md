@@ -92,6 +92,12 @@ it came from. Remove items when they're done (the commit message says so).
   Underdelve's tests as they are.
 
 ## Terrain v6 (left from v5)
+- **User review of terrain v5 (2026-11-30):** (a) treeline logs were hidden by turning exposed
+  trunk blocks into leaves, not fixed: place each crown around its trunk so the trunk sits deep
+  inside the leaves, and undo the log-to-leaf swap; (b) the entry cliff: the user would rather
+  push it back into the mountain face (v5's wandering foot and ledges are acceptable for now);
+  (c) a flat dirt plane south of the exit mouth; (d) the shallows are sand while the rest of the
+  shore is gravel: match the surrounding shore. The seams are gone (confirmed).
 - **Behind Emberwick the mountain reads as a terraced quarry** (user screenshot, 2026-11-30,
   south-east of Emberwick; the user will write up the full list of problems: **don't start
   terrain v6 until the user approves its mission**): (1) equal-height ledges following the contour exactly, each a
