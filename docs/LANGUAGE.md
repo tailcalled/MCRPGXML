@@ -1166,3 +1166,8 @@ pickup items and spawner slots are decided at runtime (at the death, the click, 
 decides at runtime; SCRIPT.md "Where reactive `{% if %}` works". What is left is in BACKLOG.md,
 "Reactive sinks".)
 
+2026-12-01, randomness per event (user): markup stays purely compile-time (only reads of runtime
+state are deferred; randomness never is). Item `chance` is removed (it equals `{% if chance(p) %}`);
+per-spawn variety is written in runtime code (`on:spawn`). `<drop chance>` is the one documented
+exception (rolled at each death).
+

@@ -200,12 +200,22 @@ kind** saying how its changes are observed, and a reactive value watches the uni
   the land; terrain v7 left it so: its bridge leaves from the road). Under v7's rule only
   its bridge's start needs the stack's height: a bridge (or steps) that climbs from the
   road's natural level to the stack's top. Not done in v7: it needs a climbing bridge.
-- **Road styles**: the road is always `palette.path` (between two areas, each one's for its
-  half, 2026-11-30: `approach=` was removed for that rule). A road that is more than a block
-  (a boardwalk on posts over the marsh, a cliff path) has no way to be written yet; the
-  lamplighter's `path="boardwalk"` (a placeholder property on the Mirefen) is ignored.
-
-## Lamplighter example content
+- **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
+  each area's for its half). Three kinds of customization, each with its own mechanism:
+  1. **material and shape: inherited properties** (style-bundled): width, a border block, the
+     block mix (`path_mix`, see the road-system item), straightness/winding, slabs or not;
+  2. **things along the road: a repeating child**, e.g. `<along every={12} side="both"><lamppost/>
+     </along>` in an area: ordinary elements, placed, faced and grounded by the normal machinery;
+  3. **structure: a road kind with its own build** (a boardwalk on posts, a plank bridge, a
+     causeway): a road style names a component whose `build` is called per stretch of road
+     (`road={boardwalk}`); the terrain asks it for its deck height and footprint (as `causeway`
+     builds its embankment today).
+  The lamplighter's `path="boardwalk"` (a placeholder property on the Mirefen) stays until 3 exists.
+- **The Mirefen isn't wet where it matters** (user, 2026-12-01): the wetland's pools come from
+  noise, the road corridor is held dry, and nothing guarantees water round an islet, so the road
+  never crosses water and the wisp trail's islet is a small hill. A marsh is wet round its road
+  (crossed on a boardwalk, road style kind 3, or short causeways between pools); an islet keeps a
+  ring of shallow water a few blocks wide. After road styles. Maps shouldn't become boring.
 - **Lighting a shrine must be obvious** (user: the soul-lantern → lantern change is barely
   noticeable, the lanterns are out of sight): braziers or campfires round the plaza going from cold
   to lit, light, a flame burst. **The gloom lifting must be seen:** the murk tangles are before the
