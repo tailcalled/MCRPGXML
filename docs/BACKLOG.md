@@ -34,6 +34,11 @@ it came from. Remove items when they're done (the commit message says so).
   (CHECKER.md, "`share` is required").
 
 ## Structures
+- From structures v4: the spiral stairwell has no railing and floors can be open on up to 6 of
+  the 8 cells round the newel (players can fall); round towers whose floors are split across the
+  middle (the lighthouse's upper floors) still fall back to a wall flight or ladder; gnarled
+  trees may now read low and bush-like (user to judge in game); ridge chimneys on cone roofs
+  untested.
 - From structures v2's report: no dormers; the `hall` vs `hill` near-miss (STRUCTURES.md open
   question 2).
 - From v2.1: the render colour table gives cobblestone, stone bricks and polished andesite
