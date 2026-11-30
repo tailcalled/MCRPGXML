@@ -20,6 +20,13 @@ fn script_probe_builds_cleanly() {
     );
     let c = compile(&checked, 42).unwrap_or_else(|d| panic!("{d:?}"));
     assert!(c.diagnostics.is_empty(), "{:?}", c.diagnostics);
-    assert_eq!(c.report.handlers.len(), 1, "the lever");
+    // The lever (and the quest journal's right-click, from std/quests.rml).
+    let placed = c
+        .report
+        .handlers
+        .iter()
+        .filter(|h| !h.element.to_string().contains("quest_journal"))
+        .count();
+    assert_eq!(placed, 1, "the lever");
     assert_eq!(c.report.interactions.len(), 1);
 }
