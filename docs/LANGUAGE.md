@@ -1092,3 +1092,19 @@ placed like a loose prop.
   put them there (docs/SCRIPT.md, "Bound items", with its limits).
 - **Item names** use `item_name` (§3): not italic, like a vanilla item's name; no choice is
   offered (renaming in an anvil isn't something a map needs).
+
+2026-11-30, static follow-ups (user):
+- `pub static` members are reachable through the type name too (`quest_journal.open()`), not
+  only through an instance.
+- `static when` exists. `for x in list { when ... }` stays a member form (it only generates
+  members, at compile time); there is no `static for` (its main use iterates `children`, which
+  needs an instance).
+- `{% %}` isn't "compile time by definition" any more: an `{% if %}` reading runtime state is
+  reactive (blocks, entities, and inside `<text>`, where it shows the branch that holds when
+  the text is displayed). `{% pick %}` is always drawn at compile time (by analogy with
+  structures: a runtime draw would flicker). An audit lists every place `{% if %}` can appear
+  and whether a runtime condition works there (error where it can't).
+- A usable item instance's id includes the inherited properties it reads, not only its params.
+- Item components' `state` stays per component instance and shared by the party (not per
+  stack): counterintuitive but consistent; say so plainly in the docs.
+
