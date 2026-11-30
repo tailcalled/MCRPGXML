@@ -80,7 +80,7 @@ pub enum Fixed {
     EntityAttr,
     /// A child of an entity that isn't equipment, a drop or a trade.
     EntityPart,
-    /// A block's own settings (`count`, `loot`...).
+    /// A block's own settings (`loot`, `locked`).
     Block,
     /// A native element's setting (layout, `<spawner respawn>`, `<drop chance>`...).
     Native,
@@ -362,7 +362,7 @@ pub fn table() -> Vec<Row> {
             w.attr(Entity, "health").unwrap_or(Sink::Whole),
         ),
         row(
-            "a block's own settings (`count`, `loot`, `locked`)",
+            "a block's own settings (`loot`, `locked`)",
             w.attr(Block, "loot").unwrap_or(Sink::Whole),
         ),
         row(

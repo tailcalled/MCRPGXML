@@ -448,7 +448,7 @@ they land), nor are inherited properties.
 | an item given by a script, or an item component's own markup | fixed: **error** |
 | a villager's `<trade>`s | fixed: **error** |
 | an entity's other settings (`health`, `ai`, `effects`, `tick`...) | fixed: **error** |
-| a block's own settings (`count`, `loot`, `locked`) | fixed: **error** |
+| a block's own settings (`loot`, `locked`) | fixed: **error** |
 | a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...) | fixed: **error** |
 
 (The table is tested against `places::table()`; adding a place means declaring its sink there.)

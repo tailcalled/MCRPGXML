@@ -131,7 +131,7 @@ component workshop(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
     <room weight={weight} {..rest}>
         <cauldron at="wall"/>
         <crafting_table at="wall"/>
-        <barrel at="corner" count={1~3}/>
+        {% for i in 0..1~3 %}<barrel at="corner"/>{% endfor %}
         {children}
     </room>
 }

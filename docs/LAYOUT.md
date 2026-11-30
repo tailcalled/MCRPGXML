@@ -399,8 +399,7 @@ In order: the ground and every road; each area's `biome` (filled over its footpr
 outline in the marker's colour around each placeholder that reserves space; then the leaves,
 each turned as layout turned it ("Facing"):
 
-- vanilla blocks (block states as written, then turned; `count={n}`: layout made n items of the
-  block, the copies at `<path>/copy=2`...). Containers get their item children (vanilla items
+- vanilla blocks (block states as written, then turned). Containers get their item children (vanilla items
   with `count`, `name` and `<lore>`; item components as their root item, with the use's
   `count`; at most the container's slots, counts clamped to 1..64; an item with `chance`
   below 1 was kept or left out by expansion, keyed by its path); signs get an empty waxed sign;
@@ -472,7 +471,8 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 
 ## Limits (v0)
 
-- `approach` and `path` are ignored (the terrain's limits: docs/TERRAIN.md). `underground`
+- The road between two areas is each one's `palette.path` for its half; there are no other road
+  styles (the terrain's limits: docs/TERRAIN.md). `underground`
   puts everything on the road (docs/TERRAIN.md, "Underground").
 - Things turn only in quarter steps (beside a diagonal road they stand a little askew). A
   thing facing a spot keeps the turn decided before its container's second pass, so it may

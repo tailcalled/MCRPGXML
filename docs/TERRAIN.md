@@ -189,7 +189,8 @@ road crosses on, its edges broken here and there; what's inside is anchored alon
 
 **Ambience** comes from inherited properties of the areas: `biome`, `roughness` (0 smooth to 1
 rugged, default 0.3), `edge` (`forest`, `cliffs` or `sea`, default `forest`; set per area, e.g.
-mountains for the map and `forest` around a marsh), `palette.path` (the road's block) and, for
+mountains for the map and `forest` around a marsh), `palette.path` (the road's block; on the connecting road between two areas, each area's for
+its half, switching at the middle over a few dithered blocks) and, for
 bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (supports).
 
 ## How it works
@@ -670,7 +671,9 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
   a little askew to it. The forest or mountains between two stretches that come back are only
   as wide as the layout's 10-block gap allows (a band, not a mountain range) unless the source
   leaves more.
-- The road is a 3-wide strip of `palette.path` with shoulders; `approach` and `path` are ignored.
+- The road is a 3-wide strip of `palette.path` with shoulders (between two areas, each one's
+  for its half); there are no other road styles (a boardwalk, a cliff path), and the
+  lamplighter's `path="boardwalk"` property is ignored.
 - Biomes switch at 4-block resolution with a dithered, wandering border; the `trees` property is
   ignored (density comes from the biome).
 - Sites are rigid units chosen by the rules in "How it works" §1; a large placeholder container

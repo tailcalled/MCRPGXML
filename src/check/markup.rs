@@ -905,7 +905,7 @@ impl<'a> Checker<'a> {
             self.text_place = outer;
             // Any other value reading runtime state directly, in a place written once (once).
             if let (Some(Sink::Fixed(f)), AttrValue::Expr(e)) = (sink, &a.value)
-                && self.diags.len() == before
+                && self.diags[before..].iter().all(|d| !d.is_error())
                 && let Some(reads) = self.runtime_read(sc, e)
             {
                 self.error(places::fixed(f, &what, e.span, &reads));
@@ -1309,6 +1309,10 @@ impl<'a> Checker<'a> {
                     .insert(a.id, AttrTarget::Param(name.to_string()));
                 self.check_attr_value(sc, a, &p.ty);
                 let comp = self.env.comp(sig);
+                if let Some(n) = super::not_yet::lookup(comp, name) {
+                    self.error(super::not_yet::warning(n, a.name.span));
+                }
+                let comp = self.env.comp(sig);
                 let native = comp.origin != Origin::User;
                 let owner = comp.name.clone();
                 if native
@@ -1381,6 +1385,9 @@ impl<'a> Checker<'a> {
                     .attrs
                     .insert(a.id, AttrTarget::Forwarded(name.to_string()));
                 self.check_attr_value(sc, a, &p.ty);
+                if let Some(n) = self.forwards_not_yet(sig, name) {
+                    self.error(super::not_yet::warning(n, a.name.span));
+                }
                 return;
             }
             if let Some((_, why)) = fwd.refused.iter().find(|(n, _)| n == name) {

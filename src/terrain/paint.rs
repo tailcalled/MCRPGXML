@@ -124,6 +124,28 @@ fn trees_of(biome: &str) -> (usize, f32) {
     }
 }
 
+/// How far (as a fraction of the connecting road) the switch between two areas' road blocks
+/// is dithered round the middle.
+const ROAD_DITHER: f32 = 0.2;
+
+/// Whose `palette.path` a road column takes (an index into `areas`): its own area's; on the
+/// connecting road between two areas, each area's for its half, the switch at the middle
+/// dithered over a few blocks.
+pub fn road_area(s: &Shaped, i: usize) -> u8 {
+    let (x, z) = s.surface.xz(i);
+    road_half(s.area_blend.v[i], s.seed, x, z)
+}
+
+/// [`road_area`] for a column at `(x, z)` with its blend (`a`, `b`, `t`: `t` from 0 at the
+/// end of `a` to 1 at the start of `b`).
+fn road_half((a, b, t): (u8, u8, f32), seed: u64, x: i32, z: i32) -> u8 {
+    if a == b {
+        return a;
+    }
+    let jitter = (noise::unit(noise::sub(seed, "road_half"), x, z) - 0.5) * ROAD_DITHER;
+    if t + jitter >= 0.5 { b } else { a }
+}
+
 /// The biome a column gets: its area's, blended toward the next one along the route.
 pub fn biome_at(s: &Shaped, i: usize) -> &str {
     let (a, b, t) = s.area_blend.v[i];
@@ -294,7 +316,7 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             b.stone
         };
         let (surface, under) = if s.road.v[i] == 1 && s.deck.v[i] == NO_WATER {
-            let (a, _, _) = s.area_blend.v[i];
+            let a = road_area(s, i);
             let rb = road_blocks
                 .get(a as usize)
                 .copied()
@@ -476,7 +498,7 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             }
         }
         if s.road.v[i] == 1 && s.slab.v[i] {
-            let (a, _, _) = s.area_blend.v[i];
+            let a = road_area(s, i);
             let sl = road_blocks
                 .get(a as usize)
                 .copied()
@@ -718,7 +740,7 @@ fn carve(
             BlockId::AIR,
         )?;
         let floor = if c.road {
-            let (a, _, _) = s.area_blend.v[i];
+            let a = road_area(s, i);
             let (top, slab) = road_blocks
                 .get(a as usize)
                 .copied()
@@ -1153,4 +1175,29 @@ pub fn biomes(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::road_half;
+
+    /// The connecting road between two areas: each area's block for its half, switching at
+    /// the middle (dithered only within `ROAD_DITHER` of it); inside an area, its own.
+    #[test]
+    fn each_area_paves_its_half_of_the_connecting_road() {
+        for x in -20..20 {
+            for z in -3..3 {
+                assert_eq!(road_half((2, 2, 0.0), 7, x, z), 2);
+                assert_eq!(road_half((0, 1, 0.0), 7, x, z), 0);
+                assert_eq!(road_half((0, 1, 0.35), 7, x, z), 0);
+                assert_eq!(road_half((0, 1, 0.65), 7, x, z), 1);
+                assert_eq!(road_half((0, 1, 1.0), 7, x, z), 1);
+            }
+        }
+        // At the middle both show, column by column, the same way each time.
+        let mid: Vec<u8> = (0..64).map(|x| road_half((0, 1, 0.5), 7, x, 0)).collect();
+        assert!(mid.contains(&0) && mid.contains(&1), "{mid:?}");
+        let again: Vec<u8> = (0..64).map(|x| road_half((0, 1, 0.5), 7, x, 0)).collect();
+        assert_eq!(mid, again);
+    }
 }

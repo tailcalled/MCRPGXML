@@ -322,19 +322,21 @@ built-ins.
   (`<wishing_well depth={weight}/>`) is a read; an undefined component has no params to lint.
   Tests: `check::unread_tests` (including that all of `std/` is clean).
 - **The param audit** (`param_audit_tests`, a unit test): every param the prelude declares for
-  a native element or vanilla signature (`<room door>`, `<block count>`), and every placement
+  a native element or vanilla signature (`<room door>`, `<item chance>`), and every placement
   property, must be read by the compiler while building every example and every
   `tests/maps/*.rml` probe on real terrain. Under `cfg(test)`, `Instance::attr` (the one way
   layout, realize, items, entities, spawners and terrain read an attribute) and
   `Instance::slot_in` (a child filling a native's param with `slot=`) record
   (element, attribute) per thread; normal builds don't record. `children` counts as read
   (layout and realize walk the tree); the fixed attributes (`ref id slot style layout on:`)
-  aren't params. A param known to be unread is listed in the test's `ALLOWED` with why and a
-  BACKLOG item; an entry that becomes read, or is no longer declared, fails the test, so the
-  list can't rot. A param read only on a branch no map takes needs a probe that takes it:
+  aren't params. A param known to be unread is listed in `check::not_yet::NOT_YET` with why and
+  a BACKLOG item; writing one is a warning at each use ("`locked` isn't implemented yet; it has
+  no effect", the note naming the BACKLOG item; also where a `..rest` forwards it), and the test
+  allows exactly those. An entry that becomes read, or is no longer declared, fails the test,
+  so the list can't rot. A param read only on a branch no map takes needs a probe that takes it:
   `tests/maps/param_probe.rml` holds such uses (`<ridge>`, every equipment slot, `<map
-  difficulty>`, a block's `count`). Allowed today: a block's `locked` and `loot`, and the
-  `approach` placement (BACKLOG).
+  difficulty>`). Not implemented today: a block's `locked` and `loot` (BACKLOG, "Locked and
+  looted containers").
 
 ## Not checked yet
 

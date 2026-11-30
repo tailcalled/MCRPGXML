@@ -14,35 +14,17 @@
 //! `id`, `slot`, `style`, `layout`, `on:*`) aren't params: the checker handles them (and
 //! `native_layouts` already ties `layout=` to the layouts each element implements). Nothing
 //! else is exempt: a param the checker or expansion consumes would have to be listed in
-//! [`ALLOWED`] with the reason.
+//! [`NOT_YET`] with the reason.
 //!
-//! [`ALLOWED`] lists params known to be unread, each with why and the BACKLOG item. An entry
-//! that has since become read fails the test too, so the list can't rot. A param read only
+//! Params known to be unread are the checker's [`NOT_YET`] list (each with why and the
+//! BACKLOG item; writing one is a warning at the use). An entry that has since become read
+//! fails the test too, so the list can't rot. A param read only
 //! on a branch no map takes is a missing probe: add a use of it to a probe map instead.
 
 use std::collections::BTreeSet;
 
 use crate::check::Origin;
-
-/// Built-in params that no compiler code reads yet: (element, param, why). Placements are
-/// listed under `placement`.
-const ALLOWED: &[(&str, &str, &str)] = &[
-    (
-        "block",
-        "locked",
-        "a locked container needs its lock written (minecraft-tech.md §15.6) together with `Prop.lock()`/`unlock()` at runtime, or Oswin's chest could never open (BACKLOG, \"Locked and looted containers\")",
-    ),
-    (
-        "block",
-        "loot",
-        "`loot=\"marsh_trinkets\"` names loot the map would define; the language has no loot tables yet (BACKLOG, \"Locked and looted containers\")",
-    ),
-    (
-        "placement",
-        "approach",
-        "styling the road into an area (`approach=\"boardwalk\"`, LANGUAGE.md §8) waits on road styles in the terrain (docs/TERRAIN.md: \"`approach` and `path` are ignored\"; BACKLOG, Terrain)",
-    ),
-];
+use crate::check::not_yet::NOT_YET;
 
 /// Every map the audit builds, relative to the crate root.
 fn maps() -> Vec<std::path::PathBuf> {
@@ -123,7 +105,7 @@ fn every_built_in_param_is_read() {
             reads.contains(&(el.to_string(), param.to_string()))
         }
     };
-    let allowed: BTreeSet<(&str, &str)> = ALLOWED.iter().map(|(e, p, _)| (*e, *p)).collect();
+    let allowed: BTreeSet<(&str, &str)> = NOT_YET.iter().map(|n| (n.element, n.param)).collect();
     let mut unread = Vec::new();
     for (el, p) in &declared {
         if !is_read(el, p) && !allowed.contains(&(el.as_str(), p.as_str())) {
@@ -131,13 +113,14 @@ fn every_built_in_param_is_read() {
         }
     }
     let mut stale = Vec::new();
-    for (el, p, _) in ALLOWED {
+    for n in NOT_YET {
+        let (el, p) = (n.element, n.param);
         if is_read(el, p) {
-            stale.push(format!("<{el}> `{p}` is read now: take it off ALLOWED"));
+            stale.push(format!("<{el}> `{p}` is read now: take it off NOT_YET"));
         }
         if !declared.contains(&(el.to_string(), p.to_string())) {
             stale.push(format!(
-                "<{el}> `{p}` is no longer declared: take it off ALLOWED"
+                "<{el}> `{p}` is no longer declared: take it off NOT_YET"
             ));
         }
     }

@@ -113,7 +113,7 @@ component valve_chamber(valve: int, key: ItemType? = none, children: [Prop | Ent
 component foreman_office() {
     <chamber ref="office" size={11x9} height={5} style={abandoned} on:enter={ambush}>
         <desk at="wall"/>
-        <bookshelf at="wall" count={2}/>
+        {% for i in 0..2 %}<bookshelf at="wall"/>{% endfor %}
         <foreman ref="foreman" at="center" on:defeated={office.unlock_doors}/>
     </chamber>
 

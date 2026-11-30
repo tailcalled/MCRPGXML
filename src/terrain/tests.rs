@@ -1632,6 +1632,46 @@ fn biomes_follow_the_areas() {
     assert_eq!(at(last.0 - 3, last.1), "minecraft:stony_shore");
 }
 
+/// The road between two areas is each area's `palette.path` for its half: the first area's
+/// block up to the middle of the connecting road, the second's after it.
+#[test]
+fn each_area_paves_its_half_of_the_road_between() {
+    let src = r#"component m() { <map title="T">
+        <area length={30} palette.path="cobblestone"><chest/></area>
+        <area length={30} palette.path="mud_bricks"><chest/></area>
+    </map> }"#;
+    let o = run(src, 1).unwrap_or_else(|d| panic!("{d:?}"));
+    let s = o.terrain.shaped();
+    let w = &o.world;
+    // The route's points on the ground (not slabs), with their blend toward the next area.
+    let mut seen = Vec::new();
+    for &(x, z, _) in &s.route {
+        let Some(i) = s.surface.idx(x, z) else {
+            continue;
+        };
+        if s.road.v[i] != 1 || s.slab.v[i] {
+            continue;
+        }
+        let (a, b, t) = s.area_blend.v[i];
+        let id = id_at(w, BlockPos::new(x, s.surface.v[i], z));
+        let want = if a == b || t < 0.35 {
+            ["minecraft:cobblestone", "minecraft:mud_bricks"][a as usize]
+        } else if t > 0.65 {
+            ["minecraft:cobblestone", "minecraft:mud_bricks"][b as usize]
+        } else {
+            continue;
+        };
+        assert_eq!(id, want, "road at ({x}, {z}), blend {:?}", (a, b, t));
+        if a != b {
+            seen.push(t > 0.5);
+        }
+    }
+    assert!(
+        seen.contains(&false) && seen.contains(&true),
+        "both halves of the connecting road: {seen:?}"
+    );
+}
+
 #[test]
 fn terrain_is_deterministic_and_seeded() {
     let a = sample();

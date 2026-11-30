@@ -19,8 +19,6 @@ component param_probe() {
                 <wooden_sword slot="mainhand"/>
                 <shield slot="offhand"/>
             </zombie>
-            // `count` on a block: three of it.
-            <hay_block count={3}/>
         </area>
     </map>
 }
