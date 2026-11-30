@@ -125,6 +125,9 @@ pub struct Shaped {
     pub overhang: Vec<(i32, i32, i32)>,
     /// Site footprints (vegetation keeps off them).
     pub occupied: Grid<bool>,
+    /// Tidal flats (shallows): sand and mud a block under the water or just breaking it,
+    /// seagrass.
+    pub flats: Grid<bool>,
     pub areas: Vec<AreaInfo>,
     pub sites: BTreeMap<Path, SiteGround>,
     /// The route: (x, z, surface in half blocks).
@@ -178,14 +181,34 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     // The ambient land level: the road's level without its local climbs (a lower envelope,
     // smoothed), so a hill the road climbs over still stands above the land around it.
     let ambient = ambient_levels(&route);
+    // Away from the road the level comes from the road's stretch abreast (by x), averaged
+    // over a window as wide as the distance, not from the nearest road point: far from a
+    // winding road the nearest point jumps from one bend to another along lines across the
+    // land, and the land stepped there (play-test of v4: seams of 1 to 3 blocks of bare
+    // rock either side of the road at Emberwick).
+    let mut prefix = vec![0.0f64; ambient.len() + 1];
+    for (k, a) in ambient.iter().enumerate() {
+        prefix[k + 1] = prefix[k] + f64::from(*a);
+    }
+    let abreast = |x: i32, dr: f32| -> Option<f32> {
+        let n = ambient.len() as i32;
+        let first = route.first()?.0;
+        let k = (x - first).clamp(0, n - 1);
+        let r = (0.8 * dr).round() as i32;
+        let (lo, hi) = ((k - r).max(0), (k + r).min(n - 1));
+        let sum = prefix[hi as usize + 1] - prefix[lo as usize];
+        Some((sum / f64::from(hi - lo + 1)) as f32)
+    };
     let k_valley = noise::sub(seed, "valley");
     let mut reference: Vec<f32> = (0..w * d)
         .map(|i| {
             let k = near.v[i];
+            let (x, _) = base.xz(i);
             let a = if k < 0 {
                 LAND as f32
             } else {
-                ambient[k as usize]
+                let at = ambient[k as usize];
+                abreast(x, dr.v[i]).map_or(at, |far| lerp(at, far, smoothstep(4.0, 24.0, dr.v[i])))
             };
             // The land rises gently away from the road, as in a valley.
             let (x, z) = base.xz(i);
@@ -241,12 +264,49 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
     let strip = grid::distance(&inside);
+    // The room that is needed (the road's reach, and room round what stands beside it), as
+    // opposed to the area's width, which is only room to wander: spurs of the mountains may
+    // come down into that.
+    let mut needed = base.like(false);
+    for (i, v) in needed.v.iter_mut().enumerate() {
+        *v = dr.v[i] <= ROAD_REACH;
+    }
+    for st in sites.iter().filter(|s| s.room.is_none()) {
+        let pad = if st.single { 3 } else { SITE_ROOM };
+        for z in st.min.1 - pad..=st.max.1 + pad {
+            for x in st.min.0 - pad..=st.max.0 + pad {
+                needed.set(x, z, true);
+            }
+        }
+    }
+    let to_needed = grid::distance(&needed);
     let k_band = noise::sub(seed, "band");
     let mut band_start = base.like(0.0f32);
     for i in 0..w * d {
         let (x, z) = base.xz(i);
         let n = noise::fbm(k_band, x as f32, z as f32, 50.0, 3) * 0.5 + 0.5;
         band_start.v[i] = BAND_START + BAND_WOBBLE * n;
+    }
+
+    // Spurs: ridges running down from the mountains into the land in front of them, and bays
+    // between them where the meadow runs back into the mountains, so the mountains flow round
+    // a wide valley instead of standing round its edge like the wall of a cut-out (play-test
+    // of v4, Emberwick): where the band (and the mountains' foot) starts moves forward on a
+    // spur and back in a bay. Never into the room that is needed (the road's reach, room
+    // round what stands beside it).
+    let k_spur = noise::sub(seed, "spurs");
+    for i in 0..w * d {
+        let c = edges.v[i][Edge::Cliffs.index()];
+        if c <= 0.0 {
+            continue;
+        }
+        let (x, z) = base.xz(i);
+        let (fx, fz) = (x as f32, z as f32);
+        // Rounded lobes (a ridged noise's sharp crests made knife-edged spurs).
+        let sp = smoothstep(-0.1, 0.6, noise::fbm(k_spur, fx, fz, 55.0, 2));
+        let room = smoothstep(6.0, 18.0, to_needed.v[i]);
+        let reach = 10.0 + 16.0 * (noise::fbm(k_spur ^ 1, fx, fz, 60.0, 2) * 0.5 + 0.5);
+        band_start.v[i] -= c * (reach * sp - 6.0 * (1.0 - sp)) * room;
     }
 
     // --- Areas along the route, for ambience (roughness, edge, biome).
@@ -350,10 +410,18 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             });
         // The same mountains as beyond a cliffs edge, their foot `MOUNTAIN_LEAD` blocks
         // before each mouth (the road climbs into it in a cutting; `cave::cover`).
-        let e =
-            into + super::cave::MOUNTAIN_LEAD as f32 + 6.0 * noise::fbm(k_mtn ^ 9, fx, fz, 40.0, 2);
+        // Away from the road its foot wanders far (spurs and bays: v4's ran straight across
+        // the land, a plain wall); by the road it keeps to the mouths.
+        let spurs = 4.0 + 18.0 * smoothstep(8.0, 45.0, dr.v[i]);
+        let e = into
+            + super::cave::MOUNTAIN_LEAD as f32
+            + 6.0 * noise::fbm(k_mtn ^ 9, fx, fz, 40.0, 2)
+            + spurs * noise::fbm(k_mtn ^ 11, fx, fz, 28.0, 3);
         if e > -8.0 {
-            let t = r + coast * mountain(e, fx, fz, k_mtn, k_hill);
+            // Rising over twice the distance the edge's mountains do (v4's rose at once from
+            // a straight foot: a plain, sheer wall at the entry), in ledges.
+            let m = ledged(mountain(0.6 * e, fx, fz, k_mtn, k_hill), fx, fz, k_mtn);
+            let t = r + coast * m;
             // It fades out far from the road (into the scenery beyond it).
             let near_road = 1.0 - smoothstep(60.0, 110.0, dr.v[i]);
             over(
@@ -361,7 +429,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                 &mut wgt,
                 i,
                 t,
-                smoothstep(-8.0, 6.0, e) * near_road,
+                smoothstep(-8.0, 10.0, e) * near_road,
             );
         }
     }
@@ -489,7 +557,10 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         })
         .collect();
     let mut along = smooth_line(&along, 5);
-    // Inside a mountain the road keeps one level, between the levels at its mouths.
+    // Inside a mountain the road is level where something stands on it (a gallery, the hall,
+    // a shrine: rigid pieces) and through its mouths, and slopes gently in the natural cave
+    // between them, from the land's level at one mouth to the land's level at the other (v4
+    // kept one level all through; play-test: natural stretches of cave slope).
     let mut k = 0;
     while k < along.len() {
         if !under_k[k] {
@@ -500,18 +571,28 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         while k < along.len() && under_k[k] {
             k += 1;
         }
-        // ...and through its mouths: what stands at a mouth (a portal, its forecourt) is level
-        // with the road through it, so the road climbs before it, not under it.
+        // Through its mouths: what stands at a mouth (a portal, its forecourt) is level with
+        // the road through it, so the road climbs before it, not under it.
         let (a, b) = (
             a.saturating_sub(MOUTH_LEVEL),
             (k + MOUTH_LEVEL).min(along.len()),
         );
-        let before = along[a.saturating_sub(1)];
-        let after = along[b.min(along.len() - 1)];
-        let level = ((before + after) / 2.0).max(SEA_LEVEL as f32 + 2.0);
-        for v in &mut along[a..b] {
-            *v = level;
-        }
+        let floor = SEA_LEVEL as f32 + 2.0;
+        let before = along[a.saturating_sub(1)].max(floor).round();
+        let after = along[b.min(along.len() - 1)].max(floor).round();
+        let pieces: Vec<(i32, i32)> = sites
+            .iter()
+            .filter(|st| st.room.is_some())
+            .filter_map(|st| {
+                // Standing on the road (not beside it, like the hall's side chambers).
+                let c = (st.min.0 + st.max.0) / 2;
+                let rk = route.iter().position(|r| r.0 == c)?;
+                let on = (st.min.1 - 1..=st.max.1 + 1).contains(&route[rk].1);
+                (on && rk > a && rk < b).then_some((st.min.0, st.max.0))
+            })
+            .collect();
+        let levels = underground_levels(&route[a..b], before, after, &pieces, seed);
+        along[a..b].copy_from_slice(&levels);
     }
     // Where it crosses a river, the road keeps high enough for a block of air between the
     // deck and water at the sea's level (a river meeting the sea can't run lower).
@@ -643,11 +724,13 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     super::cave::enforce(&caves, &mut hi);
     // Over shallows only the road itself stays up: beside it the water comes right to the
     // causeway's stones (what stands there builds them down to the bed).
+    let mut flats_at = base.like(false);
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Flats) {
         for_near(&base, lf, 26, |i, x, z| {
             if road.v[i] == 1 || flats_out(lf, &dr, i, x, z) > 0.0 {
                 return;
             }
+            flats_at.v[i] = true;
             hi.v[i] = hi.v[i].min(flats_bed(lf, x, z).round() as i32);
             plan.v[i] = plan.v[i].max(SEA_LEVEL);
             plan_kind.v[i] = WaterKind::Sea;
@@ -701,17 +784,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     }
 
     // --- Water.
-    let wild = Grid {
-        x0,
-        z0,
-        w,
-        d,
-        v: (0..w * d)
-            .map(|i| strip.v[i] > band_start.v[i] + RING[edge_at(i).index()])
-            .collect(),
-    };
     let (mut water, mut water_kind, mut fall) =
-        super::water::fill(&mut hi, &plan, &plan_kind, &road, &deck, &wild);
+        super::water::fill(&mut hi, &plan, &plan_kind, &road, &deck);
 
     // --- Invisible barriers wherever a player could still get out.
     let barrier = barriers(
@@ -756,6 +830,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         caves,
         overhang,
         occupied,
+        flats: flats_at,
         areas: sk.areas.clone(),
         sites: site_grounds,
         route,
@@ -775,6 +850,105 @@ fn mountain(e: f32, fx: f32, fz: f32, k_mtn: u64, k_hill: u64) -> f32 {
     let u = (e.max(0.0) / 70.0).min(1.0);
     let rise = smoothstep(-4.0, 18.0, e) * (1.0 - (1.0 - u) * (1.0 - u));
     foot + rise * (16.0 + 44.0 * crest)
+}
+
+/// The road's levels through an underground stretch (`route`, its mouths' level stretches
+/// included at both ends): level at `before` through the first mouth and at `after` through
+/// the last, level over each piece standing on it (`pieces`: x ranges; pieces less than
+/// [`CAVE_JOIN`] apart share a level), and sloping in between, at most a block in
+/// [`CAVE_SLOPE`]. The pieces' levels go from `before` to `after` in proportion to the
+/// natural cave before them, as far as the slope allows.
+fn underground_levels(
+    route: &[(i32, i32, i32)],
+    before: f32,
+    after: f32,
+    pieces: &[(i32, i32)],
+    seed: u64,
+) -> Vec<f32> {
+    let n = route.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let x0 = route[0].0;
+    let m = MOUTH_LEVEL as i32;
+    // Level spans along the road (indices), joined where they nearly touch.
+    let mut spans: Vec<(i32, i32)> = vec![(0, m - 1)];
+    let mut ps: Vec<(i32, i32)> = pieces
+        .iter()
+        .map(|&(lo, hi)| ((lo - x0 - 1).max(0), (hi - x0 + 1).min(n as i32 - 1)))
+        .collect();
+    ps.sort();
+    ps.push((n as i32 - m, n as i32 - 1));
+    for p in ps {
+        let last = spans.last_mut().unwrap();
+        if p.0 <= last.1 + CAVE_JOIN {
+            last.1 = last.1.max(p.1);
+        } else {
+            spans.push(p);
+        }
+    }
+    // Each span's level: by the cave before it, from `before` to `after`, then kept within
+    // the slope of each gap (forward, then back from the far end).
+    let gaps: Vec<i32> = spans.windows(2).map(|w| w[1].0 - w[0].1).collect();
+    let total: i32 = gaps.iter().sum::<i32>().max(1);
+    let mut lv: Vec<f32> = Vec::with_capacity(spans.len());
+    let mut run = 0;
+    for (j, _) in spans.iter().enumerate() {
+        if j > 0 {
+            run += gaps[j - 1];
+        }
+        lv.push((before + (after - before) * run as f32 / total as f32).round());
+    }
+    let last = lv.len() - 1;
+    lv[0] = before;
+    lv[last] = after;
+    let step = |g: i32| (g as f32 / CAVE_SLOPE).floor();
+    for j in 1..=last {
+        let d = step(gaps[j - 1]);
+        lv[j] = lv[j].clamp(lv[j - 1] - d, lv[j - 1] + d);
+    }
+    for j in (0..last).rev() {
+        let d = step(gaps[j]);
+        lv[j] = lv[j].clamp(lv[j + 1] - d, lv[j + 1] + d);
+    }
+    let mut out = vec![0.0; n];
+    for (j, &(lo, hi)) in spans.iter().enumerate() {
+        for v in &mut out[lo as usize..=hi as usize] {
+            *v = lv[j];
+        }
+        if j > 0 {
+            let plo = spans[j - 1].1;
+            let g = (lo - plo) as f32;
+            // A long stretch of cave doesn't run straight: it rises over a hump or dips
+            // through a hollow on the way (up to 3 blocks), as far as the slope allows.
+            let room = ((g as i32) as f32 / CAVE_SLOPE - (lv[j] - lv[j - 1]).abs()) / 2.0;
+            let hump = (g / 16.0).floor().min(3.0).min(room.floor()).max(0.0);
+            let up = noise::hash(seed ^ 0xc4e, route[plo as usize].0, j as i32).is_multiple_of(2);
+            let hump = if up { hump } else { -hump };
+            for k in plo + 1..lo {
+                let t = (k - plo) as f32 / g;
+                let bow = 4.0 * t * (1.0 - t);
+                out[k as usize] = lv[j - 1] + (lv[j] - lv[j - 1]) * t + hump * bow;
+            }
+        }
+    }
+    out
+}
+
+/// Pieces on an underground road closer than this (blocks) share one level.
+const CAVE_JOIN: i32 = 4;
+/// The steepest a natural stretch of underground road slopes: a block in this many.
+const CAVE_SLOPE: f32 = 4.0;
+
+/// A mountainside in ledges: its height `v` (above the land) gathered into steps 4 to 6
+/// blocks apart, steep between and shelving on top (where grass and scree settle), more so
+/// higher up; never on the foothills.
+fn ledged(v: f32, fx: f32, fz: f32, k: u64) -> f32 {
+    let l = 5.0 + 1.0 * noise::fbm(k ^ 21, fx, fz, 40.0, 2);
+    let q = v / l + 0.5 * noise::fbm(k ^ 23, fx, fz, 25.0, 2);
+    let stepped = (q.floor() + smoothstep(0.5, 1.0, q - q.floor())) * l;
+    let shift = stepped - (v / l) * l + (v / l - q) * l;
+    lerp(v, v + shift, 0.6 * smoothstep(6.0, 14.0, v))
 }
 
 /// How much of a mountain's height stands at `to_sea` blocks from the sea: none at the shore
@@ -1848,7 +2022,9 @@ pub(super) fn level_sites(
         };
         // A building stands at the upper quartile (its plinth steps down the rest of the
         // slope); everything else at the median.
-        let pick = if s.contact == Contact::Building {
+        let pick = if s.contact == Contact::Building
+            || (s.contact == Contact::Footed && on_road.is_empty())
+        {
             under[under.len() * 3 / 4]
         } else {
             median
@@ -1866,7 +2042,9 @@ pub(super) fn level_sites(
             },
         );
         // A building meets the ground as it is (its foundation, its steps): nothing moves.
-        if (s.single && floor == median) || (s.contact == Contact::Building && wet == NO_WATER) {
+        // So does a build standing on footings.
+        let meets = matches!(s.contact, Contact::Building | Contact::Footed);
+        if (s.single && floor == median) || (meets && wet == NO_WATER) {
             continue;
         }
         // Paving is eased toward its level, never flattened: it follows the ground gently.

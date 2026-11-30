@@ -345,14 +345,14 @@ Native because they'd be painful in RML; each reads the build's palette and weat
 
 | call | does |
 |---|---|
-| `box.set(x, y, z, block, facing: "west")` | `facing` turns it (`north`... `up`, `down`, or `x`/`y`/`z` for logs; ignored by blocks that don't turn); other forms of a material come from `stairs(...)`, `slab(...)`, `wall_of(...)` |
+| `box.set(x, y, z, block, facing: "west", waterlogged: true)` | `facing` turns it (`north`... `up`, `down`, or `x`/`y`/`z` for logs; ignored by blocks that don't turn); `waterlogged` fills a block that can hold water (stairs, slabs, fences, bars) with it, for blocks under a build's own water (the cistern's steps: `waterlogged: flooded`, so they're wet while flooded and dry once drained); other forms of a material come from `stairs(...)`, `slab(...)`, `wall_of(...)` |
 | `box.fill(x0, y0, z0, x1, y1, z1, block)` | a weathered box |
 | `box.wall(x0, z0, x1, z1, y, height, block)` | a weathered wall run |
 | `box.roof(shape, x0, z0, x1, z1, y)` | a roof of `palette.roof` over the rectangle (eaves included), lowest course at `y` |
 | `box.door(x, y, z, facing)` | a two-block door in the palette's wood |
 | `box.window(x, y, z)` | `palette.glass` |
 | `box.sign(x, y, z, text, wall: false)` | a sign (standing, or on the wall behind it) readable from the front, the text wrapped to fit (a long one on wall signs above) |
-| `box.footing(x, y, z, block)` | the block from `(x, y, z)` down to the ground (through water, to its bed), at realize |
+| `box.footing(x, y, z, block)` | the block from `(x, y, z)` down to the ground (through water, to its bed), at realize. A build with a footing under every column it stands on (std's `well`, the causeway) meets the ground itself: nothing is levelled under it (docs/TERRAIN.md, "Ground contact") |
 | `box.pave(x, z, block)` | the ground's top block at column `(x, z)` becomes `block`, at realize, wherever the ground is: paving that follows a slope (`square`, `plaza`); a build of nothing but paving is eased into the ground, not levelled (docs/TERRAIN.md, "Ground contact") |
 | `box.at(mark)` | a box at an attachment's mark (above); `box.size`, `box.height`, `box.round` read its mark (the build's own box: 1 x 1, 4, false) |
 

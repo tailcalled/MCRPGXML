@@ -240,6 +240,252 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     underground_holds(&o);
     village_keeps_its_ground(&o);
     causeway_holds(&o);
+    side_chambers_have_corridors(&o);
+    cave_road_slopes(&o);
+    no_seams(&o);
+    no_walls(&o);
+    logs_inside_crowns(&o);
+}
+
+/// No generated walls: no ridge one or two columns wide standing two or more above both
+/// sides (a wall along a land edge), and no shore column standing two or more above the
+/// water beside it with lower land behind it (a wall round the water). Barriers are invisible
+/// blocks only (play-test of v4: a 2-high stone wall round the water near Gull's Tooth, from
+/// raising the scenery's coasts). The world's raised rim aside.
+fn no_walls(o: &Out) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let rim = 8;
+    let h = |x: i32, z: i32| g.get(x, z).unwrap();
+    let wet = |x: i32, z: i32| s.water.get(x, z).is_some_and(|w| w != shape::NO_WATER);
+    let (mut shore, mut walled, mut ridges) = (0usize, Vec::new(), Vec::new());
+    for z in g.z0 + rim..g.z0 + g.d as i32 - rim {
+        for x in g.x0 + rim..g.x0 + g.w as i32 - rim {
+            if wet(x, z) || s.road.get(x, z) != Some(0) || s.occupied.get(x, z) == Some(true) {
+                continue;
+            }
+            let c = h(x, z);
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if wet(x + dx, z + dz) {
+                    shore += 1;
+                    let level = s.water.get(x + dx, z + dz).unwrap();
+                    let (bx, bz) = (x - dx, z - dz);
+                    if c >= level + 2 && !wet(bx, bz) && h(bx, bz) < c {
+                        walled.push((x, z));
+                    }
+                }
+            }
+            // One or two wide, two above both sides (not on the rough mountain over an
+            // underground stretch, nor on a sea stack's ledged faces).
+            let stack = o.forms.iter().any(|(p, lo, hi)| {
+                p.ends_with("/sea_stack")
+                    && (lo.0 - 12..=hi.0 + 12).contains(&x)
+                    && (lo.1 - 12..=hi.1 + 12).contains(&z)
+            });
+            if s.caves.mountain_x(x) || stack {
+                continue;
+            }
+            for (dx, dz) in [(1, 0), (0, 1)] {
+                for width in 1..=2 {
+                    let after = (x + dx * width, z + dz * width);
+                    let top = (0..width).map(|k| h(x + dx * k, z + dz * k)).min().unwrap();
+                    if top >= h(x - dx, z - dz) + 2 && top >= h(after.0, after.1) + 2 {
+                        ridges.push((x, z));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "walls: {} of {shore} shore columns stand 2 over the water with lower land behind, {} ridge columns",
+        walled.len(),
+        ridges.len()
+    );
+    assert!(
+        walled.len() * 50 <= shore,
+        "{} of {shore} shore columns wall the water in, e.g. {:?}",
+        walled.len(),
+        &walled[..walled.len().min(8)]
+    );
+    assert!(
+        ridges.len() <= 20,
+        "{} columns are walls (a narrow ridge two above both sides), e.g. {:?}",
+        ridges.len(),
+        &ridges[..ridges.len().min(8)]
+    );
+}
+
+/// No seams in the land: no straight line of 2+ block steps in otherwise gentle land (a
+/// step much steeper than the land either side of it) (play-test of v4: across the road either side of Emberwick, steps of 1 to 3 blocks of
+/// bare rock where the land's level came from the nearest road point, which jumps from one
+/// bend of a winding road to another far from it). Counted per line across x and along z;
+/// the mountains over underground stretches (their mouths' cliffs) and the world's raised rim
+/// aside.
+fn no_seams(o: &Out) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let rim = 8;
+    let (x0, x1) = (g.x0 + rim, g.x0 + g.w as i32 - 1 - rim);
+    let (z0, z1) = (g.z0 + rim, g.z0 + g.d as i32 - 1 - rim);
+    let h = |x: i32, z: i32| g.get(x, z).unwrap();
+    let dry = |x: i32, z: i32| {
+        s.water.get(x, z) == Some(shape::NO_WATER)
+            && s.water.get(x + 1, z) == Some(shape::NO_WATER)
+            && s.water.get(x, z + 1) == Some(shape::NO_WATER)
+    };
+    // A step of 2 or more between a and b, much steeper than the land either side of it.
+    let seam = |o: i32, a: i32, b: i32, c: i32| {
+        let step = (b - a).abs();
+        step >= 2 && 2 * step - (a - o).abs() - (c - b).abs() >= 3
+    };
+    let mut worst = (0, String::new());
+    for x in x0..x1 {
+        if s.caves.mountain_x(x) || s.caves.mountain_x(x + 1) {
+            continue;
+        }
+        let n = (z0 + 1..z1)
+            .filter(|&z| {
+                dry(x, z)
+                    && seam(h(x - 1, z), h(x, z), h(x + 1, z), h(x + 2, z))
+                    && (h(x, z + 1) - h(x, z - 1)).abs() <= 1
+            })
+            .count();
+        if n > worst.0 {
+            worst = (n, format!("across x {x}|{}", x + 1));
+        }
+    }
+    for z in z0..z1 {
+        let xs: Vec<i32> = (x0 + 1..x1)
+            .filter(|&x| {
+                !s.caves.mountain_x(x)
+                    && dry(x, z)
+                    && seam(h(x, z - 1), h(x, z), h(x, z + 1), h(x, z + 2))
+                    && (h(x + 1, z) - h(x - 1, z)).abs() <= 1
+            })
+            .collect();
+        if xs.len() > worst.0 {
+            worst = (xs.len(), format!("along z {z}|{} (x {xs:?})", z + 1));
+        }
+    }
+    eprintln!("the worst seam: {} columns {}", worst.0, worst.1);
+    assert!(
+        worst.0 <= 20,
+        "a seam: {} columns step 2 or more {} where the land along it is smooth",
+        worst.0,
+        worst.1
+    );
+}
+
+/// The Underdelve's road slopes in its natural stretches of cave and is level where something
+/// stands on it (the hall, the shrine): play-test of v4, where it kept one level all through.
+fn cave_road_slopes(o: &Out) {
+    let s = o.terrain.shaped();
+    let &(a, b) = s.caves.stretches.first().expect("the Underdelve");
+    let inside: Vec<i32> = s
+        .route
+        .iter()
+        .filter(|r| (a..=b).contains(&r.0))
+        .map(|r| r.2)
+        .collect();
+    let (lo, hi) = (inside.iter().min().unwrap(), inside.iter().max().unwrap());
+    assert!(
+        hi - lo >= 4,
+        "the road inside keeps within {} half blocks",
+        hi - lo
+    );
+    for end in ["/hall_floor", "/wayshrine"] {
+        let (_, g) = s
+            .sites
+            .iter()
+            .find(|(p, _)| p.to_string().contains(end) && (a..=b).contains(&p_x(p, s)))
+            .unwrap_or_else(|| panic!("{end} inside"));
+        let under: Vec<i32> = s
+            .route
+            .iter()
+            .filter(|r| (g.min.0..=g.max.0).contains(&r.0))
+            .map(|r| r.2)
+            .collect();
+        assert!(
+            under.iter().all(|&v| v == under[0]),
+            "the road under {end} isn't level: {under:?}"
+        );
+    }
+}
+
+/// A site's middle x.
+fn p_x(p: &Path, s: &shape::Shaped) -> i32 {
+    let g = &s.sites[p];
+    (g.min.0 + g.max.0) / 2
+}
+
+/// The Underdelve's side chambers stand at the ends of their side paths: the walk from the
+/// hall to each goes along a corridor of carved rock at least 7 blocks long (play-test of v4:
+/// the chambers stood right against the hall), never a shortcut.
+fn side_chambers_have_corridors(o: &Out) {
+    let s = o.terrain.shaped();
+    let caves = &s.caves;
+    let find = |name: &str| -> Vec<&SiteGround> {
+        s.sites
+            .iter()
+            .filter(|(p, _)| p.to_string().contains(name))
+            .map(|(_, g)| g)
+            .collect()
+    };
+    let hall = find("/hall_floor");
+    assert_eq!(hall.len(), 1, "the hall's floor");
+    let hall = hall[0];
+    let mut chambers: Vec<&SiteGround> = find("/valve_chamber");
+    chambers.extend(find("/foreman_office"));
+    // A chamber may be several sites (the building, its contents): one footprint per chamber.
+    chambers.retain(|g| g.max.0 - g.min.0 >= 6 && g.max.1 - g.min.1 >= 6);
+    chambers.sort_by_key(|g| (g.min, g.max));
+    chambers.dedup_by_key(|g| (g.min, g.max));
+    assert!(
+        chambers.len() >= 4,
+        "four side chambers, found {}",
+        chambers.len()
+    );
+    // Carved distance from the hall (a flood over carved columns, 4-connected).
+    let mut dist = caves.cells.like(i32::MAX);
+    let mut queue = std::collections::VecDeque::new();
+    for z in hall.min.1..=hall.max.1 {
+        for x in hall.min.0..=hall.max.0 {
+            if let Some(i) = dist.idx(x, z) {
+                dist.v[i] = 0;
+                queue.push_back((x, z));
+            }
+        }
+    }
+    let mut guard = 0;
+    while let Some((x, z)) = queue.pop_front() {
+        guard += 1;
+        assert!(guard < 10_000_000, "flood guard");
+        let d = dist.get(x, z).unwrap();
+        for (nx, nz) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+            let Some(j) = dist.idx(nx, nz) else { continue };
+            if dist.v[j] == i32::MAX && caves.cells.v[j].carved() {
+                dist.v[j] = d + 1;
+                queue.push_back((nx, nz));
+            }
+        }
+    }
+    for g in chambers {
+        let near = (g.min.1..=g.max.1)
+            .flat_map(|z| (g.min.0..=g.max.0).map(move |x| (x, z)))
+            .filter_map(|(x, z)| dist.get(x, z))
+            .min()
+            .unwrap();
+        eprintln!(
+            "chamber at {:?}: {near} blocks of corridor from the hall",
+            g.min
+        );
+        assert!(
+            (7..i32::MAX).contains(&near),
+            "the chamber at {:?} .. {:?} is {near} blocks from the hall, not at the end of a corridor",
+            g.min,
+            g.max
+        );
+    }
 }
 
 /// Gull's Tooth's causeway: the road runs on it a block over the water, walkable (no step
@@ -277,6 +523,32 @@ fn causeway_holds(o: &Out) {
         wet_sides * 4 >= len * 3,
         "water on both sides along {wet_sides} of {len} blocks"
     );
+    // Tidal flats: most of the water over them a block deep (wadeable, the bed showing), and
+    // a few sandbars breaking the surface (play-test of v4: 3 deep, read as open sea).
+    let (mut deep1, mut wet, mut bars, mut grass) = (0, 0, 0, 0);
+    for (i, _) in s.flats.v.iter().enumerate().filter(|(_, f)| **f) {
+        let (x, z) = s.flats.xz(i);
+        if s.water.v[i] == shape::NO_WATER {
+            bars += usize::from(s.surface.v[i] <= SEA_LEVEL + 1 && s.road.v[i] == 0);
+            continue;
+        }
+        wet += 1;
+        deep1 += usize::from(s.water.v[i] - s.surface.v[i] == 1);
+        grass +=
+            usize::from(id_at(&o.world, BlockPos::new(x, s.water.v[i], z)).ends_with("seagrass"));
+    }
+    eprintln!(
+        "flats: {deep1} of {wet} wet columns a block deep, {bars} sandbar columns, {grass} with seagrass"
+    );
+    assert!(
+        deep1 * 4 >= wet * 3,
+        "{deep1} of {wet} flats columns are a block deep"
+    );
+    assert!(
+        bars > 10 && bars * 5 < wet,
+        "{bars} sandbar columns on {wet} of water"
+    );
+    assert!(grass * 10 > wet, "seagrass on {grass} of {wet} columns");
 }
 
 /// Emberwick's village: buildings meet the ground as it is (no pads), the square is paved
@@ -483,15 +755,36 @@ fn underground_holds(o: &Out) {
         .iter()
         .find(|r| r.0 == last + 6)
         .expect("road beyond");
-    let reach = walk::reaches(
-        &o.terrain,
-        &o.world,
-        (o.spawn.x, o.spawn.z),
-        (past.0, past.1),
+    // A grate (iron bars: the lamplighter's sluice grate while the hall is flooded) closes
+    // the way completely; with it gone (drained) the way is open. (Play-test of v4: the grate
+    // stood in the hall and you could walk round it.)
+    let bars: Vec<BlockPos> = caves
+        .cells
+        .v
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.carved())
+        .flat_map(|(i, c)| {
+            let (x, z) = caves.cells.xz(i);
+            (c.floor..=c.top + 1).map(move |y| BlockPos::new(x, y, z))
+        })
+        .filter(|&p| id_at(&o.world, p) == "minecraft:iron_bars")
+        .collect();
+    let reach = |w: &crate::world::World| {
+        walk::reaches(&o.terrain, w, (o.spawn.x, o.spawn.z), (past.0, past.1))
+    };
+    let mut open = o.world.clone();
+    let air = open.block(&crate::world::BlockState::parse("air").unwrap());
+    for &p in &bars {
+        open.set_block(p, air).unwrap();
+    }
+    assert!(
+        bars.is_empty() || !reach(&o.world),
+        "the grate is shut, but the road beyond the mountain can be walked to"
     );
     assert!(
-        reach,
-        "the road beyond the mountain can be walked to from the spawn"
+        reach(&open),
+        "the road beyond the mountain can be walked to from the spawn (the grate open)"
     );
     for &(x_in, x_out) in &caves.stretches {
         // Through each mouth the road's height changes by at most a block per step (the
@@ -534,7 +827,7 @@ fn underground_holds(o: &Out) {
                 continue;
             }
             assert!(
-                walk::reaches(&o.terrain, &o.world, (mx, mz), c),
+                walk::reaches(&o.terrain, &open, (mx, mz), c),
                 "can't walk from the road inside to what stands at {c:?} ({:?} .. {:?})",
                 sg.min,
                 sg.max
@@ -542,6 +835,47 @@ fn underground_holds(o: &Out) {
         }
     }
     no_climbing_the_mountains(o);
+    mouths_in_rock(o);
+}
+
+/// Each mouth is set in the mountain (play-test of v4: the portals stood next to it): over
+/// the portal the rock stands at least 12 above the road, and either side of the forecourt
+/// it comes forward round the mouth, at least 6 above the road 3 blocks out from the face.
+fn mouths_in_rock(o: &Out) {
+    let s = o.terrain.shaped();
+    let at = |x: i32| {
+        *s.route
+            .iter()
+            .find(|r| r.0 == x)
+            .expect("the road at a mouth")
+    };
+    for &(a, b) in &s.caves.stretches {
+        for (xm, dir) in [(a, 1), (b, -1)] {
+            let (_, zm, half) = at(xm);
+            let floor = half.div_euclid(2);
+            let over = (zm - 2..=zm + 2)
+                .map(|z| s.surface.get(xm + dir * 2, z).unwrap())
+                .min()
+                .unwrap();
+            assert!(
+                over >= floor + 12,
+                "the rock over the mouth at x {xm} stands {} above the road",
+                over - floor
+            );
+            let (_, zo, _) = at(xm - 3 * dir);
+            for side in [-1, 1] {
+                let wing = (9..=12)
+                    .map(|l| s.surface.get(xm - 3 * dir, zo + side * l).unwrap())
+                    .max()
+                    .unwrap();
+                assert!(
+                    wing >= floor + 6,
+                    "beside the mouth at x {xm} (side {side}) the rock stands only {} above the road",
+                    wing - floor
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1066,6 +1400,8 @@ component tmap() {
     for seed in 0..3 {
         let o = run(src, seed).unwrap();
         no_way_out(&o);
+        no_walls(&o);
+        no_seams(&o);
         o.terrain.water_is_stable().unwrap();
         let s = o.terrain.shaped();
         // Beyond the sea edge's band, the land is under the sea.
@@ -1079,6 +1415,99 @@ component tmap() {
             "no sea beyond the sea edge at ({x}, {off})"
         );
     }
+}
+
+/// The treeline's trunks stand bare under their crowns, but never show on a crown's outside:
+/// no log beside air with leaves beside it at the same height, or under air with leaves round
+/// it (play-test of v4: logs on the outermost layer of leaves).
+fn logs_inside_crowns(o: &Out) {
+    let s = o.terrain.shaped();
+    let (mut logs, mut shown) = (0, Vec::new());
+    for i in 0..s.wall.v.len() {
+        if s.wall.v[i] == shape::NO_WATER {
+            continue;
+        }
+        let (x, z) = s.surface.xz(i);
+        let g = s.surface.v[i];
+        // (Above its foot: a trunk stands on the ground among the undergrowth.)
+        for y in g + 2..s.wall.v[i] + 16 {
+            let p = BlockPos::new(x, y, z);
+            if !id_at(&o.world, p).ends_with("_log") {
+                continue;
+            }
+            logs += 1;
+            let around: Vec<String> = [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)]
+                .iter()
+                .map(|&(dx, dy, dz)| id_at(&o.world, p.offset(dx, dy, dz)))
+                .collect();
+            let air = around.iter().any(|id| id == "minecraft:air");
+            let leaves = around[..4].iter().any(|id| id.ends_with("_leaves"));
+            if air && leaves {
+                shown.push(((x, y, z), around));
+            }
+        }
+    }
+    eprintln!(
+        "treeline: {} of {logs} logs show on a crown's outside",
+        shown.len()
+    );
+    // (A tree of the forest behind may grow against the treeline: one in a few hundred.)
+    assert!(
+        shown.len() * 200 <= logs,
+        "{} of {logs} treeline logs show on a crown's outside, e.g. {:?}",
+        shown.len(),
+        &shown[..shown.len().min(6)]
+    );
+}
+
+#[test]
+fn a_build_on_footings_meets_the_ground_as_it_is() {
+    // A well (every column on a `box.footing`, as std's) on rough ground: nothing is levelled under it,
+    // and its footings reach down to the ground (play-test of v3/v4: props levelled their
+    // footprint exactly).
+    let src = r#"
+component well() -> Prop {
+    fn build(box: Box) {
+        for x in 0..3 { for z in 0..3 {
+            box.set(x, 0, z, "cobblestone");
+            box.footing(x, -1, z, "cobblestone");
+        } }
+    }
+}
+component tmap() {
+    <map title="T" edge="forest">
+        <area length={50} roughness={1.0}><well side="left"/><well side="right"/></area>
+    </map>
+}
+"#;
+    let o = run(src, 4).unwrap_or_else(|d| panic!("{d:?}"));
+    let s = o.terrain.shaped();
+    let mut n = 0;
+    for (p, g) in s
+        .sites
+        .iter()
+        .filter(|(p, _)| p.to_string().contains("/well"))
+    {
+        n += 1;
+        for z in g.min.1..=g.max.1 {
+            for x in g.min.0..=g.max.0 {
+                let i = s.surface.idx(x, z).unwrap();
+                assert_eq!(
+                    s.surface.v[i], s.natural.v[i],
+                    "{p}: levelled at ({x}, {z})"
+                );
+                // Solid from the footing down to the ground.
+                for y in s.surface.v[i] + 1..g.floor_y - 1 {
+                    let id = id_at(&o.world, BlockPos::new(x, y, z));
+                    assert!(
+                        walk::solid(&id),
+                        "{p}: a gap under it at ({x}, {y}, {z}): {id}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(n, 2, "two wells");
 }
 
 #[test]
@@ -1122,6 +1551,7 @@ component tmap() {
             trunks > 20 && trunks * 20 > low,
             "{trunks} trunks, {low} low leaves"
         );
+        logs_inside_crowns(&o);
         assert!(low > 200, "{low} columns of leaves one above the ground");
         // Separate crowns, not a hedge: between the crowns the canopy dips well under the
         // crowns around it (sky between the trees).
@@ -1173,10 +1603,11 @@ fn fluid(w: &crate::world::World, p: BlockPos) -> Option<(bool, i32, bool)> {
     })
 }
 
-/// Whether flowing water could move into this block (air or a plant it washes away).
+/// Whether flowing water could move into this block (air or a plant it washes away; not one
+/// that holds water itself, seagrass).
 fn floodable(w: &crate::world::World, p: BlockPos) -> bool {
     let id = id_at(w, p);
-    !walk::solid(&id) && id != "minecraft:water"
+    !walk::solid(&id) && id != "minecraft:water" && id != "minecraft:seagrass"
 }
 
 /// Every water block in `o`'s world is already what the game's fluid rules compute

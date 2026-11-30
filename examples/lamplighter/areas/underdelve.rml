@@ -53,9 +53,10 @@ component underdelve() {
             </area>
         </hall>
 
-        <tunnel length={15~20} climb="rising">
-            <wayshrine on:lit={cleanse}/>
-        </tunnel>
+        // Beyond the hall the works give out: the road goes on through natural cave, sloping
+        // as the rock does (the terrain keeps it level only under what stands on it), past
+        // the last shrine and up to the way out.
+        <wayshrine on:lit={cleanse}/>
 
         // The way out, onto the coast.
         <tunnel_mouth exit at="road_exit" style={abandoned}/>

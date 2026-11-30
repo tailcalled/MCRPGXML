@@ -287,8 +287,10 @@ native fn Camera.fly(from: Element, to: Element, over: duration);
 native fn Camera.look_at(at: Element);
 
 // `facing` turns the block ("north"... "up", "down", or "x"/"y"/"z" for logs):
-// `box.set(0, 0, 0, stairs(palette.floor), facing: "west")`.
-native fn Box.set(x: int, y: int, z: int, block: Block, facing: text? = none);
+// `box.set(0, 0, 0, stairs(palette.floor), facing: "west")`. `waterlogged` fills a block that
+// can hold water (stairs, slabs, fences, bars...) with it: under a build's own water, so a
+// flooded basin's steps are under water too (`waterlogged: flooded`); ignored by other blocks.
+native fn Box.set(x: int, y: int, z: int, block: Block, facing: text? = none, waterlogged: bool = false);
 native fn Box.clear(x: int, y: int, z: int);
 native fn Box.mark(name: text, x: int, y: int, z: int);
 native let Box.size: Size;

@@ -45,8 +45,10 @@ component causeway_bed(length: int = 30, surface: Block = "cobblestone", broken:
             for x in 0..5 {
                 let edge = x == 0 || x == 4;
                 if !edge || !chance(broken) {
-                    box.set(x, -1, z, if chance(0.2) { "mossy_cobblestone" } else { surface });
-                    box.footing(x, -2, z, palette.stone);
+                    // The outer stones have settled unevenly: some a block lower.
+                    let y = if edge && chance(0.3) { -2 } else { -1 };
+                    box.set(x, y, z, if chance(0.2) { "mossy_cobblestone" } else { surface });
+                    box.footing(x, y - 1, z, palette.stone);
                 }
             }
             // A stone fallen or set beside it, here and there.

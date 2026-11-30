@@ -460,7 +460,7 @@ component tunnel_mouth(exit: bool = false, children: [Prop | Entity] = []) {
 // A mine gallery: a path `length` long (from front to back) under timber frames (or stone
 // arches), `width` across; what's inside lines it.
 component tunnel(length: int = 20, width: int = 9, supports: text = "timber",
-                 climb: text = "level", children: [Prop | Entity] = []) {
+                 children: [Prop | Entity] = []) {
     <group layout="anchor">{children}</group>
 
     fn build(box: Box) {
@@ -576,8 +576,11 @@ component hall_floor(size: Size = 21x15, height: int = 10, pillars: Size = 2x3,
                     box.set(x, y, 2 + k, palette.wall);
                     box.set(x, y, d - 3 - k, palette.wall);
                 }
-                box.set(x, -2 - k, 2 + k, stairs(palette.wall), facing: "north");
-                box.set(x, -2 - k, d - 3 - k, stairs(palette.wall), facing: "south");
+                // Under the water while flooded (waterlogged), dry once drained.
+                box.set(x, -2 - k, 2 + k, stairs(palette.wall), facing: "north",
+                        waterlogged: flooded);
+                box.set(x, -2 - k, d - 3 - k, stairs(palette.wall), facing: "south",
+                        waterlogged: flooded);
             }
         }
         for i in 0..pillars.w {
@@ -595,11 +598,18 @@ component hall_floor(size: Size = 21x15, height: int = 10, pillars: Size = 2x3,
                 box.set(px + 1, height - 4, pz, "lantern[hanging=true]");
             }
         }
-        // The sluice grate across the far doorway, down while the hall is flooded.
-        if flooded {
-            for x in c - 2..c + 3 {
-                for y in 0..4 {
-                    box.set(x, y, d - 1, palette.post);
+        // A dressed doorway at each end, 5 wide and 5 high, framed out to the width and height
+        // the passages beyond can have (7 and 7), so nothing gets past its sides or over it.
+        // While the hall is flooded the sluice grate fills the far one, bars from wall to wall.
+        for x in c - 4..c + 5 {
+            for y in 0..8 {
+                let open = x > c - 3 && x < c + 3 && y < 5 && !((x == c - 2 || x == c + 2) && y == 4);
+                for z in [0, d - 1] {
+                    if !open {
+                        box.set(x, y, z, if y == 5 && x > c - 4 && x < c + 4 { palette.trim } else { palette.wall });
+                    } else if flooded && z == d - 1 {
+                        box.set(x, y, z, "iron_bars");
+                    }
                 }
             }
         }

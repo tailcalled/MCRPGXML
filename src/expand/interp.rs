@@ -1034,7 +1034,16 @@ impl<'a> Expander<'a> {
                         let Some(facing) = opt(4) else {
                             return Flow::Abort;
                         };
+                        let wet = match arg(5) {
+                            None => false,
+                            Some(a) => match self.run_eval(run, a) {
+                                Some(Value::Bool(b)) => b,
+                                Some(_) => false,
+                                None => return Flow::Abort,
+                            },
+                        };
                         let block = match shaped(&block, facing.as_deref(), None) {
+                            Ok(b) if wet => place.block(waterlogged(&b)),
                             Ok(b) => place.block(b),
                             Err(m) => {
                                 self.error(e.span, m);
@@ -1481,6 +1490,22 @@ pub fn shaped(block: &str, facing: Option<&str>, form: Option<&str>) -> Result<S
         .strip_prefix("minecraft:")
         .map(str::to_string)
         .unwrap_or_else(|| state.to_string()))
+}
+
+/// `block` holding water, if it can (`waterlogged=true`); else as it is.
+fn waterlogged(block: &str) -> String {
+    let Ok(state) = crate::world::BlockState::parse(block) else {
+        return block.to_string();
+    };
+    let can = crate::version::block_states::properties(state.id())
+        .is_some_and(|p| p.iter().any(|(n, _)| *n == "waterlogged"));
+    if !can {
+        return block.to_string();
+    }
+    let s = state.with("waterlogged", "true").to_string();
+    s.strip_prefix("minecraft:")
+        .map(str::to_string)
+        .unwrap_or(s)
 }
 
 /// A value with its runtime reads replaced by their initial values (unchanged if it reads

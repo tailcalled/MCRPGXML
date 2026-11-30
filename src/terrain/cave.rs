@@ -499,6 +499,57 @@ pub fn cover(
             };
         h.v[i] = if n > a - k { m } else { a };
     }
+    mouth_faces(caves, h, route, seed);
+}
+
+/// How high the rock face over a mouth stands above the road (the portal is 7 high).
+const FACE_HEIGHT: f32 = 14.0;
+/// How far either side of a mouth the rock comes forward (the mouth sits in a recess).
+const WINGS: f32 = 6.0;
+
+/// The mountain wraps round and over each mouth (play-test of v4: the portals stood next to
+/// the mountain, not in it): a rock face over the portal, `FACE_HEIGHT` above the road and
+/// climbing on behind it, and wings either side coming forward by up to `WINGS` blocks, so the
+/// portal is set at the back of a recess in the mountain's face; the forecourt in front (5
+/// either side of the road) stays open. It fades out 16 to 32 blocks to the sides into the
+/// mountain around, whatever that is (by the sea, mountains ease down; their mouths don't).
+fn mouth_faces(caves: &Caves, h: &mut Grid<f32>, route: &[(i32, i32, i32)], seed: u64) {
+    let Some(&(x0, _, _)) = route.first() else {
+        return;
+    };
+    let k = noise::sub(seed, "cave-face");
+    let at = |x: i32| route[(x - x0).clamp(0, route.len() as i32 - 1) as usize];
+    for &(a, b) in &caves.stretches {
+        for (xm, dir) in [(a, 1), (b, -1)] {
+            let (_, zm, half) = at(xm);
+            let floor = half.div_euclid(2) as f32;
+            for z in zm - 36..=zm + 36 {
+                // (Behind it only as far as the stretch goes: not out past the other mouth.)
+                for dx in -(WINGS as i32) - 3..=40.min(b - a) {
+                    let x = xm + dir * dx;
+                    let Some(i) = h.idx(x, z) else { continue };
+                    let (fx, fz) = (x as f32, z as f32);
+                    // Across from the road (which may wind away from the mouth's line).
+                    let lateral = (z - at(x).1).abs() as f32;
+                    let n = noise::fbm(k, fx, fz, 9.0, 2);
+                    // The face line, in blocks behind the portal's plane: the wings come
+                    // forward, ragged.
+                    let wing = smoothstep(5.5, 14.0, lateral);
+                    let face = -(WINGS + 2.0 * n) * wing;
+                    let s = dx as f32 - face;
+                    if s < -1.0 {
+                        continue;
+                    }
+                    let rough = 2.5 * noise::fbm(k ^ 1, fx, fz, 5.0, 2);
+                    let rise =
+                        (FACE_HEIGHT + rough) * smoothstep(-1.0, 1.5, s) + 0.8 * s.clamp(0.0, 16.0);
+                    let fade = 1.0 - smoothstep(16.0, 32.0, lateral + 5.0 * n);
+                    let t = floor + rise * fade;
+                    h.v[i] = h.v[i].max(t);
+                }
+            }
+        }
+    }
 }
 
 /// Makes sure every carved column has [`COVER`] blocks over its air (after rounding).

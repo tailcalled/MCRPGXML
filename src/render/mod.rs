@@ -242,7 +242,9 @@ pub fn look_views(
     // A cut-away: everything above `cut` left out (to see inside a mountain).
     if let Some(c) = cut {
         hi = c.max(world.min_y() + 1);
-        lo = lo.min(hi - 1);
+        // Deep enough to show the floors of what is carved under a mountain (its tops stand
+        // far above the cut).
+        lo = lo.min(hi - 12);
     }
     let area = BlockBox::new(
         BlockPos::new(x - r, (lo - 4).max(world.min_y()), z - r),
