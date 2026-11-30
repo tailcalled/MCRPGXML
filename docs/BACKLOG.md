@@ -62,6 +62,17 @@ it came from. Remove items when they're done (the commit message says so).
 - **Village streets use the main road system** (user, 2026-11-30): the same profile, slope rules,
   half-step slabs and paving, narrower by default; a village's streets are a small road graph
   inside a node. Do it with the road graph.
+  Today there are two systems: the main road is painted by the terrain (`terrain/paint.rs`: wide,
+  plain `palette.path`, slabs on half steps); offshoots (village streets, side paths) are
+  `Thing::Paving` from `structure/paving.rs` (1-2 wide, on the ground as it is, no slabs, and an
+  18% mix of other blocks). Unify them: one road system, width by kind.
+- **Hard-coded block mixes move into palettes** (user, 2026-11-30): the paving's "a little
+  variety" table (`structure/paving.rs`: packed mud gets mud/moss/coarse dirt, gravel gets
+  cobblestone/coarse dirt...) becomes `palette.path_mix: [Block]` (plus a share, ~18% default)
+  set by std's styles, so a style says it (`marsh_trail`) or turns it off (`[]`); applies to
+  the unified road system, main road included. Sweep the Rust code for other block-choice tables
+  a style should control (e.g. road half-step slab choice in `terrain/paint.rs`, stone mixes)
+  and move them into palette properties with std defaults.
 - **`layout="hub"`** (user idea, 2026-11-30; after turns, which it builds on). **Build it as a
   general road graph** (areas with any number of exits, joined by connecting roads; terrain,
   barriers and the self-intersection check working on the graph), not a hub special case, so the
