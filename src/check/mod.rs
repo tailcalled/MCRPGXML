@@ -115,6 +115,10 @@ pub struct FileTables {
     /// of an optional (`by.health`), a call with an `x?` argument (`heal(by?, 4)`), and every
     /// link of a chain after one of those. The chain's outermost node gives the optional.
     pub guarded: BTreeSet<NodeId>,
+    /// For each component declared in this file, the properties its source reads by name
+    /// (`gloom`, `palette.wall`): in its markup, members and handlers. A usable item's id
+    /// includes their values (docs/SCRIPT.md, "Using items").
+    pub prop_reads: BTreeMap<CompId, BTreeSet<PropId>>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -193,6 +197,9 @@ pub enum NameRef {
     RecordsAll(CompId),
     /// A member of a placeholder.
     Placeholder,
+    /// A component type named before one of its `pub static` members: `quest_journal` in
+    /// `quest_journal.open()` (LANGUAGE.md §5, "Static members").
+    Type(CompId),
 }
 
 #[derive(Clone, PartialEq, Debug)]

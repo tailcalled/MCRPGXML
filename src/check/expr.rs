@@ -401,6 +401,7 @@ impl<'a> Checker<'a> {
                         }
                         Member::When(w) => {
                             let mut fsc = Scope::new(Some(c), file, false);
+                            fsc.in_static = static_ctx(m, "static when");
                             fsc.player_none = Some(flow::WHEN_NO_PLAYER.to_string());
                             fsc.ret = Some(Ty::Unit);
                             self.check_cond(&mut fsc, &w.cond);
@@ -1625,6 +1626,13 @@ impl<'a> Checker<'a> {
         );
     }
 
+    /// Component `c` (declared in `file`) reads property `p` by name.
+    fn note_prop(&mut self, file: FileId, c: CompId, p: PropId) {
+        if self.env.comp(c).file == file {
+            self.tab(file).prop_reads.entry(c).or_default().insert(p);
+        }
+    }
+
     fn record(&mut self, file: FileId, node: Option<ast::NodeId>, r: NameRef) {
         if let Some(n) = node {
             self.tab(file).names.insert(n, r);
@@ -1714,7 +1722,12 @@ impl<'a> Checker<'a> {
             }
         }
         match self.lookup_decl(file, n, |d| !matches!(d, DeclRef::Enum(_))) {
-            Ok(Some(d)) => return self.decl_value(file, d, id.span, node),
+            Ok(Some(d)) => {
+                if let (DeclRef::Prop(p), Some(c)) = (d, sc.owner) {
+                    self.note_prop(file, c, p);
+                }
+                return self.decl_value(file, d, id.span, node);
+            }
             Err(c) => {
                 self.report_ambiguous(id.span, n, &c);
                 return Ty::Error;
@@ -1928,7 +1941,167 @@ impl<'a> Checker<'a> {
         self.env.native_let(n).is_some() || self.env.native_fn(n).is_some()
     }
 
+    /// `base` names a user component type (not a local or a member of the owner):
+    /// `quest_journal` in `quest_journal.open()`.
+    fn type_name(&self, sc: &Scope, base: &Expr) -> Option<CompId> {
+        let ExprKind::Name(id) = &base.kind else {
+            return None;
+        };
+        let n = id.name.as_str();
+        if sc.lookup(n).is_some() {
+            return None;
+        }
+        if let Some(c) = sc.owner {
+            let comp = self.env.comp(c);
+            if comp.param(n).is_some()
+                || comp.states.contains_key(n)
+                || comp.lets.contains_key(n)
+                || comp.refs.contains_key(n)
+                || comp.fns.contains_key(n)
+            {
+                return None;
+            }
+        }
+        match self.lookup_decl(sc.file, n, |d| matches!(d, DeclRef::Comp(_))) {
+            Ok(Some(DeclRef::Comp(c))) if self.env.comp(c).origin == Origin::User => Some(c),
+            _ => None,
+        }
+    }
+
+    /// `T.m` through a component type's name (LANGUAGE.md §5, "Static members"): a
+    /// `pub static` member of `T`. `None` for `T.all` of a record type (handled as a value).
+    fn type_member(
+        &mut self,
+        sc: &mut Scope,
+        e: &Expr,
+        base: &Expr,
+        c: CompId,
+        m: &Ident,
+    ) -> Option<Ty> {
+        let file = sc.file;
+        let comp = self.env.comp(c).clone();
+        let name = m.name.as_str();
+        if name == "all" && self.is_record_kind(&comp.kind) {
+            return None;
+        }
+        // (is static, is public, type, the member's name ref, what it is)
+        let found = if let Some(f) = comp.fns.get(name) {
+            let r = FnRef::User(c, name.to_string());
+            Some((
+                f.is_static,
+                f.public,
+                Ty::Fn(r.clone()),
+                NameRef::Fn(r),
+                "function",
+            ))
+        } else if let Some(s) = comp.states.get(name) {
+            Some((
+                s.is_static,
+                s.public,
+                s.ty.clone(),
+                NameRef::State(c, name.to_string()),
+                "state",
+            ))
+        } else if let Some(l) = comp.lets.get(name) {
+            Some((
+                l.is_static,
+                l.public,
+                l.ty.clone(),
+                NameRef::Let(c, name.to_string()),
+                "`let`",
+            ))
+        } else if comp.refs.contains_key(name) {
+            Some((false, false, Ty::Error, NameRef::Placeholder, "ref"))
+        } else if comp.param(name).is_some() {
+            Some((false, false, Ty::Error, NameRef::Placeholder, "param"))
+        } else {
+            None
+        };
+        let cname = comp.name.clone();
+        // A record type's other names are reported with the value `T` (its `all`).
+        let has_static = comp.fns.values().any(|f| f.is_static)
+            || comp.states.values().any(|s| s.is_static)
+            || comp.lets.values().any(|l| l.is_static);
+        if found.is_none() && !has_static && self.is_record_kind(&comp.kind) {
+            return None;
+        }
+        self.record(file, Some(base.id), NameRef::Type(c));
+        let Some((is_static, public, t, r, what)) = found else {
+            let mut statics: Vec<String> = comp
+                .fns
+                .iter()
+                .filter(|(_, f)| f.is_static && (f.public || sc.in_test))
+                .map(|(n, _)| n.clone())
+                .chain(
+                    comp.states
+                        .iter()
+                        .filter(|(_, s)| s.is_static && (s.public || sc.in_test))
+                        .map(|(n, _)| n.clone()),
+                )
+                .chain(
+                    comp.lets
+                        .iter()
+                        .filter(|(_, l)| l.is_static && (l.public || sc.in_test))
+                        .map(|(n, _)| n.clone()),
+                )
+                .collect();
+            statics.sort();
+            let mut d = Diagnostic::error(
+                m.span,
+                format!("component `{cname}` has no static member `{name}`"),
+            );
+            if let Some(s) = suggest::did_you_mean(name, statics.iter().map(String::as_str)) {
+                d = d.note(s);
+            }
+            d = if statics.is_empty() {
+                d.note(format!("through the type name `{cname}.x` reaches only `pub static` members, and `{cname}` has none"))
+            } else {
+                d.note(format!(
+                    "its `pub static` members: {}",
+                    suggest::list(&statics, 20)
+                ))
+            };
+            self.error(d);
+            return Some(Ty::Error);
+        };
+        if !is_static {
+            let mut d = Diagnostic::error(
+                m.span,
+                format!("`{name}` belongs to each `{cname}`; reach it through an instance"),
+            )
+            .note(format!("`{cname}.{name}` names the component type, which has one copy of its `static` members only; this {what} has a copy in every placed `{cname}`"));
+            d = if self.is_record_kind(&comp.kind) {
+                d.note(format!("name one placed `{cname}` (`#its_id.{name}`, a ref), or go through every one: `for x in {cname}.all {{ ... x.{name} ... }}`"))
+            } else {
+                d.note(format!(
+                    "name one placed `{cname}` (`#its_id.{name}`, or a ref), or make `{name}` `static`"
+                ))
+            };
+            self.error(d);
+            return Some(Ty::Error);
+        }
+        if !(public || sc.in_test || sc.owner == Some(c)) {
+            self.error(
+                Diagnostic::error(
+                    m.span,
+                    format!("`{name}` is not `pub` in component `{cname}`"),
+                )
+                .note(format!(
+                    "write `pub static` on it to reach it from outside as `{cname}.{name}`"
+                )),
+            );
+            return Some(Ty::Error);
+        }
+        self.record(file, Some(e.id), r);
+        Some(t)
+    }
+
     fn member_expr(&mut self, sc: &mut Scope, e: &'a Expr, base: &'a Expr, m: &Ident) -> Ty {
+        if let Some(c) = self.type_name(sc, base)
+            && let Some(t) = self.type_member(sc, e, base, c, m)
+        {
+            return t;
+        }
         if let Some(path) = static_path(e)
             && !self.is_value_name(sc, &path[0].name)
             && let Some(t) = self.static_member(sc, e, &path)
@@ -2082,6 +2255,9 @@ impl<'a> Checker<'a> {
             match found {
                 Some((p, k)) => {
                     self.record(file, Some(e.id), NameRef::Property(p));
+                    if let Some(c) = sc.owner {
+                        self.note_prop(file, c, p);
+                    }
                     (self.env.props[p.0 as usize].ty.clone(), &path[k..])
                 }
                 None => {
@@ -2147,7 +2323,7 @@ impl<'a> Checker<'a> {
             let shown = self.env.show(bt);
             self.error(
                 Diagnostic::error(m.span, format!("{shown} has no member `{name}`")).note(
-                    "a record type has one member: `all`, every record of that type in the map",
+                    "through its name, a record type has `all` (every record of that type in the map) and its `pub static` members",
                 ),
             );
             return Ty::Error;

@@ -58,7 +58,7 @@ pub(crate) struct Parser<'t, 'd> {
 
 const ITEM_HELP: &str =
     "allowed at the top level: `import`, `component`, `inherit property`, `style`, `enum`, `test`";
-const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `pub state x: T = v;`, `pub let x: T = value;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `for x in list { when ... { } }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`, and `static` (after `pub`) before `fn`, `on`, `state` or `let` for a member of the component type";
+const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `pub state x: T = v;`, `pub let x: T = value;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `for x in list { when ... { } }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`, and `static` (after `pub`) before `fn`, `on`, `when`, `state` or `let` for a member of the component type";
 
 impl<'t, 'd> Parser<'t, 'd> {
     // ---------- token access ----------
@@ -935,17 +935,28 @@ impl<'t, 'd> Parser<'t, 'd> {
             let span = self.bump().span;
             let next = self.word_ahead(0);
             let ok = matches!(next, "fn" | "state" | "let")
-                || (!public && next == "on")
+                || (!public && matches!(next, "on" | "when"))
                 || Policy::from_word(next).is_some();
+            if !public && next == "for" {
+                // No `static for` (user, 2026-11-30): a `for` member's list is usually
+                // `children`, which belongs to an instance.
+                self.error(
+                    Diagnostic::error(self.span(), "there is no `static for`")
+                        .label(span, "`static` here")
+                        .note("a `for` member makes `when` blocks per element of a list known when the map is compiled, usually `children`, which belongs to each placed instance, not to the type")
+                        .note("drop `static` (its `when`s run per instance), or write one `static when` whose value reads the type's static members or `T.all`"),
+                );
+                return Err(Reported);
+            }
             if !ok {
                 let what = if public {
                     "`fn`, `state` or `let` after `pub static`"
                 } else {
-                    "`fn`, `on`, `state` or `let` after `static`"
+                    "`fn`, `on`, `when`, `state` or `let` after `static`"
                 };
                 return Err(self.expected_with(
                     what,
-                    &["`static` goes on functions, handlers, state and `let`s that belong to the component type: `static on join(first: bool) { }`, `pub static fn f() { }`, `static state given: bool = false;` (not on `when`, `for` or `bubble`)"],
+                    &["`static` goes on functions, handlers, state and `let`s that belong to the component type: `static on join(first: bool) { }`, `pub static fn f() { }`, `static state given: bool = false;`, `static when all_done { }` (not on `for` or `bubble`)"],
                 ));
             }
             Some(span)
@@ -1045,8 +1056,10 @@ impl<'t, 'd> Parser<'t, 'd> {
                     body,
                 })))
             }
-            "when" if policy.is_none() && !public && static_kw.is_none() => {
-                Ok(Some(Member::When(self.when_decl()?)))
+            "when" if policy.is_none() && !public => {
+                let mut w = self.when_decl()?;
+                w.static_kw = static_kw;
+                Ok(Some(Member::When(w)))
             }
             "let" if policy.is_none() => {
                 self.bump();
@@ -1129,6 +1142,7 @@ impl<'t, 'd> Parser<'t, 'd> {
         let body = self.block("the `when` body")?;
         Ok(WhenDecl {
             id: self.id(),
+            static_kw: None,
             cond,
             kw,
             span: start.to(body.span),

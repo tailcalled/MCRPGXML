@@ -59,7 +59,13 @@ of that instance. A call or event reaching a static member through any instance 
 one unit (`Compiler::canon`); a broadcast (`start`, `join`) runs a static handler once. A
 static state is one score, initialised once; expansion gives every instance the same initial
 value (computed at the first), and reads of it, inside or through an instance (`#c.total`),
-go to that score.
+go to that score. Through the type name (`note.tally()`, `note.count`; LANGUAGE.md §5) the
+name lowers to the static path (`lower::elem_of`, `NameRef::Type`), so the call or read is the
+same unit or score; a component the map never places has no stand-in instance and no compiled
+static members, so such a use is a warning and the statement is left out. A **`static when`**
+is one check for the type (`static/<component>/when.check`, its last value
+`#static/<component>.when`), lowered from the value expansion computed at the first instance
+(it reads nothing of it).
 
 Every function of every component instance is compiled, even if nothing calls it, so
 `/function <ns>:<instance>/<fn>` always exists (handy for testing by hand). A function taking an
@@ -769,15 +775,24 @@ starts the `use` handlers and schedules `<ns>:sys/items/restore` for the next ti
 a spent copy in either hand of every player for a full one (`item replace`). Nothing runs per
 tick. **Handlers run per instance** (user, 2026-11-30): every instance of the item component
 (placed, in a chest, given by a script: indexed under `<instance>/give/<name>`) whose params
-differ (as the initial world has them; `count` aside) is a distinct item: its stacks carry
-`use:"<id>"` in their `custom_data` (`crate::items::use_id`, a hash of the params, so equal
-instances share it and stack together), and it gets its own advancement (`item/<name>`, then
+differ (as the initial world has them; `count` aside), or whose values of the inherited
+properties its component reads differ (`FileTables::prop_reads`, kept per instance in
+`Instance::read_props`: a charm whose handler reads `bless` is two items in two areas setting
+`bless` differently; a property it never names doesn't matter), is a distinct item: its stacks
+carry `use:"<id>"` in their `custom_data` (`crate::items::use_id`, a hash of those params and
+properties, so equal instances share it and stack together), and it gets its own advancement (`item/<name>`, then
 `item/<name>-2`... in path order of each id's first instance) matching that id, which runs
 that instance's handlers with its params and puts back its stack. An item whose `use` handlers
 are all `static` (std's journal) has no id and one advancement for its type. Lamplighter:
 before and after, one usable item (the journal), 23 advancements; functions 1338 -> 1272
 (the journal's `open` and the quests' `on join` are static now, compiled once instead of per
-quest). A base item with its own use (food, a bow) keeps none of it:
+quest). **State is per instance, not per stack**: an item component's `state` is one score
+per component instance (one per map for `static state`), shared by the party and by every
+stack of that instance: a "charged lantern" with `state charge: int = 3` and `fn burn() {
+charge -= 1; }` counts down one `charge` however many players hold one of its stacks (and
+another `<lantern/>` instance with different params has its own). Stacks can't hold a score,
+and rewriting a stack's data on each use (`item modify`) is per slot, so per-stack counters
+aren't offered. A base item with its own use (food, a bow) keeps none of it:
 the item's `consumable` is ours. [JAR `Item.use` starts from `consumable`; `UseRemainder`,
 `UseCooldown`; minecraft-tech.md §22.] **Needs a client**: that a right-click consumes it
 instantly and fires the advancement, that the swap back doesn't flicker, the cooldown overlay.
@@ -1076,7 +1091,9 @@ console goes on without a choice.
   state shared by all, reached from outside through an instance, `/reload` keeping static
   state, nothing compiled for an unused component, one journal with three quests) and
   per-instance item use (two charms with different params each running their own handler,
-  equal params sharing an id, a static handler one per type, the restore per instance).
+  equal params sharing an id, a static handler one per type, the restore per instance; a
+  property the handler reads splitting the id, one it never reads not), members reached
+  through the type name (`counter.sum()`, `counter.total`), a `static when` compiled once.
   `src/script/text_tests.rs`: `{% for %}`/`{% if %}`/`{% pick %}` inside `<text>` in runtime
   code and in markup (an item name and lore), a runtime `{% if %}` as cases, a hover text with
   a score, clicks split by a `bool` and an enum, a runtime hover reaching chat through a text

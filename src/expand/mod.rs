@@ -272,6 +272,10 @@ pub struct Instance {
     /// that component instance and the param. Runtime code iterates such a param over these
     /// (`for s in children`, docs/SCRIPT.md, "Records at runtime").
     pub placed_from: Option<(Path, String)>,
+    /// For a component instance: the properties its component's source reads by name, with
+    /// their values here (by property name, in declaration order). A usable item's id
+    /// includes them (docs/SCRIPT.md, "Using items").
+    pub read_props: Vec<(String, Value)>,
 }
 
 impl Instance {

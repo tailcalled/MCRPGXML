@@ -1912,15 +1912,112 @@ component m() {{ <map title="m"><area><note/></area></map> }}"#
 }
 
 #[test]
-fn static_goes_on_functions_handlers_state_and_lets_only() {
+fn static_goes_on_functions_handlers_whens_state_and_lets_only() {
     let c =
-        check_src(r#"component m() { <map title="m"/> state x: bool = false; static when x { } }"#);
+        check_src(r#"component m() { <map title="m"/> state x: bool = false; static bubble x; }"#);
     let errs = errors(&c);
     assert!(
         errs.iter()
-            .any(|e| e.contains("`fn`, `on`, `state` or `let` after `static`")),
+            .any(|e| e.contains("`fn`, `on`, `when`, `state` or `let` after `static`")),
         "{errs:?}"
     );
+    one_error(
+        r#"component m(children: [Element]) { <map title="m"/> static for x in children { when true { } } }"#,
+        &[
+            "there is no `static for`",
+            "usually `children`",
+            "drop `static`",
+        ],
+    );
+}
+
+#[test]
+fn a_static_when_reads_only_static_members() {
+    no_errors(
+        r#"component note() {
+    <record/>
+    static state count: int = 0;
+    pub state read: bool = false;
+    static state done: bool = false;
+    static when count >= 3 && !done { done = true; tally(); }
+    static fn tally() { for x in note.all { if x.read { count += 1; } } }
+}
+component m() { <map title="m"><area><note/></area></map> }"#,
+    );
+    one_error(
+        r#"component note() {
+    <record/>
+    pub state read: bool = false;
+    static when read { }
+}
+component m() { <map title="m"><area><note/></area></map> }"#,
+        &[
+            "`static when` can't read `read`, state of each `note`",
+            "static here",
+        ],
+    );
+}
+
+#[test]
+fn pub_static_members_through_the_type_name() {
+    no_errors(
+        r#"component note(n: int = 1) {
+    <record/>
+    pub static state count: int = 0;
+    pub static let twice: int = count * 2;
+    pub static fn tally() { count += 1; }
+}
+component journal() {
+    <book name="J" on:use={open}/>
+    pub static fn open() { }
+}
+component m() {
+    <map title="m"><area><note/></area></map>
+    state x: int = 0;
+    fn f() { note.tally(); x = note.count + note.twice; journal.open(); for y in note.all { } }
+}"#,
+    );
+    let src = |body: &str| {
+        format!(
+            r#"component note(n: int = 1) {{
+    <record><entity:armor_stand ref="item"/></record>
+    pub state read: bool = false;
+    static state hidden: int = 0;
+    pub static fn tally() {{ }}
+    pub fn mark() {{ }}
+}}
+component m() {{ <map title="m"><area><note/></area></map> state x: int = 0; fn f() {{ {body} }} }}"#
+        )
+    };
+    let cases: [(&str, &[&str]); 6] = [
+        (
+            "note.mark();",
+            &[
+                "`mark` belongs to each `note`; reach it through an instance",
+                "for x in note.all",
+            ],
+        ),
+        (
+            "if note.read { }",
+            &["`read` belongs to each `note`; reach it through an instance"],
+        ),
+        ("let i = note.item;", &["`item` belongs to each `note`"]),
+        ("x = note.n;", &["`n` belongs to each `note`"]),
+        (
+            "x = note.hidden;",
+            &["`hidden` is not `pub` in component `note`", "pub static"],
+        ),
+        (
+            "note.talley();",
+            &[
+                "component `note` has no static member `talley`",
+                "did you mean `tally`",
+            ],
+        ),
+    ];
+    for (body, needles) in cases {
+        one_error(&src(body), needles);
+    }
 }
 
 #[test]

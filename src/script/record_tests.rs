@@ -85,7 +85,7 @@ component m() {
         out.contains("the record type `note` has no member `every`"),
         "{out}"
     );
-    assert!(out.contains("a record type has one member: `all`"), "{out}");
+    assert!(out.contains("a record type has `all`"), "{out}");
     // At compile time the map is still being expanded.
     let checked = check_str(
         "component note() { <record/> }

@@ -297,6 +297,7 @@ impl<'a> Expander<'a> {
             children,
             script_items: Vec::new(),
             placed_from: None,
+            read_props: Vec::new(),
         })
     }
 
@@ -427,6 +428,7 @@ impl<'a> Expander<'a> {
             children: Vec::new(),
             script_items: Vec::new(),
             placed_from: None,
+            read_props: Vec::new(),
         }
     }
 
@@ -1100,6 +1102,13 @@ impl<'a> Expander<'a> {
         };
         let tag = comp.name.clone();
         let mut inst = self.leaf(path.clone(), kind, &tag, span, env, &props);
+        if let Some(reads) = self.ck.table(comp.file).prop_reads.get(&c) {
+            inst.read_props = reads
+                .iter()
+                .filter_map(|p| inst.props.get(&PropKey::Decl(*p)))
+                .map(|v| (v.name.clone(), v.value.clone()))
+                .collect();
+        }
         let Some(decl) = decl else {
             return inst;
         };
