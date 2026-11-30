@@ -112,8 +112,7 @@ it came from. Remove items when they're done (the commit message says so).
   (c) a flat dirt plane south of the exit mouth; (d) the shallows are sand while the rest of the
   shore is gravel: match the surrounding shore. The seams are gone (confirmed).
 - **Behind Emberwick the mountain reads as a terraced quarry** (user screenshot, 2026-11-30,
-  south-east of Emberwick; the user will write up the full list of problems: **don't start
-  terrain v6 until the user approves its mission**): (1) equal-height ledges following the contour exactly, each a
+  south-east of Emberwick): (1) equal-height ledges following the contour exactly, each a
   stone riser with a grass strip and an exposed dirt edge, repeated all the way up; (2) the bay
   is a smooth round bowl; (3) steep bare stone is a perfect 1-block diagonal staircase; (4) the
   flat meadow meets the first riser abruptly (no foot slope, scree, boulders or bushes);
@@ -132,8 +131,7 @@ it came from. Remove items when they're done (the commit message says so).
   level, and the edge may only begin 6-20 blocks past it, so all relief is squeezed into a narrow
   band. The user's model: reserve footprints (+ a small margin) and walkable connections like any
   other reservation; elsewhere the natural land, rising toward the mountains gradually from well
-  inside the area, not from a line round everything. **On hold: the user is reviewing the rest of
-  the map and will approve the mission.**
+  inside the area, not from a line round everything. **Mission approved by the user, 2026-11-30.**
   **Experiment (2026-11-30, unmerged branch `worktree-agent-a6c4fc60aab7aab2e`, renders in
   `out/terrain-experiment/`):** without the flat strip target the land between road and mountains
   becomes one continuous hillside (much better), but the `<hill>` carves a stone-walled pit
