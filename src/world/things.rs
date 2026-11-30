@@ -112,8 +112,8 @@ impl ItemStack {
 /// The text on one side of a sign.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SignSide {
-    /// Up to four lines; missing lines are blank.
-    pub lines: Vec<String>,
+    /// Up to four lines (styled text); missing lines are blank.
+    pub lines: Vec<Vec<Rich>>,
     /// Dye colour name (`black` is the default ink).
     pub color: Option<String>,
     pub glowing: bool,
@@ -122,7 +122,15 @@ pub struct SignSide {
 impl SignSide {
     pub fn lines<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> Self {
         SignSide {
-            lines: lines.into_iter().map(|s| s.as_ref().to_string()).collect(),
+            lines: lines.into_iter().map(|s| plain_text(s.as_ref())).collect(),
+            ..SignSide::default()
+        }
+    }
+
+    /// Styled lines.
+    pub fn rich_lines(lines: &[Vec<Rich>]) -> Self {
+        SignSide {
+            lines: lines.to_vec(),
             ..SignSide::default()
         }
     }

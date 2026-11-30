@@ -43,7 +43,7 @@ pub const MAX_STEPS: i32 = 6;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drawn {
     pub blocks: Blocks,
-    pub signs: Vec<(Pos, Vec<String>)>,
+    pub signs: Vec<(Pos, Vec<Vec<crate::syntax::rich::Rich>>)>,
 }
 
 /// Whether the plan stands on stilts over this ground (`ground` gives the stand level of the
@@ -597,7 +597,7 @@ fn draw_body(
         let sign =
             families::wood_form(&style.door, "wall_sign").unwrap_or_else(|| "oak_wall_sign".into());
         b.set(p, format!("{sign}[facing={}]", d.name()));
-        out.signs.push((p, sign_lines(text)));
+        out.signs.push((p, sign_lines_rich(text)));
     }
     // Steps from every outside door down (or a path up) to the ground.
     let skey = key.fork("steps");
@@ -747,6 +747,12 @@ pub fn wrap_sign(text: &str) -> Vec<String> {
         }
     }
     lines
+}
+
+/// Styled sign text in lines that fit a sign (at most [`SIGN_LINES`]), keeping its styles.
+pub fn sign_lines_rich(text: &[crate::syntax::rich::Rich]) -> Vec<Vec<crate::syntax::rich::Rich>> {
+    let lines = sign_lines(&crate::syntax::rich::plain(text));
+    crate::syntax::rich::restyle(&lines, text)
 }
 
 /// A sign's text in lines that fit it (at most [`SIGN_LINES`]).

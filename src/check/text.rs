@@ -28,12 +28,14 @@ pub fn text_element(e: &Expr) -> Option<&ast::Element> {
 }
 
 /// Whether the native `owner`'s param `param` shows text to players and so takes styled text
-/// (item and entity names, chat, titles, the action bar). Every other
+/// (item and entity names, signs, chat, titles, the action bar). Every other
 /// native text param is a bare string in the game.
 pub fn rich_param(owner: &str, param: &str) -> bool {
     matches!(
         (owner, param),
         ("item" | "entity", "name")
+            | ("building", "sign")
+            | ("Box.sign", "text")
             | (
                 "Party.say" | "Party.title" | "Player.actionbar" | "Player.tell",
                 _

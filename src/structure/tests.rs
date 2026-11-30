@@ -247,7 +247,7 @@ fn cottage() -> Plan {
         walls: WallLook::Auto,
         window_look: WindowLook::Plain,
         windows: Vec::new(),
-        sign: Some("The Bell".into()),
+        sign: Some(crate::world::things::plain_text("The Bell")),
         shared: None,
         wings: Vec::new(),
         attached: Vec::new(),
@@ -327,7 +327,7 @@ fn the_shell_stands_on_the_ground_with_its_doors_and_roof() {
     }
     // The sign by the door, with its text.
     assert_eq!(d.signs.len(), 1);
-    assert_eq!(d.signs[0].1, ["The Bell"]);
+    assert_eq!(d.signs[0].1, [crate::world::things::plain_text("The Bell")]);
     // Deterministic.
     assert_eq!(d, shell::draw(&plan, &s, &ground, &key()));
 }

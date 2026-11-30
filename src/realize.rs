@@ -823,7 +823,7 @@ impl Realizer<'_> {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
         }
         for (&pos, lines) in &bx.signs {
-            let side = SignSide::lines(lines);
+            let side = SignSide::rich_lines(lines);
             let be = BlockEntity::Sign {
                 front: side.clone(),
                 back: side,
@@ -897,7 +897,7 @@ impl Realizer<'_> {
         for ((x, y, z), lines) in &drawn.signs {
             let (cx, cz) = p.turn.cell(*x, *z, w0, d0);
             let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
-            let side = SignSide::lines(lines);
+            let side = SignSide::rich_lines(lines);
             let be = BlockEntity::Sign {
                 front: side.clone(),
                 back: side,

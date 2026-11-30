@@ -253,6 +253,9 @@ pub struct FloorPlan {
     pub open_sides: bool,
 }
 
+/// A sign's text: its lines, each styled text.
+pub type SignLines = Vec<Vec<crate::syntax::rich::Rich>>;
+
 /// An attachment's blocks placed at one mark (docs/STRUCTURES.md, "Attachments"), already in
 /// the building's frame. The shell draws them after itself, only where it left nothing.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -260,7 +263,7 @@ pub struct Attached {
     pub blocks: Vec<((i32, i32, i32), String)>,
     /// Columns down to the ground: `(x, z)`, top y, block.
     pub footings: Vec<((i32, i32), i32, String)>,
-    pub signs: Vec<((i32, i32, i32), Vec<String>)>,
+    pub signs: Vec<((i32, i32, i32), SignLines)>,
 }
 
 /// The building's plan (or one wing's).
@@ -288,7 +291,7 @@ pub struct Plan {
     pub walls: WallLook,
     pub window_look: WindowLook,
     pub windows: Vec<Window>,
-    pub sign: Option<String>,
+    pub sign: Option<Vec<crate::syntax::rich::Rich>>,
     /// A wing's side towards the main body: it shares that wall (no eaves, windows or
     /// outside doors there).
     pub shared: Option<Dir>,

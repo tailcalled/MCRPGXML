@@ -595,6 +595,28 @@ pub fn link_component(text: &str, color: &str, command: &str) -> String {
     )
 }
 
+/// [`link_component`] for a styled label: `  [label]` in `color`, the label's own styles on
+/// top, the whole line clickable.
+pub fn rich_link_component(
+    label: &[crate::syntax::rich::Rich],
+    color: &str,
+    command: &str,
+) -> String {
+    use crate::syntax::rich::{Click, Rich, Style};
+    let mut inner = vec![Rich::Text("  [".into())];
+    inner.extend(label.iter().cloned());
+    inner.push(Rich::Text("]".into()));
+    let style = Style {
+        color: crate::syntax::rich::COLORS
+            .iter()
+            .copied()
+            .find(|c| *c == color),
+        click: Some(Click::Run(command.to_string())),
+        ..Style::default()
+    };
+    rich_component(&[Rich::Span(style, inner)])
+}
+
 /// `/trigger <obj> set <value>` as a player types it (for a chat link).
 pub fn trigger_set_typed(obj: &str, value: i32) -> String {
     format!("/trigger {obj} set {value}")

@@ -555,6 +555,45 @@ fn choose_offers_clickable_chat_lines_by_default() {
 }
 
 #[test]
+fn a_styled_option_label_is_a_styled_link_and_a_styled_button() {
+    let chooser = "state picked: int = 0;
+    fn go() {
+        choose {
+            <text><gold>\"Gold\"</gold>\" it is.\"</text> => { picked = 1; },
+        }
+    }";
+    let c = build(&map(chooser, ""));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(2);
+    let link = s
+        .log
+        .iter()
+        .find(|l| l.contains("run_command"))
+        .expect("a link")
+        .clone();
+    assert!(
+        link.contains("{\"text\":\"Gold\",\"color\":\"gold\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/trigger m.choice set "),
+        "{link}"
+    );
+    assert_eq!(
+        s.render(link.split_once("tellraw @s ").unwrap().1),
+        "  [Gold it is.]"
+    );
+    let c = build_with(&map(chooser, ""), Choices::Dialog);
+    let mut s = loaded(&c);
+    fire(&c, &mut s, "use", 0);
+    s.run_ticks(2);
+    let d = dialogs(&s, "alex");
+    assert!(
+        d.iter()
+            .any(|l| l.contains("label:[\"\",{\"text\":\"Gold\",\"color\":\"gold\"},\" it is.\"]")),
+        "{d:?}"
+    );
+}
+
+#[test]
 fn choose_without_a_player_goes_on_at_once() {
     let c = build(&map(
         "state after: int = 0;

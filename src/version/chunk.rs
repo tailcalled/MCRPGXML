@@ -415,7 +415,7 @@ fn block_entity_type(block_id: &str) -> Option<(&'static str, u8)> {
 }
 
 fn sign_side_nbt(side: &SignSide) -> Compound {
-    let mut lines: Vec<Tag> = side.lines.iter().take(4).map(|l| text(l)).collect();
+    let mut lines: Vec<Tag> = side.lines.iter().take(4).map(|l| rich_text(l)).collect();
     lines.resize(4, text(""));
     Compound::new()
         .with("messages", Tag::List(lines))

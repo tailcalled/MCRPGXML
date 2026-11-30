@@ -694,7 +694,11 @@ impl<'a> Compiler<'a> {
     }
 
     /// The content of a `<text>` element (or a style element in it) as pieces of text.
-    fn text_nodes(&mut self, lx: &Lx<'_>, nodes: &[ast::Node]) -> Result<Vec<Piece>, Unsup> {
+    pub(super) fn text_nodes(
+        &mut self,
+        lx: &Lx<'_>,
+        nodes: &[ast::Node],
+    ) -> Result<Vec<Piece>, Unsup> {
         use crate::syntax::rich;
         let mut out = Vec::new();
         for n in nodes {

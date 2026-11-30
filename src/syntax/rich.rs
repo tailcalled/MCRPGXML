@@ -161,6 +161,59 @@ pub fn push(r: &mut Vec<Rich>, more: impl IntoIterator<Item = Rich>) {
     }
 }
 
+/// `lines` (the plain text of `r`, wrapped: whitespace between words may be dropped or
+/// joined) with `r`'s styles put back, character by character.
+pub fn restyle(lines: &[String], r: &[Rich]) -> Vec<Vec<Rich>> {
+    let chars: Vec<(char, Style)> = runs(r, &Style::default())
+        .into_iter()
+        .flat_map(|(t, st)| t.chars().map(move |c| (c, st.clone())).collect::<Vec<_>>())
+        .collect();
+    let mut at = 0;
+    let mut out = Vec::new();
+    for line in lines {
+        let mut l: Vec<Rich> = Vec::new();
+        let mut cur: Option<(String, Style)> = None;
+        for c in line.chars() {
+            // Find this character in the source (skipping whitespace the wrap dropped).
+            let mut st = Style::default();
+            while at < chars.len() {
+                let (sc, s) = &chars[at];
+                at += 1;
+                if *sc == c {
+                    st = s.clone();
+                    break;
+                }
+                if !sc.is_whitespace() {
+                    at -= 1;
+                    break;
+                }
+            }
+            match &mut cur {
+                Some((t, s)) if *s == st => t.push(c),
+                _ => {
+                    if let Some((t, s)) = cur.take() {
+                        l.push(run_of(t, s));
+                    }
+                    cur = Some((c.to_string(), st));
+                }
+            }
+        }
+        if let Some((t, s)) = cur {
+            l.push(run_of(t, s));
+        }
+        out.push(l);
+    }
+    out
+}
+
+fn run_of(t: String, s: Style) -> Rich {
+    if s == Style::default() {
+        Rich::Text(t)
+    } else {
+        Rich::Span(s, vec![Rich::Text(t)])
+    }
+}
+
 /// Every (text, style) run of `r` inside `outer`, in order.
 pub fn runs(r: &[Rich], outer: &Style) -> Vec<(String, Style)> {
     let mut out = Vec::new();
@@ -196,6 +249,26 @@ mod tests {
         assert_eq!(rs[1].1.color, Some("gold"));
         assert!(rs[1].1.bold);
         assert_eq!(rs[2], (" a < b".to_string(), Style::default()));
+    }
+
+    #[test]
+    fn wrapped_lines_keep_their_styles() {
+        let gold = Style::of_tag("gold");
+        let r = vec![
+            Rich::Text("The ".into()),
+            Rich::Span(gold.clone(), vec![Rich::Text("Gold  Bell".into())]),
+        ];
+        let lines = vec!["The Gold".to_string(), "Bell".to_string()];
+        assert_eq!(
+            restyle(&lines, &r),
+            vec![
+                vec![
+                    Rich::Text("The ".into()),
+                    Rich::Span(gold.clone(), vec![Rich::Text("Gold".into())])
+                ],
+                vec![Rich::Span(gold, vec![Rich::Text("Bell".into())])],
+            ]
+        );
     }
 
     #[test]

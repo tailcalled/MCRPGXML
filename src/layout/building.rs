@@ -124,7 +124,7 @@ struct Spec {
     stairs: String,
     walls: WallLook,
     windows: WindowLook,
-    sign: Option<String>,
+    sign: Option<Vec<crate::syntax::rich::Rich>>,
 }
 
 /// The building, or one of its wings.
@@ -314,7 +314,7 @@ fn spec_of(m: &Measurer<'_>, inst: &Instance) -> Spec {
         windows: text("windows")
             .and_then(|w| WindowLook::parse(&w))
             .unwrap_or(WindowLook::Plain),
-        sign: text("sign"),
+        sign: m.attrs.value(inst, "sign").and_then(|v| v.rich()),
     }
 }
 

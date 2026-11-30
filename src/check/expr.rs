@@ -699,6 +699,9 @@ impl<'a> Checker<'a> {
             StmtKind::Choose(opts) => {
                 for o in opts {
                     self.check_interpolations(sc, &o.text);
+                    if let Some(el) = &o.styled {
+                        self.check_text_element(sc, el);
+                    }
                     if let Some(c) = &o.cond {
                         self.check_cond(sc, c);
                     }

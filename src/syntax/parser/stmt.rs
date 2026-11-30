@@ -334,13 +334,32 @@ impl Parser<'_, '_> {
 
     fn choose_option(&mut self) -> PResult<ChooseOption> {
         let start = self.span();
-        if !matches!(self.peek(), Tok::Str(_)) {
-            return Err(self.expected_with(
-                "an option text (a string)",
-                &["options are written `\"text\" => { ... },` or `\"text\" if cond => stmt,`"],
-            ));
-        }
-        let text = self.string("an option text")?;
+        let mut styled = None;
+        let text = if self.at(Punct::Lt) {
+            // A styled label: `<text>...</text> => ...`.
+            let el = self.element()?;
+            if el.name.text() != "text" {
+                self.error(
+                    Diagnostic::error(el.span, "an option text is a string or `<text>...</text>`")
+                        .note("options are written `\"text\" => { ... },` or `<text><b>\"text\"</b></text> => { ... },`"),
+                );
+            }
+            let text = StrLit {
+                raw: false,
+                parts: Vec::new(),
+                span: el.span,
+            };
+            styled = Some(Box::new(el));
+            text
+        } else {
+            if !matches!(self.peek(), Tok::Str(_)) {
+                return Err(self.expected_with(
+                    "an option text (a string)",
+                    &["options are written `\"text\" => { ... },` or `\"text\" if cond => stmt,`"],
+                ));
+            }
+            self.string("an option text")?
+        };
         let cond = if self.eat_word("if") {
             Some(self.expr()?)
         } else {
@@ -361,6 +380,7 @@ impl Parser<'_, '_> {
         };
         Ok(ChooseOption {
             text,
+            styled,
             cond,
             span: start.to(body.span),
             body,
