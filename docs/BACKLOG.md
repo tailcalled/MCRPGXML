@@ -147,6 +147,24 @@ it came from. Remove items when they're done (the commit message says so).
   other reservation; elsewhere the natural land, rising toward the mountains gradually from well
   inside the area, not from a line round everything. **On hold: the user is reviewing the rest of
   the map and will approve the mission.**
+  **Experiment (2026-11-30, unmerged branch `worktree-agent-a6c4fc60aab7aab2e`, renders in
+  `out/terrain-experiment/`):** without the flat strip target the land between road and mountains
+  becomes one continuous hillside (much better), but the `<hill>` carves a stone-walled pit
+  (its absolute top pulls higher ground down) and the slopes are even ramps.
+  **Design notes with the user for the mission:**
+  1. Landforms rise relative to the land around them, without circularity: solve a **base land**
+     without landforms; each landform measures its rise from the base around its footprint (ring
+     median; nested ones in tree order); then road profile and final solve. Fixed passes, no
+     iteration. A landform never pulls higher ground down.
+  2. Two layers: **near terrain** (natural rolling land with its own generated relief around the
+     road's level: low hills, hollows, benches; a real target everywhere) and **far terrain**
+     (mountains, forest, sea). The solver blends only at the seam, so far terrain no longer
+     stretches across the gap. No mountain-specific profile. Reserve only footprints + margins
+     and walkable connections.
+  3. **The barrier is the seam between near and far terrain**, not a height or distance rule; the
+     Underdelve's mountain above ground is far terrain. The climbing test becomes "nothing
+     reachable lies in far terrain".
+  4. Test a site deliberately placed on a slope (plinth depth, cut).
 - Emberwick's valley floor is still a broad, nearly flat meadow inside the spurs; the
   playable strip's width (up to 32 blocks either side) is all open grass.
 - Spurs can bring the barrier ring (invisible) onto a spur's low foot in an open meadow.
