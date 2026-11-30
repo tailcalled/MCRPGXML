@@ -1562,9 +1562,9 @@ fn find_spawn(l: &mut Layout<'_>) {
     }
 }
 
-/// Puts every building's floor where it meets `ground` (the upper quartile of the ground
-/// under its walls, plus a plinth course; `building::settle`): run again once the real ground
-/// is known, since the terrain leaves the ground under buildings as it was.
+/// Puts every building's floor where it meets `ground` (the median of the ground under its
+/// walls; `building::settle`): run again once the real ground is known (the terrain then
+/// digs each building in, `terrain::dig`).
 pub fn settle_buildings(root: &mut Placed<'_>, ground: &dyn Ground) {
     building::settle(root, ground);
 }

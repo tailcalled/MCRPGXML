@@ -520,14 +520,15 @@ fn compile_on(
     let ground: &dyn Ground = match given {
         Some(g) => g,
         None => {
-            terrain = match crate::terrain::build(&layout, &builds, &initial, seed) {
+            let mut t = match crate::terrain::build(&layout, &builds, &initial, seed) {
                 Ok(t) => t,
                 Err(d) => {
                     diags.extend(d);
                     return Err(diags);
                 }
             };
-            terrain.settle(&mut layout);
+            t.settle(&mut layout);
+            terrain = t;
             &terrain
         }
     };

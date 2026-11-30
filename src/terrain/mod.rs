@@ -18,6 +18,7 @@
 //! every loop is bounded. The result implements [`Ground`].
 
 pub mod cave;
+pub mod dig;
 pub mod features;
 pub mod grid;
 pub mod noise;
@@ -224,7 +225,7 @@ impl Terrain {
     /// spawn and the ground's extent with it. Layout placed everything at one stand level;
     /// each rigid piece moves as a whole, and something standing at a mark of a `build`
     /// (`at="hearth"`) moves with that build.
-    pub fn settle(&self, layout: &mut Layout<'_>) {
+    pub fn settle(&mut self, layout: &mut Layout<'_>) {
         let base = layout.base_y;
         // Each unit's shift, by path.
         let mut shifts: Vec<(Path, i32)> = Vec::new();
@@ -257,9 +258,11 @@ impl Terrain {
             .collect();
         let mut k = 0;
         apply(&mut layout.root, &resolved, &mut k, &self.paved);
-        // Buildings meet the real ground themselves (the upper quartile of the ground under
-        // their walls, a plinth stepping down the slope): the terrain left it as it was.
+        // Buildings meet the real ground themselves (the median of the ground under their
+        // walls, a plinth stepping down the slope); the terrain then cuts the high side back
+        // to their floors (`dig`).
         crate::layout::settle_buildings(&mut layout.root, self);
+        dig::dig_in(&mut self.shaped, &layout.root);
         fit_containers(&mut layout.root);
         // Roads at their graded level.
         fn roads(p: &mut Placed<'_>, t: &Terrain) {

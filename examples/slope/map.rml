@@ -1,0 +1,19 @@
+// Slope: houses built on purpose against the flank of a hill, for looking at how buildings
+// meet a slope (terrain v6: they settle at the median of the ground under them and dig in;
+// the uphill side is cut back to the floor, the downhill side shows a foundation).
+// `cargo run -- render examples/slope/map.rml --out out/slope`.
+
+import "std/buildings.rml";
+
+component slope() {
+    <map title="Slope" edge="cliffs">
+        <area length={90} biome="meadow">
+            <spawn side="right"/>
+            <farmhouse side="left"/>
+            <hill rise={14} size={18x16} side="left"/>
+            <cottage side="left"/>
+            <house side="left"/>
+            <cottage side="right"/>
+        </area>
+    </map>
+}

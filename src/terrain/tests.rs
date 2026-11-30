@@ -48,6 +48,8 @@ component tmap() {{
 
 /// A landform's path and footprint (x/z).
 type Form = (String, (i32, i32), (i32, i32));
+/// A building: path, wall columns, floor stand y, door fronts (x/z).
+type Shell = (String, Vec<(i32, i32)>, i32, Vec<(i32, i32)>);
 
 struct Out {
     terrain: Terrain,
@@ -57,6 +59,9 @@ struct Out {
     leaves: Vec<(String, Thing, BlockPos)>,
     /// Landforms: path, footprint min/max (x/z).
     forms: Vec<Form>,
+    /// Buildings: path, the columns under their walls (x/z), the y their floor stands at,
+    /// the column in front of each outside door of the ground floor.
+    shells: Vec<Shell>,
 }
 
 fn run(src: &str, seed: u64) -> Result<Out, Vec<Diagnostic>> {
@@ -78,7 +83,7 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
     let mut layout =
         crate::layout::layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
     assert_eq!(layout.errors(), 0, "{:?}", layout.diagnostics);
-    let terrain = build(&layout, &builds, &initial, seed)?;
+    let mut terrain = build(&layout, &builds, &initial, seed)?;
     terrain.settle(&mut layout);
     let r = crate::realize::realize(&layout, &builds, &initial, &terrain, "m", "t", seed);
     assert!(
@@ -101,13 +106,67 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
             (p.path.to_string(), (p.min.x, p.min.z), (m.x, m.z))
         })
         .collect();
+    let shells = layout
+        .leaves()
+        .into_iter()
+        .filter_map(|p| match &p.thing {
+            Thing::Shell(plan) => Some((
+                p.path.to_string(),
+                body_cells(p, plan),
+                p.min.y + 1,
+                door_fronts(p, plan),
+            )),
+            _ => None,
+        })
+        .collect();
     Ok(Out {
         terrain,
         world: r.world,
         spawn: layout.spawn,
         leaves,
         forms,
+        shells,
     })
+}
+
+/// The world columns in front of a building's ground-floor outside doors.
+fn door_fronts(
+    p: &crate::layout::Placed<'_>,
+    plan: &crate::structure::plan::Plan,
+) -> Vec<(i32, i32)> {
+    let (w0, d0) = plan.size;
+    let mut out = Vec::new();
+    for b in plan.bodies() {
+        if let Some(fp) = b.floors.get(b.cellars) {
+            for d in fp.doors.iter().filter(|d| d.exterior) {
+                let (dx, dz) = d.dir.step();
+                let (cx, cz) = p.turn.cell(d.x + dx, d.z + dz, w0, d0);
+                out.push((p.min.x + cx, p.min.z + cz));
+            }
+        }
+    }
+    out
+}
+
+/// The world columns under a building's walls (its bodies, wings included).
+fn body_cells(
+    p: &crate::layout::Placed<'_>,
+    plan: &crate::structure::plan::Plan,
+) -> Vec<(i32, i32)> {
+    let (w0, d0) = plan.size;
+    plan.bodies()
+        .iter()
+        .flat_map(|b| {
+            b.body
+                .cells()
+                .filter(|&(x, z)| b.in_body(x, z))
+                .collect::<Vec<_>>()
+        })
+        .map(|(x, z)| {
+            let (cx, cz) = p.turn.cell(x, z, w0, d0);
+            (p.min.x + cx, p.min.z + cz)
+        })
+        .collect()
 }
 
 fn sample() -> Out {
@@ -245,6 +304,115 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     no_seams(&o);
     no_walls(&o);
     logs_inside_crowns(&o);
+    hills_stand_out(&o, 8);
+}
+
+/// Near and far terrain meet at the seam (terrain v6): the near land keeps its own gentle
+/// relief right up to it (no even ramp from the road to the mountains: v5's flat floor and
+/// the experiment's single hillside), and the mountains rise past it.
+#[test]
+fn far_terrain_rises_past_the_seam() {
+    let o = sample();
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let cliffs = |i: usize| super::shape::edge_of(&s.edges.v[i]) == features::Edge::Cliffs;
+    let (mut inner, mut seam, mut beyond, mut steps) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for i in 0..g.v.len() {
+        if !cliffs(i) || s.water.v[i] != NO_WATER || s.road.v[i] != 0 || s.mountain.v[i] {
+            continue;
+        }
+        let e = s.strip.v[i] - s.band_start.v[i];
+        let (x, z) = g.xz(i);
+        if (-14.0..-6.0).contains(&e) {
+            inner.push(g.v[i]);
+            for (dx, dz) in [(4, 0), (0, 4)] {
+                if let Some(j) = g.idx(x + dx, z + dz)
+                    && s.strip.v[j] - s.band_start.v[j] < -6.0
+                {
+                    steps.push((g.v[j] - g.v[i]).abs());
+                }
+            }
+        } else if (-2.0..2.0).contains(&e) {
+            seam.push(g.v[i]);
+        } else if (30.0..40.0).contains(&e) {
+            beyond.push(g.v[i]);
+        }
+    }
+    let med = |mut v: Vec<i32>| {
+        v.sort_unstable();
+        v[v.len() / 2]
+    };
+    steps.sort_unstable();
+    // (The steepest tenth is landforms' flanks: the hill, the lake, the river's valley.)
+    let p75 = steps[steps.len() * 3 / 4];
+    let (a, b, c) = (med(inner), med(seam), med(beyond));
+    eprintln!(
+        "near land {a}, at the seam {b}, 30 to 40 past it {c}; near rise over 4 blocks p75 {p75}"
+    );
+    // The near land is gentle: no even ramp up to the mountains across it.
+    assert!(p75 <= 1, "the near land climbs {p75} in 4 blocks (p75)");
+    assert!(b - a <= 4, "the land climbs {} toward the seam", b - a);
+    // Past the seam, the mountains.
+    assert!(
+        c - b >= 8,
+        "30 to 40 past the seam the land stands only {} higher",
+        c - b
+    );
+}
+
+/// Buildings on a slope (`examples/slope`) dig in (terrain v6): each stands at the median of
+/// the ground under its walls, a foundation shows on the low side, and on the high side the
+/// ground is cut back to the floor: nothing stands above the floor slab against its walls, and
+/// the way out of every door leads to the road.
+#[test]
+fn buildings_dig_into_a_slope() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/slope/map.rml");
+    let o = run_checked(&crate::check::check_path(&path), 42).unwrap();
+    let s = o.terrain.shaped();
+    let road = s.route[s.route.len() / 2];
+    let mut sloped = 0;
+    for (p, cells, stand, doors) in &o.shells {
+        let slab = stand - 1;
+        let mut nat: Vec<i32> = cells.iter().map(|&(x, z)| s.natural.at(x, z)).collect();
+        nat.sort_unstable();
+        let (lo, hi) = (nat[0], nat[nat.len() - 1]);
+        let (q1, q3) = (nat[nat.len() / 4], nat[nat.len() * 3 / 4]);
+        eprintln!(
+            "{p}: natural {lo}..{hi} (quartiles {q1}..{q3}), slab {slab}: plinth {} cut {}",
+            slab - lo,
+            hi - slab
+        );
+        if hi - lo >= 3 {
+            sloped += 1;
+        }
+        assert!(
+            (q1..=q3).contains(&slab),
+            "{p}: the floor slab {slab} isn't at the middle of the ground under it ({q1}..{q3})"
+        );
+        // Against the walls the ground is never above the floor slab.
+        let set: std::collections::BTreeSet<(i32, i32)> = cells.iter().copied().collect();
+        for &(x, z) in cells {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let c = (x + dx, z + dz);
+                if !set.contains(&c) {
+                    let g = s.surface.at(c.0, c.1);
+                    assert!(
+                        g <= slab,
+                        "{p}: the ground at {c:?} stands {} over the floor slab",
+                        g - slab
+                    );
+                }
+            }
+        }
+        for &d in doors {
+            assert!(
+                walk::reaches(&o.terrain, &o.world, (road.0, road.1), d),
+                "{p}: the door at {d:?} can't be walked to from the road"
+            );
+        }
+    }
+    assert!(sloped >= 2, "only {sloped} buildings stand on a slope");
 }
 
 /// No generated walls: no ridge one or two columns wide standing two or more above both
@@ -983,59 +1151,22 @@ fn a_forest_map_makes_room_for_an_underground_area() {
     underground_holds(&run(&underground_source("forest"), 2).unwrap_or_else(|d| panic!("{d:?}")));
 }
 
-/// Nobody climbs up the mountains: no place a player can walk to (outside what is placed and
-/// the carved space) stands more than [`MAX_CLIMB`] above the road's level beside it. (The
+/// Nothing reachable lies in far terrain (terrain v6: the barrier is the seam between the near
+/// land and the mountains, forest and sea beyond): no dry place a player can walk to from the
+/// spawn (outside the carved space) is past the seam, nor on the mountain over a tunnel. (The
 /// play-test of the underground work found ways up the mountain around a tunnel mouth and
-/// near the treeline: the underground area's wide playable strip reached up its flanks.)
+/// near the treeline; v5 measured "more than 12 above the road" instead.)
 fn no_climbing_the_mountains(o: &Out) {
-    const MAX_CLIMB: i32 = 12;
     let s = o.terrain.shaped();
-    let mut placed = s.surface.like(false);
-    for sg in s.sites.values() {
-        for z in sg.min.1 - 3..=sg.max.1 + 3 {
-            for x in sg.min.0 - 3..=sg.max.0 + 3 {
-                placed.set(x, z, true);
-            }
-        }
-    }
-    // The road's nearest point (the route may turn any way).
-    let mut labels = s.surface.like(-1i32);
-    for (k, &(x, z, _)) in s.route.iter().enumerate() {
-        labels.set(x, z, k as i32);
-    }
-    let (dist, near) = crate::terrain::grid::distance_labelled(&labels);
-    // The road beside a column: on a road running east (one point per x), the road at its x;
-    // on one that turns, the road abreast (how far along the route the column is).
-    let east = s.route.windows(2).all(|w| w[1].0 == w[0].0 + 1);
-    let _ = &near;
-    let high = |i: usize, y: i32| -> bool {
-        let (x, z) = s.surface.xz(i);
-        let (k, away) = if east {
-            let k = (x - s.route[0].0).clamp(0, s.route.len() as i32 - 1) as usize;
-            (k, (z - s.route[k].1).abs() > 4)
-        } else {
-            let k = (s.along.v[i].round().max(0.0) as usize).min(s.route.len() - 1);
-            (k, dist.v[i] > 4.5)
-        };
-        let road_y = s.route[k].2 / 2 + 1;
-        !placed.v[i] && s.caves.at(i).is_none_or(|c| y > c.top) && away && y > road_y + MAX_CLIMB
+    let far = |i: usize, y: i32| -> bool {
+        let over_tunnel = s.mountain.v[i] && s.strip.v[i] >= 1.0;
+        let past = s.strip.v[i] >= s.band_start.v[i] || over_tunnel;
+        past && s.water.v[i] == NO_WATER && s.caves.at(i).is_none_or(|c| y > c.top)
     };
-    let up = walk::reached(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), high);
-    let mut by_x: std::collections::BTreeMap<i32, (usize, i32, i32)> = Default::default();
-    for &(x, y, z) in &up {
-        let e = by_x
-            .entry(x.div_euclid(20) * 20)
-            .or_insert((0, i32::MIN, 0));
-        e.0 += 1;
-        if y > e.1 {
-            e.1 = y;
-            e.2 = z;
-        }
-    }
-    eprintln!("up the mountains, by x: {by_x:?}");
+    let up = walk::reached(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), far);
     assert!(
         up.is_empty(),
-        "{} places up the mountains a player can walk to, e.g. {:?}",
+        "{} places in far terrain a player can walk to, e.g. {:?}",
         up.len(),
         up.iter()
             .take(8)
@@ -1053,6 +1184,46 @@ fn no_climbing_the_mountains(o: &Out) {
             })
             .collect::<Vec<_>>()
     );
+}
+
+/// Each hill stands about its `rise` above the near land around it (terrain v6: measured from
+/// the base land round its footprint; v5's absolute top stood 1 above Emberwick's land).
+fn hills_stand_out(o: &Out, rise: i32) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let near = |i: usize| s.strip.v[i] < s.band_start.v[i] && s.water.v[i] == NO_WATER;
+    let median = |mut v: Vec<i32>| {
+        v.sort_unstable();
+        v[v.len() / 2]
+    };
+    let mut seen = 0;
+    for (p, lo, hi) in o.forms.iter().filter(|f| f.0.ends_with("/hill")) {
+        if hi.0 - lo.0 < 8 || hi.1 - lo.1 < 8 {
+            continue;
+        }
+        seen += 1;
+        let mut top = Vec::new();
+        let mut ring = Vec::new();
+        for z in lo.1 - 30..=hi.1 + 30 {
+            for x in lo.0 - 30..=hi.0 + 30 {
+                let Some(i) = g.idx(x, z) else { continue };
+                let d = (lo.0 - x).max(x - hi.0).max(lo.1 - z).max(z - hi.1);
+                if d < 0 {
+                    top.push(g.v[i]);
+                } else if (15..30).contains(&d) && near(i) {
+                    ring.push(g.v[i]);
+                }
+            }
+        }
+        let (t, r) = (median(top), median(ring));
+        eprintln!("hill {p}: top {t}, the land 15 to 30 out {r}");
+        assert!(
+            t - r >= rise - 2,
+            "the hill {p} stands only {} above the land around it (rise {rise})",
+            t - r
+        );
+    }
+    assert!(seen > 0, "no hill");
 }
 
 fn no_way_out(o: &Out) {
@@ -1171,8 +1342,16 @@ component tmap() {
     assert!(e[0].notes.iter().any(|n| n.contains("more blocks of road")));
 }
 
-/// Levels one site on a sloping synthetic heightfield.
+/// Levels one site (a small prop: 6 x 6) on a sloping synthetic heightfield.
 fn level_on_slope(seed: u64) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
+    level_on_slope_sized(seed, (26, 21), (31, 26))
+}
+
+fn level_on_slope_sized(
+    seed: u64,
+    min: (i32, i32),
+    max: (i32, i32),
+) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
     let (w, d) = (60usize, 50usize);
     let mut h = Grid::new(0, 0, w, d, 0.0f32);
     for i in 0..w * d {
@@ -1186,8 +1365,8 @@ fn level_on_slope(seed: u64) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
     };
     let site = SiteIn {
         path: Path(vec!["s".into()]),
-        min: (24, 20),
-        max: (33, 27),
+        min,
+        max,
         single: false,
         room: None,
         contact: Contact::Level,
@@ -1205,6 +1384,27 @@ fn level_on_slope(seed: u64) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
         seed,
     );
     (before, h, sg[&site.path], site)
+}
+
+/// A wide stand-in beside the road (a thicket, a patch) isn't levelled flat (terrain v6): the
+/// ground under it is only eased toward its level, so it still follows the slope.
+#[test]
+fn a_wide_stand_in_is_eased_not_levelled() {
+    let (before, after, sg, site) = level_on_slope_sized(5, (20, 18), (35, 29));
+    let flat = (sg.floor_y - 1) as f32;
+    let (mut level, mut n, mut moved) = (0, 0, 0.0f32);
+    for z in site.min.1..=site.max.1 {
+        for x in site.min.0..=site.max.0 {
+            n += 1;
+            if (after.at(x, z) - flat).abs() < 0.5 {
+                level += 1;
+            }
+            moved = moved.max((after.at(x, z) - before.at(x, z)).abs());
+        }
+    }
+    assert!(level * 2 < n, "{level} of {n} columns levelled flat");
+    // Eased: at its far ends the ground came part of the way toward the level.
+    assert!(moved > 1.0, "the ground wasn't eased at all");
 }
 
 #[test]
@@ -1893,4 +2093,173 @@ fn the_turns_map_follows_its_route() {
         s.strip.v[i] > 0.0 || s.wall.v[i] != shape::NO_WATER || s.barrier.v[i] != shape::NO_WATER
     });
     assert!(between, "nothing but playable land between {a:?} and {b:?}");
+}
+
+/// Numbers for looking at a map's terrain (docs/TERRAIN.md, v6): heights per area in the near
+/// land, each hill's prominence over the land around it, the steepest sustained slopes, each
+/// building's plinth and cut, the road's and the side paths' steps.
+/// `RML_REPORT=examples/lamplighter/map.rml cargo test --release terrain_report -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn terrain_report() {
+    let map = std::env::var("RML_REPORT").unwrap_or_else(|_| "examples/lamplighter/map.rml".into());
+    let seed: u64 = std::env::var("RML_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(42);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&map);
+    let o = run_checked(&crate::check::check_path(&path), seed).unwrap();
+    report(&o);
+}
+
+fn pct(v: &mut [i32]) -> String {
+    if v.is_empty() {
+        return "none".into();
+    }
+    v.sort_unstable();
+    let n = v.len();
+    let p = |q: f32| v[((n - 1) as f32 * q) as usize];
+    format!(
+        "n {n} min {} p10 {} med {} p90 {} max {} (p10..p90 {})",
+        v[0],
+        p(0.1),
+        p(0.5),
+        p(0.9),
+        v[n - 1],
+        p(0.9) - p(0.1)
+    )
+}
+
+fn report(o: &Out) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let near = |i: usize| s.strip.v[i] < s.band_start.v[i];
+    for a in &s.areas {
+        let mut play = Vec::new();
+        let mut slopes = Vec::new();
+        let mut worst = (0, (0, 0));
+        for z in a.min.1..=a.max.1 {
+            for x in a.min.0..=a.max.0 {
+                let Some(i) = g.idx(x, z) else { continue };
+                if !near(i) || s.water.v[i] != NO_WATER {
+                    continue;
+                }
+                play.push(g.v[i]);
+                for (dx, dz) in [(8, 0), (0, 8)] {
+                    if let Some(j) = g.idx(x + dx, z + dz)
+                        && near(j)
+                        && s.road.v[i] == 0
+                        && s.road.v[j] == 0
+                    {
+                        let d = (g.v[j] - g.v[i]).abs();
+                        slopes.push(d);
+                        if d > worst.0 {
+                            worst = (d, (x, z));
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("area {}: near heights {}", a.path, pct(&mut play));
+        eprintln!(
+            "  rise over 8 blocks (near, off road): {}; steepest at {:?}",
+            pct(&mut slopes),
+            worst.1
+        );
+    }
+    for (p, lo, hi) in o.forms.iter().filter(|f| f.0.ends_with("/hill")) {
+        let mut top = Vec::new();
+        for z in lo.1..=hi.1 {
+            for x in lo.0..=hi.0 {
+                if let Some(v) = g.get(x, z) {
+                    top.push(v);
+                }
+            }
+        }
+        let tops = pct(&mut top.clone());
+        top.sort_unstable();
+        let top_med = top.get(top.len() / 2).copied().unwrap_or(0);
+        for (r0, r1) in [(5, 15), (15, 30)] {
+            let mut ring = Vec::new();
+            for z in lo.1 - r1..=hi.1 + r1 {
+                for x in lo.0 - r1..=hi.0 + r1 {
+                    let dx = (lo.0 - x).max(x - hi.0).max(0);
+                    let dz = (lo.1 - z).max(z - hi.1).max(0);
+                    let d = dx.max(dz);
+                    if d >= r0
+                        && d < r1
+                        && let Some(i) = g.idx(x, z)
+                        && s.water.v[i] == NO_WATER
+                        && near(i)
+                    {
+                        ring.push(g.v[i]);
+                    }
+                }
+            }
+            ring.sort_unstable();
+            let med = ring.get(ring.len() / 2).copied().unwrap_or(0);
+            eprintln!(
+                "hill {p}: top {tops}; near ring {r0}..{r1} median {med}: prominence {}",
+                top_med - med
+            );
+        }
+    }
+    for (p, cells, stand, _) in &o.shells {
+        let slab = stand - 1;
+        let nat: Vec<i32> = cells
+            .iter()
+            .filter_map(|&(x, z)| s.natural.get(x, z))
+            .collect();
+        let (lo, hi) = (
+            nat.iter().copied().min().unwrap_or(slab),
+            nat.iter().copied().max().unwrap_or(slab),
+        );
+        // The ground against the walls (just outside them), above the floor.
+        let set: std::collections::BTreeSet<(i32, i32)> = cells.iter().copied().collect();
+        let mut against = i32::MIN;
+        for &(x, z) in cells {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if !set.contains(&(x + dx, z + dz))
+                    && let Some(v) = g.get(x + dx, z + dz)
+                {
+                    against = against.max(v - slab);
+                }
+            }
+        }
+        eprintln!(
+            "building {p}: plinth {} cut {} (natural {lo}..{hi}, floor slab {slab}); ground against walls up to {against}",
+            slab - lo,
+            hi - slab
+        );
+    }
+    let mut worst = 0;
+    for k in 1..s.route.len() {
+        worst = worst.max((s.route[k].2 - s.route[k - 1].2).abs());
+    }
+    eprintln!("road: steepest step {worst} half-blocks per block");
+    let in_site = |x: i32, z: i32| {
+        s.sites
+            .values()
+            .any(|sg| (sg.min.0..=sg.max.0).contains(&x) && (sg.min.1..=sg.max.1).contains(&z))
+    };
+    let path_at = |x: i32, z: i32| {
+        g.idx(x, z)
+            .is_some_and(|i| s.occupied.v[i] && s.road.v[i] == 0)
+            && !in_site(x, z)
+    };
+    let mut steps: std::collections::BTreeMap<i32, usize> = Default::default();
+    for z in g.z0..g.z0 + g.d as i32 {
+        for x in g.x0..g.x0 + g.w as i32 {
+            if !path_at(x, z) {
+                continue;
+            }
+            for (dx, dz) in [(1, 0), (0, 1)] {
+                if path_at(x + dx, z + dz) {
+                    let d = (g.get(x, z).unwrap() - g.get(x + dx, z + dz).unwrap()).abs();
+                    *steps.entry(d).or_default() += 1;
+                }
+            }
+        }
+    }
+    eprintln!("paths and streets: steps (size: count) {steps:?}");
 }

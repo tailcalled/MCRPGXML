@@ -360,8 +360,8 @@ is a pure wrapper; a childless `shore`, `marsh` or `ridge` takes no space; a chi
 river) lies across the road; other childless ones take their `size`.
 
 **Buildings** settle after the terrain: `building::settle` puts every building's floor at the
-level that disturbs the ground least (docs/STRUCTURES.md, "Ground contact"), with foundations,
-stilts and steps meeting the real ground. `layout::hills::Hills` is rolling test ground
+median of the ground under its walls, where the terrain then digs it in (docs/STRUCTURES.md,
+"Ground contact"), with foundations, stilts and steps meeting the real ground. `layout::hills::Hills` is rolling test ground
 (`rmlc render --ground hills`, tests).
 
 **Spawn**: the map's `<spawn/>`, or the start of the road facing along it ("The spawn").

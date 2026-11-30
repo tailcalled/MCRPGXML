@@ -2,14 +2,18 @@
 //!
 //! In order (docs/TERRAIN.md has the reasoning):
 //!
-//! 1. the route's height profile from the landforms along it ([`super::profile`]);
-//! 2. **background targets**, composited in priority order: the edge's mountains or forest
-//!    hills beyond the playable strip, the sea, wetlands, the route corridor; plus a weak pull
-//!    everywhere toward the route's level nearby;
+//! 1. the route's height profile for the base land: from the landforms that hold the road at
+//!    a water level only ([`super::profile`]);
+//! 2. **background targets**, composited in priority order (terrain v6): the **near land**
+//!    everywhere (the road's level, a valley rise, its own relief), then past the **seam**
+//!    (the band's start) the **far terrain** on top of it: the edge's mountains, forest hills or
+//!    sea floor, blending with the near land only at the seam; the sea, wetlands, the route
+//!    corridor; plus a weak pull everywhere toward the route's level nearby;
 //! 3. the **membrane solve** through them ([`super::solve`]) at a quarter resolution, so land
 //!    between and beyond features blends smoothly; where a target is strong it is kept exactly;
 //! 4. **landforms** blended in locally (plateaus, peaks, pillars, ridges, basins, wetland
-//!    pools), each with its own falloff beyond its footprint;
+//!    pools), each with its own falloff beyond its footprint; hills and mountains measure the
+//!    land round their footprint and rise from it;
 //! 5. **detail**: eroded-looking noise scaled by the areas' `roughness`, none near the road;
 //! 6. **rivers** carved, the **route** laid exactly (graded in half blocks), **sites** given a
 //!    soft local level, the route laid again;
@@ -30,6 +34,11 @@ use super::{Contact, SiteGround, SiteIn};
 
 /// Scenery beyond the playable strip, in blocks (the proposal's 64 to 128).
 pub const MARGIN: i32 = 80;
+/// The near land's pull (its target's weight, 0..1): firm, so the land keeps its own shape
+/// rather than stretching between the road and the far terrain.
+const NEAR_WEIGHT: f32 = 0.85;
+/// Near and far terrain blend over this many blocks either side of the seam.
+const SEAM: f32 = 3.0;
 /// Where the barrier band starts, beyond the playable strip (plus up to `BAND_WOBBLE`).
 pub const BAND_START: f32 = 6.0;
 const BAND_WOBBLE: f32 = 14.0;
@@ -46,6 +55,9 @@ pub const BAND_WIDTH: f32 = 7.0;
 pub const ROAD_HALF: f32 = 1.0;
 /// Shoulders beside the road ease from its level to the land over this many blocks.
 const SHOULDER: f32 = 5.0;
+/// ...and over up to this many where the land is far above or below the road (a block and a
+/// half per block of difference), so a road climbing a hill's flank isn't a stone dyke.
+const SHOULDER_MAX: f32 = 12.0;
 /// Solve resolution: one cell per `CELL` x `CELL` blocks.
 const CELL: usize = 4;
 /// Pull toward the local route level everywhere (per solve cell); its reach is about
@@ -56,9 +68,10 @@ const STRONG: f32 = 50.0;
 /// Free room around every site before the edge may start (so the land between a site and
 /// the mountains stays gentle).
 const SITE_ROOM: i32 = 9;
-/// How far past the band's start the invisible barrier stands, per edge (`[cliffs, forest,
-/// sea]`): partway up the foot of the mountains, at the forest's front, out in the water.
-const RING: [f32; 3] = [4.0, 1.0, 5.0];
+/// How far past the band's start (the seam between near and far terrain) the invisible
+/// barrier stands, per edge (`[cliffs, forest, sea]`): at the seam (nothing reachable lies in
+/// far terrain), a block into the treeline, out in the water.
+pub const RING: [f32; 3] = [0.0, 1.0, 5.0];
 /// Invisible barriers rise this far above the highest place a player could stand nearby.
 const BARRIER_HEADROOM: i32 = 4;
 /// Water between a sea stack and the headland its bridge starts from.
@@ -231,7 +244,16 @@ pub struct Shaped {
 
 /// Shapes the terrain for a skeleton and the sites standing on it.
 pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<Diagnostic>> {
-    let half = super::profile::profile(&sk.route, &sk.landforms, None)?;
+    // The base land's road: from the landforms that hold it at a water level (a marsh, the
+    // sea, shallows) but not from those standing up out of the land (a hill, a mountain, a sea
+    // stack), which are added on top of the base land below (terrain v6).
+    let absolute: Vec<Landform> = sk
+        .landforms
+        .iter()
+        .filter(|l| !matches!(l.form, Form::Plateau | Form::Peak | Form::Pillar))
+        .cloned()
+        .collect();
+    let half = super::profile::profile(&sk.route, &absolute, None)?;
     let ((ex0, ez0), (ex1, ez1)) = sk.extent;
     let (x0, z0) = (ex0 - MARGIN, ez0 - MARGIN);
     let w = (ex1 - ex0 + 1 + 2 * MARGIN) as usize;
@@ -392,22 +414,6 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
     let strip = grid::distance(&inside);
-    // The room that is needed (the road's reach, and room round what stands beside it), as
-    // opposed to the area's width, which is only room to wander: spurs of the mountains may
-    // come down into that.
-    let mut needed = base.like(false);
-    for (i, v) in needed.v.iter_mut().enumerate() {
-        *v = dr.v[i] <= ROAD_REACH;
-    }
-    for st in sites.iter().filter(|s| s.room.is_none()) {
-        let pad = if st.single { 3 } else { SITE_ROOM };
-        for z in st.min.1 - pad..=st.max.1 + pad {
-            for x in st.min.0 - pad..=st.max.0 + pad {
-                needed.set(x, z, true);
-            }
-        }
-    }
-    let to_needed = grid::distance(&needed);
     let k_band = noise::sub(seed, "band");
     let mut band_start = base.like(0.0f32);
     for i in 0..w * d {
@@ -416,26 +422,6 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         band_start.v[i] = BAND_START + BAND_WOBBLE * n;
     }
 
-    // Spurs: ridges running down from the mountains into the land in front of them, and bays
-    // between them where the meadow runs back into the mountains, so the mountains flow round
-    // a wide valley instead of standing round its edge like the wall of a cut-out (play-test
-    // of v4, Emberwick): where the band (and the mountains' foot) starts moves forward on a
-    // spur and back in a bay. Never into the room that is needed (the road's reach, room
-    // round what stands beside it).
-    let k_spur = noise::sub(seed, "spurs");
-    for i in 0..w * d {
-        let c = edges.v[i][Edge::Cliffs.index()];
-        if c <= 0.0 {
-            continue;
-        }
-        let (x, z) = base.xz(i);
-        let (fx, fz) = (x as f32, z as f32);
-        // Rounded lobes (a ridged noise's sharp crests made knife-edged spurs).
-        let sp = smoothstep(-0.1, 0.6, noise::fbm(k_spur, fx, fz, 55.0, 2));
-        let room = smoothstep(6.0, 18.0, to_needed.v[i]);
-        let reach = 10.0 + 16.0 * (noise::fbm(k_spur ^ 1, fx, fz, 60.0, 2) * 0.5 + 0.5);
-        band_start.v[i] -= c * (reach * sp - 6.0 * (1.0 - sp)) * room;
-    }
     // By a ridge between two stretches: the band starts so its barrier ring is on the ridge.
     for i in 0..w * d {
         let r = to_ridge.v[i];
@@ -506,29 +492,49 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     }
     let k_mtn = noise::sub(seed, "mountains");
     let k_hill = noise::sub(seed, "hills");
-    for (i, &r) in reference.iter().enumerate() {
+    let k_near = noise::sub(seed, "near");
+    // The near land, everywhere (beyond the seam it is what the far terrain stands on): the
+    // base level with the near land's own character (`near_relief`), calm by the road.
+    let near_land: Vec<f32> = reference
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| {
+            let (x, z) = base.xz(i);
+            let calm = smoothstep(3.0, 14.0, dr.v[i]);
+            let shore = smoothstep(2.0, 20.0, to_sea.v[i]);
+            r + calm * shore * (0.5 + rough(i)) * near_relief(k_near, x as f32, z as f32)
+        })
+        .collect();
+    for (i, &r) in near_land.iter().enumerate() {
         let (x, z) = base.xz(i);
         let (fx, fz) = (x as f32, z as f32);
         let ds = strip.v[i];
         let d0 = band_start.v[i];
-        // Behind cliffs, mountains rising at once, gentler further up; behind a forest, wooded
-        // hills; beyond a sea edge, the sea floor. They blend where areas' edges differ.
+        // Near terrain: a real target everywhere (not a flat floor: the land has its own
+        // relief), except over a mountain's stretch of road.
+        if !under_at(i) {
+            over(&mut tgt, &mut wgt, i, r, NEAR_WEIGHT);
+        }
+        // Far terrain past the seam, measured from the near land there: behind cliffs,
+        // mountains; behind a forest, wooded hills; beyond a sea edge, the sea floor. They
+        // blend where areas' edges differ; near and far blend only at the seam.
+        let e = ds - d0;
         let [c, f, sw] = edges.v[i];
         let (mut t, mut a) = (0.0, 0.0);
         let coast = coast_factor(to_sea.v[i], fx, fz, k_hill);
+        let seam = smoothstep(-SEAM, SEAM, e);
         if c > 0.0 {
-            t += c * (r + coast * mountain(ds - d0, fx, fz, k_mtn, k_hill));
-            a += c * smoothstep(d0 - 7.0, d0 + 3.0, ds);
+            t += c * (r + coast * mountain(e, fx, fz, k_mtn, k_hill));
+            a += c * seam;
         }
         if f > 0.0 {
             let body = noise::eroded(k_hill, fx, fz, 70.0, 4) * 0.5 + 0.5;
-            t += f * (r + 1.0 + smoothstep(d0 + 4.0, d0 + 60.0, ds) * (6.0 + 16.0 * body));
-            a += f * 0.7 * smoothstep(d0, d0 + 25.0, ds);
+            t += f * (r + 1.0 + smoothstep(4.0, 60.0, e) * (6.0 + 16.0 * body));
+            a += f * seam;
         }
         if sw > 0.0 {
-            let e = (ds - d0).max(0.0);
-            t += sw * (SEA_LEVEL as f32 - 2.0 - (0.35 * e).min(9.0));
-            a += sw * smoothstep(d0 - 9.0, d0 + 2.0, ds);
+            t += sw * (SEA_LEVEL as f32 - 2.0 - (0.35 * e.max(0.0)).min(9.0));
+            a += sw * smoothstep(-9.0, 2.0, e);
         }
         over(&mut tgt, &mut wgt, i, t, a);
         // Over road inside a mountain (an underground area), the mountain itself: the same
@@ -554,8 +560,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             + spurs * noise::fbm(k_mtn ^ 11, fx, fz, 28.0, 3);
         if e > -8.0 {
             // Rising over twice the distance the edge's mountains do (v4's rose at once from
-            // a straight foot: a plain, sheer wall at the entry), in ledges.
-            let m = ledged(mountain(0.6 * e, fx, fz, k_mtn, k_hill), fx, fz, k_mtn);
+            // a straight foot: a plain, sheer wall at the entry).
+            let m = mountain(0.6 * e, fx, fz, k_mtn, k_hill);
             let t = r + coast * m;
             // It fades out far from the road (into the scenery beyond it).
             let near_road = 1.0 - smoothstep(60.0, 110.0, dr.v[i]);
@@ -631,19 +637,67 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             plan_kind.v[i] = WaterKind::Sea;
         }
     }
-    let mut ordered: Vec<&Landform> = sk.landforms.iter().collect();
-    ordered.sort_by_key(|l| (l.form == Form::Basin, l.top, l.min));
-    for lf in ordered {
+    // The landforms whose height is absolute first (a marsh, shallows, a sea stack, a ridge),
+    // then hills and mountains, which rise from the base land around them (terrain v6): each
+    // measures the land round its footprint (the median of a ring of near land, not the sea),
+    // in tree order, so one standing on another measures from the other's top; its top is
+    // that plus its rise. Lakes last (they sink into whatever is there).
+    let mut forms: Vec<Landform> = sk.landforms.clone();
+    let mut order: Vec<usize> = (0..forms.len()).collect();
+    order.sort_by_key(|&j| {
+        let l = &forms[j];
+        let stage = if l.form == Form::Basin {
+            2
+        } else {
+            usize::from(l.form.relative())
+        };
+        // (Relative ones keep tree order.)
+        let top = if stage == 1 { 0 } else { l.top };
+        (stage, top, if stage == 1 { j } else { 0 }, l.min)
+    });
+    // A lake's water sits two below the road beside it: the road as the landforms want it
+    // (hills included), worked out once they are measured.
+    let mut lake_road: Option<Vec<(i32, i32, i32)>> = None;
+    for j in order {
+        if forms[j].form == Form::Basin && lake_road.is_none() {
+            let half1 = super::profile::profile(&sk.route, &forms, None)?;
+            lake_road = Some(
+                route
+                    .iter()
+                    .zip(&half1)
+                    .map(|(&(x, z, _), &h)| (x, z, h))
+                    .collect(),
+            );
+        }
+        if forms[j].form.relative() {
+            let rise = forms[j].top - LAND;
+            let around = ring_median(&h, &forms[j], |i| {
+                strip.v[i] < band_start.v[i]
+                    && sea_side.v[i] <= 0.0
+                    && plan_kind.v[i] != WaterKind::Sea
+            });
+            forms[j].top = around.round() as i32 + rise;
+            raise(&mut h, &mut tops, &forms[j], around, &base);
+            continue;
+        }
+        let lf = &forms[j];
         match lf.form {
             Form::Plateau | Form::Peak | Form::Pillar => {
-                raise(&mut h, &mut tops, lf, &reference, &base)
+                let (cx, cz) = lf.centre();
+                let around = base
+                    .idx(cx as i32, cz as i32)
+                    .map_or(LAND as f32, |i| reference[i]);
+                raise(&mut h, &mut tops, lf, around, &base)
             }
             Form::Ridge => ridge(&mut h, lf, &rf, &sk.reach, &reference, &base),
             Form::Wetland => {
                 let edge = (&strip, &band_start);
                 wetland(&mut h, &mut plan, &mut plan_kind, lf, &base, k_pool, edge)
             }
-            Form::Basin => basin(&mut h, &mut plan, &mut plan_kind, lf, &route, &near, &base),
+            Form::Basin => {
+                let road = lake_road.as_deref().unwrap_or(&route);
+                basin(&mut h, &mut plan, &mut plan_kind, lf, road, &near, &base)
+            }
             Form::Flats => flats(
                 &mut h,
                 &mut plan,
@@ -675,7 +729,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         } else {
             1.0
         };
-        let amp = (1.5 + 7.0 * rough(i)) * near_road * (1.0 - tops.v[i]) * wet + 5.0 * wild;
+        let amp = (0.8 + 3.5 * rough(i)) * near_road * (1.0 - tops.v[i]) * wet + 5.0 * wild;
         let n =
             noise::eroded(k_detail, fx, fz, 56.0, 5) + 0.25 * noise::fbm(k_fine, fx, fz, 9.0, 2);
         h.v[i] += amp * n;
@@ -755,7 +809,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             }
         }
     }
-    let half2 = super::profile::profile(&sk.route, &sk.landforms, Some(&along))?;
+    let half2 = super::profile::profile(&sk.route, &forms, Some(&along))?;
     for (r, &hh) in route.iter_mut().zip(&half2) {
         r.2 = hh;
     }
@@ -862,6 +916,11 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     for sg in surface_sites
         .iter()
         .filter(|s| !s.single && s.contact == Contact::Level)
+        .filter(|s| {
+            let on_road = (s.min.1..=s.max.1)
+                .any(|z| (s.min.0..=s.max.0).any(|x| road.get(x, z).is_some_and(|r| r == 1)));
+            !eased(s, on_road)
+        })
         .filter_map(|s| site_grounds.get(&s.path))
     {
         for z in sg.min.1..=sg.max.1 {
@@ -1002,18 +1061,31 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     })
 }
 
-/// v1's mountains above the land's level, `e` blocks past where they start: rising at once
-/// and gentler further up (`1 - (1 - u)²` over 70 blocks, ridged crests up to 60), eased in
-/// over the first ten to twenty blocks through rolling foothills (3 to 9 blocks), so meadow
-/// runs into hills and hills into mountains with no seam. Rock shows only where it's steep.
-/// The cliffs edge and the mountain over an underground area both use it.
+/// Mountains above the near land, `e` blocks past the seam (terrain v6): rolling foothills
+/// (3 to 9 blocks) over the first twenty blocks, then a rise that is gentle at the foot and
+/// steepens toward the crests (concave, as worn mountainsides are; v1 to v5 rose at once and
+/// eased off higher up, a wall at the foot), ridged crests up to 60 above, over 80 blocks.
+/// Rock shows only where it's steep. The cliffs edge and the mountain over an underground
+/// area both use it.
 fn mountain(e: f32, fx: f32, fz: f32, k_mtn: u64, k_hill: u64) -> f32 {
     let crest = noise::ridged(k_mtn, fx, fz, 90.0, 4);
     let body = noise::eroded(k_hill, fx, fz, 50.0, 4) * 0.5 + 0.5;
-    let foot = smoothstep(-5.0, 12.0, e) * (3.0 + 6.0 * body);
-    let u = (e.max(0.0) / 70.0).min(1.0);
-    let rise = smoothstep(-4.0, 18.0, e) * (1.0 - (1.0 - u) * (1.0 - u));
+    let foot = smoothstep(-4.0, 20.0, e) * (3.0 + 6.0 * body);
+    let u = (e.max(0.0) / 80.0).min(1.0);
+    let rise = 0.6 * u * u * (3.0 - 2.0 * u) + 0.4 * u;
     foot + rise * (16.0 + 44.0 * crest)
+}
+
+/// The near land's own character, in blocks around its base level (terrain v6): rolling
+/// ground, the odd low knoll or hollow, and benches where the land shelves for a while.
+fn near_relief(k: u64, fx: f32, fz: f32) -> f32 {
+    let roll = 2.0 * noise::fbm(k, fx, fz, 52.0, 3);
+    let n = noise::fbm(k ^ 1, fx, fz, 30.0, 2);
+    let knoll = 4.0 * smoothstep(0.3, 0.7, n) - 2.5 * smoothstep(0.35, 0.75, -n);
+    // Benches: a long, gentle swell flattened at a few levels.
+    let b = 3.0 * noise::fbm(k ^ 2, fx, fz, 90.0, 2);
+    let bench = (b.floor() + smoothstep(0.55, 1.0, b - b.floor())) - b;
+    roll + knoll + 1.5 * bench
 }
 
 /// The road's levels through an underground stretch (`route`, its mouths' level stretches
@@ -1103,17 +1175,6 @@ fn underground_levels(
 const CAVE_JOIN: i32 = 4;
 /// The steepest a natural stretch of underground road slopes: a block in this many.
 const CAVE_SLOPE: f32 = 4.0;
-
-/// A mountainside in ledges: its height `v` (above the land) gathered into steps 4 to 6
-/// blocks apart, steep between and shelving on top (where grass and scree settle), more so
-/// higher up; never on the foothills.
-fn ledged(v: f32, fx: f32, fz: f32, k: u64) -> f32 {
-    let l = 5.0 + 1.0 * noise::fbm(k ^ 21, fx, fz, 40.0, 2);
-    let q = v / l + 0.5 * noise::fbm(k ^ 23, fx, fz, 25.0, 2);
-    let stepped = (q.floor() + smoothstep(0.5, 1.0, q - q.floor())) * l;
-    let shift = stepped - (v / l) * l + (v / l - q) * l;
-    lerp(v, v + shift, 0.6 * smoothstep(6.0, 14.0, v))
-}
 
 /// How much of a mountain's height stands at `to_sea` blocks from the sea: none at the shore
 /// (low ground, rocks and shelves there), all of it about fifty blocks inland, the line
@@ -1584,6 +1645,34 @@ fn stack(
     }
 }
 
+/// The median height of the land in a ring 4 to 14 blocks round a landform's footprint, over
+/// the columns `keep` accepts (all of them if it accepts none).
+fn ring_median(h: &Grid<f32>, lf: &Landform, keep: impl Fn(usize) -> bool) -> f32 {
+    let (mut kept, mut all) = (Vec::new(), Vec::new());
+    for z in lf.min.1 - 14..=lf.max.1 + 14 {
+        for x in lf.min.0 - 14..=lf.max.0 + 14 {
+            let d = (lf.min.0 - x)
+                .max(x - lf.max.0)
+                .max(lf.min.1 - z)
+                .max(z - lf.max.1);
+            let Some(i) = h.idx(x, z) else { continue };
+            if d < 4 {
+                continue;
+            }
+            all.push(h.v[i]);
+            if keep(i) {
+                kept.push(h.v[i]);
+            }
+        }
+    }
+    let v = if kept.is_empty() { &mut all } else { &mut kept };
+    if v.is_empty() {
+        return LAND as f32;
+    }
+    v.sort_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
 /// Calls `f(index, x, z)` for every column within `reach` of a landform's footprint.
 fn for_near(base: &Grid<f32>, lf: &Landform, reach: i32, mut f: impl FnMut(usize, i32, i32)) {
     for z in lf.min.1 - reach..=lf.max.1 + reach {
@@ -1655,19 +1744,8 @@ fn wobble(lf: &Landform, x: i32, z: i32, amp: f32) -> f32 {
 }
 
 /// Plateaus, peaks and pillars: the top at `lf.top` over the footprint, falling off beyond.
-fn raise(
-    h: &mut Grid<f32>,
-    tops: &mut Grid<f32>,
-    lf: &Landform,
-    reference: &[f32],
-    base: &Grid<f32>,
-) {
-    let (cx, cz) = lf.centre();
-    let around = base
-        .idx(cx as i32, cz as i32)
-        .map_or(LAND as f32, |i| reference[i])
-        .min(lf.top as f32);
-    let rise = (lf.top as f32 - around).max(0.0);
+fn raise(h: &mut Grid<f32>, tops: &mut Grid<f32>, lf: &Landform, around: f32, base: &Grid<f32>) {
+    let rise = (lf.top as f32 - around.min(lf.top as f32)).max(0.0);
     let reach = match lf.form {
         Form::Plateau => (2.4 * rise).clamp(8.0, 40.0),
         Form::Peak => (1.6 * rise + 6.0).clamp(10.0, 70.0),
@@ -1709,9 +1787,14 @@ fn raise(
             h.v[i] = h.v[i].max(pillar_face(lf, top, sd, x, z));
             return;
         }
-        // Never dig a landform's slope into higher ground around it.
+        // A hill or a mountain never pulls higher ground down (v5's absolute top dug a pit
+        // into land that was higher).
         let v = lerp(h.v[i], top, f);
-        h.v[i] = if top >= h.v[i] { v.max(h.v[i]) } else { v };
+        h.v[i] = if top >= h.v[i] || lf.form.relative() {
+            v.max(h.v[i])
+        } else {
+            v
+        };
         if sd <= 0.0 {
             tops.v[i] = tops.v[i].max(1.0 - smoothstep(-3.0, 0.0, sd));
         }
@@ -2165,7 +2248,7 @@ fn lay_road(
         let k = near.v[i];
         let dist = dr.v[i];
         // Inside a mountain the road runs in its tunnel (`cave`), not on the land.
-        if k < 0 || dist > ROAD_HALF + 1.0 + SHOULDER || under[k as usize] {
+        if k < 0 || dist > ROAD_HALF + 1.0 + SHOULDER_MAX || under[k as usize] {
             continue;
         }
         let half = route[k as usize].2;
@@ -2173,7 +2256,7 @@ fn lay_road(
         if dist <= ROAD_HALF + 0.5 {
             road.v[i] = 1;
             slab.v[i] = half % 2 != 0;
-        } else if road.v[i] == 0 {
+        } else if road.v[i] == 0 && dist <= ROAD_HALF + 1.0 + SHOULDER {
             road.v[i] = 2;
         }
         if channel.v[i] != NO_WATER {
@@ -2188,11 +2271,26 @@ fn lay_road(
         if dist <= ROAD_HALF + 1.0 {
             h.v[i] = surf;
         } else {
-            let t = smoothstep(ROAD_HALF + 1.0, ROAD_HALF + 1.0 + SHOULDER, dist);
+            let wide = (1.5 * (h.v[i] - surf).abs()).clamp(SHOULDER, SHOULDER_MAX);
+            let t = smoothstep(ROAD_HALF + 1.0, ROAD_HALF + 1.0 + wide, dist);
             h.v[i] = lerp(surf, h.v[i], t);
         }
     }
 }
+
+/// Whether the ground under a prop or stand-in is only eased toward its level, not levelled:
+/// one wider than [`EASED_AREA`] columns beside the road (a thicket, a patch, an orchard: what
+/// stands on it finds its feet on the ground as it is). Smaller ones, and anything on the road
+/// (a gate, a portal), are levelled.
+fn eased(s: &SiteIn, on_road: bool) -> bool {
+    s.contact == Contact::Level
+        && !s.single
+        && !on_road
+        && (s.max.0 - s.min.0 + 1) * (s.max.1 - s.min.1 + 1) > EASED_AREA
+}
+
+/// See [`eased`].
+const EASED_AREA: i32 = 36;
 
 /// Gives each site a ground level and blends the land to it softly: the level that disturbs
 /// least (the median of the ground under it), never under water; a rounded, noisy outline a
@@ -2238,11 +2336,10 @@ pub(super) fn level_sites(
             Some(&r) if s.contact != Contact::Building => r,
             _ => under[under.len() / 2],
         };
-        // A building stands at the upper quartile (its plinth steps down the rest of the
-        // slope); everything else at the median.
-        let pick = if s.contact == Contact::Building
-            || (s.contact == Contact::Footed && on_road.is_empty())
-        {
+        // A build on footings stands at the upper quartile (its footings reach down the rest
+        // of the slope); everything else, buildings too, at the median (a building digs in:
+        // `dig`).
+        let pick = if s.contact == Contact::Footed && on_road.is_empty() {
             under[under.len() * 3 / 4]
         } else {
             median
@@ -2265,8 +2362,10 @@ pub(super) fn level_sites(
         if (s.single && floor == median) || (meets && wet == NO_WATER) {
             continue;
         }
-        // Paving is eased toward its level, never flattened: it follows the ground gently.
-        let strength = if s.contact == Contact::Paved {
+        // Paving is eased toward its level, never flattened: it follows the ground gently; so
+        // is the ground under a wide prop or stand-in beside the road (terrain v6: v5
+        // levelled each exactly, a flat rectangle in the land).
+        let strength = if s.contact == Contact::Paved || eased(s, !on_road.is_empty()) {
             0.55
         } else {
             1.0

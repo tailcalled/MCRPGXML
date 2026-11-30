@@ -28,8 +28,8 @@
 //! Everything is written facing forward: the entrance is on the front (-z) wall.
 //!
 //! **Ground contact**: [`settle`] runs after placement, and puts each building's floor at the
-//! level that disturbs the ground least (the upper quartile of the ground under it: some
-//! foundation shows on the low side rather than cutting into the high side).
+//! median of the ground under it (terrain v6): it digs in a little, some foundation shows on
+//! the low side, and the terrain cuts the high side back to the floor (`Terrain::settle`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -2531,17 +2531,26 @@ fn stairs(
     best.map(|(_, s)| s)
 }
 
-/// Puts every building's floor at the level that disturbs the ground least: the upper
-/// quartile of the ground under its walls (so a little foundation shows on the low side
-/// instead of digging into the high side), plus its `lift`; on stilts, above the highest
-/// ground under it. Moves the building and everything in it.
+/// Puts every building's floor at the median of the ground under its walls (terrain v6: it
+/// digs in, a foundation shows on the low side and the terrain cuts the high side back to the
+/// floor), plus its `lift`; on stilts, above the highest ground under it. Moves the building
+/// and everything in it. A ground-floor window on a wall whose cut would be deeper than
+/// [`DEEP_CUT`] is left out (it would look into the bank), with what was attached at it.
 pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
-    let shell = p.children.iter().find_map(|c| match &c.thing {
-        Thing::Shell(plan) => Some((plan.clone(), c.min, c.turn)),
-        _ => None,
-    });
-    if let Some((plan, min, turn)) = shell {
+    let shell = p
+        .children
+        .iter()
+        .position(|c| matches!(c.thing, Thing::Shell(_)));
+    if let Some(k) = shell {
+        let (min, turn) = (p.children[k].min, p.children[k].turn);
+        let Thing::Shell(plan) = &mut p.children[k].thing else {
+            return;
+        };
         let (w0, d0) = plan.size;
+        let at = |x: i32, z: i32| {
+            let (cx, cz) = turn.cell(x, z, w0, d0);
+            (min.x + cx, min.z + cz)
+        };
         let mut hs: Vec<i32> = plan
             .bodies()
             .iter()
@@ -2552,20 +2561,47 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
                     .collect::<Vec<_>>()
             })
             .map(|(x, z)| {
-                let (cx, cz) = turn.cell(x, z, w0, d0);
-                ground.stand_y(min.x + cx, min.z + cz)
+                let (wx, wz) = at(x, z);
+                ground.stand_y(wx, wz)
             })
             .collect();
         hs.sort_unstable();
         if hs.is_empty() {
             return;
         }
-        let q3 = hs[(hs.len() * 3) / 4];
         let level = match plan.foundation {
             Foundation::Stilts => hs[hs.len() - 1] + plan.lift.max(1),
-            // One above the ground: a course of plinth shows all round, and a step at the door.
-            _ => q3 + 1 + plan.lift,
+            _ => hs[hs.len() / 2] + plan.lift,
         };
+        if plan.foundation != Foundation::Stilts {
+            // The floor slab stands at `level - 1`.
+            let depth = |w: &Window| {
+                let (dx, dz) = w.dir.step();
+                (1..=3)
+                    .map(|k| {
+                        let (wx, wz) = at(w.x + k * dx, w.z + k * dz);
+                        ground.natural_y(wx, wz) - (level - 1)
+                    })
+                    .max()
+                    .unwrap_or(0)
+            };
+            let buried = |pl: &Plan| -> Vec<Window> {
+                pl.windows
+                    .iter()
+                    .filter(|w| w.floor == pl.cellars && depth(w) > DEEP_CUT)
+                    .cloned()
+                    .collect()
+            };
+            let main = buried(plan);
+            let wings: Vec<Vec<Window>> = plan.wings.iter().map(buried).collect();
+            if !main.is_empty() || wings.iter().any(|w| !w.is_empty()) {
+                let pl = std::rc::Rc::make_mut(plan);
+                drop_windows(pl, &main);
+                for (wing, gone) in pl.wings.iter_mut().zip(&wings) {
+                    drop_windows(wing, gone);
+                }
+            }
+        }
         let delta = level - (min.y + 1);
         if delta != 0 {
             shift(p, delta);
@@ -2574,6 +2610,33 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
     }
     for c in &mut p.children {
         settle(c, ground);
+    }
+}
+
+/// How deep (blocks above the floor slab, within three blocks of a wall) the terrain may be
+/// cut beside a ground-floor window before the window is left out.
+pub const DEEP_CUT: i32 = 3;
+
+/// Leaves windows out of a plan, and whatever an attachment put just outside them (a sill, a
+/// pot of flowers).
+fn drop_windows(plan: &mut Plan, gone: &[Window]) {
+    if gone.is_empty() {
+        return;
+    }
+    plan.windows.retain(|w| !gone.contains(w));
+    let outside: Vec<(i32, i32, i32)> = gone
+        .iter()
+        .map(|w| {
+            let (dx, dz) = w.dir.step();
+            (w.x + dx, plan.floor_y(w.floor), w.z + dz)
+        })
+        .collect();
+    for a in &mut plan.attached {
+        a.blocks.retain(|&((x, y, z), _)| {
+            !outside
+                .iter()
+                .any(|&(ox, oy, oz)| x == ox && z == oz && (oy..=oy + 2).contains(&y))
+        });
     }
 }
 

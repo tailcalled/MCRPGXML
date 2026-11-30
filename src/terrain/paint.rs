@@ -317,6 +317,17 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                         b.gravel
                     }
                 }
+                // Tidal flats on a stony shore: gravel like the shore round them (v5's sand
+                // stood out against it), with stones and clay.
+                _ if s.flats.v[i] && biome == "stony_shore" => {
+                    if patch > 0.5 {
+                        b.clay
+                    } else if patch < -0.45 {
+                        b.stone
+                    } else {
+                        b.gravel
+                    }
+                }
                 // Tidal flats: sand with patches of mud and clay, so the bed shows through
                 // the one block of water.
                 _ if s.flats.v[i] => {
@@ -354,8 +365,12 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
 
             (rock, rock)
         } else if s.flats.v[i] && top <= SEA_LEVEL + 1 {
-            // A sandbar breaking the flats' surface: wet sand and mud.
-            (if patch > 0.25 { b.mud } else { b.sand }, b.sandstone)
+            // A bar breaking the flats' surface: wet sand and mud (shingle on a stony shore).
+            if biome == "stony_shore" {
+                (if patch > 0.3 { b.stone } else { b.gravel }, b.stone)
+            } else {
+                (if patch > 0.25 { b.mud } else { b.sand }, b.sandstone)
+            }
         } else if top > SEA_LEVEL + 70 {
             (b.snow, b.stone)
         } else if top > SEA_LEVEL + 52 {
@@ -905,31 +920,12 @@ fn forest_wall(
         }
     }
     if let Some((kd, t)) = here.trunk {
-        // The trunk never shows on the outside of the leaves (play-test of v4: logs on the
-        // crowns' and the understorey's outer layer, where a spruce's cone is narrower than its
-        // trunk is tall and the front trees have no leaves toward the playable land).
-        let around: Vec<Vec<(i32, i32)>> = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-            .iter()
-            .map(|&(dx, dz)| treeline_column(s, x + dx, z + dz).map_or_else(Vec::new, |c| c.spans))
-            .collect();
-        // How many of the four sides have leaves at a height.
-        let leafy = |y: i32| {
-            around
-                .iter()
-                .filter(|sp| sp.iter().any(|&(lo, hi)| (lo..=hi).contains(&y)))
-                .count()
-        };
-        // A log at its foot, and above where it is bare (no leaves beside it) or enclosed
-        // (leaves on all four sides); where leaves meet it on some sides only, a leaf (else
-        // the log shows in the leaves).
-        for y in ground + 1..=t {
-            let n = leafy(y);
-            let block = if y == ground + 1 || y < t && (n == 0 || n == 4) {
-                b.logs[kd]
-            } else {
-                leaf
-            };
-            world.set_block(BlockPos::new(x, y, z), block)?;
+        // The trunk, from the ground to two under its crown's top: the crown is drawn round
+        // it (its top over the trunk, its boughs on all four sides down to the
+        // understorey), so the trunk sits inside the leaves (v5 swapped exposed logs for
+        // leaves instead).
+        for y in ground + 1..=t - 2 {
+            world.set_block(BlockPos::new(x, y, z), b.logs[kd])?;
         }
     }
     Ok(())
@@ -959,13 +955,16 @@ fn treeline_column(s: &Shaped, x: i32, z: i32) -> Option<TreelineColumn> {
         Some((g, g + (3.0 + front * (full - 3.0)).round() as i32 + bump))
     };
     // (A column painting leaves out: water, the road, a site, a barrier.)
-    let i = s.surface.idx(x, z)?;
-    if s.water.v[i] != NO_WATER
-        || s.road.v[i] != 0
-        || s.deck.v[i] != NO_WATER
-        || s.occupied.v[i]
-        || s.barrier.v[i] != NO_WATER
-    {
+    let blocked = |x: i32, z: i32| -> bool {
+        s.surface.idx(x, z).is_none_or(|i| {
+            s.water.v[i] != NO_WATER
+                || s.road.v[i] != 0
+                || s.deck.v[i] != NO_WATER
+                || s.occupied.v[i]
+                || s.barrier.v[i] != NO_WATER
+        })
+    };
+    if blocked(x, z) {
         return None;
     }
     let (ground, u) = under(x, z)?;
@@ -976,10 +975,26 @@ fn treeline_column(s: &Shaped, x: i32, z: i32) -> Option<TreelineColumn> {
     for dz in -1..=1 {
         for dx in -1..=1 {
             let h = noise::hash(k, cx + dx, cz + dz);
-            let (tx, tz) = (
-                (cx + dx) * 4 + (h % 4) as i32,
-                (cz + dz) * 4 + ((h >> 3) % 4) as i32,
-            );
+            // A tree stands only where its crown can close round its trunk: the four columns
+            // beside it are treeline too. The first of a few spots in its cell that allows it.
+            let ok = |tx: i32, tz: i32| {
+                under(tx, tz).is_some()
+                    && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(ax, az)| {
+                        !blocked(tx + ax, tz + az) && under(tx + ax, tz + az).is_some()
+                    })
+            };
+            let Some((tx, tz)) = (0..4)
+                .map(|r| {
+                    let j = h.rotate_right(8 * r);
+                    (
+                        (cx + dx) * 4 + (j % 4) as i32,
+                        (cz + dz) * 4 + ((j >> 3) % 4) as i32,
+                    )
+                })
+                .find(|&(tx, tz)| ok(tx, tz))
+            else {
+                continue;
+            };
             let Some((tg, tu)) = under(tx, tz) else {
                 continue;
             };
@@ -995,8 +1010,14 @@ fn treeline_column(s: &Shaped, x: i32, z: i32) -> Option<TreelineColumn> {
             let (ddx, ddz) = (x - tx, z - tz);
             let d2 = ddx * ddx + ddz * ddz;
             if d2 == 0 {
+                // The crown's top over the trunk.
                 trunk = Some((kind, t));
+                spans.push((t - 1, t));
                 continue;
+            }
+            if d2 == 1 {
+                // Boughs beside the trunk, from the understorey up into the crown.
+                spans.push((tg + 2, t - 2));
             }
             let jag = ((h >> (14 + (ddx + 3 + 7 * (ddz + 3)) as u64 % 40)) & 1) as i32;
             match kind {
