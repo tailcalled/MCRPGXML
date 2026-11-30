@@ -886,3 +886,78 @@ fn an_item_component_with_a_use_handler_runs_it_when_used() {
     s.run_ticks(1);
     assert_eq!(s.inventories[0][0], ("lamp".to_string(), 1));
 }
+
+#[test]
+fn bound_items_put_into_a_container_come_back_to_the_player() {
+    let c = build(&map(
+        "fn go() { }",
+        "<chest><emerald/></chest><barrel/>
+        <quest title=\"Q\" active><step>\"Go.\"</step></quest>",
+    ));
+    let f = |path: &str| -> Vec<String> {
+        c.pack
+            .functions()
+            .find(|(id, _)| id.path == path)
+            .map(|(_, f)| f.lines().to_vec())
+            .unwrap_or_else(|| panic!("{path}"))
+    };
+    // An inventory change marks the player; the poll looks at the containers near them.
+    assert!(f("sys/inventory").iter().any(|l| l == "tag @s add m.inv"));
+    assert!(
+        f("sys/bound/drops")
+            .iter()
+            .any(|l| l == "execute as @a[tag=m.inv] at @s run function m:sys/bound/boxes")
+    );
+    // One check per container block the world has (positions from the built world).
+    let mut boxes: Vec<[i32; 3]> = Vec::new();
+    for (_, ch) in c.world.chunks() {
+        for p in ch.block_entities().keys() {
+            let id = c.world.block_state(c.world.get_block(*p)).id().to_string();
+            if id.ends_with("chest") || id.ends_with("barrel") {
+                boxes.push([p.x, p.y, p.z]);
+            }
+        }
+    }
+    boxes.sort();
+    assert_eq!(boxes.len(), 2);
+    let lines = f("sys/bound/boxes");
+    for b in &boxes {
+        let want = format!(
+            "execute positioned {} {} {} if entity @s[distance=..10] if items block ~ ~ ~ container.* *[minecraft:custom_data~{{rml:{{bound:1b}}}}] run function m:sys/bound/box",
+            b[0], b[1], b[2]
+        );
+        assert!(lines.contains(&want), "{lines:#?}");
+    }
+    assert!(lines.iter().any(|l| l.contains("enderchest.*")));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("player.cursor")
+                && l.contains("schedule function m:sys/bound/again"))
+    );
+    // Each slot of a chest; the macro moves the stack into an item entity kept for them.
+    assert_eq!(
+        f("sys/bound/box")
+            .iter()
+            .filter(|l| l.contains("run function m:sys/bound/unbox {slot:"))
+            .count(),
+        27
+    );
+    let unbox = f("sys/bound/unbox");
+    assert!(unbox.contains(
+        &"$item replace entity @e[type=minecraft:item,tag=m.unbox,limit=1] contents from block ~ ~ ~ container.$(slot)".to_string()
+    ));
+    assert!(
+        unbox.contains(
+            &"$item replace block ~ ~ ~ container.$(slot) with minecraft:air".to_string()
+        )
+    );
+    // A map without bound items has none of it.
+    let plain = build(&map("fn go() { }", "<chest><emerald/></chest>"));
+    assert!(
+        !plain
+            .pack
+            .functions()
+            .any(|(id, _)| id.path.starts_with("sys/bound/"))
+    );
+}

@@ -977,6 +977,58 @@ pub const ITEM_ENTITIES: &str = "@e[type=minecraft:item]";
 /// The slot of an item entity's stack [JAR `SlotRanges` `contents`, `ItemEntity.getSlot`].
 pub const ITEM_ENTITY_SLOT: &str = "contents";
 
+/// The item a player holds on the mouse cursor while a container screen is open [JAR
+/// `SlotRanges` `player.cursor`].
+pub const CURSOR_SLOT: &str = "player.cursor";
+
+/// How many slots a player's ender chest has [JAR `PlayerEnderChestContainer`: 27;
+/// `SlotRanges` `enderchest.0`..`enderchest.26`].
+pub const ENDER_SLOTS: u8 = 27;
+
+/// How many slots the container block `block_id` has, if a player can put items into it
+/// (chests, barrels, hoppers... [`super::chunk::block_entity_slots`]; furnaces and the like
+/// 3, a decorated pot 1, a chiseled bookshelf 6) [JAR `AbstractFurnaceBlockEntity`,
+/// `DecoratedPotBlockEntity`, `ChiseledBookShelfBlockEntity` are `Container`s]. An ender
+/// chest holds each player's own items: see [`ENDER_SLOTS`].
+pub fn container_slots(block_id: &str) -> Option<u8> {
+    if let Some(n) = super::chunk::block_entity_slots(block_id).filter(|n| *n > 0) {
+        return Some(n);
+    }
+    let name = block_id.strip_prefix("minecraft:").unwrap_or(block_id);
+    let name = name.split('[').next().unwrap_or(name);
+    match name {
+        "furnace" | "smoker" | "blast_furnace" => Some(3),
+        "brewing_stand" => Some(5),
+        "decorated_pot" => Some(1),
+        "chiseled_bookshelf" => Some(6),
+        _ => None,
+    }
+}
+
+/// The body of a macro function, run as a player (positioned at a container block, `from`
+/// `block ~ ~ ~`, or at the player for their ender chest, `from` `entity @s`), taking slot
+/// `$(slot)` (`container.` or `enderchest.`, `kind`): the stack there moves into a new item
+/// entity tagged `tag`, which `claim` keeps for the player (`#sys.bound_pid` must be theirs),
+/// and the slot is emptied [JAR `ItemCommands`: `item replace ... from block|entity`; macro
+/// lines start with `$`].
+pub fn unbox_lines(from: &str, kind: &str, tag: &str, claim: &str) -> Vec<String> {
+    let me = format!("@e[type=minecraft:item,tag={tag},limit=1]");
+    vec![
+        format!(
+            "summon minecraft:item ~0.5 ~1 ~0.5 {{Item:{{id:\"minecraft:stone\",count:1}},Tags:[\"{tag}\"],PickupDelay:32767s}}"
+        ),
+        format!("$item replace entity {me} contents from {from} {kind}.$(slot)"),
+        format!("$item replace {from} {kind}.$(slot) with minecraft:air"),
+        format!("execute as {me} run function {claim}"),
+        format!("tag @e[type=minecraft:item,tag={tag}] remove {tag}"),
+    ]
+}
+
+/// Calls the macro function `f` with `{slot:N}`.
+pub fn call_slot(f: &str, slot: u8) -> String {
+    format!("function {f} {{slot:{slot}}}")
+}
+
 // --- Advancements ------------------------------------------------------------------------------
 
 /// Takes an advancement away again from the executor, so it can fire next time.

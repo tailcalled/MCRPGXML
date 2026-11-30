@@ -36,7 +36,7 @@ mod entities;
 mod entity_tests;
 mod events;
 mod frames;
-mod held;
+pub mod held;
 mod ir;
 mod lower;
 pub mod names;
@@ -138,6 +138,9 @@ pub struct Script {
     pub handlers: Vec<HandlerInfo>,
     /// Every record in the map: its type (the component) and path, in tree order.
     pub records: Vec<(String, Path)>,
+    /// The map has bound items: after realize, [`held::bound_containers`] adds the functions
+    /// that take them back out of containers.
+    pub bound: bool,
     pub state_objective: String,
     pub var_objective: String,
     pub diagnostics: Vec<Diagnostic>,
@@ -338,6 +341,9 @@ pub struct Compiler<'a> {
     pub ents: entities::EntState,
     /// How deep `let` members are being lowered (see [`lower`]).
     pub let_depth: u32,
+    /// The tag on players whose inventory changed, while bound items may have gone into a
+    /// container ([`held`]); `None` in a map without bound items.
+    pub bound_tag: Option<String>,
     /// The map's shuffle bags, which `{% pick %}`s inside `<text>` in runtime code draw from
     /// (one draw per compiled function).
     pub bags: crate::expand::Bags,
@@ -409,6 +415,7 @@ impl<'a> Compiler<'a> {
             chooses: 0,
             ents: entities::EntState::default(),
             let_depth: 0,
+            bound_tag: None,
             bags,
         }
     }
@@ -485,6 +492,7 @@ impl<'a> Compiler<'a> {
             riders,
             handlers: self.handlers,
             records,
+            bound: self.bound_tag.is_some(),
             state_objective: self.names.state_obj.clone(),
             var_objective: self.names.var_obj.clone(),
             diagnostics: self.diags,

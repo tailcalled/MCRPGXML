@@ -671,6 +671,15 @@ impl Sim {
                                 args.push(toks.next().unwrap());
                             }
                         }
+                        // Containers aren't modelled: `if items block ...` is false.
+                        "items" if toks.clone().next() == Some("block") => {
+                            for _ in 0..4 {
+                                toks.next();
+                            }
+                            args.extend(["@s", "contents"]);
+                            args.push(toks.next().unwrap());
+                            args.push(toks.next().unwrap());
+                        }
                         "items" => {
                             assert_eq!(toks.next(), Some("entity"));
                             args.push(toks.next().unwrap());
@@ -905,11 +914,12 @@ pub fn item_key(s: &str) -> String {
 
 /// Which stack of the modelled inventory a slot is: the first is in the main hand
 /// (`weapon.*` means it too), `hotbar.<n>` the n-th. The off hand and an item entity's
-/// `contents` hold nothing here.
+/// `contents`, the cursor and the ender chest hold nothing here.
 fn slot_index(slot: &str) -> Option<usize> {
     match slot {
         "weapon.*" | "weapon.mainhand" => Some(0),
-        "weapon.offhand" | "contents" => None,
+        "weapon.offhand" | "contents" | "player.cursor" => None,
+        s if s.starts_with("enderchest.") => None,
         s => Some(
             s.strip_prefix("hotbar.")
                 .and_then(|n| n.parse().ok())

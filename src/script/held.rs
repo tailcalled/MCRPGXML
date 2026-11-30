@@ -26,6 +26,7 @@
 
 use super::events::Receiver;
 use super::ir::Ir;
+use super::names::Names;
 use super::{Compiler, HandlerInfo};
 use crate::datapack::{Function, ResourceId};
 use crate::expand::{Instance, Kind, Path};
@@ -372,6 +373,13 @@ impl Compiler<'_> {
             "if data entity @s Thrower",
             cmd::call(&thrown.to_string())
         ));
+        let inv = names.frame_tag("inv");
+        f.comment("Bound items put into a container by a player whose inventory changed.");
+        f.cmd(format!(
+            "execute as @a[tag={inv}] at @s run {}",
+            cmd::call(&id("sys/bound/boxes").to_string())
+        ));
+        self.bound_tag = Some(inv);
         f.cmd(cmd::return_value(1));
         self.emit_fn(drops.clone(), f);
 
@@ -428,3 +436,138 @@ impl Compiler<'_> {
         Some(drops)
     }
 }
+
+/// Bound items put into containers (docs/SCRIPT.md, "Bound items"): the functions that move
+/// them back out, to the player who put them there, for every container block of the built
+/// `world` (realize has placed them; the script compiler runs before). `sys/bound/drops` runs
+/// `sys/bound/boxes` as (and at) each player whose inventory changed (tagged `<ns>.inv` by
+/// `sys/inventory`): each container within reach of them holding a bound item (and their
+/// ender chest) gives it up into an item entity kept for them, which `sys/bound/wait` brings
+/// back. While a bound item is on their cursor (being carried in a container screen), they
+/// are looked at again next tick (`sys/bound/again`).
+pub fn bound_containers(names: &Names, world: &crate::world::World) -> Vec<(ResourceId, Function)> {
+    let id = |s: &str| names.id(s);
+    let pred = cmd::bound_predicate();
+    let inv = names.frame_tag("inv");
+    let unboxing = names.frame_tag("unbox");
+    let pid = names.frame_obj("pid");
+    let wait_obj = names.frame_obj("bound");
+    let p = names.sys("bound_pid");
+    let (boxes, again, one, unbox, ender, unender, claim, new_pid) = (
+        id("sys/bound/boxes"),
+        id("sys/bound/again"),
+        id("sys/bound/box"),
+        id("sys/bound/unbox"),
+        id("sys/bound/ender"),
+        id("sys/bound/unender"),
+        id("sys/bound/claim"),
+        id("sys/bound/pid"),
+    );
+    // Every container block, with its slots (sorted by position).
+    let mut containers: Vec<([i32; 3], u8)> = Vec::new();
+    for (_, ch) in world.chunks() {
+        for pos in ch.block_entities().keys() {
+            let state = world.block_state(world.get_block(*pos));
+            if let Some(n) = cmd::container_slots(state.id()) {
+                containers.push(([pos.x, pos.y, pos.z], n));
+            }
+        }
+    }
+    containers.sort();
+    let most = containers.iter().map(|c| c.1).max().unwrap_or(0);
+    let mut out = Vec::new();
+
+    let mut f = Function::new();
+    f.comment(
+        "As (and at) a player whose inventory changed: bound items they put into a container",
+    );
+    f.comment("within reach, or into their ender chest, come back to them.");
+    f.cmd(format!(
+        "execute unless score @s {pid} matches 1.. run {}",
+        cmd::call(&new_pid.to_string())
+    ));
+    f.cmd(cmd::score_op(&p.name, &p.obj, "=", "@s", &pid));
+    f.cmd(cmd::when(
+        &cmd::slot_holds("enderchest.*", &pred),
+        &cmd::call(&ender.to_string()),
+    ));
+    for (c, _) in &containers {
+        f.cmd(format!(
+            "execute positioned {} {} {} if entity @s[distance=..{}] if items block ~ ~ ~ container.* {pred} run {}",
+            c[0],
+            c[1],
+            c[2],
+            BOX_REACH,
+            cmd::call(&one.to_string())
+        ));
+    }
+    f.comment("Still carrying a bound item on the cursor: look again next tick.");
+    f.cmd(cmd::when(
+        &cmd::slot_holds(cmd::CURSOR_SLOT, &pred),
+        &format!(
+            "return run {}",
+            cmd::schedule_replace(&again.to_string(), 1)
+        ),
+    ));
+    f.cmd(cmd::tag_remove("@s", &inv));
+    f.cmd(cmd::return_value(1));
+    out.push((boxes.clone(), f));
+
+    let mut f = Function::new();
+    f.comment("A tick later: the players still carrying a bound item in a container screen.");
+    f.cmd(format!(
+        "execute as @a[tag={inv}] at @s run {}",
+        cmd::call(&boxes.to_string())
+    ));
+    f.cmd(cmd::return_value(1));
+    out.push((again, f));
+
+    let mut f = Function::new();
+    f.comment("As a player, positioned at a container holding a bound item: each such slot.");
+    for slot in 0..most {
+        f.cmd(format!(
+            "execute if items block ~ ~ ~ container.{slot} {pred} run {}",
+            cmd::call_slot(&unbox.to_string(), slot)
+        ));
+    }
+    f.cmd(format!("scoreboard players set @s {wait_obj} 1"));
+    f.cmd(cmd::return_value(1));
+    out.push((one, f));
+
+    let mut f = Function::new();
+    f.comment(
+        "Macro (slot): the bound stack in that slot of the container here, kept for the player.",
+    );
+    for l in cmd::unbox_lines("block ~ ~ ~", "container", &unboxing, &claim.to_string()) {
+        f.cmd(l);
+    }
+    out.push((unbox, f));
+
+    let mut f = Function::new();
+    f.comment("As (and at) a player with a bound item in their ender chest: each such slot.");
+    for slot in 0..cmd::ENDER_SLOTS {
+        f.cmd(format!(
+            "execute if items entity @s enderchest.{slot} {pred} run {}",
+            cmd::call_slot(&unender.to_string(), slot)
+        ));
+    }
+    f.cmd(format!("scoreboard players set @s {wait_obj} 1"));
+    f.cmd(cmd::return_value(1));
+    out.push((ender, f));
+
+    let mut f = Function::new();
+    f.comment(
+        "Macro (slot): the bound stack in that slot of the player's ender chest, kept for them.",
+    );
+    for l in cmd::unbox_lines("entity @s", "enderchest", &unboxing, &claim.to_string()) {
+        f.cmd(l);
+    }
+    out.push((unender, f));
+    out
+}
+
+/// How far from a container a player who put something into it may be: the game closes a
+/// container screen beyond the player's reach plus 4 blocks [JAR
+/// `Container.stillValidBlockEntity`: `isWithinBlockInteractionRange(pos, 4.0)`; reach 4.5],
+/// with a little more for where the distance is measured from.
+pub const BOX_REACH: u32 = 10;
