@@ -51,13 +51,13 @@ it came from. Remove items when they're done (the commit message says so).
   nearly the same grey, so quoins and string courses barely show in renders (they do in game);
   stone walls have no mixed blocks beyond `wear`/`moss`; a wall run per upper floor (a jetty)
   has no mark.
-- From structures v3's report: `layout="overlay"` only works on builds with anchor markup
+- From structures v3's report: `layout="overlay"` only works on builds with `<group layout="room">` markup
   (elsewhere packed in rows, warned); side paths on flat test ground are painted as 3-wide gravel
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
-  `scatter`, `split` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
+  `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.
 - **`layout="hub"`** (user idea, 2026-11-30; after turns, which it builds on). **Build it as a
   general road graph** (areas with any number of exits, joined by connecting roads; terrain,

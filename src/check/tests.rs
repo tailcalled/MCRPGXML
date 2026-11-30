@@ -1809,6 +1809,45 @@ fn a_layout_a_native_element_does_not_implement_is_an_error() {
 }
 
 #[test]
+fn building_floor_and_room_layouts_belong_to_their_elements() {
+    // Each is its element's only layout, and the default.
+    no_errors(
+        r#"component m() { <map title="M"><area><building layout="building"><floor layout="floor"><room layout="room"/></floor><roof/></building></area></map> }"#,
+    );
+    one_error(
+        r#"component m() { <map title="M"><area><building layout="stack"><floor><room/></floor></building></area></map> }"#,
+        &[
+            "`<building>` can't use `layout=\"stack\"`",
+            "allowed here: `building`",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="M"><area><building><floor><room layout="grid"/></floor></building></area></map> }"#,
+        &["`<room>` can't use", "allowed here: `room`"],
+    );
+    // `building` and `floor` only on their own elements; `room` and `stack` on a group.
+    one_error(
+        r#"component m() { <map title="M"><area><group layout="building"/></area></map> }"#,
+        &[
+            "`layout=\"building\"` is only for `<building>` and `<wing>`, not `<group>`",
+            "a `<group>` takes `room`, `stack`",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="M"><area><group layout="floor"/></area></map> }"#,
+        &["`layout=\"floor\"` is only for `<floor>` and `<roof>`"],
+    );
+    no_errors(
+        r#"component m() { <map title="M"><area><group layout="room" size={3x2}/><group layout="stack"/></area></map> }"#,
+    );
+    // The old names are just unknown layouts.
+    one_error(
+        r#"component m() { <map title="M"><area><group layout="anchor"/></area></map> }"#,
+        &["anchor"],
+    );
+}
+
+#[test]
 fn a_turn_takes_a_direction_or_align_not_both() {
     one_error(
         r#"component m() { <map title="M"><area/><turn dir="left" align="nearest"/><area/></map> }"#,

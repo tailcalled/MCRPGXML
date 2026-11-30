@@ -135,6 +135,14 @@ where this file and the design disagree, the design wins and this file lists the
   script must name can't be a script keyword. `style=` is accepted on every element (native,
   vanilla, component, `<group>`, placeholder); `style` is also a script keyword, so a param
   named `style` gets the parser's keyword error and the checker's fixed-attribute error.
+- **`layout=`** takes a prelude `Layout` (`route`, `cluster`, `building`, `floor`, `room`,
+  `stack`, `contents`, `grid`, `scatter`, `overlay`; an unknown name is the ordinary enum error).
+  A native element takes only the layouts its layout code implements (`native_layouts` in
+  `src/check/markup.rs`: `<map>` `route`; `<area>` `route`/`cluster`; `<building>`/`<wing>`
+  `building`; `<floor>`/`<roof>` `floor`; `<room>` `room`; props and landforms none), an error
+  listing what is allowed; `building` and `floor` anywhere but their own elements (a `<group>`,
+  a component) are an error naming those elements. The defaults are LANGUAGE.md §8's table,
+  which a test reads against the code (`check::layout_table_tests`).
 - **Forwarding** (`..rest`, user decision 2026-11-29; `src/check/rest.rs`). After tags are
   resolved, every element with a `{..rest}` is found (any number, inside `{% for %}` too, user
   decision 2026-11-29 "forwarding follow-up"): of the component's own rest name, not on an

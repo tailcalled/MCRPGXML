@@ -414,16 +414,22 @@ Two passes, like CSS: children report a footprint (measure, bottom-up), then par
 
 Every container has a **`layout`** attribute, with a default that suits the element:
 
-| Layout | Places children... | Default for |
-|---|---|---|
-| `route` | in order along a winding path, each `side="left\|right\|on\|across"` | `<map>`, `<area>`, `<group layout="route">` |
-| `cluster` | packed around the first child, biggest first, with generated streets | `<village>` (a standard component around `<area layout="cluster">`) |
-| `stack` | on top of each other | buildings (their `<floor>` children) |
-| `split` | by dividing the footprint by `weight` | `<floor>` (its rooms) |
-| `anchor` | at semantic spots: `at="wall\|corner\|center\|edge\|behind\|door"` | `<room>` |
-| `contents` | not at all: the children join the parent's layout | `<group>` |
-| `grid`, `scatter` | on a (jittered) grid, or randomly with spacing | |
-| `overlay` | each child gets the whole footprint | `<fenced>`, `<patch>`, `<group>` with several layouts inside |
+| Layout | Places children... | Default for | Also allowed on |
+|---|---|---|---|
+| `route` | in order along a winding path, each `side="left\|right\|center\|across"` | `<map>`, `<area>` | `<group>` |
+| `cluster` | packed around the first child, biggest first, with generated streets | | `<area>` (the standard `<village>` is one) |
+| `building` | the building generator: its floors on top of each other (cellars below), stairs, wings, the shell | `<building>`, `<wing>` | |
+| `floor` | the floor's footprint divided into its rooms by `weight`, with inner walls and doors | `<floor>`, `<roof>` | |
+| `room` | at semantic spots: `at="wall\|corner\|center\|edge\|floor\|behind\|door"` | `<room>` | `<group>` (with `size`: a fixed space); a build whose markup is `<group layout="room">` (a paved place: a square, a plaza) |
+| `stack` | on top of each other, centred | | `<group>` |
+| `contents` | not at all: the children join the parent's layout | `<group>` | |
+| `grid`, `scatter` | on a (jittered) grid, or randomly with spacing | | `<group>` |
+| `overlay` | each child gets the whole footprint, avoiding what the earlier ones placed | | a component whose build's markup is `<group layout="room">` (`<fenced>`, `<patch>`) |
+
+Elements not in the "Default for" column (props, landforms, `<spawner>`...) pack their children
+in rows; that isn't a layout you can name. `building` and `floor` are only valid on their own
+elements, and a native element takes only the layouts its layout code implements (an error
+names what is allowed). A test reads this table against the compiler's defaults.
 
 Different arrangements in one space are nested groups: in `dead_orchard`, a `<fenced>` overlays
 a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales.
@@ -466,7 +472,7 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   after turning, facing the way that build faces. A **built-in spot** the parent's layout offers
   itself: an area has `center`, `edge`, `corner`, `road_entry` and `road_exit` (where its road
   comes in and goes out: things there stand across the road unless they say `side`); the
-  `anchor` layout will have `wall`, `floor`, `door`, `behind`...; any container has a `center`
+  `room` layout has `wall`, `floor`, `door`, `behind`...; any container has a `center`
   to face. The built-in names are reserved: `box.mark` can't use them. An unknown spot is an
   error listing what the parent offers; inside a placeholder, which offers nothing until it is
   defined, it's a warning (docs/LAYOUT.md, "Named spots").
@@ -1128,3 +1134,19 @@ placed like a loose prop.
   members keeps its old "has no member" error; reaching a static member of a component the map
   never places is a build warning, the statement left out, since its static members aren't
   compiled.)
+
+
+2026-11-30, layout names (user; **applied**, §8, docs/LAYOUT.md, docs/STRUCTURES.md):
+- `anchor` is now **`room`** (like CSS's `display: table`, named after the structure it
+  produces): `<room>`'s default, paved places' (a build whose markup is `<group layout="room">`),
+  and valid on a `<group>` (with `size`: a fixed space, as `wrecked_cart`'s cargo).
+- The building generator's layout is **`building`** (`<building>`, `<wing>`; was labelled
+  `stack`); a floor's division into rooms is **`floor`** (`<floor>`, `<roof>`; was `split`,
+  which is gone). Both are valid only on their own elements (a checker error naming them).
+- **`stack`** stays the generic "on top of each other, centred" layout for groups.
+- The old names are not special-cased: nothing outside this repo used them, so they are
+  ordinary unknown or disallowed layout values.
+- The §8 table's "Default for" column was wrong in places (`<group layout="route">`,
+  `overlay` on `<fenced>`/`<patch>`); it now has an "Also allowed on" column, and a test
+  (`check::layout_table_tests`) reads it and LAYOUT.md's table against
+  `layout::spots::default_layout` and the checker's allowed layouts.

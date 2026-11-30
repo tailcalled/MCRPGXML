@@ -45,7 +45,7 @@ native type SimPlayer;  // a simulated player (tests only)
 // ===================== Enums =====================
 // `on` is a keyword, so "on the route" is `center`; `front` and `back` place a building's wing.
 enum Side { left, right, center, across, front, back }
-enum Layout { route, cluster, stack, split, anchor, contents, grid, scatter, overlay }
+enum Layout { route, cluster, building, floor, room, stack, contents, grid, scatter, overlay }
 enum Share { each, one }
 enum Difficulty { peaceful, easy, normal, hard }
 enum Rarity { common, uncommon, rare, epic }
@@ -160,7 +160,7 @@ native component roof(kind: Roof = Roof.gable, overhang: int = 1,
 native component stilts(height: int = 3, children: [Building]) -> Building;
 // <group> is transparent: its children are checked against what the parent
 // expects, and it takes the parent's kind. (Handled by the checker; this gives the params.)
-// `size` with `layout="anchor"`: a fixed space (a cart's bed); what doesn't fit is an error.
+// `size` with `layout="room"`: a fixed space (a cart's bed); what doesn't fit is an error.
 native component group(size: Size? = none, children: [Element] = []) -> Element;
 // One story of a building, split into its rooms; `below`: a cellar, under the ground floor
 // (several stack downwards); `open_sides`: posts and a rail instead of walls (a lamp room);

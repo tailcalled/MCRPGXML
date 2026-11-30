@@ -9,9 +9,11 @@
 //! Layouts: `route` for `<map>` (areas one after another along a gently winding road that
 //! never crosses itself, because it always advances east) and `<area>` (children in order
 //! along the road, by `side`; loose props anchored by `at` or scattered); `contents` (children
-//! join the parent's layout; `<group>`'s default); `scatter`, `grid`, `stack`.
-//! Layouts not implemented yet (`anchor`, `split`, `cluster`, `overlay`) pack their children in
-//! rows, with one warning per layout. Placeholders pack their children too, next to a marker.
+//! join the parent's layout; `<group>`'s default); `scatter`, `grid`, `stack`; `room`
+//! ([`room`]: things at a space's walls, corners, door); `cluster` ([`cluster`]); `building`
+//! and `floor` (the building generator, [`building`]). A layout not implemented for its
+//! element packs its children in rows, with one warning per layout. Placeholders pack their
+//! children too, next to a marker.
 //!
 //! Everything is written facing forward (front at -z); parents turn their children in quarter
 //! turns ([`Item::turned`], [`Turn`]) to face the road or the parent's front, unless `facing`
@@ -27,7 +29,6 @@
 //! ground is behind [`ground::Ground`]. Only the initial state is placed ([`Initial`], the
 //! reactive seam).
 
-mod anchor;
 pub mod building;
 mod canvas;
 mod cluster;
@@ -38,6 +39,7 @@ pub mod hills;
 pub mod landform;
 mod marks;
 pub mod pack;
+mod room;
 mod route;
 pub mod spots;
 
@@ -706,19 +708,19 @@ impl<'c> Measurer<'c> {
                     None => (Size3 { w: 1, h: 1, d: 1 }, 0),
                 };
                 let built = Item::leaf(inst, inst.path.clone(), Thing::Built, size, y0);
-                // A build with markup `<group layout="anchor">`: its children are anchored
+                // A build with markup `<group layout="room">`: its children are anchored
                 // in the build's footprint (a plaza, a square). One `at` a mark of the build
                 // is a space of its own there (a cart's bed), laid out below.
                 if let [g] = inst.children.as_slice()
                     && g.kind == Kind::Native("group".into())
-                    && self.attrs.text(g, "layout").as_deref() == Some("anchor")
+                    && self.attrs.text(g, "layout").as_deref() == Some("room")
                     && g.attr("at").is_none()
                 {
                     if self.attrs.text(inst, "layout").as_deref() == Some("overlay") {
                         return vec![self.overlaid_build(inst, built, g)];
                     }
                     let kids = self.children_items(g);
-                    return vec![self.anchored_build(inst, built, kids)];
+                    return vec![self.room_build(inst, built, kids)];
                 }
                 // With `<group layout="stack">`: its children on top of the build (a
                 // pedestal, a table).
@@ -1053,17 +1055,17 @@ impl<'c> Measurer<'c> {
         kids
     }
 
-    /// A component with `fn build` whose markup is `<group layout="anchor">`: its children
+    /// A component with `fn build` whose markup is `<group layout="room">`: its children
     /// anchored in the build's footprint (cells the build fills where things stand, its two
     /// lowest courses, are taken; a beam or a roof overhead takes nothing).
-    fn anchored_build<'t>(
+    fn room_build<'t>(
         &mut self,
         inst: &'t Instance,
         built: Item<'t>,
         items: Vec<Item<'t>>,
     ) -> Item<'t> {
         let (w, d) = (built.size.w, built.size.d);
-        let mut space = anchor::Space::new(w, d);
+        let mut space = room::Space::new(w, d);
         if let (Some(bx), Some((lo, _))) = (
             self.builds.boxes.get(&inst.path),
             self.builds.extent(&inst.path),
@@ -1082,7 +1084,7 @@ impl<'c> Measurer<'c> {
         }
         let path = inst.path.clone();
         let mut kids = self.two_pass(inst, items, |m, items| {
-            anchor::arrange(m, inst, &space, items, inst.tag.as_str()).0
+            room::arrange(m, inst, &space, items, inst.tag.as_str()).0
         });
         for k in &mut kids {
             k.item.at_owner = Some(path.clone());
@@ -1102,7 +1104,7 @@ impl<'c> Measurer<'c> {
         item
     }
 
-    /// `layout="overlay"` on a component whose build's markup is `<group layout="anchor">`
+    /// `layout="overlay"` on a component whose build's markup is `<group layout="room">`
     /// (`<fenced layout="overlay">`): every child shares the build's whole footprint, laid
     /// out in order, each avoiding what the earlier ones placed (docs/LAYOUT.md, question 5).
     /// A child `<group>` lays its own children out over the space by its layout (`grid`: an
@@ -1195,8 +1197,8 @@ impl<'c> Measurer<'c> {
                 }
             }
         }
-        let space = anchor::Space::new(w, d);
-        anchor::report_misfits(self, inst, &space, &misfits, inst.tag.as_str());
+        let space = room::Space::new(w, d);
+        room::report_misfits(self, inst, &space, &misfits, inst.tag.as_str());
         let mut item = Item::container(inst, Thing::Container, kids);
         item.size.w = item.size.w.max(w);
         item.size.d = item.size.d.max(d);
@@ -1279,15 +1281,15 @@ impl<'c> Measurer<'c> {
                 }
             },
             "pack" => pack::pack(kids),
-            "anchor" if self.attrs.size(inst).is_some() => {
+            "room" if self.attrs.size(inst).is_some() => {
                 // A fixed space (a cart's bed): what doesn't fit is an error, never growth.
                 let (w, d) = self.attrs.size(inst).unwrap_or((1, 1));
-                let space = anchor::Space::new(w.max(1), d.max(1));
-                let (placed, misfits) = anchor::anchor(self, inst, &space, kids);
-                anchor::report_misfits(self, inst, &space, &misfits, "group");
+                let space = room::Space::new(w.max(1), d.max(1));
+                let (placed, misfits) = room::place(self, inst, &space, kids);
+                room::report_misfits(self, inst, &space, &misfits, "group");
                 placed
             }
-            "anchor" => {
+            "room" => {
                 // A space just big enough: a square-ish floor that grows until all fit.
                 let area: i32 = kids.iter().map(|k| (k.size.w + 1) * (k.size.d + 1)).sum();
                 let mut side = ((f64::from(area) * 1.5).sqrt().ceil() as i32).max(
@@ -1298,10 +1300,10 @@ impl<'c> Measurer<'c> {
                 );
                 let mut out = Vec::new();
                 for round in 0..=pack::MAX_GROW {
-                    let space = anchor::Space::new(side, side);
-                    let (placed, misfits) = anchor::anchor(self, inst, &space, kids.clone());
+                    let space = room::Space::new(side, side);
+                    let (placed, misfits) = room::place(self, inst, &space, kids.clone());
                     if misfits.is_empty() || round == pack::MAX_GROW {
-                        anchor::report_misfits(self, inst, &space, &misfits, "group");
+                        room::report_misfits(self, inst, &space, &misfits, "group");
                         out = placed;
                         break;
                     }
@@ -1323,7 +1325,7 @@ impl<'c> Measurer<'c> {
         let points = spots::points(self, &placed, vec![spots::middle(&placed)]);
         spots::face(self, inst, &mut placed, offered, &points, None);
         let mut item = Item::container(inst, Thing::Container, placed);
-        if layout == "anchor"
+        if layout == "room"
             && let Some((w, d)) = self.attrs.size(inst)
         {
             // A fixed space is the footprint, even where nothing stands.
@@ -1340,7 +1342,7 @@ impl<'c> Measurer<'c> {
                     span,
                     format!("layout `{name}` isn't implemented yet: its children are packed in rows ({n} container(s))"),
                 )
-                .note("layout implements `route`, `cluster` (areas), `anchor`, `contents`, `scatter`, `grid` and `stack`; buildings `stack` their floors and `split` them into rooms (docs/LAYOUT.md)"),
+                .note("layout implements `route`, `cluster` (areas), `room`, `contents`, `scatter`, `grid` and `stack`; `building` and `floor` only on their own elements (docs/LAYOUT.md)"),
             );
         }
         for (name, (used, span)) in std::mem::take(&mut self.placeholder_spots) {
