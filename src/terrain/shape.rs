@@ -190,6 +190,9 @@ pub struct Shaped {
     pub surface: Grid<i32>,
     /// The surface before sites were levelled.
     pub natural: Grid<i32>,
+    /// The land before the road was laid (for measuring how far the road departs from it
+    /// and how much earth it moves).
+    pub land: Grid<i32>,
     /// The top water block, or [`NO_WATER`].
     pub water: Grid<i32>,
     /// Where a river steps down: the top of the fall into this column (falling water above its
@@ -845,6 +848,13 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         .collect();
     let caves = super::cave::plan(&base, &sk.undergrounds, &rooms, &route, seed);
 
+    let land: Grid<i32> = Grid {
+        x0,
+        z0,
+        w,
+        d,
+        v: h.v.iter().map(|v| v.round() as i32).collect(),
+    };
     // --- The route, exactly.
     let mut road = base.like(0u8);
     let mut slab = base.like(false);
@@ -1043,6 +1053,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     Ok(Shaped {
         surface: hi,
         natural,
+        land,
         water,
         fall,
         water_kind,

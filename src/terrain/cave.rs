@@ -580,7 +580,13 @@ fn mouth_faces(caves: &Caves, h: &mut Grid<f32>, route: &[(i32, i32, i32)], seed
                     let slope = (1.1 + 0.3 * n + 0.2 * rough) * s.max(0.0);
                     let rise = lerp(sheer, slope.min(sheer), wing);
                     let fade = 1.0 - smoothstep(16.0, 32.0, lateral + 5.0 * n);
-                    let t = floor + rise * fade;
+                    // Fading toward the land as it is, not toward the road's level (v6 eased
+                    // to `floor`: everything lower within 36 blocks of a mouth was raised to
+                    // the road's level, a flat shelf over the low shore south of the exit).
+                    if fade <= 0.0 {
+                        continue;
+                    }
+                    let t = lerp(h.v[i], floor + rise, fade);
                     h.v[i] = h.v[i].max(t);
                 }
             }

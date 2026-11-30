@@ -305,6 +305,7 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     no_walls(&o);
     logs_inside_crowns(&o);
     hills_stand_out(&o, 8);
+    no_flats_at_mouths(&o);
 }
 
 /// Near and far terrain meet at the seam (terrain v6): the near land keeps its own gentle
@@ -1012,6 +1013,90 @@ fn underground_holds(o: &Out) {
 /// Each mouth is set in the mountain (play-test of v4: the portals stood next to it): over
 /// the portal the rock stands at least 12 above the road, and either side of the forecourt
 /// it comes forward round the mouth, at least 6 above the road 3 blocks out from the face.
+/// Round a mountain's mouths no ground is raised into a level plane wider than what stands
+/// there (play-test of v6: the rock face round the exit mouth raised everything within 36
+/// blocks of it to at least the road's level, a flat shelf over the low shore south of it).
+/// Every 4-connected patch of one height that was raised above the land as it was before the
+/// road is at most as large as the largest site footprint near the mouth.
+fn no_flats_at_mouths(o: &Out) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let in_site = |x: i32, z: i32| {
+        s.sites.values().any(|sg| {
+            (sg.min.0 - 1..=sg.max.0 + 1).contains(&x) && (sg.min.1 - 1..=sg.max.1 + 1).contains(&z)
+        })
+    };
+    for &(a, b) in &s.caves.stretches {
+        for xm in [a, b] {
+            let Some(&(_, zm, half)) = s.route.iter().find(|r| r.0 == xm) else {
+                continue;
+            };
+            // (Levelled to about the road's level; the mountain's own rock above is rough.)
+            let floor = half.div_euclid(2);
+            let r = 44;
+            let largest_site = s
+                .sites
+                .values()
+                // (What stands at the mouth, out in the open: not the rooms inside the mountain.)
+                .filter(|sg| {
+                    let dx = (sg.min.0 - xm).max(xm - sg.max.0).max(0);
+                    let dz = (sg.min.1 - zm).max(zm - sg.max.1).max(0);
+                    dx.max(dz) <= 16
+                })
+                .map(|sg| (sg.max.0 - sg.min.0 + 1) * (sg.max.1 - sg.min.1 + 1))
+                .max()
+                .unwrap_or(0)
+                .max(16);
+            let raised = |x: i32, z: i32| {
+                g.idx(x, z).is_some_and(|i| {
+                    g.v[i] > s.land.v[i]
+                        && s.road.v[i] == 0
+                        && s.water.v[i] == NO_WATER
+                        && !s.caves.cells.v[i].carved()
+                        && !in_site(x, z)
+                })
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            for z in zm - r..=zm + r {
+                for x in xm - r..=xm + r {
+                    if seen.contains(&(x, z)) || !raised(x, z) {
+                        continue;
+                    }
+                    let y = g.get(x, z).unwrap();
+                    if (y - floor).abs() > 3 {
+                        continue;
+                    }
+                    let mut patch = vec![(x, z)];
+                    seen.insert((x, z));
+                    let mut k = 0;
+                    while k < patch.len() && patch.len() < 10_000 {
+                        let (px, pz) = patch[k];
+                        k += 1;
+                        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                            let q = (px + dx, pz + dz);
+                            if (q.0 - xm).abs() <= r
+                                && (q.1 - zm).abs() <= r
+                                && !seen.contains(&q)
+                                && raised(q.0, q.1)
+                                && g.get(q.0, q.1) == Some(y)
+                            {
+                                seen.insert(q);
+                                patch.push(q);
+                            }
+                        }
+                    }
+                    assert!(
+                        patch.len() as i32 <= largest_site,
+                        "a raised level patch of {} columns at y {y} round the mouth at x {xm} \
+                         (from {x}, {z}); the largest site there covers {largest_site}",
+                        patch.len()
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn mouths_in_rock(o: &Out) {
     let s = o.terrain.shaped();
     let at = |x: i32| {
@@ -2132,6 +2217,54 @@ fn pct(v: &mut [i32]) -> String {
 
 fn report(o: &Out) {
     let s = o.terrain.shaped();
+    // `RML_PROBE=x0,z0,x1,z1`: grids of the surface, the land before the road and sites
+    // (`land`), and the near/far split, for finding what shapes a spot.
+    if let Ok(v) = std::env::var("RML_PROBE") {
+        let c: Vec<i32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        if let [x0, z0, x1, z1] = c[..] {
+            for (name, g) in [("surface", &s.surface), ("land", &s.land)] {
+                eprintln!("{name} x {x0}..{x1}");
+                for z in z0..=z1 {
+                    let row: Vec<String> = (x0..=x1)
+                        .map(|x| {
+                            g.get(x, z)
+                                .map_or("--".into(), |v| format!("{:2}", v % 100))
+                        })
+                        .collect();
+                    eprintln!("z {z:4}: {}", row.join(" "));
+                }
+            }
+            eprintln!("near(.) far(#) road(r) water(~)");
+            for z in z0..=z1 {
+                let row: String = (x0..=x1)
+                    .map(|x| match s.surface.idx(x, z) {
+                        None => ' ',
+                        Some(i) if s.road.v[i] == 1 => 'r',
+                        Some(i) if s.water.v[i] != NO_WATER => '~',
+                        Some(i) if s.strip.v[i] < s.band_start.v[i] => '.',
+                        Some(_) => '#',
+                    })
+                    .collect();
+                eprintln!("z {z:4}: {row}");
+            }
+        }
+    }
+    // `RML_NEAR=x,z`: the sites within 24 blocks of a column (finding what levels a spot).
+    if let Ok(v) = std::env::var("RML_NEAR") {
+        let c: Vec<i32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        if let [x, z] = c[..] {
+            for (p, sg) in &s.sites {
+                let dx = (sg.min.0 - x).max(x - sg.max.0).max(0);
+                let dz = (sg.min.1 - z).max(z - sg.max.1).max(0);
+                if dx.max(dz) <= 24 {
+                    eprintln!(
+                        "site {p}: {:?}..{:?} floor {} natural {}..{}",
+                        sg.min, sg.max, sg.floor_y, sg.natural_min, sg.natural_max
+                    );
+                }
+            }
+        }
+    }
     let g = &s.surface;
     let near = |i: usize| s.strip.v[i] < s.band_start.v[i];
     for a in &s.areas {
@@ -2161,6 +2294,29 @@ fn report(o: &Out) {
             }
         }
         eprintln!("area {}: near heights {}", a.path, pct(&mut play));
+        // How far the road departs from the land before it was laid, and the earth it moves
+        // (road and shoulders).
+        let mut dep = Vec::new();
+        for k in a.along.0..=a.along.1.min(s.route.len().saturating_sub(1)) {
+            let (x, z, hh) = s.route[k];
+            if let Some(l) = s.land.get(x, z) {
+                dep.push((hh / 2 - l).abs());
+            }
+        }
+        let mut earth = 0i64;
+        for z in a.min.1..=a.max.1 {
+            for x in a.min.0..=a.max.0 {
+                if let Some(i) = g.idx(x, z)
+                    && s.road.v[i] != 0
+                {
+                    earth += i64::from((g.v[i] - s.land.v[i]).abs());
+                }
+            }
+        }
+        eprintln!(
+            "  road vs land: {}; earthwork (road and shoulders) {earth} blocks",
+            pct(&mut dep)
+        );
         eprintln!(
             "  rise over 8 blocks (near, off road): {}; steepest at {:?}",
             pct(&mut slopes),
