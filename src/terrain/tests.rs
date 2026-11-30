@@ -282,7 +282,7 @@ fn no_walls(o: &Out) {
                     && (lo.0 - 12..=hi.0 + 12).contains(&x)
                     && (lo.1 - 12..=hi.1 + 12).contains(&z)
             });
-            if s.caves.mountain_x(x) || stack {
+            if s.mountain.get(x, z) == Some(true) || stack {
                 continue;
             }
             for (dx, dz) in [(1, 0), (0, 1)] {
@@ -339,13 +339,13 @@ fn no_seams(o: &Out) {
         step >= 2 && 2 * step - (a - o).abs() - (c - b).abs() >= 3
     };
     let mut worst = (0, String::new());
+    let mountain = |x: i32, z: i32| s.mountain.get(x, z) == Some(true);
     for x in x0..x1 {
-        if s.caves.mountain_x(x) || s.caves.mountain_x(x + 1) {
-            continue;
-        }
         let n = (z0 + 1..z1)
             .filter(|&z| {
-                dry(x, z)
+                !mountain(x, z)
+                    && !mountain(x + 1, z)
+                    && dry(x, z)
                     && seam(h(x - 1, z), h(x, z), h(x + 1, z), h(x + 2, z))
                     && (h(x, z + 1) - h(x, z - 1)).abs() <= 1
             })
@@ -357,7 +357,7 @@ fn no_seams(o: &Out) {
     for z in z0..z1 {
         let xs: Vec<i32> = (x0 + 1..x1)
             .filter(|&x| {
-                !s.caves.mountain_x(x)
+                !mountain(x, z)
                     && dry(x, z)
                     && seam(h(x, z - 1), h(x, z), h(x, z + 1), h(x, z + 2))
                     && (h(x + 1, z) - h(x - 1, z)).abs() <= 1
@@ -516,7 +516,10 @@ fn causeway_holds(o: &Out) {
         }
         prev = Some(feet);
         let wet = |dz: i32| s.water.get(x, z + dz).is_some_and(|w| w != shape::NO_WATER);
-        wet_sides += usize::from(wet(-4) && wet(4));
+        // Water within a few blocks of the road on each side (a sandbar may break the
+        // surface right beside it).
+        let side = |sign: i32| (2..=6).any(|d| wet(sign * d));
+        wet_sides += usize::from(side(-1) && side(1));
     }
     let len = (hi.0 - lo.0 - 3) as usize;
     assert!(
@@ -995,15 +998,27 @@ fn no_climbing_the_mountains(o: &Out) {
             }
         }
     }
+    // The road's nearest point (the route may turn any way).
+    let mut labels = s.surface.like(-1i32);
+    for (k, &(x, z, _)) in s.route.iter().enumerate() {
+        labels.set(x, z, k as i32);
+    }
+    let (dist, near) = crate::terrain::grid::distance_labelled(&labels);
+    // The road beside a column: on a road running east (one point per x), the road at its x;
+    // on one that turns, the road abreast (how far along the route the column is).
+    let east = s.route.windows(2).all(|w| w[1].0 == w[0].0 + 1);
+    let _ = &near;
     let high = |i: usize, y: i32| -> bool {
         let (x, z) = s.surface.xz(i);
-        let road = shape::route_z_full(&s.route, x);
-        let k = (x - s.route[0].0).clamp(0, s.route.len() as i32 - 1) as usize;
+        let (k, away) = if east {
+            let k = (x - s.route[0].0).clamp(0, s.route.len() as i32 - 1) as usize;
+            (k, (z - s.route[k].1).abs() > 4)
+        } else {
+            let k = (s.along.v[i].round().max(0.0) as usize).min(s.route.len() - 1);
+            (k, dist.v[i] > 4.5)
+        };
         let road_y = s.route[k].2 / 2 + 1;
-        !placed.v[i]
-            && s.caves.at(i).is_none_or(|c| y > c.top)
-            && (z - road).abs() > 4
-            && y > road_y + MAX_CLIMB
+        !placed.v[i] && s.caves.at(i).is_none_or(|c| y > c.top) && away && y > road_y + MAX_CLIMB
     };
     let up = walk::reached(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), high);
     let mut by_x: std::collections::BTreeMap<i32, (usize, i32, i32)> = Default::default();
@@ -1838,4 +1853,44 @@ component tmap() {
         "the village's pieces aren't grounded one by one: {:?}",
         s.sites.keys().map(|p| p.to_string()).collect::<Vec<_>>()
     );
+}
+
+/// The turns example (`examples/turns`): the terrain follows a road that turns off the grid and
+/// comes back in a switchback: still water, no way out, no seams or walls, nobody up the
+/// mountains, and land that isn't playable (a ridge or a band of scenery) between the
+/// village's road and the stretch running back beside it.
+#[test]
+fn the_turns_map_follows_its_route() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/turns/map.rml");
+    let o = run_checked(&crate::check::check_path(&path), 0).unwrap();
+    o.terrain.water_is_stable().unwrap();
+    no_way_out(&o);
+    no_seams(&o);
+    no_walls(&o);
+    no_climbing_the_mountains(&o);
+    let s = o.terrain.shaped();
+    // The village's road runs north and the last stretch back south beside it: midway
+    // between them (abreast of the village's middle) the land is past the playable strip.
+    let road: Vec<(i32, i32)> = s.route.iter().map(|r| (r.0, r.1)).collect();
+    let n = road.len();
+    let heading = |k: usize| {
+        let (a, b) = (road[k.saturating_sub(5)], road[(k + 5).min(n - 1)]);
+        (b.0 - a.0, b.1 - a.1)
+    };
+    // A northbound point near the middle of the route, and the nearest southbound one.
+    let north: Vec<usize> = (0..n).filter(|&k| heading(k).1 <= -8).collect();
+    let south: Vec<usize> = (0..n).filter(|&k| heading(k).1 >= 8).collect();
+    let kn = north[north.len() / 2];
+    let ks = *south
+        .iter()
+        .min_by_key(|&&k| (road[k].0 - road[kn].0).abs() + (road[k].1 - road[kn].1).abs())
+        .expect("a southbound stretch");
+    let (a, b) = (road[kn], road[ks]);
+    assert!(b.0 - a.0 >= 20, "the stretches run apart: {a:?} {b:?}");
+    let mid = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+    let between = (-2..=2).any(|d| {
+        let i = s.strip.idx(mid.0 + d, mid.1).unwrap();
+        s.strip.v[i] > 0.0 || s.wall.v[i] != shape::NO_WATER || s.barrier.v[i] != shape::NO_WATER
+    });
+    assert!(between, "nothing but playable land between {a:?} and {b:?}");
 }

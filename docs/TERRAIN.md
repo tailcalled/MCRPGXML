@@ -109,9 +109,14 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
 
 ## How it works
 
-1. **Skeleton** (`features.rs`). Layout has placed everything in 2D. The terrain reads the
-   landforms with their footprints, the areas with their ambience, the route's centre line (one
-   point per x), and the **sites**: the rigid pieces of the tree (`terrain::units`). Areas,
+1. **Skeleton** (`features.rs`). Everything "along the road" is in route indices: an area's
+   stretch is its road's range in the route, a landform's the stretch abreast of its footprint
+   (`features::abreast`: the points whose line across the road, snapped to the grid, meets it;
+   on a road running east, the points within its x range), an underground area's the points
+   of its tunnel. Layout has placed everything in 2D. The terrain reads the
+   landforms with their footprints, the areas with their ambience, the route's centre line (its
+   cells in order, each next to the one before: the route may turn any way, docs/LAYOUT.md
+   "Turns") with the room on each side of each cell (its **reach**), and the **sites**: the rigid pieces of the tree (`terrain::units`). Areas,
    landforms, placeholders, groups and spread-out layouts (`scatter`, `grid`, `cluster`) split
    into their children; anything else (a leaf, a component with packed children, a building)
    stands as one piece.
@@ -381,9 +386,31 @@ the ice seen in the play-test may have had another cause; the margin rules it ou
 
 ## Boundaries and scenery
 
-The **playable strip** is the road's reach (9 blocks), the area's own width around the road
-(at most 32 blocks either side; opening into bays and narrowing by noise; only the road's
-reach at an underground area's ends), and 9 blocks around every site. Beyond it, after 6 to
+**Where a column is** (`shape::RouteFrame`), for a route that may turn: its nearest route
+point and distance (a labelled distance transform), the **side** of the road it is on (the
+sign of the cross product with the road's tangent there), and how far **along** the route it
+is: the nearest point's index near the road, smoothed further out (a box blur at two scales,
+blended in from 4 to 24 and 24 to 72 blocks out), so it doesn't jump where the nearest point
+jumps from one bend, or one stretch, to another. Everything that used x as "where along the
+road" reads `along` instead: the reference level abreast, the area (and edge, biome) a column
+belongs to, the sea's shoreline, a ridge's crest, the shallows' ends, the mountain over a tunnel.
+
+The **playable strip** is the road's reach (9 blocks), the area's own room on that side of the
+road (its reach there, at most 32 blocks; opening into bays and narrowing by noise; only the
+road's reach at an underground area's ends; on a connecting road, the area's at its nearer end),
+and 9 blocks around every site. An area whose things are all on one side is narrow on the other,
+and the land there is scenery.
+
+**Between stretches that come back** (a switchback, a loop): the **ridge** is the line where
+neighbouring columns' nearest route points are far apart along the route (30 points or more)
+and head opposite ways (or 200 points or more apart). The strip keeps 5 blocks from it (the road
+and room round sites aside), and the band starts early enough there that the barrier ring is
+on the ridge: so the land between the two stretches is a ridge of mountains or a band of
+forest with its barrier, never one meadow. The layout's self-intersection check keeps the
+stretches at least 10 blocks apart for this (docs/LAYOUT.md, "Turns"). Test:
+`the_turns_map_follows_its_route` (no way out, still water, no seams or walls, nobody up the
+mountains, and land that isn't playable midway between the village's road and the stretch
+running back beside it). Beyond it, after 6 to
 20 blocks (a wobbling start), comes the **band** where the edge begins, then **scenery** to 80
 blocks from everything placed.
 
@@ -430,8 +457,8 @@ blocks from everything placed.
   what stands beside it), so the mountains flow round the valley (play-test: Emberwick sat in a
   smooth cut-out). A ridged noise made knife-edged spurs; lobes of plain noise read better.
 - **No seams** (v5): the land's reference level away from the road comes from the road abreast
-  (by x), averaged over a window 0.8 times as wide as the distance, blended in from 4 to 24
-  blocks out; v4 took the nearest road point's, which far from a winding road jumps from bend
+  (by how far along the route the column is, smoothed), averaged over a window 0.8 times as wide
+  as the distance, blended in from 4 to 24 blocks out; v4 took the nearest road point's, which far from a winding road jumps from bend
   to bend along lines across the land (seams of 1 to 3 blocks of rock north of the road by
   Emberwick and the orchard). Test (`no_seams`): no straight line of more than 20 columns
   stepping 2 or more where the land either side is gentler (v4: 70 at x 134).
@@ -473,8 +500,9 @@ headland.
 
 ## The route (layout)
 
-`src/layout/route.rs`: the map's areas stay in order eastwards (one road point per x, so it can
-never cross itself), but the road **winds**: inside an area an S-curve through control points on
+`src/layout/route.rs`: the map's areas follow each other along one road, starting east, turning
+where the source says (`<turn>`, docs/LAYOUT.md "Turns"; a self-intersection check after layout),
+and the road **winds**: inside an area an S-curve through control points on
 alternating sides (keyed by the area's path, up to 13 blocks either way, at most 0.6 blocks
 sideways per block), a slight drift in heading, and wider swings away from big things beside it
 (a village, a hill) unless something on the other side is in the way; straight under things on
@@ -525,7 +553,12 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
 - The road still runs at a stack's top along its whole stretch (a headland); a causeway at low
   tide isn't modelled. The bridge goes straight out from the stack's middle, wherever the
   lighthouse's door is.
-- The route always heads east: it bends up to about 30 degrees but never turns north or back.
+- Turns: an underground area's road runs east (a turn inside one, or one leaving it heading
+  another way, is an error). A river crosses the road square to the grid direction nearest the
+  road's there, and a sea stack's bridge runs out the same way: beside a diagonal road both are
+  a little askew to it. The forest or mountains between two stretches that come back are only
+  as wide as the layout's 10-block gap allows (a band, not a mountain range) unless the source
+  leaves more.
 - The road is a 3-wide strip of `palette.path` with shoulders; `approach` and `path` are ignored.
 - Biomes switch at 4-block resolution with a dithered, wandering border; the `trees` property is
   ignored (density comes from the biome).

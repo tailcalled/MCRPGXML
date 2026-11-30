@@ -127,8 +127,11 @@ pub struct Caves {
     pub cells: Grid<Cell>,
     /// Dressed walls: `(wall, ceiling)` blocks.
     pub styles: Vec<(String, String)>,
-    /// Each underground stretch of road: `(x_in, x_out)`.
+    /// Each underground stretch of road: `(x_in, x_out)` (an underground area's road runs
+    /// east).
     pub stretches: Vec<(i32, i32)>,
+    /// The same stretches as route indices: `(k_in, k_out)`.
+    pub stretches_k: Vec<(usize, usize)>,
 }
 
 impl Caves {
@@ -138,6 +141,7 @@ impl Caves {
             cells: like.like(Cell::NONE),
             styles: Vec::new(),
             stretches: Vec::new(),
+            stretches_k: Vec::new(),
         }
     }
 
@@ -158,6 +162,20 @@ impl Caves {
         self.stretches
             .iter()
             .any(|&(a, b)| (a - MOUNTAIN_LEAD..=b + MOUNTAIN_LEAD).contains(&x))
+    }
+
+    /// Whether route point k runs inside a mountain.
+    pub fn under_k(&self, k: usize) -> bool {
+        self.stretches_k.iter().any(|&(a, b)| (a..=b).contains(&k))
+    }
+
+    /// Whether route point k is under a mountain over an underground stretch, its foot
+    /// included ([`MOUNTAIN_LEAD`] points before each mouth).
+    pub fn mountain_k(&self, k: usize) -> bool {
+        let lead = MOUNTAIN_LEAD as usize;
+        self.stretches_k
+            .iter()
+            .any(|&(a, b)| k + lead >= a && k <= b + lead)
     }
 
     /// Whether a block is carved air.
@@ -188,11 +206,18 @@ pub fn plan<T: Copy>(
         return caves;
     }
     caves.stretches = unders.iter().map(|u| (u.x_in, u.x_out)).collect();
-    let x0 = route[0].0;
-    let surface_at = |x: i32| -> i32 {
-        let k = (x - x0).clamp(0, route.len() as i32 - 1) as usize;
-        route[k].2.div_euclid(2)
+    caves.stretches_k = unders.iter().map(|u| (u.k_in, u.k_out)).collect();
+    // The route point of an underground area at column x (its road runs east, one point
+    // per x), and the road's surface there.
+    let point_at = |x: i32| -> usize {
+        let n = route.len() as i32;
+        let u = unders
+            .iter()
+            .find(|u| (u.x_in - MOUNTAIN_LEAD..=u.x_out + MOUNTAIN_LEAD).contains(&x))
+            .unwrap_or(&unders[0]);
+        (u.k_in as i32 + (x - u.x_in)).clamp(0, n - 1) as usize
     };
+    let surface_at = |x: i32| -> i32 { route[point_at(x)].2.div_euclid(2) };
     let k_wall = noise::sub(seed, "cave-wall");
     let k_roof = noise::sub(seed, "cave-roof");
     let carve = |cells: &mut Grid<Cell>, x: i32, z: i32, c: Cell, over: bool| {
@@ -213,7 +238,7 @@ pub fn plan<T: Copy>(
 
     // The tunnel along the road: a ragged vault.
     for u in unders {
-        for &(x, z, half) in route.iter().filter(|r| u.holds_x(r.0)) {
+        for &(x, z, half) in &route[u.k_in..=u.k_out.min(route.len() - 1)] {
             let floor = half.div_euclid(2);
             let slab = half.rem_euclid(2) == 1;
             for dz in -TUNNEL_HALF - 1..=TUNNEL_HALF + 1 {
@@ -295,14 +320,14 @@ pub fn plan<T: Copy>(
     for u in unders {
         for road in &u.side_roads {
             let near = |&&(x, z): &&(i32, i32)| {
-                let rz = route.iter().find(|r| r.0 == x).map_or(z, |r| r.1);
+                let rz = route[point_at(x)].1;
                 ((z - rz).abs(), x, z)
             };
             let Some(&(mx, mz)) = road.iter().min_by_key(near) else {
                 continue;
             };
             let floor = surface_at(mx);
-            let toward = route.iter().find(|r| r.0 == mx).map_or(mz, |r| r.1);
+            let toward = route[point_at(mx)].1;
             let dir = (toward - mz).signum();
             let passage = |cells: &Grid<Cell>, z: i32| -> bool {
                 (mx - 1..=mx + 1).all(|x| cells.get(x, z).is_some_and(|c| !c.carved()))
@@ -356,7 +381,10 @@ pub fn plan<T: Copy>(
         let roads = unders
             .iter()
             .flat_map(|u| u.side_roads.iter().flatten().copied())
-            .chain(route.iter().map(|r| (r.0, r.1)));
+            .chain(unders.iter().flat_map(|u| {
+                let (a, b) = (u.along.0, u.along.1.min(route.len() - 1));
+                route[a.min(b)..=b].iter().map(|r| (r.0, r.1))
+            }));
         let mut best: Option<i32> = None;
         for (x, z) in roads {
             if x < s.min.0 || x > s.max.0 {
@@ -461,15 +489,16 @@ pub fn cover(
         // Outside the mouths the road runs in a cutting.
         let k = near.v[i];
         if !carved && k >= 0 {
-            let (rx, _, half) = route[k as usize];
-            if !caves.under_x(rx) {
+            let (_, _, half) = route[k as usize];
+            let k = k as usize;
+            if !caves.under_k(k) {
                 let floor = half.div_euclid(2) as f32;
                 // Near the mouth the cutting's sides close in round the portal, so it is set
                 // into a rock face instead of standing out of a notch.
                 let to_mouth = caves
-                    .stretches
+                    .stretches_k
                     .iter()
-                    .map(|&(a, b)| (a - rx).max(rx - b))
+                    .map(|&(a, b)| (a as i32 - k as i32).max(k as i32 - b as i32))
                     .min()
                     .unwrap_or(i32::MAX) as f32;
                 let face =
@@ -514,12 +543,13 @@ const WINGS: f32 = 6.0;
 /// either side of the road) stays open. It fades out 16 to 32 blocks to the sides into the
 /// mountain around, whatever that is (by the sea, mountains ease down; their mouths don't).
 fn mouth_faces(caves: &Caves, h: &mut Grid<f32>, route: &[(i32, i32, i32)], seed: u64) {
-    let Some(&(x0, _, _)) = route.first() else {
+    if route.is_empty() {
         return;
-    };
+    }
     let k = noise::sub(seed, "cave-face");
-    let at = |x: i32| route[(x - x0).clamp(0, route.len() as i32 - 1) as usize];
-    for &(a, b) in &caves.stretches {
+    for (&(a, b), &(ka, _)) in caves.stretches.iter().zip(&caves.stretches_k) {
+        // The road along the stretch runs east, one point per x.
+        let at = |x: i32| route[(ka as i32 + (x - a)).clamp(0, route.len() as i32 - 1) as usize];
         for (xm, dir) in [(a, 1), (b, -1)] {
             let (_, zm, half) = at(xm);
             let floor = half.div_euclid(2) as f32;

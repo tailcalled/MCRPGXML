@@ -14,6 +14,9 @@ pub enum Severity {
     Warning,
 }
 
+/// Files a diagnostic carries (name, bytes).
+pub type Attachments = Vec<(String, Vec<u8>)>;
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Diagnostic {
     pub severity: Severity,
@@ -26,6 +29,9 @@ pub struct Diagnostic {
     pub notes: Vec<String>,
     /// Related places, rendered as `note: file:line:col: text` (e.g. where a block was opened).
     pub labels: Vec<(Span, String)>,
+    /// Files that explain it (a picture), by file name: the command writes them into its
+    /// output folder and says where. (Boxed: most diagnostics have none.)
+    pub files: Option<Box<Attachments>>,
 }
 
 impl Diagnostic {
@@ -37,6 +43,7 @@ impl Diagnostic {
             message: message.into(),
             notes: Vec::new(),
             labels: Vec::new(),
+            files: None,
         }
     }
 
@@ -56,11 +63,20 @@ impl Diagnostic {
             message: message.into(),
             notes: Vec::new(),
             labels: Vec::new(),
+            files: None,
         }
     }
 
     pub fn note(mut self, note: impl Into<String>) -> Diagnostic {
         self.notes.push(note.into());
+        self
+    }
+
+    /// Attaches a file (a picture) for the command to write next to its output.
+    pub fn file(mut self, name: impl Into<String>, bytes: Vec<u8>) -> Diagnostic {
+        self.files
+            .get_or_insert_with(Default::default)
+            .push((name.into(), bytes));
         self
     }
 

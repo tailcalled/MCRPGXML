@@ -1784,3 +1784,57 @@ fn styled_text_is_a_text_element_checked_like_markup() {
     fn f() { party.say(<text><gold>"[{n}]"</gold>" "<hover text={<text><i>"more"</i></text>}><b>"Done"</b></hover>" 1 < 2"</text>); party.say("a <b> c"); command("say <not markup>"); } }"#,
     );
 }
+
+#[test]
+fn a_layout_a_native_element_does_not_implement_is_an_error() {
+    one_error(
+        r#"component m() { <map title="M" layout="grid"><area/></map> }"#,
+        &[
+            "`<map>` can't use `layout=\"grid\"`",
+            "allowed here: `route`",
+            "roads between its areas",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="M"><area layout="stack"/></map> }"#,
+        &["`<area>` can't use", "`route`, `cluster`"],
+    );
+    one_error(
+        r#"component m() { <map title="M"><area><hill layout="grid"/></area></map> }"#,
+        &["`<hill>` takes no `layout`", "packed on its top"],
+    );
+    no_errors(
+        r#"component m() { <map title="M" layout="route"><area layout="cluster"/><area><group layout="grid"/></area></map> }"#,
+    );
+}
+
+#[test]
+fn a_turn_takes_a_direction_or_align_not_both() {
+    one_error(
+        r#"component m() { <map title="M"><area/><turn dir="left" align="nearest"/><area/></map> }"#,
+        &[
+            "`align` or `dir`/`angle`, not both",
+            "turns until the road lines up",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="M"><area/><turn angle={30}/><area/></map> }"#,
+        &["`<turn>` needs a direction"],
+    );
+    no_errors(
+        r#"component m() { <map title="M"><area/><turn dir="right" angle={45}/><area><turn align="left"/></area></map> }"#,
+    );
+}
+
+#[test]
+fn a_map_has_at_most_one_spawn() {
+    one_error(
+        r#"component m() { <map title="M"><area><spawn/></area><area><spawn/></area></map> }"#,
+        &["one player spawn", "a `<spawn/>`"],
+    );
+    one_error(
+        r#"component s() { <group><stone/><spawn/></group> }
+           component m() { <map title="M"><area>{% for i in 0..2 %}<s/>{% endfor %}</area></map> }"#,
+        &["one player spawn", "placed more than once"],
+    );
+}

@@ -148,6 +148,9 @@ pub struct Landform {
     pub width: i32,
     /// Seed for its own noise (keyed by its path).
     pub key: u64,
+    /// The stretch of route alongside it (route indices, inclusive): its area's whole road
+    /// if it shapes an area, else the road abreast of its footprint ([`abreast`]).
+    pub along: (usize, usize),
 }
 
 impl Landform {
@@ -165,6 +168,8 @@ pub struct AreaInfo {
     pub path: Path,
     pub min: (i32, i32),
     pub max: (i32, i32),
+    /// Its stretch of the route (indices, inclusive).
+    pub along: (usize, usize),
     pub biome: String,
     pub roughness: f32,
     pub edge: Edge,
@@ -208,6 +213,12 @@ pub struct Underground {
     /// The first and last x of road inside the mountain (the tunnel's mouths).
     pub x_in: i32,
     pub x_out: i32,
+    /// The same stretch as route indices (an underground area's road runs east, one point
+    /// per x).
+    pub k_in: usize,
+    pub k_out: usize,
+    /// The underground area's whole stretch of route (indices, inclusive).
+    pub along: (usize, usize),
     /// The roads of the areas inside it (side passages off what stands on the road), as
     /// (x, z) points.
     pub side_roads: Vec<Vec<(i32, i32)>>,
@@ -218,6 +229,11 @@ impl Underground {
     pub fn holds_x(&self, x: i32) -> bool {
         (self.x_in..=self.x_out).contains(&x)
     }
+
+    /// Whether route point k is inside the mountain's stretch of road.
+    pub fn holds_k(&self, k: usize) -> bool {
+        (self.k_in..=self.k_out).contains(&k)
+    }
 }
 
 /// Everything the terrain needs from the laid-out tree.
@@ -226,8 +242,10 @@ pub struct Skeleton {
     pub landforms: Vec<Landform>,
     pub areas: Vec<AreaInfo>,
     pub undergrounds: Vec<Underground>,
-    /// The route's centre line, one point per x, west to east (x, z).
+    /// The route's centre line (x, z), in order, each point next to the one before.
     pub route: Vec<(i32, i32)>,
+    /// The room left and right of each route point (to its area's edges).
+    pub reach: Vec<(i32, i32)>,
     /// Footprints of everything placed (x/z, inclusive), for the playable strip.
     pub extent: ((i32, i32), (i32, i32)),
     /// Paved cells (a village's streets, side paths): nothing grows on them or near them.
@@ -240,13 +258,30 @@ fn path_key(seed: u64, path: &Path) -> u64 {
 
 /// Reads the skeleton from a layout.
 pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Skeleton {
+    let route: Vec<(i32, i32)> = layout.root.road.iter().map(|p| (p.x, p.z)).collect();
     let mut areas = Vec::new();
     for a in layout.route_areas() {
-        areas.push(area_info(a, attrs));
+        areas.push(area_info(a, attrs, &route));
     }
-    let route: Vec<(i32, i32)> = layout.root.road.iter().map(|p| (p.x, p.z)).collect();
     let mut landforms = Vec::new();
     collect(&layout.root, attrs, seed, &mut landforms);
+    // The stretch of road each laid-out landform is alongside: its area's, if it shapes one.
+    for lf in &mut landforms {
+        lf.along = match areas
+            .iter()
+            .find(|a| lf.wraps_area && a.path.0.starts_with(&lf.path.0))
+        {
+            Some(a) => a.along,
+            None => {
+                let m = if lf.form == Form::Flats {
+                    crate::layout::landform::MARGIN
+                } else {
+                    0
+                };
+                abreast(&route, (lf.min.0 + m, lf.min.1), (lf.max.0 - m, lf.max.1))
+            }
+        };
+    }
     // Area-wide landforms: childless `sea`, `wetland`, `ridge` written in an area.
     for a in layout.root.walk() {
         if a.thing != crate::layout::Thing::Area || std::ptr::eq(a, &layout.root) {
@@ -264,6 +299,7 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
             let m = a.max();
             lf.max = (m.x, m.z);
             lf.wraps_area = true;
+            lf.along = road_range(&route, a);
             landforms.push(lf);
         }
     }
@@ -271,7 +307,7 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
         .route_areas()
         .into_iter()
         .filter(|a| is_underground(a.inst))
-        .map(underground)
+        .map(|a| underground(a, &route))
         .collect();
     let (lo, hi) = (layout.root.min, layout.root.max());
     let mut paths = Vec::new();
@@ -284,11 +320,17 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
             }
         }
     }
+    let reach = if layout.root.reach.len() == route.len() {
+        layout.root.reach.clone()
+    } else {
+        vec![(0, 0); route.len()]
+    };
     Skeleton {
         landforms,
         areas,
         undergrounds,
         route,
+        reach,
         extent: ((lo.x, lo.z), (hi.x, hi.z)),
         paths,
     }
@@ -402,10 +444,11 @@ fn landform(inst: &Instance, f: Form, attrs: &Attrs<'_>, seed: u64) -> Landform 
         toward,
         width: int_attr(attrs, inst, "width", 5).clamp(1, 32),
         key: path_key(seed, &inst.path),
+        along: (0, 0),
     }
 }
 
-fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>) -> AreaInfo {
+fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>, route: &[(i32, i32)]) -> AreaInfo {
     let inst = a.inst;
     let prop = |name: &str| inst.prop(name).map(|p| attrs.initial.value(&p.value));
     let text = |v: Option<Value>| match v {
@@ -432,6 +475,7 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>) -> AreaInfo {
         path: a.path.clone(),
         min: (a.min.x, a.min.z),
         max: (m.x, m.z),
+        along: road_range(route, a),
         biome,
         roughness,
         edge,
@@ -458,7 +502,7 @@ const MOUTH_REACH: i32 = 12;
 /// thing along its road, if that starts near the area's start: a tunnel mouth, whose back two
 /// rows are set into the cliff) or from just inside the area's start, to the front of its exit
 /// (the last thing, if it ends near the area's end) or just before its end.
-fn underground(a: &Placed<'_>) -> Underground {
+fn underground(a: &Placed<'_>, route: &[(i32, i32)]) -> Underground {
     let m = a.max();
     let units: Vec<_> = super::units(a, &Default::default())
         .into_iter()
@@ -485,10 +529,92 @@ fn underground(a: &Placed<'_>) -> Underground {
             side_roads.push(p.road.iter().map(|q| (q.x, q.z)).collect());
         }
     }
+    let x_out = x_out.max(x_in);
+    // The same stretch along the route (an underground area's road runs east).
+    let (k0, k1) = road_range(route, a);
+    let k_of = |x: i32| {
+        (k0..=k1)
+            .find(|&k| route.get(k).is_some_and(|p| p.0 >= x))
+            .unwrap_or(k1)
+    };
     Underground {
         path: a.path.clone(),
         x_in,
-        x_out: x_out.max(x_in),
+        x_out,
+        k_in: k_of(x_in),
+        k_out: k_of(x_out).max(k_of(x_in)),
+        along: (k0, k1),
         side_roads,
     }
+}
+
+/// An area's stretch of the route: from its first road point to its last (route indices).
+pub fn road_range(route: &[(i32, i32)], a: &Placed<'_>) -> (usize, usize) {
+    let find = |p: Option<&crate::world::BlockPos>| {
+        p.and_then(|p| route.iter().position(|r| *r == (p.x, p.z)))
+    };
+    match (find(a.road.first()), find(a.road.last())) {
+        (Some(s), Some(e)) if e >= s => (s, e),
+        _ => {
+            let m = a.max();
+            abreast(route, (a.min.x, a.min.z), (m.x, m.z))
+        }
+    }
+}
+
+/// The stretch of route alongside a rectangle (inclusive x/z): the route points whose line
+/// across the road (perpendicular to the road's general direction there, snapped to the block
+/// grid) meets it, and that aren't much farther from it than the nearest of them; the run of
+/// them around the nearest. On a road running east that is the points whose x is within the
+/// rectangle's.
+pub fn abreast(route: &[(i32, i32)], min: (i32, i32), max: (i32, i32)) -> (usize, usize) {
+    let n = route.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let dist = |p: (i32, i32)| -> i32 {
+        let dx = (min.0 - p.0).max(p.0 - max.0).max(0);
+        let dz = (min.1 - p.1).max(p.1 - max.1).max(0);
+        dx.max(dz)
+    };
+    // The road's general direction at k (over 20 points), snapped: along x or along z.
+    let along_x = |k: usize| -> bool {
+        let (a, b) = (route[k.saturating_sub(10)], route[(k + 10).min(n - 1)]);
+        (b.0 - a.0).abs() >= (b.1 - a.1).abs()
+    };
+    let meets = |k: usize| -> bool {
+        let p = route[k];
+        if along_x(k) {
+            (min.0..=max.0).contains(&p.0)
+        } else {
+            (min.1..=max.1).contains(&p.1)
+        }
+    };
+    let cand: Vec<usize> = (0..n).filter(|&k| meets(k)).collect();
+    let Some(&best) = cand.iter().min_by_key(|&&k| (dist(route[k]), k)) else {
+        // Nothing abreast: the nearest point alone.
+        let k = (0..n).min_by_key(|&k| (dist(route[k]), k)).unwrap_or(0);
+        return (k, k);
+    };
+    let near = dist(route[best]);
+    let ok = |k: usize| meets(k) && dist(route[k]) <= near + 40;
+    let (mut lo, mut hi) = (best, best);
+    // Grow over the run (small gaps allowed: a road bending past a corner).
+    loop {
+        let next = (1..=3)
+            .map(|g| lo.saturating_sub(g))
+            .find(|&k| k < lo && ok(k));
+        match next {
+            Some(k) => lo = k,
+            None => break,
+        }
+    }
+    loop {
+        let next = (1..=3).map(|g| hi + g).find(|&k| k < n && ok(k));
+        match next {
+            Some(k) => hi = k,
+            None => break,
+        }
+    }
+    (lo, hi)
 }

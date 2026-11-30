@@ -141,6 +141,26 @@ enum Command {
     },
 }
 
+/// Writes the files diagnostics carry (a picture of a self-intersecting route) into the
+/// output folder, saying where.
+fn write_attachments(diags: &[rml::syntax::diag::Diagnostic], out: &std::path::Path) {
+    let mut done = std::collections::BTreeSet::new();
+    for (name, bytes) in diags
+        .iter()
+        .flat_map(|d| d.files.iter().flat_map(|f| f.iter()))
+    {
+        if !done.insert(name) {
+            continue;
+        }
+        let path = out.join(name);
+        let written = std::fs::create_dir_all(out).and_then(|()| std::fs::write(&path, bytes));
+        match written {
+            Ok(()) => eprintln!("wrote {}", path.display()),
+            Err(e) => eprintln!("{}: {e}", path.display()),
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -289,6 +309,7 @@ fn main() -> ExitCode {
                     for d in &diags {
                         eprint!("{}", d.render(&checked.program.sources));
                     }
+                    write_attachments(&diags, &out);
                     let n = diags.iter().filter(|d| d.is_error()).count();
                     eprintln!("build: {n} error(s)");
                     ExitCode::FAILURE
@@ -373,6 +394,7 @@ fn main() -> ExitCode {
                             for d in &diags {
                                 eprint!("{}", d.render(&checked.program.sources));
                             }
+                            write_attachments(&diags, &out);
                             eprintln!("render: the map doesn't build");
                             return ExitCode::FAILURE;
                         }

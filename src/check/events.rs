@@ -15,7 +15,7 @@ use super::env::{Origin, ParamSig};
 use super::suggest;
 use super::types::*;
 use super::{Checker, ElementInfo, Handler, TagTarget};
-use crate::syntax::ast::{Node, NodeId};
+use crate::syntax::ast::{self, Node, NodeId};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
 
@@ -444,7 +444,7 @@ impl<'a> Checker<'a> {
             let mut stack = vec![r];
             self.walk_placements(r, false, &mut stack, &mut sites, &mut cycles);
             self.check_world_ids(r, &sites);
-            for (c, s) in sites {
+            for (c, s) in sites.clone() {
                 let comp = self.env.comp(c);
                 if comp.ids.is_empty() || reported.contains(&c) {
                     continue;
@@ -474,7 +474,122 @@ impl<'a> Checker<'a> {
                 }
                 self.error(d.note("`#id`s are global, so each names one element; set the id where the component is placed instead (`<x id=\"...\"/>`)"));
             }
+            self.check_one_spawn(r, &sites);
         }
+        for c in self.user_comps() {
+            for (el, _) in self.native_tags(c, "turn") {
+                self.check_turn(el);
+            }
+        }
+    }
+
+    /// A world has at most one `<spawn/>` (the players' start): counting every placement of
+    /// the components that hold one.
+    fn check_one_spawn(&mut self, root: CompId, sites: &BTreeMap<CompId, Vec<(Span, bool)>>) {
+        let mut found: Vec<(Span, String)> = Vec::new();
+        let world: Vec<CompId> = std::iter::once(root)
+            .chain(sites.keys().copied().filter(|c| *c != root))
+            .collect();
+        for c in world {
+            let placed = if c == root {
+                vec![]
+            } else {
+                sites.get(&c).cloned().unwrap_or_default()
+            };
+            let name = self.env.comp(c).name.clone();
+            for (el, in_loop) in self.native_tags(c, "spawn") {
+                let many = in_loop || placed.len() > 1 || placed.iter().any(|p| p.1);
+                let how = if in_loop {
+                    "in a loop".to_string()
+                } else if many {
+                    format!("in `<{name}>`, which is placed more than once")
+                } else {
+                    String::new()
+                };
+                found.push((el.name.span, how.clone()));
+                if many {
+                    found.push((el.name.span, how));
+                }
+            }
+        }
+        if found.len() <= 1 {
+            return;
+        }
+        let mut d = Diagnostic::error(
+            found[1].0,
+            "a map has one player spawn, but there is more than one `<spawn/>` here",
+        );
+        for (span, how) in found.iter().take(3) {
+            let label = if how.is_empty() {
+                "a `<spawn/>`".to_string()
+            } else {
+                format!("a `<spawn/>` {how}")
+            };
+            d = d.label(*span, label);
+        }
+        self.error(d.note(
+            "keep one `<spawn/>` where the players should start (without one, they start at the beginning of the road)",
+        ));
+    }
+
+    /// `<turn>` takes `dir` (and `angle`) or `align`, not both.
+    fn check_turn(&mut self, el: &ast::Element) {
+        let has = |n: &str| el.attrs.iter().find(|a| a.name.text() == n).map(|a| a.span);
+        let (dir, angle, align) = (has("dir"), has("angle"), has("align"));
+        if let Some(a) = align {
+            if let Some(other) = dir.or(angle) {
+                self.error(
+                    Diagnostic::error(other, "`<turn>` takes `align` or `dir`/`angle`, not both")
+                        .label(a, "`align` turns until the road lines up with the block grid")
+                        .note("`align=\"left|nearest|right\"` straightens the road onto the grid; `dir=\"left|right\" angle={...}` turns by an angle (90 if left out)"),
+                );
+            }
+        } else if dir.is_none() {
+            self.error(
+                Diagnostic::error(el.name.span, "`<turn>` needs a direction: `dir=\"left\"` or `dir=\"right\"` (with `angle`, 90 if left out), or `align`")
+                    .note("`<turn dir=\"left\"/>` turns a quarter left; `<turn dir=\"right\" angle={30}/>`; `<turn align=\"nearest\"/>` lines the road up with the block grid"),
+            );
+        }
+    }
+
+    /// The native elements named `name` in a component's markup, each with whether it is
+    /// inside a loop.
+    fn native_tags(&self, c: CompId, name: &str) -> Vec<(&'a ast::Element, bool)> {
+        let mut out = Vec::new();
+        let Some(root) = self.comp_markup(c) else {
+            return out;
+        };
+        let file = self.env.comp(c).file;
+        let mut todo: Vec<(&'a Node, bool)> = vec![(root, false)];
+        while let Some((n, m)) = todo.pop() {
+            match n {
+                Node::Element(el) => {
+                    if let Some(ElementInfo {
+                        target: TagTarget::Native(d),
+                        ..
+                    }) = self.tables[file.0 as usize].elements.get(&el.id)
+                        && self.env.comp(*d).name == name
+                    {
+                        out.push((el, m));
+                    }
+                    todo.extend(el.children.iter().rev().map(|ch| (ch, m)));
+                }
+                Node::For(f) => todo.extend(f.body.iter().rev().map(|ch| (ch, true))),
+                Node::If(i) => {
+                    for (_, b) in &i.branches {
+                        todo.extend(b.iter().rev().map(|ch| (ch, m)));
+                    }
+                    todo.extend(i.else_body.iter().flatten().map(|ch| (ch, m)));
+                }
+                Node::Pick(p) => {
+                    for b in &p.branches {
+                        todo.extend(b.body.iter().rev().map(|ch| (ch, m)));
+                    }
+                }
+                Node::Text(_) | Node::Expr(_) => {}
+            }
+        }
+        out
     }
 
     /// Every `#id` used in a world (the root's own markup and script, and every component placed

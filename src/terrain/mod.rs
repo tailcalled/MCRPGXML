@@ -94,7 +94,7 @@ pub fn build(
     let attrs = Attrs { initial };
     let seed = noise::sub(seed, "terrain");
     let skeleton = features::skeleton(layout, &attrs, seed);
-    let base = layout.spawn.y;
+    let base = layout.base_y;
     let paved: BTreeSet<Path> = builds
         .boxes
         .iter()
@@ -225,7 +225,7 @@ impl Terrain {
     /// each rigid piece moves as a whole, and something standing at a mark of a `build`
     /// (`at="hearth"`) moves with that build.
     pub fn settle(&self, layout: &mut Layout<'_>) {
-        let base = layout.spawn.y;
+        let base = layout.base_y;
         // Each unit's shift, by path.
         let mut shifts: Vec<(Path, i32)> = Vec::new();
         for u in units(&layout.root, &self.paved) {
@@ -271,8 +271,19 @@ impl Terrain {
             }
         }
         roads(&mut layout.root, self);
-        let start = layout.root.road.first().copied().unwrap_or(layout.spawn);
-        layout.spawn = BlockPos::new(start.x, self.stand_y(start.x, start.z), start.z);
+        // The spawn: on its `<spawn/>` (moved with its site), or at the road's start.
+        let spawn_node = layout
+            .spawn_path
+            .as_ref()
+            .and_then(|p| layout.root.find(p))
+            .map(|p| p.min);
+        layout.spawn = match spawn_node {
+            Some(p) => p,
+            None => {
+                let start = layout.root.road.first().copied().unwrap_or(layout.spawn);
+                BlockPos::new(start.x, self.stand_y(start.x, start.z), start.z)
+            }
+        };
         let g = &self.shaped.surface;
         let (x1, z1) = g.xz(g.v.len() - 1);
         layout.ground = (

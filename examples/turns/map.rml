@@ -1,0 +1,75 @@
+// Turns: a road that bends off the grid, straightens out for a village, and comes back in a
+// switchback, for looking at `<turn>` and how the terrain follows it.
+// `cargo run -- render examples/turns/map.rml --out out/turns`.
+//
+// The road starts east by a waystone (the players' spawn), bends 35 degrees left and a little
+// more inside the next area (a diagonal stretch: its buildings keep to the block grid), lines
+// up with the grid heading north for a village, then turns right twice: a short stretch east
+// and back south, parallel to the village road with a ridge between.
+
+import "std/buildings.rml";
+import "std/places.rml";
+
+style timber {
+    palette.wall: "spruce_planks",
+    palette.frame: "stripped_dark_oak_log",
+    palette.roof: "dark_oak_stairs",
+    palette.stone: "cobblestone",
+    palette.floor: "spruce_planks",
+    palette.post: "spruce_fence",
+    palette.path: "dirt_path",
+}
+
+// Where the players start: a waystone with a lantern, the spawn beside it, facing the road.
+component waystone() {
+    <group>
+        <stone_bricks/>
+        <spawn/>
+    </group>
+}
+
+component turns() {
+    <map title="Turns" edge="cliffs" style={timber}>
+        <area length={40} biome="meadow">
+            <waystone side="right"/>
+            <signpost side="right">"Turns"</signpost>
+            <cottage side="left"/>
+        </area>
+
+        // Off the grid: the road runs 35 degrees north of east, then 55.
+        <turn dir="left" angle={35}/>
+        <area biome="plains">
+            <cottage side="right"/>
+            <chest side="left"/>
+            <turn dir="left" angle={20}/>
+            <farmhouse side="right"/>
+            <tree side="left"/>
+        </area>
+
+        // Straighten out onto the grid (north) before the village, so it sits flush.
+        <turn align="left"/>
+        <area length={110}>
+            <signpost side="right">"Thornbury"</signpost>
+            <village walls="palisade">
+                <square>
+                    <well at="center"/>
+                </square>
+                <cottage/>
+                <cottage/>
+                <house/>
+                <smithy/>
+            </village>
+        </area>
+
+        // A switchback: east, then back south beside the village road.
+        <turn dir="right"/>
+        <area length={40} edge="forest">
+            <milestone side="left">"Old chapel"</milestone>
+        </area>
+        <turn dir="right"/>
+        <area length={70}>
+            <chapel side="left"/>
+            <fence_line side="right"/>
+        </area>
+    </map>
+}

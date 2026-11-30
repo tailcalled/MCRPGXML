@@ -665,7 +665,7 @@ fn lay_out<'t>(
         lift,
     );
     if let Err(why) = split_floors(m, &mut laid, rng) {
-        return Err(Box::new((shell_only(inst, laid.plan), Some(why), 0)));
+        return Err(Box::new((shell_only(inst, laid.plan), Some(*why), 0)));
     }
     bodies.push(laid);
     // 2. The wings, against the main body.
@@ -685,7 +685,7 @@ fn lay_out<'t>(
         if let Err(why) = split_floors(m, &mut laid, &wr) {
             return Err(Box::new((
                 shell_only(inst, bodies.remove(0).plan),
-                Some(why),
+                Some(*why),
                 k + 1,
             )));
         }
@@ -697,7 +697,7 @@ fn lay_out<'t>(
             };
             return Err(Box::new((
                 shell_only(inst, bodies.remove(0).plan),
-                Some(why),
+                Some(*why),
                 which,
             )));
         }
@@ -734,7 +734,7 @@ fn lay_out<'t>(
         if let Err(why) = stairs_and_attic(m, inst, b, ladders, &br) {
             return Err(Box::new((
                 shell_only(inst, bodies.remove(0).plan),
-                Some(why),
+                Some(*why),
                 k,
             )));
         }
@@ -901,7 +901,11 @@ fn new_body<'s, 't>(
 }
 
 /// Splits every floor of a body into its rooms, with a door through every cut.
-fn split_floors(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, rng: &Rng) -> Result<(), Diagnostic> {
+fn split_floors(
+    m: &mut Measurer<'_>,
+    b: &mut Laid<'_, '_>,
+    rng: &Rng,
+) -> Result<(), Box<Diagnostic>> {
     let body = b.plan.body;
     let inner = Rect::new(body.x0 + 1, body.z0 + 1, body.x1 - 1, body.z1 - 1);
     for (i, f) in b.src.floors.iter().enumerate() {
@@ -1100,7 +1104,7 @@ fn shared_doors(
     w: &WingSrc<'_>,
     side: Dir,
     rng: &Rng,
-) -> Result<(), Diagnostic> {
+) -> Result<(), Box<Diagnostic>> {
     let (dx, dz) = side.step();
     let mb = main.plan.body;
     // The shared wall's cells: the main body's wall on that side, inside the wing's body.
@@ -1170,11 +1174,11 @@ fn shared_doors(
         wing.plan.floors[j].doors.push(door);
     }
     if !any_ground {
-        return Err(Diagnostic::error(
+        return Err(Box::new(Diagnostic::error(
             w.body.inst.span,
             "this wing has no room on the ground floor that a door through the shared wall can reach",
         )
-        .note("give the wing (or the building) more room, or move it with `align`"));
+        .note("give the wing (or the building) more room, or move it with `align`")));
     }
     Ok(())
 }
@@ -1288,7 +1292,7 @@ fn stairs_and_attic(
     b: &mut Laid<'_, '_>,
     ladders: bool,
     rng: &Rng,
-) -> Result<(), Diagnostic> {
+) -> Result<(), Box<Diagnostic>> {
     let n = b.plan.floors.len();
     // The attic: rooms on the top plate where there is headroom under the roof.
     if !b.src.roof.rooms.is_empty() {
@@ -1308,11 +1312,10 @@ fn stairs_and_attic(
         });
         let span = b.src.roof.inst.map_or(inst.span, |r| r.span);
         let Some(rect) = rect.filter(|r| r.cells().all(|c| usable.contains(&c))) else {
-            return Err(Diagnostic::error(
-                span,
-                "there is no headroom under this roof for its rooms",
-            )
-            .note("a wider building (or `kind=\"steep\"`) gives the attic more room"));
+            return Err(Box::new(
+                Diagnostic::error(span, "there is no headroom under this roof for its rooms")
+                    .note("a wider building (or `kind=\"steep\"`) gives the attic more room"),
+            ));
         };
         let mut r = rng.fork("attic");
         let fp = split_level(&b.plan, rect, &b.src.roof.rooms, &mut r).map_err(|e| {
@@ -1392,7 +1395,7 @@ fn stairs_and_attic(
                     b.src.roof.inst.map_or(inst.span, |r| r.span)
                 };
                 let _ = &m;
-                return Err(Diagnostic::error(
+                return Err(Box::new(Diagnostic::error(
                     span,
                     format!(
                         "there is no room for stairs up to this {} (level {} of the building)",
@@ -1400,7 +1403,7 @@ fn stairs_and_attic(
                         i + 2
                     ),
                 )
-                .note("stairs need a room on both floors with a free run along a wall; give the building a larger `size`, or `stairs=\"ladder\"`"));
+                .note("stairs need a room on both floors with a free run along a wall; give the building a larger `size`, or `stairs=\"ladder\"`")));
             }
         }
     }
@@ -2109,11 +2112,12 @@ fn assemble<'t>(inst: &'t Instance, plan: Plan, floors: Vec<Kid<'t>>) -> Item<'t
         kids: Vec::new(),
         road_z: None,
         road: Vec::new(),
+        reach: Vec::new(),
         stand_in: false,
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
-        defaults: None,
+        defaults: Vec::new(),
     };
     let mut kids = vec![Kid {
         dx: 0,

@@ -29,7 +29,10 @@
 
 mod anchor;
 pub mod building;
+mod canvas;
 mod cluster;
+mod crossing;
+pub mod frame;
 pub mod ground;
 pub mod hills;
 pub mod landform;
@@ -40,6 +43,8 @@ pub mod spots;
 
 pub use route::ROAD_HALF;
 
+#[cfg(test)]
+mod route_tests;
 #[cfg(test)]
 mod spot_tests;
 #[cfg(test)]
@@ -133,8 +138,12 @@ pub struct Item<'t> {
     pub kids: Vec<Kid<'t>>,
     /// The z (local) of the road through it: areas have one, wrappers pass their child's on.
     pub road_z: Option<i32>,
-    /// The road's centre line (local x, z), for areas and the map.
+    /// The road's centre line (local x, z), for areas and the map: cells in order along it,
+    /// each next to the one before (8-connected).
     pub road: Vec<(i32, i32)>,
+    /// For each road cell: the room on its left and right (to the area's edges), for the
+    /// terrain's playable strip. Empty for side paths.
+    pub reach: Vec<(i32, i32)>,
     /// Its size is (partly) a stand-in: it holds a placeholder component, whose real size is
     /// unknown until the component is defined. Misfits involving it are warnings.
     pub stand_in: bool,
@@ -147,9 +156,10 @@ pub struct Item<'t> {
     /// Placed at a `box.mark` of this `build` prop (`at="hearth"`): it may stand inside the
     /// prop's footprint.
     pub at_owner: Option<Path>,
-    /// The `contents` group it came out of, whose placement attributes are its defaults
-    /// (`<group at="behind">{children}</group>`: docs/LAYOUT.md, question 6).
-    pub defaults: Option<&'t Instance>,
+    /// The `contents` groups it came out of (innermost first), and components whose root is
+    /// such a group: their placement attributes are its defaults (`<group
+    /// at="behind">{children}</group>`: docs/LAYOUT.md, question 6).
+    pub defaults: Vec<&'t Instance>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,13 +179,14 @@ impl<'t> Item<'t> {
             loose: matches!(thing, Thing::Block | Thing::Built | Thing::Entity),
             turn: Turn::NONE,
             at_owner: None,
-            defaults: None,
+            defaults: Vec::new(),
             thing,
             size,
             y0,
             kids: Vec::new(),
             road_z: None,
             road: Vec::new(),
+            reach: Vec::new(),
         }
     }
 
@@ -191,10 +202,11 @@ impl<'t> Item<'t> {
             kids,
             road_z: None,
             road: Vec::new(),
+            reach: Vec::new(),
             turn: Turn::NONE,
             loose: false,
             at_owner: None,
-            defaults: None,
+            defaults: Vec::new(),
         }
     }
 
@@ -251,6 +263,8 @@ pub struct Placed<'t> {
     pub size: Size3,
     /// For areas and the map: the road's centre line at stand level.
     pub road: Vec<BlockPos>,
+    /// For each road cell: the room on its left and right ([`Item::reach`]).
+    pub reach: Vec<(i32, i32)>,
     /// Its turn from "forward" in the world (front at -z = north when `Turn::NONE`).
     pub turn: Turn,
     /// Placed at a mark of this `build` prop (see [`Item::at_owner`]).
@@ -290,10 +304,15 @@ impl<'t> Placed<'t> {
 pub struct Layout<'t> {
     /// The map, placed.
     pub root: Placed<'t>,
-    /// Where players appear: on the road at the start of the route (feet position).
+    /// Where players appear (feet position): the `<spawn/>`, or the start of the road.
     pub spawn: BlockPos,
-    /// Facing along the route (degrees; -90 = east).
+    /// Which way they face (Minecraft yaw: -90 = east): the `<spawn/>`'s front, or along the
+    /// road.
     pub spawn_yaw: f32,
+    /// The `<spawn/>` element's node, if the map has one.
+    pub spawn_path: Option<Path>,
+    /// The level layout placed everything at (before the terrain moves it).
+    pub base_y: i32,
     /// The ground to paint: everything placed plus a margin (x/z; y is the stand level).
     pub ground: (BlockPos, BlockPos),
     pub diagnostics: Vec<Diagnostic>,
@@ -415,7 +434,26 @@ pub(crate) struct Measurer<'c> {
     /// Inside an `<area>` (or a `<group layout="route">`): an `<area>` here is a side path
     /// off it ([`route::side_path`]).
     pub(super) in_area: bool,
+    /// The world heading of the map's route where the next area starts (set by the map for
+    /// each of its children; an area takes it for its first stretch).
+    pub(super) route_heading: frame::Heading,
+    /// The heading an area's road leaves it at (after its own turns), for the map.
+    pub(super) exit_heading: Option<frame::Heading>,
+    /// While laying out a stretch of road that runs other than east: the quarter turn from its
+    /// local frame to the world (compass `facing`s are in the world).
+    pub(super) frame: Turn,
+    /// Whether a `<turn>` here turns a route (directly in a map, an area or a route group, or
+    /// in a `contents` group in one).
+    pub(super) turn_ok: bool,
+    /// Where each area's turns are ([`TurnMark`]).
+    pub(super) turn_marks: BTreeMap<Path, Vec<TurnMark>>,
+    /// The heading the map's road starts at (players face it without a `<spawn/>`).
+    pub(super) start_heading: frame::Heading,
 }
+
+/// A turn of a route: the road index where its curve starts, the `<turn>`'s span, and how far
+/// it turns (degrees, positive: right).
+pub(super) type TurnMark = (usize, Span, f64);
 
 /// Runs an attachment's `build` against its building's shell (`dry`: only for its claims,
 /// drawing nothing from the bags): the box, and its diagnostics.
@@ -428,6 +466,16 @@ pub type LateBuild<'c> = dyn FnMut(
 
 /// The placement attributes a `contents` group passes on to its children as defaults.
 const PLACEMENT: [&str; 4] = ["at", "side", "facing", "along"];
+
+/// Adds `from`'s placement attributes (a `contents` group's, or a component's rooted in one)
+/// to the defaults of the items that came out of it, after any inner ones.
+fn add_defaults<'t>(items: &mut [Item<'t>], from: &'t Instance) {
+    if PLACEMENT.iter().any(|a| from.attr(a).is_some()) {
+        for i in items {
+            i.defaults.push(from);
+        }
+    }
+}
 
 /// Elements that take no space (LANGUAGE.md §8: "Non-spatial elements take no space").
 pub(super) const NON_SPATIAL: [&str; 5] = ["drop", "trade", "lore", "page", "record"];
@@ -449,6 +497,12 @@ impl<'c> Measurer<'c> {
             stilts: None,
             underground: false,
             in_area: false,
+            route_heading: frame::Heading::EAST,
+            exit_heading: None,
+            frame: Turn::NONE,
+            turn_ok: false,
+            turn_marks: BTreeMap::new(),
+            start_heading: frame::Heading::EAST,
         }
     }
 
@@ -469,6 +523,19 @@ impl<'c> Measurer<'c> {
     /// The items `inst` contributes to its parent's layout: none (non-spatial), one, or
     /// several (a `contents` element's children).
     pub fn items<'t>(&mut self, inst: &'t Instance) -> Vec<Item<'t>> {
+        // A `<turn>` turns the route it is directly in (through `contents` groups).
+        let contents = matches!(&inst.kind, Kind::Native(n)
+            if self.attrs.text(inst, "layout").unwrap_or_else(|| spots::default_layout(n).to_string()) == "contents");
+        let ok = self.turn_ok;
+        if !contents {
+            self.turn_ok = false;
+        }
+        let out = self.items_of(inst, ok);
+        self.turn_ok = ok;
+        out
+    }
+
+    fn items_of<'t>(&mut self, inst: &'t Instance, turn_ok: bool) -> Vec<Item<'t>> {
         match &inst.kind {
             Kind::Switch => self.switch(inst),
             Kind::Text(_) | Kind::Test(_) | Kind::Case { .. } => {
@@ -493,6 +560,37 @@ impl<'c> Measurer<'c> {
                 )],
             },
             Kind::Native(n) if NON_SPATIAL.contains(&n.as_str()) => Vec::new(),
+            // A turn of the route: no space of its own (the route reads it).
+            Kind::Native(n) if n == "turn" => {
+                if turn_ok {
+                    vec![Item::leaf(
+                        inst,
+                        inst.path.clone(),
+                        Thing::Container,
+                        Size3 { w: 0, h: 0, d: 0 },
+                        0,
+                    )]
+                } else {
+                    self.warn_once(
+                        Diagnostic::warning(inst.span, "this `<turn>` turns nothing: it isn't in a route")
+                            .note("a `<turn>` goes between the areas of a `<map>`, or between the things along an `<area>`'s road (or a `<group layout=\"route\">`'s); a side path doesn't turn"),
+                    );
+                    Vec::new()
+                }
+            }
+            // Where the players start: a spot on the ground, turned like anything else.
+            Kind::Native(n) if n == "spawn" => {
+                let mut it = Item::leaf(
+                    inst,
+                    inst.path.clone(),
+                    Thing::Zone,
+                    Size3 { w: 1, h: 2, d: 1 },
+                    0,
+                );
+                // Like a prop: beside the road with a `side`, else at a free spot.
+                it.loose = true;
+                vec![it]
+            }
             // A pickup is an item lying in the block it stands in: an entity (an item display
             // with a click box; `realize::make_entity`).
             Kind::Native(n) if n == "pickup" => vec![Item::leaf(
@@ -554,13 +652,16 @@ impl<'c> Measurer<'c> {
                 // it (`route::side_path`).
                 let side = self.in_area && n == "area";
                 let (before, before_in) = (self.underground, self.in_area);
+                // The map's heading where this area starts (nested ones are in their own frame).
+                let heading = std::mem::replace(&mut self.route_heading, frame::Heading::EAST);
                 self.underground |= route::is_underground(self, inst);
                 self.in_area = n == "area";
+                self.turn_ok = !side;
                 let kids = self.children_items(inst);
                 let item = if side {
                     self.two_pass(inst, kids, |m, kids| route::side_path(m, inst, kids))
                 } else {
-                    self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))
+                    self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids, heading))
                 };
                 (self.underground, self.in_area) = (before, before_in);
                 vec![item]
@@ -573,15 +674,12 @@ impl<'c> Measurer<'c> {
                 if layout == "contents" {
                     // Its placement attributes are its children's defaults.
                     let mut items = self.children_items(inst);
-                    if PLACEMENT.iter().any(|a| inst.attr(a).is_some()) {
-                        for i in &mut items {
-                            i.defaults.get_or_insert(inst);
-                        }
-                    }
+                    add_defaults(&mut items, inst);
                     return items;
                 }
                 let before_in = self.in_area;
                 self.in_area |= layout == "route";
+                self.turn_ok = layout == "route";
                 let kids = self.children_items(inst);
                 self.in_area = before_in;
                 if kids.is_empty() {
@@ -589,7 +687,9 @@ impl<'c> Measurer<'c> {
                 }
                 if layout == "route" {
                     // Its children along a road of its own, as in an area.
-                    return vec![self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids))];
+                    return vec![self.two_pass(inst, kids, |m, kids| {
+                        route::area(m, inst, kids, frame::Heading::EAST)
+                    })];
                 }
                 vec![self.two_pass(inst, kids, |m, kids| m.arrange(inst, &layout, kids))]
             }
@@ -686,6 +786,13 @@ impl<'c> Measurer<'c> {
                         item.road_z = road_z;
                         vec![item]
                     }
+                    // Rooted in a `contents` group: as transparent as its root, its children
+                    // join the parent's layout, the component's placement attributes their
+                    // defaults (after the group's).
+                    _ if self.contents_root(inst) => {
+                        add_defaults(&mut kids, inst);
+                        kids
+                    }
                     _ => {
                         let kids = self.two_pass(inst, kids, |m, kids| m.packed(inst, None, kids));
                         vec![Item::container(inst, Thing::Container, kids)]
@@ -755,13 +862,31 @@ impl<'c> Measurer<'c> {
                     kids,
                     road_z: None,
                     road: Vec::new(),
+                    reach: Vec::new(),
                     stand_in: true,
                     turn: Turn::NONE,
                     loose: false,
                     at_owner: None,
-                    defaults: None,
+                    defaults: Vec::new(),
                 }]
             }
+        }
+    }
+
+    /// Whether a component's root element is a `contents` group (its children join the
+    /// parent's layout).
+    fn contents_root(&self, inst: &Instance) -> bool {
+        match inst.children.as_slice() {
+            [root] => match &root.kind {
+                Kind::Native(n) => {
+                    self.attrs
+                        .text(root, "layout")
+                        .unwrap_or_else(|| spots::default_layout(n).to_string())
+                        == "contents"
+                }
+                _ => false,
+            },
+            _ => false,
         }
     }
 
@@ -831,7 +956,7 @@ impl<'c> Measurer<'c> {
             }
         }
         // The `contents` group it came out of sets defaults.
-        item.defaults.and_then(|g| self.attrs.text(g, name))
+        item.defaults.iter().find_map(|g| self.attrs.text(g, name))
     }
 
     /// The turn an item gets: `auto` (facing the road, or the parent's front), unless
@@ -848,7 +973,8 @@ impl<'c> Measurer<'c> {
         match f.as_str() {
             "road" => auto,
             "away" => auto.then(Turn::HALF),
-            dir => Turn::facing(dir).unwrap_or(auto),
+            // A compass direction is the world's: undo the frame of a turned stretch of road.
+            dir => Turn::facing(dir).map_or(auto, |t| t.then(self.frame.inverse())),
         }
     }
 
@@ -1259,6 +1385,7 @@ fn place<'t>(item: Item<'t>, x: i32, stand_y: i32, z: i32) -> Placed<'t> {
             .iter()
             .map(|&(rx, rz)| BlockPos::new(x + rx, stand_y, z + rz))
             .collect(),
+        reach: item.reach,
         children: item
             .kids
             .into_iter()
@@ -1330,7 +1457,7 @@ pub fn layout<'t>(
     initial: &Initial,
     ground: &dyn Ground,
     seed: u64,
-) -> Result<Layout<'t>, Diagnostic> {
+) -> Result<Layout<'t>, Box<Diagnostic>> {
     layout_passes(root, builds, initial, ground, seed, true, None)
 }
 
@@ -1343,7 +1470,7 @@ pub fn layout_with<'t, 'c>(
     ground: &dyn Ground,
     seed: u64,
     late: &'c mut LateBuild<'c>,
-) -> Result<Layout<'t>, Diagnostic> {
+) -> Result<Layout<'t>, Box<Diagnostic>> {
     layout_passes(root, builds, initial, ground, seed, true, Some(late))
 }
 
@@ -1356,26 +1483,26 @@ fn layout_passes<'t, 'c>(
     seed: u64,
     second_pass: bool,
     late: Option<&'c mut LateBuild<'c>>,
-) -> Result<Layout<'t>, Diagnostic> {
+) -> Result<Layout<'t>, Box<Diagnostic>> {
     let Some(map) = find_map(root) else {
-        return Err(
+        return Err(Box::new(
             Diagnostic::error(root.span, "there is no `<map>` to lay out here").note(
                 "`rmlc build` builds the map: the component whose outermost element is `<map>`",
             ),
-        );
+        ));
     };
     let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
     m.second_pass = second_pass;
     m.late = late;
-    let kids = m.children_items(map);
-    let item = route::map(&mut m, map, kids);
+    let item = route::map(&mut m, map);
     m.finish();
-    let placed = place(item, 0, ground.stand_y(0, 0), 0);
+    let base_y = ground.stand_y(0, 0);
+    let placed = place(item, 0, base_y, 0);
     let start = placed
         .road
         .first()
         .copied()
-        .unwrap_or(BlockPos::new(0, ground.stand_y(0, 0), 0));
+        .unwrap_or(BlockPos::new(0, base_y, 0));
     let spawn = BlockPos::new(start.x, ground.stand_y(start.x, start.z), start.z);
     let (lo, hi) = (placed.min, placed.max());
     let g = ground::EDGE_MARGIN;
@@ -1386,12 +1513,53 @@ fn layout_passes<'t, 'c>(
         ),
         root: placed,
         spawn,
-        spawn_yaw: -90.0,
+        spawn_yaw: m.start_heading.yaw(),
+        spawn_path: None,
+        base_y,
         diagnostics: m.diags,
     };
     building::settle(&mut out.root, ground);
-    check_overlaps(&mut out);
+    find_spawn(&mut out);
+    // Two stretches of road running into each other are reported by the route's own check.
+    if !out
+        .diagnostics
+        .iter()
+        .any(|d| d.is_error() && d.files.is_some())
+    {
+        check_overlaps(&mut out);
+    }
     Ok(out)
+}
+
+/// The map's `<spawn/>` (at most one: more is an error naming them): the players start on it,
+/// facing its front.
+fn find_spawn(l: &mut Layout<'_>) {
+    let spawns: Vec<(BlockPos, Turn, Path, Span)> = l
+        .root
+        .walk()
+        .into_iter()
+        .filter(|p| p.inst.kind == Kind::Native("spawn".into()))
+        .map(|p| (p.min, p.turn, p.path.clone(), p.inst.span))
+        .collect();
+    if let [(pos, turn, path, _)] = spawns.as_slice() {
+        l.spawn = *pos;
+        l.spawn_yaw = turn.yaw();
+        l.spawn_path = Some(path.clone());
+    } else if spawns.len() > 1 {
+        let mut d = Diagnostic::error(
+            spawns[1].3,
+            format!(
+                "a map has one player spawn, but {} `<spawn/>`s are placed",
+                spawns.len()
+            ),
+        );
+        for (_, _, path, span) in spawns.iter().take(3) {
+            d = d.label(*span, format!("`<spawn/>` at {path}"));
+        }
+        l.diagnostics.push(d.note(
+            "a component holding a `<spawn/>` is placed more than once (or in a loop): keep the `<spawn/>` where the players should start",
+        ));
+    }
 }
 
 /// Puts every building's floor where it meets `ground` (the upper quartile of the ground
