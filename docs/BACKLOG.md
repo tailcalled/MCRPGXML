@@ -49,10 +49,6 @@ it came from. Remove items when they're done (the commit message says so).
   look fine, user.)
 
 ## Layout
-- **`layout=` on `<map>` is silently ignored** (found 2026-11-30: `<map layout="grid">` checks
-  with 0 errors and still lays out a route). Only `route` (and `hub`, once it exists) is allowed
-  there: anything else is a checker error naming what is allowed. Check other natives for the
-  same gap (a `layout` value an element's layout code doesn't implement).
 - **`layout="hub"`** (user idea, 2026-11-30; after turns, which it builds on): the first child is
   the hub (e.g. a town), placed in the centre; the others are **free spokes** (an area or a route
   of areas) leaving the hub's edge and heading outward, spread evenly over the free directions in
@@ -66,46 +62,18 @@ it came from. Remove items when they're done (the commit message says so).
   outer sides; spokes may use `<turn>`, and the self-intersection check (text + PNG) covers spoke
   vs spoke and spoke vs hub. Spokes are dead ends (walk back; waypoint fast travel later); gating a
   spoke is script, not layout.
-- **The player spawn is real** (user: the lamplighter's `<spawn_point>` looks like it sets the
-  spawn but is a decoration; the engine always spawns at the first road block): a native
-  `<spawn/>` element whose position (and facing) is the player spawn; more than one is a checker
-  error; without one, the start of the road (the entry). The lamplighter's waystone becomes a
-  component containing `<spawn/>`.
 - **Builds that adapt to their markup** (user proposal, 2026-11-29): lay out a component's markup
   first, the normal way, as one block; then run `build` knowing that block's size
   (`contents.size`), so the build sizes itself around it and places the whole block where it wants
   (`box.place(contents, x, y, z)` or at a mark) instead of at the origin. The build never moves
   individual children. Example: a cart bed or fenced plot that grows with its cargo. Mostly a change
   of order (markup before build) plus one handle; reactive variants reserve the largest block.
-- **A component whose root is a `contents` group doesn't spill** (user question, confirmed in
-  `src/layout/mod.rs`): the group returns its children as separate items, but the component node
-  around it then sees several children and packs them into one container (`packed(inst, None,
-  kids)`), undoing `contents`. A component should be as transparent as its root: return the items
-  directly, with the component's placement attributes (`side`, `at`...) as their defaults, like
-  the group's. Add a test (a component rooted in `<group>` placing two things beside the road).
-- **`<turn dir="left|right" angle={90}/>`** (user idea, 2026-11-29; agreed in principle): changes the
-  route's heading for everything after it (between areas, or between sites in an area's route), with
-  a natural curve; zero size otherwise. Allows switchbacks, a road curling round a lake, maps that
-  come back toward their start (today the route only bends ~30° and always heads one way).
-  Self-intersection is checked after layout (two legs' corridors, side lanes and terrain margins
-  must not overlap; parallel legs need terrain between them). **Any angle** (user: very attractive)
-  for the road; layout places things in the road's local frame and maps *positions* to the world,
-  while buildings keep grid-aligned *shapes* snapped to the nearest quarter turn (slightly askew to
-  a diagonal road; acceptable); overlap checks in world coordinates. **The error** (user: ASCII can't
-  show real overlaps) names the overlapping elements with their source spans and the overlap size,
-  says how to fix it ("make the road before the turn 12 blocks longer, or turn the other way"),
-  and writes a top-down PNG of all footprints with the overlap in red, giving its path. Terrain
-  follows automatically (edges along each leg's outer side, a ridge or scenery between parallel
-  legs). Do it together with asymmetric widths.
-  **`align="left|nearest|right"`** (user, 2026-11-30): instead of `dir`/`angle`, turn until the
-  road lines up with the block grid (N/E/S/W): `nearest` to the closest axis, `left`/`right` to
-  the next axis that way; already aligned, it does nothing (a deliberate 90° is `dir`). Writing
-  `align` together with `dir` or `angle` is a checker error. Use: straighten the road before a
-  village so grid-snapped buildings sit flush.
-- **Areas are symmetric around the road** (user: Emberwick has lots of empty space to the left):
-  `route.rs` sets `half = max(left depth, right depth)` for both sides, so the village's ~70-block
-  depth on one side gives the other side 70 blocks too. Give the two sides independent widths;
-  the unused side's land becomes scenery.
+- **An underground area doesn't turn** (route layout batch 1, 2026-11-30): a `<turn>` inside an
+  `<area underground>`, or one that leaves its road heading other than east, is an error. The
+  tunnel, its rooms, side passages, forecourts and the mountain's mouths (`terrain/cave.rs`) are
+  carved along x and across z; turning them means carving along the road's frame (as the river
+  and the sea stack's bridge now do, snapped to the grid). Not done in batch 1 to keep the
+  Underdelve's tests as they are.
 
 ## Terrain v6 (left from v5)
 - Emberwick's valley floor is still a broad, nearly flat meadow inside the spurs; the

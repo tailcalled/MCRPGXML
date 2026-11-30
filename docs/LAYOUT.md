@@ -77,7 +77,7 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 
 | Element | Layout |
 |---|---|
-| `<map>` | `route`: its children one after another eastwards (+x), joined by 6 to 12 blocks of connecting road; each area's road jogs up to 10 blocks north or south of the previous one, and the connector eases between them. The road always advances east, so it never crosses itself. |
+| `<map>` | `route`: its children one after another, starting east (+x), joined by 12 to 24 blocks of connecting road; each area's road jogs up to 14 blocks sideways from the previous one (leaning back toward the line the stretch started on), and the connector eases between them. `<turn>` between areas changes the heading ("Turns"); a self-intersection check runs after layout. `layout` is only `route` (a checker error otherwise: a map needs roads between its areas). |
 | `<area>` | `route` (below); inside another area, a side path ("Side paths") |
 | `<group>` (and a `{% pick %}`'s chosen branch, which leaves no node) | `contents`: the children join the parent's layout. `<group layout="...">` arranges them itself. |
 | `layout="scatter"` | random spots with a free block between, in a square that grows until they fit (8 growths at most) |
@@ -87,7 +87,7 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 | `anchor` (`<room>`'s default, `<group layout="anchor">` (with `size`: a fixed space), a build with `<group layout="anchor">` markup) | things at `wall`, `corner`, `center`, `door`, `behind`, `floor`... of the space, keeping doors and stairs free and connected (docs/STRUCTURES.md) |
 | `<area layout="cluster">` (the standard `village`) | the square in the middle, the rest packed round it facing it, streets from every door, an outline for `walls`; the cluster turns as a whole to face its road (docs/STRUCTURES.md) |
 | `overlay` | on a build with `<group layout="anchor">` markup: every child shares its footprint, each avoiding the earlier ones ("Overlay"); elsewhere packed in rows, one warning per layout |
-| a component instance | its root element (one child: the component is the item, so its `side` counts; placement attributes on the root element count too) |
+| a component instance | its root element (one child: the component is the item, so its `side` counts; placement attributes on the root element count too). Rooted in a `contents` group (`<group>`), it is as transparent as its root: the group's children join the parent's layout, with the group's and then the component's placement attributes as their defaults |
 | a component with markup and `fn build` | its blocks, with its markup children at its marks (`at="hearth"`) or packed beside it |
 | a reactive `{% if %}` (`Switch`) | one item: its initial case packed in rows, in a footprint as large as its largest case (see "Reactive footprints") |
 | a placeholder component | its children packed in rows next to a marker, inside a one-block margin; at least `size` (and `length` along x) if given |
@@ -95,7 +95,10 @@ Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its boundi
 | `<pickup>` | a one-block entity: an item display with a click box (docs/SCRIPT.md, "Pickups") |
 
 **An area** is `length` blocks along its road (x) by a width (z) that fits its children; the road
-(3 wide) runs along its middle. Its children are:
+(3 wide) runs through it, each side as wide as its own deepest lane (plus margins; at least 6
+blocks), so a village on one side doesn't widen the other (the terrain makes the unused side's
+land scenery). `layout` is `route` or `cluster`; other natives take only the layouts their code
+implements (a checker error lists them). Its children are:
 
 - **along the road**, in source order: children with `side` (the route heads east, so `left` is
   north, `right` south, `center` and `across` on the road), and unsided children that are
@@ -140,6 +143,75 @@ from the road:
 So the lamplighter's `wisp_trail` is plain markup, `<area length={length}>` holding its wisps
 and what's at its end, and its trail winds off the boardwalk into the marsh.
 
+### Turns
+
+`<turn dir="left|right" angle={...}/>` (90 degrees if `angle` is left out; any angle) or
+`<turn align="left|nearest|right"/>` changes the route's heading for everything after it
+(`layout/frame.rs`, `layout/canvas.rs`, `route::area`, `route::map`). It goes between the areas
+of a map (a turn before the first area starts the road that way), or between the things along an
+area's road (or a `<group layout="route">`'s), directly or in a `contents` group; anywhere else
+it turns nothing (a warning). `align` turns until the road lines up with the block grid: to the
+nearest of north, east, south and west, or the next one to the left or right; on the grid it
+does nothing (a deliberate quarter turn is `dir`). `align` with `dir` or `angle`, and a turn
+without either, are checker errors.
+
+**Headings** are degrees clockwise from east (the same sense as `Turn`). They are known before
+anything is laid out (they depend only on the turns), so the map tells each area the heading
+its road starts at, and an area tells the map the heading it leaves at.
+
+**Legs.** An area with turns is cut at them into *legs*. Each leg is laid out exactly like an
+area without turns, running east in its own local frame (x along the road, z to its right), with
+its own random key (the first leg's is the area's, so an area without turns lays out as it always
+did). Unsided containers keep alternating sides across legs; things `at="road_entry"` go in the
+first leg and `at="road_exit"` in the last. `length` is the whole road's: the last leg grows to
+make it up, and a road that needs more is the usual error. A `Canvas` then puts each leg down at
+its heading:
+
+- **On the grid** (east, south, west, north) everything maps exactly: positions by integer
+  rotation, and every thing turned by the leg's quarter turn (`Item::turned`), so it still
+  faces the road.
+- **Off the grid** (any other angle) each thing's *centre* is mapped, and its shape keeps to the
+  block grid, turned by the nearest quarter turn (so it stands a little askew to a diagonal
+  road). Before the leg is laid out, every thing is padded to the room its turned shape needs
+  at that angle (`canvas::padded`: `w cos + d sin` by `w sin + d cos`), so neighbours can't
+  overlap once mapped. Things at a sibling's mark move with it exactly. Side paths' paving is
+  mapped cell by cell. Sines and cosines come from a fixed polynomial (exact at multiples of 90),
+  not the platform's maths library, so builds stay byte-identical everywhere.
+- The **road** is each leg's centre line mapped and joined without gaps (8-connected), plus a
+  curve between legs: a circular arc, its radius wide enough that the things on the inside of
+  the turn near it don't run into each other (the deeper of them, plus 2; turning back, half the
+  two depths plus the terrain's gap; 6 to 48 blocks).
+- Each road cell carries its **reach** (the room to the area's edge on its left and right), so
+  the terrain's playable strip follows each side of each leg.
+
+At the map's level, a turn between two areas curves the connecting road instead of jogging it
+(half its length straight, the arc, the rest straight), its radius from the two areas' room on
+the inside of the turn; compass `facing`s on things along a turned road stay compass directions
+(the leg's frame is undone). An underground area's road runs east for now: a turn inside one,
+or one that leaves it heading another way, is an error (the tunnel is carved along x).
+
+**Self-intersection** (`layout/crossing.rs`) is checked once the map is laid out: the road's
+corridor (in chunks of two cells, 2 blocks either side of the centre line) and every thing
+along it are compared pairwise, each with the stretch of road abreast of it. It is an error when
+two things overlap, when a thing stands on another stretch's road, or when two pieces whose road
+*came back* toward each other (it turned 135 degrees or more between them, or 120 blocks of road
+lie between) are less than 10 blocks apart (`route::TERRAIN_GAP`: room for a ridge or a band of
+scenery and its barrier). The error names both elements (labels at their source), the overlap or
+gap, which turn to change and how ("make the road before this turn 15 block(s) longer, or turn
+the other way"), and attaches a top-down picture of every footprint with the problem in red,
+which `rmlc build` and `rmlc render` write into their output folder as `self_intersection.png`.
+The overlap check that guards against layout bugs stays quiet when this one has spoken.
+
+### The spawn
+
+`<spawn/>` (native, kind `Prop`) is where the players start and which way they face: a 1 x 2
+zone laid out like a loose prop (beside the road with `side`, else at a free spot; at a mark
+with `at`), turned like anything else; the players face its front. A map has at most one: two
+`<spawn/>` tags in a map's world, or one in a component placed more than once or in a loop, is
+a checker error; a layout error catches any left. Without one, players start at the beginning
+of the road facing along it. The terrain moves the spawn with its site (`Terrain::settle`).
+The lamplighter's `spawn_point` is a waystone with `<spawn at="stand"/>` in front of it.
+
 ### Overlay
 
 `layout="overlay"` on a component whose build's markup is `<group layout="anchor">`
@@ -164,7 +236,8 @@ west, Minecraft's `CLOCKWISE_90` sense); a thing turned by `t` faces `t.dir("nor
 - **Who turns what.** The parent chooses each child's turn while measuring, and turning an item
   turns its whole subtree (`Item::turned`: footprint, children's offsets, and the composed turn
   of every node). `Placed::turn` is the turn in the world. Areas and anything wrapping an area
-  never turn: an area's road always runs east.
+  don't turn as items: an area is laid out in world orientation, its legs put down at their
+  headings ("Turns").
 - **In an area**: the left side (north of the road) turns half round, the right side (south)
   not at all, so both face the road; `center` and `across` turn a quarter anticlockwise (front
   west, towards whoever arrives along the road; an `across` gate written as a wall along x then
@@ -291,7 +364,7 @@ level that disturbs the ground least (docs/STRUCTURES.md, "Ground contact"), wit
 stilts and steps meeting the real ground. `layout::hills::Hills` is rolling test ground
 (`rmlc render --ground hills`, tests).
 
-**Spawn** is on the road at the start of the route, facing east.
+**Spawn**: the map's `<spawn/>`, or the start of the road facing along it ("The spawn").
 
 ## Realize
 
@@ -372,8 +445,12 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 
 - `approach` and `path` are ignored (the terrain's limits: docs/TERRAIN.md). `underground`
   puts everything on the road (docs/TERRAIN.md, "Underground").
-- Turns only in quarter steps, and areas never turn. A thing facing a spot keeps the turn
-  decided before its container's second pass, so it may face slightly off the spot.
+- Things turn only in quarter steps (beside a diagonal road they stand a little askew). A
+  thing facing a spot keeps the turn decided before its container's second pass, so it may
+  face slightly off the spot. Built-in spots (`road_entry`, `center`...) of an area with turns
+  are its legs': `facing="road_exit"` in the first leg faces that leg's end.
+- An underground area doesn't turn (its road runs east). Rivers and sea stacks' bridges take
+  the road's direction snapped to the grid where they meet it.
 - Only the initial state is drawn; reactive things reserve room for their other variants, but a
   reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
   `side`s), and only boolean reads of a build are tried both ways.

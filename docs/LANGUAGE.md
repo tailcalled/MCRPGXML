@@ -414,6 +414,15 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 - **The map's route** never crosses itself, and everything off it is filled with the inherited
   `edge` terrain (`forest` or `cliffs`, never mixed in one place). That keeps the map linear without invisible walls.
   Roads between areas are implied; `approach="boardwalk"` styles the road into an area.
+- **`<turn>`** changes the route's heading for everything after it, between the areas of a map
+  or between the things along an area's road: `<turn dir="left"/>` (a quarter turn),
+  `<turn dir="right" angle={30}/>` (any angle: the road runs diagonally, buildings beside it
+  keep to the block grid), or `<turn align="nearest"/>` (`left`, `right`: turn until the road
+  lines up with the block grid; already on it, nothing). The road curves round naturally. A
+  route that runs into itself (or comes back within 10 blocks of itself) is an error naming
+  both elements and the turn to change, with a top-down picture (docs/LAYOUT.md, "Turns").
+- **`<spawn/>`** is where the players start, facing its front: at most one per map; without
+  one, they start at the beginning of the road facing along it.
 - **An `<area>` inside a site is a side path off it**: a corridor or path joins it to its parent,
   on its `side`. That's how dungeons get side rooms and how optional areas exist without breaking
   the linear route. (No separate `<branch>` element.)
@@ -432,7 +441,7 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   and banners, fence and wall sides, rail shapes...), marks, entity heads and footprints all turn
   with it. `facing="..."` overrides the choice: `road` (the default), `away`, a compass
   direction (`north`, `east`, `south`, `west`) in the parent's frame (for an area's children
-  that is the world: areas never turn, their road runs east), or a **spot** to look at
+  that is the world, however its road turns), or a **spot** to look at
   (`facing="center"`, `facing="road_exit"`, a mark: the thing turns, once placed, to face it).
 - **`at` names a spot** (user, 2026-11-29). Spots are of two kinds. A **mark**: `at="hearth"`
   stands the element on the `box.mark("hearth", ...)` of a `build` in its parent (the parent's
@@ -996,3 +1005,16 @@ lint is dropped: with no completing player the reward goes to a random party mem
 covers the whole column over its footprint; one inside a building covers its full story.
 (**Not yet applied**; BACKLOG.md, Runtime.)
 
+
+2026-11-30, route layout batch 1 (user; **applied**, docs/LAYOUT.md "Turns", "The spawn"):
+`<turn dir="left|right" angle={...}/>` (any angle; buildings keep to the block grid) and
+`<turn align="left|nearest|right"/>` (to the block grid; nothing when already on it; with
+`dir`/`angle` a checker error), between areas and between the things along an area's road, with
+natural curves and a self-intersection check after layout (an error naming both elements, the
+size, the turn to change, and a top-down picture). A native `<spawn/>` is the players' start and
+facing, at most one (checker error), else the start of the road. An area's two sides are as wide
+as their own things. `layout=` on a native element is an error unless its layout code implements
+it (`<map>`: `route`). A component rooted in a `<group>` is as transparent as the group.
+Implementer's choices, for review: an underground area doesn't turn yet; `length` on an area
+with turns is its whole road's (the last stretch makes it up); `<spawn/>` without `side` is
+placed like a loose prop.
