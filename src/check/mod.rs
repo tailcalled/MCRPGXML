@@ -33,11 +33,14 @@ mod rest;
 mod suggest;
 mod text;
 pub mod types;
+mod unread;
 
 #[cfg(test)]
 mod layout_table_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unread_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -379,6 +382,7 @@ impl<'a> Checker<'a> {
         self.check_events();
         self.check_policies();
         self.check_placements();
+        self.check_unread_params();
         self.finish_placeholders();
     }
 

@@ -1,0 +1,26 @@
+// Built-in params no example uses yet, so the param audit (`param_audit_tests`: every param
+// the prelude declares is read by the compiler) sees each one read, and the smoke test sees
+// it work on the real server:
+//     scripts/smoke-test.sh --map tests/maps/param_probe.rml \
+//         --expect 'if entity @e[type=zombie,name=Mannequin,nbt={equipment:{chest:{id:"minecraft:leather_chestplate"},legs:{id:"minecraft:leather_leggings"},feet:{id:"minecraft:leather_boots"},offhand:{id:"minecraft:shield"}}}]'
+// Add a use here when a new built-in param has no map that takes the branch reading it.
+
+component param_probe() {
+    <map title="Param Probe" difficulty="hard">
+        <area length={40}>
+            // A crest on the right of the road, lower than the default.
+            <ridge height={24} toward="right"/>
+            // Every equipment slot.
+            <zombie name="Mannequin" ai={false} invulnerable silent>
+                <iron_helmet slot="head"/>
+                <leather_chestplate slot="chest"/>
+                <leather_leggings slot="legs"/>
+                <leather_boots slot="feet"/>
+                <wooden_sword slot="mainhand"/>
+                <shield slot="offhand"/>
+            </zombie>
+            // `count` on a block: three of it.
+            <hay_block count={3}/>
+        </area>
+    </map>
+}

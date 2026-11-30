@@ -467,6 +467,9 @@ pub type LateBuild<'c> = dyn FnMut(
     + 'c;
 
 /// The placement attributes a `contents` group passes on to its children as defaults.
+/// The most copies `count` makes of one block (`<bookshelf count={2}/>`).
+const MAX_COPIES: i32 = 64;
+
 const PLACEMENT: [&str; 4] = ["at", "side", "facing", "along"];
 
 /// Adds `from`'s placement attributes (a `contents` group's, or a component's rooted in one)
@@ -553,13 +556,24 @@ impl<'c> Measurer<'c> {
                     Size3 { w: 1, h: 2, d: 1 },
                     0,
                 )],
-                Registry::Block => vec![Item::leaf(
-                    inst,
-                    inst.path.clone(),
-                    Thing::Block,
-                    Size3 { w: 1, h: 1, d: 1 },
-                    0,
-                )],
+                // `count={n}`: n of the block, each placed like a sibling of its own (the
+                // first keeps the element's path, the others are `copy=2`... below it).
+                Registry::Block => {
+                    let n = self
+                        .attrs
+                        .int(inst, "count")
+                        .unwrap_or(1)
+                        .clamp(1, MAX_COPIES);
+                    (1..=n)
+                        .map(|k| {
+                            let path = match k {
+                                1 => inst.path.clone(),
+                                k => inst.path.child(format!("copy={k}")),
+                            };
+                            Item::leaf(inst, path, Thing::Block, Size3 { w: 1, h: 1, d: 1 }, 0)
+                        })
+                        .collect()
+                }
             },
             Kind::Native(n) if NON_SPATIAL.contains(&n.as_str()) => Vec::new(),
             // A turn of the route: no space of its own (the route reads it).

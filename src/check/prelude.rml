@@ -112,6 +112,7 @@ inherit property palette.glass: Block = "glass_pane";
 inherit property palette.path: Block = "dirt_path";
 
 // ===================== Native elements =====================
+// `difficulty`: the world's (level.dat) and the server's (server.properties).
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Area | Turn] = []) -> Map;
 // `underground`: the road runs through a tunnel inside a mountain, and what stands along it
@@ -225,6 +226,9 @@ native component shallows(depth: int = 1, size: Size? = none,
                           children: [Site | Building | Prop | Entity] = []) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
+// A block's `count`: that many of it (at most 64), each placed like a sibling of its own.
+// An item's `count` is its stack size; its `chance` (below 1) makes it there only sometimes,
+// drawn when the map is compiled, for each element (a drowned's trident).
 native vanilla block(count: int = 1, locked: bool = false, loot: text? = none,
                      children: [Item] = []) -> Prop;
 native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.common,

@@ -30,6 +30,8 @@ pub mod explain;
 pub mod interp;
 mod markup;
 mod places;
+#[cfg(test)]
+pub(crate) mod reads;
 pub mod value;
 
 #[cfg(test)]
@@ -281,7 +283,21 @@ pub struct Instance {
 
 impl Instance {
     pub fn attr(&self, name: &str) -> Option<&Attr> {
+        #[cfg(test)]
+        reads::record(&self.kind, name);
         self.attrs.iter().find(|a| a.name == name)
+    }
+
+    /// The param of `parent` this child fills (`slot="head"`), for native and vanilla
+    /// parents (counted as a read of that param of `parent` in the param audit).
+    pub fn slot_in(&self, parent: &Instance) -> Option<&str> {
+        #[cfg(test)]
+        if let Some(s) = &self.slot {
+            reads::record(&parent.kind, s);
+        }
+        #[cfg(not(test))]
+        let _ = parent;
+        self.slot.as_deref()
     }
 
     /// A property in effect here, by name (`gloom`, `palette.wall`).

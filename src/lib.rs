@@ -35,3 +35,6 @@ pub mod syntax;
 pub mod terrain;
 pub mod version;
 pub mod world;
+
+#[cfg(test)]
+mod param_audit_tests;
