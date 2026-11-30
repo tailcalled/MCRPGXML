@@ -31,10 +31,17 @@ where this file and the design disagree, the design wins and this file lists the
   usual.
 - **Content model**: children go to `children` or to the param named by `slot=`, and must fit
   its type; text children only where `children: text`; required params must be given (as an
-  attribute or a slot child); a component's kind is its root's kind, or `-> Kind`. Only a
-  direct child fills a slot: `slot=` on an element inside a `{% for %}`, `{% if %}` or
-  `{% pick %}` among an element's children is an error suggesting `<group slot="x">` around
-  the block (the group takes the slot's type, and its contents are checked against it).
+  attribute or a slot child); a component's kind is its root's kind, or `-> Kind`. A slot is
+  filled by a direct child, or by elements inside an `{% if %}` or `{% pick %}` among the
+  children when **every branch yields at most one element for that slot** (user, 2026-11-30;
+  `Checker::slot_yield`): `{% if alert %}<iron_axe slot="mainhand"/>{% endif %}` fills the
+  entity's `mainhand` (reactive too). A branch yielding two is an error; a param that is
+  neither optional nor a list must be filled in every branch (an `{% if %}` without `{% else %}`
+  is an error there); a slot filled directly and in a block is "given more than once". For a
+  user component the block must hold only elements for that one slot (it becomes the param's
+  value, `Expander::template_slot`); mixed with other children it is an error suggesting
+  `<group slot="x">`. `slot=` inside a `{% for %}` stays an error suggesting `<group slot="x">`
+  around the block (the group takes the slot's type, and its contents are checked against it).
   `{% pick %}` branches are checked like the children around them.
 - **Records** (`<record>`, kind `Record`, LANGUAGE.md §5): a record, or a component whose root
   is one, fits any slot that holds elements (it takes no space), in markup only (not as a

@@ -1165,3 +1165,22 @@ pickup items and spawner slots are decided at runtime (at the death, the click, 
 decides at runtime; SCRIPT.md "Where reactive `{% if %}` works". What is left is in BACKLOG.md,
 "Reactive sinks".)
 
+
+2026-11-30, reactive sinks follow-ups (user; **applied**, SCRIPT.md "Re-applied values at
+runtime", CHECKER.md "Content model"):
+- **Numbers in re-applied values**: a runtime whole number in an entity's name, its equipment,
+  a sign or a container's items (`name="Guard {hp}"`, `count={n}`) is written by a macro
+  function and re-applied when a score it reads changes. Elsewhere (entity settings, drops,
+  pickups) it stays an error.
+- **`slot=` inside `{% if %}` and `{% pick %}`** when every branch yields at most one element
+  for that slot; `{% for %}` keeps the error suggesting `<group slot=...>`.
+- **Containers update per element**: an element that comes and goes is inserted (`loot insert`,
+  first free slots) and removed (only its own stacks still there); its values change in place.
+  What players take, add or move is left alone. Only those elements' stacks carry a source tag.
+- **Entity settings re-apply per field, last writer wins**: `ai`, `invulnerable`, `health`,
+  `scale`, `knockback_resistance`, `speed`, `effects` move from fixed to re-applied; each field
+  is written with its own command when its own inputs change, so a script's `wake()` holds
+  until the markup's condition flips.
+- **Item `chance` removed** (user, 2026-12-01): markup randomness is compile-time, so
+  `<trident chance={0.2}/>` is `{% if chance(0.2) %}<trident/>{% endif %}` (the param was never
+  implemented). `<drop chance>` (rolled at each death) stays.

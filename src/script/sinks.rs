@@ -1133,7 +1133,12 @@ impl<'a> Compiler<'a> {
             let have = self.t_hold(t, &format!("e{i}"));
             let want = self.t_hold(t, &format!("w{i}"));
             f.cmd(cmd::score_op(&ev.name, &ev.obj, "=", &want.name, &want.obj));
-            let call = self.t_call(t, &format!("e{i}"));
+            // With the numbers only when it writes some (a macro function).
+            let call = if e.numbers {
+                self.t_call(t, &format!("e{i}"))
+            } else {
+                cmd::call(&self.t_fn(t, &format!("e{i}")).to_string())
+            };
             if e.numbers || e.count.is_some() {
                 f.cmd(call);
             } else {

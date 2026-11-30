@@ -228,7 +228,7 @@ native component shallows(depth: int = 1, size: Size? = none,
 native vanilla block(count: int = 1, locked: bool = false, loot: text? = none,
                      children: [Item] = []) -> Prop;
 native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.common,
-                    glint: bool = false, stack: int? = none, chance: real = 1.0,
+                    glint: bool = false, stack: int? = none,
                     title: text? = none, author: text? = none,
                     // `false` switches the base item's behaviour off: eating or drinking it
                     // (`<honey_bottle name="Lamp Oil" consumable={false}/>`), wearing it.
