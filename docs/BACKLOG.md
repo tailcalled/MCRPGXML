@@ -68,6 +68,15 @@ it came from. Remove items when they're done (the commit message says so).
   outer sides; spokes may use `<turn>`, and the self-intersection check (text + PNG) covers spoke
   vs spoke and spoke vs hub. Spokes are dead ends (walk back; waypoint fast travel later); gating a
   spoke is script, not layout.
+  **Revised (user, 2026-11-30): a node's size never depends on its connections**, or scatter/grid
+  maps would be circular (their connection directions come from positions, which come from
+  sizes). For every road-graph layout, hub included: (1) measure each node with its own layout,
+  knowing nothing of exits; (2) place the nodes; (3) connect: a connecting road ends at the node's
+  edge and joins the node's own road network at the nearest road cell (as side paths join
+  today), moving nothing inside the node; (4) a second pass resolves exits as named spots
+  (`at="mirefen"`, `facing=`), whose elements must fit in space the node already reserved. So no
+  side streets laid out toward exits inside the hub, and `heading=` is only a placement hint. The
+  paragraph below is superseded where it conflicts.
   **Information flow (decided with the user, 2026-11-30):** spoke directions are decided from the
   markup alone before any sizes (entry fixed; exit = entry + the sum of `<turn>`s in the hub's
   route; free spokes in the gaps or by `heading=`), so layout never iterates. The hub is then laid
