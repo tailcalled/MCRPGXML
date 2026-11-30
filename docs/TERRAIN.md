@@ -299,8 +299,8 @@ and painting carves it out of the rock.
   blocks to the sides, whatever the mountain around does (by the sea the mountains ease down;
   the mouths don't: v4's exit stood beside a low shore). Under it, the stretch is a
   **mountain** in its own right: excluded from the playable strip and given the edge's
-  mountains (`shape::mountain`, the same foothills and crests), rising over twice the distance
-  (v5's ledges are gone: they read as a quarry), its foot 16 blocks before each mouth
+  mountains (`shape::mountain`, the same foothills and crests and, since v6, the same
+  rise; v5 stretched its steep foot over twice the distance, in ledges that read as a quarry), its foot 16 blocks before each mouth
   (`cave::MOUNTAIN_LEAD`) by the road and wandering up to 22 blocks either way away from it
   (v4's foot ran straight across the land, a plain wall at the entry), fading 60 to 110 blocks from the road and easing down to
   the sea like the others, so the mountain stands whatever the map's `edge` is. If it isn't

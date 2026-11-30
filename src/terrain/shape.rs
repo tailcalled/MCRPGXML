@@ -559,9 +559,9 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             + 6.0 * noise::fbm(k_mtn ^ 9, fx, fz, 40.0, 2)
             + spurs * noise::fbm(k_mtn ^ 11, fx, fz, 28.0, 3);
         if e > -8.0 {
-            // Rising over twice the distance the edge's mountains do (v4's rose at once from
-            // a straight foot: a plain, sheer wall at the entry).
-            let m = mountain(0.6 * e, fx, fz, k_mtn, k_hill);
+            // The same rise as the edge's mountains (gentle at the foot since v6; v5 stretched
+            // its own steep foot over twice the distance, v4's was a plain, sheer wall).
+            let m = mountain(e, fx, fz, k_mtn, k_hill);
             let t = r + coast * m;
             // It fades out far from the road (into the scenery beyond it).
             let near_road = 1.0 - smoothstep(60.0, 110.0, dr.v[i]);
