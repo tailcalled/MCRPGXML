@@ -563,6 +563,11 @@ pub enum TextPart {
     /// A part with text markup's style (LANGUAGE.md §3, "Text markup"): bold, a hover text, a
     /// click action...
     Styled(Box<TextPart>, crate::syntax::rich::Style),
+    /// A part with a hover text that shows runtime values (scores...): `hover_event`'s
+    /// `show_text` holds a whole text component, which the game resolves with the line
+    /// [JAR `ComponentUtils.resolveStyle`: a `HoverEvent$ShowText`'s value is resolved like
+    /// the rest].
+    Hovered(Box<TextPart>, Vec<TextPart>),
 }
 
 impl TextPart {
@@ -691,6 +696,16 @@ pub fn text_component(parts: &[TextPart]) -> String {
     }
 }
 
+/// A part's keys without its braces (a plain string part: `"x"` becomes `"text":"x"`), so
+/// more keys can be added.
+fn part_body(p: &TextPart) -> String {
+    let base = text_part(p);
+    match base.strip_prefix('{').and_then(|b| b.strip_suffix('}')) {
+        Some(b) => b.to_string(),
+        None => format!("\"text\":{base}"),
+    }
+}
+
 fn text_part(p: &TextPart) -> String {
     match p {
         TextPart::Text { text, color: None } => snbt_quote(text),
@@ -708,14 +723,13 @@ fn text_part(p: &TextPart) -> String {
             snbt_quote(objective)
         ),
         TextPart::Styled(inner, style) => {
-            let base = text_part(inner);
-            let body = match base.strip_prefix('{').and_then(|b| b.strip_suffix('}')) {
-                Some(b) => b.to_string(),
-                // A plain string part: `"x"` becomes `"text":"x"`.
-                None => format!("\"text\":{base}"),
-            };
-            format!("{{{body}{}}}", style_keys(style))
+            format!("{{{}{}}}", part_body(inner), style_keys(style))
         }
+        TextPart::Hovered(inner, hover) => format!(
+            "{{{},\"hover_event\":{{\"action\":\"show_text\",\"value\":{}}}}}",
+            part_body(inner),
+            text_component(hover)
+        ),
     }
 }
 

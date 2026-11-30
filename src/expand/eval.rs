@@ -486,27 +486,93 @@ impl<'a> Expander<'a> {
                 ast::Node::Element(c) => {
                     let tag = c.name.text();
                     let mut st = Style::of_tag(&tag);
+                    // A hover text or click value reading runtime state.
+                    let mut live: Option<(String, Residual)> = None;
                     for a in &c.attrs {
                         let v = match &a.value {
                             ast::AttrValue::Str(s) => self.eval_str(cx, s, a.id),
                             ast::AttrValue::Expr(e) => self.value(cx, e),
                             ast::AttrValue::Flag => continue,
                         };
-                        if tag == "hover" {
+                        if let Value::Runtime(r) = &v {
+                            live = Some((a.name.text(), (**r).clone()));
+                        } else if tag == "hover" {
                             st.hover =
                                 Some(v.rich().unwrap_or_else(|| vec![Rich::Text(v.to_text())]));
                         } else {
                             st.click = Click::new(&a.name.text(), v.to_text());
                         }
                     }
-                    match self.eval_text(cx, &c.children) {
-                        Value::Runtime(r) => {
+                    let body = self.eval_text(cx, &c.children);
+                    match (live, body) {
+                        (None, Value::Runtime(r)) => {
                             Value::Runtime(Rc::new(Residual::Styled(st, Box::new((*r).clone()))))
                         }
-                        v => Value::Rich(vec![Rich::Span(st, v.rich().unwrap_or_default())]),
+                        (None, v) => {
+                            Value::Rich(vec![Rich::Span(st, v.rich().unwrap_or_default())])
+                        }
+                        (Some((attr, r)), body) => {
+                            let body = Box::new(body.residual());
+                            let inner = if tag == "hover" {
+                                Residual::Hovered(Box::new(r), body)
+                            } else {
+                                Residual::Clicked(attr, Box::new(r), body)
+                            };
+                            Value::Runtime(Rc::new(Residual::Styled(st, Box::new(inner))))
+                        }
                     }
                 }
-                _ => continue,
+                ast::Node::If(i) => self.text_if(cx, i, 0),
+                ast::Node::For(f) => {
+                    let iter = self.value(cx, &f.iter);
+                    self.take_picks();
+                    let items: Vec<Value> = match iter {
+                        Value::Range { lo, hi, inclusive } => {
+                            let hi = if inclusive { hi } else { hi - 1 };
+                            (lo..=hi).map(Value::Int).collect()
+                        }
+                        Value::List(xs) => xs,
+                        Value::Runtime(r) => {
+                            self.diags.push(
+                                crate::syntax::diag::Diagnostic::error(f.iter.span, "`{% for %}` runs when the map is compiled, but this depends on runtime state")
+                                    .note(format!("it reads {}", super::markup::reads_text(&r)))
+                                    .note("make the count a param; to show a runtime value, write `{value}`"),
+                            );
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    if items.len() > super::interp::MAX_LOOP {
+                        self.error(
+                            f.iter.span,
+                            format!(
+                                "this `{{% for %}}` would run {} times; at most {} are allowed",
+                                items.len(),
+                                super::interp::MAX_LOOP
+                            ),
+                        );
+                        continue;
+                    }
+                    let mut out = Value::Rich(Vec::new());
+                    for item in items {
+                        let env2 = cx.env.with_local(&f.var.name, Val::V(item));
+                        let cx2 = Cx {
+                            env: &env2,
+                            props: cx.props,
+                        };
+                        let v = self.eval_text(&cx2, &f.body);
+                        out = then_text(out, v);
+                    }
+                    out
+                }
+                ast::Node::Pick(p) => {
+                    let weights: Vec<u32> = p.branches.iter().map(|b| b.weight).collect();
+                    if weights.iter().all(|w| *w == 0) {
+                        continue;
+                    }
+                    let chosen = self.bags.pick(p.span.file, p.id, &weights);
+                    self.eval_text(cx, &p.branches[chosen].body)
+                }
             };
             parts.push(v);
         }
@@ -523,6 +589,34 @@ impl<'a> Expander<'a> {
             rich::push(&mut out, p.rich().unwrap_or_default());
         }
         Value::Rich(out)
+    }
+
+    /// `{% if %}` inside `<text>`, from branch `from` on: a condition known when compiled
+    /// takes its branch; one reading runtime state makes the text runtime (either side).
+    fn text_if(&mut self, cx: &Cx<'_, 'a>, i: &'a ast::IfNode, from: usize) -> Value {
+        let Some((cond, body)) = i.branches.get(from) else {
+            return match &i.else_body {
+                Some(b) => self.eval_text(cx, b),
+                None => Value::Rich(Vec::new()),
+            };
+        };
+        let c = self.value(cx, cond);
+        self.take_picks();
+        match c {
+            Value::Bool(true) => self.eval_text(cx, body),
+            Value::Bool(false) => self.text_if(cx, i, from + 1),
+            Value::Runtime(r) => {
+                let then = self.eval_text(cx, body).residual();
+                let other = self.text_if(cx, i, from + 1).residual();
+                Value::Runtime(Rc::new(Residual::If(
+                    Box::new((*r).clone()),
+                    Box::new(then),
+                    Box::new(other),
+                )))
+            }
+            // Unknown (a placeholder): neither branch is known to be meant.
+            _ => Value::Rich(Vec::new()),
+        }
     }
 
     /// A property's value in `cx`; a runtime one is shown by its name.
@@ -1007,4 +1101,18 @@ impl<'a> Expander<'a> {
 
 fn runtime<'a>(r: Residual) -> Val<'a> {
     Val::V(Value::Runtime(Rc::new(r)))
+}
+
+/// Two pieces of text one after the other (styled, or runtime when either is).
+fn then_text(a: Value, b: Value) -> Value {
+    if a.is_runtime() || b.is_runtime() {
+        return Value::Runtime(Rc::new(Residual::Binary(
+            BinOp::Add,
+            Box::new(a.residual()),
+            Box::new(b.residual()),
+        )));
+    }
+    let mut out = a.rich().unwrap_or_default();
+    crate::syntax::rich::push(&mut out, b.rich().unwrap_or_default());
+    Value::Rich(out)
 }

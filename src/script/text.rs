@@ -8,7 +8,11 @@
 //!
 //! Styled text (`<text><gold>...</gold></text>`, `crate::syntax::rich`) is a
 //! [`Piece::Styled`] around its pieces: everything inside gets its style (a score inside
-//! `<b>...</b>` is bold); an inner style adds to the outer one.
+//! `<b>...</b>` is bold); an inner style adds to the outer one. A hover text that shows
+//! runtime values is a [`Piece::Hover`]: a full text component (scores as score components,
+//! the game fills them in when the line is sent [JAR `ComponentUtils.resolveStyle` resolves a
+//! `show_text` hover's component]); a click action with a runtime `bool` or enum is a
+//! [`Piece::Click`], one command per case, since a click's command is a plain string.
 
 use super::ir::{Emitter, Ir, Num, Opnd};
 use crate::datapack::Function;
@@ -16,18 +20,32 @@ use crate::expand::value::Fixed;
 use crate::syntax::rich::{Rich, Style};
 use crate::version::commands::{self as cmd, TextPart};
 
-/// `part` in `style`: a colour alone on plain text stays a coloured text part (what chat
+/// The style text is shown in: a compile-time [`Style`], and a hover text with runtime parts
+/// (one variant of it), which wins over the style's own hover.
+#[derive(Clone, Default)]
+struct Ctx {
+    style: Style,
+    hover: Option<Vec<TextPart>>,
+}
+
+/// `part` in `cx`: a colour alone on plain text stays a coloured text part (what chat
 /// lines always used); anything else is a styled part.
-fn styled(part: TextPart, style: &Style) -> TextPart {
-    if *style == Style::default() {
-        return part;
-    }
-    match part {
-        TextPart::Text { text, color: None } if style.is_color_only() => TextPart::Text {
-            text,
-            color: style.color.map(String::from),
-        },
-        p => TextPart::Styled(Box::new(p), style.clone()),
+fn styled(part: TextPart, cx: &Ctx) -> TextPart {
+    let style = &cx.style;
+    let part = if *style == Style::default() {
+        part
+    } else {
+        match part {
+            TextPart::Text { text, color: None } if style.is_color_only() => TextPart::Text {
+                text,
+                color: style.color.map(String::from),
+            },
+            p => TextPart::Styled(Box::new(p), style.clone()),
+        }
+    };
+    match &cx.hover {
+        Some(h) => TextPart::Hovered(Box::new(part), h.clone()),
+        None => part,
     }
 }
 
@@ -49,6 +67,11 @@ pub enum Piece {
     Pick(Ir, Vec<Vec<Piece>>),
     /// These pieces in a style (a style element of `<text>`).
     Styled(Style, Vec<Piece>),
+    /// These pieces (the second) with a hover text that shows runtime values (the first).
+    Hover(Vec<Piece>, Vec<Piece>),
+    /// These pieces (the last) with a click action (`run`, `url`, `copy`, `suggest`) whose
+    /// value has runtime words in it (a `bool`, an enum): one command per case.
+    Click(String, Vec<Piece>, Vec<Piece>),
 }
 
 impl Piece {
@@ -108,6 +131,9 @@ impl Piece {
             Piece::Int(ir) | Piece::Real(ir) | Piece::Word(ir, _) => ir.has_call(),
             Piece::Pick(ir, alts) => ir.has_call() || alts.iter().any(|a| Piece::has_call(a)),
             Piece::Styled(_, ps) => Piece::has_call(ps),
+            Piece::Hover(h, ps) | Piece::Click(_, h, ps) => {
+                Piece::has_call(h) || Piece::has_call(ps)
+            }
         })
     }
 
@@ -121,6 +147,9 @@ impl Piece {
                     .iter()
                     .fold(0usize, |m, a| m.saturating_add(Piece::cases(a))),
                 Piece::Styled(_, ps) => Piece::cases(ps),
+                Piece::Hover(h, ps) | Piece::Click(_, h, ps) => {
+                    Piece::cases(h).saturating_mul(Piece::cases(ps))
+                }
                 _ => 1,
             })
         })
@@ -161,7 +190,7 @@ pub fn emit(
         conds: Vec::new(),
         parts: prefix.to_vec(),
     }];
-    let variants = expand(e, f, start, pieces, &Style::default());
+    let variants = expand(e, f, start, pieces, &Ctx::default());
     for v in variants {
         let parts = merge_parts(v.parts);
         let line = make(&cmd::text_component(&parts));
@@ -180,10 +209,10 @@ fn expand(
     f: &mut Function,
     mut variants: Vec<Variant>,
     pieces: &[Piece],
-    style: &Style,
+    cx: &Ctx,
 ) -> Vec<Variant> {
     let obj = e.names.var_obj.clone();
-    let st = style.clone();
+    let st = cx.clone();
     for p in pieces {
         match p {
             Piece::Lit(t) => {
@@ -192,7 +221,61 @@ fn expand(
                 }
             }
             Piece::Styled(inner, ps) => {
-                variants = expand(e, f, variants, ps, &st.within(inner));
+                let mut inner_cx = Ctx {
+                    style: st.style.within(inner),
+                    hover: st.hover.clone(),
+                };
+                // An inner hover known when compiled wins over an outer runtime one.
+                if inner.hover.is_some() {
+                    inner_cx.hover = None;
+                }
+                variants = expand(e, f, variants, ps, &inner_cx);
+            }
+            Piece::Hover(h, ps) => {
+                // Each way the hover text can come out continues every variant so far.
+                let start = vec![Variant {
+                    conds: Vec::new(),
+                    parts: Vec::new(),
+                }];
+                let hovers = expand(e, f, start, h, &Ctx::default());
+                let mut next = Vec::new();
+                for hv in hovers {
+                    let under = with_conds(&variants, &hv.conds);
+                    let inner_cx = Ctx {
+                        style: Style {
+                            hover: None,
+                            ..st.style.clone()
+                        },
+                        hover: Some(merge_parts(hv.parts)),
+                    };
+                    next.extend(expand(e, f, under, ps, &inner_cx));
+                }
+                variants = next;
+            }
+            Piece::Click(attr, v, ps) => {
+                // A click's value is a plain string: one variant per way it comes out.
+                let start = vec![Variant {
+                    conds: Vec::new(),
+                    parts: Vec::new(),
+                }];
+                let values = expand(e, f, start, v, &Ctx::default());
+                let mut next = Vec::new();
+                for cv in values {
+                    let text: String = cv
+                        .parts
+                        .iter()
+                        .map(|p| match p {
+                            TextPart::Text { text, .. } => text.as_str(),
+                            // A score can't be a click's string (the checker rejects it).
+                            _ => "",
+                        })
+                        .collect();
+                    let under = with_conds(&variants, &cv.conds);
+                    let mut inner_cx = st.clone();
+                    inner_cx.style.click = crate::syntax::rich::Click::new(attr, text);
+                    next.extend(expand(e, f, under, ps, &inner_cx));
+                }
+                variants = next;
             }
             Piece::Int(ir) => {
                 let h = score(e, f, ir);
@@ -302,6 +385,17 @@ fn expand(
         }
     }
     variants
+}
+
+/// `variants` with `conds` added to each.
+fn with_conds(variants: &[Variant], conds: &[String]) -> Vec<Variant> {
+    variants
+        .iter()
+        .map(|v| Variant {
+            conds: v.conds.iter().chain(conds).cloned().collect(),
+            parts: v.parts.clone(),
+        })
+        .collect()
 }
 
 /// The holder and objective of a score holding `ir`.

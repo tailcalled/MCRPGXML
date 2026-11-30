@@ -58,6 +58,8 @@ mod stmt;
 #[cfg(test)]
 mod tests;
 mod text;
+#[cfg(test)]
+mod text_tests;
 mod tree;
 mod when;
 #[cfg(test)]
@@ -173,8 +175,9 @@ pub fn compile<'a>(
     switches: &'a crate::switches::Switches<'a>,
     ns: &str,
     choices: crate::compile::Choices,
+    bags: crate::expand::Bags,
 ) -> Script {
-    let mut c = Compiler::new(checked, root, layout, switches, ns);
+    let mut c = Compiler::new(checked, root, layout, switches, ns, bags);
     c.choices = choices;
     c.run();
     c.finish()
@@ -335,6 +338,9 @@ pub struct Compiler<'a> {
     pub ents: entities::EntState,
     /// How deep `let` members are being lowered (see [`lower`]).
     pub let_depth: u32,
+    /// The map's shuffle bags, which `{% pick %}`s inside `<text>` in runtime code draw from
+    /// (one draw per compiled function).
+    pub bags: crate::expand::Bags,
 }
 
 impl<'a> Compiler<'a> {
@@ -344,6 +350,7 @@ impl<'a> Compiler<'a> {
         layout: &Layout<'_>,
         switches: &'a crate::switches::Switches<'a>,
         ns: &str,
+        bags: crate::expand::Bags,
     ) -> Compiler<'a> {
         let mut tree = tree::Tree::new(root, layout);
         for (p, b) in &switches.boxes {
@@ -402,6 +409,7 @@ impl<'a> Compiler<'a> {
             chooses: 0,
             ents: entities::EntState::default(),
             let_depth: 0,
+            bags,
         }
     }
 

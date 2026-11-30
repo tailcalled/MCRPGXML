@@ -139,7 +139,7 @@ impl<'a> Expander<'a> {
         }
     }
 
-    fn take_picks(&mut self) -> Vec<Pick> {
+    pub(super) fn take_picks(&mut self) -> Vec<Pick> {
         std::mem::take(&mut self.picks)
     }
 

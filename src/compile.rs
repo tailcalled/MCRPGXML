@@ -539,7 +539,13 @@ fn compile_on(
     let ns = realize::namespace(&name);
     let switches = crate::switches::Switches::new(&layout, &builds, &initial, seed);
     diags.extend(switches.diagnostics.iter().cloned());
-    let script = crate::script::compile(checked, &root, &layout, &switches, &ns, opts.choices);
+    // `{% pick %}`s in runtime text draw on from the builds' bags.
+    let bags = builds
+        .bags
+        .clone()
+        .unwrap_or_else(|| crate::expand::Bags::new(checked, seed));
+    let script =
+        crate::script::compile(checked, &root, &layout, &switches, &ns, opts.choices, bags);
     diags.extend(script.diagnostics.iter().cloned());
     let r = realize::realize_with(
         &layout,

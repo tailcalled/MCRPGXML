@@ -5,7 +5,10 @@
 //! text child of an element (`<step><text>...</text></step>`). Inside it: quoted strings
 //! (which may interpolate), `{...}` values that print, and style elements, which nest: a
 //! colour, `<b>`/`<i>`/`<u>`/`<s>`, `<hover text={...}>` and `<click run|url|copy|suggest=
-//! "...">`. Nothing else (no other elements, no `{% %}` blocks). Where Minecraft needs a bare
+//! "...">`, and `{% if %}`/`{% for %}`/`{% pick %}` blocks around any of these (decided when
+//! the map is compiled). No other elements. A hover text may show runtime values (it is a
+//! full text component); a click's value is a plain string, so a runtime value in it may only
+//! be a word (`bool`, enum: one command per case), never a number. Where Minecraft needs a bare
 //! string (a command, a book's title, a placement...), a `<text>` written there is an error
 //! ([`Checker::plain_only`]); natives that show text to players take it ([`rich_param`]).
 
@@ -77,11 +80,44 @@ impl<'a> Checker<'a> {
                     self.check_style_attrs(sc, c, &tag);
                     self.check_text_content(sc, &c.children);
                 }
-                Node::For(_) | Node::If(_) | Node::Pick(_) => {
-                    self.error(
-                        Diagnostic::error(n.span(), "`{% %}` blocks can't be inside `<text>`")
-                            .note("choose the text in code (`if`, or `a | b` for a random line), or pass it in a param"),
-                    );
+                Node::For(f) => {
+                    let it = self.check_expr(sc, &f.iter, None);
+                    let var_ty = match it {
+                        Ty::Range => Ty::Int,
+                        Ty::List(t) => *t,
+                        t if t.is_lenient() => Ty::Unknown,
+                        t => {
+                            let shown = self.env.show(&t);
+                            self.error(
+                                Diagnostic::error(
+                                    f.iter.span,
+                                    format!(
+                                        "`{{% for %}}` needs a range or a list, found `{shown}`"
+                                    ),
+                                )
+                                .note("e.g. `{% for i in 0..3 %}` or `{% for s in children %}`"),
+                            );
+                            Ty::Error
+                        }
+                    };
+                    sc.push();
+                    sc.define(&f.var.name, var_ty, false);
+                    self.check_text_content(sc, &f.body);
+                    sc.pop();
+                }
+                Node::If(i) => {
+                    for (cond, body) in &i.branches {
+                        self.check_expr(sc, cond, Some(&Ty::Bool));
+                        self.check_text_content(sc, body);
+                    }
+                    if let Some(b) = &i.else_body {
+                        self.check_text_content(sc, b);
+                    }
+                }
+                Node::Pick(p) => {
+                    for b in &p.branches {
+                        self.check_text_content(sc, &b.body);
+                    }
                 }
             }
         }
@@ -115,11 +151,30 @@ impl<'a> Checker<'a> {
             }
             seen += 1;
             match &a.value {
-                AttrValue::Str(s) => self.check_interpolations(sc, s),
+                AttrValue::Str(s) => {
+                    self.check_interpolations(sc, s);
+                    if tag == "click" {
+                        for p in &s.parts {
+                            if let ast::StrPart::Expr(x) = p {
+                                self.click_number(sc, x, &name);
+                            }
+                        }
+                    }
+                }
                 AttrValue::Expr(e) => {
                     self.check_expr(sc, e, Some(&Ty::Text));
                     if tag == "click" {
                         self.plain_only(e, &format!("`<click {name}=...>`"));
+                        match &e.kind {
+                            ExprKind::Str(s) => {
+                                for p in &s.parts {
+                                    if let ast::StrPart::Expr(x) = p {
+                                        self.click_number(sc, x, &name);
+                                    }
+                                }
+                            }
+                            _ => self.click_number(sc, e, &name),
+                        }
                     }
                 }
                 AttrValue::Flag => self.error(Diagnostic::error(
@@ -141,6 +196,62 @@ impl<'a> Checker<'a> {
                 "`<click>` does one thing: write one of `run`, `url`, `copy`, `suggest`"
                     .to_string(),
             ));
+        }
+    }
+
+    /// A number in a click action that may change at runtime: an error. A click's command is
+    /// a plain string in the game (no score components), so a runtime value in it is shown by
+    /// one command per value; a `bool` or an enum has a few, a number too many.
+    fn click_number(&mut self, sc: &Scope, x: &Expr, attr: &str) {
+        let ty = self.tables[sc.file.0 as usize]
+            .expr_types
+            .get(&x.id)
+            .cloned();
+        if !matches!(ty, Some(Ty::Int | Ty::Real)) {
+            return;
+        }
+        if let Some(what) = self.runtime_read(sc, x) {
+            self.error(
+                Diagnostic::error(x.span, format!("`<click {attr}=...>` can't hold a number that changes at runtime: this reads {what}"))
+                    .note("a click's command is a plain string in the game (it can't show a score), so a value that changes is written out once per possible value; a `bool` or an enum works, a number has too many")
+                    .note("pass a `bool` or an enum, or a number known when the map is compiled (a param)"),
+            );
+        }
+    }
+
+    /// The first thing `e` reads that is only known at runtime (state, a `let` member, a
+    /// built-in value, a function's call or, inside a function, a local), as words.
+    fn runtime_read(&self, sc: &Scope, e: &Expr) -> Option<String> {
+        let names = &self.tables[sc.file.0 as usize].names;
+        match &e.kind {
+            ExprKind::Name(n) => match names.get(&e.id) {
+                Some(super::NameRef::State(..)) => Some(format!("the state `{}`", n.name)),
+                Some(super::NameRef::Let(..)) => Some(format!("the `let` `{}`", n.name)),
+                Some(super::NameRef::Native(_)) => Some(format!("`{}`", n.name)),
+                Some(super::NameRef::Local) if sc.ret.is_some() => {
+                    Some(format!("the variable `{}`", n.name))
+                }
+                _ => None,
+            },
+            ExprKind::Member(b, m) => match names.get(&e.id) {
+                Some(
+                    super::NameRef::State(..) | super::NameRef::Let(..) | super::NameRef::Native(_),
+                ) => Some(format!("`.{}`", m.name)),
+                _ => self.runtime_read(sc, b),
+            },
+            ExprKind::Call(..) => Some("a call".to_string()),
+            ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) => {
+                self.runtime_read(sc, x)
+            }
+            ExprKind::Binary(_, a, b) => self
+                .runtime_read(sc, a)
+                .or_else(|| self.runtime_read(sc, b)),
+            ExprKind::If(c, a, b) => self
+                .runtime_read(sc, c)
+                .or_else(|| self.runtime_read(sc, a))
+                .or_else(|| self.runtime_read(sc, b)),
+            ExprKind::Choice(xs) => xs.iter().find_map(|x| self.runtime_read(sc, x)),
+            _ => None,
         }
     }
 

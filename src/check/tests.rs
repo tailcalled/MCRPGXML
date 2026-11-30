@@ -1868,3 +1868,36 @@ fn static_goes_on_functions_handlers_state_and_lets_only() {
         "{errs:?}"
     );
 }
+
+#[test]
+fn text_takes_blocks_and_runtime_hovers_but_no_runtime_number_in_a_click() {
+    no_errors(
+        r#"enum Mood { calm, cross }
+component m(k: int = 2) {
+    <map title="m"><area><villager name={<text>{% for i in 0..k %}"*"{% endfor %}{% pick %}"Pip"{% or %}"Pim"{% endpick %}</text>} ai={false} invulnerable/></area></map>
+    state n: int = 0;
+    state open: bool = false;
+    state mood: Mood = Mood.calm;
+    fn f() {
+        party.say(<text>{% if open %}<hover text={<text>"{n} lamps"</text>}>"[?]"</hover>{% else %}"shut"{% endif %}</text>);
+        party.say(<text><click run="/trigger door set {open}">"Door"</click><click suggest={"{mood}"}>"Mood"</click><click copy="{k}">"k"</click></text>);
+    }
+}"#,
+    );
+    one_error(
+        r#"component m() { <map title="m"/> state n: int = 0; fn f() { party.say(<text><click run="/trigger t set {n}">"Go"</click></text>); } }"#,
+        &[
+            "`<click run=...>` can't hold a number that changes at runtime: this reads the state `n`",
+            "a click's command is a plain string",
+            "pass a `bool` or an enum",
+        ],
+    );
+    one_error(
+        r#"component m() { <map title="m"/> fn f(x: int) { party.say(<text><click copy="{x + 1}">"Go"</click></text>); } }"#,
+        &["this reads the variable `x`"],
+    );
+    one_error(
+        r#"component m() { <map title="m"/> fn f() { party.say(<text>{% for i in true %}"x"{% endfor %}</text>); } }"#,
+        &["`{% for %}` needs a range or a list, found `bool`"],
+    );
+}
