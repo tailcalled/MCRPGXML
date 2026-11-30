@@ -49,6 +49,24 @@ it came from. Remove items when they're done (the commit message says so).
   look fine, user.)
 
 ## Layout
+- **`layout="hub"`** (user idea, 2026-11-30; after turns, which it builds on): the first child is
+  the hub (e.g. a town), placed in the centre; the others are **free spokes** (an area or a route
+  of areas) leaving the hub's edge and heading outward, spread evenly over the free directions in
+  source order (clockwise), or `heading="north"` / `heading={135}`; spokes too close together are a
+  checker error. The hub's road layout gets an exit on its edge toward each spoke. **Fixed
+  spokes:** a hub inside a route has the **entry** (the road from what comes before it; the
+  layout can't move it) and the **exit** (what comes after it in the route), whose direction comes
+  from the `<turn>`s inside the hub's first node (straight across without turns); the free spokes
+  keep clear of both. Allowed on `<map>` too (no entry spoke unless a route precedes it).
+  Terrain between spokes separates them (ridges, forest, water); barriers along each spoke's
+  outer sides; spokes may use `<turn>`, and the self-intersection check (text + PNG) covers spoke
+  vs spoke and spoke vs hub. Spokes are dead ends (walk back; waypoint fast travel later); gating a
+  spoke is script, not layout.
+- **The player spawn is real** (user: the lamplighter's `<spawn_point>` looks like it sets the
+  spawn but is a decoration; the engine always spawns at the first road block): a native
+  `<spawn/>` element whose position (and facing) is the player spawn; more than one is a checker
+  error; without one, the start of the road (the entry). The lamplighter's waystone becomes a
+  component containing `<spawn/>`.
 - **Builds that adapt to their markup** (user proposal, 2026-11-29): lay out a component's markup
   first, the normal way, as one block; then run `build` knowing that block's size
   (`contents.size`), so the build sizes itself around it and places the whole block where it wants
