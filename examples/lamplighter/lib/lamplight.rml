@@ -508,17 +508,45 @@ component chamber(size: Size = 9x9, height: int = 5, children: [Prop | Entity] =
     </building>
 }
 
-// A heavy door set in a stone frame against a wall: iron while `locked` (its `key` opens it).
+// A heavy door set in a stone frame against a wall: iron while `locked`. Using it while
+// holding its `key` opens it for good (a locked door without a key stays shut); an unlocked
+// one is an ordinary wooden door.
 component door(locked: bool = false, key: ItemType? = none) -> Prop {
+    {% if locked %}
+        <door_frame iron={!opened} open={opened} on:use={try_open}/>
+    {% else %}
+        <door_frame/>
+    {% endif %}
+
+    state opened: bool = false;
+
+    fn try_open() {
+        if opened { return; }
+        if key != none && player.holds(key) {
+            opened = true;
+            sound(here, "block.iron_door.open", pitch: 0.8);
+            player.actionbar("The key turns. The door swings open.");
+        } else {
+            player.actionbar("Locked. It needs a key.");
+        }
+    }
+}
+
+// The blocks of a `door`: an iron door while `iron`, else a wooden one (standing open when
+// `open`).
+component door_frame(iron: bool = false, open: bool = false) -> Prop {
     fn build(box: Box) {
         for y in 0..3 {
             box.set(-1, y, 0, palette.stone);
             box.set(1, y, 0, palette.stone);
         }
         box.set(0, 2, 0, palette.trim);
-        if locked {
+        if iron {
             box.set(0, 0, 0, "iron_door[facing=north,half=lower]");
             box.set(0, 1, 0, "iron_door[facing=north,half=upper]");
+        } else if open {
+            box.set(0, 0, 0, "spruce_door[facing=north,half=lower,open=true]");
+            box.set(0, 1, 0, "spruce_door[facing=north,half=upper,open=true]");
         } else {
             box.set(0, 0, 0, "spruce_door[facing=north,half=lower]");
             box.set(0, 1, 0, "spruce_door[facing=north,half=upper]");

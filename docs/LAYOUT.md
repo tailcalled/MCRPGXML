@@ -379,9 +379,11 @@ In order: the ground and every road; each area's `biome` (filled over its footpr
 outline in the marker's colour around each placeholder that reserves space; then the leaves,
 each turned as layout turned it ("Facing"):
 
-- vanilla blocks (block states as written, then turned). Containers get their item children (vanilla items
+- vanilla blocks (block states as written, then turned; `count={n}`: layout made n items of the
+  block, the copies at `<path>/copy=2`...). Containers get their item children (vanilla items
   with `count`, `name` and `<lore>`; item components as their root item, with the use's
-  `count`; at most the container's slots, counts clamped to 1..64); signs get an empty waxed sign;
+  `count`; at most the container's slots, counts clamped to 1..64; an item with `chance`
+  below 1 was kept or left out by expansion, keyed by its path); signs get an empty waxed sign;
   other blocks can't hold items (a warning);
 - `build` output, with an empty block entity on any container or sign it placed;
 - entities: `name` (shown), `ai={false}` (no AI, invulnerable), `silent`, always persistent,

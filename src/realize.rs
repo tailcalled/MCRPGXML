@@ -343,6 +343,16 @@ pub fn realize_with(
 
     let mut level = LevelSettings::adventure(title, seed, layout.spawn);
     level.spawn_yaw = layout.spawn_yaw;
+    // `<map difficulty=...>` (the server's `server.properties` repeats it: `version::server`).
+    level.difficulty = match map.attr("difficulty").map(|a| initial.value(&a.value)) {
+        Some(Value::Enum { variant, .. }) => match variant.as_str() {
+            "peaceful" => crate::world::Difficulty::Peaceful,
+            "easy" => crate::world::Difficulty::Easy,
+            "hard" => crate::world::Difficulty::Hard,
+            _ => crate::world::Difficulty::Normal,
+        },
+        _ => crate::world::Difficulty::Normal,
+    };
     let pack = match datapack(&r.ns, title, layout.spawn, layout.spawn_yaw) {
         Ok(p) => p,
         Err(e) => {
@@ -1116,7 +1126,7 @@ pub fn make_entity(
             continue;
         }
         // Worn and held items: children with `slot="mainhand"` and the like.
-        let Some(slot) = c.slot.as_deref() else {
+        let Some(slot) = c.slot_in(inst) else {
             continue;
         };
         if !EQUIPMENT_SLOTS.contains(&slot) {
@@ -1307,7 +1317,7 @@ fn offer(initial: &Initial, trade: &Instance, diags: &mut Vec<Diagnostic>) -> Op
         let Some(stack) = crate::items::stack(initial, c) else {
             continue;
         };
-        match c.slot.as_deref() {
+        match c.slot_in(trade) {
             Some("cost") => cost.push(stack),
             Some("cost2") => cost2 = Some(stack),
             Some("result") => result = Some(stack),
@@ -1448,5 +1458,27 @@ mod tests {
     fn namespaces_are_lowercase_ids() {
         assert_eq!(namespace("tiny_hollow"), "tiny_hollow");
         assert_eq!(namespace("Big-Map"), "big_map");
+    }
+
+    /// `<map difficulty=...>` is the world's difficulty (normal when not written).
+    #[test]
+    fn the_map_sets_the_difficulty() {
+        let level = |attr: &str| {
+            let src =
+                format!("component m() {{ <map title=\"t\"{attr}><area><chest/></area></map> }}");
+            let ck = crate::check::check_str(&src);
+            assert_eq!(ck.errors(), 0);
+            let c = crate::compile::compile_flat(&ck, 0).unwrap_or_else(|d| panic!("{d:?}"));
+            c.level.difficulty
+        };
+        assert_eq!(level(""), crate::world::Difficulty::Normal);
+        assert_eq!(
+            level(" difficulty=\"hard\""),
+            crate::world::Difficulty::Hard
+        );
+        assert_eq!(
+            level(" difficulty=\"peaceful\""),
+            crate::world::Difficulty::Peaceful
+        );
     }
 }

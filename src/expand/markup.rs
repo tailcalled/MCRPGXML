@@ -956,6 +956,27 @@ impl<'a> Expander<'a> {
         inst.id = id;
         inst.slot = slot;
         inst.handlers = handlers;
+        // `chance` on a vanilla item: it is there only sometimes (a drowned's trident), drawn
+        // when the map is compiled, per element (keyed by its path, so each copy a
+        // `{% for %}` makes draws for itself). A value that changes at runtime keeps it.
+        if matches!(
+            inst.kind,
+            Kind::Vanilla {
+                registry: ast::Registry::Item,
+                ..
+            }
+        ) && let Some(Value::Real(p)) = inst.attr("chance").map(|a| &a.value)
+            && p.0 < 100
+        {
+            let mut r = self
+                .bags
+                .root()
+                .fork_path(inst.path.segments())
+                .fork("chance");
+            if r.below(100) as i64 >= i64::from(p.0) {
+                return None;
+            }
+        }
         Some(inst)
     }
 

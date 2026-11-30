@@ -1236,3 +1236,40 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
     ));
     assert!(errs.is_empty(), "{errs:?}");
 }
+
+/// `chance` on a vanilla item: kept or left out when the map is compiled, per element
+/// (keyed by its path and the seed); `chance={1.0}` (the default) always keeps it.
+#[test]
+fn an_item_with_chance_is_there_only_sometimes() {
+    let src = r#"component m() { <map title="t"><area>
+        <chest>
+            {% for i in 0..40 %}<emerald chance={0.5}/>{% endfor %}
+            <bread chance={1.0}/>
+        </chest>
+    </area></map> }"#;
+    let count = |seed: u64| {
+        let root = expand_seed(src, seed);
+        let chest = root
+            .walk()
+            .into_iter()
+            .find(|n| n.tag == "chest")
+            .unwrap()
+            .clone();
+        let kept = chest
+            .walk()
+            .into_iter()
+            .filter(|n| n.tag == "emerald")
+            .count();
+        let bread = chest
+            .walk()
+            .into_iter()
+            .filter(|n| n.tag == "bread")
+            .count();
+        (kept, bread)
+    };
+    let (kept, bread) = count(0);
+    assert_eq!(bread, 1);
+    assert!((8..=32).contains(&kept), "{kept} of 40 kept at chance 0.5");
+    assert_eq!(count(0), (kept, 1), "deterministic");
+    assert!((0..6).any(|s| count(s).0 != kept), "seeded");
+}

@@ -483,3 +483,33 @@ fn a_component_rooted_in_a_contents_group_spills_into_its_parent() {
     }
     assert!(a.max.x < b.min.x, "one after the other along the road");
 }
+
+/// `count` on a block: that many of it, each placed on its own (the copies below the
+/// element's path), none on top of another.
+#[test]
+fn a_block_with_count_is_placed_that_many_times() {
+    let src = r#"component m() { <map title="t"><area length={40}>
+        <hay_block count={3}/><chest/>
+    </area></map> }"#;
+    let l = lay(src, 0);
+    let hay: Vec<&Spot> = l
+        .leaves()
+        .into_iter()
+        .filter(|s| s.path.contains("hay_block"))
+        .collect();
+    let paths: Vec<&str> = hay.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(paths.len(), 3, "{paths:?}");
+    assert!(
+        paths.iter().any(|p| p.ends_with("area/hay_block")),
+        "{paths:?}"
+    );
+    assert!(
+        paths.iter().any(|p| p.ends_with("hay_block/copy=2")),
+        "{paths:?}"
+    );
+    assert!(
+        paths.iter().any(|p| p.ends_with("hay_block/copy=3")),
+        "{paths:?}"
+    );
+    assert_no_overlaps(&l);
+}
