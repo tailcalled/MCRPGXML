@@ -623,7 +623,11 @@ impl Realizer<'_> {
                     v.remove(&p);
                 }
             }
-            let s = crate::swaps::diff(unit, path, span, initial, &d);
+            let w = &self.world;
+            let water_at = |p: BlockPos| {
+                crate::version::block_states::holds_water(w.block_state(w.get_block(p)))
+            };
+            let s = crate::swaps::diff(unit, path, span, initial, &d, &water_at);
             if s.is_empty() {
                 continue;
             }

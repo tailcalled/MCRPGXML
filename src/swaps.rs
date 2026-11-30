@@ -19,7 +19,8 @@ use crate::expand::Path;
 use crate::nbt::Compound;
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
-use crate::version::structure::{TemplateBlock, template};
+use crate::version::block_states::holds_water;
+use crate::version::structure::{TemplateBlock, may_waterlog, template};
 use crate::world::{BlockEntity, BlockPos, BlockState, WorldError};
 
 /// A swap placing more blocks than this is a warning: a change of about 10k blocks in one tick
@@ -30,6 +31,11 @@ pub const WARN_BLOCKS: usize = 10_000;
 /// take megabytes. Something that large is terrain shape or a whole area, which isn't
 /// reactive (LANGUAGE.md §9).
 pub const MAX_BLOCKS: usize = 100_000;
+
+/// Blocks per part of [`SwapReport::looks`]: one `execute` with a chain of 1600 `if block`s
+/// overflows the server's stack while parsing (seen on the 26.3 server: `StackOverflowError`
+/// in `CommandDispatcher.parseNodes`, which recurses once per argument).
+pub const LOOK_PART: usize = 64;
 
 /// A block with its block entity.
 #[derive(Clone, PartialEq, Debug)]
@@ -75,6 +81,11 @@ pub struct Swap {
     pub positions: Vec<BlockPos>,
     /// `results[r][i]`: the cell at `positions[i]` in result `r`.
     pub results: Vec<Vec<Cell>>,
+    /// `dry[r]`: the positions (indices into `positions`, sorted) where result `r` has a block
+    /// that can hold water but doesn't, and that `place template` may fill with water anyway:
+    /// some look has water there or beside it (`version::structure::may_waterlog`). The
+    /// runtime sets them again after placing the template (`version::structure::set_strict`).
+    pub dry: Vec<Vec<usize>>,
 }
 
 /// The changed positions of a swap in one chunk column, and the template box around them.
@@ -97,7 +108,16 @@ impl Piece {
 
 /// The swap of a unit from what realize drew: changed positions, results, and which variant
 /// shows which. `variants` must have one entry per variant (the initial one `None`).
-pub fn diff(unit: Unit, path: Path, span: Span, initial: usize, drawn: &Drawn) -> Swap {
+/// `water_at` says whether the world holds a water source at a position the unit doesn't
+/// change (for [`Swap::dry`]).
+pub fn diff(
+    unit: Unit,
+    path: Path,
+    span: Span,
+    initial: usize,
+    drawn: &Drawn,
+    water_at: &dyn Fn(BlockPos) -> bool,
+) -> Swap {
     let cell_of = |v: usize, p: &BlockPos| -> &Cell {
         drawn.variants[v]
             .as_ref()
@@ -128,6 +148,7 @@ pub fn diff(unit: Unit, path: Path, span: Span, initial: usize, drawn: &Drawn) -
         };
         result_of.push(r);
     }
+    let dry = dry_cells(&positions, &results, water_at);
     Swap {
         unit,
         path,
@@ -137,7 +158,32 @@ pub fn diff(unit: Unit, path: Path, span: Span, initial: usize, drawn: &Drawn) -
         result_of,
         positions,
         results,
+        dry,
     }
+}
+
+/// [`Swap::dry`]: per result, the dry waterloggable blocks that `place template` may fill,
+/// because some look (any result, or the world outside the unit) has a water source there or
+/// at a position the command looks at beside it.
+fn dry_cells(
+    positions: &[BlockPos],
+    results: &[Vec<Cell>],
+    water_at: &dyn Fn(BlockPos) -> bool,
+) -> Vec<Vec<usize>> {
+    let index: BTreeMap<BlockPos, usize> =
+        positions.iter().enumerate().map(|(i, p)| (*p, i)).collect();
+    let wet = |p: BlockPos| match index.get(&p) {
+        Some(&i) => results.iter().any(|r| holds_water(&r[i].state)),
+        None => water_at(p),
+    };
+    results
+        .iter()
+        .map(|r| {
+            (0..positions.len())
+                .filter(|&i| may_waterlog(&r[i].state, positions[i], &wet))
+                .collect()
+        })
+        .collect()
 }
 
 impl Swap {
@@ -216,6 +262,10 @@ pub struct SwapReport {
     /// The first changed position, and its block in each result (for tests and the smoke
     /// test's `{swap:...}`).
     pub probe: Option<(BlockPos, Vec<String>)>,
+    /// Per result, `execute` conditions that hold when every changed position shows that
+    /// result with its whole state (`if block <pos> <state> if block ...`), in parts of at most
+    /// [`LOOK_PART`] blocks separated by ` | `: the smoke test's `{swaplook:...}`.
+    pub looks: Vec<String>,
 }
 
 impl SwapReport {
@@ -237,6 +287,26 @@ impl SwapReport {
                     s.results.iter().map(|r| r[0].state.to_string()).collect(),
                 )
             }),
+            looks: s
+                .results
+                .iter()
+                .map(|r| {
+                    let conds: Vec<String> = s
+                        .positions
+                        .iter()
+                        .zip(r)
+                        .map(|(p, c)| {
+                            let s = crate::version::block_states::full(&c.state);
+                            format!("if block {} {} {} {s}", p.x, p.y, p.z)
+                        })
+                        .collect();
+                    conds
+                        .chunks(LOOK_PART)
+                        .map(|c| c.join(" "))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                })
+                .collect(),
         }
     }
 }
@@ -325,7 +395,14 @@ mod tests {
 
     #[test]
     fn the_diff_lists_changed_positions_and_distinct_results() {
-        let s = diff(Unit::Build(0), Path::default(), span(), 0, &drawn());
+        let s = diff(
+            Unit::Build(0),
+            Path::default(),
+            span(),
+            0,
+            &drawn(),
+            &|_| false,
+        );
         assert_eq!(
             s.positions,
             [BlockPos::new(0, 70, 0), BlockPos::new(17, 70, 0)]
@@ -354,10 +431,49 @@ mod tests {
     }
 
     #[test]
+    fn dry_blocks_that_held_water_or_stand_by_it_are_noted_per_look() {
+        // A flooded step (waterlogged stairs, water above) that drains (dry stairs, air), and a
+        // fence beside the world's own water that a variant puts up dry.
+        let p = |x, y, z| BlockPos::new(x, y, z);
+        let state = |s: &str| Cell {
+            state: BlockState::parse(s).unwrap(),
+            entity: None,
+        };
+        let base: BTreeMap<_, _> = [
+            (p(0, 60, 0), state("stone_brick_stairs[waterlogged=true]")),
+            (p(0, 61, 0), state("water")),
+            (p(5, 60, 0), state("air")),
+        ]
+        .into_iter()
+        .collect();
+        let drained: BTreeMap<_, _> = [
+            (p(0, 60, 0), state("stone_brick_stairs")),
+            (p(0, 61, 0), state("air")),
+            (p(5, 60, 0), state("oak_fence")),
+        ]
+        .into_iter()
+        .collect();
+        let d = Drawn {
+            base,
+            variants: vec![None, Some(drained)],
+        };
+        let pond = p(6, 60, 0);
+        let s = diff(Unit::Build(0), Path::default(), span(), 0, &d, &|q| {
+            q == pond
+        });
+        assert_eq!(s.positions, [p(0, 60, 0), p(0, 61, 0), p(5, 60, 0)]);
+        // Flooded: nothing dry to keep dry. Drained: the step and the fence.
+        assert_eq!(s.dry, [vec![], vec![0, 2]]);
+        // Without the pond, the fence is safe.
+        let s = diff(Unit::Build(0), Path::default(), span(), 0, &d, &|_| false);
+        assert_eq!(s.dry, [vec![], vec![0]]);
+    }
+
+    #[test]
     fn a_unit_whose_variants_look_alike_changes_nothing() {
         let mut d = drawn();
         d.variants = vec![None, Some(d.base.clone())];
-        let s = diff(Unit::Build(0), Path::default(), span(), 0, &d);
+        let s = diff(Unit::Build(0), Path::default(), span(), 0, &d, &|_| false);
         assert!(s.is_empty());
         assert_eq!(s.result_of, [0, 0]);
         assert!(budget(&[s]).is_empty());
@@ -365,7 +481,14 @@ mod tests {
 
     #[test]
     fn big_swaps_warn_and_huge_ones_fail() {
-        let mut s = diff(Unit::Switch(0), Path::default(), span(), 0, &drawn());
+        let mut s = diff(
+            Unit::Switch(0),
+            Path::default(),
+            span(),
+            0,
+            &drawn(),
+            &|_| false,
+        );
         s.positions = (0..WARN_BLOCKS as i32 + 1)
             .map(|i| BlockPos::new(i % 16, 70 + i / 256, (i / 16) % 16))
             .collect();

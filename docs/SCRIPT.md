@@ -351,13 +351,25 @@ change in the same update: blocks at once where loaded, entities once all their 
 `strict` sets the blocks without block or shape updates [JAR, minecraft-tech.md §24]: water
 next to a changed block never starts to flow, and the blocks keep exactly the states the
 compiler drew, as in the initial world (fences and stairs are drawn connected by the compiler,
-not by the game). Light is still updated. A waterloggable block in a template placed next to
-a water source the template doesn't list may get waterlogged (the command's waterlogging
-setting can't be turned off) [JAR]; none of ours sits next to water.
+not by the game). Light is still updated.
+
+**Waterlogging.** `place template` always applies waterlogging (the command can't turn it
+off) [JAR, minecraft-tech.md §24]: a waterloggable block it places dry comes out
+*waterlogged* if the block it replaced held water, or if a water source it didn't place stands
+above or beside it. So draining the Great Hall left the cistern's steps waterlogged (they
+were, flooded), and their water flowed out and flooded the hall again (play-test). The
+compiler finds every such block (`Swap::dry`: per look, the dry waterloggable blocks where
+some look, or the world around the unit, has water at or beside them;
+`version::structure::may_waterlog`), and the piece's look function (`<unit>.<piece>.r<look>`)
+sets each of them again after the template with `setblock ... strict`, which sets exactly the
+state given (same block, so a block entity stays). One command per such block per change: the
+hall's 18 steps.
 
 **Budget.** The build report lists every unit (`reactive if|build <path>: variants, looks,
 blocks, chunks, templates`), and the env lines `SWAP_<i>`, `SWAP_<i>_AT` (its first changed
-position) and `SWAP_<i>_STATES` (that block in each look; the smoke test's `{swap:...}`). A
+position), `SWAP_<i>_STATES` (that block in each look; the smoke test's `{swap:...}`) and
+`SWAP_<i>_LOOK_<r>` (every changed block in look r with its whole state, as `if block`
+conditions in parts of 64 separated by ` | `; the smoke test's `{swaplook:<suffix>:<r>}`). A
 swap of more than 10 000 blocks is a warning (a change that size in one tick is expected to be a
 visible hitch, rpg-runtime.md §4, not measured), more than 100 000 an error (ten times that,
 and megabytes of templates: that is terrain shape or a whole area, which isn't reactive).
@@ -988,7 +1000,9 @@ console goes on without a choice.
   the reserved room), reactive blocks (a toggle placing the right templates, a chunk that isn't
   loaded changing when its marker appears, the tiny map's lit-variant templates applied to the
   unlit world giving the lit world block for block, and the lamplighter's lamps, tangles, hall
-  and beacon, with the flooded hall's water still), trades (offers NBT, no click box over a trader, its `talk`),
+  and beacon, with the flooded hall's water still; the hall drained and flooded again in the sim,
+  its commands applied to the world by a model of `place template` read from the template NBT,
+  waterlogging included: every block as drawn, steps dry), trades (offers NBT, no click box over a trader, its `talk`),
   `give` (types, elements, counts, the runtime-param error), the `share="one"` error, the
   checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map
   (he appears when Pip asks, and once found lands on a free cell inside Pip's house; Bram and
@@ -1130,13 +1144,15 @@ console goes on without a choice.
       --expect 'if score #last_lamplighter/map/mirefen/marsh/area/mire_chapel/chapel/building/floor/nave/room/murk_shade/if.shown last_lamplighter.state matches 1' \
       --expect 'unless entity @e[tag=last_lamplighter.sp.last_lamplighter.map.mirefen.marsh.area.mire_chapel.chapel.building.floor.nave.room.murk_shade.if.case1.spawner]' \
       --expect 'unless entity @e[type=minecraft:zombie,name="Murk Shade",{box:mire_chapel}]' \
-      --expect 'at @e[type=minecraft:villager,name="Pip",limit=1] if block ~ ~ ~ #minecraft:beds'
+      --expect 'at @e[type=minecraft:villager,name="Pip",limit=1] if block ~ ~ ~ #minecraft:beds' \
+      --expect '{swaplook:great_hall/group/hall_floor:1}'
   # Reactive blocks: lighting the Mirefen's shrine lights its lamp and (through its `lit`,
   # which lifts the gloom) turns the fen's cobwebs to flowers; three valves drain the Great
   # Hall; the beacon burns. The village's shrine, lit from the start, stays lit. The Mirefen's
   # shrine is lit 100 ticks in, once the chapel's three shades have spawned (`.n` is 3): lifting
   # the gloom removes them all, and none is left in the chapel. Pip lies on his bed (his feet
-  # are in the bed block, 9/16 up).
+  # are in the bed block, 9/16 up). Last (100+ ticks after the drain): every block of the hall
+  # shows the drained look, whole states included: the steps not waterlogged, no water left.
   # Reactive entities, nested switch state, trades, give, `when` blocks and records
   # (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \

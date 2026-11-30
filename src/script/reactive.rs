@@ -626,12 +626,40 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
                 f = Function::new();
                 f.comment("Every chunk the template reaches is loaded.");
             }
+            let mut looks_done = Vec::new();
             for v in 0..s.variants {
-                let id = template_id(names, s, s.result_of[v], piece);
-                f.cmd(cmd::when(
-                    &cmd::matches(&b.blocks.name, obj, &v.to_string()),
-                    &st::place_template(&id.to_string(), piece.min),
+                let r = s.result_of[v];
+                let id = template_id(names, s, r, piece);
+                let place = st::place_template(&id.to_string(), piece.min);
+                let is_v = cmd::matches(&b.blocks.name, obj, &v.to_string());
+                // Dry blocks the template's waterlogging may fill: set again, exactly.
+                let dry: Vec<usize> = piece
+                    .cells
+                    .iter()
+                    .copied()
+                    .filter(|i| s.dry[r].binary_search(i).is_ok())
+                    .collect();
+                if dry.is_empty() {
+                    f.cmd(cmd::when(&is_v, &place));
+                    continue;
+                }
+                let look_id = names.id(&format!("{unit}.{}.r{r}", piece.name()));
+                f.cmd(cmd::when(&is_v, &cmd::call(&look_id.to_string())));
+                if looks_done.contains(&r) {
+                    continue;
+                }
+                looks_done.push(r);
+                let mut g = Function::new();
+                g.comment(&format!(
+                    "Look {r} of {unit} in chunk {}: the template, then the {} block(s) it may have waterlogged, dry again.",
+                    piece.name(),
+                    dry.len()
                 ));
+                g.cmd(place);
+                for i in dry {
+                    g.cmd(st::set_strict(s.positions[i], &s.results[r][i].state));
+                }
+                out.push((look_id, g));
             }
             f.cmd(cmd::score_op("@s", obj, "=", &b.blocks.name, obj));
             f.cmd(cmd::score_add(&b.left.name, obj, -1));

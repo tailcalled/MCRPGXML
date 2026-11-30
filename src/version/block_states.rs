@@ -188,6 +188,50 @@ pub fn stand_height(state: &BlockState) -> Option<f64> {
     }
 }
 
+/// `state` with every property the block has, those left out at their defaults (a bare
+/// `stone_brick_stairs` is `...[facing=north,half=bottom,shape=straight,waterlogged=false]`),
+/// so an `if block` test checks the whole state. Unknown properties stay as given.
+pub fn full(state: &BlockState) -> BlockState {
+    let Some(props) = properties(state.id()) else {
+        return state.clone();
+    };
+    let mut out = state.clone();
+    for (name, values) in props {
+        if !state.properties().iter().any(|(k, _)| k == name) {
+            out = out.with(name, values[0]);
+        }
+    }
+    out
+}
+
+fn property<'s>(state: &'s BlockState, name: &str) -> Option<&'s str> {
+    state
+        .properties()
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+}
+
+/// Whether a block can hold water: it has a `waterlogged` property (stairs, slabs, fences,
+/// walls, bars, chests, signs, lanterns...; vanilla's `SimpleWaterloggedBlock`, a
+/// `LiquidBlockContainer`) [JAR].
+pub fn can_hold_water(state: &BlockState) -> bool {
+    properties(state.id()).is_some_and(|p| p.iter().any(|(k, _)| *k == "waterlogged"))
+}
+
+/// Whether the block's fluid is a water *source* (`FluidState.isSource`): still water
+/// (`water[level=0]`), a waterlogged block, a bubble column, and the water plants (kelp,
+/// seagrass), which always stand in a source [JAR `getFluidState` of `LiquidBlock`,
+/// `SimpleWaterloggedBlock`, `BubbleColumnBlock`, `KelpBlock`/`KelpPlantBlock`,
+/// `SeagrassBlock`/`TallSeagrassBlock`]. Flowing water isn't a source.
+pub fn holds_water(state: &BlockState) -> bool {
+    match state.id().strip_prefix("minecraft:").unwrap_or(state.id()) {
+        "water" => property(state, "level").unwrap_or("0") == "0",
+        "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" => true,
+        _ => property(state, "waterlogged") == Some("true"),
+    }
+}
+
 fn default_of(props: &Properties, name: &str) -> Option<&'static str> {
     props.iter().find(|(k, _)| *k == name).map(|(_, v)| v[0])
 }
@@ -198,6 +242,26 @@ mod tests {
 
     fn rot(s: &str, n: i32) -> String {
         rotate(&BlockState::parse(s).unwrap(), Turn::quarters(n)).to_string()
+    }
+
+    #[test]
+    fn full_states_and_water() {
+        let p = |s: &str| BlockState::parse(s).unwrap();
+        assert_eq!(
+            full(&p("stone_brick_stairs[facing=west]")).to_string(),
+            "minecraft:stone_brick_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]"
+        );
+        assert_eq!(full(&p("stone")).to_string(), "minecraft:stone");
+        assert!(can_hold_water(&p("oak_fence")));
+        assert!(!can_hold_water(&p("stone")) && !can_hold_water(&p("water")));
+        assert!(holds_water(&p("water")) && holds_water(&p("water[level=0]")));
+        assert!(
+            !holds_water(&p("water[level=3]")),
+            "flowing water isn't a source"
+        );
+        assert!(holds_water(&p("oak_fence[waterlogged=true]")));
+        assert!(!holds_water(&p("oak_fence")) && !holds_water(&p("air")));
+        assert!(holds_water(&p("kelp")) && holds_water(&p("bubble_column")));
     }
 
     #[test]

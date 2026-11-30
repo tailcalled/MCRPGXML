@@ -1400,9 +1400,17 @@ reactive blocks (docs/SCRIPT.md, "Reactive blocks"):
   placed block then updates its neighbours, which makes water next to a changed block flow.
 - **Light** is updated whatever the flags (`LevelChunk.setBlockState` calls `LevelLightEngine.checkBlock`
   when the light properties differ).
-- **Waterlogging** can't be turned off from the command (`LiquidSettings.APPLY_WATERLOGGING` is the default): a
-  waterloggable block placed where a water source is becomes waterlogged, and one placed beside a source that
-  the template doesn't list may be filled too.
+- **Waterlogging** can't be turned off from the command (`LiquidSettings.APPLY_WATERLOGGING` is the default).
+  `placeInWorld` reads `level.getFluidState(pos)` *before* `setBlock`; after setting a block that isn't a source
+  but is a `LiquidBlockContainer`, it calls `placeLiquid(level, pos, state, thatFluid)`, so a dry waterloggable
+  block replacing a waterlogged one (or water) comes out **waterlogged** (and schedules a fluid tick, so the
+  water then flows). Positions whose old fluid wasn't a source go into a second pass after every block is set:
+  a source above or on the four sides (`UP, NORTH, EAST, SOUTH, WEST`; not below) that the template didn't
+  place fills them too. [JAR, 2026-11-30; SERVER: the drained Great Hall's steps stayed waterlogged.] Fix:
+  `setblock <pos> <state> strict` afterwards sets the exact state (`BlockInput.place` with flags `2 | 816`, no
+  `placeLiquid`) [JAR `SetBlockCommand`].
+- A chain of ~1600 `if block` conditions in one `execute` crashes the server (`StackOverflowError` in
+  Brigadier's `CommandDispatcher.parseNodes`, which recurses per argument) [SERVER, 2026-11-30]; 64 is fine.
 - **Loaded chunks:** `checkLoaded(ChunkPos(pos), ChunkPos(pos.offset(size)))` requires every chunk from the
   origin to one past the far corner to be loaded (`ServerLevel.isLoaded`). `execute if loaded` is stricter:
   the chunk must be entity-ticking with its entities loaded.

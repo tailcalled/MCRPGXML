@@ -597,7 +597,7 @@ impl Sim {
             ["execute", ..] => self.execute(&line["execute ".len()..], who),
             [
                 "tellraw" | "title" | "playsound" | "particle" | "spawnpoint" | "tp" | "dialog"
-                | "advancement" | "place",
+                | "advancement" | "place" | "setblock",
                 ..,
             ] => {
                 let who_name = self.name(who);
