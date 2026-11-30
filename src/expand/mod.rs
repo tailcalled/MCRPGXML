@@ -29,6 +29,7 @@ mod eval;
 pub mod explain;
 pub mod interp;
 mod markup;
+mod places;
 pub mod value;
 
 #[cfg(test)]
@@ -328,7 +329,10 @@ impl Expansion {
     }
 
     fn finish(root: Option<Instance>, ex: markup::Expander<'_>) -> Expansion {
-        let diagnostics = ex.diags;
+        let mut diagnostics = ex.diags;
+        if let Some(r) = &root {
+            diagnostics.extend(places::check(r));
+        }
         let mut placeholders: BTreeMap<String, Vec<Path>> = BTreeMap::new();
         if let Some(r) = &root {
             for n in r.walk() {

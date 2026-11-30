@@ -401,6 +401,58 @@ make variants: only the true/false state under them does (`gloom={if cleansed {0
 **Needs a client:** whether a chunk can be visible to a player before its markers are loaded
 (entity sections load separately); then the chunk shows its old blocks for up to a second.
 
+## Where reactive `{% if %}` works
+
+An `{% if %}` whose condition reads runtime state (state, a `let`, `party`...; LANGUAGE.md §9)
+is reactive only where the compiler can change what it shows after the map is built. Every
+place an `{% if %}` (and `{% for %}`, `{% pick %}`) can be written, and what happens there
+(audit of 2026-11-30; `crate::check::places` holds the error texts):
+
+| Where | Runtime `{% if %}` | How, or what instead |
+|---|---|---|
+| markup that becomes blocks (an area, a room, a building's contents, props) | works | reactive blocks: swaps (above) |
+| entities placed in the world, the whole entity inside the `{% if %}` | works | reactive entities: removed and summoned (above), with their click boxes |
+| a whole container, pickup or spawner inside the `{% if %}` | works | the container is swapped with the blocks, its contents with it (in the template; put back each time its case shows); a pickup comes and goes like an entity (not again once taken); a spawner runs only while its case shows |
+| inside an entity element: equipment, `<drop>`, `<trade>`, its other children | **error** | fixed when the entity is made: put the `{% if %}` around the whole entity (it is replaced when the case changes); a drop can also be given from its `on:death` handler. (`slot=` inside any template block was already an error.) |
+| inside an item element (lore, pages; an item component's markup, even at its root) | **error** | written into each stack when it is made, and a stack in an inventory never changes: decide it when compiled, or give one of two items from a script |
+| a container's contents (`<chest>{% if lit %}<emerald/>{% endif %}</chest>`) | **error** | put in when the map is built; players take them out: put the `{% if %}` around the whole container, or give from a script |
+| a `<pickup>`'s items, a `<spawner>`'s mobs | **error** | fixed when compiled: put the `{% if %}` around the whole pickup or spawner, or give from `on:pickup` |
+| `<text>` in an item's `name`, a `<lore>` line, a book `<page>` | **error** | same as items |
+| `<text>` in an entity's `name` | **error** | set when the entity is made: put the `{% if %}` around the entity, or `e.show_name(<text>...</text>)` from a script, which is runtime text |
+| `<text>` in a building's `sign` | **error** | written when the map is built (a runtime value there made no sign at all) |
+| `<text>` in runtime code: chat (`party.say`, `player.tell`, dialogue lines), titles, the action bar, `e.show_name`, `choose` labels | works | decided when the text is shown: each branch is a case under its condition (Text) |
+| an item element in runtime code (`player.give(<lamp name={<text>{% if lit %}...</text>}/>)`) | **error** | built when the map is compiled (as before for its params) |
+| elements a script spawns (`spawn_near(at, <shade/>)`), the whole entity inside the `{% if %}` | works | decided when spawned (`script::spawners::spawn_jobs`) |
+| `build` functions (`Box.sign(<text>...</text>)`, element values they make) | through variants | a build reading runtime `bool`s is run once per combination (reactive builds, above), so a choice on them is decided per variant and swapped with the blocks; other runtime values aren't variants |
+| defaults (param defaults, `state` initial values, property defaults) | n/a | `{% %}` appear only in markup and `<text>`; a default is evaluated where the instance is expanded, so a runtime value in it lands in one of the places above and is judged there |
+| std components (`std/`) | same rules | std is ordinary code: an `{% if %}` in a std component is judged where it lands |
+
+The same two errors come from two places: the checker reports an `{% if %}` whose condition
+reads state directly (`places` and `text_place` in `check::markup`, tracked while checking an
+element's attributes and children), and expansion reports one whose runtime value arrives
+through a param (`<gem shine={lit}/>` with `{% if shine %}` in the gem's lore;
+`expand::places`, run after expansion, finds every `Kind::Switch` below an item, entity,
+container, pickup or spawner, and every runtime `if` choice in an item's or entity's `name`,
+a `<lore>` or `<page>`, or a building's `sign`). A plain runtime *value* written once
+(`name="Lamp {count}"`) still shows its initial value (Text), and isn't an error.
+
+**`{% for %}`** is unrolled when the map is compiled everywhere: in markup and in `<text>`, in
+markup and in runtime code. A range or list reading runtime state is a checker error ("`{% for
+%}` is unrolled when the map is compiled, but this reads the state `n`") where the read is
+direct (before, in runtime code, it was a warning and the statement was left out), and an
+expansion error in markup where it comes through a param (in runtime code that stays a
+warning, the statement left out).
+
+**`{% pick %}`** is always drawn when the map is compiled: its weights are literal numbers (the
+grammar allows nothing else), markup picks draw from the expression's shuffle bag in expansion
+(`markup::pick_node`, `eval::eval_text`), and a pick in `<text>` in runtime code draws once per
+compiled function (`lower::text_nodes`), never at runtime (a runtime draw would flicker, as a
+structure would).
+
+Not done (BACKLOG.md, Runtime): a `<drop>`, a pickup's items or a spawner's slots could be
+decided at runtime (when the mob dies, when the pickup is clicked, when the slot spawns, as
+`spawn_near` already does); they are errors until then.
+
 ## Entities
 
 `src/script/entities.rs`. Every entity the map has, summons or spawns carries
@@ -659,7 +711,8 @@ unrolled (its range or list must be known), a `{% pick %}` takes the branch its 
 draws (in runtime code once per compiled function, i.e. per instance; the build's bags are
 passed on to the script compiler), and an `{% if %}` with a known condition keeps its branch.
 An `{% if %}` reading runtime state becomes a case split like a `bool` (each branch under its
-condition).
+condition). That is in runtime code; in text written into the world once it is an
+error ("Where reactive `{% if %}` works").
 
 **Runtime hover and click values.** A hover text is a whole text component
 (`hover_event: {action: "show_text", value: <component>}`), so a score in it is a score
@@ -669,7 +722,8 @@ component the game fills in when the line is sent [JAR `ComponentUtils.resolveSt
 command like anywhere else. A click's command or URL is a plain string, so a runtime `bool` or
 enum in it splits the command (one per value, `Piece::Click`), and a runtime number is a checker
 error (CHECKER.md, "Styled text"). In item names, lore, signs and books (NBT written when the
-map is built) a runtime value shows as its initial value. [SERVER: the runtime probe's
+map is built) a runtime value shows as its initial value, and a runtime *choice* (an `{% if %}`
+or an `if` reading state) is an error (see "Where reactive `{% if %}` works"). [SERVER: the runtime probe's
 `live_text` loads.] **Needs a client**: that the hover shows the score's current value.
 
 ## Items

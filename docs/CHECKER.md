@@ -107,6 +107,18 @@ where this file and the design disagree, the design wins and this file lists the
   any); an unknown one lists the `pub static` members. A name that is a local or a member of
   the enclosing component wins over a component type of that name. `T.all` of a record type is
   unchanged. A `static when`'s value and block are checked as a static member's.
+- **Reactive `{% if %}` in places written once** (`check::places`, SCRIPT.md "Where reactive
+  `{% if %}` works"): while checking an element's children the checker keeps a stack of the
+  things written once they are inside (`Checker::places`: an item, an entity, a block holding
+  items, a `<pickup>`, a `<spawner>`), and while checking an item's or entity's `name`, a
+  building's `sign` or a `<lore>`/`<page>`'s children, which text is written once
+  (`Checker::text_place`). An `{% if %}` in markup inside one of those whose condition reads
+  state, a `let` or a built-in directly (`runtime_read_in`; markup locals are template loop
+  variables, not runtime) is an error saying why and what to do instead; so is an `{% if %}`
+  in `<text>` in written-once text. A `{% for %}` whose range or list reads runtime state is
+  an error in markup and in `<text>` (in runtime code too: a local there may hold anything,
+  so only state, `let`s and built-ins count). Choices that arrive through a param are found
+  after expansion (`expand::places`), with the same messages.
 - **Properties a component reads** (`FileTables::prop_reads`): every property its source names
   (bare, `gloom`, or dotted, `palette.wall`) in its markup, members and handlers. A usable
   item's id hashes their values with its params (SCRIPT.md, "Using items").

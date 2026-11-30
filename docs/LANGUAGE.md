@@ -112,7 +112,10 @@ which nest and are checked like other elements, and `{% if %}`/`{% for %}`/`{% p
 blocks around any of these, decided when the map is compiled, before the text is built
 (`<text>{% for i in 0..stars %}"*"{% endfor %}{% pick %}"Hi"{% or %}"Hello"{% endpick %}</text>`;
 an `{% if %}` whose condition reads runtime state shows the branch that holds when the text is
-shown, like a reactive attribute):
+shown, like a reactive attribute, in text that is shown at runtime: chat, titles, dialogue,
+`choose` labels; in text written into the world once, an item's name or lore, a book page, an
+entity's name, a sign, it is an error; `{% for %}` and `{% pick %}` are always compile time;
+docs/SCRIPT.md, "Where reactive `{% if %}` works"):
 
 | Element | Effect |
 |---|---|
@@ -530,6 +533,10 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   Blocks swap through one "diff" structure template per chunk per distinct look, placed when
   the state changes, or when the chunk loads if it wasn't loaded (docs/SCRIPT.md, "Reactive
   blocks"). Blocks of an `{% if %}` inside another change only with the outer one, for now.
+  - inside something made once, an item (its lore, pages), an entity (its equipment, drops,
+    trades), a container's contents, a pickup's items or a spawner's mobs, a runtime `{% if %}`
+    is an error: put it around the whole thing instead (docs/SCRIPT.md, "Where reactive `{% if
+    %}` works", lists every place).
 - **`when` blocks**: `when value { ... }` in a component runs its block each time `value` turns
   true. The value is usually a reactive param or reads state (`when open { ... }` with
   `<gate open={pulled >= 3}/>`; `when party.has(key) { ... }`), watched like a reactive

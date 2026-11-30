@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 use super::env::{DeclRef, FIXED_ATTRS, Origin};
 use super::expr::Scope;
+use super::places::{Place, TextPlace};
 use super::suggest;
 use super::types::*;
 use super::{AttrTarget, Checker, ElementInfo, TagTarget};
@@ -740,6 +741,7 @@ impl<'a> Checker<'a> {
             }
             Node::For(f) => {
                 let it = self.check_expr(sc, &f.iter, None);
+                self.for_at_runtime(sc, &f.iter);
                 let var_ty = match it {
                     Ty::Range => Ty::Int,
                     Ty::List(t) => *t,
@@ -766,6 +768,7 @@ impl<'a> Checker<'a> {
             Node::If(i) => {
                 for (cond, body) in &i.branches {
                     self.check_expr(sc, cond, Some(&Ty::Bool));
+                    self.reactive_if_here(sc, cond);
                     for n in body {
                         self.check_node(sc, n, parent);
                     }
@@ -857,8 +860,17 @@ impl<'a> Checker<'a> {
         let sig = Self::target_sig(&info.target);
         let placeholder = matches!(info.target, TagTarget::Placeholder(_) | TagTarget::Error);
         let mut given: BTreeSet<String> = BTreeSet::new();
+        let (place, text_attr, text_children) = self.places_of(&info.target);
         for a in &el.attrs {
+            let outer = self.text_place;
+            if let Some((name, tp)) = text_attr
+                && a.name.prefix.is_none()
+                && a.name.text() == name
+            {
+                self.text_place = Some(tp);
+            }
             self.check_attr(sc, el, a, &info, sig, placeholder, &mut given);
+            self.text_place = outer;
         }
         // Slot children fill params too.
         for child in &el.children {
@@ -975,8 +987,56 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        let outer = self.text_place;
+        if let Some(p) = place {
+            self.places.push(p);
+        }
+        if text_children.is_some() {
+            self.text_place = text_children;
+        }
         for child in &el.children {
             self.check_node(sc, child, Some(el));
+        }
+        self.text_place = outer;
+        if place.is_some() {
+            self.places.pop();
+        }
+    }
+
+    /// What an element is for reactive `{% if %}`s (super::places): the place its children
+    /// are in, the attribute whose text is written once, the text its children make.
+    fn places_of(
+        &self,
+        target: &TagTarget,
+    ) -> (
+        Option<Place>,
+        Option<(&'static str, TextPlace)>,
+        Option<TextPlace>,
+    ) {
+        match target {
+            TagTarget::Vanilla {
+                registry: Registry::Item,
+                ..
+            } => (Some(Place::Item), Some(("name", TextPlace::ItemName)), None),
+            TagTarget::Vanilla {
+                registry: Registry::Entity,
+                ..
+            } => (
+                Some(Place::Entity),
+                Some(("name", TextPlace::EntityName)),
+                None,
+            ),
+            TagTarget::Vanilla {
+                registry: Registry::Block,
+                ..
+            } => (Some(Place::Container), None, None),
+            TagTarget::Native(c) => match self.env.comp(*c).name.as_str() {
+                "lore" => (None, None, Some(TextPlace::Lore)),
+                "page" => (None, None, Some(TextPlace::Page)),
+                "building" => (None, Some(("sign", TextPlace::Sign)), None),
+                n => (Place::of_native(n), None, None),
+            },
+            _ => (None, None, None),
         }
     }
 

@@ -2052,3 +2052,97 @@ component m(k: int = 2) {
         &["`{% for %}` needs a range or a list, found `bool`"],
     );
 }
+
+#[test]
+fn a_reactive_if_inside_something_written_once_is_an_error() {
+    // Each case: markup inside an area of a map with `state lit: bool`, and what the error
+    // says. Docs: SCRIPT.md, "Where reactive `{% if %}` works".
+    let t = r#"<text>{% if lit %}"A"{% else %}"B"{% endif %}</text>"#;
+    let cases: Vec<(String, &[&str])> = vec![
+        (
+            r#"<zombie ai={false}>{% if lit %}<drop share="one"><emerald/></drop>{% endif %}</zombie>"#.into(),
+            &[
+                "this `{% if %}` reads the state `lit`, which changes at runtime, but it is inside an entity",
+                "fixed when it is made",
+                "put the `{% if %}` around the whole entity",
+            ],
+        ),
+        (
+            r#"<villager ai={false}>{% if lit %}<trade><emerald slot="cost"/><bread slot="result"/></trade>{% endif %}</villager>"#.into(),
+            &["inside an entity"],
+        ),
+        (
+            r#"<chest>{% if lit %}<emerald/>{% endif %}</chest>"#.into(),
+            &["inside a container", "put the `{% if %}` around the whole container"],
+        ),
+        (
+            r#"<chest><emerald name="x">{% if lit %}<lore>"a"</lore>{% endif %}</emerald></chest>"#.into(),
+            &["inside an item", "a stack in an inventory never changes"],
+        ),
+        (
+            r#"<chest><written_book title="t"><page>{% if lit %}"a"{% endif %}</page></written_book></chest>"#.into(),
+            &["inside an item"],
+        ),
+        (
+            r#"<pickup>{% if lit %}<emerald/>{% endif %}</pickup>"#.into(),
+            &["inside a `<pickup>`", "`on:pickup` handler"],
+        ),
+        (
+            r#"<spawner>{% if lit %}<zombie/>{% endif %}</spawner>"#.into(),
+            &["inside a `<spawner>`", "around the whole spawner"],
+        ),
+        (
+            format!("<chest><emerald name={{{t}}}/></chest>"),
+            &["an item's name can't choose by runtime state: this reads the state `lit`"],
+        ),
+        (
+            format!("<chest><emerald name=\"x\"><lore>{t}</lore></emerald></chest>"),
+            &["a lore line can't choose by runtime state"],
+        ),
+        (
+            format!("<chest><written_book title=\"t\"><page>{t}</page></written_book></chest>"),
+            &["a book page can't choose by runtime state"],
+        ),
+        (
+            format!("<villager ai={{false}} name={{{t}}}/>"),
+            &["an entity's name can't choose by runtime state", "e.show_name"],
+        ),
+        (
+            "{% for i in 0..n %}<stone/>{% endfor %}".into(),
+            &["`{% for %}` is unrolled when the map is compiled, but this reads the state `n`"],
+        ),
+    ];
+    for (markup, needles) in cases {
+        one_error(
+            &format!(
+                "component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; }}"
+            ),
+            needles,
+        );
+    }
+    // In runtime code: a `{% for %}` over state in `<text>`, and an item element given.
+    one_error(
+        r#"component m() { <map title="m"/> state n: int = 2; fn f() { party.say(<text>{% for i in 0..n %}"x"{% endfor %}</text>); } }"#,
+        &["`{% for %}` is unrolled when the map is compiled"],
+    );
+    one_error(
+        &format!(
+            "component m() {{ <map title=\"m\"/> state lit: bool = false; fn f() {{ player.give(<emerald name={{{t}}}/>); }} }}"
+        ),
+        &["an item's name can't choose by runtime state"],
+    );
+    // Where it works: blocks, whole entities, a whole chest, text shown at runtime, and a
+    // condition known when compiled anywhere.
+    no_errors(&format!(
+        r#"component m(k: bool = true) {{
+    <map title="m"><area>
+        {{% if lit %}}<stone/><villager ai={{false}} name="A"/><chest><emerald/></chest>{{% endif %}}
+        <chest>{{% if k %}}<emerald/>{{% endif %}}</chest>
+        <villager ai={{false}} name={{<text>{{% if k %}}"A"{{% endif %}}</text>}}/>
+        {{% for i in 0..2 %}}<chest>{{% if i == 1 %}}<emerald/>{{% endif %}}</chest>{{% endfor %}}
+    </area></map>
+    state lit: bool = false;
+    fn f() {{ party.say({t}); party.title({t}); }}
+}}"#
+    ));
+}

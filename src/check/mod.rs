@@ -27,6 +27,7 @@ mod events;
 mod expr;
 mod flow;
 mod markup;
+pub mod places;
 mod policy;
 mod rest;
 mod suggest;
@@ -336,6 +337,12 @@ pub(crate) struct Checker<'a> {
     /// Chain links that may not run, and whether a `?` was written (`Explicit`) or the
     /// absence comes only from reading an optional (`Implicit`, where an action is an error).
     guard_kind: BTreeMap<(FileId, NodeId), flow::Guard>,
+    /// While checking markup: the things written once that the current node is inside
+    /// (an item, an entity...; docs/SCRIPT.md, "Where reactive `{% if %}` works").
+    places: Vec<places::Place>,
+    /// While checking an attribute or children whose text is written into the world once
+    /// (an item's `name`, a `<lore>` line...): which.
+    text_place: Option<places::TextPlace>,
 }
 
 impl<'a> Checker<'a> {
@@ -355,6 +362,8 @@ impl<'a> Checker<'a> {
             pending_events: Vec::new(),
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),
+            places: Vec::new(),
+            text_place: None,
         }
     }
 

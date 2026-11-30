@@ -625,9 +625,11 @@ fn pick_keeps_one_branch_by_weight_and_leaves_no_node() {
 
 #[test]
 fn for_over_runtime_state_is_an_error() {
+    // Read directly, it is a checker error; through a param, an expansion one.
     let src = r#"
+component row(k: int) { <group>{% for i in 0..k %}<barrel/>{% endfor %}</group> }
 component m() {
-    <map title="T"><area>{% for i in 0..n %}<barrel/>{% endfor %}</area></map>
+    <map title="T"><area><row k={n}/></area></map>
     state n: int = 2;
 }
 "#;
@@ -1169,4 +1171,50 @@ fn error_runs_in_compile_time_functions() {
     assert!(errs[0].contains("a gauge reads from 0"), "{}", errs[0]);
     // A function's own param isn't traced: the use of the component.
     assert!(errs[0].contains("<gauge n={-1}/>"), "{}", errs[0]);
+}
+
+#[test]
+fn a_runtime_choice_reaching_something_written_once_through_a_param_is_an_error() {
+    // The checker sees only conditions reading state directly; these come in through params.
+    let lib = r#"
+component gem(shine: bool) { <emerald name="g">{% if shine %}<lore>"a"</lore>{% endif %}</emerald> }
+component either(shine: bool) { {% if shine %}<emerald/>{% else %}<diamond/>{% endif %} }
+component named(label: text) { <villager ai={false} name={label}/> }
+"#;
+    let cases: [(&str, &[&str]); 4] = [
+        (
+            "<chest><gem shine={lit}/></chest>",
+            &[
+                "this `{% if %}` reads state `lit` of m, which changes at runtime, but it is inside an item",
+            ],
+        ),
+        (
+            "<chest><either shine={lit}/></chest>",
+            &["inside a container"],
+        ),
+        (
+            r#"<named label={<text>{% if lit %}"A"{% else %}"B"{% endif %}</text>}/>"#,
+            &["an entity's name can't choose by runtime state: this reads state `lit` of m"],
+        ),
+        ("<lever on:use={g}/>", &["inside an item"]),
+    ];
+    for (markup, needles) in cases {
+        let give = if markup.contains("lever") {
+            "player.give(<gem shine={lit}/>);"
+        } else {
+            ""
+        };
+        let errs = expand_errors(&format!(
+            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; fn g() {{ {give} }} }}"
+        ));
+        assert_eq!(errs.len(), 1, "{markup}: {errs:?}");
+        for n in needles {
+            assert!(errs[0].contains(n), "{markup}: {n}\nin {errs:?}");
+        }
+    }
+    // Known when compiled, through the same params: fine.
+    let errs = expand_errors(&format!(
+        "{lib}component m() {{ <map title=\"m\"><area><chest><gem shine={{true}}/><either shine={{false}}/></chest><named label={{<text>{{% if 1 > 2 %}}\"A\"{{% endif %}}\"B\"</text>}}/></area></map> }}"
+    ));
+    assert!(errs.is_empty(), "{errs:?}");
 }
