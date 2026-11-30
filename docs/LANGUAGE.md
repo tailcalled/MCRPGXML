@@ -1150,3 +1150,16 @@ placed like a loose prop.
   `overlay` on `<fenced>`/`<patch>`); it now has an "Also allowed on" column, and a test
   (`check::layout_table_tests`) reads it and LAYOUT.md's table against
   `layout::spots::default_layout` and the checker's allowed layouts.
+
+2026-11-30, reactivity (user): **one rule** for `{% %}` and runtime values. `{% %}` is evaluated when
+the map is compiled; if an `{% if %}` condition (or any value) depends on runtime state, the
+place it writes to must be able to change at runtime: then it is reactive, otherwise it is a
+compile error (as `{% for %}` over runtime state already is). A static condition works
+everywhere. A plain runtime value in a place that can't update (`name="Lamp {count}"` on an
+item) is an error too, not a frozen initial value. Implementation: every place a value is
+written declares a **sink** (whole-structure: blocks, entities; re-apply: a command rewriting
+the current value on change and when the target loads; display-time: text shown at runtime;
+fixed: item stacks in inventories, given books), and the checker asks the sink. Drops,
+pickup items and spawner slots are decided at runtime (at the death, the click, the spawn).
+(**Not yet applied**; BACKLOG.md, "Reactive sinks".)
+

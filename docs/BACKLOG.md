@@ -127,6 +127,17 @@ it came from. Remove items when they're done (the commit message says so).
     docs/TERRAIN.md); with hills now standing out, the road beside `examples/slope`'s hill is
     on a raised shelf with wide shoulders.
 
+## Reactive sinks (decided, user 2026-11-30; LANGUAGE.md decision log "reactivity")
+- **Refactor:** every place a value is written declares a sink (whole-structure, re-apply,
+  display-time, fixed); the checker and both passes (`src/check/places.rs`,
+  `src/expand/places.rs`) ask the sink instead of a per-place table. Rule 1: a runtime value in a
+  fixed sink is an error.
+- **High-value re-apply sinks now:** entity equipment, entity names and data, sign text,
+  container contents (rewritten on change and when the target loads).
+- **Runtime-decided:** drops (at the death), pickup items (at the click), spawner slots (at the
+  spawn).
+- **Later (completeness pass):** every other place that can be rewritten at runtime.
+
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:
   - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,
