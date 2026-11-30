@@ -53,7 +53,13 @@ it came from. Remove items when they're done (the commit message says so).
   with 0 errors and still lays out a route). Only `route` (and `hub`, once it exists) is allowed
   there: anything else is a checker error naming what is allowed. Check other natives for the
   same gap (a `layout` value an element's layout code doesn't implement).
-- **`layout="hub"`** (user idea, 2026-11-30; after turns, which it builds on): the first child is
+- **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
+  `scatter`, `split` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
+  nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.
+- **`layout="hub"`** (user idea, 2026-11-30; after turns, which it builds on). **Build it as a
+  general road graph** (areas with any number of exits, joined by connecting roads; terrain,
+  barriers and the self-intersection check working on the graph), not a hub special case, so the
+  map layouts above only add a placement and a connection rule: the first child is
   the hub (e.g. a town), placed in the centre; the others are **free spokes** (an area or a route
   of areas) leaving the hub's edge and heading outward, spread evenly over the free directions in
   source order (clockwise), or `heading="north"` / `heading={135}`; spokes too close together are a
