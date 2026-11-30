@@ -125,6 +125,25 @@ this area's road need 11 blocks of length, but `length` is 6: 5 missing"), excep
 misfit involves a placeholder, whose size is only a stand-in: then it's a warning and the area
 grows. A final check reports any overlap of two leaves as a layout bug.
 
+### Landforms: skirts and access roads (terrain v7)
+
+A `<hill>` or `<mountain>` with things on it packs them on its top (plus 2 blocks of margin,
+at least its `size`) and adds its **skirt** all round: the room its slope takes
+(`terrain::features::skirt`: 2.4 blocks per block of `rise` for a hill, 1.6 × rise + 6 for a
+mountain), so nothing beside it stands on its flank by accident. Children `at="slope"` go in
+the skirt instead of on the top: halfway down, on a side picked at random (the front, toward
+the road, a little more often), turned to face downhill, clear of each other and of the
+access road. A childless hill or mountain is its `size` plus its skirt.
+
+If its top holds a cluster (a `<village>`), it gets an **access road**: from the middle of the
+cluster's entrance street (the front row of its streets) a few blocks straight out, then down
+the front skirt to the landform's front edge, slanting across it when going straight down
+would need more than a block of climb per 3 of road (with a third to spare). It is a `Paving`
+marked `access`; the area takes it out of the landform, carries it on straight across to its
+road (`route::join_access_roads`, like a side path's join) and the terrain lays it as a road
+(docs/TERRAIN.md, v7); realize draws it as paving only on ground that doesn't paint roads
+(`Ground::paints_roads`).
+
 ### Side paths
 
 An `<area>` inside another area (or inside a site along a route, like the lamplighter's hall
@@ -287,6 +306,7 @@ area's footprint.
 | `room` layout (`<room>`, paved places) | `center`, `edge`, `corner`, `wall`, `floor`, `door`, `behind` | `center`, `door` |
 | `cluster` (`<area layout="cluster">`) | `edge`, `road_entry`, `road_exit` (both: where the entrance street leaves) | `center` (the square), `road_entry`, `road_exit` |
 | a build with markup (`counter`) | `behind` (just behind its back), and its marks | `center` |
+| `<hill>`, `<mountain>` (with things on it) | `slope` (on its flank, in the skirt round its top, facing downhill) | `center` (the middle of what is on its top) |
 | any other container (`pack`, `grid`, `stack`, `scatter`, a component's children) | none | `center` (the middle of its children) |
 | `<map>`, a placeholder | none | none |
 

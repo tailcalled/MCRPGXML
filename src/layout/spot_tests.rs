@@ -392,3 +392,52 @@ fn the_examples_lay_out_the_same_without_a_second_pass() {
         assert_eq!(on.diagnostics.len(), off.diagnostics.len(), "{rel}");
     }
 }
+
+/// `at="slope"` (terrain v7): a hill offers its flank. Its top holds the rest; the skirt
+/// round the top (`features::skirt`) is part of its footprint, so a sibling beside it stands
+/// clear of it; what is `at="slope"` stands in the skirt, off the top. In an area the name
+/// isn't offered: a warning saying where it is.
+#[test]
+fn a_hill_offers_its_slope() {
+    let src = "component m() { <map title=\"t\"><area>\
+               <hill rise={6} side=\"left\"><chest/><barrel at=\"slope\"/><stone at=\"slope\"/></hill>\
+               <furnace side=\"left\"/><anvil at=\"slope\"/>\
+               </area></map> }";
+    with_world(src, 0, |l, _, _| {
+        assert!(errors(l).is_empty(), "{:?}", errors(l));
+        let hill = node(l, "area/hill");
+        let skirt = crate::terrain::features::skirt(crate::terrain::features::Form::Plateau, 6);
+        let (lo, hi) = (hill.min, hill.max());
+        let top = |p: &crate::layout::Placed<'_>| {
+            p.min.x >= lo.x + skirt
+                && p.max().x <= hi.x - skirt
+                && p.min.z >= lo.z + skirt
+                && p.max().z <= hi.z - skirt
+        };
+        let inside = |p: &crate::layout::Placed<'_>| {
+            p.min.x >= lo.x && p.max().x <= hi.x && p.min.z >= lo.z && p.max().z <= hi.z
+        };
+        let chest = node(l, "area/hill/chest");
+        assert!(top(chest), "the chest stands on the top");
+        for k in ["area/hill/barrel", "area/hill/stone"] {
+            let k = node(l, k);
+            assert!(inside(k) && !top(k), "{} stands on the slope", k.path);
+        }
+        // The furnace beside the hill keeps off its skirt.
+        let f = node(l, "area/furnace");
+        assert!(
+            f.max().x < lo.x || f.min.x > hi.x || f.max().z < lo.z || f.min.z > hi.z,
+            "the furnace stands on the hill's skirt"
+        );
+        let w = l
+            .diagnostics
+            .iter()
+            .find(|d| d.message.contains("`area` has no spot `slope`"))
+            .expect("a warning");
+        assert!(
+            format!("{:?}", w.notes).contains("`<hill>`"),
+            "{:?}",
+            w.notes
+        );
+    });
+}

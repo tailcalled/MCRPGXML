@@ -472,8 +472,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   after turning, facing the way that build faces. A **built-in spot** the parent's layout offers
   itself: an area has `center`, `edge`, `corner`, `road_entry` and `road_exit` (where its road
   comes in and goes out: things there stand across the road unless they say `side`); the
-  `room` layout has `wall`, `floor`, `door`, `behind`...; any container has a `center`
-  to face. The built-in names are reserved: `box.mark` can't use them. An unknown spot is an
+  `room` layout has `wall`, `floor`, `door`, `behind`...; a `<hill>` or `<mountain>` has
+  `slope` (on its flank rather than its top); any container has a `center` to face. The built-in names are reserved: `box.mark` can't use them. An unknown spot is an
   error listing what the parent offers; inside a placeholder, which offers nothing until it is
   defined, it's a warning (docs/LAYOUT.md, "Named spots").
 - **Reactive things reserve their largest variant** (user, 2026-11-29): a reactive `{% if %}`

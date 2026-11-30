@@ -57,6 +57,14 @@ pub const ROOM: [Spot; 7] = [
     spot("behind", true, false, true),
 ];
 
+/// A hill or a mountain with things on it (`layout/landform.rs`): its top's middle, to face,
+/// and its flank (`slope`: a child placed deliberately on the natural slope round the top,
+/// a shrine halfway up, trees on the hillside; terrain v7).
+pub const LANDFORM: [Spot; 2] = [
+    spot("center", false, true, true),
+    spot("slope", true, false, true),
+];
+
 /// Any other container (`pack`, `grid`, `stack`, `scatter`, a component's children): its
 /// middle, to face.
 pub const MIDDLE: [Spot; 1] = [spot("center", false, true, true)];
@@ -89,6 +97,7 @@ pub fn offered(inst: &Instance, layout: &str) -> &'static [Spot] {
         Kind::Native(n) if n == "area" && layout == "cluster" => &super::cluster::CLUSTER,
         Kind::Native(n) if n == "area" => &ROUTE,
         Kind::Placeholder(_) => &NONE,
+        Kind::Native(n) if super::landform::has_slope(n) => &LANDFORM,
         _ => match layout {
             "route" => &ROUTE,
             "room" => &ROOM,
@@ -100,7 +109,7 @@ pub fn offered(inst: &Instance, layout: &str) -> &'static [Spot] {
 /// Every built-in spot name, in table order: reserved, so no `box.mark` can shadow one.
 pub fn reserved() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    for s in ROUTE.iter().chain(&ROOM).chain(&MIDDLE) {
+    for s in ROUTE.iter().chain(&ROOM).chain(&LANDFORM).chain(&MIDDLE) {
         if !out.contains(&s.name) {
             out.push(s.name);
         }
@@ -129,6 +138,9 @@ pub fn offered_by_layouts(name: &str) -> String {
     }
     if ROOM.iter().any(|s| s.at && s.name == name) {
         out.push("the `room` layout, a `<room>`'s default");
+    }
+    if LANDFORM.iter().any(|s| s.at && s.name == name) {
+        out.push("a `<hill>` or a `<mountain>` (its flank)");
     }
     if out.is_empty() {
         out.push("none: it is only for `facing`");
@@ -361,7 +373,8 @@ mod tests {
                 "wall",
                 "floor",
                 "door",
-                "behind"
+                "behind",
+                "slope"
             ]
         );
         assert!(is_reserved("road_exit"));

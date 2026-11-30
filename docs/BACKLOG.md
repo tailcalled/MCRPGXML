@@ -142,22 +142,6 @@ it came from. Remove items when they're done (the commit message says so).
     docs/TERRAIN.md); with hills now standing out, the road beside `examples/slope`'s hill is
     on a raised shelf with wide shoulders.
 
-## Terrain v7 (user review of terrain v6, 2026-11-30)
-- **The road climbs to a hilltop beside it** (Emberwick): the road's profile takes the height of
-  landforms *beside* it, pulling a strip up to the hill's top, with a hole between hill and road.
-  Fix: only landforms the road actually crosses set its height; the road follows the natural
-  land under the slope limit and cuts/fills only locally where it must (no wide shoulders).
-  A village on a hill beside the road is reached by an **access road**: perpendicular from the
-  main road, climbing the hill to the village gate (the cluster's entrance street joined to the
-  road as a real road with the slope rules; a first small case of the road graph). Update the
-  `emberwick.rml` comment that says the road climbs to the hilltop.
-- **Things beside a hill land on its skirt** (`<arrival>`, the thicket spill over the hillside):
-  the skirt counts in the hill's footprint for its siblings; a child of the hill meant for its
-  flank says `at="slope"` (a spot landforms offer: a shrine halfway up, trees on the hillside).
-- **Hills look square:** shape a landform from what stands on it (the union of its contents'
-  footprints, grown, smoothed, with a noisy edge) instead of its bounding rectangle; layout
-  keeps rectangles. A stopgap: non-rectangular layout in general may have other uses later.
-
 ## Reactive sinks (user 2026-11-30; LANGUAGE.md decision log "reactivity")
 - Done (2026-11-30): the sinks (`check::places`, the docs table tested against it), re-applied
   entity names, `silent`/`baby`/`sitting`/`variant`, equipment, containers and building signs
@@ -184,6 +168,25 @@ it came from. Remove items when they're done (the commit message says so).
   - **Needs a client**: how a re-applied name or equipment change looks (no flicker expected:
     one `data merge`/`item replace` each).
 
+## Reactive sources (decided, user 2026-11-30; the counterpart of the sinks)
+Today a reactive value (`{% if %}`, `when`, a re-applied sink) whose condition reads anything but
+state or inventories gets "can't watch yet" and freezes at its initial look with a warning
+(`script/reactive.rs`, `when.rs`, `sinks.rs`). Instead, every readable thing declares a **source
+kind** saying how its changes are observed, and a reactive value watches the union of its sources:
+- **state**: assignment hooks; **inventories**: the `inventory_changed` trigger;
+- **entity fields** (`boss.alive`, `boss.health`): the existing entity poll (`sys/ent/watch`);
+- **regions / rooms** (`by.room`, a player's room): our own enter/leave events; every room a
+  reactive value reads gets a region box (today only rooms with handlers do); non-player
+  entities: a poll, or an error until needed;
+- **functions**: a computed **dependency set** (everything it reads, transitively) plus a
+  **purity check** (no assignments, waits, commands, or per-call randomness); a pure function in
+  a reactive condition is watched through its dependency set and called as is (not inlined); an
+  impure one is an error naming the offending statement;
+- **randomness with runtime arguments** (`chance(level)`, `a~b` with runtime bounds): split into a
+  compile-time draw (a fixed `u` per element) and a runtime comparison (`level > u`): no flicker,
+  monotone in `p`, the right proportion;
+- anything unobservable: an **error** with the uniform wording (no frozen look with a warning).
+
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:
   - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,
@@ -193,9 +196,10 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
-- **Road styles**: the `approach` placement (`approach="boardwalk"`, LANGUAGE.md §8) and the
-  `path` property are ignored (TERRAIN.md); the road is always `palette.path`. The param audit
-  allows `approach` until then (`param_audit_tests::ALLOWED`).
+- **A sea stack still holds the road at its top abreast of it** (Gull's Tooth: up to 7 above
+  the land; terrain v7 left it so: its bridge leaves from the road). Under v7's rule only
+  its bridge's start needs the stack's height: a bridge (or steps) that climbs from the
+  road's natural level to the stack's top. Not done in v7: it needs a climbing bridge.
 
 ## Lamplighter example content
 - **Lighting a shrine must be obvious** (user: the soul-lantern → lantern change is barely

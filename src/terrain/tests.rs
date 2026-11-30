@@ -62,6 +62,8 @@ struct Out {
     /// Buildings: path, the columns under their walls (x/z), the y their floor stands at,
     /// the column in front of each outside door of the ground floor.
     shells: Vec<Shell>,
+    /// Paths of the things placed `at="slope"` on a landform's flank.
+    slope_kids: Vec<String>,
 }
 
 fn run(src: &str, seed: u64) -> Result<Out, Vec<Diagnostic>> {
@@ -119,6 +121,18 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
             _ => None,
         })
         .collect();
+    let slope_kids = layout
+        .root
+        .walk()
+        .into_iter()
+        .filter(|p| {
+            matches!(
+                p.inst.attr("at").map(|a| &a.value),
+                Some(crate::expand::Value::Text(t)) if t == "slope"
+            )
+        })
+        .map(|p| p.path.to_string())
+        .collect();
     Ok(Out {
         terrain,
         world: r.world,
@@ -126,6 +140,7 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
         leaves,
         forms,
         shells,
+        slope_kids,
     })
 }
 
@@ -263,12 +278,17 @@ fn things_stand_on_the_ground_and_on_landform_tops() {
         .iter()
         .find(|(p, _, _)| p.contains("hill") && p.ends_with("chest"))
         .expect("the plateau's chest");
-    assert_eq!(chest.2.y, SEA_LEVEL + 12 + 1);
-    // The road beside the plateau runs at its top.
+    // (Its top swells a little toward the middle.)
+    assert!(
+        (SEA_LEVEL + 12 + 1..=SEA_LEVEL + 12 + 3).contains(&chest.2.y),
+        "the hill's chest stands at {}",
+        chest.2.y
+    );
+    // The road beside the hill stays on the land (terrain v7: v6 ran it at the hill's top).
     let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("hill")).unwrap();
     let route = &o.terrain.shaped().route;
     for &(x, _, h) in route.iter().filter(|r| (lo.0..=hi.0).contains(&r.0)) {
-        assert_eq!(h, 2 * (SEA_LEVEL + 12), "road at x {x}");
+        assert!(h / 2 <= SEA_LEVEL + 12 - 5, "road at x {x} at y {}", h / 2);
     }
     // The pillar's chest too.
     let chest = o
@@ -305,6 +325,11 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     no_walls(&o);
     logs_inside_crowns(&o);
     hills_stand_out(&o, 8);
+    no_flats_at_mouths(&o);
+    the_road_keeps_to_the_land_beside_hills(&o);
+    skirts_are_kept_clear(&o);
+    the_access_road_climbs_to_the_gate(&o);
+    hills_are_shaped_by_what_stands_on_them(&o);
 }
 
 /// Near and far terrain meet at the seam (terrain v6): the near land keeps its own gentle
@@ -369,6 +394,10 @@ fn far_terrain_rises_past_the_seam() {
 fn buildings_dig_into_a_slope() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/slope/map.rml");
     let o = run_checked(&crate::check::check_path(&path), 42).unwrap();
+    // The houses stand on the hill's flank on purpose (`at="slope"`); the cottage across the
+    // road keeps off it.
+    assert!(o.slope_kids.len() >= 3, "{:?}", o.slope_kids);
+    skirts_are_kept_clear(&o);
     let s = o.terrain.shaped();
     let road = s.route[s.route.len() / 2];
     let mut sloped = 0;
@@ -1012,6 +1041,296 @@ fn underground_holds(o: &Out) {
 /// Each mouth is set in the mountain (play-test of v4: the portals stood next to it): over
 /// the portal the rock stands at least 12 above the road, and either side of the forecourt
 /// it comes forward round the mouth, at least 6 above the road 3 blocks out from the face.
+/// Terrain v7: a hill beside the road sets no level for it (v6 ran the road at Emberwick's
+/// hilltop beside it, a strip of land pulled up with a hole between hill and road): along
+/// the stretch abreast of every hill the road is within 2 blocks of the land as it was
+/// before the road, and well below the hill's top.
+fn the_road_keeps_to_the_land_beside_hills(o: &Out) {
+    let s = o.terrain.shaped();
+    let mut seen = 0;
+    for (p, cells) in &s.outlines {
+        let top = {
+            let mut v: Vec<i32> = cells
+                .iter()
+                .filter_map(|&(x, z)| s.surface.get(x, z))
+                .collect();
+            v.sort_unstable();
+            v.get(v.len() / 2).copied().unwrap_or(0)
+        };
+        let near = |x: i32, z: i32| {
+            cells
+                .iter()
+                .any(|&(cx, cz)| (cx - x).abs() <= 45 && (cz - z).abs() <= 45)
+        };
+        // (Only hills that stand well above the road: an islet in a marsh is a hummock.)
+        let lowest = s
+            .route
+            .iter()
+            .filter(|r| near(r.0, r.1))
+            .map(|r| r.2 / 2)
+            .min()
+            .unwrap_or(top);
+        if top - lowest < 6 {
+            continue;
+        }
+        for &(x, z, h) in s.route.iter().filter(|r| near(r.0, r.1)) {
+            if cells.contains(&(x, z)) {
+                continue; // (the road crosses it: it may run at its top)
+            }
+            seen += 1;
+            let land = s.land.at(x, z);
+            assert!(
+                (h / 2 - land).abs() <= 2,
+                "beside the hill {p} the road at ({x}, {z}) is at y {} on land at {land}",
+                h / 2
+            );
+            assert!(
+                h / 2 <= top - 4,
+                "beside the hill {p} the road at ({x}, {z}) climbs to y {} (its top: {top})",
+                h / 2
+            );
+        }
+    }
+    assert!(seen > 0, "no road beside a hill");
+}
+
+/// Terrain v7: a hill's skirt (its slope) is part of its footprint for what stands beside
+/// it: no site that isn't the hill's own stands within its laid-out box (its top and skirt),
+/// so nothing lands on its flank by accident (the arrival and the thicket did at
+/// Emberwick). What the hill holds `at="slope"` stands on the flank: in the box, off the top.
+fn skirts_are_kept_clear(o: &Out) {
+    let s = o.terrain.shaped();
+    let mut seen = 0;
+    for (p, lo, hi) in &o.forms {
+        let Some(cells) = s
+            .outlines
+            .iter()
+            .find(|(q, _)| q.to_string() == *p)
+            .map(|(_, c)| c)
+        else {
+            continue;
+        };
+        seen += 1;
+        for (q, sg) in &s.sites {
+            let q = q.to_string();
+            let overlaps =
+                sg.min.0 <= hi.0 && sg.max.0 >= lo.0 && sg.min.1 <= hi.1 && sg.max.1 >= lo.1;
+            if q.starts_with(&format!("{p}/")) {
+                continue;
+            }
+            assert!(
+                !overlaps,
+                "{q} ({:?}..{:?}) stands on the skirt of the hill {p} ({lo:?}..{hi:?})",
+                sg.min, sg.max
+            );
+        }
+        // The hill's own things at `at="slope"`: off its top.
+        for (q, _, min) in o
+            .leaves
+            .iter()
+            .filter(|l| l.0.starts_with(&format!("{p}/")))
+        {
+            let on_slope = o
+                .slope_kids
+                .iter()
+                .any(|k| q.starts_with(&format!("{k}/")) || q == k);
+            if on_slope {
+                assert!(
+                    !cells.contains(&(min.x, min.z)),
+                    "{q} is at `slope` but stands on the hill's top"
+                );
+            }
+        }
+    }
+    assert!(seen > 0, "no hill");
+}
+
+/// Terrain v7: a village on a hill beside the road is reached by an access road from the
+/// road to its gate, walkable under the road's slope rules: a step of at most a half block
+/// (a slab) from one cell to the next, at most a block of climb in any 3 cells, from the
+/// road's level where it leaves the road to the gate's.
+fn the_access_road_climbs_to_the_gate(o: &Out) {
+    let s = o.terrain.shaped();
+    assert!(!s.access.is_empty(), "no access road");
+    for a in &s.access {
+        let first = a[0];
+        let k = s
+            .route
+            .iter()
+            .min_by_key(|r| (r.0 - first.0).abs() + (r.1 - first.1).abs())
+            .expect("a road");
+        assert!(
+            (k.0 - first.0).abs() + (k.1 - first.1).abs() <= 2,
+            "the access road starts at ({}, {}), off the road",
+            first.0,
+            first.1
+        );
+        assert_eq!(
+            first.2 / 2,
+            k.2 / 2,
+            "the access road leaves the road at its level"
+        );
+        for w in a.windows(2) {
+            assert!(
+                (w[1].2 - w[0].2).abs() <= 1,
+                "a step too high on the access road: {w:?}"
+            );
+        }
+        for k in 3..a.len() {
+            assert!(
+                (a[k].2 - a[k - 3].2).abs() <= 2,
+                "the access road climbs more than a block in 3 at ({}, {})",
+                a[k].0,
+                a[k].1
+            );
+        }
+        // Painted: every cell of it is road at its level, a slab where it is half a step.
+        for &(x, z, h) in a {
+            let i = s.surface.idx(x, z).expect("in the world");
+            assert_eq!(s.road.v[i], 1, "({x}, {z}) of the access road isn't road");
+            assert_eq!(s.surface.v[i], h / 2, "({x}, {z}) of the access road");
+            assert_eq!(s.slab.v[i], h % 2 != 0, "({x}, {z}): slab");
+        }
+        // It ends at the gate, level with it.
+        let last = a[a.len() - 1];
+        let (gp, gate) = s
+            .sites
+            .iter()
+            .filter(|(p, _)| p.to_string().contains("/gate"))
+            .min_by_key(|(_, g)| {
+                (g.min.0 - last.0).max(last.0 - g.max.0).max(0)
+                    + (g.min.1 - last.1).max(last.1 - g.max.1).max(0)
+            })
+            .expect("a gate");
+        let off = (gate.min.0 - last.0).max(last.0 - gate.max.0).max(0)
+            + (gate.min.1 - last.1).max(last.1 - gate.max.1).max(0);
+        assert!(off <= 3, "the access road ends {off} blocks from {gp}");
+        assert!(
+            (gate.floor_y - 1 - last.2 / 2).abs() <= 1,
+            "the gate {gp} stands at {} and the access road ends at {}",
+            gate.floor_y - 1,
+            last.2 / 2
+        );
+    }
+}
+
+/// Terrain v7: a hill's top is shaped from what stands on it (the union of their footprints,
+/// grown and smoothed), not its laid-out rectangle: it covers clearly less than its bounding
+/// rectangle, and the rectangle's corners are off it.
+fn hills_are_shaped_by_what_stands_on_them(o: &Out) {
+    let s = o.terrain.shaped();
+    let mut seen = 0;
+    for (p, cells) in &s.outlines {
+        if cells.len() < 200 {
+            continue;
+        }
+        seen += 1;
+        let x0 = cells.iter().map(|c| c.0).min().unwrap();
+        let x1 = cells.iter().map(|c| c.0).max().unwrap();
+        let z0 = cells.iter().map(|c| c.1).min().unwrap();
+        let z1 = cells.iter().map(|c| c.1).max().unwrap();
+        let rect = ((x1 - x0 + 1) * (z1 - z0 + 1)) as usize;
+        assert!(
+            cells.len() * 100 <= rect * 88,
+            "the hill {p}'s top covers {} of its {rect}-column rectangle",
+            cells.len()
+        );
+        let corners = [(x0, z0), (x1, z0), (x0, z1), (x1, z1)]
+            .iter()
+            .filter(|c| cells.contains(c))
+            .count();
+        assert!(
+            corners <= 1,
+            "the hill {p}'s top fills {corners} corners of its rectangle"
+        );
+    }
+    assert!(seen > 0, "no large hill");
+}
+
+/// Round a mountain's mouths no ground is raised into a level plane wider than what stands
+/// there (play-test of v6: the rock face round the exit mouth raised everything within 36
+/// blocks of it to at least the road's level, a flat shelf over the low shore south of it).
+/// Every 4-connected patch of one height that was raised above the land as it was before the
+/// road is at most as large as the largest site footprint near the mouth.
+fn no_flats_at_mouths(o: &Out) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let in_site = |x: i32, z: i32| {
+        s.sites.values().any(|sg| {
+            (sg.min.0 - 1..=sg.max.0 + 1).contains(&x) && (sg.min.1 - 1..=sg.max.1 + 1).contains(&z)
+        })
+    };
+    for &(a, b) in &s.caves.stretches {
+        for xm in [a, b] {
+            let Some(&(_, zm, half)) = s.route.iter().find(|r| r.0 == xm) else {
+                continue;
+            };
+            // (Levelled to about the road's level; the mountain's own rock above is rough.)
+            let floor = half.div_euclid(2);
+            let r = 44;
+            let largest_site = s
+                .sites
+                .values()
+                // (What stands at the mouth, out in the open: not the rooms inside the mountain.)
+                .filter(|sg| {
+                    let dx = (sg.min.0 - xm).max(xm - sg.max.0).max(0);
+                    let dz = (sg.min.1 - zm).max(zm - sg.max.1).max(0);
+                    dx.max(dz) <= 16
+                })
+                .map(|sg| (sg.max.0 - sg.min.0 + 1) * (sg.max.1 - sg.min.1 + 1))
+                .max()
+                .unwrap_or(0)
+                .max(16);
+            let raised = |x: i32, z: i32| {
+                g.idx(x, z).is_some_and(|i| {
+                    g.v[i] > s.land.v[i]
+                        && s.road.v[i] == 0
+                        && s.water.v[i] == NO_WATER
+                        && !s.caves.cells.v[i].carved()
+                        && !in_site(x, z)
+                })
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            for z in zm - r..=zm + r {
+                for x in xm - r..=xm + r {
+                    if seen.contains(&(x, z)) || !raised(x, z) {
+                        continue;
+                    }
+                    let y = g.get(x, z).unwrap();
+                    if (y - floor).abs() > 3 {
+                        continue;
+                    }
+                    let mut patch = vec![(x, z)];
+                    seen.insert((x, z));
+                    let mut k = 0;
+                    while k < patch.len() && patch.len() < 10_000 {
+                        let (px, pz) = patch[k];
+                        k += 1;
+                        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                            let q = (px + dx, pz + dz);
+                            if (q.0 - xm).abs() <= r
+                                && (q.1 - zm).abs() <= r
+                                && !seen.contains(&q)
+                                && raised(q.0, q.1)
+                                && g.get(q.0, q.1) == Some(y)
+                            {
+                                seen.insert(q);
+                                patch.push(q);
+                            }
+                        }
+                    }
+                    assert!(
+                        patch.len() as i32 <= largest_site,
+                        "a raised level patch of {} columns at y {y} round the mouth at x {xm} \
+                         (from {x}, {z}); the largest site there covers {largest_site}",
+                        patch.len()
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn mouths_in_rock(o: &Out) {
     let s = o.terrain.shaped();
     let at = |x: i32| {
@@ -1197,20 +1516,27 @@ fn hills_stand_out(o: &Out, rise: i32) {
         v[v.len() / 2]
     };
     let mut seen = 0;
-    for (p, lo, hi) in o.forms.iter().filter(|f| f.0.ends_with("/hill")) {
+    for (p, cells) in &s.outlines {
+        // (Its top: the bounding box of its outline.)
+        let lo = (
+            cells.iter().map(|c| c.0).min().unwrap_or(0),
+            cells.iter().map(|c| c.1).min().unwrap_or(0),
+        );
+        let hi = (
+            cells.iter().map(|c| c.0).max().unwrap_or(0),
+            cells.iter().map(|c| c.1).max().unwrap_or(0),
+        );
         if hi.0 - lo.0 < 8 || hi.1 - lo.1 < 8 {
             continue;
         }
         seen += 1;
-        let mut top = Vec::new();
+        let top: Vec<i32> = cells.iter().filter_map(|&(x, z)| g.get(x, z)).collect();
         let mut ring = Vec::new();
         for z in lo.1 - 30..=hi.1 + 30 {
             for x in lo.0 - 30..=hi.0 + 30 {
                 let Some(i) = g.idx(x, z) else { continue };
                 let d = (lo.0 - x).max(x - hi.0).max(lo.1 - z).max(z - hi.1);
-                if d < 0 {
-                    top.push(g.v[i]);
-                } else if (15..30).contains(&d) && near(i) {
+                if (15..30).contains(&d) && near(i) {
                     ring.push(g.v[i]);
                 }
             }
@@ -1331,7 +1657,7 @@ fn a_climb_too_steep_is_an_error_saying_what_is_missing() {
 component tmap() {
     <map title="T">
         <area length={40}>
-            <hill rise={5} side="left"><chest/></hill>
+            <sea_stack height={8} side="left"><chest/></sea_stack>
             <sea_stack height={40} side="left"><chest/></sea_stack>
         </area>
     </map>
@@ -2132,6 +2458,54 @@ fn pct(v: &mut [i32]) -> String {
 
 fn report(o: &Out) {
     let s = o.terrain.shaped();
+    // `RML_PROBE=x0,z0,x1,z1`: grids of the surface, the land before the road and sites
+    // (`land`), and the near/far split, for finding what shapes a spot.
+    if let Ok(v) = std::env::var("RML_PROBE") {
+        let c: Vec<i32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        if let [x0, z0, x1, z1] = c[..] {
+            for (name, g) in [("surface", &s.surface), ("land", &s.land)] {
+                eprintln!("{name} x {x0}..{x1}");
+                for z in z0..=z1 {
+                    let row: Vec<String> = (x0..=x1)
+                        .map(|x| {
+                            g.get(x, z)
+                                .map_or("--".into(), |v| format!("{:2}", v % 100))
+                        })
+                        .collect();
+                    eprintln!("z {z:4}: {}", row.join(" "));
+                }
+            }
+            eprintln!("near(.) far(#) road(r) water(~)");
+            for z in z0..=z1 {
+                let row: String = (x0..=x1)
+                    .map(|x| match s.surface.idx(x, z) {
+                        None => ' ',
+                        Some(i) if s.road.v[i] == 1 => 'r',
+                        Some(i) if s.water.v[i] != NO_WATER => '~',
+                        Some(i) if s.strip.v[i] < s.band_start.v[i] => '.',
+                        Some(_) => '#',
+                    })
+                    .collect();
+                eprintln!("z {z:4}: {row}");
+            }
+        }
+    }
+    // `RML_NEAR=x,z`: the sites within 24 blocks of a column (finding what levels a spot).
+    if let Ok(v) = std::env::var("RML_NEAR") {
+        let c: Vec<i32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        if let [x, z] = c[..] {
+            for (p, sg) in &s.sites {
+                let dx = (sg.min.0 - x).max(x - sg.max.0).max(0);
+                let dz = (sg.min.1 - z).max(z - sg.max.1).max(0);
+                if dx.max(dz) <= 24 {
+                    eprintln!(
+                        "site {p}: {:?}..{:?} floor {} natural {}..{}",
+                        sg.min, sg.max, sg.floor_y, sg.natural_min, sg.natural_max
+                    );
+                }
+            }
+        }
+    }
     let g = &s.surface;
     let near = |i: usize| s.strip.v[i] < s.band_start.v[i];
     for a in &s.areas {
@@ -2161,21 +2535,45 @@ fn report(o: &Out) {
             }
         }
         eprintln!("area {}: near heights {}", a.path, pct(&mut play));
+        // How far the road departs from the land before it was laid, and the earth it moves
+        // (road and shoulders).
+        let mut dep = Vec::new();
+        for k in a.along.0..=a.along.1.min(s.route.len().saturating_sub(1)) {
+            let (x, z, hh) = s.route[k];
+            if let Some(l) = s.land.get(x, z) {
+                dep.push((hh / 2 - l).abs());
+            }
+        }
+        let mut earth = 0i64;
+        for z in a.min.1..=a.max.1 {
+            for x in a.min.0..=a.max.0 {
+                if let Some(i) = g.idx(x, z)
+                    && s.road.v[i] != 0
+                {
+                    earth += i64::from((g.v[i] - s.land.v[i]).abs());
+                }
+            }
+        }
+        eprintln!(
+            "  road vs land: {}; earthwork (road and shoulders) {earth} blocks",
+            pct(&mut dep)
+        );
         eprintln!(
             "  rise over 8 blocks (near, off road): {}; steepest at {:?}",
             pct(&mut slopes),
             worst.1
         );
     }
-    for (p, lo, hi) in o.forms.iter().filter(|f| f.0.ends_with("/hill")) {
-        let mut top = Vec::new();
-        for z in lo.1..=hi.1 {
-            for x in lo.0..=hi.0 {
-                if let Some(v) = g.get(x, z) {
-                    top.push(v);
-                }
-            }
-        }
+    for (p, cells) in &s.outlines {
+        let mut top: Vec<i32> = cells.iter().filter_map(|&(x, z)| g.get(x, z)).collect();
+        let lo = (
+            cells.iter().map(|c| c.0).min().unwrap_or(0),
+            cells.iter().map(|c| c.1).min().unwrap_or(0),
+        );
+        let hi = (
+            cells.iter().map(|c| c.0).max().unwrap_or(0),
+            cells.iter().map(|c| c.1).max().unwrap_or(0),
+        );
         let tops = pct(&mut top.clone());
         top.sort_unstable();
         let top_med = top.get(top.len() / 2).copied().unwrap_or(0);
@@ -2230,6 +2628,49 @@ fn report(o: &Out) {
             "building {p}: plinth {} cut {} (natural {lo}..{hi}, floor slab {slab}); ground against walls up to {against}",
             slab - lo,
             hi - slab
+        );
+    }
+    for (p, cells) in &s.outlines {
+        let (x0, x1) = (
+            cells.iter().map(|c| c.0).min(),
+            cells.iter().map(|c| c.0).max(),
+        );
+        let (z0, z1) = (
+            cells.iter().map(|c| c.1).min(),
+            cells.iter().map(|c| c.1).max(),
+        );
+        if let (Some(x0), Some(x1), Some(z0), Some(z1)) = (x0, x1, z0, z1) {
+            let rect = (x1 - x0 + 1) * (z1 - z0 + 1);
+            eprintln!(
+                "outline {p}: {} columns, its bounding rectangle {}x{} = {rect} ({}%)",
+                cells.len(),
+                x1 - x0 + 1,
+                z1 - z0 + 1,
+                100 * cells.len() as i32 / rect.max(1)
+            );
+        }
+    }
+    for a in &s.access {
+        let mut steep = 0;
+        let mut worst3 = 0;
+        for k in 1..a.len() {
+            steep = steep.max((a[k].2 - a[k - 1].2).abs());
+        }
+        for k in 3..a.len() {
+            worst3 = worst3.max((a[k].2 - a[k - 3].2).abs());
+        }
+        let (f, l) = (a[0], a[a.len() - 1]);
+        eprintln!(
+            "access road from ({}, {}) at y {} to ({}, {}) at y {}: {} points, steepest step {} half-blocks, most over 3 points {} half-blocks",
+            f.0,
+            f.1,
+            f.2 / 2,
+            l.0,
+            l.1,
+            l.2 / 2,
+            a.len(),
+            steep,
+            worst3
         );
     }
     let mut worst = 0;

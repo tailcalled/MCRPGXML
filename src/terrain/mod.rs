@@ -425,6 +425,10 @@ impl Ground for Terrain {
         true
     }
 
+    fn paints_roads(&self) -> bool {
+        true
+    }
+
     fn paint(
         &self,
         world: &mut World,

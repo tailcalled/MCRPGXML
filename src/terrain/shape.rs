@@ -190,6 +190,9 @@ pub struct Shaped {
     pub surface: Grid<i32>,
     /// The surface before sites were levelled.
     pub natural: Grid<i32>,
+    /// The land before the road was laid (for measuring how far the road departs from it
+    /// and how much earth it moves).
+    pub land: Grid<i32>,
     /// The top water block, or [`NO_WATER`].
     pub water: Grid<i32>,
     /// Where a river steps down: the top of the fall into this column (falling water above its
@@ -239,6 +242,11 @@ pub struct Shaped {
     pub mountain: Grid<bool>,
     /// How far along the route each column is (a route index; `RouteFrame::along`).
     pub along: Grid<f32>,
+    /// Access roads (terrain v7): their centre lines from the road to the far end (a
+    /// village's gate), with the surface in half blocks, as `route`.
+    pub access: Vec<Vec<(i32, i32, i32)>>,
+    /// Each hill's and mountain's top: the columns inside its outline.
+    pub outlines: BTreeMap<Path, Vec<(i32, i32)>>,
     pub seed: u64,
 }
 
@@ -658,6 +666,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     // A lake's water sits two below the road beside it: the road as the landforms want it
     // (hills included), worked out once they are measured.
     let mut lake_road: Option<Vec<(i32, i32, i32)>> = None;
+    let mut outlines: BTreeMap<Path, Vec<(i32, i32)>> = BTreeMap::new();
     for j in order {
         if forms[j].form == Form::Basin && lake_road.is_none() {
             let half1 = super::profile::profile(&sk.route, &forms, None)?;
@@ -678,6 +687,15 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             });
             forms[j].top = around.round() as i32 + rise;
             raise(&mut h, &mut tops, &forms[j], around, &base);
+            // Its top's outline (the columns inside it), for tests and reports.
+            let lf = &forms[j];
+            let mut cells = Vec::new();
+            for_near(&base, lf, lf.skirt, |_, x, z| {
+                if top_sd(lf, x, z) <= 0.0 {
+                    cells.push((x, z));
+                }
+            });
+            outlines.insert(lf.path.clone(), cells);
             continue;
         }
         let lf = &forms[j];
@@ -845,12 +863,48 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         .collect();
     let caves = super::cave::plan(&base, &sk.undergrounds, &rooms, &route, seed);
 
+    let land: Grid<i32> = Grid {
+        x0,
+        z0,
+        w,
+        d,
+        v: h.v.iter().map(|v| v.round() as i32).collect(),
+    };
     // --- The route, exactly.
     let mut road = base.like(0u8);
     let mut slab = base.like(false);
     lay_road(
-        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route, &under_k, None,
+        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route, &under_k, None, None,
     );
+    // --- Access roads (a hill's, up to its village's gate), on the land as it is now.
+    let access = access_routes(&sk.access, &h, &route, &dr, &near, seed);
+    let access_frames: Vec<(Grid<f32>, Grid<i32>)> = access
+        .iter()
+        .map(|a| {
+            let mut labels = base.like(-1i32);
+            for (k, &(x, z, _)) in a.iter().enumerate() {
+                labels.set(x, z, k as i32);
+            }
+            grid::distance_labelled(&labels)
+        })
+        .collect();
+    let main_road = road.clone();
+    for (a, (da, na)) in access.iter().zip(&access_frames) {
+        let flat = vec![false; a.len()];
+        lay_road(
+            &mut h,
+            &mut road,
+            &mut slab,
+            &mut deck,
+            &channel,
+            da,
+            na,
+            a,
+            &flat,
+            None,
+            Some(&main_road),
+        );
+    }
 
     // --- Sites: each gets a level that disturbs least, blended in softly.
     let mut hi: Grid<i32> = Grid {
@@ -916,7 +970,24 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         &route,
         &under_k,
         Some(&occupied),
+        None,
     );
+    for (a, (da, na)) in access.iter().zip(&access_frames) {
+        let flat = vec![false; a.len()];
+        lay_road(
+            &mut h,
+            &mut road,
+            &mut slab,
+            &mut deck,
+            &channel,
+            da,
+            na,
+            a,
+            &flat,
+            Some(&occupied),
+            Some(&main_road),
+        );
+    }
     for (i, v) in hi.v.iter_mut().enumerate() {
         *v = h.v[i].round() as i32;
     }
@@ -1043,6 +1114,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     Ok(Shaped {
         surface: hi,
         natural,
+        land,
         water,
         fall,
         water_kind,
@@ -1066,6 +1138,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         route,
         mountain,
         along: rf.along,
+        access,
+        outlines,
         seed,
     })
 }
@@ -1707,6 +1781,35 @@ fn rect_sd(lf: &Landform, x: i32, z: i32) -> f32 {
     outside + qx.max(qz).min(0.0) - r
 }
 
+/// A hill's or a mountain's outline (signed distance, negative inside): shaped from what
+/// stands on it (`features::outline`), else its footprint rounded (with a skirt, much
+/// rounder: a hill of a `size` is an oval, not a rounded box); broken by noise at two scales
+/// so no stretch of its edge is straight.
+fn top_sd(lf: &Landform, x: i32, z: i32) -> f32 {
+    if lf.wraps_area {
+        return rect_sd(lf, x, z) + wobble(lf, x, z, 4.0);
+    }
+    if lf.skirt == 0 {
+        return rect_sd(lf, x, z) + wobble(lf, x, z, 2.5);
+    }
+    let base = match &lf.outline {
+        Some(g) => g.get(x, z).unwrap_or_else(|| rect_sd(lf, x, z)),
+        None => {
+            let (fx, fz) = (x as f32, z as f32);
+            let (cx, cz) = lf.centre();
+            let (ax, az) = (
+                (lf.max.0 - lf.min.0) as f32 / 2.0 + 0.5,
+                (lf.max.1 - lf.min.1) as f32 / 2.0 + 0.5,
+            );
+            // A superellipse between an oval and a box (exponent 3).
+            let (ex, ez) = (((fx - cx) / ax).abs(), ((fz - cz) / az).abs());
+            let r = (ex * ex * ex + ez * ez * ez).cbrt();
+            (r - 1.0) * ax.min(az)
+        }
+    };
+    base + wobble(lf, x, z, 2.5) + 1.2 * noise::fbm(lf.key ^ 31, x as f32, z as f32, 6.0, 2)
+}
+
 /// A pillar's outline: a rounded blob broken by noise into bays, buttresses and spurs at two
 /// scales (so no side is straight and no two stacks alike), leaning outward so the footprint's
 /// middle is always on top.
@@ -1756,6 +1859,8 @@ fn wobble(lf: &Landform, x: i32, z: i32, amp: f32) -> f32 {
 fn raise(h: &mut Grid<f32>, tops: &mut Grid<f32>, lf: &Landform, around: f32, base: &Grid<f32>) {
     let rise = (lf.top as f32 - around.min(lf.top as f32)).max(0.0);
     let reach = match lf.form {
+        // Inside the room layout left for it (terrain v7), less the outline's wobble.
+        Form::Plateau | Form::Peak if lf.skirt > 0 => (lf.skirt as f32 - 2.0).max(3.0),
         Form::Plateau => (2.4 * rise).clamp(8.0, 40.0),
         Form::Peak => (1.6 * rise + 6.0).clamp(10.0, 70.0),
         _ => 10.0,
@@ -1764,7 +1869,7 @@ fn raise(h: &mut Grid<f32>, tops: &mut Grid<f32>, lf: &Landform, around: f32, ba
         let sd = if lf.form == Form::Pillar {
             pillar_sd(lf, x, z)
         } else {
-            rect_sd(lf, x, z) + wobble(lf, x, z, if lf.wraps_area { 4.0 } else { 2.5 })
+            top_sd(lf, x, z)
         };
         let t = (sd / reach).clamp(0.0, 1.0);
         let (fx, fz) = (x as f32, z as f32);
@@ -1782,7 +1887,9 @@ fn raise(h: &mut Grid<f32>, tops: &mut Grid<f32>, lf: &Landform, around: f32, ba
         let top = match lf.form {
             Form::Plateau if sd < 0.0 => {
                 let small = ((lf.max.0 - lf.min.0).min(lf.max.1 - lf.min.1) as f32).max(1.0);
-                let swell = (0.06 * small).min(4.0) * smoothstep(0.0, small / 2.0, -sd);
+                // (Less on a hill fitted into its skirt: the swell steepens the slope.)
+                let most = if lf.skirt > 0 { 2.0 } else { 4.0 };
+                let swell = (0.06 * small).min(most) * smoothstep(0.0, small / 2.0, -sd);
                 let roll = 1.3 * noise::fbm(lf.key ^ 3, fx, fz, 22.0, 2);
                 lf.top as f32 + swell + roll * smoothstep(0.0, 6.0, -sd)
             }
@@ -2253,10 +2360,15 @@ fn lay_road(
     route: &[(i32, i32, i32)],
     under: &[bool],
     keep: Option<&Grid<bool>>,
+    other: Option<&Grid<u8>>,
 ) {
     for i in 0..h.v.len() {
         let k = near.v[i];
         let dist = dr.v[i];
+        // (An access road leaves the main road's own columns alone.)
+        if other.is_some_and(|o| o.v[i] == 1) {
+            continue;
+        }
         // Inside a mountain the road runs in its tunnel (`cave`), not on the land.
         if k < 0 || dist > ROAD_HALF + 1.0 + SHOULDER_MAX || under[k as usize] {
             continue;
@@ -2283,11 +2395,124 @@ fn lay_road(
         } else if keep.is_some_and(|g| g.v[i]) {
             // (Laid again after the sites: their footprints keep their level.)
         } else {
-            let wide = (1.5 * (h.v[i] - surf).abs()).clamp(SHOULDER, SHOULDER_MAX);
+            // An access road (laid beside `other`, the main road) climbs across a hillside:
+            // its cutting's banks lie back further (a sunken lane, not a gully).
+            let per = if other.is_some() { 2.6 } else { 1.5 };
+            let wide = (per * (h.v[i] - surf).abs()).clamp(
+                SHOULDER,
+                SHOULDER_MAX + 4.0 * f32::from(u8::from(other.is_some())),
+            );
             let t = smoothstep(ROAD_HALF + 1.0, ROAD_HALF + 1.0 + wide, dist);
             h.v[i] = lerp(surf, h.v[i], t);
         }
     }
+}
+
+/// The access roads' centre lines with their surfaces (terrain v7): each from its cell
+/// nearest the road along its cells to the far end (a village's gate), graded under the
+/// road's slope limit ([`super::profile::grade`]) between the road's level where it leaves
+/// it and the land's at its far end, following the land between (cutting into a hillside,
+/// banked up below).
+fn access_routes(
+    access: &[Vec<(i32, i32)>],
+    h: &Grid<f32>,
+    route: &[(i32, i32, i32)],
+    dr: &Grid<f32>,
+    near: &Grid<i32>,
+    _seed: u64,
+) -> Vec<Vec<(i32, i32, i32)>> {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    let mut out = Vec::new();
+    for cells in access {
+        let set: BTreeSet<(i32, i32)> = cells
+            .iter()
+            .copied()
+            .filter(|&(x, z)| h.idx(x, z).is_some())
+            .collect();
+        let dist_of = |c: &(i32, i32)| dr.get(c.0, c.1).unwrap_or(f32::MAX);
+        let Some(&start) = set
+            .iter()
+            .min_by(|a, b| dist_of(a).total_cmp(&dist_of(b)).then(a.cmp(b)))
+        else {
+            continue;
+        };
+        // The longest of the shortest ways through the cells from the road (4-connected).
+        let mut prev: BTreeMap<(i32, i32), (i32, i32)> = BTreeMap::new();
+        let mut steps: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+        steps.insert(start, 0);
+        let mut queue = VecDeque::from([start]);
+        while let Some(c) = queue.pop_front() {
+            let n = steps[&c];
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let q = (c.0 + dx, c.1 + dz);
+                if set.contains(&q) && !steps.contains_key(&q) {
+                    steps.insert(q, n + 1);
+                    prev.insert(q, c);
+                    queue.push_back(q);
+                }
+            }
+        }
+        let Some((&end, _)) = steps.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))) else {
+            continue;
+        };
+        let mut line = vec![end];
+        let mut c = end;
+        for _ in 0..set.len() {
+            match prev.get(&c) {
+                Some(&p) => {
+                    line.push(p);
+                    c = p;
+                }
+                None => break,
+            }
+        }
+        line.reverse();
+        if line.len() < 2 {
+            continue;
+        }
+        // On the road it is the road's level; at its far end the land's; between, the land
+        // along it (averaged a little across).
+        let on_road = |&(x, z): &(i32, i32)| dr.get(x, z).is_some_and(|d| d <= ROAD_HALF + 0.5);
+        let road_level = |&(x, z): &(i32, i32)| {
+            near.get(x, z)
+                .filter(|&k| k >= 0)
+                .map_or(LAND as f32, |k| route[k as usize].2.div_euclid(2) as f32)
+        };
+        let n = line.len();
+        let wish: Vec<f32> = line
+            .iter()
+            .map(|c| {
+                if on_road(c) {
+                    road_level(c)
+                } else {
+                    h.get(c.0, c.1).unwrap_or(LAND as f32)
+                }
+            })
+            .collect();
+        let mut wish = smooth_line(&wish, 2);
+        let mut fixed = vec![false; n];
+        for (i, c) in line.iter().enumerate() {
+            if on_road(c) {
+                fixed[i] = true;
+                wish[i] = road_level(c);
+            }
+        }
+        fixed[n - 1] = true;
+        wish[n - 1] = h.get(end.0, end.1).unwrap_or(LAND as f32).round();
+        // Where it leaves the road (the cells beside the road are off its centre line).
+        if !fixed[0] {
+            fixed[0] = true;
+            wish[0] = road_level(&line[0]);
+        }
+        let half = super::profile::grade(&wish, &fixed);
+        out.push(
+            line.iter()
+                .zip(&half)
+                .map(|(&(x, z), &hh)| (x, z, hh))
+                .collect(),
+        );
+    }
+    out
 }
 
 /// Whether the ground under a prop or stand-in is only eased toward its level, not levelled:

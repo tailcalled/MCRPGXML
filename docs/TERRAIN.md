@@ -1,4 +1,4 @@
-# Terrain (v6)
+# Terrain (v7)
 
 `src/terrain/` turns a laid-out map into a landscape: hills, a marsh, a coast, a river, the
 valley the road runs along, and mountains, forest or open sea beyond it. The design and its
@@ -87,6 +87,52 @@ staircases, an abrupt meadow edge, like a quarry). Now:
   stand-in beside the road is eased toward its level, not levelled flat; std's `islet` rises 2
   by default (it now means 2 above the marsh, not above ordinary land).
 
+v7 (the user's review of v6, the "Terrain v7" items):
+- **The road keeps to the land beside a hill.** Only a landform the road *crosses* sets its
+  level (`profile::crossed`: route points inside the hill's or mountain's top, or the
+  landform holds the road's area); v6 ran the road at the top of every hill or mountain
+  beside it, pulling a strip of land up to Emberwick's hilltop with a hole between hill and
+  road. The road now follows the natural land under the slope limit and cuts or fills only
+  where it must. A sea stack still holds the road at its top abreast of it (its bridge leaves
+  from there; see Limits). Measured (`terrain_report`, seed 42; "road vs land" is the road's
+  level against the land before the road, along each area; earthwork is the sum of
+  |surface − land| over road and shoulder columns): Emberwick max 6, p90 6 → max 0, p90 0,
+  earthwork 3357 → 524 blocks; `examples/slope` max 4 → 0, 1980 → 0; `examples/landforms`'
+  woods before the mountain max 14 → 0 (7189 → 0) and the mountain's own area max 13 → 7,
+  p90 12 → 4 (8530 → 1085).
+- **Access roads.** A village (a cluster) on a hill is reached by an access road from the road
+  to its gate: layout runs it from the cluster's entrance down the hill's front skirt
+  (`layout::landform::access_road`, slanting across the slope when going straight down
+  would need more than a block of climb per 3 of road, with a third to spare) and the area
+  joins it to its road (`route::join_access_roads`, a `Paving` marked `access`). The terrain
+  lays it as a road after the main road (`shape::access_routes`): its centre line from the
+  road to its far end, graded under the road's slope rules (`profile::grade`: exactly the
+  road's level where it leaves the road and the land's at the gate, the land between, cutting
+  bumps and filling dips by halves, a bottom slab on the row below each step), 3 wide in the
+  area's `palette.path`, its shoulders easing into the hillside over wider banks than the
+  main road's (a sunken lane, not a gully). The gate stands on it at its level.
+  Emberwick's climbs from y 65 to y 75 over 50 cells, never more than a half block from one
+  cell to the next nor a block in any 3.
+- **Skirts.** A hill's or a mountain's slope takes room beyond its top (`features::skirt`:
+  2.4 blocks per block of rise for a hill, 1.6 × rise + 6 for a mountain), and layout makes
+  that room part of its footprint, so a sibling (the arrival, the thicket) never stands on its
+  flank by accident; the terrain fits the slope inside it. A child placed there on purpose
+  says `at="slope"` (a spot hills and mountains offer, docs/LAYOUT.md "Named spots"): it
+  stands in the skirt, halfway down, facing downhill, on the natural slope with its own small
+  local levelling like any site (`examples/slope`: three houses and trees on a hill's flank).
+- **Hill shapes.** A hill's or a mountain's top is shaped from what stands on it
+  (`features::outline`): the union of its contents' footprints (their leaves, a village's
+  streets and palisade) grown by 2.5 blocks and smoothed by a closing of radius 5, with a
+  noisy edge at two scales; a hill with nothing on its top is a superellipse of its `size`
+  (between an oval and a box), not a rounded rectangle. Layout keeps rectangles. Emberwick's
+  top covers 67% of its bounding rectangle (v6: the rectangle).
+- **The flat shelf at the Underdelve's exit** (play-test of v6: south of the exit mouth, its
+  south-east corner at (542, 87) with seed 42): not the mouth's forecourt (its footprint is
+  6 × 11 and levelled only there) but the rock face round the mouth (`cave::mouth_faces`),
+  which faded toward the road's level and so raised every lower column within 36 blocks of
+  the mouth to it (a level shelf of land at y 65 over the low shore, and another north of
+  the mouth). It now fades toward the land as it is. Test `no_flats_at_mouths`.
+
 Underground (the first local 3D pass): an `<area underground>` runs its road through a **tunnel
 inside a mountain**, with carved rooms for what stands along it and side passages to the areas
 inside it; the mountain is raised over it so you can't see the dungeon from outside (section
@@ -126,7 +172,9 @@ the forms by those names, `terrain::features::Form`).
 The route itself is the fourth curve (below). How each is laid out (`src/layout/landform.rs`):
 
 - **with children** it's measured like a packed container plus 2 blocks of top all round
-  (at least its `size`), and laid out beside the road like any site;
+  (at least its `size`), plus, for a hill or a mountain, its **skirt** all round (v7: the
+  room its slope takes; children `at="slope"` stand in it), and laid out beside the road
+  like any site; a childless hill or mountain is its `size` plus its skirt;
 - **around an area** it's a pure wrapper: the map lays the area out as usual, and the landform
   shapes the whole area (`<marsh><area>`, `<shore sea="right"><area>`);
 - **childless** `shore`, `marsh` and `ridge` take no space and shape the area they're written in;
@@ -137,7 +185,7 @@ The route itself is the fourth curve (below). How each is laid out (`src/layout/
 lake), `pool` (a small deep lake), `beach` (a dry hollow just above the water line) and
 `causeway(length, surface, broken)` (shallows on the road holding a raised stone embankment the
 road crosses on, its edges broken here and there; what's inside is anchored along it).
-`examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v3/`; v3 and v4 side by side: `out/terrain-v4/`; v4 and v5: `out/terrain-v5/`; v5 and v6: `out/terrain-v6/`). `examples/slope/map.rml` puts houses on a hill's flank on purpose (ground contact on a slope).
+`examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v3/`; v3 and v4 side by side: `out/terrain-v4/`; v4 and v5: `out/terrain-v5/`; v5 and v6: `out/terrain-v6/`). `examples/slope/map.rml` puts houses on a hill's flank on purpose (`at="slope"`; ground contact on a slope). v6 and v7 side by side: `out/terrain-v7/`.
 
 **Ambience** comes from inherited properties of the areas: `biome`, `roughness` (0 smooth to 1
 rugged, default 0.3), `edge` (`forest`, `cliffs` or `sea`, default `forest`; set per area, e.g.
@@ -157,7 +205,9 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    landforms, placeholders, groups and spread-out layouts (`scatter`, `grid`, `cluster`) split
    into their children; anything else (a leaf, a component with packed children, a building)
    stands as one piece.
-2. **Route profile** (`profile.rs`, the proposal's option b). (v6: first from the landforms
+2. **Route profile** (`profile.rs`, the proposal's option b). (v7: a hill or a mountain
+   beside the road asks nothing of it; only one the road crosses does, `profile::crossed`.)
+   (v6: first from the landforms
    that hold the road at a water level only, for the base land; the hills', mountains' and
    sea stacks' requirements join once the hills are measured, step 5.) A plateau, peak or pillar beside the
    road is a *hard* requirement: along the stretch of road beside it, the road runs at its top.
@@ -202,7 +252,9 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    (v6: marshes, shallows, sea stacks and ridges first; then hills and mountains in tree order,
    each measuring the median of a ring of near land round its footprint and rising from there,
    never lowering what is higher; then the lakes, two below the road the landforms want):
-   plateaus a smoothstep skirt (reach 2.4 × its rise) and a top that swells gently toward the
+   plateaus a smoothstep skirt (reach 2.4 × its rise; v7: fitted into the room layout left,
+   less 2 for the edge's wobble; its outline shaped from what stands on it) and a top that
+   swells gently toward the
    middle and rolls a little (not a table), peaks a concave one, pillars a broken superellipse
    outline with mostly sheer faces, ledges and a crumbling rim,
    ridges a crest line, basins an oval bowl with a rim, wetlands pools from noise. Outlines are
@@ -607,7 +659,9 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
 - Rivers are cascades of still pools with falls between them (see Water), not long sloped
   flowing runs; they always cross the road north-south, and end in the scenery (spring and
   sink) unless they reach the sea.
-- The road still runs at a stack's top along its whole stretch (a headland); a causeway at low
+- The road still runs at a stack's top along its whole stretch (a headland: Gull's Tooth's road
+  departs up to 7 from the land there); v7's rule (only what the road crosses sets its level)
+  would need a bridge that climbs; a causeway at low
   tide isn't modelled. The bridge goes straight out from the stack's middle, wherever the
   lighthouse's door is.
 - Turns: an underground area's road runs east (a turn inside one, or one leaving it heading
@@ -628,10 +682,9 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
    mountains with a broken foot, so `mountains` might be the better name).
 2. (Answered in v6: a hill's and a mountain's heights are measured from the base land round
    them, in fixed passes; a sea stack's and a marsh's stay above the sea.)
-3. **The road must reach every carrying landform's top along its whole stretch.** A village on a
-   hill then has the road running along the hilltop beside it. Alternative: only the landform's
-   entrance (one point) must be reached, and a short path climbs from the road. Needs a notion
-   of entrances.
+3. (Answered in v7: a hill or a mountain beside the road sets nothing; a village on one is
+   reached by an access road from the road to its gate. The sea stack keeps the old rule,
+   question 4.)
 4. **Sea stacks** now stand apart with a bridge (above); the road still runs at their top beside
    them. Only the bridge's start (one point) needs the stack's height (question 3).
 5. **Fill under a footprint** (answered in v4 for buildings, v6: they dig in; in v5 for builds

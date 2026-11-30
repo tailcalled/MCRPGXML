@@ -1,8 +1,11 @@
 //! The route's height profile, derived from the landforms along it (the proposal's option b).
 //!
-//! Layout placed the route in 2D. Each landform beside the road that carries it (a plateau,
-//! peak or pillar: the village on the hill, the lighthouse on the stack) is a **hard**
-//! requirement: along the stretch of road beside it, the road runs at its top. Landforms that
+//! Layout placed the route in 2D. Each landform the road runs over (a hill or a mountain it
+//! crosses, shallows) or that stands beside it with a bridge (a sea stack) is a **hard**
+//! requirement: along that stretch the road runs at its top. A hill or a mountain *beside*
+//! the road sets nothing (terrain v7: the road kept to the top of Emberwick's hill beside it,
+//! pulling a strip of land up with a hole between hill and road); what stands on it is
+//! reached by its slope or an access road. Landforms that
 //! hold a whole area at a water level (a wetland, a shore) are **soft**: the road keeps to
 //! their level where it can, and leaves it where it must climb to a hard one. Elsewhere the
 //! road eases between them.
@@ -51,6 +54,15 @@ pub fn profile(
     let index = |k: usize| k.min(n - 1);
     let mut needs: Vec<Need> = Vec::new();
     for lf in landforms {
+        // A hill or a mountain beside the road (not holding its area) asks nothing of it
+        // unless the road crosses its top.
+        let along = match lf.form {
+            Form::Plateau | Form::Peak if !lf.wraps_area => match crossed(route, lf) {
+                Some(r) => r,
+                None => continue,
+            },
+            _ => lf.along,
+        };
         let (hard, level) = match lf.form {
             f if f.carries_road() => (true, lf.top as f32),
             Form::Wetland if lf.wraps_area => (false, lf.top as f32),
@@ -60,8 +72,8 @@ pub fn profile(
         // (Shallows hold the road low only on what they carry, not their margin: their
         // stretch, `along`, is abreast of that.)
         needs.push(Need {
-            from: index(lf.along.0),
-            to: index(lf.along.1),
+            from: index(along.0),
+            to: index(along.1),
             level,
             hard,
             form: lf.form,
@@ -194,6 +206,72 @@ pub fn profile(
         .collect())
 }
 
+/// An access road's surface per point, in half blocks as [`profile`] gives it (odd: a bottom
+/// slab on the step's lower row): it follows `wish` (the land along it) under the road's
+/// slope limit, cutting bumps and filling dips by halves, exactly at the `fixed` points (its
+/// junction with the road and the gate). Where its ends are too close for their difference
+/// in height it climbs as steeply as whole steps allow, a block per block at most.
+pub fn grade(wish: &[f32], fixed: &[bool]) -> Vec<i32> {
+    let n = wish.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let g = 1.0 / RUN as f32;
+    let (lower, upper) = envelope(wish, fixed, g);
+    let clamped: Vec<f32> = wish
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            if lower[i] > upper[i] {
+                // Too short for the climb: halfway between the bounds.
+                (lower[i] + upper[i]) / 2.0
+            } else {
+                v.clamp(lower[i], upper[i])
+            }
+        })
+        .collect();
+    let below = lipschitz_below(&clamped, g);
+    let above = lipschitz_above(&clamped, g);
+    let mut v: Vec<f32> = below
+        .iter()
+        .zip(&above)
+        .map(|(a, b)| (a + b) / 2.0)
+        .collect();
+    for i in 0..n {
+        if fixed[i] {
+            v[i] = wish[i];
+        }
+    }
+    let mut y: Vec<i32> = v.iter().map(|v| v.round() as i32).collect();
+    // Neighbours differ by a block at most, walking in from both ends.
+    for i in 1..n {
+        if !fixed[i] {
+            y[i] = y[i].clamp(y[i - 1] - 1, y[i - 1] + 1);
+        }
+    }
+    for i in (0..n - 1).rev() {
+        if !fixed[i] {
+            y[i] = y[i].clamp(y[i + 1] - 1, y[i + 1] + 1);
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let step = (i + 1 < n && y[i + 1] > y[i]) || (i > 0 && y[i - 1] > y[i]);
+            2 * y[i] + i32::from(step)
+        })
+        .collect()
+}
+
+/// The stretch of route over a landform's top (its footprint), if the road crosses it.
+pub fn crossed(route: &[(i32, i32)], lf: &Landform) -> Option<(usize, usize)> {
+    let inside = |&(x, z): &(i32, i32)| {
+        (lf.min.0..=lf.max.0).contains(&x) && (lf.min.1..=lf.max.1).contains(&z)
+    };
+    let first = route.iter().position(inside)?;
+    let last = route.iter().rposition(inside)?;
+    Some((first, last))
+}
+
 fn describe(f: Form) -> &'static str {
     match f {
         Form::Plateau => "hill",
@@ -315,8 +393,9 @@ mod tests {
                 start: 0,
                 end: 0,
             },
-            min: (x0, 0),
-            max: (x1, 5),
+            // Across the road (z = 10), so the road crosses it.
+            min: (x0, 8),
+            max: (x1, 12),
             wraps_area: matches!(form, Form::Wetland | Form::Sea),
             top,
             depth: 3,
@@ -326,6 +405,8 @@ mod tests {
             key: 0,
             // The test routes run east from x = 0, one point per x.
             along: (x0.max(0) as usize, x1.max(0) as usize),
+            skirt: 0,
+            outline: None,
         }
     }
 
@@ -392,6 +473,22 @@ mod tests {
             "{:?}",
             e[0].notes
         );
+    }
+
+    /// Terrain v7: a hill beside the road (its top clear of the route) sets nothing: the
+    /// road stays on ordinary land past it.
+    #[test]
+    fn a_hill_beside_the_road_sets_no_level() {
+        let r = route(200);
+        let mut hill = lf(Form::Plateau, 100, 130, 75);
+        hill.min.1 = 14;
+        hill.max.1 = 30;
+        let p = profile(&r, std::slice::from_ref(&hill), None).unwrap();
+        assert!(p.iter().all(|&h| h == 2 * LAND), "{p:?}");
+        // Crossing it, the road runs at its top.
+        hill.min.1 = 0;
+        let p = profile(&r, &[hill], None).unwrap();
+        assert_eq!(p[110], 150);
     }
 
     #[test]

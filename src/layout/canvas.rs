@@ -284,6 +284,7 @@ impl<'t> Canvas<'t> {
             streets,
             enclosure: pv.enclosure,
             ring: Vec::new(),
+            access: pv.access,
         }));
         item.size.w = size.0;
         item.size.d = size.1;

@@ -67,6 +67,14 @@ pub trait Ground {
         false
     }
 
+    /// Whether [`Ground::paint`] lays access roads (a [`Paving`] marked `access`) itself, as
+    /// roads; realize then leaves them alone.
+    ///
+    /// [`Paving`]: crate::structure::paving::Paving
+    fn paints_roads(&self) -> bool {
+        false
+    }
+
     /// Paints the ground over `area` (x/z; y ignored) and each road (centre points, one per
     /// step along it, at stand level), `half_width` blocks to each side of the centre.
     fn paint(

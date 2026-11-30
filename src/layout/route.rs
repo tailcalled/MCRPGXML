@@ -650,6 +650,7 @@ fn leg<'t>(
         });
     }
     join_side_paths(m, &mut kids, &road_at, (len, width));
+    join_access_roads(&mut kids, &road_at, (len, width));
     marks::place(
         m,
         inst,
@@ -934,6 +935,7 @@ fn join_side_paths<'t>(
                     streets,
                     enclosure: crate::structure::paving::Enclosure::None,
                     ring: Vec::new(),
+                    access: false,
                 })),
                 size: Size3 {
                     w: len,
@@ -954,6 +956,112 @@ fn join_side_paths<'t>(
         });
     }
     kids.extend(pavings);
+}
+
+/// Joins the access roads among an area's children (a hill's, from its village's gate down
+/// its front skirt: `landform::items`) to its road: each is taken out of its landform, carried
+/// on from its lower end straight across to the road, and laid in the area as one
+/// [`Paving`](crate::structure::paving::Paving) marked `access` (the terrain lays it as a road).
+fn join_access_roads<'t>(
+    kids: &mut Vec<Kid<'t>>,
+    road_at: &dyn Fn(i32) -> i32,
+    (len, width): (i32, i32),
+) {
+    /// Takes the access pavings out of `item` (at `o` in the area's frame): their cells in
+    /// the area's frame and the landform they belong to.
+    fn take<'t>(
+        item: &mut Item<'t>,
+        o: (i32, i32),
+        out: &mut Vec<(Vec<(i32, i32)>, &'t Instance)>,
+        depth: usize,
+    ) {
+        if depth > 64 {
+            return;
+        }
+        let mut keep = Vec::with_capacity(item.kids.len());
+        for mut k in std::mem::take(&mut item.kids) {
+            if let Thing::Paving(pv) = &k.item.thing
+                && pv.access
+            {
+                let (w0, d0) = pv.size;
+                let cells = pv
+                    .streets
+                    .iter()
+                    .map(|&(x, z)| {
+                        let (cx, cz) = k.item.turn.cell(x, z, w0, d0);
+                        (o.0 + k.dx + cx, o.1 + k.dz + cz)
+                    })
+                    .collect();
+                out.push((cells, k.item.inst));
+                continue;
+            }
+            take(&mut k.item, (o.0 + k.dx, o.1 + k.dz), out, depth + 1);
+            keep.push(k);
+        }
+        item.kids = keep;
+    }
+    let mut found = Vec::new();
+    for k in kids.iter_mut() {
+        // (Not into nested areas: a side path joins its own.)
+        if k.item.thing == Thing::Area {
+            continue;
+        }
+        take(&mut k.item, (k.dx, k.dz), &mut found, 0);
+    }
+    for (mut cells, inst) in found {
+        // From the end nearest the road straight across to it.
+        let Some(&(sx, sz)) = cells
+            .iter()
+            .min_by_key(|&&(x, z)| ((z - road_at(x)).abs(), x, z))
+        else {
+            continue;
+        };
+        let rz = road_at(sx);
+        let dir = (rz - sz).signum();
+        let mut z = sz + dir;
+        for _ in 0..width.max(1) {
+            if (z - rz).abs() < ROAD_HALF || dir == 0 {
+                break;
+            }
+            cells.push((sx, z));
+            z += dir;
+        }
+        cells.push((sx, rz));
+        cells.retain(|&(x, z)| (0..len).contains(&x) && (0..width).contains(&z));
+        cells.sort_unstable();
+        cells.dedup();
+        kids.push(Kid {
+            dx: 0,
+            dy: 0,
+            dz: 0,
+            item: Item {
+                inst,
+                path: inst.path.child("access"),
+                thing: Thing::Paving(std::rc::Rc::new(crate::structure::paving::Paving {
+                    size: (len, width),
+                    streets: cells,
+                    enclosure: crate::structure::paving::Enclosure::None,
+                    ring: Vec::new(),
+                    access: true,
+                })),
+                size: Size3 {
+                    w: len,
+                    h: 3,
+                    d: width,
+                },
+                y0: -1,
+                kids: Vec::new(),
+                road_z: None,
+                road: Vec::new(),
+                reach: Vec::new(),
+                stand_in: false,
+                turn: Turn::NONE,
+                loose: false,
+                at_owner: None,
+                defaults: Vec::new(),
+            },
+        });
+    }
 }
 
 /// The side path an item is (looking through wrappers): its `<area>` instance.
