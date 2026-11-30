@@ -2093,58 +2093,33 @@ component m(k: int = 2) {
 }
 
 #[test]
-fn a_reactive_if_inside_something_written_once_is_an_error() {
-    // Each case: markup inside an area of a map with `state lit: bool`, and what the error
-    // says. Docs: SCRIPT.md, "Where reactive `{% if %}` works".
+fn a_runtime_value_where_the_place_cant_change_is_an_error() {
+    // Each case: markup inside an area of a map with `state lit: bool` and `state n: int`,
+    // and what the error says. Docs: SCRIPT.md, "Where reactive `{% if %}` works"; the sinks
+    // are in `check::places`.
     let t = r#"<text>{% if lit %}"A"{% else %}"B"{% endif %}</text>"#;
+    let trade = r#"<trade><emerald slot="cost"/><bread slot="result"/></trade>"#;
     let cases: Vec<(String, &[&str])> = vec![
         (
-            r#"<zombie ai={false}>{% if lit %}<drop share="one"><emerald/></drop>{% endif %}</zombie>"#.into(),
+            format!("<villager ai={{false}}>{{% if lit %}}{trade}{{% endif %}}</villager>"),
             &[
-                "this `{% if %}` reads the state `lit`, which changes at runtime, but it is inside an entity",
-                "fixed when it is made",
+                "`<trade>` can't change once the villager's offers are made; this value depends on runtime state: the state `lit`",
                 "put the `{% if %}` around the whole entity",
             ],
         ),
         (
-            r#"<villager ai={false}>{% if lit %}<trade><emerald slot="cost"/><bread slot="result"/></trade>{% endif %}</villager>"#.into(),
-            &["inside an entity"],
+            "<villager ai={false} health={n}/>".into(),
+            &[
+                "`<villager>`'s `health` can't change once the entity is made",
+                "the state `n`",
+            ],
         ),
         (
-            r#"<chest>{% if lit %}<emerald/>{% endif %}</chest>"#.into(),
-            &["inside a container", "put the `{% if %}` around the whole container"],
-        ),
-        (
-            r#"<chest><emerald name="x">{% if lit %}<lore>"a"</lore>{% endif %}</emerald></chest>"#.into(),
-            &["inside an item", "a stack in an inventory never changes"],
-        ),
-        (
-            r#"<chest><written_book title="t"><page>{% if lit %}"a"{% endif %}</page></written_book></chest>"#.into(),
-            &["inside an item"],
-        ),
-        (
-            r#"<pickup>{% if lit %}<emerald/>{% endif %}</pickup>"#.into(),
-            &["inside a `<pickup>`", "`on:pickup` handler"],
-        ),
-        (
-            r#"<spawner>{% if lit %}<zombie/>{% endif %}</spawner>"#.into(),
-            &["inside a `<spawner>`", "around the whole spawner"],
-        ),
-        (
-            format!("<chest><emerald name={{{t}}}/></chest>"),
-            &["an item's name can't choose by runtime state: this reads the state `lit`"],
-        ),
-        (
-            format!("<chest><emerald name=\"x\"><lore>{t}</lore></emerald></chest>"),
-            &["a lore line can't choose by runtime state"],
-        ),
-        (
-            format!("<chest><written_book title=\"t\"><page>{t}</page></written_book></chest>"),
-            &["a book page can't choose by runtime state"],
-        ),
-        (
-            format!("<villager ai={{false}} name={{{t}}}/>"),
-            &["an entity's name can't choose by runtime state", "e.show_name"],
+            "<chest locked={lit}/>".into(),
+            &[
+                "`<chest>`'s `locked` can't change once the map is built",
+                "around the block",
+            ],
         ),
         (
             "{% for i in 0..n %}<stone/>{% endfor %}".into(),
@@ -2159,7 +2134,8 @@ fn a_reactive_if_inside_something_written_once_is_an_error() {
             needles,
         );
     }
-    // In runtime code: a `{% for %}` over state in `<text>`, and an item element given.
+    // In runtime code: a `{% for %}` over state in `<text>`, and item elements given (an
+    // item stack is made once).
     one_error(
         r#"component m() { <map title="m"/> state n: int = 2; fn f() { party.say(<text>{% for i in 0..n %}"x"{% endfor %}</text>); } }"#,
         &["`{% for %}` is unrolled when the map is compiled"],
@@ -2168,16 +2144,41 @@ fn a_reactive_if_inside_something_written_once_is_an_error() {
         &format!(
             "component m() {{ <map title=\"m\"/> state lit: bool = false; fn f() {{ player.give(<emerald name={{{t}}}/>); }} }}"
         ),
-        &["an item's name can't choose by runtime state"],
+        &[
+            "`<emerald>`'s `name` can't change once its stack is made; this value depends on runtime state: the state `lit`",
+        ],
     );
-    // Where it works: blocks, whole entities, a whole chest, text shown at runtime, and a
-    // condition known when compiled anywhere.
+    one_error(
+        r#"component m() { <map title="m"/> state n: int = 2; fn f() { player.give(<emerald name="Lamp {n}"/>); } }"#,
+        &[
+            "`<emerald>`'s `name` can't change once its stack is made",
+            "the state `n`",
+        ],
+    );
+    // In an item component's own markup (its stacks are made once, wherever it goes).
+    one_error(
+        r#"component gem() -> Item { <emerald>{% if lit %}<lore>"a"</lore>{% endif %}</emerald> state lit: bool = false; }
+component m() { <map title="m"/> }"#,
+        &["`<emerald>` can't change once its stack is made"],
+    );
+    // Where it works: blocks and whole entities (replaced), an entity's name, data and
+    // equipment, a building's sign and a container's contents (re-applied), drops, pickups and
+    // spawner slots (decided then), text shown at runtime, and a condition known when compiled
+    // anywhere.
     no_errors(&format!(
         r#"component m(k: bool = true) {{
     <map title="m"><area>
         {{% if lit %}}<stone/><villager ai={{false}} name="A"/><chest><emerald/></chest>{{% endif %}}
+        <chest>{{% if lit %}}<emerald name={{{t}}}><lore>{t}</lore></emerald>{{% endif %}}</chest>
+        <chest><written_book title="t"><page>{t}</page></written_book></chest>
+        <villager ai={{false}} invulnerable name={{{t}}} silent={{!lit}}>
+            <group slot="mainhand">{{% if lit %}}<iron_sword/>{{% else %}}<stick/>{{% endif %}}</group>
+        </villager>
+        <zombie>{{% if lit %}}<drop share="one"><emerald/></drop>{{% endif %}}<drop share="one">{{% if lit %}}<diamond/>{{% endif %}}</drop></zombie>
+        <pickup>{{% if lit %}}<emerald/>{{% endif %}}</pickup>
+        <spawner>{{% if lit %}}<zombie/>{{% else %}}<skeleton/>{{% endif %}}</spawner>
+        <building sign={{{t}}}/>
         <chest>{{% if k %}}<emerald/>{{% endif %}}</chest>
-        <villager ai={{false}} name={{<text>{{% if k %}}"A"{{% endif %}}</text>}}/>
         {{% for i in 0..2 %}}<chest>{{% if i == 1 %}}<emerald/>{{% endif %}}</chest>{{% endfor %}}
     </area></map>
     state lit: bool = false;

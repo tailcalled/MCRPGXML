@@ -581,7 +581,7 @@ fn give_rejects_an_element_with_params_known_only_at_runtime() {
     ));
     assert!(
         errs.iter().any(|e| e.contains(
-            "an item given by a script is built at compile time, but its `n` depends on runtime state"
+            "`<emerald>`'s `name` can't change once its stack is made; this value depends on runtime state: state `k` of m"
         )),
         "{errs:#?}"
     );

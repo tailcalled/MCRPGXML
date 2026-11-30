@@ -1450,6 +1450,12 @@ impl<'a> Checker<'a> {
     /// A value written into text (`"{n} lamps"`, `{n}` in `<text>`): something that prints.
     pub(super) fn check_printable(&mut self, sc: &mut Scope, x: &'a Expr) {
         let t = self.check_expr(sc, x, None);
+        // Written into the world once (an item's name...): it can't show runtime state.
+        if let Some((super::places::Sink::Fixed(f), what)) = self.text_place.clone()
+            && let Some(reads) = self.runtime_read(sc, x)
+        {
+            self.error(super::places::fixed(f, &what, x.span, &reads));
+        }
         if !printable(&t) {
             let shown = self.env.show(&t);
             let mut d =

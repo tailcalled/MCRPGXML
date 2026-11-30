@@ -403,38 +403,124 @@ make variants: only the true/false state under them does (`gloom={if cleansed {0
 
 ## Where reactive `{% if %}` works
 
-An `{% if %}` whose condition reads runtime state (state, a `let`, `party`...; LANGUAGE.md §9)
-is reactive only where the compiler can change what it shows after the map is built. Every
-place an `{% if %}` (and `{% for %}`, `{% pick %}`) can be written, and what happens there
-(audit of 2026-11-30; `crate::check::places` holds the error texts):
+**The rule** (user, 2026-11-30; LANGUAGE.md decision log, "reactivity"): `{% %}` and values are
+evaluated when the map is compiled. If an `{% if %}` condition, or any value, depends on runtime
+state (state, a `let`, `party`...; LANGUAGE.md §9), the place it writes to must be able to
+change at runtime; if it can't, that is a compile error. A condition known when compiled works
+everywhere. A plain runtime value in a place that can't update (`name="Lamp {count}"` on an
+item given by a script) is an error too, not a frozen initial value.
 
-| Where | Runtime `{% if %}` | How, or what instead |
-|---|---|---|
-| markup that becomes blocks (an area, a room, a building's contents, props) | works | reactive blocks: swaps (above) |
-| entities placed in the world, the whole entity inside the `{% if %}` | works | reactive entities: removed and summoned (above), with their click boxes |
-| a whole container, pickup or spawner inside the `{% if %}` | works | the container is swapped with the blocks, its contents with it (in the template; put back each time its case shows); a pickup comes and goes like an entity (not again once taken); a spawner runs only while its case shows |
-| inside an entity element: equipment, `<drop>`, `<trade>`, its other children | **error** | fixed when the entity is made: put the `{% if %}` around the whole entity (it is replaced when the case changes); a drop can also be given from its `on:death` handler. (`slot=` inside any template block was already an error.) |
-| inside an item element (lore, pages; an item component's markup, even at its root) | **error** | written into each stack when it is made, and a stack in an inventory never changes: decide it when compiled, or give one of two items from a script |
-| a container's contents (`<chest>{% if lit %}<emerald/>{% endif %}</chest>`) | **error** | put in when the map is built; players take them out: put the `{% if %}` around the whole container, or give from a script |
-| a `<pickup>`'s items, a `<spawner>`'s mobs | **error** | fixed when compiled: put the `{% if %}` around the whole pickup or spawner, or give from `on:pickup` |
-| `<text>` in an item's `name`, a `<lore>` line, a book `<page>` | **error** | same as items |
-| `<text>` in an entity's `name` | **error** | set when the entity is made: put the `{% if %}` around the entity, or `e.show_name(<text>...</text>)` from a script, which is runtime text |
-| `<text>` in a building's `sign` | **error** | written when the map is built (a runtime value there made no sign at all) |
-| `<text>` in runtime code: chat (`party.say`, `player.tell`, dialogue lines), titles, the action bar, `e.show_name`, `choose` labels | works | decided when the text is shown: each branch is a case under its condition (Text) |
-| an item element in runtime code (`player.give(<lamp name={<text>{% if lit %}...</text>}/>)`) | **error** | built when the map is compiled (as before for its params) |
-| elements a script spawns (`spawn_near(at, <shade/>)`), the whole entity inside the `{% if %}` | works | decided when spawned (`script::spawners::spawn_jobs`) |
-| `build` functions (`Box.sign(<text>...</text>)`, element values they make) | through variants | a build reading runtime `bool`s is run once per combination (reactive builds, above), so a choice on them is decided per variant and swapped with the blocks; other runtime values aren't variants |
-| defaults (param defaults, `state` initial values, property defaults) | n/a | `{% %}` appear only in markup and `<text>`; a default is evaluated where the instance is expanded, so a runtime value in it lands in one of the places above and is judged there |
-| std components (`std/`) | same rules | std is ordinary code: an `{% if %}` in a std component is judged where it lands |
+**Sinks.** Every place a value is written declares a *sink* (`crate::check::places`), and both
+the checker (a value reading state directly) and expansion (one reaching the place through a
+param, `crate::expand::places`) ask it:
 
-The same two errors come from two places: the checker reports an `{% if %}` whose condition
-reads state directly (`places` and `text_place` in `check::markup`, tracked while checking an
-element's attributes and children), and expansion reports one whose runtime value arrives
-through a param (`<gem shine={lit}/>` with `{% if shine %}` in the gem's lore;
-`expand::places`, run after expansion, finds every `Kind::Switch` below an item, entity,
-container, pickup or spawner, and every runtime `if` choice in an item's or entity's `name`,
-a `<lore>` or `<page>`, or a building's `sign`). A plain runtime *value* written once
-(`name="Lamp {count}"`) still shows its initial value (Text), and isn't an error.
+- **whole**: the whole thing is replaced: blocks (swapped, "Reactive blocks"), entities (removed
+  and summoned, "Reactive entities"), a whole container, pickup or spawner.
+- **re-apply**: a command rewrites the current value when what it reads changes, and when its
+  target loads (`script::sinks`, below).
+- **display**: text shown at runtime, decided when it is shown (Text).
+- **decided**: decided at a moment at runtime: a drop at the death, a pickup's items at the
+  click, a spawner's slot at each spawn.
+- **fixed**: written once; a runtime value there is an error.
+
+An item takes the sink of where it is: in an entity's equipment it is rewritten with the
+equipment, in a container with the contents, in a drop or a pickup it is decided then; given by
+a script, in a trade, or in an item component's own markup it is a stack made once. Walking the
+markup, each element is in a *context* (`places::Ctx`: the world, an entity, its equipment, a
+container, a drop, a pickup, a spawner, a trade, an item) that gives the sink of each child and
+attribute. A user component's params aren't places (their values flow on and are judged where
+they land), nor are inherited properties.
+
+| Where | Sink |
+|---|---|
+| markup that becomes blocks (areas, rooms, buildings, props) | whole: replaced |
+| a whole entity, container, pickup or spawner | whole: replaced |
+| an entity's `name` | re-apply: rewritten when it changes and when loaded |
+| an entity's `silent`, `baby`, `sitting`, `variant` | re-apply: rewritten when it changes and when loaded |
+| an entity's equipment (`slot=` items, and everything in them) | re-apply: rewritten when it changes and when loaded |
+| a building's `sign` | re-apply: rewritten when it changes and when loaded |
+| a container's contents (and everything in its items) | re-apply: rewritten when it changes and when loaded |
+| an entity's `<drop>`s and their items | decided at the death |
+| a `<pickup>`'s items | decided at the click |
+| a `<spawner>`'s slots (which entity each makes) | decided at each spawn |
+| text in runtime code (chat, titles, the action bar, dialogue) | display: decided when shown |
+| an item given by a script, or an item component's own markup | fixed: **error** |
+| a villager's `<trade>`s | fixed: **error** |
+| an entity's other settings (`health`, `ai`, `effects`, `tick`...) | fixed: **error** |
+| a block's own settings (`count`, `loot`, `locked`) | fixed: **error** |
+| a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...) | fixed: **error** |
+
+(The table is tested against `places::table()`; adding a place means declaring its sink there.)
+`build` functions (`Box.sign(<text>...</text>)`) see runtime `bool`s through variants (reactive
+builds, "Reactive blocks"); `{% %}` appear only in markup and `<text>`, so a default holding a
+runtime value lands in one of the places above and is judged there; std is ordinary code.
+
+**The error** is one wording for every fixed place: "`` `<emerald>`'s `name` `` can't change once
+its stack is made; this value depends on runtime state: the state `lit`", with what to do
+instead (an `{% if %}` around the whole entity or block, a param, one item per case given from a
+script). An `{% if %}` among an entity's children is judged by what it holds: equipment (a `slot`
+item, or `<group slot="mainhand">{% if %}...{% endif %}</group>`, since `slot=` inside a
+template block is an error) is re-applied, a `<drop>` is decided at the death, a `<trade>` is
+fixed.
+
+**What a re-applied or decided value may be.** It follows the state by choosing between values
+known when compiled: reactive `{% if %}`s, `if` choices, a runtime `bool` (`silent={!awake}`).
+Each such choice is a *decision* (`reactive::Decisions`); every combination of their outcomes is
+one *look*, computed at compile time by running the same code as the initial world
+(`realize::make_entity`, `items::stack`, the sign's lines) with the choices taken as given
+(`Initial::forced`). At most 16 looks per place (an error beyond). A runtime number or word
+shown in one (`name="Guard {n}"`) is a "not yet" error: it would need every value written out.
+
+### Re-applied values at runtime
+
+`src/script/sinks.rs`. Each re-applied target (an entity element, a container, a building's
+sign) has `#<path>.rwant` (the look its decisions give now) and `#<path>.rshown` (the look
+applied) in `<ns>.state`. Its `<path>.rupdate` computes the look from the decisions' conditions
+(each decision's outcome times its radix); it is a watcher of every score they read, like a
+switch's update (called by assignments, or after inventory changes for reads of inventories);
+when the look differs from `rshown`, it sets `rshown` and runs `<path>.rapply`. The load
+function sets `rshown` to the initial look if it has none, then runs the update.
+
+- **Entities** (name, data, equipment): `rapply` runs `<path>.rone` as every loaded entity of
+  the element whose own `<ns>.rlook` score isn't the look; `rone` writes that look (`data merge
+  entity @s {...}` with the keys that differ between looks, `data remove` for a name some look
+  doesn't have, `item replace entity @s <slot> with <item>` (or `air`) for each slot that
+  differs) and notes the look on the entity. An entity summoned later (a reactive `{% if %}`
+  bringing it back, a spawner's mob, `spawn_near`) runs `rone` right after it is made.
+- **Containers**: `data modify block <pos> Items set value [...]`: the whole contents of that
+  look (what players took comes back with a change; nothing is put back while the look stays).
+- **Signs**: `data merge block <pos> {front_text:..., back_text:...}`, the lines wrapped at
+  compile time per look. Realize reports where each building's sign went
+  (`Realized::signs`); the block functions are written after realize.
+
+**Unloaded targets catch up.** A target whose chunk isn't loaded can't be written: `rapply` ends
+by checking the target's anchors (the chunk of each placed entity, spawner, container or sign;
+`execute if loaded`) and, unless all are loaded, marks the target pending (`#<path>.rpending`)
+and schedules `sys/reactive/retry` (every 20 ticks while anything is pending, as for switches),
+which runs `rapply` again. So an entity standing in an unloaded chunk is rewritten as soon as its
+chunk loads (within a second). **Limit**: an entity with AI that wandered out of its anchor
+chunk into one that isn't loaded is missed until the next change.
+
+Cost: nothing per tick while nothing changes. A change costs the conditions, one selector over
+the loaded entities per entity element (none for blocks), and the commands of one look per
+target; a pending target, one `if loaded` per anchor every second until they load.
+
+### Decided at runtime
+
+- **Drops** (decided at the death): the dying entity's `died` function computes the look of the
+  decisions among its `<drop>`s (the reactive `{% if %}`s around and inside them) and runs that
+  look's drops (each under `execute if score ... matches <look>`).
+- **Pickups** (decided at the click): the click function gives the items of the look the state
+  shows then. The item display shows the initial look's first item.
+- **Spawner slots** (decided at each spawn): each slot of a spawner is the i-th entity of the
+  look its reactive `{% if %}`s give (`<spawner>{% if alarm %}<zombie/>{% else %}<skeleton/>
+  {% endif %}</spawner>` has one slot, a zombie or a skeleton); filling it (first time, respawn)
+  computes the look and summons that look's entity. A slot is empty while none of its entities
+  is alive (any look's).
+
+Not done (BACKLOG.md, "Reactive sinks"): numbers in re-applied values, and every other place
+that could be rewritten at runtime (trades, entity attributes, block settings, item components'
+own markup...).
 
 **`{% for %}`** is unrolled when the map is compiled everywhere: in markup and in `<text>`, in
 markup and in runtime code. A range or list reading runtime state is a checker error ("`{% for
@@ -448,10 +534,6 @@ grammar allows nothing else), markup picks draw from the expression's shuffle ba
 (`markup::pick_node`, `eval::eval_text`), and a pick in `<text>` in runtime code draws once per
 compiled function (`lower::text_nodes`), never at runtime (a runtime draw would flicker, as a
 structure would).
-
-Not done (BACKLOG.md, Runtime): a `<drop>`, a pickup's items or a spawner's slots could be
-decided at runtime (when the mob dies, when the pickup is clicked, when the slot spawns, as
-`spawn_near` already does); they are errors until then.
 
 ## Entities
 

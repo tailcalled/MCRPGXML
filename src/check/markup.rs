@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 use super::env::{DeclRef, FIXED_ATTRS, Origin};
 use super::expr::Scope;
-use super::places::{Place, TextPlace};
+use super::places::{self, Ctx, Elem, Sink};
 use super::suggest;
 use super::types::*;
 use super::{AttrTarget, Checker, ElementInfo, TagTarget};
@@ -776,9 +776,12 @@ impl<'a> Checker<'a> {
                 sc.pop();
             }
             Node::If(i) => {
+                let outer = self.entity_if.clone();
                 for (cond, body) in &i.branches {
                     self.check_expr(sc, cond, Some(&Ty::Bool));
-                    self.reactive_if_here(sc, cond);
+                    if let Some(reads) = self.reactive_if_here(sc, cond) {
+                        self.entity_if = Some((cond.span, reads));
+                    }
                     for n in body {
                         self.check_node(sc, n, parent);
                     }
@@ -786,6 +789,7 @@ impl<'a> Checker<'a> {
                 for n in i.else_body.iter().flatten() {
                     self.check_node(sc, n, parent);
                 }
+                self.entity_if = outer;
             }
             Node::Pick(p) => {
                 for b in &p.branches {
@@ -870,17 +874,42 @@ impl<'a> Checker<'a> {
         let sig = Self::target_sig(&info.target);
         let placeholder = matches!(info.target, TagTarget::Placeholder(_) | TagTarget::Error);
         let mut given: BTreeSet<String> = BTreeSet::new();
-        let (place, text_attr, text_children) = self.places_of(&info.target);
+        let here = self.places.last().map_or(Ctx::World, |(c, _)| *c);
+        let (elem, is_use) = self.elem_of(&info.target, el);
+        let tag = el.name.text();
+        // In a reactive `{% if %}` among an entity's children: is this one allowed to come
+        // and go?
+        if let Some((at, reads)) = self.entity_if.clone()
+            && let Sink::Fixed(f) = here.presence(elem)
+        {
+            self.error(places::fixed(f, &format!("`<{tag}>`"), at, &reads));
+        }
         for a in &el.attrs {
-            let outer = self.text_place;
-            if let Some((name, tp)) = text_attr
-                && a.name.prefix.is_none()
-                && a.name.text() == name
-            {
-                self.text_place = Some(tp);
+            let outer = self.text_place.take();
+            let name = a.name.text();
+            // Params and placements are places; a property's value flows on to where it is
+            // read, and judged there.
+            let place = a.name.prefix.is_none()
+                && !is_use
+                && (sig.is_some_and(|s| self.env.comp(s).param(&name).is_some())
+                    || self.env.placements.contains_key(&name));
+            let sink = if place { here.attr(elem, &name) } else { None };
+            let what = format!("`<{tag}>`'s `{name}`");
+            // Text in it (a string's `{...}`, a `<text>`'s `{% if %}`) is judged as it is
+            // checked.
+            if let Some(sink) = sink {
+                self.text_place = Some((sink, what.clone()));
             }
+            let before = self.diags.len();
             self.check_attr(sc, el, a, &info, sig, placeholder, &mut given);
             self.text_place = outer;
+            // Any other value reading runtime state directly, in a place written once (once).
+            if let (Some(Sink::Fixed(f)), AttrValue::Expr(e)) = (sink, &a.value)
+                && self.diags.len() == before
+                && let Some(reads) = self.runtime_read(sc, e)
+            {
+                self.error(places::fixed(f, &what, e.span, &reads));
+            }
         }
         // Slot children fill params too.
         for child in &el.children {
@@ -997,56 +1026,55 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let outer = self.text_place;
-        if let Some(p) = place {
-            self.places.push(p);
+        let outer = self.text_place.take();
+        let outer_if = self.entity_if.take();
+        // A component's children go where its markup puts them (judged there).
+        let inner = if is_use { here } else { here.inner(elem) };
+        if matches!(elem, Elem::Native("lore" | "page")) {
+            self.text_place = Some((inner.text(), format!("`<{tag}>`")));
         }
-        if text_children.is_some() {
-            self.text_place = text_children;
-        }
+        self.places.push((inner, tag));
         for child in &el.children {
             self.check_node(sc, child, Some(el));
         }
+        self.places.pop();
         self.text_place = outer;
-        if place.is_some() {
-            self.places.pop();
-        }
+        self.entity_if = outer_if;
     }
 
-    /// What an element is for reactive `{% if %}`s (super::places): the place its children
-    /// are in, the attribute whose text is written once, the text its children make.
-    fn places_of(
-        &self,
-        target: &TagTarget,
-    ) -> (
-        Option<Place>,
-        Option<(&'static str, TextPlace)>,
-        Option<TextPlace>,
-    ) {
+    /// What an element is for the places it makes (super::places), and whether it is a use of
+    /// a user component (whose params aren't places: their values flow on).
+    fn elem_of(&self, target: &TagTarget, el: &ast::Element) -> (Elem<'static>, bool) {
+        let slot = el
+            .attrs
+            .iter()
+            .any(|a| a.name.prefix.is_none() && a.name.text() == "slot");
         match target {
-            TagTarget::Vanilla {
-                registry: Registry::Item,
-                ..
-            } => (Some(Place::Item), Some(("name", TextPlace::ItemName)), None),
-            TagTarget::Vanilla {
-                registry: Registry::Entity,
-                ..
-            } => (
-                Some(Place::Entity),
-                Some(("name", TextPlace::EntityName)),
-                None,
+            TagTarget::Vanilla { registry, .. } => (
+                match registry {
+                    Registry::Item => Elem::Item { slot },
+                    Registry::Entity => Elem::Entity,
+                    Registry::Block => Elem::Block,
+                },
+                false,
             ),
-            TagTarget::Vanilla {
-                registry: Registry::Block,
-                ..
-            } => (Some(Place::Container), None, None),
-            TagTarget::Native(c) => match self.env.comp(*c).name.as_str() {
-                "lore" => (None, None, Some(TextPlace::Lore)),
-                "page" => (None, None, Some(TextPlace::Page)),
-                "building" => (None, Some(("sign", TextPlace::Sign)), None),
-                n => (Place::of_native(n), None, None),
-            },
-            _ => (None, None, None),
+            TagTarget::Native(c) => (
+                Elem::Native(places::native(&self.env.comp(*c).name, slot)),
+                false,
+            ),
+            TagTarget::Component(c) => {
+                let kind = &self.env.comp(*c).kind;
+                let e = if self.is_item_kind(kind) {
+                    Elem::Item { slot }
+                } else if matches!(kind, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Entity"))
+                {
+                    Elem::Entity
+                } else {
+                    Elem::Other
+                };
+                (e, true)
+            }
+            TagTarget::Placeholder(_) | TagTarget::Error => (Elem::Other, true),
         }
     }
 

@@ -19,7 +19,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::expand::value::{Read, Target, Value};
+use std::rc::Rc;
+
+use crate::expand::value::{Read, Residual, Target, Value};
 use crate::expand::{Instance, Kind, Path};
 
 /// The initial state of a whole expanded tree.
@@ -32,6 +34,9 @@ pub struct Initial {
     refs: BTreeMap<(Path, String), Vec<Path>>,
     /// Each node's owner (the instance whose markup wrote it).
     owners: BTreeMap<Path, Path>,
+    /// Conditions taken as given (one combination of [`Decisions`]): a runtime value or
+    /// `{% if %}` condition equal to one of these is that `bool`, whatever the state says.
+    forced: Vec<(Residual, bool)>,
 }
 
 impl Initial {
@@ -110,7 +115,23 @@ impl Initial {
     /// A value with its runtime reads replaced by their initial values (unchanged when it
     /// reads something without one).
     pub fn value(&self, v: &Value) -> Value {
+        let forced;
+        let v = match v {
+            Value::Runtime(r) if !self.forced.is_empty() => {
+                forced = force(r, &self.forced);
+                &forced
+            }
+            v => v,
+        };
         crate::expand::interp::resolve_initial(v, &|r| self.lookup(r))
+    }
+
+    /// This initial state with the conditions of combination `combo` of `decisions` taken as
+    /// given: what a value or `{% if %}` shows in that combination.
+    pub fn forced(&self, decisions: &Decisions, combo: usize) -> Initial {
+        let mut init = self.clone();
+        init.forced = decisions.forced(combo);
+        init
     }
 
     /// Whether a condition holds initially (unknown counts as false).
@@ -148,6 +169,262 @@ impl Initial {
                 self.push_child(g, out);
             }
         }
+    }
+}
+
+/// `r` with every sub-expression equal to a forced condition replaced by its value.
+fn force(r: &Residual, forced: &[(Residual, bool)]) -> Value {
+    fn go(r: &Residual, forced: &[(Residual, bool)]) -> Residual {
+        if let Some((_, b)) = forced.iter().find(|(c, _)| c == r) {
+            return Residual::Const(Value::Bool(*b));
+        }
+        let bx = |x: &Residual| Box::new(go(x, forced));
+        match r {
+            Residual::Const(Value::Runtime(x)) => match force(x, forced) {
+                Value::Runtime(y) => (*y).clone(),
+                v => Residual::Const(v),
+            },
+            Residual::Const(_) | Residual::State { .. } | Residual::Builtin(_) => r.clone(),
+            Residual::Via { property, value } => Residual::Via {
+                property: property.clone(),
+                value: bx(value),
+            },
+            Residual::Member(a, f) => Residual::Member(bx(a), f.clone()),
+            Residual::Unary(op, a) => Residual::Unary(*op, bx(a)),
+            Residual::Binary(op, a, b) => Residual::Binary(*op, bx(a), bx(b)),
+            Residual::If(c, a, b) => Residual::If(bx(c), bx(a), bx(b)),
+            Residual::Range(a, b, i) => Residual::Range(bx(a), bx(b), *i),
+            Residual::Styled(st, a) => Residual::Styled(st.clone(), bx(a)),
+            Residual::Hovered(a, b) => Residual::Hovered(bx(a), bx(b)),
+            Residual::Clicked(k, a, b) => Residual::Clicked(k.clone(), bx(a), bx(b)),
+            Residual::Call { func, recv, args } => Residual::Call {
+                func: func.clone(),
+                recv: recv.as_ref().map(|x| bx(x)),
+                args: args.iter().map(|x| go(x, forced)).collect(),
+            },
+        }
+    }
+    match go(r, forced) {
+        Residual::Const(v) => v,
+        out => Value::Runtime(Rc::new(out)),
+    }
+}
+
+// ===================== decisions =====================
+
+/// Whether `r` is a `bool` by its form (a comparison, `&&`, `||`, `!`), whatever its reads'
+/// initial values.
+fn is_condition(r: &Residual) -> bool {
+    use crate::syntax::ast::{BinOp, UnOp};
+    match r {
+        Residual::Const(Value::Runtime(x)) => is_condition(x),
+        Residual::Via { value, .. } => is_condition(value),
+        Residual::Unary(UnOp::Not, _) => true,
+        Residual::Binary(op, ..) => matches!(
+            op,
+            BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or
+        ),
+        _ => false,
+    }
+}
+
+/// One choice a value written into the world makes at runtime (docs/SCRIPT.md, "Where
+/// reactive `{% if %}` works"): a reactive `{% if %}` (the first of its conditions that holds;
+/// the last outcome is "none"), or one runtime `bool` (an `if` choice in a text, a `bool`
+/// attribute). Outcome `k < conds.len()` means `conds[k]` holds and none before it does.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Decision {
+    /// The conditions in order (runtime `bool` values).
+    pub conds: Vec<Value>,
+}
+
+impl Decision {
+    /// How many outcomes it has: one per condition, and "none".
+    pub fn outcomes(&self) -> usize {
+        self.conds.len() + 1
+    }
+}
+
+/// The decisions of one place written at runtime (an entity's re-applied data, a container's
+/// contents, a drop...): every combination of their outcomes is one look, numbered in mixed
+/// radix (the first decision varies fastest).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Decisions {
+    pub list: Vec<Decision>,
+}
+
+/// Why a value can't be split into decisions: it shows a runtime value that isn't a choice
+/// between values known when compiled (a number, a word read from state); the read.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NotDecided(pub Read);
+
+/// Most combinations (looks) one place may have.
+pub const MAX_COMBOS: usize = 16;
+
+impl Decisions {
+    /// How many looks: the product of the outcomes.
+    pub fn combos(&self) -> usize {
+        self.list
+            .iter()
+            .fold(1usize, |n, d| n.saturating_mul(d.outcomes()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Adds a decision unless an equal one is there.
+    fn push(&mut self, d: Decision) {
+        if !d.conds.is_empty() && !self.list.contains(&d) {
+            self.list.push(d);
+        }
+    }
+
+    /// The outcome of each decision in combination `combo`.
+    pub fn outcomes_of(&self, mut combo: usize) -> Vec<usize> {
+        self.list
+            .iter()
+            .map(|d| {
+                let k = combo % d.outcomes();
+                combo /= d.outcomes();
+                k
+            })
+            .collect()
+    }
+
+    /// What each decision's outcome adds to the combination number (its radix).
+    pub fn radices(&self) -> Vec<usize> {
+        let mut r = 1;
+        self.list
+            .iter()
+            .map(|d| {
+                let here = r;
+                r *= d.outcomes();
+                here
+            })
+            .collect()
+    }
+
+    /// The conditions taken as given in combination `combo`.
+    fn forced(&self, combo: usize) -> Vec<(Residual, bool)> {
+        let mut out: Vec<(Residual, bool)> = Vec::new();
+        for (d, k) in self.list.iter().zip(self.outcomes_of(combo)) {
+            for (j, c) in d.conds.iter().enumerate().take(k + 1) {
+                let r = c.residual();
+                if !out.iter().any(|(x, _)| *x == r) {
+                    out.push((r, j == k));
+                }
+            }
+        }
+        out
+    }
+
+    /// The combination the initial state shows.
+    pub fn initial(&self, init: &Initial) -> usize {
+        self.list
+            .iter()
+            .zip(self.radices())
+            .map(|(d, radix)| {
+                let k = d
+                    .conds
+                    .iter()
+                    .position(|c| init.holds(c))
+                    .unwrap_or(d.conds.len());
+                k * radix
+            })
+            .sum()
+    }
+
+    /// A reactive `{% if %}` (a `Switch` node): one decision over its cases' conditions.
+    pub fn switch(&mut self, sw: &Instance) {
+        let mut conds = Vec::new();
+        for case in &sw.children {
+            match &case.kind {
+                Kind::Case { cond: Some(v) } => conds.push(v.clone()),
+                // `else`: the "none" outcome.
+                _ => break,
+            }
+        }
+        self.push(Decision { conds });
+    }
+
+    /// A runtime value written into the world: itself, when it is a `bool` (initially), else
+    /// each `if` choice in it. A runtime read left outside every choice can't be decided.
+    pub fn value(&mut self, v: &Value, init: &Initial) -> Result<(), NotDecided> {
+        let Value::Runtime(r) = v else {
+            return Ok(());
+        };
+        if is_condition(r) || matches!(init.value(v), Value::Bool(_)) {
+            self.push(Decision {
+                conds: vec![v.clone()],
+            });
+            return Ok(());
+        }
+        self.choices(r)
+    }
+
+    /// The `if` choices in `r` (outermost first); a read outside them is [`NotDecided`].
+    fn choices(&mut self, r: &Residual) -> Result<(), NotDecided> {
+        match r {
+            Residual::If(c, a, b) => {
+                self.push(Decision {
+                    conds: vec![Value::Runtime(Rc::new((**c).clone()))],
+                });
+                self.choices(a)?;
+                self.choices(b)
+            }
+            Residual::Const(Value::Runtime(x)) => self.choices(x),
+            Residual::Const(_) => Ok(()),
+            Residual::Via { value, .. } => self.choices(value),
+            Residual::Styled(_, a) => self.choices(a),
+            Residual::Binary(_, a, b) | Residual::Hovered(a, b) | Residual::Clicked(_, a, b) => {
+                self.choices(a)?;
+                self.choices(b)
+            }
+            _ => match r.reads().into_iter().next() {
+                Some(read) => Err(NotDecided(read)),
+                None => Ok(()),
+            },
+        }
+    }
+
+    /// Every decision in `n`'s subtree: switches among the children, and the runtime values
+    /// of the attributes `attr` accepts (and text children), going into the children `enter`
+    /// accepts. Stops at the first value that can't be decided (with where it is).
+    pub fn collect(
+        &mut self,
+        n: &Instance,
+        init: &Initial,
+        enter: &dyn Fn(&Instance) -> bool,
+        attr: &dyn Fn(&Instance, &str) -> bool,
+    ) -> Result<(), (NotDecided, crate::syntax::source::Span)> {
+        for a in &n.attrs {
+            if a.value.is_runtime() && attr(n, &a.name) {
+                self.value(&a.value, init)
+                    .map_err(|e| (e, a.span.unwrap_or(n.span)))?;
+            }
+        }
+        if let Kind::Text(v) = &n.kind {
+            self.value(v, init).map_err(|e| (e, n.span))?;
+        }
+        for c in &n.children {
+            if c.kind == Kind::Switch {
+                self.switch(c);
+                for case in &c.children {
+                    self.collect(case, init, enter, attr)?;
+                }
+            } else if enter(c) {
+                self.collect(c, init, enter, attr)?;
+            }
+        }
+        Ok(())
     }
 }
 

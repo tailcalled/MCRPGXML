@@ -705,13 +705,13 @@ fn quest_flags_and_runtime_calls_are_reactive_reads() {
 component m() {
     <map title="T">
         <quest id="q" title="Q"><step ref="s" done={party.has(emerald)}>"Find it."</step></quest>
-        <area><chest locked={!#q.s.completed}/></area>
+        <area><villager ai={false} invulnerable silent={!#q.s.completed}/></area>
     </map>
 }
 "#;
     let root = expand(src);
-    let chest = node(&root, "m/map/area/chest");
-    let Value::Runtime(r) = attr(chest, "locked") else {
+    let chest = node(&root, "m/map/area/villager");
+    let Value::Runtime(r) = attr(chest, "silent") else {
         panic!("runtime");
     };
     assert_eq!(r.to_string(), "!#q.s.completed");
@@ -1174,29 +1174,40 @@ fn error_runs_in_compile_time_functions() {
 }
 
 #[test]
-fn a_runtime_choice_reaching_something_written_once_through_a_param_is_an_error() {
-    // The checker sees only conditions reading state directly; these come in through params.
+fn a_runtime_value_reaching_a_place_through_a_param_is_judged_by_its_sink() {
+    // The checker sees only values reading state directly; these come in through params.
     let lib = r#"
 component gem(shine: bool) { <emerald name="g">{% if shine %}<lore>"a"</lore>{% endif %}</emerald> }
 component either(shine: bool) { {% if shine %}<emerald/>{% else %}<diamond/>{% endif %} }
-component named(label: text) { <villager ai={false} name={label}/> }
+component named(label: text) { <villager ai={false} invulnerable name={label}/> }
+component hp(h: int) { <zombie health={h}/> }
+component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<trade><emerald slot="cost"/><bread slot="result"/></trade>{% endif %}</villager> }
 "#;
-    let cases: [(&str, &[&str]); 4] = [
+    let cases: [(&str, &[&str]); 5] = [
         (
-            "<chest><gem shine={lit}/></chest>",
+            "<lever on:use={g}/>",
             &[
-                "this `{% if %}` reads state `lit` of m, which changes at runtime, but it is inside an item",
+                "`<emerald>` can't change once its stack is made; this value depends on runtime state: state `lit` of m",
             ],
         ),
         (
-            "<chest><either shine={lit}/></chest>",
-            &["inside a container"],
+            "<hp h={n}/>",
+            &["`<zombie>`'s `health` can't change once the entity is made"],
         ),
         (
-            r#"<named label={<text>{% if lit %}"A"{% else %}"B"{% endif %}</text>}/>"#,
-            &["an entity's name can't choose by runtime state: this reads state `lit` of m"],
+            "<trader on_={lit}/>",
+            &["`<trade>` can't change once the villager's offers are made"],
         ),
-        ("<lever on:use={g}/>", &["inside an item"]),
+        (
+            r#"<named label="Guard {n}"/>"#,
+            &[
+                "not yet: `<villager>`'s `name` can follow runtime state only by choosing between values known when the map is compiled, and this shows state `n` of m",
+            ],
+        ),
+        (
+            "<chest><emerald count={n}/></chest>",
+            &["not yet: `<emerald>`'s `count`"],
+        ),
     ];
     for (markup, needles) in cases {
         let give = if markup.contains("lever") {
@@ -1205,16 +1216,23 @@ component named(label: text) { <villager ai={false} name={label}/> }
             ""
         };
         let errs = expand_errors(&format!(
-            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; fn g() {{ {give} }} }}"
+            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; fn g() {{ {give} }} }}"
         ));
         assert_eq!(errs.len(), 1, "{markup}: {errs:?}");
         for n in needles {
             assert!(errs[0].contains(n), "{markup}: {n}\nin {errs:?}");
         }
     }
-    // Known when compiled, through the same params: fine.
+    // Where the place follows the state (re-applied with the container or the entity), and
+    // known when compiled through the same params: fine.
     let errs = expand_errors(&format!(
-        "{lib}component m() {{ <map title=\"m\"><area><chest><gem shine={{true}}/><either shine={{false}}/></chest><named label={{<text>{{% if 1 > 2 %}}\"A\"{{% endif %}}\"B\"</text>}}/></area></map> }}"
+        "{lib}component m() {{ <map title=\"m\"><area>
+            <chest><gem shine={{lit}}/><either shine={{lit}}/></chest>
+            <named label={{<text>{{% if lit %}}\"A\"{{% else %}}\"B\"{{% endif %}}</text>}}/>
+            <named label={{if lit {{\"A\"}} else {{\"B\"}}}}/>
+            <chest><gem shine={{true}}/><either shine={{false}}/></chest>
+            <named label={{<text>{{% if 1 > 2 %}}\"A\"{{% endif %}}\"B\"</text>}}/>
+        </area></map> state lit: bool = false; }}"
     ));
     assert!(errs.is_empty(), "{errs:?}");
 }

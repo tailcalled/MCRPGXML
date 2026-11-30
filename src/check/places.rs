@@ -1,117 +1,470 @@
-//! Where a reactive `{% if %}` can't work (docs/SCRIPT.md, "Where reactive `{% if %}` works").
+//! Sinks: what happens to a value written into the world when the runtime state it reads
+//! changes (LANGUAGE.md decision log, 2026-11-30 "reactivity"; docs/SCRIPT.md, "Where reactive
+//! `{% if %}` works").
 //!
-//! An `{% if %}` whose condition reads runtime state is reactive where the compiler can
-//! change what it shows: blocks (swaps), entities (summoned and removed), text shown at
-//! display time. Inside something written once (an item's stacks, a container's contents,
-//! an entity's equipment and drops, a pickup's items, a spawner's mobs) or in text written
-//! into the world once (an item's name, lore and pages, an entity's name, a building's sign)
-//! it can't, and both the checker (a condition reading state directly) and expansion (one
-//! reaching it through a param) report it with the same words, from here.
+//! `{% %}` and attribute values are evaluated when the map is compiled. One that depends on
+//! runtime state (a reactive `{% if %}`, `name="Lamp {count}"`) is allowed only where the
+//! place it writes to can change at runtime; elsewhere it is a compile error. Every place a
+//! value is written declares its [`Sink`]:
+//!
+//! - [`Sink::Whole`]: the whole thing is replaced: blocks (swapped), entities (removed and
+//!   summoned), a whole container, pickup or spawner.
+//! - [`Sink::Reapply`]: a command rewrites the current value when what it reads changes, and
+//!   when its target loads: an entity's name, some of its data, its equipment; a building's
+//!   sign; a container's contents.
+//! - [`Sink::Display`]: text shown at runtime (chat, titles, the action bar), decided when shown.
+//! - [`Sink::Decided`]: decided at a moment at runtime: a drop when the mob dies, a pickup's
+//!   items when it is clicked, a spawner's slot at each spawn.
+//! - [`Sink::Fixed`]: written once (an item stack, a villager's offers, an entity's other
+//!   settings, a block's state, a layout setting): a runtime value there is an error.
+//!
+//! Walking markup, each element is in a [`Ctx`] (what the place around it writes); the
+//! checker (a condition or value reading state directly) and expansion (one reaching the place
+//! through a param, `crate::expand::places`) ask the same functions here, and report with the
+//! same words ([`fixed`], [`not_yet`]). The runtime side of re-applied and decided values is in
+//! `crate::script::sinks`.
 
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 
-/// Something written once that an `{% if %}` sits inside.
+/// What happens to a value written at a place when the state it reads changes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Place {
-    /// An item (a vanilla item element, or inside one: its lore, pages).
-    Item,
-    /// A block holding items (`<chest>`).
-    Container,
-    /// An entity (its equipment, drops, trades, other children).
-    Entity,
-    Pickup,
-    Spawner,
+pub enum Sink {
+    /// The whole thing is replaced (blocks swapped, entities removed and summoned).
+    Whole,
+    /// A command rewrites the current value when what it reads changes and when its target
+    /// loads.
+    Reapply(Reapply),
+    /// Text decided when it is shown.
+    Display,
+    /// Decided at a moment at runtime.
+    Decided(Moment),
+    /// Written once: it can't follow the state.
+    Fixed(Fixed),
 }
 
-/// Text written into the world once.
+/// The values a command rewrites at runtime.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TextPlace {
-    ItemName,
-    Lore,
-    Page,
+pub enum Reapply {
+    /// An entity's name (`CustomName`).
     EntityName,
+    /// An entity's `silent`, `baby`, `sitting`, `variant` (`data merge`).
+    EntityData,
+    /// What an entity wears and holds (`item replace entity`), the items included.
+    Equipment,
+    /// A building's sign (`data merge block`).
     Sign,
+    /// A container's contents, the items included (rewritten as a whole).
+    Container,
 }
 
-impl Place {
-    /// The place a native element (`pickup`, `spawner`) makes for what is inside it.
-    pub fn of_native(name: &str) -> Option<Place> {
-        match name {
-            "pickup" => Some(Place::Pickup),
-            "spawner" => Some(Place::Spawner),
-            _ => None,
+/// When a decided value is decided.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Moment {
+    /// A `<drop>`: when the mob dies.
+    Death,
+    /// A `<pickup>`'s items: when it is clicked.
+    Click,
+    /// A `<spawner>`'s slots: at each spawn.
+    Spawn,
+}
+
+/// Something written once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fixed {
+    /// An item stack (given by a script, or in an item component's own markup).
+    Item,
+    /// A villager's offers.
+    Trade,
+    /// An entity setting that isn't re-applied (`health`, `ai`, `tick`...).
+    EntityAttr,
+    /// A child of an entity that isn't equipment, a drop or a trade.
+    EntityPart,
+    /// A block's own settings (`count`, `loot`...).
+    Block,
+    /// A native element's setting (layout, `<spawner respawn>`, `<drop chance>`...).
+    Native,
+}
+
+/// Where a node sits: what the place around it writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ctx {
+    /// Markup that becomes blocks and entities.
+    World,
+    /// An entity's children.
+    Entity,
+    /// Inside an item an entity wears or holds.
+    Equipment,
+    /// Inside a container block.
+    Container,
+    /// Inside a `<drop>`.
+    Drop,
+    /// Inside a `<pickup>`.
+    Pickup,
+    /// Inside a `<spawner>`.
+    Spawner,
+    /// Inside a `<trade>`.
+    Trade,
+    /// Inside an item written once.
+    Item,
+}
+
+/// What an element is, for the places it makes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Elem<'a> {
+    /// An item (vanilla, or an item component's use); `slot`: it has `slot="..."`.
+    Item {
+        slot: bool,
+    },
+    Entity,
+    Block,
+    Native(&'a str),
+    /// A user component's use or a placeholder: not a place itself (its values flow on).
+    Other,
+}
+
+/// A native element's name as [`Elem::Native`] takes it: the ones with places of their own,
+/// else `"other"`. A `<group>` filling a slot (`slot` given) is `"slot_group"`: in an entity,
+/// its equipment (`<group slot="mainhand">{% if lit %}...{% endif %}</group>`).
+pub fn native(name: &str, slot: bool) -> &'static str {
+    match name {
+        "group" if slot => "slot_group",
+        "drop" => "drop",
+        "pickup" => "pickup",
+        "spawner" => "spawner",
+        "trade" => "trade",
+        "building" => "building",
+        "lore" => "lore",
+        "page" => "page",
+        _ => "other",
+    }
+}
+
+/// Entity settings that are re-applied (`data merge`), besides the name.
+pub const ENTITY_DATA: [&str; 4] = ["silent", "baby", "sitting", "variant"];
+
+impl Ctx {
+    /// The sink of `child`'s presence here: what a reactive `{% if %}` around it does.
+    pub fn presence(self, child: Elem<'_>) -> Sink {
+        match self {
+            Ctx::Entity => match child {
+                Elem::Item { slot: true } | Elem::Native("slot_group") => {
+                    Sink::Reapply(Reapply::Equipment)
+                }
+                Elem::Native("drop") => Sink::Decided(Moment::Death),
+                Elem::Native("trade") => Sink::Fixed(Fixed::Trade),
+                _ => Sink::Fixed(Fixed::EntityPart),
+            },
+            c => c.content(),
+        }
+    }
+
+    /// The sink of what is written here, whatever it is (for an entity's children, see
+    /// [`Ctx::presence`]).
+    pub fn content(self) -> Sink {
+        match self {
+            Ctx::World => Sink::Whole,
+            Ctx::Entity => Sink::Fixed(Fixed::EntityPart),
+            Ctx::Equipment => Sink::Reapply(Reapply::Equipment),
+            Ctx::Container => Sink::Reapply(Reapply::Container),
+            Ctx::Drop => Sink::Decided(Moment::Death),
+            Ctx::Pickup => Sink::Decided(Moment::Click),
+            Ctx::Spawner => Sink::Decided(Moment::Spawn),
+            Ctx::Trade => Sink::Fixed(Fixed::Trade),
+            Ctx::Item => Sink::Fixed(Fixed::Item),
+        }
+    }
+
+    /// The context of `e`'s children and parts, when `e` sits here.
+    pub fn inner(self, e: Elem<'_>) -> Ctx {
+        match e {
+            Elem::Entity => Ctx::Entity,
+            Elem::Item { slot } => match self {
+                Ctx::Entity if slot => Ctx::Equipment,
+                Ctx::Equipment | Ctx::Container | Ctx::Drop | Ctx::Pickup | Ctx::Trade => self,
+                _ => Ctx::Item,
+            },
+            Elem::Block => Ctx::Container,
+            Elem::Native("drop") => Ctx::Drop,
+            Elem::Native("pickup") => Ctx::Pickup,
+            Elem::Native("spawner") => Ctx::Spawner,
+            Elem::Native("trade") => Ctx::Trade,
+            Elem::Native("slot_group") if self == Ctx::Entity => Ctx::Equipment,
+            Elem::Native(_) | Elem::Other => self,
+        }
+    }
+
+    /// The sink of attribute `attr` of `e` sitting here; `None` where the attribute isn't a
+    /// place (a user component's params: their values flow on to where they are used).
+    pub fn attr(self, e: Elem<'_>, attr: &str) -> Option<Sink> {
+        Some(match e {
+            Elem::Entity if attr == "name" => Sink::Reapply(Reapply::EntityName),
+            Elem::Entity if ENTITY_DATA.contains(&attr) => Sink::Reapply(Reapply::EntityData),
+            Elem::Entity => Sink::Fixed(Fixed::EntityAttr),
+            Elem::Item { .. } => self.inner(e).content(),
+            Elem::Block => Sink::Fixed(Fixed::Block),
+            Elem::Native("building") if attr == "sign" => Sink::Reapply(Reapply::Sign),
+            Elem::Native(_) => Sink::Fixed(Fixed::Native),
+            Elem::Other => return None,
+        })
+    }
+
+    /// The sink of text children of a native text element (`<lore>`, `<page>`) sitting here.
+    pub fn text(self) -> Sink {
+        self.content()
+    }
+}
+
+impl Sink {
+    /// Whether a runtime value can be written here (it follows the state, or is decided at
+    /// runtime).
+    pub fn is_live(self) -> bool {
+        !matches!(self, Sink::Fixed(_))
+    }
+
+    /// How the docs table (docs/SCRIPT.md) names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Sink::Whole => "whole: replaced",
+            Sink::Reapply(_) => "re-apply: rewritten when it changes and when loaded",
+            Sink::Display => "display: decided when shown",
+            Sink::Decided(Moment::Death) => "decided at the death",
+            Sink::Decided(Moment::Click) => "decided at the click",
+            Sink::Decided(Moment::Spawn) => "decided at each spawn",
+            Sink::Fixed(_) => "fixed: **error**",
         }
     }
 }
 
-const SAY_IF: &str = "this `{% if %}` reads";
+/// When a fixed place is written, and what to do instead.
+fn fixed_words(f: Fixed) -> (&'static str, &'static str) {
+    match f {
+        Fixed::Item => (
+            "its stack is made",
+            "a stack in an inventory never changes; decide it when the map is compiled (a param), or make one item per case and choose which to give from a script: `if lit { player.give(<lamp lit/>); } else { player.give(<lamp/>); }` (in a container or an entity's equipment an item can follow the state: they are rewritten)",
+        ),
+        Fixed::Trade => (
+            "the villager's offers are made",
+            "put the `{% if %}` around the whole entity: it is replaced when the condition changes",
+        ),
+        Fixed::EntityAttr | Fixed::EntityPart => (
+            "the entity is made",
+            "only an entity's `name`, `silent`, `baby`, `sitting`, `variant`, its equipment and its drops follow the state; put the `{% if %}` around the whole entity (it is replaced when the condition changes), or decide it when the map is compiled",
+        ),
+        Fixed::Block => (
+            "the map is built",
+            "put an `{% if %}` around the block (it is swapped when the condition changes), or read the state in a `build`",
+        ),
+        Fixed::Native => (
+            "the map is built",
+            "decide it when the map is compiled (a param)",
+        ),
+    }
+}
 
-/// An `{% if %}` reading `reads` (runtime state, in words) inside `place`.
-pub fn if_inside(place: Place, at: Span, reads: &str) -> Diagnostic {
-    let (inside, why, instead) = match place {
-        Place::Item => (
-            "an item",
-            "an item's name, lore, pages and components are written into each stack when it is made, and a stack in an inventory never changes",
-            "decide it when the map is compiled (a param), or make one item per case and choose which to give or place from a script: `if lit { player.give(<lamp lit/>); } else { player.give(<lamp/>); }`",
-        ),
-        Place::Container => (
-            "a container",
-            "a container's contents are put in when the map is built, and players take them out",
-            "put the `{% if %}` around the whole container (it is swapped with the blocks, with its contents, each time the case changes), or give the items from a script",
-        ),
-        Place::Entity => (
-            "an entity",
-            "an entity's equipment, drops, trades and other parts are fixed when it is made",
-            "put the `{% if %}` around the whole entity: it is replaced when the condition changes (`{% if lit %}<villager ...>...</villager>{% else %}<villager ...>...</villager>{% endif %}`); a drop can also be given from its `on:death` handler",
-        ),
-        Place::Pickup => (
-            "a `<pickup>`",
-            "its items are fixed when the map is compiled",
-            "put the `{% if %}` around the whole pickup, or give items from its `on:pickup` handler (`if lit { player.give(...); }`)",
-        ),
-        Place::Spawner => (
-            "a `<spawner>`",
-            "its mobs (one per slot) are fixed when the map is compiled",
-            "put the `{% if %}` around the whole spawner: it runs only while its case shows, and its mobs go when the case goes",
-        ),
-    };
+/// A value depending on `reads` (runtime state, in words) written into fixed place `f`;
+/// `what` names the place (`` `<emerald>`'s `name` ``).
+pub fn fixed(f: Fixed, what: &str, at: Span, reads: &str) -> Diagnostic {
+    let (once, instead) = fixed_words(f);
     Diagnostic::error(
         at,
-        format!("{SAY_IF} {reads}, which changes at runtime, but it is inside {inside}"),
+        format!("{what} can't change once {once}; this value depends on runtime state: {reads}"),
     )
-    .note(format!("{why}, so it can't follow the state"))
+    .note("`{% %}` and values are decided when the map is compiled; one that reads runtime state is allowed only where the place can change at runtime")
     .note(instead.to_string())
 }
 
-/// Text choosing by runtime state (`<text>{% if lit %}...{% endif %}</text>`, an `if`)
-/// written once into the world.
-pub fn text_choice(place: TextPlace, at: Span, reads: &str) -> Diagnostic {
-    let (what, why, instead) = match place {
-        TextPlace::ItemName | TextPlace::Lore | TextPlace::Page => (
-            match place {
-                TextPlace::ItemName => "an item's name",
-                TextPlace::Lore => "a lore line",
-                _ => "a book page",
-            },
-            "it is written into each stack when the stack is made, and a stack in an inventory never changes",
-            "decide it when the map is compiled (a param), or make one item per case and choose which to give from a script",
-        ),
-        TextPlace::EntityName => (
-            "an entity's name",
-            "it is set when the entity is made",
-            "put the `{% if %}` around the whole entity (it is replaced when the condition changes), or rename it from a script: `e.show_name(<text>...</text>)`",
-        ),
-        TextPlace::Sign => (
-            "a building's sign",
-            "it is written when the map is built",
-            "decide it when the map is compiled, or put the `{% if %}` around the whole building",
-        ),
-    };
+/// A value showing `read` (a number, or a word read from state) in a place that follows the
+/// state only by choosing between values known when compiled.
+pub fn not_yet(what: &str, at: Span, read: &str) -> Diagnostic {
     Diagnostic::error(
         at,
-        format!("{what} can't choose by runtime state: this reads {reads}"),
+        format!("not yet: {what} can follow runtime state only by choosing between values known when the map is compiled, and this shows {read}"),
     )
-    .note(format!("{why}; text in chat, titles, the action bar and dialogue is decided when it is shown, this isn't"))
-    .note(instead.to_string())
+    .note("choose with `{% if %}` or `if` (`name={if lit {\"Lit\"} else {\"Dark\"}}`), or pass a `bool`; a number written into the world can't follow the state yet (show it in chat or on the action bar)")
+}
+
+/// More looks than a re-applied or decided place may have.
+pub fn too_many(what: &str, at: Span, looks: usize) -> Diagnostic {
+    Diagnostic::error(
+        at,
+        format!(
+            "{what} has {looks} combinations of runtime choices; at most {} is the budget",
+            crate::reactive::MAX_COMBOS
+        ),
+    )
+    .note("each combination is written out once; split it, or decide some of it when the map is compiled")
+}
+
+/// A place in the docs table: where it is and its sink.
+pub struct Row {
+    pub place: &'static str,
+    pub sink: Sink,
+}
+
+/// Every kind of place, with its sink, as docs/SCRIPT.md lists them (a test keeps the two
+/// equal).
+pub fn table() -> Vec<Row> {
+    use Elem::*;
+    let w = Ctx::World;
+    let row = |place, sink| Row { place, sink };
+    let ent = w.inner(Entity);
+    let item_in = |c: Ctx| c.attr(Item { slot: false }, "name").unwrap_or(Sink::Whole);
+    vec![
+        row(
+            "markup that becomes blocks (areas, rooms, buildings, props)",
+            w.presence(Block),
+        ),
+        row(
+            "a whole entity, container, pickup or spawner",
+            w.presence(Entity),
+        ),
+        row(
+            "an entity's `name`",
+            w.attr(Entity, "name").unwrap_or(Sink::Whole),
+        ),
+        row(
+            "an entity's `silent`, `baby`, `sitting`, `variant`",
+            w.attr(Entity, "baby").unwrap_or(Sink::Whole),
+        ),
+        row(
+            "an entity's equipment (`slot=` items, and everything in them)",
+            ent.presence(Item { slot: true }),
+        ),
+        row(
+            "a building's `sign`",
+            w.attr(Native("building"), "sign").unwrap_or(Sink::Whole),
+        ),
+        row(
+            "a container's contents (and everything in its items)",
+            item_in(w.inner(Block)),
+        ),
+        row(
+            "an entity's `<drop>`s and their items",
+            ent.presence(Native("drop")),
+        ),
+        row("a `<pickup>`'s items", item_in(w.inner(Native("pickup")))),
+        row(
+            "a `<spawner>`'s slots (which entity each makes)",
+            w.inner(Native("spawner")).presence(Entity),
+        ),
+        row(
+            "text in runtime code (chat, titles, the action bar, dialogue)",
+            Sink::Display,
+        ),
+        row(
+            "an item given by a script, or an item component's own markup",
+            w.attr(Item { slot: false }, "name").unwrap_or(Sink::Whole),
+        ),
+        row("a villager's `<trade>`s", ent.presence(Native("trade"))),
+        row(
+            "an entity's other settings (`health`, `ai`, `effects`, `tick`...)",
+            w.attr(Entity, "health").unwrap_or(Sink::Whole),
+        ),
+        row(
+            "a block's own settings (`count`, `loot`, `locked`)",
+            w.attr(Block, "loot").unwrap_or(Sink::Whole),
+        ),
+        row(
+            "a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...)",
+            w.attr(Native("spawner"), "respawn").unwrap_or(Sink::Whole),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_declare_their_sinks() {
+        let w = Ctx::World;
+        let ent = w.inner(Elem::Entity);
+        // An entity: name and some data re-applied, other settings fixed.
+        assert_eq!(
+            w.attr(Elem::Entity, "name"),
+            Some(Sink::Reapply(Reapply::EntityName))
+        );
+        assert_eq!(
+            w.attr(Elem::Entity, "health"),
+            Some(Sink::Fixed(Fixed::EntityAttr))
+        );
+        // Its children: equipment re-applied, drops decided at death, trades fixed.
+        assert_eq!(
+            ent.presence(Elem::Item { slot: true }),
+            Sink::Reapply(Reapply::Equipment)
+        );
+        assert_eq!(
+            ent.presence(Elem::Native("drop")),
+            Sink::Decided(Moment::Death)
+        );
+        assert_eq!(
+            ent.presence(Elem::Native("trade")),
+            Sink::Fixed(Fixed::Trade)
+        );
+        // An item takes the sink of where it is: rewritten with the equipment or the
+        // container, decided with the drop or pickup, fixed in a trade or on its own.
+        let held = ent.inner(Elem::Item { slot: true });
+        assert_eq!(held, Ctx::Equipment);
+        assert_eq!(
+            held.inner(Elem::Native("lore")).text(),
+            Sink::Reapply(Reapply::Equipment)
+        );
+        let chest = w.inner(Elem::Block);
+        assert_eq!(
+            chest.attr(Elem::Item { slot: false }, "name"),
+            Some(Sink::Reapply(Reapply::Container))
+        );
+        let drop = ent.inner(Elem::Native("drop"));
+        assert_eq!(
+            drop.attr(Elem::Item { slot: false }, "name"),
+            Some(Sink::Decided(Moment::Death))
+        );
+        let trade = ent.inner(Elem::Native("trade"));
+        assert_eq!(
+            trade.attr(Elem::Item { slot: true }, "name"),
+            Some(Sink::Fixed(Fixed::Trade))
+        );
+        assert_eq!(
+            w.attr(Elem::Item { slot: false }, "name"),
+            Some(Sink::Fixed(Fixed::Item))
+        );
+        // A spawner's slots are decided at each spawn; the mob itself is an entity.
+        let sp = w.inner(Elem::Native("spawner"));
+        assert_eq!(sp.presence(Elem::Entity), Sink::Decided(Moment::Spawn));
+        assert_eq!(sp.inner(Elem::Entity), Ctx::Entity);
+        // A building's sign is re-applied; its other settings are layout.
+        assert_eq!(
+            w.attr(Elem::Native("building"), "sign"),
+            Some(Sink::Reapply(Reapply::Sign))
+        );
+        assert_eq!(
+            w.attr(Elem::Native("building"), "story"),
+            Some(Sink::Fixed(Fixed::Native))
+        );
+        // A user component's params aren't places.
+        assert_eq!(w.attr(Elem::Other, "lit"), None);
+    }
+
+    #[test]
+    fn the_docs_table_lists_every_sink() {
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/SCRIPT.md"))
+            .expect("docs/SCRIPT.md");
+        for r in table() {
+            let line = format!("| {} | {} |", r.place, r.sink.label());
+            assert!(doc.contains(&line), "docs/SCRIPT.md lacks the row\n{line}");
+        }
+    }
+
+    #[test]
+    fn errors_use_one_wording() {
+        let at = Span::new(crate::syntax::source::FileId(0), 0, 0);
+        let d = fixed(Fixed::Item, "`<emerald>`'s `name`", at, "the state `lit`");
+        assert_eq!(
+            d.message,
+            "`<emerald>`'s `name` can't change once its stack is made; this value depends on runtime state: the state `lit`"
+        );
+        let d = fixed(Fixed::Trade, "`<trade>`", at, "the state `lit`");
+        assert!(d.message.starts_with("`<trade>` can't change once the villager's offers are made; this value depends on runtime state"));
+    }
 }
