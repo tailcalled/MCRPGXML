@@ -923,7 +923,7 @@ fn underground_levels(
             // through a hollow on the way (up to 3 blocks), as far as the slope allows.
             let room = ((g as i32) as f32 / CAVE_SLOPE - (lv[j] - lv[j - 1]).abs()) / 2.0;
             let hump = (g / 16.0).floor().min(3.0).min(room.floor()).max(0.0);
-            let up = noise::hash(seed ^ 0xc4e, route[plo as usize].0, j as i32) % 2 == 0;
+            let up = noise::hash(seed ^ 0xc4e, route[plo as usize].0, j as i32).is_multiple_of(2);
             let hump = if up { hump } else { -hump };
             for k in plo + 1..lo {
                 let t = (k - plo) as f32 / g;
