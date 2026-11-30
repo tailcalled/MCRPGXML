@@ -72,6 +72,16 @@ it came from. Remove items when they're done (the commit message says so).
   outer sides; spokes may use `<turn>`, and the self-intersection check (text + PNG) covers spoke
   vs spoke and spoke vs hub. Spokes are dead ends (walk back; waypoint fast travel later); gating a
   spoke is script, not layout.
+  **Information flow (decided with the user, 2026-11-30):** spoke directions are decided from the
+  markup alone before any sizes (entry fixed; exit = entry + the sum of `<turn>`s in the hub's
+  route; free spokes in the gaps or by `heading=`), so layout never iterates. The hub is then laid
+  out with its exits as **named spots** (the spoke's `ref`/`#id`; defaults `entry`, `exit`, the
+  spoke's component name), used by existing mechanisms only (`at=`, `facing=`, two-pass facing).
+  **Nothing else crosses from the spokes into the hub**: no spoke list at expansion (a std town
+  can't decorate exits by itself; the author writes `<signpost at="mirefen">`). No `along=`: an
+  element on the road to a spoke belongs at the start of that spoke. Route hubs join free exits by
+  side streets branching off the main road at the point nearest their heading; cluster hubs by
+  exits on their edge.
 - **The player spawn is real** (user: the lamplighter's `<spawn_point>` looks like it sets the
   spawn but is a decoration; the engine always spawns at the first road block): a native
   `<spawn/>` element whose position (and facing) is the player spawn; more than one is a checker
