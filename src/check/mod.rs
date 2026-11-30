@@ -339,12 +339,15 @@ pub(crate) struct Checker<'a> {
     /// Chain links that may not run, and whether a `?` was written (`Explicit`) or the
     /// absence comes only from reading an optional (`Implicit`, where an action is an error).
     guard_kind: BTreeMap<(FileId, NodeId), flow::Guard>,
-    /// While checking markup: the things written once that the current node is inside
-    /// (an item, an entity...; docs/SCRIPT.md, "Where reactive `{% if %}` works").
-    places: Vec<places::Place>,
+    /// While checking markup: where the current node sits (the context each element makes
+    /// for its children, with its tag; docs/SCRIPT.md, "Where reactive `{% if %}` works").
+    places: Vec<(places::Ctx, String)>,
+    /// While checking the cases of a reactive `{% if %}` among an entity's children: its
+    /// condition and what it reads (each element in it is judged by its own sink).
+    entity_if: Option<(Span, String)>,
     /// While checking an attribute or children whose text is written into the world once
     /// (an item's `name`, a `<lore>` line...): which.
-    text_place: Option<places::TextPlace>,
+    text_place: Option<(places::Sink, String)>,
 }
 
 impl<'a> Checker<'a> {
@@ -365,6 +368,7 @@ impl<'a> Checker<'a> {
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),
             places: Vec::new(),
+            entity_if: None,
             text_place: None,
         }
     }

@@ -581,7 +581,7 @@ fn give_rejects_an_element_with_params_known_only_at_runtime() {
     ));
     assert!(
         errs.iter().any(|e| e.contains(
-            "an item given by a script is built at compile time, but its `n` depends on runtime state"
+            "`<emerald>`'s `name` can't change once its stack is made; this value depends on runtime state: state `k` of m"
         )),
         "{errs:#?}"
     );
@@ -703,6 +703,55 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
     );
     let nbt = crate::nbt::Tag::Compound(crate::version::chunk::entity_nbt(v)).to_snbt();
     assert!(nbt.contains("profession:\"minecraft:toolsmith\""), "{nbt}");
+
+    // Re-applied and decided values (the second area): `raise`, then the dropper dies.
+    for e in c.world.chunks().flat_map(|(_, ch)| ch.entities().iter()) {
+        if e.tags.iter().any(|t| t.contains(".area-2.")) {
+            let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+            s.add_entity(&e.id, &e.tags, &data);
+        }
+    }
+    s.call("reactive_probe:reactive_probe/raise", None);
+    let guard = s
+        .tagged("reactive_probe.e.reactive_probe.map.area-2.vindicator")
+        .unwrap();
+    let g = &s.kinds[guard].1;
+    assert!(g.contains("CustomName:\"Alert Guard\""), "{g}");
+    assert!(
+        g.contains("item weapon.mainhand=minecraft:iron_axe 1"),
+        "{g}"
+    );
+    let mira = s
+        .tagged("reactive_probe.e.reactive_probe.map.area-2.villager")
+        .unwrap();
+    assert!(s.kinds[mira].1.contains("CustomName:\"Mira\""));
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("data merge block") && l.contains("\"Closed\"")),
+        "the sign"
+    );
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("Items set value [{id:\"minecraft:iron_ingot\",count:2")),
+        "the chest"
+    );
+    let dropper = s
+        .tagged("reactive_probe.e.reactive_probe.map.area-2.pillager")
+        .unwrap();
+    s.run_ticks(5);
+    s.health[dropper] = 0.0;
+    s.run_ticks(5);
+    assert_eq!(
+        s.score("#reactive_probe.drops", "reactive_probe.state"),
+        Some(1)
+    );
+    let items = s.living("minecraft:item");
+    assert!(
+        items.iter().any(|i| i.contains("minecraft:emerald")),
+        "{items:?}"
+    );
 }
 
 #[test]

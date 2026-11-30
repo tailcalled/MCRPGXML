@@ -107,18 +107,27 @@ where this file and the design disagree, the design wins and this file lists the
   any); an unknown one lists the `pub static` members. A name that is a local or a member of
   the enclosing component wins over a component type of that name. `T.all` of a record type is
   unchanged. A `static when`'s value and block are checked as a static member's.
-- **Reactive `{% if %}` in places written once** (`check::places`, SCRIPT.md "Where reactive
-  `{% if %}` works"): while checking an element's children the checker keeps a stack of the
-  things written once they are inside (`Checker::places`: an item, an entity, a block holding
-  items, a `<pickup>`, a `<spawner>`), and while checking an item's or entity's `name`, a
-  building's `sign` or a `<lore>`/`<page>`'s children, which text is written once
-  (`Checker::text_place`). An `{% if %}` in markup inside one of those whose condition reads
-  state, a `let` or a built-in directly (`runtime_read_in`; markup locals are template loop
-  variables, not runtime) is an error saying why and what to do instead; so is an `{% if %}`
-  in `<text>` in written-once text. A `{% for %}` whose range or list reads runtime state is
-  an error in markup and in `<text>` (in runtime code too: a local there may hold anything,
-  so only state, `let`s and built-ins count). Choices that arrive through a param are found
-  after expansion (`expand::places`), with the same messages.
+- **Runtime values and the sinks of places** (`check::places`, SCRIPT.md "Where reactive
+  `{% if %}` works"; user, 2026-11-30): every place a value is written declares a sink (whole,
+  re-apply, display, decided, fixed). While checking markup the checker keeps the context of
+  each element (`Checker::places`: the world, an entity, its equipment, a container, a drop, a
+  pickup, a spawner, a trade, an item, with the element's tag); `Ctx::attr` gives an
+  attribute's sink (only params and placements are places: a property's value, or a user
+  component's param, flows on), `Ctx::presence` the sink of a child a reactive `{% if %}`
+  chooses, and `Ctx::text` that of a `<lore>`/`<page>`'s text. A value reading state, a `let`
+  or a built-in directly (`runtime_read`; markup locals are template loop variables, not
+  runtime) in a fixed place is an error with one wording ("`` `<emerald>`'s `name` `` can't
+  change once its stack is made; this value depends on runtime state: the state `lit`") and
+  what to do instead: an attribute expression, a `{...}` in a string or `<text>`
+  (`check_printable`, under `Checker::text_place`), an `{% if %}` in `<text>`, an `{% if %}`
+  in markup whose context's sink is fixed. Among an entity's children an `{% if %}` is judged
+  by what it holds (`Checker::entity_if`): equipment (a `slot` item, `<group slot>`) is
+  re-applied, a `<drop>` decided at the death, a `<trade>` fixed. A `{% for %}` whose range or
+  list reads runtime state is an error in markup and in `<text>` (in runtime code too: a local
+  there may hold anything, so only state, `let`s and built-ins count). Values that arrive
+  through a param are judged after expansion (`expand::places`) with the same functions and
+  words; that pass also reports a runtime number in a re-applied or decided place ("not yet":
+  those follow the state only by choosing between values known when compiled).
 - **Properties a component reads** (`FileTables::prop_reads`): every property its source names
   (bare, `gloom`, or dotted, `palette.wall`) in its markup, members and handlers. A usable
   item's id hashes their values with its params (SCRIPT.md, "Using items").

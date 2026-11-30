@@ -83,7 +83,10 @@ impl<'a> Compiler<'a> {
         let click = names.id(&format!("{elem}.click"));
         let adv = names.id(&elem);
         let taken = names.progress(&n.path, "taken");
-        let items = crate::realize::pickup_items(&self.initial, n);
+        // Its items are decided at the click: the look the state gives then.
+        let looks = self
+            .pickup_looks(n)
+            .unwrap_or_else(super::sinks::Looks::one);
 
         let mut f = Function::new();
         f.comment(&format!(
@@ -98,36 +101,58 @@ impl<'a> Compiler<'a> {
         f.cmd(cmd::score_set(&taken.name, &taken.obj, 1));
         f.comment("The item display and the click box go.");
         f.cmd(format!("kill @e[tag={tag}]"));
-        let mut shown = Vec::new();
         let one = matches!(
             n.attr("share").map(|a| &a.value),
             Some(Value::Enum { variant, .. }) if variant == "one"
         );
-        for (item, stack) in &items {
-            f.comment(&format!(
-                "{} x {} ({})",
-                stack.count,
-                item.tag,
-                if one {
-                    "share=\"one\""
-                } else {
-                    "share=\"each\""
-                }
-            ));
-            self.give_shared(&mut f, stack, u32::from(stack.count), one);
-            shown.push(match stack.name_plain() {
-                Some(name) => name,
-                None => item.tag.replace('_', " "),
-            });
+        let at = names.progress(&n.path, "plook");
+        if looks.varies() {
+            f.comment("Which items: decided now.");
+            self.emit_look(&mut f, &looks, &at);
         }
-        if !shown.is_empty() {
-            f.cmd(cmd::title(
-                cmd::SELF_PLAYER,
-                TitleKind::Actionbar,
-                &cmd::text_component(&[
-                    TextPart::colored("Picked up: ", "gray"),
-                    TextPart::plain(&shown.join(", ")),
-                ]),
+        for look in 0..looks.count {
+            let init = self.initial_of(&looks, look);
+            let items = crate::realize::pickup_items(&init, n);
+            // One look: here; several: each in a function of its own, run for its look.
+            let mut g = Function::new();
+            let mut shown = Vec::new();
+            for (item, stack) in &items {
+                g.comment(&format!(
+                    "{} x {} ({})",
+                    stack.count,
+                    item.tag,
+                    if one {
+                        "share=\"one\""
+                    } else {
+                        "share=\"each\""
+                    }
+                ));
+                self.give_shared(&mut g, stack, u32::from(stack.count), one);
+                shown.push(match stack.name_plain() {
+                    Some(name) => name,
+                    None => item.tag.replace('_', " "),
+                });
+            }
+            if !shown.is_empty() {
+                g.cmd(cmd::title(
+                    cmd::SELF_PLAYER,
+                    TitleKind::Actionbar,
+                    &cmd::text_component(&[
+                        TextPart::colored("Picked up: ", "gray"),
+                        TextPart::plain(&shown.join(", ")),
+                    ]),
+                ));
+            }
+            if !looks.varies() {
+                f.extend(&g);
+                continue;
+            }
+            let id = names.id(&format!("{elem}.items{look}"));
+            g.cmd(cmd::return_value(1));
+            self.emit_fn(id.clone(), g);
+            f.cmd(cmd::when(
+                &cmd::matches(&at.name, &at.obj, &look.to_string()),
+                &cmd::call(&id.to_string()),
             ));
         }
         // `use` handlers bound to the pickup, then the `pickup` event.

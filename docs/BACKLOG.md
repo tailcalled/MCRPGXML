@@ -4,12 +4,6 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **Drops, pickup items and spawner slots decided at runtime** (from the `{% if %}` audit,
-  2026-11-30, SCRIPT.md "Where reactive `{% if %}` works"): an `{% if %}` reading state
-  inside an entity's `<drop>`s, a `<pickup>` or a `<spawner>` is a checker/expansion error
-  now, though each could be decided when it happens (at death, at the click, when the slot
-  spawns; `script::spawners::spawn_jobs` already does it for `spawn_near`). Lift the error
-  for each once its runtime choice is implemented, if a map wants it.
 - **Outdoor regions cover the whole column** (decided, user 2026-11-30): an area's or outdoor
   element's `enter`/`leave` box spans from the world's bottom to its build limit over its
   footprint, so a player flying above it counts as in it. Indoor regions keep the full-story box.
@@ -157,16 +151,31 @@ it came from. Remove items when they're done (the commit message says so).
   footprints, grown, smoothed, with a noisy edge) instead of its bounding rectangle; layout
   keeps rectangles. A stopgap: non-rectangular layout in general may have other uses later.
 
-## Reactive sinks (decided, user 2026-11-30; LANGUAGE.md decision log "reactivity")
-- **Refactor:** every place a value is written declares a sink (whole-structure, re-apply,
-  display-time, fixed); the checker and both passes (`src/check/places.rs`,
-  `src/expand/places.rs`) ask the sink instead of a per-place table. Rule 1: a runtime value in a
-  fixed sink is an error.
-- **High-value re-apply sinks now:** entity equipment, entity names and data, sign text,
-  container contents (rewritten on change and when the target loads).
-- **Runtime-decided:** drops (at the death), pickup items (at the click), spawner slots (at the
-  spawn).
-- **Later (completeness pass):** every other place that can be rewritten at runtime.
+## Reactive sinks (user 2026-11-30; LANGUAGE.md decision log "reactivity")
+- Done (2026-11-30): the sinks (`check::places`, the docs table tested against it), re-applied
+  entity names, `silent`/`baby`/`sitting`/`variant`, equipment, containers and building signs
+  (`script::sinks`), drops, pickup items and spawner slots decided when they happen (docs/SCRIPT.md
+  "Where reactive `{% if %}` works"). Left, fixed (an error) until a completeness pass:
+  - **Numbers in re-applied values** (`name="Guard {hp}"`, a sign "Lamps lit: {n}", an item
+    `count={n}` in a chest): a "not yet" error. A macro function (`$data merge entity @s
+    {CustomName:"Guard $(n)"}` with the scores copied into storage) would do names and item
+    stacks; signs could resolve score components themselves (`SignBlockEntity.resolveLines`
+    resolves on load, but only with `allow_op_features`; JAR, unverified on the server).
+  - **Other places that could be rewritten**: a villager's trades (`data merge entity`
+    `Offers`), entity settings that interact with other machinery (`health`/`scale`/
+    `knockback_resistance`: `attributes` is one list with `speed`'s modifier; `ai`/`invulnerable`:
+    `dormant` and `wake()`; `effects`: `active_effects` holds effects scripts gave; `tick`,
+    `bossbar`, `profession`), a block's own settings (`locked`, `loot`), a drop's `chance`, a
+    spawner's `respawn`/`leash`/`radius`, items given by a script (could be decided at the
+    `give`, as drops are at the death), an item component's own markup (fixed wherever it goes,
+    even in a chest).
+  - **A building's sign drawn from the initial look only**: a look with text where the initial
+    one has none gets no sign block (the shell draws none for empty text).
+  - **Wandering targets**: an entity with AI that walked out of its anchor chunk (its placed cell,
+    or its spawner's) into one that isn't loaded misses a change until the next one; a
+    `spawn_near` mob has no anchor (written only where loaded at the change).
+  - **Needs a client**: how a re-applied name or equipment change looks (no flicker expected:
+    one `data merge`/`item replace` each).
 
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:

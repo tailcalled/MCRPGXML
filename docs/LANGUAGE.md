@@ -1161,5 +1161,7 @@ written declares a **sink** (whole-structure: blocks, entities; re-apply: a comm
 the current value on change and when the target loads; display-time: text shown at runtime;
 fixed: item stacks in inventories, given books), and the checker asks the sink. Drops,
 pickup items and spawner slots are decided at runtime (at the death, the click, the spawn).
-(**Not yet applied**; BACKLOG.md, "Reactive sinks".)
+(**Applied** 2026-11-30: `check::places` declares the sinks, `script::sinks` re-applies and
+decides at runtime; SCRIPT.md "Where reactive `{% if %}` works". What is left is in BACKLOG.md,
+"Reactive sinks".)
 

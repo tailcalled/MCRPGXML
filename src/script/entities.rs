@@ -913,9 +913,7 @@ impl<'a> Compiler<'a> {
         if let Some((bar, _)) = self.ents.bossbars.get(p) {
             f.cmd(cmd::bossbar_set(bar, "visible", "false"));
         }
-        for line in self.drops(p) {
-            f.cmd(line);
-        }
+        self.drops(p, &mut f);
         if let Some(d) = self
             .ents
             .dispatch
@@ -934,18 +932,51 @@ impl<'a> Compiler<'a> {
     /// The element's `<drop>`s, as the dying entity: each item with its `chance`; `share="each"`
     /// drops one per player within 32 blocks that only they can pick up,
     /// `share="one"` a single one.
-    fn drops(&mut self, p: &Path) -> Vec<String> {
+    ///
+    /// Reactive `{% if %}`s around and in the drops are decided at the death: the look the
+    /// state gives then (`script::sinks`), each look's drops under its number.
+    fn drops(&mut self, p: &Path, f: &mut Function) {
         let Some(n) = self.tree.node(p) else {
-            return Vec::new();
+            return;
         };
+        let looks = self.drop_looks(n).unwrap_or_else(super::sinks::Looks::one);
+        let at = self.names.progress(p, "dlook");
+        if looks.varies() {
+            f.comment("Which drops: decided now.");
+            self.emit_look(f, &looks, &at);
+        }
+        let mut k = 0;
+        for look in 0..looks.count {
+            let init = self.initial_of(&looks, look);
+            let lines = self.drops_in(p, n, &init, &mut k);
+            for l in lines {
+                if looks.varies() {
+                    f.cmd(cmd::when(
+                        &cmd::matches(&at.name, &at.obj, &look.to_string()),
+                        &l,
+                    ));
+                } else {
+                    f.cmd(l);
+                }
+            }
+        }
+    }
+
+    /// The drops of entity `n` (element `p`) as `init` has them; `k` numbers their functions.
+    fn drops_in(
+        &mut self,
+        p: &Path,
+        n: &Instance,
+        init: &crate::reactive::Initial,
+        k: &mut usize,
+    ) -> Vec<String> {
         let tag = self.names.frame_tag("drop");
         let mut out = Vec::new();
-        let mut k = 0;
-        for d in self.initial.children(n) {
+        for d in init.children(n) {
             if d.kind != Kind::Native("drop".into()) {
                 continue;
             }
-            let chance = match d.attr("chance").map(|a| self.initial.value(&a.value)) {
+            let chance = match d.attr("chance").map(|a| init.value(&a.value)) {
                 Some(Value::Real(x)) => x.0,
                 Some(Value::Int(i)) => i.saturating_mul(100),
                 _ => 100,
@@ -954,14 +985,14 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let one = matches!(
-                d.attr("share").map(|a| self.initial.value(&a.value)),
+                d.attr("share").map(|a| init.value(&a.value)),
                 Some(Value::Enum { variant, .. }) if variant == "one"
             );
-            for item in self.initial.children(d) {
-                let Some(stack) = crate::items::stack(&self.initial, item) else {
+            for item in init.children(d) {
+                let Some(stack) = crate::items::stack(init, item) else {
                     continue;
                 };
-                k += 1;
+                *k += 1;
                 let summon = cmd::summon_item_here(&stack, &tag);
                 let lines: Vec<String> = if one {
                     vec![summon, cmd::tag_remove(&format!("@e[tag={tag}]"), &tag)]
@@ -1168,6 +1199,10 @@ impl<'a> Compiler<'a> {
         if self.ents.init.contains(p) {
             let id = self.init_fn(p);
             f.cmd(cmd::call(&id.to_string()));
+        }
+        // Its re-applied values (name, data, equipment) in the look the state gives now.
+        if let Some(l) = self.reapply_self(p) {
+            f.cmd(l);
         }
         if let Some(d) = self.ents.dispatch.get(&(p.clone(), "spawn".into())) {
             f.cmd(format!("execute at @s run {}", cmd::call(&d.to_string())));

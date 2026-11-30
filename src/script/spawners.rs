@@ -195,7 +195,15 @@ impl<'a> Compiler<'a> {
         cells: &[[f64; 3]],
         centre: [f64; 3],
     ) -> Option<crate::datapack::ResourceId> {
-        let slots = templates(n);
+        // Each slot's entity in each look (a reactive `{% if %}` in the spawner is decided at
+        // each spawn): slot `i` is the `i`-th entity of the look the state gives then.
+        let (looks, slots) = match self.spawner_slots(n) {
+            Some(s) => s,
+            None => (
+                super::sinks::Looks::one(),
+                templates(n).into_iter().map(|t| vec![Some(t)]).collect(),
+            ),
+        };
         if slots.is_empty() {
             self.warn(
                 n.span,
@@ -234,15 +242,27 @@ impl<'a> Compiler<'a> {
             _ => None,
         };
         // Slot `i`'s mob: summoned on cell `i` (round the cells), carrying the slot's own
-        // element tag.
-        let summon_slot = |c: &mut Compiler<'a>, i: usize, t: &Instance| {
-            let summon = c.summon_id(&t.path);
-            format!(
-                "execute {} positioned {} run {}",
-                cmd::IN_OVERWORLD,
-                cmd::pos(cells[i % cells.len()]),
-                cmd::call(&summon.to_string())
-            )
+        // element tag; with several looks, the look's entity (in `#<spawner>.slook`, computed
+        // just before).
+        let at = self.names.progress(&n.path, "slook");
+        let summon_slot = |c: &mut Compiler<'a>, i: usize, ts: &[Option<&'a Instance>]| {
+            let mut out = Vec::new();
+            for (look, t) in ts.iter().enumerate() {
+                let Some(t) = t else { continue };
+                let summon = c.summon_id(&t.path);
+                let line = format!(
+                    "execute {} positioned {} run {}",
+                    cmd::IN_OVERWORLD,
+                    cmd::pos(cells[i % cells.len()]),
+                    cmd::call(&summon.to_string())
+                );
+                out.push(if ts.len() > 1 {
+                    cmd::when(&cmd::matches(&at.name, &at.obj, &look.to_string()), &line)
+                } else {
+                    line
+                });
+            }
+            out
         };
 
         // `.fill`: the first time, every slot's mob.
@@ -254,9 +274,14 @@ impl<'a> Compiler<'a> {
             slots.len()
         ));
         f.cmd(cmd::score_set(&done.name, &done.obj, 1));
-        for (i, t) in slots.iter().enumerate() {
-            let line = summon_slot(self, i, t);
-            f.cmd(line);
+        if looks.varies() {
+            f.comment("Which mobs: decided now.");
+            self.emit_look(&mut f, &looks, &at);
+        }
+        for (i, ts) in slots.iter().enumerate() {
+            for line in summon_slot(self, i, ts) {
+                f.cmd(line);
+            }
         }
         f.cmd(cmd::return_value(1));
         self.emit_fn(fill.clone(), f);
@@ -311,7 +336,11 @@ impl<'a> Compiler<'a> {
                 &due.obj,
                 i32::try_from(r).unwrap_or(i32::MAX),
             ));
-            for (i, t) in slots.iter().enumerate() {
+            for (i, ts) in slots.iter().enumerate() {
+                let alts: Vec<&Instance> = ts.iter().flatten().copied().collect();
+                let Some(t) = alts.first() else {
+                    continue;
+                };
                 let next = self.names.progress(&t.path, "next");
                 let slot = self.names.id(&format!("{sp}.slot{}", i + 1));
                 let mut g = Function::new();
@@ -329,13 +358,28 @@ impl<'a> Compiler<'a> {
                     &cmd::return_value(0),
                 ));
                 g.cmd(cmd::score_reset(&next.name, &next.obj));
-                let line = summon_slot(self, i, t);
-                g.cmd(line);
+                if looks.varies() {
+                    self.emit_look(&mut g, &looks, &at);
+                }
+                for line in summon_slot(self, i, ts) {
+                    g.cmd(line);
+                }
                 g.cmd(cmd::return_value(1));
                 self.emit_fn(slot.clone(), g);
+                // Empty while none of its entities (in any look) is alive.
+                let mut empty: Vec<String> = Vec::new();
+                for a in &alts {
+                    let c = format!(
+                        "unless entity @e[tag={},tag={tag},tag=!{dead},limit=1]",
+                        crate::script::names::entity_tag(&self.names.ns, &a.path)
+                    );
+                    if !empty.contains(&c) {
+                        empty.push(c);
+                    }
+                }
                 f.cmd(format!(
-                    "execute unless entity @e[tag={},tag={tag},tag=!{dead},limit=1] run {}",
-                    crate::script::names::entity_tag(&self.names.ns, &t.path),
+                    "execute {} run {}",
+                    empty.join(" "),
                     cmd::call(&slot.to_string())
                 ));
             }
@@ -451,12 +495,8 @@ impl<'a> Compiler<'a> {
                 }
                 Ok(())
             }
-            Kind::Native(k) if k == "spawner" => {
-                for t in templates(n) {
-                    out.push((conds.clone(), t));
-                }
-                Ok(())
-            }
+            // A spawner's slots are its entities, each under the reactive `{% if %}`s around it
+            // (decided now), like any other entity in the element.
             Kind::Vanilla {
                 registry: Registry::Entity,
                 ..

@@ -51,6 +51,9 @@ mod record_tests;
 mod runtime_tests;
 #[cfg(test)]
 mod sim;
+#[cfg(test)]
+mod sink_tests;
+pub mod sinks;
 mod spawners;
 #[cfg(test)]
 mod static_tests;
@@ -141,6 +144,9 @@ pub struct Script {
     /// The map has bound items: after realize, [`held::bound_containers`] adds the functions
     /// that take them back out of containers.
     pub bound: bool,
+    /// Signs that follow the state: after realize, [`sinks::sign_functions`] writes them where
+    /// realize drew them.
+    pub signs: Vec<sinks::SignSink>,
     pub state_objective: String,
     pub var_objective: String,
     pub diagnostics: Vec<Diagnostic>,
@@ -347,6 +353,14 @@ pub struct Compiler<'a> {
     /// The map's shuffle bags, which `{% pick %}`s inside `<text>` in runtime code draw from
     /// (one draw per compiled function).
     pub bags: crate::expand::Bags,
+    /// Values re-applied when the state they read changes ([`sinks`]).
+    pub sink_targets: Vec<sinks::Target>,
+    /// Lines `sys/reactive/retry` runs for them (each pending target again).
+    pub sink_retry: Vec<String>,
+    /// Entity elements with re-applied values (each new entity of one is written at once).
+    pub reapplied: BTreeSet<Path>,
+    /// Signs that follow the state, written after realize ([`sinks::sign_functions`]).
+    pub signs: Vec<sinks::SignSink>,
 }
 
 impl<'a> Compiler<'a> {
@@ -417,6 +431,10 @@ impl<'a> Compiler<'a> {
             let_depth: 0,
             bound_tag: None,
             bags,
+            sink_targets: Vec::new(),
+            sink_retry: Vec::new(),
+            reapplied: BTreeSet::new(),
+            signs: Vec::new(),
         }
     }
 
@@ -428,6 +446,7 @@ impl<'a> Compiler<'a> {
         // What reactive `{% if %}`s and `when` blocks read: assignments call
         // their updates and checks, so these come before anything assigning is compiled.
         self.reactive_watch();
+        self.sinks_watch();
         self.whens();
         self.states();
         self.entity_setup();
@@ -437,6 +456,7 @@ impl<'a> Compiler<'a> {
         self.item_uses();
         self.when_functions();
         self.reactive();
+        self.sinks();
         let thrown = self.bound_items();
         let poll = self.poll_timer(thrown.as_ref());
         self.join_event(poll.as_ref());
@@ -493,6 +513,7 @@ impl<'a> Compiler<'a> {
             handlers: self.handlers,
             records,
             bound: self.bound_tag.is_some(),
+            signs: std::mem::take(&mut self.signs),
             state_objective: self.names.state_obj.clone(),
             var_objective: self.names.var_obj.clone(),
             diagnostics: self.diags,

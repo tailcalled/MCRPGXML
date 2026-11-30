@@ -42,6 +42,25 @@ component reactive_probe() {
                 <probe_note/>
             </villager>
         </area>
+        // Values that follow the state without replacing what holds them
+        // (docs/SCRIPT.md, "Where reactive `{% if %}` works"): raising the alarm re-applies a
+        // guard's name, data and equipment, reveals a stranger's name, rewrites a sign and a
+        // chest's contents; a drop is chosen when its mob dies.
+        <area length={24}>
+            <vindicator name={if alarm { "Alert Guard" } else { "Guard" }} ai={false}
+                        invulnerable silent={alarm}>
+                <group slot="mainhand">{% if alarm %}<iron_axe/>{% else %}<stick/>{% endif %}</group>
+            </vindicator>
+            <villager name={<text>{% if revealed %}"Mira"{% else %}"Stranger"{% endif %}</text>}
+                      ai={false} invulnerable/>
+            <building sign={<text>{% if alarm %}"Closed"{% else %}"Open"{% endif %}</text>}>
+                <floor><room/></floor>
+            </building>
+            <chest>{% if alarm %}<iron_ingot count={2}/>{% else %}<bread/>{% endif %}</chest>
+            <pillager name="Dropper" ai={false} on:death={dropped}>
+                {% if alarm %}<drop share="one"><emerald/></drop>{% else %}<drop share="one"><bread/></drop>{% endif %}
+            </pillager>
+        </area>
     </map>
 
     state lit: bool = false;
@@ -51,6 +70,9 @@ component reactive_probe() {
     state toggles: int = 0;
     state flipped: int = 0;
     state begun: int = 0;
+    state alarm: bool = false;
+    state revealed: bool = false;
+    state drops: int = 0;
 
     // `when` blocks: once the lever was toggled three times (and not again on the fourth), and
     // when the quest starts (quest progress is watched like state).
@@ -67,6 +89,15 @@ component reactive_probe() {
     pub fn toggle() {
         lit = !lit;
         toggles += 1;
+    }
+
+    pub fn raise() {
+        alarm = true;
+        revealed = true;
+    }
+
+    fn dropped() {
+        drops += 1;
     }
 
     fn pet() {

@@ -112,10 +112,10 @@ impl<'a> Checker<'a> {
                         self.check_expr(sc, cond, Some(&Ty::Bool));
                         // In text written into the world once (an item's name...), a
                         // runtime condition can't follow the state.
-                        if let Some(tp) = self.text_place
-                            && let Some(what) = self.runtime_read(sc, cond)
+                        if let Some((super::places::Sink::Fixed(f), what)) = self.text_place.clone()
+                            && let Some(reads) = self.runtime_read(sc, cond)
                         {
-                            self.error(super::places::text_choice(tp, cond.span, &what));
+                            self.error(super::places::fixed(f, &what, cond.span, &reads));
                         }
                         self.check_text_content(sc, body);
                     }
@@ -274,15 +274,25 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// An `{% if %}` in markup whose condition reads runtime state, inside something written
-    /// once (an item, an entity...): an error saying why and what to do instead.
-    pub(super) fn reactive_if_here(&mut self, sc: &Scope, cond: &Expr) {
-        let Some(&place) = self.places.last() else {
-            return;
-        };
-        if let Some(what) = self.runtime_read_in(sc.file, false, cond) {
-            self.error(super::places::if_inside(place, cond.span, &what));
+    /// An `{% if %}` in markup whose condition reads runtime state: an error where what it
+    /// chooses is written once (an item, a trade...; super::places). Among an entity's
+    /// children it depends on what is in it: returns what it reads, and each element in its
+    /// cases is judged by its own sink.
+    pub(super) fn reactive_if_here(&mut self, sc: &Scope, cond: &Expr) -> Option<String> {
+        let (ctx, tag) = self.places.last().cloned()?;
+        let reads = self.runtime_read(sc, cond)?;
+        if ctx == super::places::Ctx::Entity {
+            return Some(reads);
         }
+        if let super::places::Sink::Fixed(f) = ctx.content() {
+            self.error(super::places::fixed(
+                f,
+                &format!("`<{tag}>`"),
+                cond.span,
+                &reads,
+            ));
+        }
+        None
     }
 
     /// A `<text>` element written where the game needs a bare string: an error saying so.
