@@ -438,6 +438,7 @@ they land), nor are inherited properties.
 | a whole entity, container, pickup or spawner | whole: replaced |
 | an entity's `name` | re-apply: rewritten when it changes and when loaded |
 | an entity's `silent`, `baby`, `sitting`, `variant` | re-apply: rewritten when it changes and when loaded |
+| an entity's `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects` (each on its own) | re-apply: rewritten when it changes and when loaded |
 | an entity's equipment (`slot=` items, and everything in them) | re-apply: rewritten when it changes and when loaded |
 | a building's `sign` | re-apply: rewritten when it changes and when loaded |
 | a container's contents (and everything in its items) | re-apply: rewritten when it changes and when loaded |
@@ -447,7 +448,7 @@ they land), nor are inherited properties.
 | text in runtime code (chat, titles, the action bar, dialogue) | display: decided when shown |
 | an item given by a script, or an item component's own markup | fixed: **error** |
 | a villager's `<trade>`s | fixed: **error** |
-| an entity's other settings (`health`, `ai`, `effects`, `tick`...) | fixed: **error** |
+| an entity's other settings (`tick`, `bossbar`, `profession`, `dormant`...) | fixed: **error** |
 | a block's own settings (`count`, `loot`, `locked`) | fixed: **error** |
 | a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...) | fixed: **error** |
 

@@ -596,6 +596,17 @@ impl<'a> Compiler<'a> {
         let no_ai = flag("ai") == Some(Value::Bool(false));
         let invulnerable = flag("invulnerable") == Some(Value::Bool(true));
         let mut out = vec![self.ent_run(r, &cmd::wake_self(no_ai, invulnerable))];
+        // A reactive `ai` or `invulnerable`: as the markup gives it now (docs/SCRIPT.md,
+        // "Entity settings").
+        let mut runs: Vec<String> = Vec::new();
+        for field in ["ai", "invulnerable"] {
+            if let Some(run) = r.path().and_then(|p| self.reapply_field(p, field))
+                && !runs.contains(&run)
+            {
+                out.push(self.ent_run(r, &run));
+                runs.push(run);
+            }
+        }
         if let Some((id, _)) = r.path().and_then(|p| self.ents.bossbars.get(p)) {
             out.push(cmd::bossbar_set(id, "visible", "true"));
         }
@@ -1098,7 +1109,10 @@ impl<'a> Compiler<'a> {
             Some(Value::Int(i)) => Some(i.saturating_mul(100)),
             _ => None,
         };
-        if let Some(x) = factor {
+        if let Some(run) = self.reapply_field(p, "speed") {
+            // A reactive speed: as the state gives it now.
+            f.cmd(run);
+        } else if let Some(x) = factor {
             let m = self.names.id("speed").to_string();
             f.cmd(cmd::speed_self(&m, x));
         }

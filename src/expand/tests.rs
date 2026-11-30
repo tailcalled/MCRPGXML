@@ -1223,21 +1223,23 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
         ),
         (
             "<hp h={n}/>",
-            &["`<zombie>`'s `health` can't change once the entity is made"],
+            &[
+                "not yet: `<zombie>`'s `health` can follow runtime state only by choosing between values known when the map is compiled, and this shows the number state `n` of m",
+            ],
         ),
         (
             "<trader on_={lit}/>",
             &["`<trade>` can't change once the villager's offers are made"],
         ),
         (
-            r#"<named label="Guard {n}"/>"#,
+            r#"<named label="Guard {r}"/>"#,
             &[
-                "not yet: `<villager>`'s `name` can follow runtime state only by choosing between values known when the map is compiled, and this shows state `n` of m",
+                "not yet: `<villager>`'s `name` can follow runtime state by choosing between values known when the map is compiled or by showing a whole number, and this shows state `r` of m",
             ],
         ),
         (
-            "<chest><emerald count={n}/></chest>",
-            &["not yet: `<emerald>`'s `count`"],
+            "<pickup><emerald count={n}/></pickup>",
+            &["not yet: `<emerald>`'s `count` can follow runtime state only by choosing"],
         ),
     ];
     for (markup, needles) in cases {
@@ -1247,7 +1249,7 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
             ""
         };
         let errs = expand_errors(&format!(
-            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; fn g() {{ {give} }} }}"
+            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; state r: real = 1.0; fn g() {{ {give} }} }}"
         ));
         assert_eq!(errs.len(), 1, "{markup}: {errs:?}");
         for n in needles {
@@ -1263,7 +1265,10 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
             <named label={{if lit {{\"A\"}} else {{\"B\"}}}}/>
             <chest><gem shine={{true}}/><either shine={{false}}/></chest>
             <named label={{<text>{{% if 1 > 2 %}}\"A\"{{% endif %}}\"B\"</text>}}/>
-        </area></map> state lit: bool = false; }}"
+            <named label=\"Guard {{n}}\"/>
+            <chest><emerald count={{n}} name=\"Gem {{n + 1}}\"/></chest>
+            <hp h={{if lit {{40}} else {{20}}}}/>
+        </area></map> state lit: bool = false; state n: int = 2; }}"
     ));
     assert!(errs.is_empty(), "{errs:?}");
 }

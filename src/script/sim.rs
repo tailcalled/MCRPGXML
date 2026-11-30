@@ -55,6 +55,36 @@ pub struct Sim {
     pub unloaded_chunks: BTreeSet<(i32, i32)>,
     /// Entities standing in a chunk that isn't loaded: selectors don't find them.
     pub unloaded: BTreeSet<usize>,
+    /// Command storage: (storage id, path as written) -> value (`execute store ... storage`).
+    pub storage: BTreeMap<(String, String), i32>,
+    /// Containers by position: their stacks (tests add them with [`Sim::add_container`]).
+    pub containers: BTreeMap<(i32, i32, i32), Vec<Stack>>,
+    /// The pack's loot tables (JSON), for `loot insert`.
+    pub loot: BTreeMap<String, String>,
+}
+
+/// A stack in a modelled container.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stack {
+    pub slot: usize,
+    /// As [`item_key`] names it.
+    pub key: String,
+    pub count: i32,
+    /// The source element it comes from (`custom_data` `src`), if tagged.
+    pub src: Option<String>,
+    /// Its components as last written (SNBT, or the loot table's JSON).
+    pub data: String,
+}
+
+/// Slots in a modelled container.
+const CONTAINER_SLOTS: usize = 27;
+
+/// The source tag in item data (`src:"..."`, escaped or not).
+fn src_in(data: &str) -> Option<String> {
+    let d = data.replace("\\\"", "\"");
+    let i = d.find("src:\"")?;
+    let rest = &d[i + 5..];
+    Some(rest[..rest.find('"')?].to_string())
 }
 
 /// Who runs a command.
@@ -97,7 +127,68 @@ impl Sim {
                 s.tick_fns.push(id.to_string());
             }
         }
+        for (id, t) in pack.loot_tables() {
+            s.loot.insert(id.to_string(), t.clone());
+        }
         s
+    }
+
+    /// A container at `at` holding `items` in slots 0, 1... (as realize filled it).
+    pub fn add_container(&mut self, at: (i32, i32, i32), items: &[crate::world::ItemStack]) {
+        let stacks = items
+            .iter()
+            .enumerate()
+            .map(|(slot, it)| {
+                let data = crate::nbt::Tag::Compound(crate::version::chunk::item_nbt(it)).to_snbt();
+                Stack {
+                    slot,
+                    key: it.component.clone().unwrap_or_else(|| it.id.clone()),
+                    count: i32::from(it.count),
+                    src: it.source.clone(),
+                    data,
+                }
+            })
+            .collect();
+        self.containers.insert(at, stacks);
+    }
+
+    /// The stacks of the container at `at`, by slot.
+    pub fn container(&self, at: (i32, i32, i32)) -> Vec<Stack> {
+        let mut v = self.containers.get(&at).cloned().unwrap_or_default();
+        v.sort_by_key(|s| s.slot);
+        v
+    }
+
+    /// A player takes the stack in `slot` of the container at `at` (it is gone from it).
+    pub fn take_slot(&mut self, at: (i32, i32, i32), slot: usize) -> Option<Stack> {
+        let c = self.containers.get_mut(&at)?;
+        let i = c.iter().position(|s| s.slot == slot)?;
+        Some(c.remove(i))
+    }
+
+    /// A player puts `count` of a plain item into the first free slot of the container.
+    pub fn put(&mut self, at: (i32, i32, i32), id: &str, count: i32) {
+        let c = self.containers.entry(at).or_default();
+        if let Some(slot) = (0..CONTAINER_SLOTS).find(|i| !c.iter().any(|s| s.slot == *i)) {
+            c.push(Stack {
+                slot,
+                key: id.to_string(),
+                count,
+                src: None,
+                data: String::new(),
+            });
+        }
+    }
+
+    /// The stacks of container `at` matched by an `Items[{...}]` filter (by its source tag).
+    fn matched(&mut self, at: (i32, i32, i32), filter: &str) -> Vec<&mut Stack> {
+        let src = src_in(filter).unwrap_or_else(|| panic!("Items filter without src: {filter}"));
+        self.containers
+            .entry(at)
+            .or_default()
+            .iter_mut()
+            .filter(|s| s.src.as_deref() == Some(&src))
+            .collect()
     }
 
     pub fn join(&mut self, name: &str) -> usize {
@@ -286,6 +377,17 @@ impl Sim {
     }
 
     fn run_fn(&mut self, id: &str, who: Who, must_return: bool) -> Option<i32> {
+        self.run_fn_with(id, who, must_return, None)
+    }
+
+    /// Runs a function; a macro function gets `args` (`$` lines use them, `$(name)`).
+    fn run_fn_with(
+        &mut self,
+        id: &str,
+        who: Who,
+        must_return: bool,
+        args: Option<&BTreeMap<String, String>>,
+    ) -> Option<i32> {
         let lines = self
             .functions
             .get(id)
@@ -295,7 +397,30 @@ impl Sim {
             if l.is_empty() || l.starts_with('#') {
                 continue;
             }
-            if let Flow::Return(v) = self.run(l, who) {
+            let line = match l.strip_prefix('$') {
+                Some(m) => {
+                    let args =
+                        args.unwrap_or_else(|| panic!("{id}: a macro line without arguments: {l}"));
+                    let mut out = m.to_string();
+                    while let Some(i) = out.find("$(") {
+                        let j = out[i..].find(')').unwrap() + i;
+                        let name = out[i + 2..j].to_string();
+                        let v = args
+                            .get(&name)
+                            .unwrap_or_else(|| panic!("{id}: no macro argument {name}"));
+                        out.replace_range(i..=j, v);
+                    }
+                    out
+                }
+                None => {
+                    assert!(
+                        !l.contains("$("),
+                        "{id}: a macro argument outside a macro line: {l}"
+                    );
+                    l.clone()
+                }
+            };
+            if let Flow::Return(v) = self.run(&line, who) {
                 return Some(v);
             }
         }
@@ -473,10 +598,82 @@ impl Sim {
                 Some(v) => Flow::Next(Some(v)),
                 None => Flow::Next(Some(0)),
             },
+            ["function", id, "with", "storage", st, path] => {
+                let prefix = format!("{path}.");
+                let args: BTreeMap<String, String> = self
+                    .storage
+                    .iter()
+                    .filter(|((s, p), _)| s == st && p.starts_with(&prefix))
+                    .map(|((_, p), v)| (p[prefix.len()..].to_string(), v.to_string()))
+                    .collect();
+                match self.run_fn_with(id, who, false, Some(&args)) {
+                    Some(v) => Flow::Next(Some(v)),
+                    None => Flow::Next(Some(0)),
+                }
+            }
+            ["loot", "insert", x, y, z, "loot", table] => {
+                let at = (x.parse().unwrap(), y.parse().unwrap(), z.parse().unwrap());
+                let json = self
+                    .loot
+                    .get(*table)
+                    .unwrap_or_else(|| panic!("no loot table {table}"))
+                    .replace("\\\"", "\"");
+                let field = |k: &str| {
+                    let i = json.find(&format!("\"{k}\":")).unwrap() + k.len() + 3;
+                    json[i..]
+                        .split([',', '}'])
+                        .next()
+                        .unwrap()
+                        .trim_matches('"')
+                        .to_string()
+                };
+                let id = field("name");
+                let count: i32 = field("count").parse().unwrap();
+                let c = self.containers.entry(at).or_default();
+                match (0..CONTAINER_SLOTS).find(|i| !c.iter().any(|s| s.slot == *i)) {
+                    Some(slot) => {
+                        c.push(Stack {
+                            slot,
+                            key: item_key(&format!("{id}[{json}]")),
+                            count,
+                            src: src_in(&json),
+                            data: json.clone(),
+                        });
+                        Flow::Next(Some(count))
+                    }
+                    None => Flow::Next(None),
+                }
+            }
+            ["data", "remove", "block", x, y, z, filter] if filter.starts_with("Items[") => {
+                let at = (x.parse().unwrap(), y.parse().unwrap(), z.parse().unwrap());
+                let src = src_in(filter).unwrap();
+                let c = self.containers.entry(at).or_default();
+                let before = c.len();
+                c.retain(|s| s.src.as_deref() != Some(&src));
+                let n = before - c.len();
+                Flow::Next((n > 0).then_some(n as i32))
+            }
+            ["data", "modify", "block", x, y, z, path, "set", "value", ..]
+                if path.starts_with("Items[") =>
+            {
+                let at = (x.parse().unwrap(), y.parse().unwrap(), z.parse().unwrap());
+                let value = line.splitn(10, ' ').nth(9).unwrap().to_string();
+                let field = path.rsplit("}].").next().unwrap().to_string();
+                let hits = self.matched(at, path);
+                let n = hits.len();
+                for s in hits {
+                    match field.as_str() {
+                        "components" => s.data = value.clone(),
+                        "count" => s.count = value.parse().unwrap(),
+                        f => panic!("data modify block Items[...].{f}"),
+                    }
+                }
+                Flow::Next((n > 0).then_some(n as i32))
+            }
             ["return", v] => Flow::Return(v.parse().unwrap()),
             ["return", "run", ..] => {
                 let rest = line.splitn(3, ' ').nth(2).unwrap();
-                let must = rest.starts_with("function ");
+                let must = rest.starts_with("function ") && !rest.contains(" with ");
                 let r = if must {
                     let id = rest.trim_start_matches("function ");
                     self.run_fn(id, who, true)
@@ -648,6 +845,8 @@ impl Sim {
         // `store result entity <sel> <path> <type> <scale>`: the path (an entity's `Health`
         // sets its modelled health; any other path is noted in its data as `path=value`).
         let mut into_entity: Option<(String, String)> = None;
+        let mut into_storage: Option<(String, String)> = None;
+        let mut into_block: Option<((i32, i32, i32), String)> = None;
         let mut whos: Vec<Who> = vec![who];
         let mut found: Option<usize> = None;
         loop {
@@ -732,6 +931,25 @@ impl Sim {
                             toks.next();
                             into_entity = Some((sel.to_string(), path.to_string()));
                         }
+                        Some("storage") => {
+                            let st = toks.next().unwrap();
+                            let path = toks.next().unwrap();
+                            toks.next();
+                            toks.next();
+                            into_storage = Some((st.to_string(), path.to_string()));
+                        }
+                        Some("block") => {
+                            let at: (i32, i32, i32) = (
+                                toks.next().unwrap().parse().unwrap(),
+                                toks.next().unwrap().parse().unwrap(),
+                                toks.next().unwrap().parse().unwrap(),
+                            );
+                            let path = toks.next().unwrap();
+                            toks.next();
+                            toks.next();
+                            assert!(path.ends_with("}].count"), "store into block {path}");
+                            into_block = Some((at, path.to_string()));
+                        }
                         other => panic!("execute store {what} {other:?}"),
                     }
                 }
@@ -805,6 +1023,16 @@ impl Sim {
                             Flow::Return(v) => return Flow::Return(v),
                             Flow::Next(r) => r,
                         };
+                        if let Some((st, path)) = &into_storage {
+                            self.storage
+                                .insert((st.clone(), path.clone()), r.unwrap_or(0));
+                        }
+                        if let Some((at, path)) = &into_block {
+                            let v = r.unwrap_or(0);
+                            for s in self.matched(*at, path) {
+                                s.count = v;
+                            }
+                        }
                         if let Some((sel, path)) = &into_entity {
                             let v = r.unwrap_or(0);
                             for t in self.selector(sel, w) {

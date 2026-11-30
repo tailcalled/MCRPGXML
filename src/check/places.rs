@@ -10,13 +10,16 @@
 //! - [`Sink::Whole`]: the whole thing is replaced: blocks (swapped), entities (removed and
 //!   summoned), a whole container, pickup or spawner.
 //! - [`Sink::Reapply`]: a command rewrites the current value when what it reads changes, and
-//!   when its target loads: an entity's name, some of its data, its equipment; a building's
-//!   sign; a container's contents.
+//!   when its target loads: an entity's name, data and settings, each on its own, its
+//!   equipment; a building's sign; a container's contents, element by element.
 //! - [`Sink::Display`]: text shown at runtime (chat, titles, the action bar), decided when shown.
 //! - [`Sink::Decided`]: decided at a moment at runtime: a drop when the mob dies, a pickup's
 //!   items when it is clicked, a spawner's slot at each spawn.
 //! - [`Sink::Fixed`]: written once (an item stack, a villager's offers, an entity's other
 //!   settings, a block's state, a layout setting): a runtime value there is an error.
+//!
+//! A re-applied value may also show a runtime whole number (`name="Guard {hp}"`, `count={n}`)
+//! where [`Sink::takes_numbers`] (written with a macro function).
 //!
 //! Walking markup, each element is in a [`Ctx`] (what the place around it writes); the
 //! checker (a condition or value reading state directly) and expansion (one reaching the place
@@ -50,11 +53,14 @@ pub enum Reapply {
     EntityName,
     /// An entity's `silent`, `baby`, `sitting`, `variant` (`data merge`).
     EntityData,
+    /// An entity's `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`,
+    /// `effects`: each written on its own (`data merge` of one key, `attribute`, `effect`).
+    EntitySetting,
     /// What an entity wears and holds (`item replace entity`), the items included.
     Equipment,
     /// A building's sign (`data merge block`).
     Sign,
-    /// A container's contents, the items included (rewritten as a whole).
+    /// A container's contents, the items included (element by element).
     Container,
 }
 
@@ -76,7 +82,7 @@ pub enum Fixed {
     Item,
     /// A villager's offers.
     Trade,
-    /// An entity setting that isn't re-applied (`health`, `ai`, `tick`...).
+    /// An entity setting that isn't re-applied (`tick`, `bossbar`, `profession`...).
     EntityAttr,
     /// A child of an entity that isn't equipment, a drop or a trade.
     EntityPart,
@@ -143,6 +149,17 @@ pub fn native(name: &str, slot: bool) -> &'static str {
 /// Entity settings that are re-applied (`data merge`), besides the name.
 pub const ENTITY_DATA: [&str; 4] = ["silent", "baby", "sitting", "variant"];
 
+/// Entity settings re-applied each with its own command (docs/SCRIPT.md, "Entity settings").
+pub const ENTITY_SETTINGS: [&str; 7] = [
+    "ai",
+    "invulnerable",
+    "health",
+    "scale",
+    "knockback_resistance",
+    "speed",
+    "effects",
+];
+
 impl Ctx {
     /// The sink of `child`'s presence here: what a reactive `{% if %}` around it does.
     pub fn presence(self, child: Elem<'_>) -> Sink {
@@ -200,6 +217,9 @@ impl Ctx {
         Some(match e {
             Elem::Entity if attr == "name" => Sink::Reapply(Reapply::EntityName),
             Elem::Entity if ENTITY_DATA.contains(&attr) => Sink::Reapply(Reapply::EntityData),
+            Elem::Entity if ENTITY_SETTINGS.contains(&attr) => {
+                Sink::Reapply(Reapply::EntitySetting)
+            }
             Elem::Entity => Sink::Fixed(Fixed::EntityAttr),
             Elem::Item { .. } => self.inner(e).content(),
             Elem::Block => Sink::Fixed(Fixed::Block),
@@ -220,6 +240,18 @@ impl Sink {
     /// runtime).
     pub fn is_live(self) -> bool {
         !matches!(self, Sink::Fixed(_))
+    }
+
+    /// Whether a runtime whole number can be shown here as it is (a macro writes it): an
+    /// entity's name, its equipment, a sign, a container's items. Elsewhere a live place only
+    /// chooses between values known when compiled.
+    pub fn takes_numbers(self) -> bool {
+        matches!(
+            self,
+            Sink::Reapply(
+                Reapply::EntityName | Reapply::Equipment | Reapply::Sign | Reapply::Container
+            )
+        )
     }
 
     /// How the docs table (docs/SCRIPT.md) names it.
@@ -249,7 +281,7 @@ fn fixed_words(f: Fixed) -> (&'static str, &'static str) {
         ),
         Fixed::EntityAttr | Fixed::EntityPart => (
             "the entity is made",
-            "only an entity's `name`, `silent`, `baby`, `sitting`, `variant`, its equipment and its drops follow the state; put the `{% if %}` around the whole entity (it is replaced when the condition changes), or decide it when the map is compiled",
+            "an entity's `name`, `silent`, `baby`, `sitting`, `variant`, `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects`, its equipment and its drops follow the state; put the `{% if %}` around the whole entity (it is replaced when the condition changes), or decide it when the map is compiled",
         ),
         Fixed::Block => (
             "the map is built",
@@ -274,14 +306,24 @@ pub fn fixed(f: Fixed, what: &str, at: Span, reads: &str) -> Diagnostic {
     .note(instead.to_string())
 }
 
-/// A value showing `read` (a number, or a word read from state) in a place that follows the
-/// state only by choosing between values known when compiled.
+/// A value showing `read` (a real, or a word read from state) in a place that follows the
+/// state by choosing between values known when compiled, or by showing a whole number.
 pub fn not_yet(what: &str, at: Span, read: &str) -> Diagnostic {
     Diagnostic::error(
         at,
-        format!("not yet: {what} can follow runtime state only by choosing between values known when the map is compiled, and this shows {read}"),
+        format!("not yet: {what} can follow runtime state by choosing between values known when the map is compiled or by showing a whole number, and this shows {read}"),
     )
-    .note("choose with `{% if %}` or `if` (`name={if lit {\"Lit\"} else {\"Dark\"}}`), or pass a `bool`; a number written into the world can't follow the state yet (show it in chat or on the action bar)")
+    .note("choose with `{% if %}` or `if` (`name={if lit {\"Lit\"} else {\"Dark\"}}`), pass a `bool`, or show an `int` (`name=\"Guard {hp}\"`); show other values in chat or on the action bar")
+}
+
+/// A runtime whole number `read` shown in a place that follows the state only by choosing
+/// between values known when compiled (an entity's settings, a drop, a pickup's items).
+pub fn no_numbers(what: &str, at: Span, read: &str) -> Diagnostic {
+    Diagnostic::error(
+        at,
+        format!("not yet: {what} can follow runtime state only by choosing between values known when the map is compiled, and this shows the number {read}"),
+    )
+    .note("choose with `{% if %}` or `if` (`health={if alarm {40} else {20}}`); a runtime number can be shown in an entity's name, its equipment, a sign or a container's items")
 }
 
 /// More looks than a re-applied or decided place may have.
@@ -328,6 +370,10 @@ pub fn table() -> Vec<Row> {
             w.attr(Entity, "baby").unwrap_or(Sink::Whole),
         ),
         row(
+            "an entity's `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects` (each on its own)",
+            w.attr(Entity, "ai").unwrap_or(Sink::Whole),
+        ),
+        row(
             "an entity's equipment (`slot=` items, and everything in them)",
             ent.presence(Item { slot: true }),
         ),
@@ -358,8 +404,8 @@ pub fn table() -> Vec<Row> {
         ),
         row("a villager's `<trade>`s", ent.presence(Native("trade"))),
         row(
-            "an entity's other settings (`health`, `ai`, `effects`, `tick`...)",
-            w.attr(Entity, "health").unwrap_or(Sink::Whole),
+            "an entity's other settings (`tick`, `bossbar`, `profession`, `dormant`...)",
+            w.attr(Entity, "tick").unwrap_or(Sink::Whole),
         ),
         row(
             "a block's own settings (`count`, `loot`, `locked`)",
@@ -380,15 +426,25 @@ mod tests {
     fn places_declare_their_sinks() {
         let w = Ctx::World;
         let ent = w.inner(Elem::Entity);
-        // An entity: name and some data re-applied, other settings fixed.
+        // An entity: name, data and settings re-applied, other settings fixed.
         assert_eq!(
             w.attr(Elem::Entity, "name"),
             Some(Sink::Reapply(Reapply::EntityName))
         );
         assert_eq!(
             w.attr(Elem::Entity, "health"),
+            Some(Sink::Reapply(Reapply::EntitySetting))
+        );
+        assert_eq!(
+            w.attr(Elem::Entity, "tick"),
             Some(Sink::Fixed(Fixed::EntityAttr))
         );
+        // Numbers shown as they are: in a name, equipment, a sign, a container; not in an
+        // entity's settings or a drop.
+        assert!(w.attr(Elem::Entity, "name").unwrap().takes_numbers());
+        assert!(!w.attr(Elem::Entity, "health").unwrap().takes_numbers());
+        assert!(Ctx::Container.content().takes_numbers());
+        assert!(!Ctx::Drop.content().takes_numbers());
         // Its children: equipment re-applied, drops decided at death, trades fixed.
         assert_eq!(
             ent.presence(Elem::Item { slot: true }),

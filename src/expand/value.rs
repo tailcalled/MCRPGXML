@@ -480,6 +480,19 @@ impl Residual {
             },
             Residual::Binary(op, a, b) => {
                 let (a, b) = (a.eval(lookup)?, b.eval(lookup)?);
+                // Text with a value interpolated (`"Guard {hp}"` is text + the value): the
+                // value as text.
+                let is_text = |v: &Value| matches!(v, Value::Text(_) | Value::Rich(_));
+                if *op == BinOp::Add && is_text(&a) != is_text(&b) {
+                    let t = |v: Value| {
+                        if is_text(&v) {
+                            v
+                        } else {
+                            Value::Text(v.to_text())
+                        }
+                    };
+                    return binary(*op, &t(a), &t(b)).ok();
+                }
                 let zero = matches!(b, Value::Int(0) | Value::Real(Fixed(0)));
                 if matches!(op, BinOp::Div | BinOp::Rem)
                     && zero

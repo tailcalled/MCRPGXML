@@ -8,7 +8,8 @@
 //! - in a fixed place (an item stack written once, a trade, an entity's `health`...), a
 //!   reactive `{% if %}` or a runtime value is an error;
 //! - in a re-applied or decided place, a value must choose between values known when compiled
-//!   (`{% if %}`, `if`, a `bool`): a runtime number there is a "not yet" error.
+//!   (`{% if %}`, `if`, a `bool`), or show a whole number where the sink takes one (a name, a
+//!   sign, an item in a container or equipment); anything else is a "not yet" error.
 
 use super::value::{Residual, Value};
 use super::{Instance, Kind};
@@ -141,8 +142,16 @@ impl Walk<'_> {
         match sink {
             Sink::Fixed(f) => self.out.push(places::fixed(f, what, at, &reads(r))),
             _ => {
-                if let Err(e) = Decisions::default().value(v, self.init) {
-                    self.out.push(places::not_yet(what, at, &e.0.to_string()));
+                let mut d = Decisions::default();
+                match d.value(v, self.init) {
+                    Err(e) => self.out.push(places::not_yet(what, at, &e.0.to_string())),
+                    Ok(()) if !sink.takes_numbers() => {
+                        if let Some(n) = d.numbers.first() {
+                            self.out
+                                .push(places::no_numbers(what, at, &reads(&n.residual())));
+                        }
+                    }
+                    Ok(()) => {}
                 }
             }
         }

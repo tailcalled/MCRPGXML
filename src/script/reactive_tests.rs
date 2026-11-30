@@ -731,11 +731,14 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
             .any(|l| l.contains("data merge block") && l.contains("\"Closed\"")),
         "the sign"
     );
+    // The chest's iron goes in (its bread, not in the sim's model of it, is taken out).
     assert!(
-        s.log
-            .iter()
-            .any(|l| l.contains("Items set value [{id:\"minecraft:iron_ingot\",count:2")),
-        "the chest"
+        s.containers
+            .values()
+            .flatten()
+            .any(|x| x.key == "minecraft:iron_ingot" && x.count == 2 && x.src.is_some()),
+        "the chest: {:?}",
+        s.containers
     );
     let dropper = s
         .tagged("reactive_probe.e.reactive_probe.map.area-2.pillager")

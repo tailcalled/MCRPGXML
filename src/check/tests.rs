@@ -2137,10 +2137,10 @@ fn a_runtime_value_where_the_place_cant_change_is_an_error() {
             ],
         ),
         (
-            "<villager ai={false} health={n}/>".into(),
+            "<zombie burns_in_daylight={lit}/>".into(),
             &[
-                "`<villager>`'s `health` can't change once the entity is made",
-                "the state `n`",
+                "`<zombie>`'s `burns_in_daylight` can't change once the entity is made",
+                "the state `lit`",
             ],
         ),
         (
@@ -2204,6 +2204,11 @@ component m() { <map title="m"/> }"#,
             <group slot="mainhand">{{% if lit %}}<iron_sword/>{{% else %}}<stick/>{{% endif %}}</group>
         </villager>
         <zombie>{{% if lit %}}<drop share="one"><emerald/></drop>{{% endif %}}<drop share="one">{{% if lit %}}<diamond/>{{% endif %}}</drop></zombie>
+        <zombie ai={{!lit}} invulnerable={{lit}} health={{if lit {{40}} else {{20}}}} scale={{if lit {{1.5}} else {{1.0}}}}
+                speed={{if lit {{1.2}} else {{1.0}}}} knockback_resistance={{if lit {{0.5}} else {{0.0}}}}
+                effects={{if lit {{[effect("glowing")]}} else {{[]}}}}>
+            {{% if lit %}}<iron_axe slot="mainhand"/>{{% endif %}}
+        </zombie>
         <pickup>{{% if lit %}}<emerald/>{{% endif %}}</pickup>
         <spawner>{{% if lit %}}<zombie/>{{% else %}}<skeleton/>{{% endif %}}</spawner>
         <building sign={{{t}}}/>
