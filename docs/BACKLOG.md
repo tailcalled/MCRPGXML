@@ -151,6 +151,13 @@ it came from. Remove items when they're done (the commit message says so).
   5. (User, 2026-11-30.) Authored landforms stay the author's way to give near terrain character;
      the **unwritten near land gets a default character** (mild generated relief: rolling ground,
      the odd low knoll or hollow), which landforms then sit on, measured from it.
+  6. (User, 2026-11-30, from the turns map: a big building stood several blocks higher than
+     natural.) Buildings settle at the **median** of the ground under them, not the upper
+     quartile + a plinth course: they dig in a bit. The uphill side is cut back to the floor level
+     over a 1-3 block margin (a low retaining edge or short slope), so walls, windows and doors
+     stay clear; where the cut would be deeper than ~3 blocks the shell plans no windows on that
+     wall (as an attachment's claim does); a door on the uphill side gets a path cut down to it.
+     Measure plinth heights and cut depths before/after.
 - Emberwick's valley floor is still a broad, nearly flat meadow inside the spurs; the
   playable strip's width (up to 32 blocks either side) is all open grass.
 - Spurs can bring the barrier ring (invisible) onto a spur's low foot in an open meadow.
