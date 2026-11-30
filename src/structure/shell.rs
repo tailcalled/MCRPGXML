@@ -76,15 +76,28 @@ pub fn on_stilts(plan: &Plan, ground: &dyn Fn(i32, i32) -> i32) -> bool {
 
 /// The height of the roof's block over every column it covers, as [`draw`] draws it.
 pub fn roof_heights(plan: &Plan) -> BTreeMap<(i32, i32), i32> {
+    roof_spans(plan)
+        .into_iter()
+        .map(|(c, (_, top))| (c, top))
+        .collect()
+}
+
+/// The lowest and highest block of the roof over every column it covers, as [`draw`] draws it.
+pub fn roof_spans(plan: &Plan) -> BTreeMap<(i32, i32), (i32, i32)> {
     let mut scratch = Blocks::default();
     draw_roof(&mut scratch, plan, &Style::default(), &Rng::new(0))
 }
 
-fn draw_roof(b: &mut Blocks, plan: &Plan, style: &Style, key: &Rng) -> BTreeMap<(i32, i32), i32> {
+fn draw_roof(
+    b: &mut Blocks,
+    plan: &Plan,
+    style: &Style,
+    key: &Rng,
+) -> BTreeMap<(i32, i32), (i32, i32)> {
     let eaves = plan.eaves();
     let base = plan.roof_base();
     match plan.roof {
-        RoofShape::Cone if plan.shape == Shape::Rect => brush::roof(
+        RoofShape::Cone if plan.shape == Shape::Rect => brush::roof_spans(
             b,
             RoofShape::Spire,
             (eaves.x0, eaves.z0),
@@ -94,7 +107,7 @@ fn draw_roof(b: &mut Blocks, plan: &Plan, style: &Style, key: &Rng) -> BTreeMap<
             style,
             key,
         ),
-        r => brush::roof(
+        r => brush::roof_spans(
             b,
             r,
             (eaves.x0, eaves.z0),
@@ -529,10 +542,12 @@ fn draw_body(
 
     // 5. Roof.
     let rkey = key.fork("roof");
-    let heights = draw_roof(b, plan, style, &rkey);
-    // Gable walls up to the roof, and the attic cleared under it.
+    let spans = draw_roof(b, plan, style, &rkey);
+    let heights: BTreeMap<(i32, i32), i32> = spans.iter().map(|(&c, &(_, t))| (c, t)).collect();
+    // Gable walls up to the underside of the roof (never into it: a steep roof's courses are
+    // two deep), and the attic cleared under it.
     for &(x, z) in &cells {
-        let Some(&h) = heights.get(&(x, z)) else {
+        let Some(&(h, _)) = spans.get(&(x, z)) else {
             continue;
         };
         for y in top + 1..h {
@@ -551,7 +566,7 @@ fn draw_body(
     if let Some(at) = &plan.attic {
         let y0 = top + 1;
         for &(x, z) in &at.walls {
-            let h = heights.get(&(x, z)).copied().unwrap_or(y0 + 2);
+            let h = spans.get(&(x, z)).map_or(y0 + 2, |s| s.0);
             for y in y0..h {
                 b.set((x, y, z), style.wall.clone());
             }

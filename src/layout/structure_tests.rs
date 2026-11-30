@@ -634,6 +634,58 @@ fn nothing_floats(b: &crate::structure::Blocks, ground: &dyn Fn(i32, i32) -> i32
     );
 }
 
+/// Checks that no wall shows through a roof: drawn with a roof of its own material (and no
+/// weathering), every column under a body's roof (the main building's or a wing's, outside
+/// the other bodies and the attachments, which may pass through it) is roof from the roof's
+/// underside up, with nothing over it but another body's eaves.
+fn no_wall_shows_through_roofs(plan: &Plan, key: &crate::rng::Rng, what: &str) {
+    use crate::structure::brush::RoofShape;
+    let style = crate::structure::Style::from_lookup(
+        |n| (n == "palette.roof").then(|| "warped_stairs".to_string()),
+        0.0,
+        0.0,
+    );
+    let d = crate::structure::shell::draw(plan, &style, &|_, _| -1, key);
+    let b = &d.blocks;
+    let bodies = plan.bodies();
+    let attached: BTreeSet<(i32, i32)> = bodies
+        .iter()
+        .flat_map(|body| body.attached.iter())
+        .flat_map(|a| a.blocks.iter().map(|((x, _, z), _)| (*x, *z)))
+        .collect();
+    // (Vines hang on a tower's face over the roof beside it.)
+    let hangs = |bl: &str| bl.contains("vine") || bl.contains("lichen");
+    let roofing = |bl: &str| bl.trim_start_matches("minecraft:").starts_with("warped_");
+    let mut columns: BTreeMap<(i32, i32), Vec<(i32, &str)>> = BTreeMap::new();
+    for (&(x, y, z), bl) in &b.map {
+        if b.solid((x, y, z)) && !hangs(bl) {
+            columns.entry((x, z)).or_default().push((y, bl));
+        }
+    }
+    for (i, body) in bodies.iter().enumerate() {
+        if matches!(body.roof, RoofShape::Flat | RoofShape::None) {
+            continue;
+        }
+        for (&(x, z), &(bottom, top)) in &crate::structure::shell::roof_spans(body) {
+            let other = bodies
+                .iter()
+                .enumerate()
+                .any(|(k, o)| k != i && o.in_body(x, z));
+            if !body.in_body(x, z) || other || attached.contains(&(x, z)) {
+                continue;
+            }
+            for &(y, bl) in columns.get(&(x, z)).into_iter().flatten() {
+                assert!(
+                    y < bottom || roofing(bl),
+                    "{what}: body {i} {:?}: `{bl}` at {:?} shows through its roof ({bottom}..={top})",
+                    body.body,
+                    (x, y, z),
+                );
+            }
+        }
+    }
+}
+
 /// Every building in a layout, drawn on flat ground: every stair walked, nothing floating.
 fn walk_all(l: &Layout<'_>, initial: &Initial, seed: u64) -> usize {
     let mut n = 0;
@@ -643,6 +695,7 @@ fn walk_all(l: &Layout<'_>, initial: &Initial, seed: u64) -> usize {
         let d = crate::structure::shell::draw(plan, &style, &|_, _| -1, &key);
         walk_stairs(plan, &d.blocks, &p.path.to_string());
         nothing_floats(&d.blocks, &|_, _| -1, &p.path.to_string());
+        no_wall_shows_through_roofs(plan, &key, &p.path.to_string());
         n += plan.bodies().iter().map(|b| b.stairs.len()).sum::<usize>();
     }
     n
@@ -665,7 +718,7 @@ fn walk_example(path: &str, seed: u64) -> usize {
 fn every_stair_in_every_example_building_is_walkable_and_nothing_floats() {
     let mut n = 0;
     for seed in [0, 1] {
-        for ex in ["village", "lamplighter", "landforms", "tiny"] {
+        for ex in ["village", "lamplighter", "landforms", "tiny", "turns"] {
             n += walk_example(
                 &format!("{}/examples/{ex}/map.rml", env!("CARGO_MANIFEST_DIR")),
                 seed,
@@ -687,6 +740,43 @@ fn every_stair_in_the_test_town_is_walkable_and_nothing_floats() {
         let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).unwrap();
         walk_all(&l, &initial, seed);
     }
+}
+
+/// No wall shows through any roof: every roof kind over even and odd widths and depths,
+/// one and two floors, tall stories (a chapel's), every overhang, a wing and a round tower.
+#[test]
+fn no_wall_shows_through_any_roof() {
+    let sizes = ["5x5", "6x5", "7x6", "8x7", "9x8", "10x7", "11x9", "9x14"];
+    let kinds = ["gable", "steep", "hip", "shed", "cone", "flat", "open"];
+    let mut src = String::from("component m() { <map title=\"t\"><area>");
+    for (i, kind) in kinds.iter().enumerate() {
+        for (j, size) in sizes.iter().enumerate() {
+            let story = [4, 5, 7][(i + j) % 3];
+            let floors = 1 + (i + j) % 2;
+            let overhang = (i + 2 * j) % 3;
+            src += &format!("<building size={{{size}}} story={{{story}}}>");
+            for _ in 0..floors {
+                src += "<floor><room door=\"street\"/></floor>";
+            }
+            if j % 3 == 0 {
+                src += &format!(
+                    "<wing side=\"back\" size={{5x5}}><floor><room/></floor>\
+                     <roof kind=\"{kind}\"/></wing>"
+                );
+            }
+            src += &format!("<roof kind=\"{kind}\" overhang={{{overhang}}}/></building>");
+        }
+    }
+    src += "<tower/><chapel/></area></map> }";
+    with_layout(&src, 0, &FlatGround, |l| {
+        let mut n = 0;
+        for (p, plan) in shells(l) {
+            let key = crate::rng::Rng::new(0).fork_path(p.path.segments());
+            no_wall_shows_through_roofs(plan, &key, &p.path.to_string());
+            n += 1;
+        }
+        assert!(n >= kinds.len() * sizes.len(), "only {n} buildings");
+    });
 }
 
 const V2: &str = "component m() { <map title=\"t\"><area>\

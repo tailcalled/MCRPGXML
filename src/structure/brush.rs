@@ -155,18 +155,39 @@ pub fn door(b: &mut Blocks, (x, y, z): (i32, i32, i32), f: Dir, block: &str, hin
 pub fn roof(
     b: &mut Blocks,
     shape: RoofShape,
+    lo: (i32, i32),
+    hi: (i32, i32),
+    base: i32,
+    ridge_x: Option<bool>,
+    style: &Style,
+    key: &Rng,
+) -> BTreeMap<(i32, i32), i32> {
+    roof_spans(b, shape, lo, hi, base, ridge_x, style, key)
+        .into_iter()
+        .map(|(c, (_, top))| (c, top))
+        .collect()
+}
+
+/// [`roof`], returning the roof's span over every column it covers: its lowest and highest
+/// block (a steep roof's courses are two blocks deep). Walls under a roof stop below the
+/// lowest, so they never show through it.
+#[allow(clippy::too_many_arguments)]
+pub fn roof_spans(
+    b: &mut Blocks,
+    shape: RoofShape,
     (x0, z0): (i32, i32),
     (x1, z1): (i32, i32),
     base: i32,
     ridge_x: Option<bool>,
     style: &Style,
     key: &Rng,
-) -> BTreeMap<(i32, i32), i32> {
-    let mut top = BTreeMap::new();
+) -> BTreeMap<(i32, i32), (i32, i32)> {
+    let mut top: BTreeMap<(i32, i32), (i32, i32)> = BTreeMap::new();
     let (w, d) = (x1 - x0 + 1, z1 - z0 + 1);
     let ridge_x = ridge_x.unwrap_or(w >= d);
     let mut put = |b: &mut Blocks, x: i32, y: i32, z: i32, block: String, eave: bool| {
-        top.insert((x, z), y);
+        let span = top.entry((x, z)).or_insert((y, y));
+        *span = (span.0.min(y), span.1.max(y));
         let mut r = spot_rng(key, (x, y, z), "roof");
         // Eaves and edges weather more; the ridge holds longest.
         let e = if eave { 0.9 } else { 0.5 };
