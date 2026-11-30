@@ -53,6 +53,8 @@ pub struct BuildReport {
     pub ids: Vec<(String, BlockPos, BlockPos)>,
     /// What each reactive unit changes at runtime (docs/SCRIPT.md, "Reactive blocks").
     pub swaps: Vec<crate::swaps::SwapReport>,
+    /// The first sign that follows the state (the smoke test's `{sign}`).
+    pub sign: Option<BlockPos>,
 }
 
 /// A building or village, for `rmlc render`'s close-ups.
@@ -182,6 +184,10 @@ impl BuildReport {
             sites: sites(layout),
             ids: id_boxes(layout),
             swaps: r.swaps.iter().map(crate::swaps::SwapReport::new).collect(),
+            sign: script
+                .signs
+                .iter()
+                .find_map(|s| r.signs.get(&s.path).copied()),
         }
     }
 
@@ -290,6 +296,10 @@ impl BuildReport {
             pos(&mut s, "INTERACTION", *p);
             text(&mut s, "INTERACTION_TAG", tag);
             text(&mut s, "INTERACTION_PATH", path);
+        }
+        // `SIGN`: the first sign that follows the state, for the smoke test's `{sign}`.
+        if let Some(p) = self.sign {
+            pos(&mut s, "SIGN", p);
         }
         let _ = writeln!(s, "AREAS={}", self.areas.len());
         // `BOX_<id>`: an `#id`'d element's box as selector arguments (`x=..,dx=..`), for the
@@ -609,6 +619,10 @@ fn compile_on(
         })
         .collect();
     for (f_id, f) in crate::script::reactive::swap_functions(&names, &live) {
+        pack.add_function(f_id, f);
+    }
+    // Signs that follow the state, written where realize drew them.
+    for (f_id, f) in crate::script::sinks::sign_functions(&names, &script.signs, &r.signs) {
         pack.add_function(f_id, f);
     }
     for s in &live {

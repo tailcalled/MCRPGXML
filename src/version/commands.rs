@@ -416,6 +416,73 @@ pub fn wake_self(no_ai: bool, invulnerable: bool) -> String {
     )
 }
 
+// --- Re-applied values (docs/SCRIPT.md, "Re-applied values at runtime") ----------------------
+
+/// `data merge entity @s <data>`: the executor's data keys set to these values (a mob is
+/// reloaded from its data [JAR `LivingEntity.readAdditionalSaveData`]).
+pub fn merge_self(data: crate::nbt::Compound) -> String {
+    format!(
+        "data merge entity @s {}",
+        crate::nbt::Tag::Compound(data).to_snbt()
+    )
+}
+
+/// Removes the executor's name.
+pub fn remove_name_self() -> String {
+    "data remove entity @s CustomName".into()
+}
+
+/// The `item replace` slot argument of an equipment slot as entity NBT names it (`mainhand`
+/// is `weapon.mainhand`, `head` is `armor.head`) [JAR `SlotRanges`].
+pub fn equipment_slot(slot: &str) -> String {
+    match slot {
+        "mainhand" | "offhand" => format!("weapon.{slot}"),
+        s => format!("armor.{s}"),
+    }
+}
+
+/// Puts `item` (nothing: air) in the executor's equipment `slot` [JAR `ItemCommands`:
+/// `item replace entity <targets> <slot> with <item> [<count>]`].
+pub fn replace_equipment_self(slot: &str, item: Option<&ItemStack>) -> String {
+    match item {
+        Some(i) => format!(
+            "item replace entity @s {} with {} {}",
+            equipment_slot(slot),
+            item_argument(i),
+            i.count
+        ),
+        None => format!(
+            "item replace entity @s {} with minecraft:air",
+            equipment_slot(slot)
+        ),
+    }
+}
+
+/// Sets the contents of the container at `at` to `items` (slots 0, 1, ...), dropping what was
+/// in it [JAR `DataCommands`: `data modify block <pos> Items set value <list>`; the block
+/// entity is reloaded from its data].
+pub fn set_container(at: crate::world::BlockPos, items: &[ItemStack]) -> String {
+    format!(
+        "data modify block {} {} {} Items set value {}",
+        at.x,
+        at.y,
+        at.z,
+        super::chunk::container_items(items).to_snbt()
+    )
+}
+
+/// Writes `lines` on both sides of the sign at `at` [JAR `SignBlockEntity` save keys
+/// `front_text`, `back_text`].
+pub fn set_sign(at: crate::world::BlockPos, lines: &[Vec<crate::syntax::rich::Rich>]) -> String {
+    format!(
+        "data merge block {} {} {} {}",
+        at.x,
+        at.y,
+        at.z,
+        crate::nbt::Tag::Compound(super::chunk::sign_sides(lines)).to_snbt()
+    )
+}
+
 /// Gives the executor a name shown above it.
 pub fn show_name_self(name: &[crate::syntax::rich::Rich]) -> String {
     format!(

@@ -119,6 +119,10 @@ pub struct Realized {
     pub marks: BTreeMap<(Path, String), BlockPos>,
     /// The blocks reactive units change at runtime, in tree order (empty ones left out).
     pub swaps: Vec<Swap>,
+    /// Where each building's own sign (`<building sign=...>`) went, by the building's path
+    /// (a sign that follows the state is rewritten there; docs/SCRIPT.md, "Re-applied values
+    /// at runtime").
+    pub signs: BTreeMap<Path, BlockPos>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -193,6 +197,8 @@ struct Realizer<'c> {
     /// How far each entity drawn so far was moved up or down to stand on what is under it
     /// (a bed, a slab): its click box moves with it.
     lifts: BTreeMap<Path, f64>,
+    /// Where each building's own sign (`<building sign=...>`) went.
+    signs: BTreeMap<Path, BlockPos>,
 }
 
 /// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
@@ -258,6 +264,7 @@ pub fn realize_with(
         variant: false,
         units: Vec::new(),
         lifts: BTreeMap::new(),
+        signs: BTreeMap::new(),
     };
     let (lo, hi) = layout.ground;
     let roads: Vec<Vec<BlockPos>> = layout
@@ -351,6 +358,7 @@ pub fn realize_with(
         drawn: r.drawn,
         marks: r.marks,
         swaps,
+        signs: r.signs,
         diagnostics: r.diags,
     }
 }
@@ -900,9 +908,16 @@ impl Realizer<'_> {
         };
         self.draw_local(p, plan.size, stand, &drawn.blocks);
         let (w0, d0) = plan.size;
+        let own_sign = plan
+            .sign
+            .as_ref()
+            .map(|t| crate::structure::shell::sign_lines_rich(t));
         for ((x, y, z), lines) in &drawn.signs {
             let (cx, cz) = p.turn.cell(*x, *z, w0, d0);
             let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
+            if !self.variant && own_sign.as_ref() == Some(lines) {
+                self.signs.entry(p.inst.path.clone()).or_insert(pos);
+            }
             let side = SignSide::rich_lines(lines);
             let be = BlockEntity::Sign {
                 front: side.clone(),
@@ -1107,7 +1122,7 @@ pub fn make_entity(
         if !EQUIPMENT_SLOTS.contains(&slot) {
             continue;
         }
-        if let Some(stack) = crate::items::stack(initial, c) {
+        if let Some(stack) = slot_stack(initial, c) {
             e.equipment.push((slot.to_string(), stack));
         }
     }
@@ -1116,6 +1131,19 @@ pub fn make_entity(
         e.villager = Some(villager_look(inst, &attr, diags));
     }
     Some(e)
+}
+
+/// The stack a child filling an equipment slot gives: an item, or the first item in a
+/// `<group slot="...">` (how a reactive `{% if %}` chooses equipment:
+/// `<group slot="mainhand">{% if alarm %}<iron_sword/>{% else %}<stick/>{% endif %}</group>`).
+fn slot_stack(initial: &Initial, c: &Instance) -> Option<ItemStack> {
+    if c.kind == Kind::Native("group".into()) {
+        return initial
+            .children(c)
+            .into_iter()
+            .find_map(|g| slot_stack(initial, g));
+    }
+    crate::items::stack(initial, c)
 }
 
 /// How high above its block's floor a pickup's item floats (a dropped item hovers about as
@@ -1212,11 +1240,16 @@ fn mob_traits(
     if let Some(Value::Text(v) | Value::Id { id: v, .. }) = attr("variant") {
         e.mob.variant = Some(v);
     }
-    if inst
-        .children
-        .iter()
-        .any(|c| c.kind == Kind::Native("drop".into()))
-    {
+    // A `<drop>` among its children (in any case of a reactive `{% if %}`: drops are decided
+    // at the death).
+    fn has_drop(n: &Instance) -> bool {
+        n.children.iter().any(|c| match &c.kind {
+            Kind::Native(k) => k == "drop",
+            Kind::Switch | Kind::Case { .. } => has_drop(c),
+            _ => false,
+        })
+    }
+    if has_drop(inst) {
         e.mob.death_loot = Some(no_loot(ns));
     }
     if real(attr("speed")).is_some() {

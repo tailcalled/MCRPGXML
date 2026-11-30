@@ -40,7 +40,7 @@ use crate::version::structure as st;
 pub const RETRY_TICKS: u32 = 20;
 
 /// The retry timer's function path.
-const RETRY: &str = "sys/reactive/retry";
+pub const RETRY: &str = "sys/reactive/retry";
 
 /// A runtime read as a value the script compiler can lower.
 fn read_value(r: &Read) -> Option<Value> {
@@ -76,7 +76,9 @@ fn block_scores(names: &Names, path: &Path) -> BlockScores {
 }
 
 /// `<unit>.place`: the variant in `#want` is the one its chunks show from now on.
-fn place_fn(names: &Names, unit: &str, b: &BlockScores) -> Function {
+/// Then `after`: values re-applied in the blocks of the case now shown (they were drawn in
+/// their initial look).
+fn place_fn(names: &Names, unit: &str, b: &BlockScores, after: &[String]) -> Function {
     let mut f = Function::new();
     f.comment("Reactive blocks: the variant in #want shows from now on, chunk by chunk.");
     f.cmd(cmd::score_op(
@@ -86,9 +88,17 @@ fn place_fn(names: &Names, unit: &str, b: &BlockScores) -> Function {
         &b.want.name,
         &b.want.obj,
     ));
-    f.cmd(cmd::return_run(&cmd::call(
-        &names.id(&format!("{unit}.blocks")).to_string(),
-    )));
+    let blocks = cmd::call(&names.id(&format!("{unit}.blocks")).to_string());
+    if after.is_empty() {
+        f.cmd(cmd::return_run(&blocks));
+        return f;
+    }
+    f.cmd(blocks);
+    f.comment("Containers and signs in the case now shown were drawn in their initial look.");
+    for l in after {
+        f.cmd(l.clone());
+    }
+    f.cmd(cmd::return_value(1));
     f
 }
 
@@ -352,6 +362,18 @@ impl<'a> Compiler<'a> {
                 for line in self.summons(i) {
                     f.cmd(line);
                 }
+                // The values they re-apply, in the look the state gives now.
+                let mut again: Vec<String> = Vec::new();
+                for (p, e) in &self.switches.entities {
+                    if e.within.iter().any(|&(s, _)| s == i)
+                        && let Some(l) = self.reapply_all(p)
+                    {
+                        again.push(l);
+                    }
+                }
+                for l in again {
+                    f.cmd(l);
+                }
                 f.cmd(cmd::return_value(1));
                 self.emit_fn(names.id(&format!("{sp}.apply")), f);
                 retry_f.cmd(format!(
@@ -368,7 +390,8 @@ impl<'a> Compiler<'a> {
                 load.cmd(cmd::score_init(&shown.name, &shown.obj, init));
             }
             if let Some(b) = &blocks {
-                self.block_stand_ins(&sp, b, &mut retry_f);
+                let after = self.sink_block_resets(i);
+                self.block_stand_ins(&sp, b, &mut retry_f, &after);
                 load.cmd(cmd::score_init(&b.blocks.name, &b.blocks.obj, init));
             }
             load.cmd(cmd::call(&self.switch_update(i).to_string()));
@@ -412,7 +435,7 @@ impl<'a> Compiler<'a> {
             ));
             f.cmd(cmd::return_value(1));
             self.emit_fn(self.build_update(j), f);
-            self.block_stand_ins(&bp, &s, &mut retry_f);
+            self.block_stand_ins(&bp, &s, &mut retry_f, &[]);
             if load.is_empty() {
                 load.comment("Reactive `{% if %}`s and builds: the case or variant shown (set on first load only), then any change.");
             }
@@ -423,8 +446,12 @@ impl<'a> Compiler<'a> {
             ));
             load.cmd(cmd::call(&self.build_update(j).to_string()));
         }
-        if load.is_empty() {
+        if load.is_empty() && self.sink_retry.is_empty() {
             return;
+        }
+        // Re-applied values (`script::sinks`) waiting for their chunks.
+        for l in &self.sink_retry {
+            retry_f.cmd(l.clone());
         }
         retry_f.cmd(cmd::return_value(1));
         self.emit_fn(retry, retry_f);
@@ -433,11 +460,17 @@ impl<'a> Compiler<'a> {
 
     /// A block unit's `place` and a stand-in `blocks` (nothing changes; [`swap_functions`]
     /// replaces it when the unit's variants differ), and its retry line.
-    fn block_stand_ins(&mut self, unit: &str, b: &BlockScores, retry_f: &mut Function) {
+    fn block_stand_ins(
+        &mut self,
+        unit: &str,
+        b: &BlockScores,
+        retry_f: &mut Function,
+        after: &[String],
+    ) {
         let names = self.names.clone();
         self.emit_fn(
             names.id(&format!("{unit}.place")),
-            place_fn(&names, unit, b),
+            place_fn(&names, unit, b, after),
         );
         let mut f = Function::new();
         f.comment("Reactive blocks: every variant looks alike, so nothing changes.");

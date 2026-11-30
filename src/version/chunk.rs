@@ -723,6 +723,78 @@ fn mob_traits(c: &mut Compound, m: &crate::world::MobTraits) {
     }
 }
 
+/// What an entity's re-applied data (docs/SCRIPT.md, "Re-applied values at runtime") writes:
+/// the keys that differ between its looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReapplyKeys {
+    pub silent: bool,
+    pub sitting: bool,
+    pub baby: bool,
+    pub variant: bool,
+}
+
+/// The data `data merge entity` writes for one look of an entity: each key in `keys` with its
+/// value in `e`, including the "off" values entity NBT leaves out (`Silent:0b`, a grown-up's
+/// `Age:0`), so the merge sets every look from any other [JAR `Entity`/`Mob`/`AgeableMob`/
+/// `TamableAnimal` save keys, as in [`entity_data`]]. The name is written separately
+/// ([`entity_data`]'s `CustomName`, or removed).
+pub fn reapply_data(e: &Entity, keys: ReapplyKeys) -> Compound {
+    let mut c = Compound::new();
+    if keys.silent {
+        c.insert("Silent", e.silent);
+    }
+    if keys.sitting {
+        c.insert("Sitting", e.mob.sitting);
+    }
+    if keys.baby {
+        c.insert("Age", if e.mob.baby { -24000i32 } else { 0i32 });
+        c.insert("AgeLocked", e.mob.baby);
+        c.insert("IsBaby", e.mob.baby);
+    }
+    if keys.variant
+        && let Some(v) = &e.mob.variant
+    {
+        c.insert("variant", crate::world::block::namespaced(v).as_str());
+    }
+    c
+}
+
+/// `CustomName` and `CustomNameVisible` for a name (styled text).
+pub fn name_data(name: &[crate::syntax::rich::Rich]) -> Compound {
+    Compound::new()
+        .with("CustomName", rich_text(name))
+        .with("CustomNameVisible", true)
+}
+
+/// `drop_chances` 0 for these equipment slots (the map's items never drop) [JAR `Mob`,
+/// `DropChances.CODEC`].
+pub fn no_drop_chances(slots: &[&str]) -> Compound {
+    let mut chances = Compound::new();
+    for s in slots {
+        chances.insert(s, Tag::Float(0.0));
+    }
+    Compound::new().with("drop_chances", chances)
+}
+
+/// A container's `Items` list: the stacks in slots 0, 1, ... (as in chunk NBT).
+pub fn container_items(items: &[ItemStack]) -> Tag {
+    Tag::List(
+        items
+            .iter()
+            .enumerate()
+            .map(|(slot, item)| item_nbt(item).with("Slot", slot as i8).into())
+            .collect(),
+    )
+}
+
+/// A sign's two sides with these lines (as in chunk NBT, [`sign_side_nbt`]).
+pub fn sign_sides(lines: &[Vec<crate::syntax::rich::Rich>]) -> Compound {
+    let side = SignSide::rich_lines(lines);
+    Compound::new()
+        .with("front_text", sign_side_nbt(&side))
+        .with("back_text", sign_side_nbt(&side))
+}
+
 /// A villager's experience points (save key) [JAR `Villager`].
 const VILLAGER_XP: &str = "Xp";
 

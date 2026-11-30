@@ -50,6 +50,11 @@ pub struct Sim {
     /// What the next `random value`s give (each kept within its range); once used up, the low
     /// end of the range.
     pub rolls: std::collections::VecDeque<i32>,
+    /// Chunks (x, z) that aren't loaded: `execute if loaded` there fails (every other chunk is
+    /// loaded).
+    pub unloaded_chunks: BTreeSet<(i32, i32)>,
+    /// Entities standing in a chunk that isn't loaded: selectors don't find them.
+    pub unloaded: BTreeSet<usize>,
 }
 
 /// Who runs a command.
@@ -345,7 +350,7 @@ impl Sim {
                     "@e without a type or tag: {sel}"
                 );
                 (0..self.entities.len())
-                    .filter(|&e| self.entities[e].1)
+                    .filter(|&e| self.entities[e].1 && !self.unloaded.contains(&e))
                     .map(Who::Entity)
                     .collect()
             }
@@ -565,6 +570,15 @@ impl Sim {
                 }
 
                 Flow::Next(any.then_some(1))
+            }
+            // On an entity (equipment): noted in its data, `item <slot>=<item>`.
+            ["item", "replace", "entity", "@s", slot, "with", ..]
+                if matches!(who, Who::Entity(_)) =>
+            {
+                let Who::Entity(e) = who else { unreachable!() };
+                let item = w[6..].join(" ");
+                self.kinds[e].1.push_str(&format!(" item {slot}={item}"));
+                Flow::Next(Some(1))
             }
             ["item", "replace", "entity", sel, slot, "with", .., count] => {
                 let item = w[6..w.len() - 1].join(" ");
@@ -847,8 +861,11 @@ impl Sim {
                 }
             }
             "entity" => !self.selector(args[0], who).is_empty(),
-            // Every chunk is loaded in tests.
-            "loaded" => true,
+            // Every chunk is loaded in tests unless one says otherwise.
+            "loaded" => {
+                let c = |s: &str| s.parse::<i32>().unwrap().div_euclid(16);
+                !self.unloaded_chunks.contains(&(c(args[0]), c(args[2])))
+            }
             "data" => false,
             "items" => {
                 let key = item_key(args[2]);
