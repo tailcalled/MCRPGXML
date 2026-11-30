@@ -74,8 +74,10 @@ for optional extras.
 `plaza(size, surface, shape: PlazaShape, children)` (paved; their children are anchored on
 them), `well`, `bench`, `signpost` and `milestone` (text children on a sign), `notice_board` with
 `notice`s, `gate(locked, width)`, `fence_line`, `plaque`; growing things and plots: `tree(species:
-Wood, shape: TreeShape, leaves)` (a `gnarled` one differs per tree: height, lean, branches and
-what is left of its crown), `thicket(size)` (bushes round a clearing where its children
+Wood, shape: TreeShape, leaves)` (a `gnarled` one is low and broad and differs per tree: a short
+leaning trunk with roots at its foot, three to five branches spread round it, reaching out and
+twisting, rising (low ones sometimes dipping) and forking, and what is left of its crown in
+clumps at their tips), `thicket(size)` (bushes round a clearing where its children
 stand), `patch(size, ground)`, `fenced(size, broken)` (a plot fenced round, its children inside;
 `<fenced layout="overlay">` gives each child the whole plot: docs/LAYOUT.md, "Overlay").
 
@@ -120,7 +122,7 @@ component bakery(children: [Prop | Entity] = []) {
 growing up to 5 times), `radius` (round towers), `shape` (`rect`, `round`), `story`
 (floor-to-floor height, 4), `stairs` (`auto`, `flight`, `spiral`, `ladder`, `none`: no way up, a
 real volume under its own roof with nothing to reach, like the chapel's tower), `sign` (text by the
-door), and the looks the shell generator reads: `walls` (`auto`: plain, a stone ground floor or
+door), and the looks the shell generator reads (with the inherited `lintel`, below): `walls` (`auto`: plain, a stone ground floor or
 timber framing, picked per building as in v1; `plain`, `timber`, `stone` (stone to the corners
 and beams: long-and-short quoins at the corners and a string course at every floor line and
 under the eaves, of a dressed partner of `palette.stone`: cobblestone gets stone bricks, stone
@@ -222,7 +224,9 @@ a shell mark that doesn't take the shell is left out with a warning saying how t
 
 Attachments are measured by layout like wings: the building's footprint grows to hold them.
 At realize the shell is drawn first and an attachment only fills cells the shell left empty
-(the shell wins): a door hood under a low eave simply isn't there. `box.footing(x, y, z, block)`
+(the shell wins): a door hood under a low eave simply isn't there. The one exception is the
+roof's own blocks over the walls (not its eaves): an attachment may take them, so a ridge
+chimney starts inside the roof and passes through it instead of standing on the ridge block. `box.footing(x, y, z, block)`
 fills a column from `(x, y, z)` down to the ground (a woodshed's stone base, a post on a
 slope); it works in any `build`.
 
@@ -258,7 +262,13 @@ A `<building>` is measured whole, since its parts depend on each other:
    of one room. **Straight onto the first step and straight off the last** (never an entry from
    the side), and where the flight turns a corner, a **landing** (a full block level with the
    step before) instead of a turning step, so no step needs a jump; at most 3 landings (6 in a
-   round tower), else a ladder on an outer wall. The floor above is open where people's
+   round tower), else a ladder on an outer wall. **Round towers** (`stairs="spiral"` or
+   `"auto"`) wind a **spiral round a newel** post in the middle instead (`StairKind::Spiral`,
+   `Plan::newel`: one cell, or two by two on an even width): steps along the sides of the ring
+   round it and landings at its corners, so every step is still entered from its front; it
+   winds over itself with exactly three blocks of headroom, its steps resting on the newel and
+   each other, and each floor's spiral goes on from the landing below. Where a floor's rooms
+   split the middle, the flight along the walls (or a ladder) as before. The floor above is open where people's
    heads would reach it: two free blocks over every step and landing, and a third over the
    cell you step up from (stepping up lifts the head before the feet move on; user play-test:
    flights blocked by the floor above). Flights prefer outer walls, the back, few landings, and rooms with
@@ -328,8 +338,13 @@ Drawn at realize from the building's `Plan` (one per body, the wings in the same
 turned and placed like a `build`. Per body, in order: foundation (or stilts) to the ground;
 walls with frame posts at the corners, frame beams at every floor line and a top plate, infill
 walls by the `walls` look; cellars of stone; interior walls and doors; slabs with holes where
-stairs come up; the windows layout chose; stairs (flights with landings) or ladders, into the
-attic too; the roof with its eaves, gable walls up to it, a small gable window, tie beams across
+stairs come up; the windows layout chose; with `lintel` (an inherited property, off by
+default; user: a differently coloured block over every door nearly always looked bad), a
+lintel over each outside door that reads as part of the wall: a frame beam across the door and
+a block either side, or the dressed stone in a stone wall; stairs (flights with landings, a
+spiral round a newel) or ladders, into the attic too; the roof with its eaves, gable walls up
+to its underside (never into it: a steep roof's or spire's courses are two blocks deep, and
+walls filling up to the top block showed through the chapels' roofs as a stripe), a small gable window, tie beams across
 an empty attic (or the attic's floor and its rooms' walls); the sign by the door, steps down to
 the ground, vines by `moss`. Then each wing over the main body (only at the shared wall and
 above the main roof), then the attachments where the shell left nothing, and finally stair
@@ -371,7 +386,8 @@ Stairs are drawn as their slab and their step.
 stand-in, to see foundations and steps on slopes. `examples/village/map.rml` shows the library
 on its own. v1 and v2 side by side: `out/structures-v2/`; v2 and v2.1: `out/structures-v2.1/`;
 v3 (attachments asking for marks, stairs, the chapel's tower, the cart, side paths, gnarled
-trees): `out/structures-v3/`
+trees): `out/structures-v3/`; v4 (no lintels, chapel roofs, a ridge chimney through the roof,
+spiral stairs in round towers, gnarled trees): `out/structures-v4/`
 (their READMEs say what to look at).
 
 ## Tests
@@ -380,8 +396,8 @@ trees): `out/structures-v3/`
   and wall joins, roof heights (gable ridge, hip, cone), styles deriving forms, weathering by
   `wear`/`moss` (and deterministic), the shell on uneven ground (doors, foundation to the
   ground, steps, cleared interior, a roof over everything, the sign), attachments only where the
-  shell left nothing (and footings to the ground), stilts; every block written is a real 26.3
-  block with valid states.
+  shell left nothing (and footings to the ground), stilts; lintels only where `lintel` asks,
+  of the frame or the dressed stone; every block written is a real 26.3 block with valid states.
 - `layout/structure_tests.rs` (with the standard library): rooms inside the walls and apart,
   inner walls between them, every room joined by doors, an entrance on the ground floor,
   stairs to every floor (starting with a step, reaching the floor above); furniture inside its
@@ -396,7 +412,12 @@ trees): `out/structures-v3/`
   block of the shell, wings and attachments is joined, face or edge, through the building's
   own blocks to one standing on the ground. Quoins; a gable chimney outside a gable end on
   footings; a balcony with its door; a woodshed flush against its side wall, open towards the
-  front on either side, with no window behind it; the chapel's tower centred and not climbable.
+  front on either side, with no window behind it; the chapel's tower centred and not climbable;
+  a ridge chimney passing unbroken through the roof. **No wall shows through a roof**: drawn
+  with a roof of its own material, every column under each body's roof is roof from its
+  underside up (every example building, and a sweep of every roof kind over even and odd
+  sizes, 4, 5 and 7 block stories, every overhang, wings and a round tower). Round towers of
+  radius 3 to 6 climb by spirals round a newel, each going on from the landing below.
 - `tests/build_examples.rs`: the village example builds byte-identically with every building
   drawn and no warnings; the lamplighter map builds with its buildings.
 
@@ -405,8 +426,9 @@ trees): `out/structures-v3/`
 - Shapes are boxes joined at walls (a body and its wings); rooms are rectangles from straight
   cuts; round towers' rooms are cut from their square. Wings don't attach to wings.
 - Stairs are one flight per floor along one room's walls, with landings at the turns; no
-  switchbacks or railings round the holes. In round towers a flight winds with several
-  landings, and floors split into two rooms often get ladders.
+  switchbacks or railings round the holes (nor round a spiral's stairwell). A round tower's
+  floor split into rooms across its middle falls back to a flight along the walls, which in a
+  small tower is often a ladder.
 - The attic is one rectangle with headroom (gable and steep roofs only); no dormers.
 - `slit` and `arched` windows are drawn by the shell; shutters, a porch or a hanging sign are
   still to be written as attachments.
