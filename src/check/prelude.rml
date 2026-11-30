@@ -82,7 +82,6 @@ native placement along: text;
 native placement facing: text;
 native placement weight: int;
 native placement length: int;
-native placement approach: text;
 
 // ===================== Standard inherited properties =====================
 // Named in LANGUAGE.md §6 with an obvious type; declared here so their values are checked.
@@ -226,10 +225,10 @@ native component shallows(depth: int = 1, size: Size? = none,
                           children: [Site | Building | Prop | Entity] = []) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
-// A block's `count`: that many of it (at most 64), each placed like a sibling of its own.
 // An item's `count` is its stack size; its `chance` (below 1) makes it there only sometimes,
-// drawn when the map is compiled, for each element (a drowned's trident).
-native vanilla block(count: int = 1, locked: bool = false, loot: text? = none,
+// drawn when the map is compiled, for each element (a drowned's trident). Several of a
+// block: write several, or a `{% for %}`.
+native vanilla block(locked: bool = false, loot: text? = none,
                      children: [Item] = []) -> Prop;
 native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.common,
                     glint: bool = false, stack: int? = none, chance: real = 1.0,

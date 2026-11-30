@@ -421,7 +421,7 @@ fn editing_one_use_shifts_only_that_expressions_later_draws() {
     // attribute changes.
     let after = map_with(
         RANDOM,
-        "<rock size={5}/><barrel count={2}/><rock/><group><rock/></group>",
+        "<rock size={5}/><barrel weight={2}/><rock/><group><rock/></group>",
     );
     let a = picks_of(&expand(&before));
     let b = picks_of(&expand(&after));
@@ -437,13 +437,13 @@ fn editing_one_use_shifts_only_that_expressions_later_draws() {
 
 #[test]
 fn editing_unrelated_elements_keeps_every_draw() {
-    let body = "{% for i in 0..4 %}<rock/><barrel count={1~20}/>{% endfor %}";
+    let body = "{% for i in 0..4 %}<rock/><barrel weight={1~20}/>{% endfor %}";
     let base = expand(&map_with(RANDOM, body));
     let counts = |root: &Instance| -> Vec<Value> {
         root.walk()
             .into_iter()
             .filter(|n| n.tag == "barrel")
-            .map(|n| attr(n, "count"))
+            .map(|n| attr(n, "weight"))
             .collect()
     };
     // A changed barrel expression, an element added before everything, and a declaration
@@ -1015,12 +1015,11 @@ component locker(sealed: bool = false, children: [Item] = [], ..rest) -> Prop {
 component crate_of(..more) -> Prop { <locker sealed {..more}/> }
 style s { wear: 0.5 }
 "#;
-    let body = r#"<locker loot={"a" | "b"} count={2} style={s}/>
+    let body = r#"<locker loot={"a" | "b"} style={s}/>
 <crate_of loot="tower"/>
 <locker/>"#;
     let root = expand(&map_with(decls, body));
     let chest = node(&root, "m/map/area/locker/chest");
-    assert_eq!(attr(chest, "count"), Value::Int(2));
     let loot = chest.attr("loot").expect("loot");
     assert_eq!(
         loot.from,
@@ -1063,7 +1062,7 @@ style s { wear: 0.5 }
 #[test]
 fn rest_spread_many_times_gives_every_target_a_copy() {
     let decls = "component pair(..rest) -> Prop { <group><chest {..rest}/>{% for i in 0..3 %}<barrel {..rest}/>{% endfor %}</group> }";
-    let body = r#"<pair loot={"a" | "b" | "c"} count={2}/>"#;
+    let body = r#"<pair loot={"a" | "b" | "c"} locked/>"#;
     let root = expand(&map_with(decls, body));
     fn walk<'t>(n: &'t Instance, out: &mut Vec<&'t Instance>) {
         if n.attr("loot").is_some() {
@@ -1081,7 +1080,7 @@ fn rest_spread_many_times_gives_every_target_a_copy() {
     let loot = attr(got[0], "loot");
     for n in &got {
         assert_eq!(attr(n, "loot"), loot);
-        assert_eq!(attr(n, "count"), Value::Int(2));
+        assert_eq!(attr(n, "locked"), Value::Bool(true));
         assert_eq!(n.attr("loot").map(|a| a.picks.len()), Some(1));
     }
 }

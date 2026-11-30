@@ -1022,7 +1022,7 @@ fn rest_forwards_the_targets_params_and_chains() {
     let c = no_errors(&format!(
         r#"{REST}
 component c() {{ <area>
-    <locker loot="village" count={{2}} style={{s}} side="left"/>
+    <locker loot="village" style={{s}} side="left"/>
     <crate_of loot="tower"/>
     <locker sealed loot="x" ref="l"/>
 </area> }}
@@ -1038,7 +1038,7 @@ style s {{ wear: 0.5 }}"#
         })
         .collect();
     forwarded.sort();
-    assert_eq!(forwarded, ["count", "loot", "loot", "loot"]);
+    assert_eq!(forwarded, ["loot", "loot", "loot"]);
     // `style`, `side` and `ref` stay on the use; `sealed` is the locker's own.
     for t in [
         AttrTarget::Style,
@@ -1057,7 +1057,7 @@ fn rest_misspelt_attribute_suggests_the_targets_params() {
         &[
             "unknown attribute `lot` on `<crate_of>`",
             "did you mean `loot`?",
-            "forwards to its `<locker>`: count: int, loot: text?",
+            "forwards to its `<locker>`: loot: text?",
         ],
     );
 }
@@ -1119,10 +1119,10 @@ fn rest_must_be_spread_and_only_by_its_component() {
 
 #[test]
 fn rest_spread_many_times_forwards_what_every_target_takes() {
-    // Twice, and inside a loop: both chests take `loot` and `count`.
+    // Twice, and inside a loop: both chests take `loot` and `locked`.
     let decls = "component pair(..rest) -> Prop { <group><chest {..rest}/>{% for i in 0..2 %}<barrel {..rest}/>{% endfor %}</group> }";
     let c = no_errors(&format!(
-        "{decls}\ncomponent c() {{ <area><pair loot=\"x\" count={{2}}/></area> }}"
+        "{decls}\ncomponent c() {{ <area><pair loot=\"x\" locked/></area> }}"
     ));
     let n = c
         .table(FileId(0))

@@ -76,7 +76,7 @@ component sunken_cache() {
             <lamp_oil count={2}/>
             <cooked_cod count={2}/>
         </chest>
-        <dead_bush count={2}/>
+        {% for i in 0..2 %}<dead_bush/>{% endfor %}
     </islet>
 }
 

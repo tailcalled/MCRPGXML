@@ -25,8 +25,8 @@ it came from. Remove items when they're done (the commit message says so).
   `at` a bed's mark inside a reactive `{% if %}`.
 - `lock_doors()`/`unlock_doors()` (needs door positions from structures v2), `cutscene`, fades.
 
-- **Locked and looted containers** (the param audit allows `<block locked>` and `<block loot>`
-  until then, `param_audit_tests::ALLOWED`): `locked` writes a container lock no item matches
+- **Locked and looted containers** (`<block locked>` and `<block loot>` warn at each use and the
+  param audit allows them until then, `check::not_yet::NOT_YET`): `locked` writes a container lock no item matches
   (minecraft-tech.md §15.6, `lock:{predicates:{...}}`), `Prop.lock()`/`unlock()` set and remove
   it at runtime (`data modify block`), a reactive `locked={...}` follows its state; all three
   together, or Oswin's chest (`#oswins_chest.unlock()`) never opens. `loot="marsh_trinkets"`
@@ -193,9 +193,10 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
-- **Road styles**: the `approach` placement (`approach="boardwalk"`, LANGUAGE.md §8) and the
-  `path` property are ignored (TERRAIN.md); the road is always `palette.path`. The param audit
-  allows `approach` until then (`param_audit_tests::ALLOWED`).
+- **Road styles**: the road is always `palette.path` (between two areas, each one's for its
+  half, 2026-11-30: `approach=` was removed for that rule). A road that is more than a block
+  (a boardwalk on posts over the marsh, a cliff path) has no way to be written yet; the
+  lamplighter's `path="boardwalk"` (a placeholder property on the Mirefen) is ignored.
 
 ## Lamplighter example content
 - **Lighting a shrine must be obvious** (user: the soul-lantern → lantern change is barely

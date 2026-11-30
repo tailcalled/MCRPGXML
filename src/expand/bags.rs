@@ -673,7 +673,7 @@ mod tests {
     fn identities_are_structural() {
         let src = r#"
 component rock(size: int = 1~3) -> Prop {
-    <group><barrel count={chance(0.5) | 2~4}/><barrel ref="b" count={1~2}/></group>
+    <group><barrel amount={chance(0.5) | 2~4}/><barrel ref="b" amount={1~2}/></group>
     fn build(box: Box) { let h = 1~3; }
 }
 "#;
@@ -681,22 +681,22 @@ component rock(size: int = 1~3) -> Prop {
             identities(src),
             [
                 "main.rml|component rock/fn build|~@10",
-                "main.rml|component rock/markup/group/b/@count|~@0",
-                "main.rml|component rock/markup/group/barrel/@count|chance@0",
-                "main.rml|component rock/markup/group/barrel/@count||@0",
-                "main.rml|component rock/markup/group/barrel/@count|~@14",
+                "main.rml|component rock/markup/group/b/@amount|~@0",
+                "main.rml|component rock/markup/group/barrel/@amount|chance@0",
+                "main.rml|component rock/markup/group/barrel/@amount||@0",
+                "main.rml|component rock/markup/group/barrel/@amount|~@14",
                 "main.rml|component rock/param:size|~@0",
             ]
         );
         // Editing an unrelated element (and moving every byte offset) keeps them.
-        let edited = src.replace("<group>", "<group><chest count={5}/>");
+        let edited = src.replace("<group>", "<group><chest amount={5}/>");
         assert_eq!(identities(src), identities(&edited));
     }
 
     #[test]
     fn choice_bags_never_repeat_within_a_round() {
         let (ck, mut b) = bags(
-            "component m() -> Prop { <barrel count={1 | 2 | 3 | 4 | 5}/> }",
+            "component m() -> Prop { <barrel amount={1 | 2 | 3 | 4 | 5}/> }",
             3,
         );
         let _ = ck;
@@ -710,7 +710,7 @@ component rock(size: int = 1~3) -> Prop {
 
     #[test]
     fn small_ranges_bag_values_and_large_ones_cover_every_band() {
-        let (_ck, mut b) = bags("component m() -> Prop { <barrel count={2~4}/> }", 1);
+        let (_ck, mut b) = bags("component m() -> Prop { <barrel amount={2~4}/> }", 1);
         let (f, n) = *b.ids.keys().next().expect("one operator");
         let mut round: Vec<i64> = (0..3).map(|_| b.range(f, n, 2, 4, false)).collect();
         round.sort();
@@ -766,19 +766,19 @@ component rock(size: int = 1~3) -> Prop {
     #[test]
     fn two_outcomes_are_independent_not_alternating() {
         // `x | y`: about half each, and runs longer than a bag of two allows (2).
-        let (mut b, f, n) = one("component m() -> Prop { <barrel count={1 | 2}/> }", 5);
+        let (mut b, f, n) = one("component m() -> Prop { <barrel amount={1 | 2}/> }", 5);
         let v: Vec<usize> = (0..1000).map(|_| b.choice(f, n, 2)).collect();
         let ones = v.iter().filter(|x| **x == 1).count();
         assert!((400..=600).contains(&ones), "{ones} of 1000");
         assert!(longest_run(&v) > 2, "{v:?}");
         // A two-value range, the same.
-        let (mut b, f, n) = one("component m() -> Prop { <barrel count={0~1}/> }", 5);
+        let (mut b, f, n) = one("component m() -> Prop { <barrel amount={0~1}/> }", 5);
         let v: Vec<i64> = (0..1000).map(|_| b.range(f, n, 0, 1, false)).collect();
         let ones = v.iter().filter(|x| **x == 1).count();
         assert!((400..=600).contains(&ones), "{ones} of 1000");
         assert!(longest_run(&v) > 2, "{v:?}");
         // A two-branch pick with weights 1 and 3: about a quarter, three quarters.
-        let (mut b, f, n) = one("component m() -> Prop { <barrel count={1 | 2}/> }", 5);
+        let (mut b, f, n) = one("component m() -> Prop { <barrel amount={1 | 2}/> }", 5);
         let v: Vec<usize> = (0..1000).map(|_| b.pick(f, n, &[1, 3])).collect();
         let first = v.iter().filter(|x| **x == 0).count();
         assert!((170..=330).contains(&first), "{first} of 1000");
@@ -793,18 +793,19 @@ component rock(size: int = 1~3) -> Prop {
 
     #[test]
     fn reference_draws() {
-        // Pinned: changing the bags or the identities rerolls every map.
+        // Pinned: changing the bags or the identities rerolls every map. (The identity
+        // names the attribute: renamed from `count` to `amount` on 2026-11-30.)
         let (_ck, mut b) = bags(
-            "component m() -> Prop { <barrel count={1 | 2 | 3 | 4}/> }",
+            "component m() -> Prop { <barrel amount={1 | 2 | 3 | 4}/> }",
             42,
         );
         let (f, n) = *b.ids.keys().next().expect("one operator");
         let v: Vec<usize> = (0..8).map(|_| b.choice(f, n, 4)).collect();
-        assert_eq!(v, [2, 0, 3, 1, 0, 3, 1, 2]);
+        assert_eq!(v, [0, 2, 1, 3, 1, 3, 2, 0]);
         // Independent draws: `Rng::new(<identity key>).fork("draw#n")`.
-        let (mut b, f, n) = one("component m() -> Prop { <barrel count={1 | 2}/> }", 42);
+        let (mut b, f, n) = one("component m() -> Prop { <barrel amount={1 | 2}/> }", 42);
         let v: Vec<usize> = (0..12).map(|_| b.choice(f, n, 2)).collect();
-        assert_eq!(v, [0, 1, 1, 0, 0, 0, 1, 0, 1, 0, 1, 1]);
+        assert_eq!(v, [0, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 0]);
     }
 
     #[test]

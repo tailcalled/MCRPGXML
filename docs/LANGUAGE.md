@@ -345,7 +345,7 @@ An attribute on an element is one of three things:
   on any element sets it for the whole subtree, *including inside the components used there*
   (dynamic scope), until something closer sets it again. This is the mixin mechanism: the lamp
   doesn't know it's in a ruin, but it reads `wear` and loses its cap.
-- **A placement property** (`side`, `at`, `along`, `facing`, `weight`, `length`, `approach`,
+- **A placement property** (`side`, `at`, `along`, `facing`, `weight`, `length`,
   `layout`, `ref`, `id`, `slot`, `style`, `on:*`): read by the parent's layout or
   by the compiler, and allowed on any element, including component uses.
 
@@ -436,7 +436,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 
 - **The map's route** never crosses itself, and everything off it is filled with the inherited
   `edge` terrain (`forest` or `cliffs`, never mixed in one place). That keeps the map linear without invisible walls.
-  Roads between areas are implied; `approach="boardwalk"` styles the road into an area.
+  Roads between areas are implied: each area paves its half of the road between it and its
+  neighbour with its own `palette.path`, switching at the middle.
 - **`<turn>`** changes the route's heading for everything after it, between the areas of a map
   or between the things along an area's road: `<turn dir="left"/>` (a quarter turn),
   `<turn dir="right" angle={30}/>` (any angle: the road runs diagonally, buildings beside it

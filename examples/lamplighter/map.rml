@@ -19,9 +19,10 @@ import "areas/gulls_tooth.rml";
 // The map is the one component whose outermost element is <map>.
 component last_lamplighter() {
     // A map is an area whose layout is a route: its child areas are placed one after another along
-    // a winding path, and the roads between them are implied (`approach` styles the road leading
-    // into an area). `edge` is what lies beyond the playable strip: mountains here ("cliffs"),
-    // and areas change it ("forest", "sea"); the scenery blends where it changes. Where the land
+    // a winding path, and the roads between them are implied (each area paves its half of a
+    // road between with its `palette.path`). `edge` is what lies beyond the playable strip:
+    // mountains here ("cliffs"), and areas change it ("forest", "sea"); the scenery blends
+    // where it changes. Where the land
     // alone wouldn't keep players in, the compiler adds invisible barriers. The land itself
     // comes from landforms (built in): the village's hill, the Mirefen's marsh, the
     // sea stack.
@@ -34,8 +35,8 @@ component last_lamplighter() {
 
         <emberwick/>
 
-        // A stretch of plain road is just a small area.
-        <area length={50~70} approach="cobble_road" gloom={1.0} edge="forest">
+        // A stretch of plain road is just a small area (an old cobbled road).
+        <area length={50~70} palette.path="cobblestone" gloom={1.0} edge="forest">
             <milestone side="right">"Mirefen, 2 leagues"</milestone>
             <dead_orchard side="left"/>
             // Someone's supplies, left behind when the fog came, still on their cart.
@@ -48,8 +49,8 @@ component last_lamplighter() {
         </area>
 
         <mirefen/>
-        <underdelve approach="boardwalk"/>
-        <gulls_tooth approach="cliff_path"/>
+        <underdelve/>
+        <gulls_tooth/>
     </map>
 
     // `on lit` catches `lit` arriving from inside this component's markup. The areas pass their
