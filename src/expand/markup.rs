@@ -1126,8 +1126,12 @@ impl<'a> Expander<'a> {
                         }
                         _ => rest.push(Piece::Node(n)),
                     },
-                    // `slot=` inside a template is a checker error (wrap it in a `<group slot>`).
-                    n => rest.push(Piece::Node(n)),
+                    // An `{% if %}` or `{% pick %}` holding only elements for one slot (the
+                    // checker allows at most one per branch) is that param's value.
+                    n => match self.template_slot(file, n) {
+                        Some(s) => slots.entry(s).or_default().push(Piece::Node(n)),
+                        None => rest.push(Piece::Node(n)),
+                    },
                 }
             }
             for (name, pieces) in slots {
@@ -1315,6 +1319,50 @@ impl<'a> Expander<'a> {
     /// component), expanded in the instance's scope (its params and properties) under
     /// `<instance>/give`. A param of the item reading runtime state stays a residual (the
     /// script compiler rejects it).
+    /// The one slot a template block among a component use's children fills, when every
+    /// element it can yield has that `slot=` and it yields nothing else (docs/CHECKER.md,
+    /// "Content model").
+    fn template_slot(&self, file: crate::syntax::source::FileId, n: &'a Node) -> Option<String> {
+        fn walk(
+            ex: &Expander<'_>,
+            file: crate::syntax::source::FileId,
+            n: &Node,
+            out: &mut Option<String>,
+        ) -> bool {
+            let bodies: Vec<&[Node]> = match n {
+                Node::Element(ce) => {
+                    return match ex.ck.table(file).child_slots.get(&ce.id) {
+                        Some(s) if s != "children" && out.as_ref().is_none_or(|o| o == s) => {
+                            *out = Some(s.clone());
+                            true
+                        }
+                        _ => false,
+                    };
+                }
+                Node::If(i) => i
+                    .branches
+                    .iter()
+                    .map(|(_, b)| b.as_slice())
+                    .chain(i.else_body.as_deref())
+                    .collect(),
+                Node::Pick(p) => p.branches.iter().map(|b| b.body.as_slice()).collect(),
+                _ => return false,
+            };
+            bodies
+                .iter()
+                .all(|b| b.iter().all(|c| walk(ex, file, c, out)))
+        }
+        if !matches!(n, Node::If(_) | Node::Pick(_)) {
+            return None;
+        }
+        let mut out = None;
+        if walk(self, file, n, &mut out) {
+            out
+        } else {
+            None
+        }
+    }
+
     fn script_items(
         &mut self,
         decl: &'a ast::Component,

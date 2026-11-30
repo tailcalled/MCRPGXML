@@ -356,6 +356,37 @@ component sign_post(label: text = "Road", sign: Prop, children: [Prop] = []) {
 }
 
 #[test]
+fn a_slot_filled_inside_an_if_is_the_params_value() {
+    let decls = r#"
+component sign_post(sign: Prop, children: [Prop] = []) {
+    <group>{sign}{children}</group>
+}
+"#;
+    // Reactive: the param is the `{% if %}` (a switch where the param is placed), the barrel
+    // stays a child.
+    let body = r#"<sign_post>{% if on_ %}<oak_sign slot="sign"/>{% else %}<birch_sign slot="sign"/>{% endif %}<barrel/></sign_post>"#;
+    let root = expand(&map_with(decls, body));
+    let a = node(&root, "m/map/area/sign_post");
+    assert_eq!(
+        a.attr("sign").map(|x| x.from.clone()),
+        Some(Provenance::Slot)
+    );
+    let g = node(&root, "m/map/area/sign_post/group");
+    let kids: Vec<String> = g
+        .children
+        .iter()
+        .map(|c| c.path.0.last().cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(kids, ["if", "barrel"]);
+    assert_eq!(g.children[0].kind, Kind::Switch);
+    node(&root, "m/map/area/sign_post/group/if/case1/oak_sign");
+    // Known when compiled: just the chosen element.
+    let body = r#"<sign_post>{% if 1 > 2 %}<oak_sign slot="sign"/>{% else %}<birch_sign slot="sign"/>{% endif %}</sign_post>"#;
+    let root = expand(&map_with(decls, body));
+    node(&root, "m/map/area/sign_post/group/birch_sign");
+}
+
+#[test]
 fn random_picks_are_recorded() {
     let decls =
         "component r(h: int = 3~5, s: text = \"a\" | \"b\") -> Prop { fn build(box: Box) { } }";

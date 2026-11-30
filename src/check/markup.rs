@@ -12,7 +12,7 @@
 //! type. `<group>` is transparent: its children are checked against what its
 //! parent expects, and it takes that type itself.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::env::{DeclRef, FIXED_ATTRS, Origin};
 use super::expr::Scope;
@@ -930,9 +930,10 @@ impl<'a> Checker<'a> {
         if let Some(sig) = sig
             && !self.is_transparent(sig)
         {
+            let user = matches!(info.target, TagTarget::Component(_));
             for child in &el.children {
                 if !matches!(child, Node::Element(_)) {
-                    self.slots_in_template(file, el, child, false);
+                    self.template_slots(file, el, sig, child, user, &mut given);
                 }
             }
             let comp = self.env.comp(sig).clone();
@@ -1078,46 +1079,163 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `slot=` on an element inside a `{% for %}`, `{% if %}` or `{% pick %}` among `parent`'s
-    /// children: only direct children fill a slot (docs/EXPANSION.md, Q10). `inside`: `n` is
-    /// already within a template.
-    fn slots_in_template(&mut self, file: FileId, parent: &ast::Element, n: &Node, inside: bool) {
-        let bodies: Vec<&[Node]> = match n {
-            Node::Element(ce) => {
-                if inside
-                    && let Some(s) = self.tables[file.0 as usize]
-                        .child_slots
-                        .get(&ce.id)
-                        .cloned()
-                    && s != "children"
-                    && let Some(a) = ce.attrs.iter().find(|a| a.name.text() == "slot")
-                {
-                    self.error(
-                        Diagnostic::error(
-                            a.span,
-                            format!("`slot=\"{s}\"` can't be inside a template block: only a direct child of `<{}>` fills a slot", parent.name.text()),
-                        )
-                        .note(format!("wrap the whole block in a group that fills the slot: `<group slot=\"{s}\">{{% if ... %}}...{{% endif %}}</group>`")),
-                    );
-                }
-                return;
+    /// `slot=` on elements inside a template block `n` among `parent`'s children (docs/CHECKER.md,
+    /// "Content model"; user, 2026-11-30): an `{% if %}` or `{% pick %}` may fill a slot when
+    /// each of its branches yields at most one element for it (exactly one when the param is
+    /// neither optional nor a list); `{% for %}` may not. For a user component (`user`), the
+    /// block must hold only elements for that one slot (it becomes the param's value). Each
+    /// slot filled is added to `given` (twice is an error, as for direct children).
+    fn template_slots(
+        &mut self,
+        file: FileId,
+        parent: &ast::Element,
+        sig: CompId,
+        n: &Node,
+        user: bool,
+        given: &mut BTreeSet<String>,
+    ) {
+        let y = self.slot_yield(file, parent, sig, n, false);
+        if y.slots.is_empty() {
+            return;
+        }
+        let tag = parent.name.text();
+        if user && (y.other || y.slots.len() > 1) {
+            let s = y.slots.keys().next().cloned().unwrap_or_default();
+            self.error(
+                Diagnostic::error(
+                    n.span(),
+                    format!("this template block fills `slot=\"{s}\"` of `<{tag}>` but holds other children too"),
+                )
+                .note("a block filling a slot of a component holds only elements for that slot")
+                .note(format!("wrap it in a group that fills the slot: `<group slot=\"{s}\">{{% if ... %}}...{{% endif %}}</group>`")),
+            );
+            return;
+        }
+        for s in y.slots.keys() {
+            let is_list = matches!(
+                self.env.comp(sig).param(s).map(|p| &p.ty),
+                Some(Ty::List(_))
+            );
+            if !given.insert(s.clone()) && !is_list {
+                self.error(Diagnostic::error(
+                    n.span(),
+                    format!("`{s}` of `<{tag}>` is given more than once"),
+                ));
             }
-            Node::For(f) => vec![&f.body],
+        }
+    }
+
+    /// What template node `n` yields for slots: per slot, the most elements one evaluation
+    /// gives (`in_for`: inside a `{% for %}`, where a slot is an error), and whether it yields
+    /// anything else. Reports branches yielding more than one element for a slot (or none for
+    /// a param that must be given).
+    fn slot_yield(
+        &mut self,
+        file: FileId,
+        parent: &ast::Element,
+        sig: CompId,
+        n: &Node,
+        in_for: bool,
+    ) -> SlotYield {
+        let mut y = SlotYield::default();
+        let branches: Vec<&[Node]> = match n {
+            Node::Element(ce) => {
+                match self.tables[file.0 as usize]
+                    .child_slots
+                    .get(&ce.id)
+                    .cloned()
+                {
+                    Some(s) if s != "children" => {
+                        if in_for && let Some(a) = ce.attrs.iter().find(|a| a.name.text() == "slot")
+                        {
+                            self.error(
+                                Diagnostic::error(
+                                    a.span,
+                                    format!("`slot=\"{s}\"` can't be inside a `{{% for %}}`: only a direct child of `<{}>`, or one in an `{{% if %}}` or `{{% pick %}}`, fills a slot", parent.name.text()),
+                                )
+                                .note(format!("wrap the whole block in a group that fills the slot: `<group slot=\"{s}\">{{% for ... %}}...{{% endfor %}}</group>`")),
+                            );
+                        }
+                        y.slots.insert(s, 1);
+                    }
+                    _ => y.other = true,
+                }
+                return y;
+            }
+            Node::Text(_) | Node::Expr(_) => {
+                y.other = true;
+                return y;
+            }
+            Node::For(f) => {
+                for c in &f.body {
+                    // A slot in it is an error (reported); it counts as given.
+                    let inner = self.slot_yield(file, parent, sig, c, true);
+                    y.other |= inner.other;
+                    y.slots.extend(inner.slots);
+                }
+                return y;
+            }
             Node::If(i) => {
                 let mut v: Vec<&[Node]> = i.branches.iter().map(|(_, b)| b.as_slice()).collect();
-                if let Some(e) = &i.else_body {
-                    v.push(e);
-                }
+                // No `else`: the branch yielding nothing.
+                v.push(i.else_body.as_deref().unwrap_or(&[]));
                 v
             }
             Node::Pick(p) => p.branches.iter().map(|b| b.body.as_slice()).collect(),
-            Node::Text(_) | Node::Expr(_) => return,
         };
-        for b in bodies {
-            for c in b {
-                self.slots_in_template(file, parent, c, true);
+        let mut per_branch: Vec<BTreeMap<String, usize>> = Vec::new();
+        for b in &branches {
+            let mut here: BTreeMap<String, usize> = BTreeMap::new();
+            for c in *b {
+                let inner = self.slot_yield(file, parent, sig, c, in_for);
+                y.other |= inner.other;
+                for (s, k) in inner.slots {
+                    *here.entry(s).or_default() += k;
+                }
             }
+            per_branch.push(here);
         }
+        let all: BTreeSet<String> = per_branch.iter().flat_map(|m| m.keys().cloned()).collect();
+        let tag = parent.name.text();
+        for s in all {
+            let ty = self.env.comp(sig).param(&s).map(|p| p.ty.clone());
+            let is_list = matches!(ty, Some(Ty::List(_)));
+            let may_be_empty = is_list || matches!(ty, Some(Ty::Opt(_)));
+            let most = per_branch
+                .iter()
+                .map(|m| m.get(&s).copied().unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            let least = per_branch
+                .iter()
+                .map(|m| m.get(&s).copied().unwrap_or(0))
+                .min()
+                .unwrap_or(0);
+            if most > 1 && !is_list {
+                self.error(
+                    Diagnostic::error(
+                        n.span(),
+                        format!("a branch of this block fills `slot=\"{s}\"` of `<{tag}>` with {most} elements; it takes one"),
+                    )
+                    .note("each branch of an `{% if %}` or `{% pick %}` may fill a slot with at most one element"),
+                );
+            } else if least == 0 && !may_be_empty && !in_for {
+                let what = if matches!(n, Node::If(i) if i.else_body.is_none()) {
+                    "add an `{% else %}` that fills it too"
+                } else {
+                    "fill it in every branch"
+                };
+                self.error(
+                    Diagnostic::error(
+                        n.span(),
+                        format!("`<{tag}>`'s `{s}` must be given, but a branch of this block doesn't fill `slot=\"{s}\"`"),
+                    )
+                    .note(what.to_string()),
+                );
+            }
+            y.slots.insert(s, most);
+        }
+        y
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1495,6 +1613,15 @@ impl<'a> Checker<'a> {
             }
         }
     }
+}
+
+/// What a template block yields for an element's slots ([`Checker::slot_yield`]).
+#[derive(Default)]
+struct SlotYield {
+    /// Per slot, the most elements one evaluation gives.
+    slots: BTreeMap<String, usize>,
+    /// It yields something that fills no slot (an element for `children`, text).
+    other: bool,
 }
 
 /// Where the children of one element go: what each child is expected to be.
