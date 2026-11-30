@@ -878,21 +878,26 @@ pub fn schedule_replace(function: &str, ticks: u32) -> String {
 // later [JAR `Item.use` starts from `consumable`; `UseRemainder` holds an `ItemStackTemplate`
 // `{id, count, components}`; `UseCooldown` `seconds`, `cooldown_group`].
 
-/// The `custom_data` (SNBT) of an item component's stacks, or of its spent copies only.
-pub fn item_data_snbt(component: &str, spent_only: bool) -> String {
-    use super::chunk::{DATA_KEY, ITEM_FIELD, SPENT_FIELD};
+/// The `custom_data` (SNBT) of an item component's stacks (of one instance, `use_id`, when
+/// its use is told apart per instance), or of their spent copies only.
+pub fn item_data_snbt(component: &str, use_id: Option<&str>, spent_only: bool) -> String {
+    use super::chunk::{DATA_KEY, ITEM_FIELD, SPENT_FIELD, USE_FIELD};
     let mut rml = crate::nbt::Compound::new().with(ITEM_FIELD, component);
+    if let Some(u) = use_id {
+        rml.insert(USE_FIELD, u);
+    }
     if spent_only {
         rml.insert(SPENT_FIELD, true);
     }
     crate::nbt::Tag::Compound(crate::nbt::Compound::new().with(DATA_KEY, rml)).to_snbt()
 }
 
-/// The item predicate matching an item component's spent copies.
-pub fn spent_predicate(component: &str) -> String {
+/// The item predicate matching an item component's spent copies (of one instance's, with
+/// `use_id`).
+pub fn spent_predicate(component: &str, use_id: Option<&str>) -> String {
     format!(
         "*[minecraft:custom_data~{}]",
-        item_data_snbt(component, true)
+        item_data_snbt(component, use_id, true)
     )
 }
 
@@ -1009,7 +1014,7 @@ mod tests {
 
     #[test]
     fn consume_advancement_matches_a_usable_item_by_its_data() {
-        let j = advancement_on_consume(&item_data_snbt("journal", false), "ns:item/journal");
+        let j = advancement_on_consume(&item_data_snbt("journal", None, false), "ns:item/journal");
         assert!(j.contains("\"trigger\": \"minecraft:consume_item\""));
         assert!(
             j.contains(
@@ -1019,7 +1024,7 @@ mod tests {
         );
         assert!(j.contains("\"rewards\": {\"function\": \"ns:item/journal\"}"));
         assert_eq!(
-            spent_predicate("journal"),
+            spent_predicate("journal", None),
             "*[minecraft:custom_data~{rml:{item:\"journal\",spent:1b}}]"
         );
         assert_eq!(

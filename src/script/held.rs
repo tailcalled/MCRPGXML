@@ -10,8 +10,10 @@
 //!   hidden `consume_item` advancement `<ns>:item/<name>` matching its identity, whose reward
 //!   (as the player) revokes it, starts the handlers and schedules `<ns>:sys/items/restore`
 //!   for the next tick, which swaps the spent copy `use_remainder` left in the hand for a full
-//!   one. One handler per item type: an item's stacks carry only its type, so its functions run
-//!   in one instance of it (the first in the tree; its params as that instance has them).
+//!   one. Handlers run per instance: each distinct instance (by its params) of a usable item
+//!   component carries its own id in its stacks' `custom_data` (`use:"<id>"`,
+//!   `crate::items::use_id`) and gets its own advancement, which runs that instance's
+//!   handlers. An item whose `use` handlers are all `static` is one per type (no id).
 //! - **Bound items** (`bound={true}`): they can't be dropped and are kept on death. A bound
 //!   stack lying in the world is claimed for its player (`<ns>.pid` on the item entity, kept
 //!   from despawning and from being picked up): a thrown one by `<ns>:sys/bound/drops` (run
@@ -28,6 +30,14 @@ use super::{Compiler, HandlerInfo};
 use crate::datapack::{Function, ResourceId};
 use crate::expand::{Instance, Kind, Path};
 use crate::version::commands as cmd;
+
+/// One usable item (see [`Compiler::usable_items`]).
+struct UsableItem<'t> {
+    name: String,
+    use_id: Option<String>,
+    inst: &'t Instance,
+    root: &'t Instance,
+}
 
 /// How far from where a player died their dropped bound items are looked for (the game
 /// scatters a death's drops a little).
@@ -123,9 +133,14 @@ impl Compiler<'_> {
         }
     }
 
-    /// The item component instances with a `use` handler on their root item: the first of
-    /// each type (path order), with that root.
-    fn usable_items(&self) -> Vec<(String, &'_ Instance, &'_ Instance)> {
+    /// The usable items: every item component instance with a `use` handler on its root
+    /// item, grouped by what its stacks carry (the type, and the instance's [`use_id`] when a
+    /// handler runs per instance), each group with its first instance (path order) and that
+    /// instance's root. Instances with the same params share a group: their stacks are the
+    /// same item.
+    ///
+    /// [`use_id`]: crate::items::use_id
+    fn usable_items(&self) -> Vec<UsableItem<'_>> {
         let mut seen = std::collections::BTreeSet::new();
         let mut out = Vec::new();
         for n in self.tree.nodes.values() {
@@ -148,19 +163,27 @@ impl Compiler<'_> {
             ) {
                 continue;
             }
-            if seen.insert(name.clone()) {
-                out.push((name.clone(), *n, root));
+            let use_id =
+                crate::items::uses_per_instance(n).then(|| crate::items::use_id(&self.initial, n));
+            if seen.insert((name.clone(), use_id.clone())) {
+                out.push(UsableItem {
+                    name: name.clone(),
+                    use_id,
+                    inst: n,
+                    root,
+                });
             }
         }
         out
     }
 
-    /// Items used by right-click: an advancement and a function per type, and the restore.
+    /// Items used by right-click: an advancement and a function per usable item (per type,
+    /// or per distinct instance when a handler runs per instance), and the restore.
     pub fn item_uses(&mut self) {
-        let items: Vec<(String, Instance, Instance)> = self
+        let items: Vec<(String, Option<String>, Instance, Instance)> = self
             .usable_items()
             .into_iter()
-            .map(|(n, i, r)| (n, i.clone(), r.clone()))
+            .map(|u| (u.name, u.use_id, u.inst.clone(), u.root.clone()))
             .collect();
         if items.is_empty() {
             return;
@@ -172,13 +195,28 @@ impl Compiler<'_> {
         back.comment(
             "As a player: a spent copy in a hand (a use's remainder) becomes a full item.",
         );
-        for (name, inst, root) in &items {
-            let adv = names.id(&format!("item/{name}"));
+        // Per type, how many detectors so far: the first is `item/<name>`, then `-2`, `-3`...
+        let mut per_type: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for (name, use_id, inst, root) in &items {
+            let k = per_type.entry(name.clone()).or_insert(0);
+            *k += 1;
+            let adv = names.id(&if *k == 1 {
+                format!("item/{name}")
+            } else {
+                format!("item/{name}-{k}")
+            });
             let mut f = Function::new();
             f.comment(&format!(
                 "A player used <{name}> (right-click; {}); runs as that player.",
                 self.loc(root.span)
             ));
+            if use_id.is_some() {
+                f.comment(&format!(
+                    "This instance's stacks (and those of every <{name}> with the same params): <{}>.",
+                    inst.path
+                ));
+            }
             f.cmd(cmd::advancement_revoke_self(&adv.to_string()));
             f.cmd(cmd::schedule_replace(&restore.to_string(), 1));
             for b in root.handlers.iter().filter(|h| h.event == "use") {
@@ -212,11 +250,14 @@ impl Compiler<'_> {
             self.top_level.push(adv.clone());
             self.advancements.insert(
                 adv.clone(),
-                cmd::advancement_on_consume(&cmd::item_data_snbt(name, false), &adv.to_string()),
+                cmd::advancement_on_consume(
+                    &cmd::item_data_snbt(name, use_id.as_deref(), false),
+                    &adv.to_string(),
+                ),
             );
             if let Some(stack) = crate::items::stack(&self.initial, inst) {
                 let full = cmd::item_argument(&stack);
-                let spent = cmd::spent_predicate(name);
+                let spent = cmd::spent_predicate(name, use_id.as_deref());
                 for slot in ["weapon.mainhand", "weapon.offhand"] {
                     back.cmd(cmd::when(
                         &cmd::slot_holds(slot, &spent),

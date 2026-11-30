@@ -141,7 +141,9 @@ component quest_journal() {
         <lore>"Right-click: your quests"</lore>
     </book>
 
-    fn open() {
+    // `static`: the journal shows every quest, whichever journal it is (one detector for
+    // the type, docs/SCRIPT.md "Using items").
+    static fn open() {
         player.tell(<text><gold>"== Quests =="</gold></text>);
         if !any_started() { player.tell(<text><gray>"No quests yet."</gray></text>); }
         for q in quest.all {
@@ -152,7 +154,7 @@ component quest_journal() {
         }
     }
 
-    fn any_started() -> bool {
+    static fn any_started() -> bool {
         for q in quest.all {
             if q.started { return true; }
         }

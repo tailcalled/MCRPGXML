@@ -691,14 +691,22 @@ impl<'a> Expander<'a> {
                 AttrTarget::Id(i) => id = Some(i),
                 AttrTarget::Slot(s) => slot = Some(s),
                 AttrTarget::Handler(event) => {
-                    let func = match self.ck.table(file).handlers.get(&a.id).map(|h| &h.func) {
+                    let target = self.ck.table(file).handlers.get(&a.id).map(|h| &h.func);
+                    let func = match target {
                         Some(FnRef::User(_, n)) => n.clone(),
                         Some(FnRef::Native(f)) => self.ck.env.native_fns[f.0 as usize].name.clone(),
                         _ => self.src(a.span).to_string(),
                     };
+                    let is_static = match target {
+                        Some(FnRef::User(c, n)) => {
+                            self.ck.env.comp(*c).fns.get(n).is_some_and(|f| f.is_static)
+                        }
+                        _ => false,
+                    };
                     handlers.push(HandlerBinding {
                         event,
                         func,
+                        is_static,
                         owner: env.frame.path.clone(),
                         span: a.span,
                     });

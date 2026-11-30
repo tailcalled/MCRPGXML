@@ -191,12 +191,19 @@ pub fn item_identity(component: &str) -> Compound {
 /// a usable item leaves (`spent:1b`).
 pub const BOUND_FIELD: &str = "bound";
 pub const SPENT_FIELD: &str = "spent";
+/// The field telling apart the stacks of one instance of a usable item component from
+/// another's (`{rml:{item:"x",use:"<id>"}}`), so a use runs that instance's handler
+/// (docs/SCRIPT.md, "Using items").
+pub const USE_FIELD: &str = "use";
 
 /// A stack's `custom_data`: its identity, and the bound and spent marks.
 fn item_data(item: &ItemStack) -> Option<Compound> {
     let mut rml = Compound::new();
     if let Some(c) = &item.component {
         rml.insert(ITEM_FIELD, c.as_str());
+    }
+    if let Some(u) = &item.use_id {
+        rml.insert(USE_FIELD, u.as_str());
     }
     if item.bound {
         rml.insert(BOUND_FIELD, true);

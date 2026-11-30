@@ -870,7 +870,8 @@ fn an_item_component_with_a_use_handler_runs_it_when_used() {
         .find(|(id, _)| id.path == "item/lamp")
         .map(|(_, a)| a.to_string())
         .expect("the lamp's advancement");
-    assert!(adv.contains("{rml:{item:\\\"lamp\\\"}}"), "{adv}");
+    // Its stacks say which instance they are (its handler isn't `static`).
+    assert!(adv.contains("{rml:{item:\\\"lamp\\\",use:\\\""), "{adv}");
     // No click box for an item in a chest.
     assert!(
         c.report

@@ -197,6 +197,8 @@ pub struct HandlerBinding {
     pub event: String,
     pub func: String,
     pub owner: Path,
+    /// The function is `static` (of the component type, LANGUAGE.md §5).
+    pub is_static: bool,
     /// The `on:event={f}` attribute.
     pub span: Span,
 }

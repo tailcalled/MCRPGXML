@@ -167,3 +167,78 @@ component m() {
             .any(|(id, _)| id.path == "static/quest/on.join")
     );
 }
+
+const CHARMS: &str = r#"
+component charm(n: int) {
+    <emerald name="Charm" on:use={speak}/>
+    static state total: int = 0;
+    fn speak() { total += n; }
+}
+component badge(n: int) {
+    <emerald name="Badge" on:use={tap}/>
+    static state taps: int = 0;
+    static fn tap() { taps += 1; }
+}
+component m() {
+    <map title="T"><area length={20}>
+        <chest><charm n={1}/><charm n={2}/><charm n={1} count={3}/><badge n={1}/><badge n={2}/></chest>
+    </area></map>
+}
+"#;
+
+#[test]
+fn each_distinct_instance_of_a_usable_item_runs_its_own_handler() {
+    let c = build(CHARMS);
+    let advs: Vec<String> = c
+        .pack
+        .advancements()
+        .map(|(id, a)| format!("{} {a}", id.path))
+        .filter(|a| a.starts_with("item/"))
+        .collect();
+    // Two charms with different params, one per distinct instance (the third has the first's
+    // params); one badge for its type (its handler is static).
+    let paths: Vec<&str> = advs.iter().map(|a| a.split(' ').next().unwrap()).collect();
+    assert_eq!(paths, vec!["item/badge", "item/charm", "item/charm-2"]);
+    assert!(!advs[0].contains("use:"), "{}", advs[0]);
+    assert!(advs[1].contains("use:"), "{}", advs[1]);
+    // The chest's stacks: charms say which instance they are, and the equal ones agree.
+    let chest = c
+        .world
+        .chunks()
+        .flat_map(|(_, ch)| ch.block_entities().values())
+        .find_map(|b| match b {
+            crate::world::BlockEntity::Container { items, .. } => Some(items.clone()),
+            _ => None,
+        })
+        .expect("a chest");
+    let ids: Vec<Option<String>> = chest.iter().map(|(_, s)| s.use_id.clone()).collect();
+    assert!(ids[0].is_some() && ids[1].is_some() && ids[0] != ids[1]);
+    assert_eq!(ids[0], ids[2]);
+    assert_eq!(ids[3], None);
+    assert!(advs[1].contains(ids[0].as_deref().unwrap()), "{}", advs[1]);
+    // Using each runs that instance's handler with its own `n`; a badge runs its static one.
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    s.call("m:item/charm", Some(0));
+    s.call("m:item/charm-2", Some(0));
+    s.call("m:item/charm-2", Some(0));
+    assert_eq!(s.score("#static/charm.total", "m.state"), Some(5));
+    s.call("m:item/badge", Some(0));
+    assert_eq!(s.score("#static/badge.taps", "m.state"), Some(1));
+    // The restore swaps each spent copy for its own instance's stack.
+    let restore: Vec<String> = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.path == "sys/items/restore_player")
+        .map(|(_, f)| f.lines().to_vec())
+        .unwrap();
+    let id2 = ids[1].as_deref().unwrap();
+    assert!(
+        restore
+            .iter()
+            .any(|l| l.contains(&format!("use:\"{id2}\",spent:1b"))
+                && l.contains(&format!("use:\"{id2}\"}}"))),
+        "{restore:?}"
+    );
+}

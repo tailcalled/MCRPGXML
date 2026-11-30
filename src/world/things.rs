@@ -48,6 +48,9 @@ pub struct ItemStack {
     pub usable: bool,
     /// The spent copy a use leaves in the hand (it can't be used; it is swapped back).
     pub spent: bool,
+    /// Which instance of a usable item component this is (its params, hashed), when its
+    /// `use` handler runs per instance; `None` for one whose handlers are all `static`.
+    pub use_id: Option<String>,
 }
 
 /// What a written book holds.
@@ -77,6 +80,7 @@ impl ItemStack {
             bound: false,
             usable: false,
             spent: false,
+            use_id: None,
         }
     }
 
