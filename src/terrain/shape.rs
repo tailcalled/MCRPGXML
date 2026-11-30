@@ -849,7 +849,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut road = base.like(0u8);
     let mut slab = base.like(false);
     lay_road(
-        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route, &under_k,
+        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route, &under_k, None,
     );
 
     // --- Sites: each gets a level that disturbs least, blended in softly.
@@ -906,7 +906,16 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     // The mountain over it, with room to spare.
     super::cave::cover(&caves, &mut h, &near, &dr, &route, seed);
     lay_road(
-        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route, &under_k,
+        &mut h,
+        &mut road,
+        &mut slab,
+        &mut deck,
+        &channel,
+        &dr,
+        &near,
+        &route,
+        &under_k,
+        Some(&occupied),
     );
     for (i, v) in hi.v.iter_mut().enumerate() {
         *v = h.v[i].round() as i32;
@@ -2243,6 +2252,7 @@ fn lay_road(
     near: &Grid<i32>,
     route: &[(i32, i32, i32)],
     under: &[bool],
+    keep: Option<&Grid<bool>>,
 ) {
     for i in 0..h.v.len() {
         let k = near.v[i];
@@ -2270,6 +2280,8 @@ fn lay_road(
         }
         if dist <= ROAD_HALF + 1.0 {
             h.v[i] = surf;
+        } else if keep.is_some_and(|g| g.v[i]) {
+            // (Laid again after the sites: their footprints keep their level.)
         } else {
             let wide = (1.5 * (h.v[i] - surf).abs()).clamp(SHOULDER, SHOULDER_MAX);
             let t = smoothstep(ROAD_HALF + 1.0, ROAD_HALF + 1.0 + wide, dist);
