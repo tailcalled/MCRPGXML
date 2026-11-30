@@ -2,9 +2,10 @@
 // `mountain`, `shore`, `sea_stack`), for looking at the terrain engine.
 // `cargo run -- render examples/landforms/map.rml --out out/landforms`.
 //
-// The road climbs a hill to a hamlet, drops to a lake, crosses a marsh, bridges a river in a
-// meadow, runs through woods and a valley under a mountain, and ends on a coast where a
-// bridge crosses to a sea stack.
+// The road passes a hamlet on a hill and a lake, crosses a marsh, bridges a river in a
+// meadow, runs through woods and a valley below a mountain, and ends on a coast where a
+// bridge crosses to a sea stack. (Since terrain v7 the road keeps to the land beside a hill or
+// a mountain; only what it crosses sets its level.)
 
 // (The landforms are built in; std/landforms.rml only composes them.)
 
@@ -34,7 +35,7 @@ component landforms() {
             <chest side="left"/>
         </area>
 
-        <area length={70} biome="taiga" roughness={0.6}>
+        <area biome="taiga" roughness={0.6}>
             <mountain height={30} side="left">
                 <lantern/>
             </mountain>

@@ -21,8 +21,8 @@ component emberwick() {
         </arrival>
 
         // The village stands on a hill: a landform is a container, and what it holds stands on
-        // its top. The road beside it climbs to the hilltop (the road's height comes from the
-        // landforms along it).
+        // its top. The road keeps to the land beside it (only a landform the road crosses sets
+        // its height); an access road climbs the hill's slope from the road to the village gate.
         // <village> is a standard component around <area layout="cluster">: it packs its children
         // around the first one (the square), biggest first, generates streets between them, and
         // turns buildings to face the nearest street.

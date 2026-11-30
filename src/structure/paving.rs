@@ -41,6 +41,10 @@ pub struct Paving {
     pub enclosure: Enclosure,
     /// The enclosure's cells (gaps left out), in order around it.
     pub ring: Vec<(i32, i32)>,
+    /// An access road (terrain v7: from the road up a hill to a village's gate): the terrain
+    /// lays it as a road, with the road's slope rules, slabs and paving; realize draws it
+    /// only on ground that doesn't paint roads.
+    pub access: bool,
 }
 
 /// Draws the paving; `ground(x, z)` is the ground's stand level at a column, relative to the

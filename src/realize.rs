@@ -456,6 +456,7 @@ impl Realizer<'_> {
     fn ground_work(&mut self, p: &Placed<'_>) {
         match &p.thing {
             Thing::Reserved { name } => self.outline(p, name),
+            Thing::Paving(pv) if pv.access && self.ground.paints_roads() => {}
             Thing::Paving(pv) => self.paving(p, pv),
             _ => {}
         }

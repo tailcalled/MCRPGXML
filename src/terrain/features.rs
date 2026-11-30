@@ -103,13 +103,29 @@ impl Form {
         matches!(self, Form::Plateau | Form::Peak)
     }
 
-    /// The road beside it must run at its top (option b of the proposal: the route's height
-    /// derives from the landforms along it).
+    /// The road running over it must run at its top (option b of the proposal: the route's
+    /// height derives from the landforms it crosses). Since terrain v7 a hill or a mountain
+    /// sets the road's level only where the road crosses its top (or it holds the road's
+    /// area); one beside the road leaves the road on the land (`profile::crossed`). A sea
+    /// stack still holds the road at its top abreast of it: its bridge leaves from there.
     pub fn carries_road(self) -> bool {
         matches!(
             self,
             Form::Plateau | Form::Peak | Form::Pillar | Form::Flats
         )
+    }
+}
+
+/// The room a hill's or a mountain's slope (its skirt) takes beyond its top, for a rise
+/// above the land round it (terrain v7: layout reserves it, so nothing beside the landform
+/// stands on its flank by accident, and the terrain fits the slope into it). Long and smooth
+/// for a hill (2.4 blocks per block of rise), concave and longer for a mountain.
+pub fn skirt(form: Form, rise: i32) -> i32 {
+    let rise = rise.max(0) as f32;
+    match form {
+        Form::Plateau => ((2.4 * rise).round() as i32).clamp(3, 40),
+        Form::Peak => ((1.6 * rise + 6.0).round() as i32).clamp(10, 70),
+        _ => 0,
     }
 }
 
@@ -157,6 +173,13 @@ pub struct Landform {
     /// The stretch of route alongside it (route indices, inclusive): its area's whole road
     /// if it shapes an area, else the road abreast of its footprint ([`abreast`]).
     pub along: (usize, usize),
+    /// The room layout left for its slope beyond its top (a hill's or a mountain's skirt,
+    /// [`skirt`]; 0 for the others): the slope fits inside it.
+    pub skirt: i32,
+    /// Its top's outline as a signed distance (negative inside), shaped from what stands on
+    /// it (terrain v7: the union of its contents' footprints, grown and smoothed), over its
+    /// footprint and skirt; `None`: its footprint's rounded rectangle.
+    pub outline: Option<std::rc::Rc<super::grid::Grid<f32>>>,
 }
 
 impl Landform {
@@ -256,6 +279,9 @@ pub struct Skeleton {
     pub extent: ((i32, i32), (i32, i32)),
     /// Paved cells (a village's streets, side paths): nothing grows on them or near them.
     pub paths: Vec<(i32, i32)>,
+    /// Access roads (a hill's, from the road up to its village's gate): their cells, in no
+    /// particular order (the terrain finds the line from the road to the far end).
+    pub access: Vec<Vec<(i32, i32)>>,
 }
 
 fn path_key(seed: u64, path: &Path) -> u64 {
@@ -317,12 +343,21 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
         .collect();
     let (lo, hi) = (layout.root.min, layout.root.max());
     let mut paths = Vec::new();
+    let mut access = Vec::new();
     for p in layout.root.walk() {
         if let crate::layout::Thing::Paving(pv) = &p.thing {
             let (w0, d0) = pv.size;
-            for &(x, z) in &pv.streets {
-                let (cx, cz) = p.turn.cell(x, z, w0, d0);
-                paths.push((p.min.x + cx, p.min.z + cz));
+            let cells: Vec<(i32, i32)> = pv
+                .streets
+                .iter()
+                .map(|&(x, z)| {
+                    let (cx, cz) = p.turn.cell(x, z, w0, d0);
+                    (p.min.x + cx, p.min.z + cz)
+                })
+                .collect();
+            paths.extend(&cells);
+            if pv.access {
+                access.push(cells);
             }
         }
     }
@@ -339,6 +374,7 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
         reach,
         extent: ((lo.x, lo.z), (hi.x, hi.z)),
         paths,
+        access,
     }
 }
 
@@ -353,11 +389,118 @@ fn collect(p: &Placed<'_>, attrs: &Attrs<'_>, seed: u64, out: &mut Vec<Landform>
         lf.min = (p.min.x, p.min.z);
         lf.max = (m.x, m.z);
         lf.wraps_area = holds_area(p);
+        if !lf.wraps_area {
+            // Layout left room for its slope round its top (`layout::landform`): the top is
+            // the footprint less that room.
+            lf.skirt = skirt(f, lf.top - LAND);
+            let k = lf.skirt.min((m.x - p.min.x) / 2).min((m.z - p.min.z) / 2);
+            lf.min = (p.min.x + k, p.min.z + k);
+            lf.max = (m.x - k, m.z - k);
+            if lf.skirt > 0 {
+                lf.outline = outline(p, &lf);
+            }
+        }
         out.push(lf);
     }
     for c in &p.children {
         collect(c, attrs, seed, out);
     }
+}
+
+/// Blocks of top round what stands on a hill (as in layout, `layout::landform::MARGIN`).
+const TOP_MARGIN: f32 = 2.5;
+/// The radius over which a top's outline is smoothed (gaps and notches narrower than about
+/// twice this are filled).
+const CLOSE: f32 = 5.0;
+
+/// A hill's or a mountain's top shaped from what stands on it (terrain v7): the union of the
+/// footprints of its contents (their leaves, a village's streets and enclosure) grown by
+/// [`TOP_MARGIN`] and smoothed by a closing of radius [`CLOSE`], as a signed distance over its
+/// footprint and skirt. `None` if nothing stands on its top (it keeps its `size`).
+fn outline(p: &Placed<'_>, lf: &Landform) -> Option<std::rc::Rc<super::grid::Grid<f32>>> {
+    use super::grid::{Grid, distance};
+    let m = p.max();
+    let pad = 4;
+    let (x0, z0) = (p.min.x - pad, p.min.z - pad);
+    let (w, d) = (
+        (m.x - p.min.x + 1 + 2 * pad) as usize,
+        (m.z - p.min.z + 1 + 2 * pad) as usize,
+    );
+    let mut mask: Grid<bool> = Grid::new(x0, z0, w, d, false);
+    let on_top = |c: &Placed<'_>| {
+        let cm = c.max();
+        c.min.x <= lf.max.0 && cm.x >= lf.min.0 && c.min.z <= lf.max.1 && cm.z >= lf.min.1
+    };
+    let rect = |mask: &mut Grid<bool>, n: &Placed<'_>| {
+        let nm = n.max();
+        for z in n.min.z..=nm.z {
+            for x in n.min.x..=nm.x {
+                mask.set(x, z, true);
+            }
+        }
+    };
+    let mut any = false;
+    for c in p.children.iter().filter(|c| on_top(c)) {
+        for n in c.walk() {
+            match &n.thing {
+                crate::layout::Thing::Paving(pv) if !pv.access => {
+                    let (w0, d0) = pv.size;
+                    for &(x, z) in pv.streets.iter().chain(&pv.ring) {
+                        let (cx, cz) = n.turn.cell(x, z, w0, d0);
+                        mask.set(n.min.x + cx, n.min.z + cz, true);
+                        any = true;
+                    }
+                }
+                crate::layout::Thing::Paving(_) => {}
+                t if t.is_leaf() => {
+                    rect(&mut mask, n);
+                    any = true;
+                }
+                _ if n.children.is_empty() && n.size.w > 1 => {
+                    rect(&mut mask, n);
+                    any = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    // Grown, then closed: dilated by the closing radius as well, then eroded by it.
+    let d1 = distance(&mask);
+    let dilated = Grid {
+        x0,
+        z0,
+        w,
+        d,
+        v: d1.v.iter().map(|&v| v <= TOP_MARGIN + CLOSE).collect(),
+    };
+    let outside = Grid {
+        x0,
+        z0,
+        w,
+        d,
+        v: dilated.v.iter().map(|&v| !v).collect(),
+    };
+    let to_in = distance(&dilated);
+    let to_out = distance(&outside);
+    let sd = Grid {
+        x0,
+        z0,
+        w,
+        d,
+        v: (0..w * d)
+            .map(|i| {
+                if dilated.v[i] {
+                    CLOSE + 0.5 - to_out.v[i]
+                } else {
+                    CLOSE + 0.5 + to_in.v[i]
+                }
+            })
+            .collect(),
+    };
+    Some(std::rc::Rc::new(sd))
 }
 
 /// Whether a placed node holds an area directly (through single-child wrappers).
@@ -451,6 +594,8 @@ fn landform(inst: &Instance, f: Form, attrs: &Attrs<'_>, seed: u64) -> Landform 
         width: int_attr(attrs, inst, "width", 5).clamp(1, 32),
         key: path_key(seed, &inst.path),
         along: (0, 0),
+        skirt: 0,
+        outline: None,
     }
 }
 

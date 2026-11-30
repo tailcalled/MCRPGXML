@@ -1,18 +1,26 @@
-// Slope: houses built on purpose against the flank of a hill, for looking at how buildings
-// meet a slope (terrain v6: they settle at the median of the ground under them and dig in;
-// the uphill side is cut back to the floor, the downhill side shows a foundation).
+// Slope: houses built on purpose on the flank of a hill, for looking at how buildings meet a
+// slope (terrain v6: they settle at the median of the ground under them and dig in; the
+// uphill side is cut back to the floor, the downhill side shows a foundation).
+// `at="slope"` (terrain v7) puts a child of a hill on its flank rather than on its top; what
+// stands beside the hill (the cottage across the road) keeps off its slope.
 // `cargo run -- render examples/slope/map.rml --out out/slope`.
 
 import "std/buildings.rml";
+import "std/places.rml";
 
 component slope() {
     <map title="Slope" edge="cliffs">
-        <area length={90} biome="meadow">
+        <area biome="meadow">
             <spawn side="right"/>
-            <farmhouse side="left"/>
-            <hill rise={14} size={18x16} side="left"/>
-            <cottage side="left"/>
-            <house side="left"/>
+            <hill rise={14} size={18x16} side="left">
+                <farmhouse at="slope"/>
+                <cottage at="slope"/>
+                <house at="slope"/>
+                <tree at="slope"/>
+                <tree at="slope" species="birch"/>
+                <tree at="slope"/>
+                <bench at="slope"/>
+            </hill>
             <cottage side="right"/>
         </area>
     </map>
