@@ -935,6 +935,32 @@ fn attachments_stand_at_every_mark() {
                 .any(|((_, y, _), b)| *y > top && b.contains("cobble"))),
             "a chimney above the roof"
         );
+        // The ridge chimney passes through the roof: drawn, its stone takes the ridge's
+        // block and the stack runs on unbroken from inside the roof to over the ridge.
+        let d = crate::structure::shell::draw(
+            plan,
+            &Default::default(),
+            &|_, _| -1,
+            &crate::rng::Rng::new(7),
+        );
+        let (cx, cz) = plan
+            .attached
+            .iter()
+            .flat_map(|a| a.blocks.iter())
+            .find(|((_, y, _), b)| *y > top && b.contains("cobble"))
+            .map(|((x, _, z), _)| (*x, *z))
+            .unwrap();
+        let h = roof[&(cx, cz)];
+        for y in h..=h + 2 {
+            assert!(
+                d.blocks
+                    .get((cx, y, cz))
+                    .is_some_and(|b| b.contains("cobble")),
+                "the stack at {:?}: {:?}",
+                (cx, y, cz),
+                d.blocks.get((cx, y, cz))
+            );
+        }
         assert!(
             plan.attached.iter().any(|a| !a.footings.is_empty()),
             "a woodshed on footings"

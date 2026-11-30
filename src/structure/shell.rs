@@ -44,6 +44,9 @@ pub const MAX_STEPS: i32 = 6;
 pub struct Drawn {
     pub blocks: Blocks,
     pub signs: Vec<(Pos, Vec<Vec<crate::syntax::rich::Rich>>)>,
+    /// The cells the roof covers (its blocks, from its underside up): over the walls, an
+    /// attachment may take them (a chimney passing through the roof).
+    pub roof: BTreeSet<Pos>,
 }
 
 /// Whether the plan stands on stilts over this ground (`ground` gives the stand level of the
@@ -164,11 +167,17 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
             };
             if keep {
                 out.blocks.set(p, b);
+                if w.roof.contains(&p) {
+                    out.roof.insert(p);
+                } else {
+                    out.roof.remove(&p);
+                }
             }
         }
         out.signs.extend(w.signs);
     }
-    // The attachments, wherever the shell left nothing.
+    // The attachments, wherever the shell left nothing, and through the roof over the walls
+    // (a ridge chimney); never through the walls, nor the eaves.
     let bodies = plan.bodies();
     let in_any = |x: i32, z: i32| bodies.iter().any(|b| b.in_body(x, z));
     for body in &bodies {
@@ -176,6 +185,7 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
             for (p, block) in &a.blocks {
                 let free = match out.blocks.get(*p) {
                     None => true,
+                    Some(_) if out.roof.contains(p) && in_any(p.0, p.2) => true,
                     Some(b) => families::base(b) == "air" && !in_any(p.0, p.2),
                 };
                 if free {
@@ -572,6 +582,9 @@ fn draw_body(
     // 5. Roof.
     let rkey = key.fork("roof");
     let spans = draw_roof(b, plan, style, &rkey);
+    for (&(x, z), &(lo, hi)) in &spans {
+        out.roof.extend((lo..=hi).map(|y| (x, y, z)));
+    }
     let heights: BTreeMap<(i32, i32), i32> = spans.iter().map(|(&c, &(_, t))| (c, t)).collect();
     // Gable walls up to the underside of the roof (never into it: a steep roof's courses are
     // two deep), and the attic cleared under it.
