@@ -389,7 +389,7 @@ pub(super) fn area<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
-        defaults: None,
+        defaults: Vec::new(),
     }
 }
 
@@ -571,7 +571,7 @@ pub(super) fn side_path<'t>(
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
-        defaults: None,
+        defaults: Vec::new(),
     }
 }
 
@@ -643,7 +643,7 @@ fn join_side_paths<'t>(
                 turn: Turn::NONE,
                 loose: false,
                 at_owner: None,
-                defaults: None,
+                defaults: Vec::new(),
             },
         });
     }
@@ -982,7 +982,7 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance, kids: Vec<Item<'
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
-        defaults: None,
+        defaults: Vec::new(),
     }
 }
 

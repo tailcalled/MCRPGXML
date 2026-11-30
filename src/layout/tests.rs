@@ -456,3 +456,30 @@ fn an_overlay_grid_balances_its_rows() {
         assert_eq!(rows, want, "{n} things");
     }
 }
+
+#[test]
+fn a_component_rooted_in_a_contents_group_spills_into_its_parent() {
+    // `pair` is a group of two posts: they join the area's road one after the other, on the
+    // side the component says (its placement attributes are their defaults), instead of being
+    // packed into one container.
+    let src = format!(
+        "{POST}component pair() {{ <group> <post/> <post/> </group> }}\n\
+         component m() {{ <map title=\"t\"> <area length={{40}}> <pair side=\"right\"/> </area> </map> }}"
+    );
+    let l = lay(&src, 0);
+    assert!(l.errors().is_empty(), "{:?}", l.errors());
+    assert!(
+        !l.spots.iter().any(|s| s.path.ends_with("area/pair")),
+        "the component leaves no container of its own"
+    );
+    let (a, b) = (l.spot("pair/group/post"), l.spot("pair/group/post#2"));
+    let road_z = |x: i32| l.road.iter().find(|p| p.x == x).expect("road").z;
+    for p in [a, b] {
+        assert!(
+            p.min.z > road_z(p.min.x) + ROAD_HALF,
+            "{} is right of the road",
+            p.path
+        );
+    }
+    assert!(a.max.x < b.min.x, "one after the other along the road");
+}

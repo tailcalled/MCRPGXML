@@ -411,7 +411,7 @@ pub(super) fn cluster<'t>(
             turn: Turn::NONE,
             loose: false,
             at_owner: None,
-            defaults: None,
+            defaults: Vec::new(),
         },
     }];
     all.extend(kids);

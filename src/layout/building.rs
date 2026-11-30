@@ -2113,7 +2113,7 @@ fn assemble<'t>(inst: &'t Instance, plan: Plan, floors: Vec<Kid<'t>>) -> Item<'t
         turn: Turn::NONE,
         loose: false,
         at_owner: None,
-        defaults: None,
+        defaults: Vec::new(),
     };
     let mut kids = vec![Kid {
         dx: 0,

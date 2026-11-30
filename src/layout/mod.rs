@@ -147,9 +147,10 @@ pub struct Item<'t> {
     /// Placed at a `box.mark` of this `build` prop (`at="hearth"`): it may stand inside the
     /// prop's footprint.
     pub at_owner: Option<Path>,
-    /// The `contents` group it came out of, whose placement attributes are its defaults
-    /// (`<group at="behind">{children}</group>`: docs/LAYOUT.md, question 6).
-    pub defaults: Option<&'t Instance>,
+    /// The `contents` groups it came out of (innermost first), and components whose root is
+    /// such a group: their placement attributes are its defaults (`<group
+    /// at="behind">{children}</group>`: docs/LAYOUT.md, question 6).
+    pub defaults: Vec<&'t Instance>,
 }
 
 #[derive(Clone, Debug)]
@@ -169,7 +170,7 @@ impl<'t> Item<'t> {
             loose: matches!(thing, Thing::Block | Thing::Built | Thing::Entity),
             turn: Turn::NONE,
             at_owner: None,
-            defaults: None,
+            defaults: Vec::new(),
             thing,
             size,
             y0,
@@ -194,7 +195,7 @@ impl<'t> Item<'t> {
             turn: Turn::NONE,
             loose: false,
             at_owner: None,
-            defaults: None,
+            defaults: Vec::new(),
         }
     }
 
@@ -429,6 +430,16 @@ pub type LateBuild<'c> = dyn FnMut(
 /// The placement attributes a `contents` group passes on to its children as defaults.
 const PLACEMENT: [&str; 4] = ["at", "side", "facing", "along"];
 
+/// Adds `from`'s placement attributes (a `contents` group's, or a component's rooted in one)
+/// to the defaults of the items that came out of it, after any inner ones.
+fn add_defaults<'t>(items: &mut [Item<'t>], from: &'t Instance) {
+    if PLACEMENT.iter().any(|a| from.attr(a).is_some()) {
+        for i in items {
+            i.defaults.push(from);
+        }
+    }
+}
+
 /// Elements that take no space (LANGUAGE.md §8: "Non-spatial elements take no space").
 pub(super) const NON_SPATIAL: [&str; 5] = ["drop", "trade", "lore", "page", "record"];
 
@@ -573,11 +584,7 @@ impl<'c> Measurer<'c> {
                 if layout == "contents" {
                     // Its placement attributes are its children's defaults.
                     let mut items = self.children_items(inst);
-                    if PLACEMENT.iter().any(|a| inst.attr(a).is_some()) {
-                        for i in &mut items {
-                            i.defaults.get_or_insert(inst);
-                        }
-                    }
+                    add_defaults(&mut items, inst);
                     return items;
                 }
                 let before_in = self.in_area;
@@ -686,6 +693,13 @@ impl<'c> Measurer<'c> {
                         item.road_z = road_z;
                         vec![item]
                     }
+                    // Rooted in a `contents` group: as transparent as its root, its children
+                    // join the parent's layout, the component's placement attributes their
+                    // defaults (after the group's).
+                    _ if self.contents_root(inst) => {
+                        add_defaults(&mut kids, inst);
+                        kids
+                    }
                     _ => {
                         let kids = self.two_pass(inst, kids, |m, kids| m.packed(inst, None, kids));
                         vec![Item::container(inst, Thing::Container, kids)]
@@ -759,9 +773,26 @@ impl<'c> Measurer<'c> {
                     turn: Turn::NONE,
                     loose: false,
                     at_owner: None,
-                    defaults: None,
+                    defaults: Vec::new(),
                 }]
             }
+        }
+    }
+
+    /// Whether a component's root element is a `contents` group (its children join the
+    /// parent's layout).
+    fn contents_root(&self, inst: &Instance) -> bool {
+        match inst.children.as_slice() {
+            [root] => match &root.kind {
+                Kind::Native(n) => {
+                    self.attrs
+                        .text(root, "layout")
+                        .unwrap_or_else(|| spots::default_layout(n).to_string())
+                        == "contents"
+                }
+                _ => false,
+            },
+            _ => false,
         }
     }
 
@@ -831,7 +862,7 @@ impl<'c> Measurer<'c> {
             }
         }
         // The `contents` group it came out of sets defaults.
-        item.defaults.and_then(|g| self.attrs.text(g, name))
+        item.defaults.iter().find_map(|g| self.attrs.text(g, name))
     }
 
     /// The turn an item gets: `auto` (facing the road, or the parent's front), unless
