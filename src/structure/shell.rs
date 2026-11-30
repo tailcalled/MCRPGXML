@@ -44,6 +44,9 @@ pub const MAX_STEPS: i32 = 6;
 pub struct Drawn {
     pub blocks: Blocks,
     pub signs: Vec<(Pos, Vec<Vec<crate::syntax::rich::Rich>>)>,
+    /// The cells the roof covers (its blocks, from its underside up): over the walls, an
+    /// attachment may take them (a chimney passing through the roof).
+    pub roof: BTreeSet<Pos>,
 }
 
 /// Whether the plan stands on stilts over this ground (`ground` gives the stand level of the
@@ -76,15 +79,28 @@ pub fn on_stilts(plan: &Plan, ground: &dyn Fn(i32, i32) -> i32) -> bool {
 
 /// The height of the roof's block over every column it covers, as [`draw`] draws it.
 pub fn roof_heights(plan: &Plan) -> BTreeMap<(i32, i32), i32> {
+    roof_spans(plan)
+        .into_iter()
+        .map(|(c, (_, top))| (c, top))
+        .collect()
+}
+
+/// The lowest and highest block of the roof over every column it covers, as [`draw`] draws it.
+pub fn roof_spans(plan: &Plan) -> BTreeMap<(i32, i32), (i32, i32)> {
     let mut scratch = Blocks::default();
     draw_roof(&mut scratch, plan, &Style::default(), &Rng::new(0))
 }
 
-fn draw_roof(b: &mut Blocks, plan: &Plan, style: &Style, key: &Rng) -> BTreeMap<(i32, i32), i32> {
+fn draw_roof(
+    b: &mut Blocks,
+    plan: &Plan,
+    style: &Style,
+    key: &Rng,
+) -> BTreeMap<(i32, i32), (i32, i32)> {
     let eaves = plan.eaves();
     let base = plan.roof_base();
     match plan.roof {
-        RoofShape::Cone if plan.shape == Shape::Rect => brush::roof(
+        RoofShape::Cone if plan.shape == Shape::Rect => brush::roof_spans(
             b,
             RoofShape::Spire,
             (eaves.x0, eaves.z0),
@@ -94,7 +110,7 @@ fn draw_roof(b: &mut Blocks, plan: &Plan, style: &Style, key: &Rng) -> BTreeMap<
             style,
             key,
         ),
-        r => brush::roof(
+        r => brush::roof_spans(
             b,
             r,
             (eaves.x0, eaves.z0),
@@ -151,11 +167,17 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
             };
             if keep {
                 out.blocks.set(p, b);
+                if w.roof.contains(&p) {
+                    out.roof.insert(p);
+                } else {
+                    out.roof.remove(&p);
+                }
             }
         }
         out.signs.extend(w.signs);
     }
-    // The attachments, wherever the shell left nothing.
+    // The attachments, wherever the shell left nothing, and through the roof over the walls
+    // (a ridge chimney); never through the walls, nor the eaves.
     let bodies = plan.bodies();
     let in_any = |x: i32, z: i32| bodies.iter().any(|b| b.in_body(x, z));
     for body in &bodies {
@@ -163,6 +185,7 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
             for (p, block) in &a.blocks {
                 let free = match out.blocks.get(*p) {
                     None => true,
+                    Some(_) if out.roof.contains(p) && in_any(p.0, p.2) => true,
                     Some(b) => families::base(b) == "air" && !in_any(p.0, p.2),
                 };
                 if free {
@@ -438,13 +461,6 @@ fn draw_body(
             let hinge = if r.chance(0.5) { "left" } else { "right" };
             let facing = if d.exterior { d.dir.opposite() } else { d.dir };
             brush::door(b, (d.x, y0, d.z), facing, &style.door, hinge);
-            if d.exterior {
-                // A lintel over an outside door.
-                b.set(
-                    (d.x, y0 + 2, d.z),
-                    with_axis(&style.trim, d.dir.cw().axis()),
-                );
-            }
         }
     }
     let gkey = key.fork("windows");
@@ -494,6 +510,42 @@ fn draw_body(
         }
     }
 
+    // Lintels over the outside doors, where the style asks for them (`lintel`): a beam of
+    // the frame across the door and a block either side, or in a stone wall a course of its
+    // dressed stone, so it reads as part of the wall. Corners and windows keep their blocks.
+    if style.lintel {
+        let window_cells: BTreeSet<(i32, i32, i32)> = plan
+            .windows
+            .iter()
+            .flat_map(|w| {
+                let y0 = plan.floor_y(w.floor);
+                (y0 + 1..y0 + s).map(move |y| (w.x, y, w.z))
+            })
+            .collect();
+        for &(i, y0) in &levels {
+            let Some(fp) = plan.level(i) else { continue };
+            for d in fp.doors.iter().filter(|d| d.exterior) {
+                let (ax, az) = d.dir.cw().step();
+                for k in -1..=1 {
+                    let (x, z) = (d.x + k * ax, d.z + k * az);
+                    let p = (x, y0 + 2, z);
+                    if !outer.contains(&(x, z)) || is_corner(x, z) || window_cells.contains(&p) {
+                        continue;
+                    }
+                    let Some(here) = b.get(p) else { continue };
+                    let stone = families::base(here) == families::base(&style.stone)
+                        || families::base(here) == families::base(&style.quoin);
+                    let lintel = if stone {
+                        style.quoin.clone()
+                    } else {
+                        with_axis(&style.frame, d.dir.cw().axis())
+                    };
+                    b.set(p, lintel);
+                }
+            }
+        }
+    }
+
     // 4. Stairs.
     for st in &plan.stairs {
         let y0 = plan.level_y(st.from);
@@ -524,15 +576,38 @@ fn draw_body(
                     }
                 }
             }
+            StairKind::Spiral => {
+                // The newel, through the floor above; the steps and landings on it.
+                for (x, z) in plan.newel().cells() {
+                    for y in y0..=ceiling {
+                        b.set((x, y, z), frame_up.clone());
+                    }
+                }
+                for (&(x, z), (h, dir)) in st.steps.iter().zip(st.rises()) {
+                    let y = y0 + h - 1;
+                    match dir {
+                        Some(d) => b.set((x, y, z), stairs(&style.floor_stairs, d)),
+                        None => b.set((x, y, z), style.floor.clone()),
+                    }
+                    for yy in y + 1..(y + 3).min(ceiling) {
+                        b.set((x, yy, z), "air");
+                    }
+                }
+            }
         }
     }
 
     // 5. Roof.
     let rkey = key.fork("roof");
-    let heights = draw_roof(b, plan, style, &rkey);
-    // Gable walls up to the roof, and the attic cleared under it.
+    let spans = draw_roof(b, plan, style, &rkey);
+    for (&(x, z), &(lo, hi)) in &spans {
+        out.roof.extend((lo..=hi).map(|y| (x, y, z)));
+    }
+    let heights: BTreeMap<(i32, i32), i32> = spans.iter().map(|(&c, &(_, t))| (c, t)).collect();
+    // Gable walls up to the underside of the roof (never into it: a steep roof's courses are
+    // two deep), and the attic cleared under it.
     for &(x, z) in &cells {
-        let Some(&h) = heights.get(&(x, z)) else {
+        let Some(&(h, _)) = spans.get(&(x, z)) else {
             continue;
         };
         for y in top + 1..h {
@@ -551,7 +626,7 @@ fn draw_body(
     if let Some(at) = &plan.attic {
         let y0 = top + 1;
         for &(x, z) in &at.walls {
-            let h = heights.get(&(x, z)).copied().unwrap_or(y0 + 2);
+            let h = spans.get(&(x, z)).map_or(y0 + 2, |s| s.0);
             for y in y0..h {
                 b.set((x, y, z), style.wall.clone());
             }

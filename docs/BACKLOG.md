@@ -34,23 +34,15 @@ it came from. Remove items when they're done (the commit message says so).
   (CHECKER.md, "`share` is required").
 
 ## Structures
-- **The differently coloured block above doors** (a lintel/trim block) nearly always looks bad
-  (user, 2026-11-30): drop it, or make it read as part of the wall (same material family, or a
-  proper lintel spanning the frame) only where a style asks for it.
-- **The chapel tower's wall pokes through the tower's roof** (user, turns map).
-- From structures v2's report: round towers often get ladders; no dormers; the `hall` vs `hill`
-  near-miss (STRUCTURES.md open question 2).
+- From structures v2's report: no dormers; the `hall` vs `hill` near-miss (STRUCTURES.md open
+  question 2).
 - From v2.1: the render colour table gives cobblestone, stone bricks and polished andesite
   nearly the same grey, so quoins and string courses barely show in renders (they do in game);
   stone walls have no mixed blocks beyond `wear`/`moss`; a wall run per upper floor (a jetty)
   has no mark.
-- From structures v3's report: a ridge chimney sits on the ridge block (the shell wins every
-  cell, so it can't sink into the roof); `layout="overlay"` only works on builds with anchor markup
+- From structures v3's report: `layout="overlay"` only works on builds with anchor markup
   (elsewhere packed in rows, warned); side paths on flat test ground are painted as 3-wide gravel
   (test renders only; the real map's terrain paints them properly).
-- **Gnarled trees can be too tall and not branchy enough** (user play-test of structures v3): lower
-  them (fewer tall trunks) and give them more, longer, twistier branches. (Wisps and bare birches
-  look fine, user.)
 
 ## Layout
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,

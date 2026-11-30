@@ -19,7 +19,8 @@ import "rooms.rml";
 // at its floor's level; `size.w` is the mark's length along the wall, `height` the room up to
 // the eaves. Attachments run before the shell plans its windows: `shell.claim(mark, from,
 // to)` keeps a stretch of wall free of them. The shell wins: an attachment only fills cells
-// the shell left empty.
+// the shell left empty, except the roof's own blocks over the walls (a ridge chimney passes
+// through the roof).
 
 // A sill under a window (an upside-down stair) on `odds` of the windows, and on `flowers`
 // of those a pot of flowers, while the place is lived in.
@@ -80,7 +81,9 @@ component chimney(at: text = "gable", height: int = 2) -> Prop {
                 }
             }
         } else {
-            for y in 0..height {
+            // From inside the roof (it takes the ridge's blocks, so the stack passes
+            // through the roof rather than standing on it) to `height` over the ridge.
+            for y in -2..height {
                 b.set(0, y, 0, palette.stone);
             }
             b.set(0, height, 0, slab(palette.stone));
@@ -325,7 +328,8 @@ component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 
 }
 
 // A tower: round (or square), its floors one room each unless you give them, climbed by a
-// stair that winds round the walls.
+// spiral stair round a newel post in its middle (round; where a floor's rooms split the
+// middle, or on a square tower, a stair winding round the walls).
 component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spiral",
                 roof: Roof = "cone", floors: int = 3, children: [Floor | Prop] = []) {
     <building shape={shape} radius={radius} stairs={stairs} story={5}>

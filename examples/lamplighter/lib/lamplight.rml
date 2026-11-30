@@ -52,6 +52,7 @@ style dwarf_stone extends hollowmere {
     palette.floor: "polished_andesite",
     palette.trim: "chiseled_stone_bricks",
     palette.post: "iron_bars",
+    lintel: true,                      // dressed stone over the doors
 }
 
 style lighthouse_white extends hollowmere {

@@ -201,15 +201,17 @@ component tree(species: Wood = "oak", shape: TreeShape = "round", leaves: real =
         let log = log_of(species);
         let leaf = leaves_of(species);
         if shape == TreeShape.gnarled {
-            // Each one differs: its height, where and which way its trunk leans, how many
-            // branches it puts out, which way, how far and how high, and what is left of
-            // its crown (clumps at the branch tips).
-            let h = 4~7;
+            // Old and gnarled: low and broad rather than tall. Each one differs: its height,
+            // where and which way its short trunk leans, the roots at its foot, and its
+            // branches, spread round it, reaching out far and twisting as they go, rising
+            // (now and then dipping), forking; what is left of its crown in clumps at the
+            // branch tips.
+            let h = 4 | 5 | 5 | 6 | 6;
             let x = 0;
             let z = 0;
             let ldx = (0~2) - 1;
             let ldz = if ldx == 0 { 1 | -1 } else { (0~2) - 1 };
-            let lean = 0.25~0.5;
+            let lean = 0.3~0.6;
             let steps = 0;
             let mx = 0;
             let mz = 0;
@@ -223,31 +225,63 @@ component tree(species: Wood = "oak", shape: TreeShape = "round", leaves: real =
                     z = z + if ldx == 0 { ldz } else { 0 };
                     box.set(x, y, z, log);
                 }
-                if y == h / 2 {
+                if y == (h + 1) / 2 {
                     mx = x;
                     mz = z;
                 }
             }
-            let n = 2~4;
+            // Roots spreading at its foot.
+            for r in 0..4 {
+                if chance(0.45) {
+                    let rx = if r == 0 { 1 } else if r == 1 { -1 } else { 0 };
+                    let rz = if r == 2 { 1 } else if r == 3 { -1 } else { 0 };
+                    box.set(rx, 0, rz, log, facing: if rx == 0 { "z" } else { "x" });
+                }
+            }
+            // The branches, spread round (one per sector of the eight ways, turned a little).
+            let n = 3 | 4 | 4 | 5 | 5;
+            let turn = 0~7;
             for i in 0..n {
-                // From the top, or lower down the trunk.
-                let low = i > 0 && chance(0.4);
+                // From the top, or halfway up the trunk.
+                let low = i > 0 && chance(0.45);
+                let by = if low { (h + 1) / 2 } else { h - 1 };
                 let bx = if low { mx } else { x };
                 let bz = if low { mz } else { z };
-                let by = if low { h / 2 } else { h - 1 - (0~1) };
-                let d = 0~7;
-                let dx = if d == 0 || d == 1 || d == 7 { 1 } else if d >= 3 && d <= 5 { -1 } else { 0 };
-                let dz = if d >= 1 && d <= 3 { 1 } else if d >= 5 { -1 } else { 0 };
-                let len = 1~3;
+                let d = (turn + i * 8 / n + (0~1)) % 8;
+                let len = if low { 2~3 } else { 2~4 };
                 for k in 1..len + 1 {
+                    // Twisting: now and then it turns an eighth either way.
+                    if k > 1 && chance(0.4) {
+                        d = (d + (1 | 7)) % 8;
+                    }
+                    let dx = if d == 0 || d == 1 || d == 7 { 1 } else if d >= 3 && d <= 5 { -1 } else { 0 };
+                    let dz = if d >= 1 && d <= 3 { 1 } else if d >= 5 { -1 } else { 0 };
                     bx = bx + dx;
                     box.set(bx, by, bz, log, facing: if dx == 0 { "y" } else { "x" });
                     bz = bz + dz;
                     box.set(bx, by, bz, log, facing: if dz == 0 { "y" } else { "z" });
-                    // Rising as it reaches out, now and then.
-                    if chance(0.5) {
+                    // Rising as it reaches out, now and then; low ones dip once in a while.
+                    if chance(if low { 0.4 } else { 0.6 }) {
                         by = by + 1;
                         box.set(bx, by, bz, log);
+                    } else if low && k > 1 && chance(0.15) {
+                        by = by - 1;
+                        box.set(bx, by, bz, log);
+                    }
+                    // A twig forking off.
+                    if k == len - 1 && chance(0.5) {
+                        let tx = if dz != 0 { 1 | -1 } else { 0 };
+                        let tz = if dx != 0 { 1 | -1 } else { 0 };
+                        box.set(bx + tx, by + 1, bz + tz, log);
+                        if leaves > 0.0 {
+                            for cx in -1..2 {
+                                for cz in -1..2 {
+                                    if chance(leaves * 0.45) {
+                                        box.set(bx + tx + cx, by + 2, bz + tz + cz, leaf);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 // What is left of the crown: a sparse clump at the tip.

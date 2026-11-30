@@ -293,6 +293,8 @@ pub struct Style {
     pub path: String,
     pub door: String,
     pub trapdoor: String,
+    /// Lintels over the outside doors (the `lintel` property; off by default).
+    pub lintel: bool,
     /// `wear` and `moss`, 0..1.
     pub wear: f64,
     pub moss: f64,
@@ -365,6 +367,7 @@ impl Style {
             post: role("palette.post"),
             glass: role("palette.glass"),
             path: role("palette.path"),
+            lintel: false,
             wear: wear.clamp(0.0, 1.0),
             moss: moss.clamp(0.0, 1.0),
         }
@@ -422,14 +425,17 @@ pub fn style_of(
         Some(Value::Int(n)) => f64::from(n),
         _ => 0.0,
     };
-    Style::from_lookup(
-        |n| match get(n)? {
-            Value::Id { id, .. } | Value::Text(id) => Some(id),
-            _ => None,
-        },
-        real("wear"),
-        real("moss"),
-    )
+    Style {
+        lintel: matches!(get("lintel"), Some(Value::Bool(true))),
+        ..Style::from_lookup(
+            |n| match get(n)? {
+                Value::Id { id, .. } | Value::Text(id) => Some(id),
+                _ => None,
+            },
+            real("wear"),
+            real("moss"),
+        )
+    }
 }
 
 /// `block` with `axis` set, if it is a pillar; unchanged otherwise.

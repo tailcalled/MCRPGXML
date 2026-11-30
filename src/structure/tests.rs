@@ -283,6 +283,47 @@ fn stone_walls_get_long_and_short_quoins() {
 }
 
 #[test]
+fn lintels_only_where_the_style_asks_and_of_the_walls_own_stuff() {
+    // The cottage's front door is at (3, 3), facing north: the wall runs along x.
+    let over = |plan: &Plan, s: &Style, dx: i32| {
+        let d = shell::draw(plan, s, &|_, _| -1, &key());
+        d.blocks.get((3 + dx, 2, 3)).unwrap_or("").to_string()
+    };
+    // By default nothing marks the door: the wall goes on over it in its own stuff.
+    let plain = Plan {
+        walls: WallLook::Plain,
+        ..cottage()
+    };
+    let s = Style::default();
+    assert!(
+        !over(&plain, &s, 0).contains(&s.trim),
+        "{}",
+        over(&plain, &s, 0)
+    );
+    assert!(
+        !over(&plain, &s, 0).contains(&s.frame),
+        "{}",
+        over(&plain, &s, 0)
+    );
+    // Asked for: a beam of the frame across the door and a block either side.
+    let s = Style {
+        lintel: true,
+        ..Style::default()
+    };
+    for dx in -1..=1 {
+        assert_eq!(over(&plain, &s, dx), format!("{}[axis=x]", s.frame), "{dx}");
+    }
+    // In a stone wall, its dressed stone.
+    let stone = Plan {
+        walls: WallLook::Stone,
+        ..cottage()
+    };
+    for dx in -1..=1 {
+        assert_eq!(over(&stone, &s, dx), s.quoin, "{dx}");
+    }
+}
+
+#[test]
 fn the_shell_stands_on_the_ground_with_its_doors_and_roof() {
     let plan = Plan {
         size: (11, 12),

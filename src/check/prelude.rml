@@ -98,6 +98,9 @@ inherit property edge: Edge = Edge.forest;
 // Underground (`<area underground>`): whether a carved space has rough rock walls or worked
 // ones (`palette.wall`, `palette.stone` overhead).
 inherit property cave: Cave = Cave.natural;
+// Buildings: a lintel over each outside door (a beam of `palette.frame`, or the dressed stone
+// of a stone wall), for styles that want one (docs/STRUCTURES.md).
+inherit property lintel: bool = false;
 inherit property palette.wall: Block = "oak_planks";
 inherit property palette.roof: Block = "oak_stairs";
 inherit property palette.post: Block = "oak_fence";
