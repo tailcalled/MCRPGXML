@@ -778,7 +778,10 @@ fn runtime_probe_runs_like_the_smoke_test_expects() {
     s.call(&format!("{ns}:{ns}/second"), None);
     s.call(&format!("{ns}:{ns}/chore"), None);
     s.call(&format!("{ns}:{ns}/map/area/group/pickup.click"), None);
+    // The second charm's own detector runs its handler with its `n`.
+    s.call(&format!("{ns}:item/probe_charm-2"), None);
     s.run_ticks(40);
+    assert_eq!(state(&s, "#static/probe_charm.rubs"), Some(2));
     assert_eq!(state(&s, "#runtime_probe.asked"), Some(1));
     assert_eq!(state(&s, "#runtime_probe.chose"), Some(0));
     assert_eq!(

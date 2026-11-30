@@ -59,7 +59,7 @@ element values inside expressions (`spawn_near(boss, <murk_shade/>)`).
 - Identifiers are `snake_case`, and declared types are `PascalCase`.
 - **Keywords are fixed (reserved), not contextual**, but script and markup have separate sets:
   - **Script keywords** can never be used as identifiers in script (variables, params, functions,
-    state, refs used from script): `import as component fn pub state let if else for in while
+    state, refs used from script): `import as component fn pub static state let if else for in while
     return wait until fork parallel cutscene emit on bubble when test style extends enum inherit
     property choose true false none exclusive queued restarting`. (`native` too, if the prelude
     uses it.)
@@ -107,14 +107,18 @@ where it isn't accepted is an error listing the three ways: `x?`, `x ?? d`, or c
 `text` value, written wherever text goes: `party.say(<text><gold>"[{title}] "</gold><green>"Done:
 "</green>{step}</text>)`, a dialogue line `npc: <text>...</text>;`, an attribute
 (`name={<text><b>"Pip"</b></text>}`), a text child (`<step><text>...</text></step>`), a `choose`
-label. Inside it: quoted strings (which may interpolate), `{...}` values, and style elements,
-which nest and are checked like other elements:
+label. Inside it: quoted strings (which may interpolate), `{...}` values, style elements,
+which nest and are checked like other elements, and `{% if %}`/`{% for %}`/`{% pick %}`
+blocks around any of these, decided when the map is compiled, before the text is built
+(`<text>{% for i in 0..stars %}"*"{% endfor %}{% pick %}"Hi"{% or %}"Hello"{% endpick %}</text>`;
+an `{% if %}` whose condition reads runtime state shows the branch that holds when the text is
+shown, like a reactive attribute):
 
 | Element | Effect |
 |---|---|
 | `<gold>`, `<red>`, `<gray>`... | a colour: Minecraft's sixteen named colours (`black dark_blue dark_green dark_aqua dark_red dark_purple gold gray dark_gray blue green aqua red light_purple yellow white`) |
 | `<b>` `<i>` `<u>` `<s>` | bold, italic, underlined, struck through |
-| `<hover text={...}>` | shows the text (plain or styled) when the pointer is over it |
+| `<hover text={...}>` | shows the text (plain or styled, with runtime values like any chat text) when the pointer is over it |
 | `<click url="...">` | a click opens the web page (the game asks first) |
 | `<click copy="...">` | a click copies the text |
 | `<click suggest="...">` | a click puts the command in the chat box |
@@ -126,7 +130,12 @@ style. Styled text shows wherever text is shown to players: chat, dialogue, titl
 bar, boss bars, item names and lore, entity names, signs, book pages, `choose` labels. Where
 Minecraft needs a bare string (a command, a book's title or author, a placement, an id...), a
 `<text>` written there is a checker error; styled text reaching such a place through a param
-shows as its plain text.
+shows as its plain text. A click's value is such a bare string: a runtime `bool` or enum in it
+is fine (one chat command per value), a runtime number is a checker error (too many values).
+
+**Item names** (user, 2026-11-30): `name` on an item is the item's own name (Minecraft's
+`item_name`, as vanilla items have), not italic. A name a player gives in an anvil
+(`custom_name`, italic) is the game's business; maps never need it.
 
 **`x is T`** tests what an element is: its record type or component (`s is step`), or its kind
 (`x is Item`). Like `x != none`, it narrows: after `if s is step` (and on the right of `&&`)
@@ -235,6 +244,7 @@ Component members, after the markup:
 |---|---|
 | `state x: T = v;` | per-instance runtime state, shared by the whole party |
 | `pub state x: T = v;` | state that other components may read (`#biscuit.started`), never assign |
+| `static on event { }`, `static fn`, `static state`, `static let` (`pub static ...`) | a member of the component **type**, not of each instance: one copy per map, compiled only if the component is used at least once; a `static on join` runs once per join however many instances there are. It can't read an instance's params, state, refs or other non-static members (a checker error naming what it read); it may use other static members and `T.all`. Non-static members use static ones freely; from outside a `pub static` member is reached through any instance (`#c.total`) |
 | `pub let x: T = value;` | a read-only value computed from params and state each time it is read: `pub let running: bool = started && !completed;`, read from outside without parens (`#q.running`); without `pub`, for the component's own use |
 | `fn f(args) -> T { }` | a private function (handlers are just functions) |
 | `pub fn f(args) { }` | callable from outside: `lighthouse.light_beacon()`, `#oswins_chest.unlock()` |
@@ -479,10 +489,12 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   time they come back. Custom events: `emit name(value);`.
 - **Items in hand**: an item component whose root item has `on:use={f}` is used by
   right-clicking it in hand, which runs `f` (a function of the item component) as that player
-  (`component quest_journal() { <book name="Quest Journal" on:use={open}/> fn open() {...} }`).
-  An item's stacks carry only its type, so `f` runs in one instance of the item component per
-  type. `bound={true}` on an item: it can't be dropped (Q puts it back) and is kept on death
-  (given back on respawn).
+  (`component quest_journal() { <book name="Quest Journal" on:use={open}/> static fn open() {...} }`).
+  `f` runs in the instance the item came from, with its params (instances with the same
+  params are the same item); a `static` `f` runs once for the type. `bound={true}` on an item:
+  it can't be dropped (Q puts it back), is kept on death (given back on respawn), and put into a
+  container (a chest, a barrel, the player's ender chest...) it comes back to the player who
+  put it there.
 - **An explicit `emit` always leaves its component**: it arrives at the element where the component
   was placed, in the parent component's markup (`<wayshrine on:lit={cleanse}/>`), and bubbles up
   through that markup.
@@ -1034,3 +1046,28 @@ covers the whole column over its footprint; one inside a building covers its ful
 - **Inventory watching** (main session): what reads inventories is checked the tick after a
   player's inventory changes (an `inventory_changed` advancement), on load and on join,
   instead of by a timer every second (`<ns>:sys/poll`, renamed from `quests.poll`).
+
+2026-11-30, language follow-ups (user; **applied**):
+- **`static` members** (§5): `static on event`, `static fn`, `static state`, `static let`
+  (and `pub static`): of the component type, one copy per map, compiled only if the component
+  is used, run once (a `static on join` once per join). They can't read an instance's params,
+  state or refs (a checker error naming what was read); they may read static members and
+  `T.all`; others call them freely. std's journal-giving `on join` (the `for q in quest.all {
+  if q == here ...; return; }` hack, the only use of it) is now `static on join(first: bool) {
+  if first { player.give(quest_journal); } }`, and the journal's `open` is a `static fn`.
+  (Implementer's choices: no `static when`/`for`/`bubble`; a static member can't `emit`; from
+  outside, `pub static` members are reached through an instance, not through the type name.)
+- **Item `on:use` handlers are per instance** (§9): each distinct instance (by its
+  compile-time params, `count` aside) of a usable item component has its own id in its stacks'
+  `custom_data` and its own detector, running its own handler; a `static` handler stays one
+  per type (no id).
+- **`<text>`** (§3): `{% if %}`/`{% for %}`/`{% pick %}` inside, decided when compiled; hover
+  texts take runtime values (a full text component, scores filled in by the game); a click's
+  runtime `bool`/enum is split into one command per value, a runtime number in a click is a
+  checker error. (Implementer's choice: in runtime code a `{% pick %}` inside `<text>` is drawn
+  once per compiled function, i.e. per component instance, from the pick's shuffle bag; a
+  runtime `{% if %}` condition is allowed and shows the branch that holds when shown.)
+- **Bound items in containers** (§9): put into a container they come back to the player who
+  put them there (docs/SCRIPT.md, "Bound items", with its limits).
+- **Item names** use `item_name` (§3): not italic, like a vanilla item's name; no choice is
+  offered (renaming in an anvil isn't something a map needs).

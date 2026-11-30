@@ -76,8 +76,14 @@ where this file and the design disagree, the design wins and this file lists the
   It isn't resolved as an element: its content is checked instead. Inside it go quoted strings
   (interpolations print), `{...}` values that print, nested `<text>`, and style elements: the
   sixteen colours, `<b>` `<i>` `<u>` `<s>` (no attributes), `<hover text={...}>` (text, styled or
-  not) and `<click run|url|copy|suggest="...">` (exactly one, a bare string). Anything else is
-  an error at its tag listing what is allowed; a `{% %}` block inside is an error too. Plain
+  not) and `<click run|url|copy|suggest="...">` (exactly one, a bare string), and `{% if %}`/
+  `{% for %}`/`{% pick %}` around any of these (checked like in markup: a `bool` condition, a
+  range or list to loop over, the loop variable in scope). Anything else is an error at its tag
+  listing what is allowed. A hover text may read runtime values. A click's value is a plain
+  string in the game, so a **number that changes at runtime in a click** is an error saying
+  why (it would need one command per value; a `bool` or an enum is fine): an `int`/`real`
+  `{...}` in a click attribute that reads state, a `let` member, a built-in value, a call or,
+  inside a function, a local (`check::text::click_number`). Plain
   string literals are plain text: a `<` in them is a `<`. **Where the game needs a bare
   string**, a `<text>` written there is an error ("`command`'s `line` takes plain text, not
   styled text"): every native param of type `text` except those that show text to players
@@ -85,6 +91,15 @@ where this file and the design disagree, the design wins and this file lists the
   `party.say`, `party.title`, `player.tell`, `player.actionbar`, `Entity.show_name`), and every
   placement. User components' `text` params take either; styled text that reaches a bare-string
   use through one (a book's `title` from a param) is shown as its plain text.
+- **Static members** (`static fn`, `static on`, `static state`, `static let`; LANGUAGE.md §5):
+  belong to the component type, so inside one, a name that resolves to a param, a non-static
+  state, `let`, function or ref of the component, or `here`, is an error at the name: "`static
+  on join` can't read `title`, a param of each `quest`", with a label at `static` and notes
+  (what a static member may use: other static members, `T.all`; drop `static` or make the
+  other member static). A static state's initial value is checked the same way. `emit` in a
+  static member is an error (an event leaves where one instance was placed). Non-static
+  members use static ones freely; from outside, `pub static` members are reached through any
+  instance (`#c.total`), like other public members.
 - **`when` blocks** (`when value { }`, LANGUAGE.md §9): `value` is checked as a condition (a
   `bool`, or a `bool?` read counting none as false), the block like a handler in which `player`
   may be none. Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`
