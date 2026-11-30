@@ -124,6 +124,16 @@ it came from. Remove items when they're done (the commit message says so).
   the unused side's land becomes scenery.
 
 ## Terrain v6 (left from v5)
+- **Behind Emberwick the mountain reads as a terraced quarry** (user screenshot, 2026-11-30, the
+  bay north of the dead orchard): (1) equal-height ledges following the contour exactly, each a
+  stone riser with a grass strip and an exposed dirt edge, repeated all the way up; (2) the bay
+  is a smooth round bowl; (3) steep bare stone is a perfect 1-block diagonal staircase; (4) the
+  flat meadow meets the first riser abruptly (no foot slope, scree, boulders or bushes);
+  (5) nothing grows on the slope. Fix: ledges vary in height and width with noise and break off
+  along the slope rather than ringing it; gullies and rocky ribs in bays; rough rock on steep
+  faces (outcrops, small overhangs, boulders) instead of clean steps; a foot zone of scree,
+  boulders and bushes; scattered trees and shrubs on ledges. Compare renders against the
+  screenshot's view.
 - Emberwick's valley floor is still a broad, nearly flat meadow inside the spurs; the
   playable strip's width (up to 32 blocks either side) is all open grass.
 - Spurs can bring the barrier ring (invisible) onto a spur's low foot in an open meadow.
