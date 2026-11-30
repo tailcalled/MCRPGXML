@@ -49,6 +49,10 @@ it came from. Remove items when they're done (the commit message says so).
   look fine, user.)
 
 ## Layout
+- **`layout=` on `<map>` is silently ignored** (found 2026-11-30: `<map layout="grid">` checks
+  with 0 errors and still lays out a route). Only `route` (and `hub`, once it exists) is allowed
+  there: anything else is a checker error naming what is allowed. Check other natives for the
+  same gap (a `layout` value an element's layout code doesn't implement).
 - **`layout="hub"`** (user idea, 2026-11-30; after turns, which it builds on): the first child is
   the hub (e.g. a town), placed in the centre; the others are **free spokes** (an area or a route
   of areas) leaving the hub's edge and heading outward, spread evenly over the free directions in
