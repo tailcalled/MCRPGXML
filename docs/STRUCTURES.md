@@ -322,12 +322,17 @@ the road, so the entrance leads to it.
 
 ### Ground contact (`building::settle`, `structure::shell`)
 
-After placement, each building's floor goes to the **upper quartile** of the ground under its
-walls (every body's), plus one block (a course of plinth shows all round and there is a step at
-the door); on stilts, its `height` above the highest ground. So the building adapts first and
-the ground isn't moved: on the low side the stone foundation shows, stepping down the slope
-column by column (it fills from the ground up to the slab); on the high side the walls retain
-the ground and the inside is cleared. Cellars are dug below it, their walls of stone. From each
+After placement, each building's floor goes to the **median** of the ground under its walls
+(every body's; terrain v6: it digs in a little; v4 and v5 took the upper quartile plus a
+plinth course, and on a slope a building stood several blocks above the land); on stilts, its
+`height` above the highest ground. On the low side the stone foundation shows, stepping down
+the slope column by column (it fills from the ground up to the slab); on the high side the
+terrain cuts the ground back to the floor slab under the walls and 1 to 3 blocks round them,
+rising beyond in a short bank, and cuts a path down to each outside door
+(`terrain::dig`, docs/TERRAIN.md "Ground contact"). A ground-floor window whose wall faces
+natural ground more than 3 blocks above the floor slab within 3 blocks (`DEEP_CUT`) is left
+out after settling, with what an attachment put just outside it (a sill): the windows are
+planned before the ground is known, so this is the one change made to a plan afterwards. Cellars are dug below it, their walls of stone. From each
 outside door, stairs step down one block per cell to meet the ground (or a short path is dug in
 where the ground is higher); on stilts, a landing and a ladder down. The village's streets and
 enclosure follow the ground column by column.

@@ -24,7 +24,7 @@ use crate::expand::Value;
 use crate::layout::{Attrs, Placed, Thing};
 
 use super::features::Underground;
-use super::grid::{Grid, smoothstep};
+use super::grid::{Grid, lerp, smoothstep};
 use super::noise;
 use super::shape::NO_WATER;
 
@@ -533,8 +533,9 @@ pub fn cover(
 
 /// How high the rock face over a mouth stands above the road (the portal is 7 high).
 const FACE_HEIGHT: f32 = 14.0;
-/// How far either side of a mouth the rock comes forward (the mouth sits in a recess).
-const WINGS: f32 = 6.0;
+/// How far either side of a mouth the mountain's slope comes forward (the mouth sits in a
+/// recess pushed back into the mountain's face).
+const WINGS: f32 = 12.0;
 
 /// The mountain wraps round and over each mouth (play-test of v4: the portals stood next to
 /// the mountain, not in it): a rock face over the portal, `FACE_HEIGHT` above the road and
@@ -564,15 +565,20 @@ fn mouth_faces(caves: &Caves, h: &mut Grid<f32>, route: &[(i32, i32, i32)], seed
                     let n = noise::fbm(k, fx, fz, 9.0, 2);
                     // The face line, in blocks behind the portal's plane: the wings come
                     // forward, ragged.
-                    let wing = smoothstep(5.5, 14.0, lateral);
+                    let wing = smoothstep(5.0, 11.0, lateral);
                     let face = -(WINGS + 2.0 * n) * wing;
                     let s = dx as f32 - face;
                     if s < -1.0 {
                         continue;
                     }
                     let rough = 2.5 * noise::fbm(k ^ 1, fx, fz, 5.0, 2);
-                    let rise =
+                    // Sheer only round the portal; to the sides the wings are the mountain's
+                    // own slope coming forward, rising a block or so per block (v5's wings
+                    // were sheer from their front: a cliff standing out from the mountain).
+                    let sheer =
                         (FACE_HEIGHT + rough) * smoothstep(-1.0, 1.5, s) + 0.8 * s.clamp(0.0, 16.0);
+                    let slope = (1.1 + 0.3 * n + 0.2 * rough) * s.max(0.0);
+                    let rise = lerp(sheer, slope.min(sheer), wing);
                     let fade = 1.0 - smoothstep(16.0, 32.0, lateral + 5.0 * n);
                     let t = floor + rise * fade;
                     h.v[i] = h.v[i].max(t);

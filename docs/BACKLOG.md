@@ -107,66 +107,19 @@ it came from. Remove items when they're done (the commit message says so).
   and the sea stack's bridge now do, snapped to the grid). Not done in batch 1 to keep the
   Underdelve's tests as they are.
 
-## Terrain v6 (left from v5)
-- **User review of terrain v5 (2026-11-30):** (a) treeline logs were hidden by turning exposed
-  trunk blocks into leaves, not fixed: place each crown around its trunk so the trunk sits deep
-  inside the leaves, and undo the log-to-leaf swap; (b) the entry cliff: the user would rather
-  push it back into the mountain face (v5's wandering foot and ledges are acceptable for now);
-  (c) a flat dirt plane south of the exit mouth; (d) the shallows are sand while the rest of the
-  shore is gravel: match the surrounding shore. The seams are gone (confirmed).
-- **Behind Emberwick the mountain reads as a terraced quarry** (user screenshot, 2026-11-30,
-  south-east of Emberwick): (1) equal-height ledges following the contour exactly, each a
-  stone riser with a grass strip and an exposed dirt edge, repeated all the way up; (2) the bay
-  is a smooth round bowl; (3) steep bare stone is a perfect 1-block diagonal staircase; (4) the
-  flat meadow meets the first riser abruptly (no foot slope, scree, boulders or bushes);
-  (5) nothing grows on the slope. Fix: ledges vary in height and width with noise and break off
-  along the slope rather than ringing it; gullies and rocky ribs in bays; rough rock on steep
-  faces (outcrops, small overhangs, boulders) instead of clean steps; a foot zone of scree,
-  boulders and bushes; scattered trees and shrubs on ledges. Compare renders against the
-  screenshot's view.
-  **Root cause (user's reading, checked 2026-11-30 against the built world's heights, seed 42):**
-  the screenshot's terraces and staircases are symptoms. Emberwick's whole area rectangle
-  (x ~-20..120, z ~36..172) is one floor within ±2 blocks of the village level, ~140 blocks wide,
-  interior included; at its edge the land climbs ~1 block per block for 30+ blocks (north: +2 to
-  +36 in 36; south: +3 to +33 in 24; the south-east spur 0 to +48 in ~40). Cause: the playable
-  strip (road reach + up to 32 blocks of area width each side + 9 around every site; Emberwick's
-  sites spread over ~140 blocks, partly the symmetric-width layout issue) is targeted at the road's
-  level, and the edge may only begin 6-20 blocks past it, so all relief is squeezed into a narrow
-  band. The user's model: reserve footprints (+ a small margin) and walkable connections like any
-  other reservation; elsewhere the natural land, rising toward the mountains gradually from well
-  inside the area, not from a line round everything. **Mission approved by the user, 2026-11-30.**
-  **Experiment (2026-11-30, unmerged branch `worktree-agent-a6c4fc60aab7aab2e`, renders in
-  `out/terrain-experiment/`):** without the flat strip target the land between road and mountains
-  becomes one continuous hillside (much better), but the `<hill>` carves a stone-walled pit
-  (its absolute top pulls higher ground down) and the slopes are even ramps.
-  **Design notes with the user for the mission:**
-  1. Landforms rise relative to the land around them, without circularity: solve a **base land**
-     without landforms; each landform measures its rise from the base around its footprint (ring
-     median; nested ones in tree order); then road profile and final solve. Fixed passes, no
-     iteration. A landform never pulls higher ground down.
-  2. Two layers: **near terrain** (natural rolling land with its own generated relief around the
-     road's level: low hills, hollows, benches; a real target everywhere) and **far terrain**
-     (mountains, forest, sea). The solver blends only at the seam, so far terrain no longer
-     stretches across the gap. No mountain-specific profile. Reserve only footprints + margins
-     and walkable connections.
-  3. **The barrier is the seam between near and far terrain**, not a height or distance rule; the
-     Underdelve's mountain above ground is far terrain. The climbing test becomes "nothing
-     reachable lies in far terrain".
-  4. Test a site deliberately placed on a slope (plinth depth, cut).
-  5. (User, 2026-11-30.) Authored landforms stay the author's way to give near terrain character;
-     the **unwritten near land gets a default character** (mild generated relief: rolling ground,
-     the odd low knoll or hollow), which landforms then sit on, measured from it.
-  6. (User, 2026-11-30, from the turns map: a big building stood several blocks higher than
-     natural.) Buildings settle at the **median** of the ground under them, not the upper
-     quartile + a plinth course: they dig in a bit. The uphill side is cut back to the floor level
-     over a 1-3 block margin (a low retaining edge or short slope), so walls, windows and doors
-     stay clear; where the cut would be deeper than ~3 blocks the shell plans no windows on that
-     wall (as an attachment's claim does); a door on the uphill side gets a path cut down to it.
-     Measure plinth heights and cut depths before/after.
-- Emberwick's valley floor is still a broad, nearly flat meadow inside the spurs; the
-  playable strip's width (up to 32 blocks either side) is all open grass.
-- Spurs can bring the barrier ring (invisible) onto a spur's low foot in an open meadow.
-- Props and stand-ins without footings still get their footprint levelled exactly.
+## Terrain (left from v6)
+- Done (2026-11-30): terrain v6, the near/far model (docs/TERRAIN.md, v6). Left:
+  - Small props (36 columns or fewer) and things on the road (a gate, a portal and its
+    forecourt) still get their footprint levelled exactly; a forecourt could pave the ground
+    (`box.pave`) and only the portal's row be levelled, which needs per-column knowledge of a
+    build's solid blocks in the terrain.
+  - Ground-floor windows facing a deep cut are dropped after settling (the plan was made before
+    the ground was known); an attachment at such a window other than one just outside it
+    (shutters beside it) would stay. Planning windows with the ground known needs layout and
+    terrain interleaved.
+  - The road still runs at a hill's top along its whole stretch (open question 3 in
+    docs/TERRAIN.md); with hills now standing out, the road beside `examples/slope`'s hill is
+    on a raised shelf with wide shoulders.
 
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:

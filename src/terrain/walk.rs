@@ -26,7 +26,7 @@ use super::shape::{BAND_WIDTH, NO_WATER, Shaped, edge_of};
 const REACH_UP: i32 = 40;
 /// How far past the band's start a player may get before a barrier stops them, per edge
 /// (`[cliffs, forest, sea]`; see `shape::RING`).
-const SEAL_RING: [f32; 3] = [4.0, 1.0, 5.0];
+const SEAL_RING: [f32; 3] = super::shape::RING;
 /// Barriers rise this far above the highest place a player stands next to them.
 const SEAL_HEADROOM: i32 = 3;
 

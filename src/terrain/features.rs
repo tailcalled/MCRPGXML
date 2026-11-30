@@ -97,6 +97,12 @@ impl Form {
         }
     }
 
+    /// Its height is measured from the land around it (terrain v6): a hill's `rise` and a
+    /// mountain's `height` stand above the base land round its footprint, not above the sea.
+    pub fn relative(self) -> bool {
+        matches!(self, Form::Plateau | Form::Peak)
+    }
+
     /// The road beside it must run at its top (option b of the proposal: the route's height
     /// derives from the landforms along it).
     pub fn carries_road(self) -> bool {

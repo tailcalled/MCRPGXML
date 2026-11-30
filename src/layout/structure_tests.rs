@@ -394,8 +394,8 @@ fn buildings_meet_sloping_ground() {
         let air = |p: BlockPos| w.block_state(w.get_block(p)).is_air();
         for site in c.report.sites.iter().filter(|s| s.floor_y.is_some()) {
             let floor = site.floor_y.unwrap();
-            // The floor sits at or above the ground under most of it (the upper quartile),
-            // one block up: a plinth shows, nothing digs in deeply.
+            // The floor sits at the median of the ground under it (terrain v6): it digs in on
+            // the high side (the terrain cuts that back), a plinth shows on the low side.
             let mut below = 0;
             let mut cols = 0;
             for x in site.min.x + 2..site.max.x - 1 {
@@ -408,7 +408,7 @@ fn buildings_meet_sloping_ground() {
                 }
             }
             assert!(
-                below * 3 <= cols,
+                below * 2 <= cols + cols / 8,
                 "{}: the floor is under the ground at {below} of {cols} columns",
                 site.name
             );
