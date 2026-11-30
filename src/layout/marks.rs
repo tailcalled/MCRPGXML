@@ -4,7 +4,7 @@
 //! for a component with both markup and `fn build`, or a build among its children). The child
 //! stands with its footprint centred on the mark, turned the way the prop is turned (unless it
 //! says `facing`), and may stand inside the prop's footprint. The built-in spots a layout
-//! offers itself ([`super::spots`]: an area's `center` or `road_exit`, the `anchor` layout's
+//! offers itself ([`super::spots`]: an area's `center` or `road_exit`, the `room` layout's
 //! `wall`...) are not marks: the parent's layout handles them.
 //!
 //! An unknown mark is an error listing the spots the parent offers; inside a placeholder

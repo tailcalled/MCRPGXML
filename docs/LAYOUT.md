@@ -75,24 +75,31 @@ positions. Everything is axis-aligned; things turn in quarter turns ("Facing", b
 Leaves: a vanilla block is 1×1×1, an entity 1×2×1, a `build` prop its bounding box, a marker
 (below) 1×2×1. Items, quests, steps, rewards, drops, trades, lore and pages take no space.
 
-| Element | Layout |
+| Element (its default layout) or layout | Layout |
 |---|---|
 | `<map>` | `route`: its children one after another, starting east (+x), joined by 12 to 24 blocks of connecting road; each area's road jogs up to 14 blocks sideways from the previous one (leaning back toward the line the stretch started on), and the connector eases between them. `<turn>` between areas changes the heading ("Turns"); a self-intersection check runs after layout. `layout` is only `route` (a checker error otherwise: a map needs roads between its areas). |
-| `<area>` | `route` (below); inside another area, a side path ("Side paths") |
+| `<area>` | `route` (below); inside another area, a side path ("Side paths"); `layout="cluster"` below |
 | `<group>` (and a `{% pick %}`'s chosen branch, which leaves no node) | `contents`: the children join the parent's layout. `<group layout="...">` arranges them itself. |
 | `layout="scatter"` | random spots with a free block between, in a square that grows until they fit (8 growths at most) |
 | `layout="grid"` | equal cells in a square-ish grid; `spacing` free blocks between cells, `jitter` moves each child up to that many blocks inside its cell |
-| `layout="stack"` | on top of each other, centred |
-| `<building>` (its floors `stack`ed, each `split` into rooms) | measured whole: footprint, rooms by `weight` with inner walls and doors, stairs to every floor, then each room's furniture `anchor`ed; its shell is a leaf (`Thing::Shell`) drawn at realize. docs/STRUCTURES.md |
-| `anchor` (`<room>`'s default, `<group layout="anchor">` (with `size`: a fixed space), a build with `<group layout="anchor">` markup) | things at `wall`, `corner`, `center`, `door`, `behind`, `floor`... of the space, keeping doors and stairs free and connected (docs/STRUCTURES.md) |
+| `layout="stack"` | on top of each other, centred (on a `<group>`; a build with `<group layout="stack">` markup has its children on top of it) |
+| `<building>`, `<wing>` | `building`: measured whole: footprint, floors on top of each other (cellars below), wings, stairs to every floor, then each floor's rooms and each room's furniture; its shell is a leaf (`Thing::Shell`) drawn at realize. Only `building` is allowed here. docs/STRUCTURES.md |
+| `<floor>`, `<roof>` | `floor`: the footprint divided into rooms by `weight`, with inner walls and doors (done by the building's layout). Only `floor` is allowed here |
+| `<room>` | `room`: its furniture at its spots (next row). Only `room` is allowed here |
+| `layout="room"` (`<room>`'s default, `<group layout="room">` (with `size`: a fixed space), a build with `<group layout="room">` markup: a paved place) | things at `wall`, `corner`, `center`, `door`, `behind`, `floor`... of the space, keeping doors and stairs free and connected (docs/STRUCTURES.md) |
 | `<area layout="cluster">` (the standard `village`) | the square in the middle, the rest packed round it facing it, streets from every door, an outline for `walls`; the cluster turns as a whole to face its road (docs/STRUCTURES.md) |
-| `overlay` | on a build with `<group layout="anchor">` markup: every child shares its footprint, each avoiding the earlier ones ("Overlay"); elsewhere packed in rows, one warning per layout |
+| `layout="overlay"` | on a build with `<group layout="room">` markup: every child shares its footprint, each avoiding the earlier ones ("Overlay"); elsewhere packed in rows, one warning per layout |
 | a component instance | its root element (one child: the component is the item, so its `side` counts; placement attributes on the root element count too). Rooted in a `contents` group (`<group>`), it is as transparent as its root: the group's children join the parent's layout, with the group's and then the component's placement attributes as their defaults |
 | a component with markup and `fn build` | its blocks, with its markup children at its marks (`at="hearth"`) or packed beside it |
 | a reactive `{% if %}` (`Switch`) | one item: its initial case packed in rows, in a footprint as large as its largest case (see "Reactive footprints") |
 | a placeholder component | its children packed in rows next to a marker, inside a one-block margin; at least `size` (and `length` along x) if given |
 | `<spawner>` | a marker naming what it holds (runtime machinery comes with the script compiler) |
 | `<pickup>` | a one-block entity: an item display with a click box (docs/SCRIPT.md, "Pickups") |
+
+Any other element packs its children in rows (`pack`: not a name `layout=` takes). A test
+(`check::layout_table_tests`) reads the rows that give an element's default (`` `<tag>` | `name`: ``)
+against `layout::spots::default_layout` and the checker's allowed layouts, here and in
+LANGUAGE.md §8.
 
 **An area** is `length` blocks along its road (x) by a width (z) that fits its children; the road
 (3 wide) runs through it, each side as wide as its own deepest lane (plus margins; at least 6
@@ -214,7 +221,7 @@ The lamplighter's `spawn_point` is a waystone with `<spawn at="stand"/>` in fron
 
 ### Overlay
 
-`layout="overlay"` on a component whose build's markup is `<group layout="anchor">`
+`layout="overlay"` on a component whose build's markup is `<group layout="room">`
 (`<fenced layout="overlay">` in the lamplighter's `dead_orchard`) gives every child the build's
 whole footprint, laid out in order, each avoiding what the earlier ones placed (and the build's
 own low blocks, a fence's posts): a child `<group layout="grid">` spreads its children evenly
@@ -222,9 +229,9 @@ over the space (each near its cell's middle, `jitter` blocks off), any other gro
 its children at random free spots, and any other child goes at a random free spot. What doesn't
 fit is an error.
 
-A `<group layout="anchor" size={3x2}>` is a **fixed space**: its children are anchored in it,
+A `<group layout="room" size={3x2}>` is a **fixed space**: its children are placed at its spots,
 and what doesn't fit is an error, never growth. Written `at` a mark of a build (the
-lamplighter's `wrecked_cart`: `<group layout="anchor" size={3x2} at="cargo">{children}</group>`
+lamplighter's `wrecked_cart`: `<group layout="room" size={3x2} at="cargo">{children}</group>`
 over a `box.mark("cargo", ...)` on its bed) it is a component with children of a fixed size.
 
 ### Facing (rotation)
@@ -277,7 +284,7 @@ area's footprint.
 | parent | `at` | `facing` (points) |
 |---|---|---|
 | `<area>` (`route`) | `center`, `edge`, `corner`, `road_entry`, `road_exit` | `center` (the area's middle), `road_entry`, `road_exit` (the ends of its road) |
-| `anchor` layout (`<room>`, paved places) | `center`, `edge`, `corner`, `wall`, `floor`, `door`, `behind` | `center`, `door` |
+| `room` layout (`<room>`, paved places) | `center`, `edge`, `corner`, `wall`, `floor`, `door`, `behind` | `center`, `door` |
 | `cluster` (`<area layout="cluster">`) | `edge`, `road_entry`, `road_exit` (both: where the entrance street leaves) | `center` (the square), `road_entry`, `road_exit` |
 | a build with markup (`counter`) | `behind` (just behind its back), and its marks | `center` |
 | any other container (`pack`, `grid`, `stack`, `scatter`, a component's children) | none | `center` (the middle of its children) |
@@ -328,7 +335,7 @@ altar). Built-in spots fix the cases marks couldn't express: `road_exit` (a spot
 village's road, not of any build) and `facing="center"`. In the lamplighter draft, though,
 nearly all of them still sit in placeholders (`village`, `plaza`, `chamber`, `counter`), so
 they're warnings; `behind` (Mira behind her counter) is relative to a sibling, which the
-`anchor` layout will have to define. The examples don't yet have a component that is both
+`room` layout defines. The examples don't yet have a component that is both
 markup and `build`, the main case marks are for.
 
 ### Reactive footprints
@@ -454,7 +461,7 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 - Only the initial state is drawn; reactive things reserve room for their other variants, but a
   reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
   `side`s), and only boolean reads of a build are tried both ways.
-- `at` knows an area's `center`, `edge`, `corner`, `road_entry`, `road_exit`, the `anchor`
+- `at` knows an area's `center`, `edge`, `corner`, `road_entry`, `road_exit`, the `room`
   and `cluster` spots, and the marks of builds.
 - A `build` component without markup drops the children it is given (nowhere to put them).
 - Spawners are markers.
@@ -480,7 +487,7 @@ Each with the narrowest reading implemented now.
 5. **`overlay` and "no overlaps".** `overlay` gives every child the whole footprint (`dead_orchard`:
    a fence, a grid of trees and a scatter of hay in one space). That contradicts "no overlaps"
    unless later children treat earlier ones' blocks as obstacles. **Implemented** for a
-   component whose build's markup is `<group layout="anchor">` (`<fenced layout="overlay">`):
+   component whose build's markup is `<group layout="room">` (`<fenced layout="overlay">`):
    the children are laid out in order, each avoiding what the earlier ones placed ("Overlay").
    `layout="overlay"` elsewhere is still packed in rows (with a warning): only a build gives
    the shared space a size.
@@ -500,7 +507,7 @@ Each with the narrowest reading implemented now.
 9. **Spots that aren't marks.** **Decided (user, 2026-11-29):** layouts and native elements
    offer named spots of their own beside marks, and `facing` accepts a spot to face.
    **Implemented** ("Named spots": an area's `road_entry`/`road_exit`, `center` to face in any
-   container; the `anchor` layout's spots wait for that layout).
+   container; the `room` layout's spots came with that layout).
 10. **Marks and anchors share `at`.** **Decided (user, 2026-11-29):** the built-in spot names
     are reserved, and so are the `facing` directions. **Implemented**: `box.mark` with one is an
     error listing them.

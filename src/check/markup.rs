@@ -52,7 +52,7 @@ pub(super) fn root_element(node: &ast::Node) -> Option<&ast::Element> {
 /// The layouts a native element's layout code implements, with why (`None`: any layout,
 /// as for `<group>`; layouts not implemented there are packed in rows with a warning). A
 /// value outside the list would be silently ignored, so it is an error.
-fn native_layouts(tag: &str) -> Option<(&'static [&'static str], &'static str)> {
+pub(super) fn native_layouts(tag: &str) -> Option<(&'static [&'static str], &'static str)> {
     Some(match tag {
         "map" => (
             &["route"],
@@ -63,16 +63,16 @@ fn native_layouts(tag: &str) -> Option<(&'static [&'static str], &'static str)> 
             "an area lays its children along its road (`route`), or packs them round a square with streets (`cluster`, as `<village>` does)",
         ),
         "building" | "wing" => (
-            &["stack"],
-            "a building stacks its floors; arrange things inside its rooms instead",
+            &["building"],
+            "the building generator lays out its floors; arrange things inside its rooms instead",
         ),
         "floor" | "roof" => (
-            &["split"],
-            "a floor is split into its rooms; arrange things inside a room instead",
+            &["floor"],
+            "a floor is divided into its rooms; arrange things inside a room instead",
         ),
         "room" => (
-            &["anchor"],
-            "a room anchors its furniture at its walls, corners and doors (docs/STRUCTURES.md)",
+            &["room"],
+            "a room places its furniture at its walls, corners and doors (docs/STRUCTURES.md)",
         ),
         "stilts" | "spawner" | "pickup" | "drop" | "trade" | "lore" | "record" | "page" => (
             &[],
@@ -85,6 +85,16 @@ fn native_layouts(tag: &str) -> Option<(&'static [&'static str], &'static str)> 
         ),
         _ => return None,
     })
+}
+
+/// Layouts only their own elements implement: `layout="building"` on a `<group>` (or a
+/// component) would be ignored, so it is an error naming where it belongs.
+fn element_only_layout(layout: &str) -> Option<&'static [&'static str]> {
+    match layout {
+        "building" => Some(&["building", "wing"]),
+        "floor" => Some(&["floor", "roof"]),
+        _ => None,
+    }
 }
 
 fn plain_attr(a: &ast::Attr) -> Option<String> {
@@ -1137,6 +1147,34 @@ impl<'a> Checker<'a> {
                     _ => Ty::Unknown,
                 };
                 self.check_attr_value(sc, a, &exp);
+                if let Some(v) = plain_attr(a)
+                    && let Some(owners) = element_only_layout(&v)
+                {
+                    let native = match &info.target {
+                        TagTarget::Native(n) => Some(self.env.comp(*n).name.clone()),
+                        _ => None,
+                    };
+                    if !native.as_deref().is_some_and(|t| owners.contains(&t)) {
+                        let list = owners
+                            .iter()
+                            .map(|t| format!("`<{t}>`"))
+                            .collect::<Vec<_>>()
+                            .join(" and ");
+                        self.error(
+                            Diagnostic::error(
+                                a.span,
+                                format!(
+                                    "`layout=\"{v}\"` is only for {list}, not `<{}>`",
+                                    el.name.text()
+                                ),
+                            )
+                            .note(
+                                "it is the default there; a `<group>` takes `room`, `stack`, `grid`, `scatter`, `route` or `contents`",
+                            ),
+                        );
+                        return;
+                    }
+                }
                 if let TagTarget::Native(n) = &info.target
                     && let Some(v) = plain_attr(a)
                 {

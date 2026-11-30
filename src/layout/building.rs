@@ -1,6 +1,7 @@
-//! Buildings: the `stack` of a `<building>`'s floors (cellars below the ground, the roof's
-//! attic on top), the `split` of each floor into its rooms, the stairs between floors, its
-//! wings, the attachments at its shell's marks, and the `anchor` layout of each room's
+//! Buildings: the `building` layout (a `<building>`'s floors on top of each other, cellars
+//! below the ground, the roof's attic on top), the `floor` layout (each floor divided into its
+//! rooms), the stairs between floors, its
+//! wings, the attachments at its shell's marks, and the `room` layout of each room's
 //! furniture (docs/STRUCTURES.md).
 //!
 //! A `<building>` is measured whole, because its parts depend on each other:
@@ -18,7 +19,7 @@
 //! 5. the windows, then the shell's **marks** (each window, each door, the wall runs, the
 //!    eaves, the ridge, each floor's edge), where the **attachments** are built
 //!    ([`super::Measurer::late`]): every mark of that name gets one;
-//! 6. each room's furniture is anchored ([`super::anchor`]) around what must stay free.
+//! 6. each room's furniture is anchored ([`super::room`]) around what must stay free.
 //!
 //! Without a `size`, a body that can't fit its rooms grows (at most [`MAX_GROW`] times). The
 //! footprint is everything together: bodies, eaves, attachments, and an apron for the steps.
@@ -34,8 +35,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::anchor::{self, Space};
 use super::ground::Ground;
+use super::room::{self, Space};
 use super::{Item, Kid, Measurer, Placed, Size3, Thing};
 use crate::expand::interp::{BuildBox, Claim, MarkCx, ShellCx, ShellMark};
 use crate::expand::value::Value;
@@ -2010,7 +2011,7 @@ fn furnish<'t>(m: &mut Measurer<'_>, b: &Laid<'_, 't>) -> (Vec<(usize, Kid<'t>)>
             };
             let items = rs.items.clone();
             let (kids, miss) = m.two_pass(room, items, |m, items| {
-                anchor::arrange(m, room, &space, items, "room")
+                room::arrange(m, room, &space, items, "room")
             });
             missing += miss;
             let mut item = Item::container(room, Thing::Container, kids);

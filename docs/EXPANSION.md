@@ -391,7 +391,7 @@ Each lists the options and what is implemented now (the narrowest reading).
 
 4. **`<pick>` weights and candidates.** `<pick>` chooses uniformly among its *expanded*
    children (so a `{% for %}` inside a pick yields several candidates). Should it honour
-   `weight=` (a placement property for `split` layout today)? Should the `<pick>` node stay in
+   `weight=` (a placement property for the `floor` layout today)? Should the `<pick>` node stay in
    the tree (it does, with one child) or vanish like `contents`?
    **Decided (revised the same day):** `<pick>` becomes a Jinja-style template block, and
    there is no `pick:weight` attribute (nor any `prefix:` attribute besides `on:`):

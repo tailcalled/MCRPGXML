@@ -1,8 +1,8 @@
 # Structures: buildings, rooms, villages (v2)
 
 How maps get real buildings instead of placeholder markers: the native `<building>` element
-and its parts (`<floor>`, `<roof>`, `<wing>`, `<stilts>`), the layouts behind them (`stack`,
-`split`, `anchor`, `cluster`), the shell generator that draws a building over the real ground,
+and its parts (`<floor>`, `<roof>`, `<wing>`, `<stilts>`), the layouts behind them (`building`,
+`floor`, `room`, `cluster`), the shell generator that draws a building over the real ground,
 the **attachments** that add exterior details at the shell's marks, the `Box` building helpers,
 and the standard library written on top of them (`std/buildings.rml`, `std/rooms.rml`,
 `std/places.rml`). `docs/LANGUAGE.md` §8 is the design; `docs/LAYOUT.md` has the layout stage as
@@ -11,9 +11,9 @@ a whole; `docs/proposals/structures.md` (revision 2) is the proposal v2 implemen
 ```
 std/*.rml (RML)                            native (Rust)
   house, farmhouse, chapel...  ──►  <building> <floor> <roof> <wing> <stilts>
-                                    layout/building.rs (stack, split, stairs, wings, marks)
+                                    layout/building.rs (building, floor: stairs, wings, marks)
   window_sill, woodshed...     ──►  attachments: builds that ask the shell for its marks
-  bedroom, study, nave...      ──►  <room>      layout/anchor.rs    (anchor)
+  bedroom, study, nave...      ──►  <room>      layout/room.rs      (room)
   village                      ──►  <area layout="cluster">  layout/cluster.rs
   bed, hearth, well, gate...   ──►  fn build(box)  + box.fill/wall/roof/door/sign/footing
                                     structure/  (plan, shell, brush, paving): the blocks
@@ -240,13 +240,16 @@ These replace v1's `form:` argument of `box.set`.
 
 ## The layouts
 
-### `stack` and `split`: a building (`layout/building.rs`)
+### `building` and `floor`: a building (`layout/building.rs`)
+
+The `building` layout is `<building>`'s and `<wing>`'s, `floor` is `<floor>`'s and `<roof>`'s;
+neither is valid anywhere else (a checker error), and those elements take no other layout.
 
 A `<building>` is measured whole, since its parts depend on each other:
 
 1. **Footprints**: each body (the building and each wing) is its `size` (or `2 * radius + 1`
    square), else a size that fits its rooms' furniture with room to walk (and a flight of stairs).
-2. **Split** each floor into its rooms: cut across the longer side, sizes in proportion to
+2. **Divide** each floor into its rooms (`floor`): cut across the longer side, sizes in proportion to
    `weight` (a block of seeded jitter), interior walls one block thick, recursively. Rooms that
    want the street go towards the front, the yard towards the back. Each cut gets a door where
    it has a room on both sides, so every room of a floor is reachable. Rooms smaller than
@@ -278,11 +281,13 @@ A `<building>` is measured whole, since its parts depend on each other:
    **windows** (by the `windows` look) around them, then each attachment run against the whole
    shell (`Measurer::late`: layout runs those
    builds through the build stage's builder, drawing on from its bags).
-8. **Anchor** each room's furniture (below), around what must stay free.
+8. **Place** each room's furniture (`room`, below), around what must stay free.
 
 What doesn't fit is reported per room; a body without `size` grows and tries again.
 
-### `anchor`: rooms, squares, plazas (`layout/anchor.rs`)
+### `room`: rooms, squares, plazas (`layout/room.rs`)
+
+`<room>`'s layout (its only one), and valid on a `<group>`.
 
 `at="wall"`/`"edge"` against a wall (or the space's edge), turned to face in: the back wall
 first (away from the entrance), then the sides, then the front, never right beside a door;
@@ -294,10 +299,10 @@ candidate is checked: inside, on free cells, and leaving door insides and stair 
 connected to each other (a breadth-first search). Order: corners, walls, middle, door, the
 rest; candidates in a seeded order keyed by path, at most 600 per thing.
 
-The same layout fills a component with a `build` whose markup is `<group layout="anchor">`:
-its children are anchored in the build's footprint (cells the build fills in its two lowest
+The same layout fills a component with a `build` whose markup is `<group layout="room">`:
+its children are placed in the build's footprint (cells the build fills in its two lowest
 courses are taken; a beam or a roof overhead takes nothing). `square`, `plaza`, `notice_board`,
-`thicket`, `fenced` and the lamplighter's `tunnel` work this way. A `<group layout="anchor">`
+`thicket`, `fenced` and the lamplighter's `tunnel` work this way. A `<group layout="room">`
 alone gets a square space that grows until its children fit. With `<group layout="stack">`
 the children stand on top of the build (`pedestal`).
 

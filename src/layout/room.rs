@@ -1,4 +1,4 @@
-//! The `anchor` layout: things at the semantic spots of a space (a room, a plaza, a square).
+//! The `room` layout: things at the semantic spots of a space (a room, a plaza, a square).
 //!
 //! `at="wall"` (and `"edge"`) stands a thing against a wall (or the space's edge), turned to
 //! face into the space; `"corner"` in a corner; `"center"` as near the middle as it fits;
@@ -25,7 +25,7 @@ use crate::world::Turn;
 /// Most candidate places tried per thing.
 pub const MAX_TRIES: usize = 600;
 
-/// The space an anchor layout fills (cells `0..w` x `0..d`).
+/// The space the room layout fills (cells `0..w` x `0..d`).
 #[derive(Clone, Debug, Default)]
 pub struct Space {
     pub w: i32,
@@ -130,7 +130,7 @@ impl Grid {
 
 /// Lays `items` out in `space`. Returns the placed kids (offsets inside the space) and the
 /// items that didn't fit. Children `at` marks are placed afterwards by the caller.
-pub(super) fn anchor<'t>(
+pub(super) fn place<'t>(
     m: &mut Measurer<'_>,
     _parent: &Instance,
     space: &Space,
@@ -170,6 +170,7 @@ pub(super) fn anchor<'t>(
             continue;
         };
         let spot_facing = spots::facing_spot(m, &item).is_some();
+        // Keyed by the layout's old name, so the same seed still gives the same rooms.
         let mut r = m.rng.fork_path(item.path.segments()).fork("anchor");
         let mut cands: Vec<(i32, i32, Turn)> = Vec::new();
         let turn_for = |m: &mut Measurer<'_>, auto: Turn| {
@@ -325,7 +326,7 @@ fn front(t: Turn) -> (i32, i32) {
     }
 }
 
-/// An anchored space with everything the layout does around [`anchor`]: children at marks,
+/// An anchored space with everything the layout does around [`place`]: children at marks,
 /// `facing` spots (`center`, `door`, marks), and an error for each thing that doesn't fit.
 /// `owner` (a build whose footprint the space is) lets the children stand inside it.
 pub(super) fn arrange<'t>(
@@ -335,8 +336,8 @@ pub(super) fn arrange<'t>(
     items: Vec<Item<'t>>,
     what: &str,
 ) -> (Vec<Kid<'t>>, usize) {
-    let (items, at) = marks::split(m, parent, items, &spots::ANCHOR, None);
-    let (mut kids, misfits) = anchor(m, parent, space, items);
+    let (items, at) = marks::split(m, parent, items, &spots::ROOM, None);
+    let (mut kids, misfits) = place(m, parent, space, items);
     let missing = misfits.len();
     report_misfits(m, parent, space, &misfits, what);
     marks::place(
@@ -344,7 +345,7 @@ pub(super) fn arrange<'t>(
         parent,
         &mut kids,
         at,
-        &spots::ANCHOR,
+        &spots::ROOM,
         Some((space.w, space.d)),
     );
     let mut points = vec![Point {
@@ -356,7 +357,7 @@ pub(super) fn arrange<'t>(
         points.push(Point::cell("door", x, z));
     }
     let points = spots::points(m, &kids, points);
-    spots::face(m, parent, &mut kids, &spots::ANCHOR, &points, None);
+    spots::face(m, parent, &mut kids, &spots::ROOM, &points, None);
     (kids, missing)
 }
 

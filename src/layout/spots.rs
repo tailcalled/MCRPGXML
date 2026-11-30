@@ -3,8 +3,8 @@
 //! A spot is either a `box.mark` of a `build` in the parent ([`super::marks`]), or a **built-in
 //! spot** that the parent's layout offers itself, declared here per layout and native element:
 //! an area's `center`, `edge`, `corner`, `road_entry` and `road_exit`, the middle of any other
-//! container (`facing="center"`), and the `anchor` layout's `wall`, `door`... (not implemented
-//! yet). Every built-in name is reserved: `box.mark` can't use one.
+//! container (`facing="center"`), and the `room` layout's `wall`, `door`... Every built-in
+//! name is reserved: `box.mark` can't use one.
 //!
 //! `facing` takes a spot that is a point (a mark, `center`, `road_entry`, `road_exit`) and
 //! turns the thing, once it is placed, to look at it ([`face`]).
@@ -22,7 +22,7 @@ pub struct Spot {
     pub at: bool,
     /// It is a point, so `facing` can look at it.
     pub point: bool,
-    /// Layout handles it (the `anchor` layout's spots are not implemented: ignored).
+    /// Layout handles it (a spot that isn't handled is ignored quietly).
     pub done: bool,
 }
 
@@ -45,9 +45,9 @@ pub const ROUTE: [Spot; 5] = [
     spot("road_exit", true, true, true),
 ];
 
-/// The `anchor` layout (a room's default, `layout/anchor.rs`): against a wall, in a corner,
+/// The `room` layout (a `<room>`'s default, `layout/room.rs`): against a wall, in a corner,
 /// in the middle, by the door, behind the thing before it, anywhere on the floor.
-pub const ANCHOR: [Spot; 7] = [
+pub const ROOM: [Spot; 7] = [
     spot("center", true, true, true),
     spot("edge", true, false, true),
     spot("corner", true, false, true),
@@ -67,14 +67,16 @@ pub const NONE: [Spot; 0] = [];
 /// The words `facing` reads as directions before spots.
 pub const DIRECTIONS: [&str; 6] = ["road", "away", "north", "east", "south", "west"];
 
-/// A native element's default layout.
+/// A native element's default layout (docs/LANGUAGE.md §8 and docs/LAYOUT.md list them; a
+/// test reads both tables against this). `pack` (rows) is what everything else does: it isn't
+/// a name `layout=` takes.
 pub fn default_layout(native: &str) -> &'static str {
     match native {
         "area" | "map" => "route",
         "group" => "contents",
-        "room" => "anchor",
-        "floor" => "split",
-        "building" => "stack",
+        "room" => "room",
+        "floor" | "roof" => "floor",
+        "building" | "wing" => "building",
         _ => "pack",
     }
 }
@@ -89,7 +91,7 @@ pub fn offered(inst: &Instance, layout: &str) -> &'static [Spot] {
         Kind::Placeholder(_) => &NONE,
         _ => match layout {
             "route" => &ROUTE,
-            "anchor" => &ANCHOR,
+            "room" => &ROOM,
             _ => &MIDDLE,
         },
     }
@@ -98,7 +100,7 @@ pub fn offered(inst: &Instance, layout: &str) -> &'static [Spot] {
 /// Every built-in spot name, in table order: reserved, so no `box.mark` can shadow one.
 pub fn reserved() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
-    for s in ROUTE.iter().chain(&ANCHOR).chain(&MIDDLE) {
+    for s in ROUTE.iter().chain(&ROOM).chain(&MIDDLE) {
         if !out.contains(&s.name) {
             out.push(s.name);
         }
@@ -119,14 +121,14 @@ pub fn reserved_mark_names() -> Vec<&'static str> {
 }
 
 /// Which layouts offer the built-in spot `name` to `at`, for messages ("an `<area>`, the
-/// `anchor` layout").
+/// `room` layout").
 pub fn offered_by_layouts(name: &str) -> String {
     let mut out = Vec::new();
     if ROUTE.iter().any(|s| s.at && s.name == name) {
         out.push("an `<area>`");
     }
-    if ANCHOR.iter().any(|s| s.at && s.name == name) {
-        out.push("the `anchor` layout, a `<room>`'s default");
+    if ROOM.iter().any(|s| s.at && s.name == name) {
+        out.push("the `room` layout, a `<room>`'s default");
     }
     if out.is_empty() {
         out.push("none: it is only for `facing`");
@@ -295,7 +297,7 @@ pub(super) fn face(
             continue;
         }
         match spots.iter().find(|s| s.name == name) {
-            // Not implemented (the `anchor` layout): the automatic direction, quietly.
+            // Not implemented (the `room` layout): the automatic direction, quietly.
             Some(s) if !s.done => {}
             Some(_) => m.warn_once(
                 Diagnostic::warning(

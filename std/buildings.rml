@@ -1,7 +1,7 @@
 // std/buildings.rml: buildings and their exterior details (docs/STRUCTURES.md). Import
 // "std/rooms.rml" too for the room kinds (`bedroom`, `storeroom`...) to write your own floors.
 //
-// Each is a `<building>`: its floors stacked, each split into its rooms by `weight`, a
+// Each is a `<building>`: its floors on top of each other, each divided into its rooms by `weight`, a
 // `<roof>` on top, the shell (foundation meeting the ground, walls, windows, doors, stairs,
 // roof) generated from the palette roles and `wear`/`moss`. Written facing forward: the
 // entrance is at the front (-z), and layout turns the building to face its road or street.

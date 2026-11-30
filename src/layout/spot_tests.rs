@@ -173,7 +173,7 @@ fn unknown_and_unusable_spots_say_what_is_offered() {
             .expect("a warning");
         let notes = format!("{:?}", wall.notes);
         assert!(
-            notes.contains("`road_exit`") && notes.contains("`anchor` layout"),
+            notes.contains("`road_exit`") && notes.contains("`room` layout"),
             "{notes}"
         );
         node(l, "area/chest");
@@ -373,7 +373,7 @@ fn spot_facing_layouts_are_deterministic() {
 /// The tiny example has no container whose spot-facing child needs a second pass: its
 /// layout is the same with it switched off (it lays out as it did before it existed). (The
 /// lamplighter map does use it now: Mira's counter faces the door of its room, a quarter
-/// turn, since rooms have the `anchor` layout.)
+/// turn, since rooms have the `room` layout.)
 #[test]
 fn the_examples_lay_out_the_same_without_a_second_pass() {
     {

@@ -34,6 +34,8 @@ mod text;
 pub mod types;
 
 #[cfg(test)]
+mod layout_table_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};

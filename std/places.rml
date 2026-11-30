@@ -1,7 +1,7 @@
 // std/places.rml: villages and the things in and between them (docs/STRUCTURES.md).
 //
 // Everything is written facing forward (its front at -z) and laid out by its parent; paved
-// places (`square`, `plaza`) anchor what's written inside them (`at="center"`, `"edge"`...).
+// places (`square`, `plaza`: the `room` layout) place what's written inside them (`at="center"`, `"edge"`...).
 
 // The gate wood (fence gates).
 inherit property palette.gate: Block = "spruce_fence_gate";
@@ -21,7 +21,7 @@ component village(walls: Enclosure = "open",
 // paving follows the ground (`box.pave`): a square on a slope is paved ground, not a platform.
 component square(size: Size = 15x13, surface: Block = palette.path,
                  children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         for x in 0..size.w {
@@ -49,7 +49,7 @@ enum PlazaShape { round, square }
 // A small paved place, round or square; what's inside stands on it (anchored).
 component plaza(size: Size = 7x7, surface: Block = palette.stone, shape: PlazaShape = "round",
                 children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         let r2 = size.w * size.d + 2;
@@ -122,7 +122,7 @@ component milestone(children: text) -> Prop {
 
 // A notice board on two posts, under a little roof; its notices are pinned to its face.
 component notice_board(children: [Prop] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         for y in 0..3 {
@@ -348,7 +348,7 @@ component tree(species: Wood = "oak", shape: TreeShape = "round", leaves: real =
 // A thicket: a ring of dense bushes and a few small trees round a little clearing, where
 // what's inside stands (anchored, `at="center"`...).
 component thicket(size: Size = 12x10, children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         let w = size.w;
@@ -391,7 +391,7 @@ component thicket(size: Size = 12x10, children: [Prop | Entity] = []) {
 // A patch of different ground (moss, mud, flowers...), roundish, `size` across; what's
 // inside grows on it.
 component patch(size: int = 4, ground: Block = "moss_block", children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         let r2 = size * size + 1;
@@ -410,7 +410,7 @@ component patch(size: int = 4, ground: Block = "moss_block", children: [Prop | E
 // A plot fenced all round (an orchard, a pen), a gate at the front; `broken` of the fence is
 // gone. What's inside shares the plot (groups lay out their own children in it).
 component fenced(size: Size = 12x10, broken: real = 0.0, children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         let w = size.w;

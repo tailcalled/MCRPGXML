@@ -38,7 +38,7 @@ component causeway(length: int = 30, surface: Block = "cobblestone", broken: rea
 // the middle three, the outer stones stepping down to the ground beside it.
 component causeway_bed(length: int = 30, surface: Block = "cobblestone", broken: real = 0.2,
                        children: [Prop | Entity] = []) -> Prop {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         for z in 0..length {

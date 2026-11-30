@@ -345,7 +345,7 @@ component beacon_lamp(size: Size = 3x3, lit: bool = false) -> Prop {
 // A wreck on the sand: the broken hull of a small boat lying on its side, a snapped mast;
 // what's inside lies in it.
 component shipwreck(size: text = "small", children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         let len = if size == "small" { 9 } else { 13 };
@@ -375,7 +375,7 @@ component shipwreck(size: text = "small", children: [Prop | Entity] = []) {
 // An abandoned cart in the road: a bed of planks, one wheel off, its load spilled. What's
 // inside is its cargo, on the bed (3 x 2 blocks: more is an error).
 component wrecked_cart(children: [Prop | Entity] = []) -> Prop {
-    <group layout="anchor" size={3x2} at="cargo">{children}</group>
+    <group layout="room" size={3x2} at="cargo">{children}</group>
 
     fn build(box: Box) {
         for x in 0..3 {
@@ -425,7 +425,7 @@ component wisp() -> Prop {
 // portal at its back, the mountain beginning at its back rows; the way out (`exit`, last) has
 // it at its front, the forecourt outside.
 component tunnel_mouth(exit: bool = false, children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         // The portal's row and the forecourt's rows.
@@ -465,7 +465,7 @@ component tunnel_mouth(exit: bool = false, children: [Prop | Entity] = []) {
 // arches), `width` across; what's inside lines it.
 component tunnel(length: int = 20, width: int = 9, supports: text = "timber",
                  children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
 
     fn build(box: Box) {
         let e = width - 1;

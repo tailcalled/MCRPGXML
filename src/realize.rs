@@ -142,7 +142,7 @@ pub fn namespace(name: &str) -> String {
     if s.is_empty() { "map".into() } else { s }
 }
 
-/// For every `build` with things anchored in it (`<group layout="anchor">`: a tunnel's
+/// For every `build` with things anchored in it (`<group layout="room">`: a tunnel's
 /// frames round what stands in it), the boxes of those things, by the build's path.
 fn anchored_in_builds(root: &Placed<'_>) -> BTreeMap<Path, Vec<(BlockPos, BlockPos)>> {
     let mut out: BTreeMap<Path, Vec<(BlockPos, BlockPos)>> = BTreeMap::new();

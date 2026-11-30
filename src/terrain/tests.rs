@@ -1085,7 +1085,7 @@ component shrine() -> Prop {
     }
 }
 component gallery(children: [Prop | Entity] = []) {
-    <group layout="anchor">{children}</group>
+    <group layout="room">{children}</group>
     fn build(box: Box) {
         for z in 0..14 {
             for x in 0..9 { box.set(x, -1, z, "gravel"); }
