@@ -101,6 +101,8 @@ pub enum DrawnKind {
     Block,
     Chest,
     Built,
+    /// A building's shell: many blocks, no single block id (not a smoke-test block check).
+    Shell,
     Entity,
     Marker,
 }
@@ -917,7 +919,7 @@ impl Realizer<'_> {
         });
         self.drawn.push(Drawn {
             path: p.path.clone(),
-            kind: DrawnKind::Built,
+            kind: DrawnKind::Shell,
             pos: top,
             id: "minecraft:building".into(),
             state: format!("building {}x{}", plan.body.w(), plan.body.d()),

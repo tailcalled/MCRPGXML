@@ -342,10 +342,11 @@ impl BuildReport {
         let count = |k| self.drawn.iter().filter(|d| d.kind == k).count();
         let _ = writeln!(
             s,
-            "  {} block(s), {} container(s), {} built prop(s), {} entit(ies), {} marker(s)",
+            "  {} block(s), {} container(s), {} built prop(s), {} building(s), {} entit(ies), {} marker(s)",
             count(DrawnKind::Block),
             count(DrawnKind::Chest),
             count(DrawnKind::Built),
+            count(DrawnKind::Shell),
             count(DrawnKind::Entity),
             count(DrawnKind::Marker)
         );
