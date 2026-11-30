@@ -315,6 +315,10 @@ impl BuildReport {
                 pos(&mut s, &format!("SWAP_{i}_AT"), *p);
                 text(&mut s, &format!("SWAP_{i}_STATES"), &states.join(" "));
             }
+            // `SWAP_<i>_LOOK_<r>`: every changed block in result r, as one condition.
+            for (r, look) in w.looks.iter().enumerate() {
+                text(&mut s, &format!("SWAP_{i}_LOOK_{r}"), look);
+            }
         }
         s
     }

@@ -94,6 +94,43 @@ pub fn place_template(id: &str, at: BlockPos) -> String {
     )
 }
 
+/// The offsets `place template` looks at for water beside a block it placed dry: above and
+/// the four sides, not below [JAR `StructureTemplate.placeInWorld`, `Direction.UP, NORTH,
+/// EAST, SOUTH, WEST`].
+pub const WATER_FROM: [[i32; 3]; 5] = [[0, 1, 0], [0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]];
+
+/// Whether `place template` may leave `state`, placed at `at`, waterlogged although the
+/// template says it isn't: the command's waterlogging (`LiquidSettings.APPLY_WATERLOGGING`,
+/// which the command can't turn off) fills a waterloggable block when a water source stood at
+/// its position just before (the block it replaces held water), or, after every block is set,
+/// when a source beside it ([`WATER_FROM`]) that the template didn't place is there [JAR
+/// `StructureTemplate.placeInWorld`: `getFluidState(pos)` read before `setBlock`, then
+/// `LiquidBlockContainer.placeLiquid`; the second pass over the non-source positions]. `wet`
+/// says whether a position may hold a water source at that moment. Nothing to fear for a block
+/// that can't hold water or is meant to (`waterlogged=true`).
+pub fn may_waterlog(state: &BlockState, at: BlockPos, wet: &dyn Fn(BlockPos) -> bool) -> bool {
+    use super::block_states::{can_hold_water, holds_water};
+    can_hold_water(state)
+        && !holds_water(state)
+        && (wet(at) || WATER_FROM.iter().any(|d| wet(at.offset(d[0], d[1], d[2]))))
+}
+
+/// `setblock <x y z> <state> strict`: exactly `state` (`waterlogged=false` spelled out where the
+/// block has it), without block or shape updates (flags `2 | 816`, no neighbour update) and
+/// without the waterlogging `place template` applies [JAR `SetBlockCommand.setBlock` with
+/// `strict`: `BlockInput.place`, which sets the state as given]. Setting the same block keeps
+/// its block entity. Fails (harmlessly) when the block is already exactly that.
+pub fn set_strict(at: BlockPos, state: &BlockState) -> String {
+    let s = if super::block_states::can_hold_water(state)
+        && !state.properties().iter().any(|(k, _)| k == "waterlogged")
+    {
+        state.clone().with("waterlogged", "false")
+    } else {
+        state.clone()
+    };
+    format!("setblock {} {} {} {s} strict", at.x, at.y, at.z)
+}
+
 /// The chunks `place template` needs loaded for a template of `size` at `at`, other than the
 /// one holding `at`: every chunk from the one holding `at` to the one holding `at + size` (one
 /// past the far corner) [JAR `PlaceCommand.checkLoaded(ChunkPos(pos), ChunkPos(pos.offset(size)))`],
@@ -164,6 +201,36 @@ mod tests {
         assert!(s.contains("nbt:{id:\"minecraft:sign\""), "{s}");
         assert!(!s.contains("x:5"), "{s}");
         assert!(!s.contains("keepPacked"), "{s}");
+    }
+
+    #[test]
+    fn dry_waterloggable_blocks_beside_or_after_water_may_be_filled() {
+        let stairs = BlockState::parse("stone_brick_stairs[facing=west]").unwrap();
+        let wet_stairs = stairs.clone().with("waterlogged", "true");
+        let at = BlockPos::new(3, 60, 4);
+        let none = |_: BlockPos| false;
+        let here = |p: BlockPos| p == at;
+        let above = |p: BlockPos| p == at.offset(0, 1, 0);
+        let below = |p: BlockPos| p == at.offset(0, -1, 0);
+        let west = |p: BlockPos| p == at.offset(-1, 0, 0);
+        assert!(!may_waterlog(&stairs, at, &none));
+        assert!(may_waterlog(&stairs, at, &here));
+        assert!(may_waterlog(&stairs, at, &above));
+        assert!(may_waterlog(&stairs, at, &west));
+        // Water below isn't looked at.
+        assert!(!may_waterlog(&stairs, at, &below));
+        // Meant to be wet, or can't hold water: nothing to fix.
+        assert!(!may_waterlog(&wet_stairs, at, &here));
+        assert!(!may_waterlog(&BlockState::new("air"), at, &here));
+        assert!(!may_waterlog(&BlockState::new("stone"), at, &here));
+        assert_eq!(
+            set_strict(at, &stairs),
+            "setblock 3 60 4 minecraft:stone_brick_stairs[facing=west,waterlogged=false] strict"
+        );
+        assert_eq!(
+            set_strict(at, &BlockState::new("stone")),
+            "setblock 3 60 4 minecraft:stone strict"
+        );
     }
 
     #[test]

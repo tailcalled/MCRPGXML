@@ -19,7 +19,9 @@
 # (never a hardcoded coordinate), e.g. 'if items block {chest} container.* minecraft:emerald',
 # and `{box:ID}` the box of the element with `id="ID"`, e.g. 'if entity @e[{box:pips_house}]'.
 # `{swap:SUFFIX}` is the first block a reactive unit (path ending in SUFFIX) changes, and
-# `{swap:SUFFIX:R}` that block in its look R, e.g. 'if block {swap:lamp_post} {swap:lamp_post:1}'.
+# `{swap:SUFFIX:R}` that block in its look R, e.g. 'if block {swap:lamp_post} {swap:lamp_post:1}',
+# and `{swaplook:SUFFIX:R}` a condition that every block the unit changes shows look R (block
+# states included), e.g. --expect '{swaplook:hall_floor:1}' (checked in parts of 64 blocks).
 # The tiny map's check (light() sets the state and completes the quest step):
 #   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
 #       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
@@ -104,6 +106,17 @@ at_chest() {
         fi
         t="${t//"$whole"/$rep}"
     done
+    while [[ "$t" =~ \{swaplook:([^}:]+):([0-9]+)\} ]]; do
+        local whole="${BASH_REMATCH[0]}" suffix="${BASH_REMATCH[1]}" look="${BASH_REMATCH[2]}" k found=
+        for ((k = 0; k < ${SWAPS:-0}; k++)); do
+            local pv="SWAP_$k"
+            if [[ "${!pv}" == *"$suffix" ]]; then found=$k; break; fi
+        done
+        [[ -n "$found" ]] || fail "$whole used, but the build report has no reactive unit ending in $suffix"
+        local lv="SWAP_${found}_LOOK_${look}"
+        [[ -n "${!lv:-}" ]] || fail "$whole: the unit has no look $look"
+        t="${t//"$whole"/${!lv}}"
+    done
     printf '%s' "$t"
 }
 
@@ -140,7 +153,7 @@ rm -rf "$WORK/again"
 # Positions come from the generator, never hardcoded (KEY="x y z" / KEY='text' lines).
 # shellcheck disable=SC1091
 source "$WORK/layout.env"
-cat "$WORK/layout.env"
+grep -v '^SWAP_[0-9]*_LOOK_' "$WORK/layout.env" # (whole looks are long: for {swaplook:...})
 
 # Machine-wide guards: one smoke server at a time, and enough free RAM (running the machine out
 # of memory breaks the user's other programs).
@@ -275,7 +288,20 @@ if [[ -n "$MAP" ]]; then
     i=0
     for cond in "${EXPECTS[@]}"; do
         i=$((i + 1))
-        check "script_$i" "$(at_chest "$cond")"
+        # A condition in parts (`{swaplook:...}` is too long for one command): each must pass.
+        full="$(at_chest "$cond")"
+        if [[ "$full" == *" | "* ]]; then
+            j=0
+            while [[ -n "$full" ]]; do
+                j=$((j + 1))
+                part="${full%% | *}"
+                if [[ "$part" == "$full" ]]; then full=; else full="${full#* | }"; fi
+                check "script_${i}_$j" "$part" >/dev/null
+            done
+            echo "   ok  script_$i ($j parts)"
+        else
+            check "script_$i" "$full"
+        fi
     done
 else
     grep -qF "Hello from the RML demo datapack (seed $SEED)" "$OUT" || fail "load function did not say hello"

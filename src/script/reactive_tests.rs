@@ -984,3 +984,181 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
         "{done:?}"
     );
 }
+
+/// What the block commands the sim ran (`place template ... strict` and `setblock ... strict`,
+/// in order) do to `world`, modelled on the 26.3 jar (docs/research/minecraft-tech.md §24): a
+/// template sets exactly its listed blocks, read from the datapack's template NBT, and its
+/// waterlogging fills a waterloggable block placed dry where a water source stood just
+/// before, or (after every block is set) beside a source above or on its four sides that the
+/// template didn't place [JAR `StructureTemplate.placeInWorld`]; `setblock ... strict` sets the
+/// state exactly. Block updates and fluid ticks don't happen (`strict`).
+fn run_block_commands(world: &mut crate::world::World, c: &Compiled, log: &[String]) {
+    use crate::nbt::Tag;
+    use crate::version::block_states::{can_hold_water, holds_water};
+    use crate::version::structure::WATER_FROM;
+    use crate::world::{BlockPos, BlockState};
+    let templates: std::collections::BTreeMap<String, &crate::nbt::Compound> = c
+        .pack
+        .structures()
+        .map(|(id, t)| (id.to_string(), t))
+        .collect();
+    let int3 = |t: &Tag| -> [i32; 3] {
+        let Tag::List(v) = t else {
+            panic!("not a list: {t:?}")
+        };
+        let n: Vec<i32> = v
+            .iter()
+            .map(|x| match x {
+                Tag::Int(i) => *i,
+                _ => panic!("not an int"),
+            })
+            .collect();
+        [n[0], n[1], n[2]]
+    };
+    let state_of = |t: &Tag| -> BlockState {
+        let Tag::Compound(p) = t else { panic!() };
+        let Some(Tag::String(id)) = p.get("id") else {
+            panic!("palette entry without id")
+        };
+        let mut s = BlockState::new(id);
+        if let Some(Tag::Compound(props)) = p.get("properties") {
+            for (k, v) in props.iter() {
+                let Tag::String(v) = v else { panic!() };
+                s = s.with(k, v);
+            }
+        }
+        s
+    };
+    let set = |w: &mut crate::world::World, p: BlockPos, s: &BlockState| {
+        let id = w.block(s);
+        w.set_block(p, id).unwrap();
+    };
+    let at = |w: &crate::world::World, p: BlockPos| w.block_state(w.get_block(p)).clone();
+    for line in log {
+        if let Some((_, rest)) = line.split_once("place template ") {
+            let parts: Vec<&str> = rest.split(' ').collect();
+            let t = templates[parts[0]];
+            let n = |i: usize| parts[i].parse::<i32>().unwrap();
+            let origin = BlockPos::new(n(1), n(2), n(3));
+            let Some(Tag::List(palette)) = t.get("palette") else {
+                panic!()
+            };
+            let palette: Vec<BlockState> = palette.iter().map(state_of).collect();
+            let Some(Tag::List(blocks)) = t.get("blocks") else {
+                panic!()
+            };
+            let (mut dry, mut sources) = (Vec::new(), Vec::new());
+            for b in blocks {
+                let Tag::Compound(b) = b else { panic!() };
+                let d = int3(b.get("pos").unwrap());
+                let Some(Tag::Int(i)) = b.get("state") else {
+                    panic!()
+                };
+                let p = origin.offset(d[0], d[1], d[2]);
+                let water_before = holds_water(&at(world, p));
+                let s = &palette[*i as usize];
+                set(world, p, s);
+                if holds_water(s) {
+                    sources.push(p);
+                } else if can_hold_water(s) {
+                    if water_before {
+                        set(world, p, &s.clone().with("waterlogged", "true"));
+                    } else {
+                        dry.push(p);
+                    }
+                }
+            }
+            for p in dry {
+                let beside = WATER_FROM.iter().any(|d| {
+                    let q = p.offset(d[0], d[1], d[2]);
+                    holds_water(&at(world, q)) && !sources.contains(&q)
+                });
+                if beside {
+                    let s = at(world, p).with("waterlogged", "true");
+                    set(world, p, &s);
+                }
+            }
+        } else if let Some((_, rest)) = line.split_once("setblock ") {
+            let parts: Vec<&str> = rest.splitn(4, ' ').collect();
+            let n = |i: usize| parts[i].parse::<i32>().unwrap();
+            let state = parts[3]
+                .strip_suffix(" strict")
+                .expect("setblock ... strict");
+            set(
+                world,
+                BlockPos::new(n(0), n(1), n(2)),
+                &BlockState::parse(state).unwrap(),
+            );
+        }
+    }
+}
+
+#[test]
+fn draining_the_great_hall_leaves_its_steps_dry_in_the_game() {
+    // Play-test: drained, the cistern's steps stayed waterlogged (the template's waterlogging
+    // refilled them from the water they held), and their water flooded the hall again.
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lamplighter/map.rml");
+    let checked = crate::check::check_path(&path);
+    let c = compile(&checked, 0).unwrap_or_else(|d| panic!("{d:?}"));
+    let hall = c
+        .swaps
+        .iter()
+        .find(|s| s.path.to_string().ends_with("great_hall/group/hall_floor"))
+        .expect("the hall's swap");
+    let full = crate::version::block_states::full;
+    let mut s = loaded(&c);
+    s.log.clear();
+    for _ in 0..3 {
+        s.call(
+            "last_lamplighter:last_lamplighter/map/underdelve/on.turned",
+            None,
+        );
+    }
+    s.run_ticks(80); // (the hall shakes for 3 s first)
+    let log = std::mem::take(&mut s.log);
+    assert!(
+        log.iter().any(|l| l.contains("place template")),
+        "the hall drains: {log:?}"
+    );
+    let drained = hall.result_of[(0..hall.variants)
+        .find(|&v| hall.result_of[v] != hall.result_of[hall.initial])
+        .unwrap()];
+    let mut world = c.world.clone();
+    run_block_commands(&mut world, &c, &log);
+    let mut wrong = Vec::new();
+    for (i, p) in hall.positions.iter().enumerate() {
+        let got = full(world.block_state(world.get_block(*p)));
+        let want = full(&hall.results[drained][i].state);
+        if got != want {
+            wrong.push(format!("{p}: {got} (want {want})"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} block(s) not as drawn after the drain: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(5)]
+    );
+    // Flooded again (as if the state went back): the flooded look, steps waterlogged.
+    let names = super::names::Names::new("last_lamplighter");
+    let want = names.progress(&hall.path, "want");
+    s.set(&want.name, &want.obj, hall.initial as i32);
+    s.call(
+        &names
+            .id(&format!("{}.place", super::names::fn_path(&hall.path)))
+            .to_string(),
+        None,
+    );
+    let log = std::mem::take(&mut s.log);
+    run_block_commands(&mut world, &c, &log);
+    let flooded = hall.result_of[hall.initial];
+    for (i, p) in hall.positions.iter().enumerate() {
+        let got = full(world.block_state(world.get_block(*p)));
+        assert_eq!(
+            got,
+            full(&hall.results[flooded][i].state),
+            "flooded again, at {p}"
+        );
+    }
+}
