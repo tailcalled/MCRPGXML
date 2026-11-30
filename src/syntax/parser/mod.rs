@@ -58,7 +58,7 @@ pub(crate) struct Parser<'t, 'd> {
 
 const ITEM_HELP: &str =
     "allowed at the top level: `import`, `component`, `inherit property`, `style`, `enum`, `test`";
-const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `pub state x: T = v;`, `pub let x: T = value;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `for x in list { when ... { } }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`";
+const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `pub state x: T = v;`, `pub let x: T = value;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `for x in list { when ... { } }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`, and `static` (after `pub`) before `fn`, `on`, `state` or `let` for a member of the component type";
 
 impl<'t, 'd> Parser<'t, 'd> {
     // ---------- token access ----------
@@ -294,8 +294,10 @@ impl<'t, 'd> Parser<'t, 'd> {
                 self.word_at(1, "fn")
                     || self.word_at(1, "state")
                     || self.word_at(1, "let")
+                    || self.word_at(1, "static")
                     || (Policy::from_word(self.word_ahead(1)).is_some() && self.word_at(2, "fn"))
             }
+            "static" => true,
             "let" => self.is_ident_at(1) && self.at_p(2, Punct::Colon),
             "for" => self.is_ident_at(1) && self.word_at(2, "in"),
             w if Policy::from_word(w).is_some() => self.word_at(1, "fn") || self.word_at(1, "on"),
@@ -923,10 +925,33 @@ impl<'t, 'd> Parser<'t, 'd> {
             && (self.word_at(1, "fn")
                 || self.word_at(1, "state")
                 || self.word_at(1, "let")
+                || self.word_at(1, "static")
                 || (Policy::from_word(self.word_ahead(1)).is_some() && self.word_at(2, "fn")));
         if public {
             self.bump();
         }
+        // `static fn`, `static on join { }`: a member of the component type (LANGUAGE.md §5).
+        let static_kw = if self.at_word("static") {
+            let span = self.bump().span;
+            let next = self.word_ahead(0);
+            let ok = matches!(next, "fn" | "state" | "let")
+                || (!public && next == "on")
+                || Policy::from_word(next).is_some();
+            if !ok {
+                let what = if public {
+                    "`fn`, `state` or `let` after `pub static`"
+                } else {
+                    "`fn`, `on`, `state` or `let` after `static`"
+                };
+                return Err(self.expected_with(
+                    what,
+                    &["`static` goes on functions, handlers, state and `let`s that belong to the component type: `static on join(first: bool) { }`, `pub static fn f() { }`, `static state given: bool = false;` (not on `when`, `for` or `bubble`)"],
+                ));
+            }
+            Some(span)
+        } else {
+            None
+        };
         // `exclusive fn`, `queued on lit { }`: how overlapping calls behave.
         let policy = match Policy::from_word(self.word_ahead(0)) {
             Some(p) => {
@@ -972,6 +997,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                 Ok(Some(Member::State(StateDecl {
                     id: self.id(),
                     public,
+                    static_kw,
                     name,
                     ty,
                     init,
@@ -991,6 +1017,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                 Ok(Some(Member::Fn(FnDecl {
                     id: self.id(),
                     public,
+                    static_kw,
                     policy,
                     name,
                     params,
@@ -1010,6 +1037,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                 let body = self.block("the handler body")?;
                 Ok(Some(Member::On(OnDecl {
                     id: self.id(),
+                    static_kw,
                     policy,
                     event,
                     params,
@@ -1017,7 +1045,9 @@ impl<'t, 'd> Parser<'t, 'd> {
                     body,
                 })))
             }
-            "when" if policy.is_none() && !public => Ok(Some(Member::When(self.when_decl()?))),
+            "when" if policy.is_none() && !public && static_kw.is_none() => {
+                Ok(Some(Member::When(self.when_decl()?)))
+            }
             "let" if policy.is_none() => {
                 self.bump();
                 let name = self.ident("a name after `let`")?;
@@ -1041,13 +1071,14 @@ impl<'t, 'd> Parser<'t, 'd> {
                 Ok(Some(Member::Let(LetDecl {
                     id: self.id(),
                     public,
+                    static_kw,
                     name,
                     ty,
                     value,
                     span: start.to(end),
                 })))
             }
-            "for" if policy.is_none() && !public => {
+            "for" if policy.is_none() && !public && static_kw.is_none() => {
                 self.bump();
                 let var = self.ident("a loop variable after `for`")?;
                 if !self.eat_word("in") {
@@ -1076,7 +1107,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                     span: start.to(end),
                 })))
             }
-            "bubble" => {
+            "bubble" if static_kw.is_none() => {
                 self.bump();
                 let event = self.ident("an event name after `bubble`")?;
                 let end = self.expect(Punct::Semi, "after `bubble`")?;

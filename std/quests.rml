@@ -1,7 +1,7 @@
 // std/quests.rml: quests, their steps and rewards, and the quest journal (docs/LANGUAGE.md
 // §9 "Quests"; docs/SCRIPT.md "Quests"). Written on general features only: records, `when`
-// blocks, `pub state` / `pub let`, styled text (`<text>`), the `join` event and a usable,
-// bound item. The compiler knows nothing about quests: a map that wants other quests doesn't
+// blocks, `pub state` / `pub let`, styled text (`<text>`), a `static` handler of the `join`
+// event and a usable, bound item. The compiler knows nothing about quests: a map that wants other quests doesn't
 // import this file and writes its own on the same features.
 //
 //     <quest id="biscuit" title="Where's Biscuit?">
@@ -36,13 +36,10 @@ component quest(title: text, main: bool = false, active: bool = false,
         when s is step && s.ready { advance(); }
     }
 
-    // Every player gets the quest journal when they first join (from the first quest only).
-    on join(first: bool) {
-        if !first { return; }
-        for q in quest.all {
-            if q == here { player.give(quest_journal); }
-            return;
-        }
+    // Every player gets the quest journal when they first join: once per join, however many
+    // quests the map has (a `static` handler belongs to the type `quest`, not to each quest).
+    static on join(first: bool) {
+        if first { player.give(quest_journal); }
     }
 
     // Starts the quest; nothing if it runs or ran.
@@ -136,7 +133,7 @@ component quest(title: text, main: bool = false, active: bool = false,
     }
 }
 
-// The quest journal: every player gets one on their first join (`quest`'s `on join`). It is
+// The quest journal: every player gets one on their first join (`quest`'s `static on join`). It is
 // bound (it can't be dropped and is kept on death); right-clicking it shows the player every
 // started quest, main quests first.
 component quest_journal() {

@@ -46,9 +46,18 @@ impl Compiler<'_> {
             .collect();
         let names = self.names.clone();
         let mut handlers = Vec::new();
+        // A `static on join` runs once per join for its component type, not per instance.
+        let mut seen = std::collections::BTreeSet::new();
         for p in insts {
             for m in self.ons(&p, "join") {
-                handlers.push((p.clone(), m));
+                let key = self.canon(super::UnitKey {
+                    inst: p.clone(),
+                    member: m.clone(),
+                    elems: Vec::new(),
+                });
+                if seen.insert(key) {
+                    handlers.push((p.clone(), m));
+                }
             }
         }
         if handlers.is_empty() && poll.is_none() {

@@ -1052,7 +1052,7 @@ console goes on without a choice.
       --run 'execute as @e[type=minecraft:villager,tag=script_probe,limit=1] run function script_probe:script_probe/check_hands' \
       --run 'execute store result score #gems script_probe.var if items block {chest} container.* *[minecraft:custom_data~{rml:{item:"probe_gem"}}]' \
       --run 'execute store result score #plain script_probe.var if items block {chest} container.* minecraft:emerald[!minecraft:custom_data~{rml:{}}]' \
-      --run 'item replace block {chest} container.20 with minecraft:emerald[minecraft:custom_name="Probe Gem",minecraft:lore=["For the smoke test."],minecraft:custom_data={rml:{item:"probe_gem"}}] 1' \
+      --run 'item replace block {chest} container.20 with minecraft:emerald[minecraft:item_name="Probe Gem",minecraft:lore=["For the smoke test."],minecraft:custom_data={rml:{item:"probe_gem"}}] 1' \
       --run 'execute store result score #given script_probe.var if items block {chest} container.* *[minecraft:custom_data~{rml:{item:"probe_gem"}}]' \
       --call script_probe:script_probe/gated \
       --call script_probe:script_probe/side_by_side --call script_probe:script_probe/side_by_side \
@@ -1198,7 +1198,7 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:item_display,limit=1,tag=runtime_probe.use.runtime_probe.map.area.pickup] item.components."!minecraft:food"' \
       --expect 'if data block {chest} Items[{id:"minecraft:written_book",components:{"minecraft:written_book_content":{author:"Probe",pages:[{raw:"The first page."}]}}}]' \
       --expect 'if data block {chest} Items[{id:"minecraft:honey_bottle",components:{"!minecraft:consumable":{},"minecraft:max_stack_size":8}}]' \
-      --expect 'if data block {chest} Items[{components:{"minecraft:custom_data":{rml:{item:"probe_badge",bound:1b}},"minecraft:custom_name":{extra:[{color:"gold",text:"Probe "}]}}}]' \
+      --expect 'if data block {chest} Items[{components:{"minecraft:custom_data":{rml:{item:"probe_badge",bound:1b}},"minecraft:item_name":{extra:[{color:"gold",text:"Probe "}]}}}]' \
       --expect 'if data block {chest} Items[{id:"minecraft:written_book",components:{"minecraft:written_book_content":{author:"Probe",pages:[{raw:{extra:[{text:"A gold ",color:"gold"}]}}]}}}]' \
       --expect 'if data entity @e[type=minecraft:villager,limit=1,nbt={CustomName:{extra:[{text:"Styled ",color:"gold"}]}}] CustomName' \
       --expect 'if score #sys.frames runtime_probe.var matches 0'

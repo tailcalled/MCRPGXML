@@ -252,11 +252,11 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok((
-            UnitKey {
+            self.canon(UnitKey {
                 inst,
                 member,
                 elems,
-            },
+            }),
             by_param,
         ))
     }
@@ -928,7 +928,13 @@ impl<'a> Compiler<'a> {
                 format!("state of type `{}`", self.ck.env.show(&info.ty)),
             )
         })?;
-        Ok(Ir::Score(self.names.state(inst, name), num))
+        // A `static state` has one score for the component type (LANGUAGE.md §5).
+        let at = if info.is_static {
+            crate::expand::static_path(self.ck, comp)
+        } else {
+            inst.clone()
+        };
+        Ok(Ir::Score(self.names.state(&at, name), num))
     }
 
     fn lower_member(&mut self, lx: &Lx<'_>, e: &Expr, base: &Expr, m: &str) -> Result<RVal, Unsup> {

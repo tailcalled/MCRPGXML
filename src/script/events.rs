@@ -18,6 +18,8 @@
 //! Handlers are started, not called: the event doesn't wait for them. A handler that can wait
 //! runs each start as a call of its own (its policy, if any, decides about overlaps).
 
+use std::collections::BTreeSet;
+
 use super::frames;
 use super::ir::{self, Emitter, Ir};
 use super::names::{self, Names};
@@ -188,11 +190,11 @@ impl<'a> Compiler<'a> {
         {
             elems.push(firing);
         }
-        let key = UnitKey {
+        let key = self.canon(UnitKey {
             inst,
             member,
             elems,
-        };
+        });
         let unit = self
             .unit(&key)
             .ok_or_else(|| Unsup::new(at, "this handler"))?;
@@ -452,13 +454,18 @@ impl<'a> Compiler<'a> {
         let mut f = Function::new();
         let mut any = false;
         let names = self.names.clone();
+        let mut seen = BTreeSet::new();
         for p in insts {
             for m in self.ons(&p, "start") {
-                let key = UnitKey {
+                // A `static on start` runs once for its component type.
+                let key = self.canon(UnitKey {
                     inst: p.clone(),
                     member: m,
                     elems: Vec::new(),
-                };
+                });
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
                 if !any {
                     let started = names.global("started");
                     f.comment("`on start`: once per world, when the first player is online.");

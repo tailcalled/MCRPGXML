@@ -831,7 +831,7 @@ pub fn holds_item(predicate: &str) -> String {
     format!("if items entity @s weapon.* {predicate}")
 }
 
-/// An item stack as a command item argument: `minecraft:lantern[minecraft:custom_name="..",
+/// An item stack as a command item argument: `minecraft:lantern[minecraft:item_name="..",
 /// ...]` (the same components as in chunk NBT, written as SNBT).
 pub fn item_argument(item: &ItemStack) -> String {
     let comps = super::chunk::item_components(item);
@@ -1099,7 +1099,7 @@ mod tests {
             .of_component("oswins_lantern");
         assert_eq!(
             item_argument(&lantern),
-            "minecraft:lantern[minecraft:custom_name=\"Oswin's Lantern\",minecraft:lore=[\"Warm.\"],minecraft:custom_data={rml:{item:\"oswins_lantern\"}}]"
+            "minecraft:lantern[minecraft:item_name=\"Oswin's Lantern\",minecraft:lore=[\"Warm.\"],minecraft:custom_data={rml:{item:\"oswins_lantern\"}}]"
         );
     }
 

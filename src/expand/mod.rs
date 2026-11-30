@@ -207,6 +207,27 @@ pub struct StateInit {
     pub name: String,
     pub init: Value,
     pub picks: Vec<Pick>,
+    /// `static state`: one copy per map, held at this path ([`static_path`]); every instance
+    /// carries the same initial value.
+    pub static_at: Option<Path>,
+}
+
+/// Where a component type's `static` members live (LANGUAGE.md §5, "Static members"):
+/// `static/<component>` (`static/<component>#2` for a second component of that name in
+/// another file). `static` is a keyword, so no map is named that and no instance path can
+/// start with it.
+pub fn static_path(ck: &Checked, c: CompId) -> Path {
+    let name = &ck.env.comp(c).name;
+    let before = ck.env.comps[..c.0 as usize]
+        .iter()
+        .filter(|x| x.name == *name && x.origin == crate::check::Origin::User)
+        .count();
+    let seg = if before == 0 {
+        name.clone()
+    } else {
+        format!("{name}#{}", before + 1)
+    };
+    Path(vec!["static".into(), seg])
 }
 
 /// One node of the expanded tree.

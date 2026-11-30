@@ -1147,7 +1147,7 @@ component m() {{
     assert!(
         // std/quests.rml's `reward`: `player.give(item)` once it checked there is a player.
         lines.iter().any(|l| l
-            == "give @s[type=minecraft:player] minecraft:emerald[minecraft:custom_name=\"Gem\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 2"),
+            == "give @s[type=minecraft:player] minecraft:emerald[minecraft:item_name=\"Gem\",minecraft:lore=[\"Shiny.\"],minecraft:custom_data={rml:{item:\"gem\"}}] 2"),
         "{lines:#?}"
     );
     // No step reads inventories: after an inventory change only thrown bound items (the

@@ -52,6 +52,8 @@ mod runtime_tests;
 #[cfg(test)]
 mod sim;
 mod spawners;
+#[cfg(test)]
+mod static_tests;
 mod stmt;
 #[cfg(test)]
 mod tests;
@@ -346,6 +348,20 @@ impl<'a> Compiler<'a> {
         let mut tree = tree::Tree::new(root, layout);
         for (p, b) in &switches.boxes {
             tree.boxes.entry(p.clone()).or_insert(*b);
+        }
+        // Component types with `static` members: their first instance stands in for them.
+        let firsts: Vec<(Path, &'a Instance)> = tree
+            .nodes
+            .values()
+            .filter_map(|n| match &n.kind {
+                Kind::Component { comp, .. } if has_static(ck, *comp) => {
+                    Some((crate::expand::static_path(ck, *comp), *n))
+                }
+                _ => None,
+            })
+            .collect();
+        for (p, n) in firsts {
+            tree.statics.entry(p).or_insert(n);
         }
         Compiler {
             ck,
@@ -699,6 +715,40 @@ impl<'a> Compiler<'a> {
 
     // --- units --------------------------------------------------------------------------------
 
+    /// Whether member `m` of component `comp` is `static` (LANGUAGE.md §5).
+    pub fn is_static_member(&self, comp: CompId, m: &MemberRef) -> bool {
+        let Some(members) = self.members(comp) else {
+            return false;
+        };
+        match m {
+            MemberRef::Fn(name) => members.iter().any(
+                |x| matches!(x, Member::Fn(f) if &f.name.name == name && f.static_kw.is_some()),
+            ),
+            MemberRef::On(ev, n) => members
+                .iter()
+                .filter_map(|x| match x {
+                    Member::On(o) if &o.event.name == ev => Some(o),
+                    _ => None,
+                })
+                .nth(*n)
+                .is_some_and(|o| o.static_kw.is_some()),
+            MemberRef::When(_) => false,
+        }
+    }
+
+    /// `key` with a static member's instance replaced by its component type's
+    /// ([`crate::expand::static_path`]): a static member is one unit per map, whichever
+    /// instance it was reached through.
+    pub fn canon(&self, key: UnitKey) -> UnitKey {
+        match self.comp_of(&key.inst) {
+            Some(c) if self.is_static_member(c, &key.member) => {
+                let at = crate::expand::static_path(self.ck, c);
+                UnitKey { inst: at, ..key }
+            }
+            _ => key,
+        }
+    }
+
     /// The unit for `key`, registering (and queueing) it the first time.
     pub fn unit(&mut self, key: &UnitKey) -> Option<Unit> {
         if let Some(u) = self.units.get(key) {
@@ -847,11 +897,12 @@ impl<'a> Compiler<'a> {
                     .as_ref()
                     .is_some_and(|t| matches!(self.ty(decl.file, t), Ty::Id(_)));
                 if !takes_elem && !build_helper {
-                    self.unit(&UnitKey {
+                    let key = self.canon(UnitKey {
                         inst: inst.clone(),
                         member,
                         elems: Vec::new(),
                     });
+                    self.unit(&key);
                 }
             }
         }
@@ -862,11 +913,18 @@ impl<'a> Compiler<'a> {
         let nodes: Vec<&'a Instance> = self.tree.nodes.values().copied().collect();
         let mut load = Function::new();
         let mut any = false;
+        // A `static state` once per component type (every instance carries it).
+        let mut statics: BTreeSet<(Path, String)> = BTreeSet::new();
         for n in nodes {
             let Kind::Component { comp, .. } = &n.kind else {
                 continue;
             };
             for s in &n.states {
+                if let Some(at) = &s.static_at
+                    && !statics.insert((at.clone(), s.name.clone()))
+                {
+                    continue;
+                }
                 let Some(info) = self.ck.env.comp(*comp).states.get(&s.name) else {
                     continue;
                 };
@@ -882,7 +940,9 @@ impl<'a> Compiler<'a> {
                     );
                     continue;
                 };
-                let h = self.names.state(&n.path, &s.name);
+                let h = self
+                    .names
+                    .state(s.static_at.as_ref().unwrap_or(&n.path), &s.name);
                 if !any {
                     load.comment(
                         "Component state: set on first load only, so /reload keeps the game going.",
@@ -930,5 +990,22 @@ impl<'a> Compiler<'a> {
             lower::RVal::Num(ir) => Ok(ir::coerce(ir, num)),
             _ => Err(Unsup::new(span, format!("the value `{v}`"))),
         }
+    }
+}
+
+/// Whether the user component `c` has any `static` member.
+fn has_static(ck: &Checked, c: CompId) -> bool {
+    let comp = ck.env.comp(c);
+    let Some(item) = comp.item else {
+        return false;
+    };
+    match ck
+        .program
+        .files
+        .get(comp.file.0 as usize)
+        .and_then(|f| f.items.get(item))
+    {
+        Some(Item::Component(ac)) => ac.members.iter().any(|m| m.static_kw().is_some()),
+        _ => false,
     }
 }

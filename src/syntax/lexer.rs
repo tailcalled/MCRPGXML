@@ -50,6 +50,7 @@ pub const SCRIPT_KEYWORDS: &[&str] = &[
     "component",
     "fn",
     "pub",
+    "static",
     "state",
     "let",
     "if",

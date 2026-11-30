@@ -31,6 +31,11 @@ pub struct Tree<'t> {
     /// Buildings' shells (`<building>/shell`): min corner, turn and plan (stairs, doors).
     pub shells: BTreeMap<Path, (BlockPos, Turn, Rc<Plan>)>,
     pub spawn: BlockPos,
+    /// Each component type with `static` members, at its static path
+    /// ([`crate::expand::static_path`]): its first instance (path order), which stands in
+    /// for the type where an instance is needed (its component, the items its scripts give).
+    /// [`Tree::node`] finds these too; they aren't in `nodes`.
+    pub statics: BTreeMap<Path, &'t Instance>,
 }
 
 impl<'t> Tree<'t> {
@@ -46,6 +51,7 @@ impl<'t> Tree<'t> {
             leaves: BTreeMap::new(),
             shells: BTreeMap::new(),
             spawn: layout.spawn,
+            statics: BTreeMap::new(),
         };
         t.index(root, None);
         // Elements scripts spawn (`spawn_near(at, <x/>)`, built under `<instance>/spawn`): their
@@ -105,7 +111,7 @@ impl<'t> Tree<'t> {
     }
 
     pub fn node(&self, p: &Path) -> Option<&'t Instance> {
-        self.nodes.get(p).copied()
+        self.nodes.get(p).or_else(|| self.statics.get(p)).copied()
     }
 
     /// The node a value names (`#id`, a `ref`, `#id.ref`).

@@ -502,9 +502,17 @@ impl Renderer<'_> {
         for s in &n.states {
             indent(out, inner);
             let mut notes = vec!["initial value".to_string()];
+            if let Some(at) = &s.static_at {
+                notes.push(format!("one for every `{}`, at {at}", n.tag));
+            }
             notes.extend(picks(&s.picks));
             notes.push(reactive(&s.init));
-            let _ = writeln!(out, "state {} = {}{}", s.name, s.init, comment(&notes));
+            let kw = if s.static_at.is_some() {
+                "static state"
+            } else {
+                "state"
+            };
+            let _ = writeln!(out, "{kw} {} = {}{}", s.name, s.init, comment(&notes));
         }
         self.children(out, n, &n.children, inner);
     }

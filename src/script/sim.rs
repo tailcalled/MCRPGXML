@@ -240,6 +240,15 @@ impl Sim {
             .copied()
     }
 
+    /// Every score in `obj` whose holder ends with `suffix`, in holder order.
+    pub fn scores_matching(&self, suffix: &str, obj: &str) -> Vec<(String, i32)> {
+        self.scores
+            .iter()
+            .filter(|((h, o), _)| o == obj && h.ends_with(suffix))
+            .map(|((h, _), v)| (h.clone(), *v))
+            .collect()
+    }
+
     pub fn set(&mut self, holder: &str, obj: &str, v: i32) {
         self.scores.insert((holder.to_string(), obj.to_string()), v);
     }

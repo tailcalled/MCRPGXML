@@ -566,8 +566,20 @@ impl<'a> Expander<'a> {
                 }
                 None => self.unknown(e.span),
             },
-            NameRef::State(_, n) => runtime(Residual::State {
-                owner: owner(),
+            // A `static state` lives with the component type, not the instance.
+            NameRef::State(c, n) => runtime(Residual::State {
+                owner: if self
+                    .ck
+                    .env
+                    .comp(*c)
+                    .states
+                    .get(n)
+                    .is_some_and(|s| s.is_static)
+                {
+                    super::static_path(self.ck, *c).to_string()
+                } else {
+                    owner()
+                },
                 name: n.clone(),
             }),
             NameRef::Ref(_, n) => Val::V(Value::Ref(Target::Ref {

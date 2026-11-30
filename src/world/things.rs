@@ -18,8 +18,9 @@ pub struct ItemStack {
     /// Namespaced item id, e.g. `minecraft:diamond`.
     pub id: String,
     pub count: u8,
-    /// Shown instead of the item's normal name.
-    pub custom_name: Option<Vec<Rich>>,
+    /// Its name (`name="..."`), written as `minecraft:item_name`: the item's own name, as
+    /// vanilla items have one (not italic, unlike a name given in an anvil, `name`).
+    pub name: Option<Vec<Rich>>,
     /// Tooltip lines under the name.
     pub lore: Vec<Vec<Rich>>,
     /// The item component this stack is (`oswins_lantern`), if any: its identity, which
@@ -64,7 +65,7 @@ impl ItemStack {
         ItemStack {
             id: super::block::namespaced(id),
             count,
-            custom_name: None,
+            name: None,
             lore: Vec::new(),
             component: None,
             rarity: None,
@@ -90,7 +91,7 @@ impl ItemStack {
     }
 
     pub fn named_rich(mut self, name: Vec<Rich>) -> Self {
-        self.custom_name = Some(name);
+        self.name = Some(name);
         self
     }
 
@@ -105,7 +106,7 @@ impl ItemStack {
 
     /// Its name without styles, if it has one.
     pub fn name_plain(&self) -> Option<String> {
-        self.custom_name.as_deref().map(crate::syntax::rich::plain)
+        self.name.as_deref().map(crate::syntax::rich::plain)
     }
 }
 

@@ -1784,3 +1784,87 @@ fn styled_text_is_a_text_element_checked_like_markup() {
     fn f() { party.say(<text><gold>"[{n}]"</gold>" "<hover text={<text><i>"more"</i></text>}><b>"Done"</b></hover>" 1 < 2"</text>); party.say("a <b> c"); command("say <not markup>"); } }"#,
     );
 }
+
+#[test]
+fn static_members_belong_to_the_type_and_cant_read_an_instance() {
+    // Static members read other static members, `T.all` and anything global; others call
+    // them freely.
+    no_errors(
+        r#"component note(n: int = 1) {
+    <record/>
+    static state count: int = 0;
+    pub state read: bool = false;
+    pub static let twice: int = count * 2;
+    static on join(first: bool) { if first { tally(); } }
+    pub static fn tally() { count = 0; for x in note.all { if x.read { count += 1; } } }
+    pub static exclusive fn slow() { wait 1s; tally(); }
+    fn mark() { read = true; tally(); count += n; }
+}
+component m() { <map title="m"><area><note/></area></map> }"#,
+    );
+    let cases: [(&str, &[&str]); 8] = [
+        (
+            "static fn f() { let x = n; }",
+            &[
+                "`static fn f` can't read `n`, a param of each `note`",
+                "static here",
+                "drop `static`",
+            ],
+        ),
+        (
+            "static on join(first: bool) { read = true; }",
+            &["`static on join` can't read `read`, state of each `note`"],
+        ),
+        (
+            "static fn f() { mark(); }",
+            &["`static fn f` can't read `mark`, a function of each `note`"],
+        ),
+        (
+            "static fn f() { party.say(\"{label}\"); }",
+            &["can't read `label`, a `let` of each `note`"],
+        ),
+        (
+            "static fn f() { let x = item; }",
+            &["`static fn f` can't read `item`, a ref of each `note`"],
+        ),
+        (
+            "static fn f() { let x = here; }",
+            &["can't read `here`: it belongs to the type `note`"],
+        ),
+        (
+            "static state s: int = n;",
+            &["`static state s` can't read `n`, a param of each `note`"],
+        ),
+        (
+            "static fn f() { emit rung; }",
+            &["`static fn f` can't `emit`"],
+        ),
+    ];
+    for (body, needles) in cases {
+        one_error(
+            &format!(
+                r#"component note(n: int = 1) {{
+    <record><entity:armor_stand ref="item"/></record>
+    pub state read: bool = false;
+    let label: text = "x";
+    fn mark() {{ read = true; }}
+    {body}
+}}
+component m() {{ <map title="m"><area><note/></area></map> }}"#
+            ),
+            needles,
+        );
+    }
+}
+
+#[test]
+fn static_goes_on_functions_handlers_state_and_lets_only() {
+    let c =
+        check_src(r#"component m() { <map title="m"/> state x: bool = false; static when x { } }"#);
+    let errs = errors(&c);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("`fn`, `on`, `state` or `let` after `static`")),
+        "{errs:?}"
+    );
+}
