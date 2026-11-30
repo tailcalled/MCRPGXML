@@ -75,6 +75,11 @@ it came from. Remove items when they're done (the commit message says so).
   and writes a top-down PNG of all footprints with the overlap in red, giving its path. Terrain
   follows automatically (edges along each leg's outer side, a ridge or scenery between parallel
   legs). Do it together with asymmetric widths.
+  **`align="left|nearest|right"`** (user, 2026-11-30): instead of `dir`/`angle`, turn until the
+  road lines up with the block grid (N/E/S/W): `nearest` to the closest axis, `left`/`right` to
+  the next axis that way; already aligned, it does nothing (a deliberate 90° is `dir`). Writing
+  `align` together with `dir` or `angle` is a checker error. Use: straighten the road before a
+  village so grid-snapped buildings sit flush.
 - **Areas are symmetric around the road** (user: Emberwick has lots of empty space to the left):
   `route.rs` sets `half = max(left depth, right depth)` for both sides, so the village's ~70-block
   depth on one side gives the other side 70 blocks too. Give the two sides independent widths;
