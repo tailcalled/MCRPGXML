@@ -227,17 +227,15 @@ it came from. Remove items when they're done (the commit message says so).
   never crosses water and the wisp trail's islet is a small hill. A marsh is wet round its road
   (crossed on a boardwalk, road style kind 3, or short causeways between pools); an islet keeps a
   ring of shallow water a few blocks wide. After road styles. Maps shouldn't become boring.
-- **Lighting a shrine must be obvious** (user: the soul-lantern → lantern change is barely
-  noticeable, the lanterns are out of sight): braziers or campfires round the plaza going from cold
-  to lit, light, a flame burst. **The gloom lifting must be seen:** the murk tangles are before the
-  shrine, so a player hurrying on misses them. Put them around and beyond the shrine, in view
-  after lighting, and add a visible wave (particles spreading out from the shrine).
-- **A debug build** (proposed): `rmlc build --debug` adds a debug book: teleport to each area and key
-  spot (lamp room, hall, shrines), show quest steps and state, force events (wake the Warden, drain
-  the hall). Play-testing then doesn't need climbing towers in creative mode.
-- **The economy** (user: you can't afford food once you've bought sword and shield; Nell's
-  glowcap trades need backtracking): a few emeralds in chests along the road, small emerald
-  rewards (each lit wayshrine, Hesper's lens quest), Nell's bread cheap (about 3 for 1 emerald).
-- The tavern's own innkeeper (`std/rooms.rml` `common_room`, `keeper`) can't be given trades
-  from a use of `<tavern>`, so the food seller is a second villager, Nell (play-test fix,
-  2026-11-29). For the structures work: let `<tavern>` pass a keeper in (or `keeper={false}`).
+- **Emeralds past Emberwick have nowhere to go** (lamplighter content, 2026-12-01): the road's
+  chests, each relit shrine and Hesper's lens pay a few emeralds, but the only traders are in
+  Emberwick, so spending them means walking back. A design question for the user: a trader
+  further on (a peddler at the Mirefen's or the Underdelve's shrine; Hesper is a witch, which
+  can't trade), or let the later emeralds go. The numbers are in
+  `tests/expand_examples.rs` (`lamplighter_economy_adds_up`).
+- **A wave of particles is written out burst by burst** (lamplighter content, 2026-12-01):
+  `particles(at, id, count:, spread:)` takes a constant spread and fills a cube round the
+  spot, so the wayshrine's spreading wave is five bursts of growing spread with waits between.
+  A ring or disc shape (`particles(lamp, "end_rod", ring: 12)`) or a runtime spread would say
+  it directly; `particle` itself has no ring shape, so a ring is many commands (a function per
+  radius) or a spread with `count: 0` per point.

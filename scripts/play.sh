@@ -4,9 +4,10 @@
 # Type "stop" (or press Ctrl+C) to quit; rerun the script after changing the sources (the play
 # world is rebuilt every time, so nothing you do in it is kept).
 #
-# Usage: scripts/play.sh [MAP] [--creative]
+# Usage: scripts/play.sh [MAP] [--creative] [--debug]
 #   MAP          root .rml file (default: examples/tiny/map.rml)
 #   --creative   play in creative mode with peaceful difficulty, to fly around and inspect
+#   --debug      build with the debug book (teleports, events, state; docs/SCRIPT.md "Debug build")
 # Env:   SEED (default 42), JAVA (default: the launcher's bundled Java 25), PORT (default 25565).
 #
 # Needs server/server.jar and server/eula.txt (eula=true), both provided by the user by hand.
@@ -23,9 +24,11 @@ BUILD_OUT="$ROOT/out/play/$LEVEL"
 
 MAP="examples/tiny/map.rml"
 CREATIVE=false
+DEBUG=
 for arg in "$@"; do
     case "$arg" in
         --creative) CREATIVE=true ;;
+        --debug) DEBUG=--debug ;;
         -*) echo "unknown option: $arg" >&2; exit 2 ;;
         *) MAP="$arg" ;;
     esac
@@ -48,7 +51,7 @@ flock -n 9 || fail "another play session is running; stop it first"
 echo "== build $MAP (seed $SEED)"
 rm -rf "$BUILD_OUT"
 mkdir -p "$(dirname "$BUILD_OUT")"
-(cd "$ROOT" && cargo run -q --offline -- build "$MAP" --out "$BUILD_OUT" --seed "$SEED" >/dev/null)
+(cd "$ROOT" && cargo run -q --offline -- build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
 
 echo "== copy world to server/$LEVEL"
 rm -rf "${SERVER:?}/$LEVEL"

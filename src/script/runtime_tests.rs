@@ -17,7 +17,14 @@ fn build_with(src: &str, choices: Choices) -> Compiled {
     );
     let r = match choices {
         Choices::Chat => compile(&checked, 0),
-        Choices::Dialog => compile_opts(&checked, 0, &Options { choices }),
+        Choices::Dialog => compile_opts(
+            &checked,
+            0,
+            &Options {
+                choices,
+                ..Options::default()
+            },
+        ),
     };
     match r {
         Ok(c) => c,

@@ -149,14 +149,29 @@ component lamp_column(height: int = 3~5, lit: bool = false) -> Prop {
     }
 }
 
-// A wayshrine: a paved plinth with a lamp column and a bench. Using Oswin's lantern on the column
-// lights it, sets the party's respawn point, and emits `lit`.
+// A brazier: a fire pit on the paving, cold ash while `lit` is false. Lit, it burns as a
+// signal fire, its smoke a column that shows from far down the road. (One block high, so a
+// player can still step onto it where a shrine's corner meets a tunnel wall.)
+component brazier(lit: bool = false) -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, if lit { "campfire[lit=true,signal_fire=true]" }
+            else { "campfire[lit=false,signal_fire=false]" });
+    }
+}
+
+// A wayshrine: a paved plinth with a lamp column, braziers round its edge and a bench. Using
+// Oswin's lantern on the column lights it (and the braziers), sets the party's respawn point,
+// gives each player a little money for the road, and emits `lit`.
 component wayshrine(lit: bool = false) {
-    <plaza size={7x7} surface={palette.stone} shape="round">
+    <plaza size={9x9} surface={palette.stone} shape="round">
         // `on:use` binds the element's `use` event to a function in this component's script.
         <lamp_column ref="lamp" at="center" height={5} lit={burning} on:use={try_light}/>
+        // The braziers follow `burning` like the lamp: cold campfires until the shrine is lit.
+        {% for i in 0..4 %}
+            <brazier at="corner" lit={burning}/>
+        {% endfor %}
         <bench at="edge" facing="center"/>
-        {% for i in 0..2~4 %}
+        {% for i in 0..1~2 %}
             <flower_pot at="edge"/>
         {% endfor %}
     </plaza>
@@ -177,14 +192,33 @@ component wayshrine(lit: bool = false) {
     }
 
     // Lights the shrine (`try_light` checks the player brought the flame first). The lamp's
-    // blocks swap from the soul lantern to the lit one as `burning` changes.
+    // and the braziers' blocks swap to their lit look as `burning` changes; a burst of flame
+    // and a wave of light spreading out from the shrine show the gloom lifting.
     pub fn kindle() {
         burning = true;
-        sound(lamp, "block.fire.ambient");
-        particles(lamp, "flame", count: 40, spread: 1.5);
-        wait 1s;
+        sound(lamp, "item.firecharge.use", volume: 2.0);
+        sound(lamp, "block.fire.ambient", volume: 2.0);
+        particles(lamp, "flame", count: 120, spread: 1.5);
+        particles(lamp, "lava", count: 24, spread: 1.0);
+        wait 10t;
+        sound(lamp, "block.beacon.activate", volume: 4.0);
+        // The wave: bursts of light, each wider than the last (a particle burst's `spread`
+        // is a constant, so each one is written out).
+        particles(lamp, "end_rod", count: 80, spread: 3.0);
+        wait 4t;
+        particles(lamp, "end_rod", count: 160, spread: 6.0);
+        wait 4t;
+        // The gloom lifts as the wave goes out (whoever placed the shrine handles `lit`).
+        emit lit;             // an explicit emit always leaves the component
+        particles(lamp, "end_rod", count: 300, spread: 10.0);
+        particles(lamp, "glow", count: 120, spread: 10.0);
+        wait 4t;
+        particles(lamp, "end_rod", count: 500, spread: 16.0);
+        wait 4t;
+        particles(lamp, "end_rod", count: 700, spread: 24.0);
         party.checkpoint(here);   // every player respawns here from now on
-        emit lit;                 // an explicit emit always leaves the component
+        party.give(emerald, 2);   // the road pays its lamplighters
+        party.say("The shrine burns again. You find a little coin left as an offering.");
     }
 }
 

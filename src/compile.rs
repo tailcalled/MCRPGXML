@@ -55,6 +55,8 @@ pub struct BuildReport {
     pub swaps: Vec<crate::swaps::SwapReport>,
     /// The first sign that follows the state (the smoke test's `{sign}`).
     pub sign: Option<BlockPos>,
+    /// The debug book's lines (`--debug`; the smoke test's `{debug:...}`).
+    pub debug: Vec<crate::script::DebugEntry>,
 }
 
 /// A building or village, for `rmlc render`'s close-ups.
@@ -188,6 +190,7 @@ impl BuildReport {
                 .signs
                 .iter()
                 .find_map(|s| r.signs.get(&s.path).copied()),
+            debug: script.debug.clone(),
         }
     }
 
@@ -315,6 +318,23 @@ impl BuildReport {
                 hi.y - lo.y,
                 hi.z - lo.z
             );
+        }
+        // `DEBUG_<i>`: a line of the debug book (`--debug`): its label, the function it runs
+        // and where a teleport goes, for the smoke test's `{debug:<label>}` and
+        // `{debugat:<label>}`.
+        if !self.debug.is_empty() {
+            let _ = writeln!(s, "DEBUGS={}", self.debug.len());
+        }
+        for (i, e) in self.debug.iter().enumerate() {
+            text(&mut s, &format!("DEBUG_{i}"), &e.label);
+            text(&mut s, &format!("DEBUG_{i}_FN"), &e.function.to_string());
+            if let Some(p) = e.at {
+                text(
+                    &mut s,
+                    &format!("DEBUG_{i}_AT"),
+                    &crate::version::commands::pos(p),
+                );
+            }
         }
         // `SWAP_<i>`: a reactive unit's path, the first position it changes and that block in
         // each result, for the smoke test's `{swap:<path suffix>}`.
@@ -457,6 +477,8 @@ pub enum Choices {
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     pub choices: Choices,
+    /// `rmlc build --debug`: add the debug book (docs/SCRIPT.md, "Debug build").
+    pub debug: bool,
 }
 
 /// [`compile`] with options.
@@ -560,8 +582,7 @@ fn compile_on(
         .bags
         .clone()
         .unwrap_or_else(|| crate::expand::Bags::new(checked, seed));
-    let script =
-        crate::script::compile(checked, &root, &layout, &switches, &ns, opts.choices, bags);
+    let script = crate::script::compile(checked, &root, &layout, &switches, &ns, opts, bags);
     diags.extend(script.diagnostics.iter().cloned());
     let r = realize::realize_with(
         &layout,
@@ -667,7 +688,7 @@ pub fn write(compiled: &Compiled, out: &std::path::Path) -> Result<(), Box<dyn s
 
 /// A readable name for an area from its tree path: the component that made it
 /// (`.../emberwick/area` is "emberwick"), without sibling numbers.
-fn area_label(path: &str) -> String {
+pub(crate) fn area_label(path: &str) -> String {
     let segs: Vec<&str> = path.split('/').collect();
     // Landforms around an area (`mirefen/marsh/area`) aren't its name.
     const WRAPPERS: [&str; 5] = ["hill", "mountain", "marsh", "shore", "sea_stack"];

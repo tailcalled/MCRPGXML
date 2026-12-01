@@ -300,13 +300,16 @@ component smithy(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] = []
 }
 
 // A tavern with a sign: the common room (counter, tables) and kitchen (`kitchen`) below,
-// three bedrooms above (the first is `bedroom`).
+// three bedrooms above (the first is `bedroom`). Its `keeper` stands behind the counter: a
+// plain innkeeper unless you give your own (`<nell slot="keeper"/>`) or none (`keeper={[]}`);
+// the keeper is one of the `residents`.
 component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 | 13x11,
+                 keeper: [Entity] = [<villager name="Innkeeper" profession="butcher" ai={false}/>],
                  children: [Prop | Entity] = [], kitchen: [Prop | Entity] = [],
                  bedroom: [Prop | Entity] = []) {
     <building size={size} sign={name}>
         <floor>
-            <common_room door="street" weight={3}>
+            <common_room door="street" weight={3} keeper={keeper}>
                 {% for i in 1..residents %}
                     <villager ai={false}/>
                 {% endfor %}

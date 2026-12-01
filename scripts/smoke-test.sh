@@ -23,6 +23,10 @@
 # `{swap:SUFFIX:R}` that block in its look R, e.g. 'if block {swap:lamp_post} {swap:lamp_post:1}',
 # and `{swaplook:SUFFIX:R}` a condition that every block the unit changes shows look R (block
 # states included), e.g. --expect '{swaplook:hall_floor:1}' (checked in parts of 64 blocks).
+# With --debug the map is built with its debug book (`rmlc build --debug`), and `{debug:LABEL}`
+# is the function of the book's line LABEL, `{debugat:LABEL}` where its teleport goes, e.g.
+#   --run 'execute as @e[tag=probe] run function {debug:fen_shrine}'
+#   --expect 'positioned {debugat:fen_shrine} if entity @e[tag=probe,distance=..1]'
 # The tiny map's check (light() sets the state and completes the quest step):
 #   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
 #       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
@@ -31,7 +35,7 @@
 # The server runs in a scratch directory (a copy of nothing from the repo except the generated
 # world); `server/` only provides server.jar, eula.txt and the bundler's library cache.
 #
-# Usage: scripts/smoke-test.sh [--map FILE [--use] [--call ID | --run CMD]... [--expect COND]...]
+# Usage: scripts/smoke-test.sh [--map FILE [--debug] [--use] [--call ID | --run CMD]... [--expect COND]...]
 # Env:   SEED (default 42)
 #        CHOICES    passed to `rmlc build --choices` (`chat`, the default, or `dialog`)
 #        TIMEOUT    hang guard in seconds for each wait (default 300; a wait that times out
@@ -49,6 +53,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MAP=
+DEBUG=
 USE=
 CALLS=()
 EXPECTS=()
@@ -56,14 +61,15 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --map) MAP="$(realpath "$2")"; shift 2 ;;
         --use) USE=1; shift ;;
+        --debug) DEBUG=--debug; shift ;;
         --call) CALLS+=("function $2"); shift 2 ;;
         --run) CALLS+=("$2"); shift 2 ;;
         --expect) EXPECTS+=("$2"); shift 2 ;;
-        *) echo "usage: $0 [--map FILE [--use] [--call ID | --run CMD]... [--expect COND]...]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--map FILE [--debug] [--use] [--call ID | --run CMD]... [--expect COND]...]" >&2; exit 2 ;;
     esac
 done
-if [[ -z "$MAP" && ( -n "$USE" || ${#CALLS[@]} -gt 0 || ${#EXPECTS[@]} -gt 0 ) ]]; then
-    echo "--use, --call, --run and --expect need --map" >&2; exit 2
+if [[ -z "$MAP" && ( -n "$USE" || -n "$DEBUG" || ${#CALLS[@]} -gt 0 || ${#EXPECTS[@]} -gt 0 ) ]]; then
+    echo "--debug, --use, --call, --run and --expect need --map" >&2; exit 2
 fi
 SEED="${SEED:-42}"
 TIMEOUT="${TIMEOUT:-300}"
@@ -86,6 +92,20 @@ at_chest() {
     # `{sign}`: the first sign that follows the state (a building's `sign` re-applied).
     if [[ "$t" == *"{sign}"* && -z "${SIGN:-}" ]]; then fail "{sign} used, but the map has no sign that follows the state"; fi
     t="${t//\{sign\}/${SIGN:-}}"
+    # `{debug:LABEL}`, `{debugat:LABEL}`: a line of the debug book (`--debug`): its function, and
+    # where its teleport goes.
+    while [[ "$t" =~ \{debug(at)?:([^}]+)\} ]]; do
+        local whole="${BASH_REMATCH[0]}" at="${BASH_REMATCH[1]}" label="${BASH_REMATCH[2]}" k found=
+        for ((k = 0; k < ${DEBUGS:-0}; k++)); do
+            local lv="DEBUG_$k"
+            if [[ "${!lv}" == "$label" ]]; then found=$k; break; fi
+        done
+        [[ -n "$found" ]] || fail "$whole used, but the debug book has no line $label (build with --debug)"
+        local key="DEBUG_${found}_FN"
+        if [[ -n "$at" ]]; then key="DEBUG_${found}_AT"; fi
+        [[ -n "${!key:-}" ]] || fail "$whole: the line $label has no teleport"
+        t="${t//"$whole"/${!key}}"
+    done
     while [[ "$t" =~ \{box:([A-Za-z0-9_]+)\} ]]; do
         local id="${BASH_REMATCH[1]}" var="BOX_${BASH_REMATCH[1]}"
         [[ -n "${!var:-}" ]] || fail "{box:$id} used, but the build report has no element with id=\"$id\""
@@ -145,7 +165,7 @@ echo "== build and generate (seed $SEED)"
 (cd "$ROOT" && cargo build --offline -q)
 RMLC="$ROOT/target/debug/rmlc"
 if [[ -n "$MAP" ]]; then
-    generate() { "$RMLC" build "$MAP" --out "$1" --seed "$SEED" --choices "${CHOICES:-chat}"; }
+    generate() { "$RMLC" build "$MAP" --out "$1" --seed "$SEED" --choices "${CHOICES:-chat}" $DEBUG; }
 else
     generate() { "$RMLC" demo-world --out "$1" --seed "$SEED"; }
 fi

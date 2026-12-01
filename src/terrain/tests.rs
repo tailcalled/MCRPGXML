@@ -590,7 +590,7 @@ fn cave_road_slopes(o: &Out) {
         "the road inside keeps within {} half blocks",
         hi - lo
     );
-    for end in ["/hall_floor", "/wayshrine"] {
+    for end in ["/hall_floor", "/delve_shrine"] {
         let (_, g) = s
             .sites
             .iter()

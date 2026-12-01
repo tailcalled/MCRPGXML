@@ -278,3 +278,104 @@ fn out_and_outline_cover_the_whole_tree_and_their_paths_work() {
     assert!(short.lines().count() < nodes, "{short}");
     assert!(short.contains(" --outline\n"), "{short}");
 }
+
+/// The lamplighter's economy, for one player (chests are shared, so a party splits what they
+/// hold; quest and shrine rewards are given to each player):
+///
+/// | Where | Emeralds |
+/// |---|---|
+/// | Emberwick: Biscuit's reward (each), Oswin's chest | 3 + 2 = 5 |
+/// | Bram: iron sword, shield | -2, -1 |
+/// | Nell: bread, 3 for 1 emerald | 2 left: 6 bread (on top of the 6 in Oswin's chest) |
+/// | Along the road: the cart, the sunken cache, the tunnel mouth, the shipwreck | +1 each |
+/// | Lit wayshrines (Mirefen, Underdelve; each player), Hesper's lens (each) | +2 each |
+///
+/// Nothing in Emberwick costs glowcaps (they grow in the Mirefen, past it), so no trade
+/// needs walking back.
+#[test]
+fn lamplighter_economy_adds_up() {
+    use rml::expand::{Instance, Value};
+    let checked = check_path(&example("examples/lamplighter/map.rml"));
+    let exp = expand_map(&checked, 0);
+    let root = exp.root.as_ref().expect("root");
+    let is = |n: &Instance, id: &str| matches!(&n.kind, Kind::Vanilla { id: i, .. } if i == id);
+    let count = |n: &Instance| match n.attr("count").map(|a| &a.value) {
+        Some(Value::Int(c)) => *c,
+        _ => 1,
+    };
+    let comp =
+        |n: &Instance, name: &str| matches!(&n.kind, Kind::Component { name: c, .. } if c == name);
+    // Emeralds inside nodes of one kind under `under`.
+    let emeralds_in = |under: &Instance, holder: &dyn Fn(&Instance) -> bool| -> i32 {
+        under
+            .walk()
+            .into_iter()
+            .filter(|h| holder(h))
+            .flat_map(|h| h.walk())
+            .filter(|e| is(e, "emerald"))
+            .map(count)
+            .sum()
+    };
+    let nodes = root.walk();
+    let emberwick = nodes
+        .iter()
+        .find(|n| comp(n, "emberwick"))
+        .expect("emberwick");
+    let chest = |n: &Instance| is(n, "chest");
+    let reward_each = |n: &Instance| {
+        comp(n, "reward")
+            && matches!(n.attr("share").map(|a| a.value.to_string()).as_deref(), Some(s) if s.contains("each"))
+    };
+    let income = emeralds_in(emberwick, &chest) + emeralds_in(emberwick, &reward_each);
+    assert_eq!(income, 5);
+
+    // The trades: (villager, cost item, cost, result item, result count).
+    let mut trades = Vec::new();
+    for v in emberwick.walk().into_iter().filter(|n| is(n, "villager")) {
+        let name = v
+            .attr("name")
+            .map(|a| a.value.to_string())
+            .unwrap_or_default();
+        for t in v
+            .children
+            .iter()
+            .filter(|t| t.kind == Kind::Native("trade".into()))
+        {
+            let slot = |s: &str| t.children.iter().find(|c| c.slot.as_deref() == Some(s));
+            let (Some(c), Some(r)) = (slot("cost"), slot("result")) else {
+                continue;
+            };
+            let id = |n: &Instance| match &n.kind {
+                Kind::Vanilla { id, .. } => id.clone(),
+                Kind::Component { name, .. } => name.clone(),
+                _ => String::new(),
+            };
+            trades.push((name.clone(), id(c), count(c), id(r), count(r)));
+        }
+    }
+    let price = |item: &str| {
+        trades
+            .iter()
+            .find(|t| t.3 == item && t.1 == "emerald")
+            .unwrap_or_else(|| panic!("nobody sells {item}: {trades:?}"))
+    };
+    let (sword, shield, bread) = (price("iron_sword"), price("shield"), price("bread"));
+    assert!(bread.0.contains("Nell"), "{bread:?}");
+    assert_eq!(bread.4 / bread.2, 3, "about 3 bread for an emerald");
+    let left = income - sword.2 - shield.2;
+    assert!(
+        left * bread.4 / bread.2 >= 6,
+        "sword and shield leave {left} emeralds for food"
+    );
+    assert!(
+        trades.iter().all(|t| t.1 != "glowcap"),
+        "glowcaps grow past Emberwick: {trades:?}"
+    );
+
+    // A few emeralds lie along the road after Emberwick (in chests), and each relit shrine
+    // and Hesper's lens pay a little.
+    let all_chests = emeralds_in(root, &chest) - emeralds_in(emberwick, &chest);
+    assert_eq!(all_chests, 4);
+    let lens = nodes.iter().find(|n| comp(n, "hesper")).expect("hesper");
+    assert_eq!(emeralds_in(lens, &reward_each), 2);
+}

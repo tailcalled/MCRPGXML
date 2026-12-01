@@ -887,15 +887,16 @@ fn lamplighter_biscuit_appears_once_pip_asks() {
         .flat_map(|(_, ch)| ch.entities().iter())
         .find(|e| e.name_plain().as_deref() == Some("Bram"))
         .expect("Bram");
-    assert_eq!(bram.offers.len(), 4);
-    // Food for the road: Bram and the tavern's cook sell it.
+    // The sword and the shield.
+    assert_eq!(bram.offers.len(), 2);
+    // Food for the road: the Last Wick's keeper sells it (bread and fish).
     let nell = c
         .world
         .chunks()
         .flat_map(|(_, ch)| ch.entities().iter())
         .find(|e| e.name_plain().as_deref() == Some("Nell"))
         .expect("Nell");
-    assert_eq!(nell.offers.len(), 3);
+    assert_eq!(nell.offers.len(), 2);
     assert!(
         c.report
             .handlers
@@ -934,12 +935,27 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
     // Every wayshrine's lamp: a soul lantern until lit.
     for shrine in [
         "village_square/group/wayshrine/plaza/group/lamp",
-        "mirefen/marsh/area/wayshrine/plaza/group/lamp",
-        "underdelve/area/wayshrine/plaza/group/lamp",
+        "mirefen/marsh/area/fen_shrine/plaza/group/lamp",
+        "underdelve/area/delve_shrine/plaza/group/lamp",
     ] {
         let l = looks(shrine);
         assert_eq!(l[0], "minecraft:soul_lantern", "{shrine}");
         assert_ne!(l[1], "minecraft:soul_lantern", "{shrine}");
+        // Its four braziers: cold campfires until lit, then signal fires.
+        let plaza = shrine.trim_end_matches("lamp");
+        for i in 0..4 {
+            let b = swap(&format!("{plaza}i={i}/brazier"));
+            let fire = |r: usize| b.results[r][0].state.properties().to_vec();
+            let has = |r: usize, k: &str, v: &str| fire(r).iter().any(|(a, b)| a == k && b == v);
+            assert!(
+                has(0, "lit", "false") && has(0, "signal_fire", "false"),
+                "{plaza} {i}"
+            );
+            assert!(
+                has(1, "lit", "true") && has(1, "signal_fire", "true"),
+                "{plaza} {i}"
+            );
+        }
     }
     // The beacon's fire, and the hall's water and its grate going.
     assert_eq!(swap("beacon/beacon_lamp").positions.len(), 2);
@@ -1067,7 +1083,7 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
     let mut s = loaded(&c);
     s.log.clear();
     s.call(
-        "last_lamplighter:last_lamplighter/map/mirefen/marsh/area/wayshrine/kindle",
+        "last_lamplighter:last_lamplighter/map/mirefen/marsh/area/fen_shrine/kindle",
         None,
     );
     s.run_ticks(40);
@@ -1082,7 +1098,7 @@ fn lamplighter_shrines_gloom_hall_and_beacon_swap_their_blocks() {
             .map(|p| super::reactive::template_id(&names, sw, sw.result_of[v], p).to_string())
             .collect()
     };
-    let lamp = changed_to(swap("mirefen/marsh/area/wayshrine/plaza/group/lamp"));
+    let lamp = changed_to(swap("mirefen/marsh/area/fen_shrine/plaza/group/lamp"));
     assert!(lamp.iter().all(|i| done.contains(i)), "{done:?}");
     for t in &tangles {
         for id in changed_to(t) {

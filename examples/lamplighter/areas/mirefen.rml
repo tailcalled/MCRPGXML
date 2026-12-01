@@ -37,11 +37,6 @@ component mirefen() {
             <glowcap_patch side={"left" | "right"}/>
         {% endfor %}
 
-        // Cobwebs and dead reeds by the boardwalk; flowers once the gloom lifts.
-        {% for i in 0..4~6 %}
-            <murk_tangle side={"left" | "right"}/>
-        {% endfor %}
-
         <ruined_chapel id="mire_chapel" side="left" style={ruined}>
             <murk_shade count={3} respawn={45s}/>
             // An item on the ground needs a <pickup>; the altar marks `altar`.
@@ -54,7 +49,17 @@ component mirefen() {
             </pickup>
         </ruined_chapel>
 
-        <wayshrine on:lit={cleanse}/>
+        // Cobwebs and dead reeds round the shrine and on past it, where a player who has just
+        // lit it sees them: flowers once the gloom lifts.
+        {% for i in 0..2 %}
+            <murk_tangle side={"left" | "right"}/>
+        {% endfor %}
+
+        <wayshrine id="fen_shrine" on:lit={cleanse}/>
+
+        {% for i in 0..4~5 %}
+            <murk_tangle side={"left" | "right"}/>
+        {% endfor %}
     </area>
     </marsh>
 
@@ -75,6 +80,7 @@ component sunken_cache() {
         <chest loot="marsh_trinkets">
             <lamp_oil count={2}/>
             <cooked_cod count={2}/>
+            <emerald/>
         </chest>
         {% for i in 0..2 %}<dead_bush/>{% endfor %}
     </islet>
@@ -112,6 +118,7 @@ component hesper() {
             <step ref="hand_in">"Give them to Hesper."</step>
             <reward share="each">
                 <fen_glass/>
+                <emerald count={2}/>
             </reward>
         </quest>
     </witch>
