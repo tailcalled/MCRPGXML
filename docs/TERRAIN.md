@@ -132,6 +132,24 @@ v7 (the user's review of v6, the "Terrain v7" items):
   which faded toward the road's level and so raised every lower column within 36 blocks of
   the mouth to it (a level shelf of land at y 65 over the low shore, and another north of
   the mouth). It now fades toward the land as it is. Test `no_flats_at_mouths`.
+- **No wall where the far terrain rises** (play-test of v7: seed 42, north of the road in the
+  Mirefen, a long, straight, bare stone cliff; seed 0 has one along z ≈ -10, x 239 to 355).
+  Not the near/far seam itself: there near and far agree (the hills and mountains start at
+  the near land's level and rise from it). It was the **marsh's spread**: a marsh round a
+  whole area levels the land 22 blocks (plus a wobble) beyond its area, which reaches 30 to
+  40 blocks past the seam, and its edge eased back into the land in a fixed 10 blocks (16 for
+  its background target), whatever stood there. Behind the Mirefen the forest hills stand 20
+  above the marsh by then: a bank 2 to 3 blocks per block, as long as the marsh's straight
+  side. Now a blend toward a level eases over a width that grows with the climb
+  (`shape::ease_width`: 3 blocks per block of difference, at least the old width, at most
+  60), so the hills rise out of the marsh in a long foot slope. Test
+  `the_far_terrain_rises_from_the_seam_without_walls`: from 6 blocks inside the seam to 12
+  past it (mountains, which steepen toward their crests past their foot, as v6 meant) or 40
+  past it (forest hills, the sea floor), no stretch of more than 20 columns climbs more than
+  8 blocks in 6 outward, on the lamplighter and the landforms at seeds 0 and 42. Longest
+  such stretch, lamplighter seed 0: 925 columns → 0; seed 42: 0; landforms: 18 and 7 (a
+  river valley's head and the end cap at the route's start). Renders: `out/terrain-seam/`
+  (`before/` and `after/`; `look0_*` in `seed0/`, `seed42/` and `mountain/`).
 
 Underground (the first local 3D pass): an `<area underground>` runs its road through a **tunnel
 inside a mountain**, with carved rooms for what stands along it and side passages to the areas
@@ -258,7 +276,9 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    swells gently toward the
    middle and rolls a little (not a table), peaks a concave one, pillars a broken superellipse
    outline with mostly sheer faces, ledges and a crumbling rim,
-   ridges a crest line, basins an oval bowl with a rim, wetlands pools from noise. Outlines are
+   ridges a crest line, basins an oval bowl with a rim, wetlands pools from noise (a marsh's
+   edge eases into the land over a width that grows with how far the land stands above it,
+   `shape::ease_width`, v7). Outlines are
    rounded and wobble by a low-frequency noise keyed by the landform's path.
 6. **Detail**: "eroded" noise (octaves damped by the slope of the octaves before them, which
    looks like valleys and ridges shaped by water; no simulation), scaled by the area's
