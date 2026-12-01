@@ -532,6 +532,49 @@ fn spawn_near_makes_an_elements_mobs_where_an_entity_is() {
     assert_eq!(seen, Some(2), "the spawned element's handlers run");
 }
 
+/// Mobs `spawn_near` made under a reactive `{% if %}` go when it turns false (the Foreman's and
+/// the Warden's shades once the gloom lifts); those in unloaded chunks then go as they load.
+#[test]
+fn spawn_near_mobs_in_a_reactive_if_go_when_it_turns_false() {
+    let c = build(
+        &(map(
+            "state dark: bool = true;
+    pub fn more() { spawn_near(z, <shades dark={dark}/>); }
+    pub fn dawn() { dark = false; }
+    pub fn dusk() { dark = true; }",
+            "<zombie ref=\"z\" name=\"Z\" ai={false}/>",
+        ) + "component shades(dark: bool) {
+    {% if dark %}<husk name=\"Shade\"/>{% else %}<zombie name=\"Bunny\"/>{% endif %}
+}
+"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let alive = |s: &Sim, name: &str| {
+        (0..s.entities.len())
+            .filter(|&e| s.entities[e].1 && s.kinds[e].1.contains(&format!("\"{name}\"")))
+            .collect::<Vec<_>>()
+    };
+    s.call("m:m/more", None);
+    s.call("m:m/more", None);
+    assert_eq!(alive(&s, "Shade").len(), 2);
+    assert!(alive(&s, "Bunny").is_empty());
+    // One of them stands in a chunk that isn't loaded when the gloom lifts.
+    let far = alive(&s, "Shade")[1];
+    s.unloaded.insert(far);
+    s.call("m:m/dawn", None);
+    assert_eq!(alive(&s, "Shade"), vec![far], "the loaded one goes at once");
+    // Made now, a bunny; it stays while the case holds.
+    s.call("m:m/more", None);
+    assert_eq!(alive(&s, "Bunny").len(), 1);
+    s.unloaded.remove(&far);
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 2);
+    assert!(alive(&s, "Shade").is_empty(), "swept once its chunk loads");
+    assert_eq!(alive(&s, "Bunny").len(), 1);
+    s.call("m:m/dusk", None);
+    assert!(alive(&s, "Bunny").is_empty(), "the other case's go too");
+}
+
 #[test]
 fn ai_and_invulnerable_are_only_what_is_written_and_npcs_get_a_lint() {
     let c = build(&map(
@@ -787,6 +830,14 @@ fn entity_probe_runs_like_the_smoke_test_expects() {
         .unwrap();
     s.call(&talk.function.to_string(), None);
     s.call("entity_probe:entity_probe/begin", None);
+    let shades = |s: &Sim| {
+        (0..s.entities.len())
+            .filter(|&e| s.entities[e].1 && s.kinds[e].1.contains("\"Shade\""))
+            .count()
+    };
+    assert_eq!(shades(&s), 1, "spawned while dark");
+    s.call("entity_probe:entity_probe/dawn", None);
+    assert_eq!(shades(&s), 0, "gone at dawn");
     s.call("entity_probe:entity_probe/map/yard.enter", None);
     // damage, kill the dummy, kill the spawner's mobs.
     s.health[dummy] = 26.2;
@@ -900,6 +951,92 @@ fn a_baby_at_a_bed_stands_on_it() {
     assert_eq!(click.pos[1], pip.pos[1], "the click box stands with him");
 }
 
+/// Entities the runtime places stand on a bed, slab or carpet under them, as realize's do: one
+/// a reactive `{% if %}` summons `at` a bed's mark, one teleported, one a spawner makes.
+#[test]
+fn runtime_placed_entities_stand_on_low_blocks() {
+    let c = build_std(&map(
+        "state home: bool = false;
+         fn come() { home = true; cat.teleport_to(#home); }",
+        "<cat ref=\"cat\" name=\"C\" ai={false} invulnerable on:talk={come}/>
+         <cottage id=\"home\">{% if home %}<villager name=\"Pip\" baby ai={false} invulnerable at=\"bed\"/>{% endif %}</cottage>
+         <spawner><zombie name=\"Z\"/></spawner>",
+    ));
+    let f = |want: &str| -> Vec<String> {
+        c.pack
+            .functions()
+            .find(|(id, _)| id.to_string().ends_with(want))
+            .map(|(_, f)| f.lines().to_vec())
+            .unwrap_or_else(|| panic!("no function {want}"))
+    };
+    let stand = f("m:sys/stand");
+    assert_eq!(
+        stand
+            .iter()
+            .filter(|l| !l.starts_with('#'))
+            .cloned()
+            .collect::<Vec<_>>(),
+        crate::version::commands::stand_lines()
+    );
+    // The reactive summon: tagged, then stood, then untagged.
+    let apply = c
+        .pack
+        .functions()
+        .find(|(id, f)| {
+            id.path.ends_with(".apply") && f.lines().iter().any(|l| l.contains("\"Pip\""))
+        })
+        .map(|(_, f)| f.lines().to_vec())
+        .expect("the switch's apply");
+    let summon = apply.iter().position(|l| l.contains("\"Pip\"")).unwrap();
+    assert!(apply[summon].contains("\"m.stand\""), "{}", apply[summon]);
+    let run = apply
+        .iter()
+        .position(|l| l == "execute as @e[tag=m.stand] at @s run function m:sys/stand")
+        .expect("the summoned stand");
+    assert!(run > summon);
+    assert_eq!(apply[run + 1], "tag @e[tag=m.stand] remove m.stand");
+    // The teleport: the cat, then its click box.
+    let talk = c
+        .report
+        .handlers
+        .iter()
+        .find(|h| h.event == "talk")
+        .unwrap();
+    let body = c
+        .pack
+        .functions()
+        .filter(|(id, _)| id.path.starts_with("m/come") || **id == talk.function)
+        .flat_map(|(_, f)| f.lines().to_vec())
+        .collect::<Vec<_>>();
+    let tp = body
+        .iter()
+        .position(|l| l.contains(" run tp @s "))
+        .expect("the teleport");
+    assert!(
+        body[tp + 1].ends_with("at @s run function m:sys/stand"),
+        "{body:?}"
+    );
+    // A spawner's mob, as it is born.
+    let born = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.path.ends_with("/z.born") || id.path.ends_with(".born"))
+        .map(|(_, f)| f.lines().to_vec())
+        .expect("a born function");
+    assert!(
+        born.contains(&"execute at @s run function m:sys/stand".to_string()),
+        "{born:?}"
+    );
+    // And it all runs.
+    let mut s = loaded(&c);
+    s.call(&talk.function.to_string(), Some(0));
+    s.run_ticks(u64::from(SPAWNER_TICKS) * 2);
+    assert!(
+        (0..s.entities.len()).any(|e| s.entities[e].1 && s.kinds[e].1.contains("\"Pip\"")),
+        "Pip came"
+    );
+}
+
 /// A floor's region covers its whole story (from where it stands up to the next floor's
 /// slab), though layout makes the floor only as tall as its furniture: a player on the top
 /// stairs, jumping, or flying through the room is inside (the Warden's intermittent wake).
@@ -948,6 +1085,74 @@ fn a_floors_region_covers_its_full_story() {
             .block_state(c.world.get_block(top.offset(0, -1, 0)))
             .is_air()
     );
+}
+
+/// An outdoor element's region is the whole column over its footprint (user, 2026-11-30): a
+/// player flying far above an area, or standing on a roof in it, is in it.
+#[test]
+fn an_outdoor_region_covers_the_whole_column() {
+    let c = build(&map(
+        "fn hi() { }",
+        "<area id=\"yard\" length={6} on:enter={hi}><barrel/></area>",
+    ));
+    let regions = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.to_string() == "m:sys/regions")
+        .map(|(_, f)| f.lines().to_vec())
+        .expect("sys/regions");
+    let enter = regions
+        .iter()
+        .find(|l| l.contains(".enter"))
+        .expect("the yard's enter check");
+    let arg = |k: &str| -> i32 {
+        let at = enter
+            .find(&format!(",{k}="))
+            .or_else(|| enter.find(&format!("[{k}=")));
+        let at = at.unwrap() + k.len() + 2;
+        enter[at..]
+            .split([',', ']'])
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let (lo, hi) = c
+        .report
+        .ids
+        .iter()
+        .find(|(i, _, _)| i == "yard")
+        .map(|(_, lo, hi)| (*lo, *hi))
+        .unwrap();
+    assert_eq!((arg("x"), arg("z")), (lo.x, lo.z));
+    assert_eq!((arg("dx"), arg("dz")), (hi.x - lo.x, hi.z - lo.z));
+    // From the world's bottom to its build limit.
+    let (y, dy) = (arg("y"), arg("dy"));
+    assert_eq!(y, crate::version::OVERWORLD_MIN_Y);
+    assert_eq!(
+        y + dy + 1,
+        crate::version::OVERWORLD_MIN_Y + crate::version::OVERWORLD_HEIGHT
+    );
+    // A player 200 blocks above the yard's ground is inside the selector's box (which spans
+    // [y, y + dy + 1)).
+    let above = hi.y + 200;
+    assert!(above >= y && above < y + dy + 1, "{enter}");
+    // The interpreter: that player enters the yard; one beside it, as high, doesn't.
+    let mut s = Sim::new(&c.pack);
+    let up = s.join("up");
+    let beside = s.join("beside");
+    let mid = |a: i32, b: i32| f64::from(a + b) / 2.0 + 0.5;
+    s.positions
+        .insert(up, [mid(lo.x, hi.x), f64::from(above), mid(lo.z, hi.z)]);
+    s.positions.insert(
+        beside,
+        [f64::from(hi.x) + 3.5, f64::from(above), mid(lo.z, hi.z)],
+    );
+    s.call("m:load", None);
+    s.run_ticks(u64::from(REGION_TICKS));
+    let inside = |s: &Sim, p: usize| s.players[p].1.iter().any(|t| t.contains(".in."));
+    assert!(inside(&s, up), "{:?}", s.players[up].1);
+    assert!(!inside(&s, beside), "{:?}", s.players[beside].1);
 }
 
 #[test]

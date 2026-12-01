@@ -24,7 +24,7 @@ use super::ir::{Emitter, Ir, Num};
 use super::names;
 use super::{Compiler, Unsup};
 use crate::datapack::Function;
-use crate::expand::{Instance, Kind, Value};
+use crate::expand::{Instance, Kind, Path, Value};
 use crate::syntax::ast::Registry;
 use crate::syntax::source::Span;
 use crate::version::commands as cmd;
@@ -64,8 +64,10 @@ impl<'a> Compiler<'a> {
             .copied()
             .filter(|n| n.kind == Kind::Native("spawner".into()))
             .collect();
-        let mut poll = Function::new();
+        // One entry per spawner: its check, and its sweeps.
+        let mut entries: Vec<Vec<String>> = Vec::new();
         for n in nodes {
+            let mut poll: Vec<String> = Vec::new();
             // Laid out (spawners in elements a script spawns aren't: `spawn_near` makes those).
             let Some(&(min, size)) = self.tree.boxes.get(&n.path) else {
                 continue;
@@ -124,7 +126,7 @@ impl<'a> Compiler<'a> {
                     cmd::players_within(radius as u32)
                 ));
             }
-            poll.cmd(format!(
+            poll.push(format!(
                 "execute {} run {}",
                 conds.join(" "),
                 cmd::call(&check.to_string())
@@ -135,7 +137,7 @@ impl<'a> Compiler<'a> {
                     let h = self
                         .names
                         .progress(&self.switches.list[s].inst.path, "shown");
-                    poll.cmd(format!(
+                    poll.push(format!(
                         "execute {} if entity @e[tag={},limit=1] run {}",
                         cmd::not_matches(&h.name, &h.obj, &k.to_string()),
                         self.spawner_tag(&n.path),
@@ -143,23 +145,19 @@ impl<'a> Compiler<'a> {
                     ));
                 }
             }
+            entries.push(poll);
         }
-        if poll.is_empty() {
+        if entries.is_empty() {
             return;
         }
-        let id = self.names.id("sys/spawners");
-        let mut f = Function::new();
-        f.comment(&format!(
-            "Every {SPAWNER_TICKS} ticks: each spawner whose chunk is loaded (and whose players are near)."
-        ));
-        f.extend(&poll);
-        f.cmd(cmd::schedule_replace(&id.to_string(), SPAWNER_TICKS));
-        f.cmd(cmd::return_value(1));
-        self.emit_fn(id.clone(), f);
-        self.load
-            .comment("Spawners (docs/SCRIPT.md, \"Spawners\").");
-        self.load
-            .cmd(cmd::schedule_replace(&id.to_string(), SPAWNER_TICKS));
+        self.add_timer(
+            "sys/spawners",
+            SPAWNER_TICKS,
+            &format!(
+                "Every {SPAWNER_TICKS} ticks: each spawner whose chunk is loaded (and whose players are near)."
+            ),
+            entries,
+        );
     }
 
     /// `<spawner>.sweep`: removes the spawner's mobs, out of sight, as a switch's `apply`
@@ -297,12 +295,25 @@ impl<'a> Compiler<'a> {
             f.comment(&format!(
                 "`leash`: mobs more than {l} blocks away come back."
             ));
+            let back = self.names.id(&format!("{sp}.leash"));
+            let stand = self.stand_fn();
+            let mut g = Function::new();
+            g.comment(
+                "A mob of the spawner that strayed: back to its middle, standing on what is there.",
+            );
+            g.cmd(cmd::tp("@s", centre));
+            g.cmd(format!(
+                "execute at @s run {}",
+                cmd::call(&stand.to_string())
+            ));
+            g.cmd(cmd::return_value(1));
+            self.emit_fn(back.clone(), g);
             f.cmd(format!(
                 "execute as {mine} unless entity @s[x={},y={},z={},distance=..{l}] run {}",
                 cmd::num(centre[0]),
                 cmd::num(centre[1]),
                 cmd::num(centre[2]),
-                cmd::tp("@s", centre)
+                cmd::call(&back.to_string())
             ));
         }
         f.cmd(format!(
@@ -511,5 +522,186 @@ impl<'a> Compiler<'a> {
                 Ok(())
             }
         }
+    }
+}
+
+/// Mobs `spawn_near` made under a reactive `{% if %}` in the spawned element go when the case
+/// they were made under stops holding (docs/SCRIPT.md, "Spawners"): each such switch has a
+/// watcher of what its conditions read (`<switch>.spawned`, like a switch's `update`), which
+/// works out the case that holds now (`#<switch>.want`) and removes the mobs of every other
+/// case (tagged `<ns>.case.<switch>.c<k>`). Mobs in chunks that weren't loaded then are swept
+/// as they load (`sys/spawned`, every [`SPAWNER_TICKS`] ticks, as hidden spawners are).
+impl Compiler<'_> {
+    /// Finds the reactive `{% if %}`s in spawned elements and watches their conditions.
+    /// Runs before anything assigning is compiled.
+    pub fn spawned_watch(&mut self) {
+        let roots: Vec<Path> = self
+            .tree
+            .nodes
+            .keys()
+            .filter(|p| super::tree::is_spawned(p))
+            .cloned()
+            .collect();
+        let mut switches: Vec<&Instance> = Vec::new();
+        fn walk<'n>(n: &'n Instance, out: &mut Vec<&'n Instance>) {
+            if let Kind::Vanilla {
+                registry: Registry::Entity,
+                ..
+            } = &n.kind
+            {
+                return;
+            }
+            if n.kind == Kind::Switch {
+                out.push(n);
+            }
+            for c in &n.children {
+                walk(c, out);
+            }
+        }
+        for r in &roots {
+            if let Some(n) = self.tree.node(r) {
+                walk(n, &mut switches);
+            }
+        }
+        for sw in switches {
+            let mut conds = Vec::new();
+            let mut ok = true;
+            for case in &sw.children {
+                match &case.kind {
+                    Kind::Case { cond: Some(v) } => match self.value_ir(v, Num::Bool, case.span) {
+                        Ok(ir) => conds.push(Some(ir)),
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    },
+                    _ => conds.push(None),
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let irs: Vec<&Ir> = conds.iter().flatten().collect();
+            // Only conditions that can be followed: anything else (a draw at random) is
+            // decided at the call, and its mobs stay.
+            let Ok(sources) = self.observe(irs.iter().copied(), sw.span) else {
+                continue;
+            };
+            if sources.is_empty() {
+                continue;
+            }
+            let update = self.spawned_update(&sw.path);
+            let guard = match irs.as_slice() {
+                [c] if sources.contains(&super::sources::Source::Items) => {
+                    super::when::poll_guard(&self.names, c)
+                }
+                _ => None,
+            };
+            self.watch_sources(&update, &sources, guard);
+            self.spawned_switches.insert(sw.path.clone(), conds);
+        }
+    }
+
+    fn spawned_update(&self, sw: &Path) -> crate::datapack::ResourceId {
+        self.names.id(&format!("{}.spawned", names::fn_path(sw)))
+    }
+
+    /// The tag on the mobs `spawn_near` made under case `k` of the spawned switch `sw`.
+    pub fn spawned_case_tag(&self, sw: &Path, k: usize) -> String {
+        format!("{}.c{k}", self.names.switch_tag(&names::fn_path(sw)))
+    }
+
+    /// The tags of an entity element `p` in spawned switches: one for each case around it.
+    pub fn spawned_tags(&self, p: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for i in 1..p.0.len() {
+            let sw = Path(p.0[..i].to_vec());
+            let Some(conds) = self.spawned_switches.get(&sw) else {
+                continue;
+            };
+            let case = Path(p.0[..=i].to_vec());
+            let k = self
+                .tree
+                .node(&sw)
+                .and_then(|n| n.children.iter().position(|c| c.path == case));
+            if let Some(k) = k.filter(|k| *k < conds.len()) {
+                out.push(self.spawned_case_tag(&sw, k));
+            }
+        }
+        out
+    }
+
+    /// Each spawned switch's watcher and sweep, its first run on load, and the sweep timer.
+    pub fn spawned_sweeps(&mut self) {
+        let names = self.names.clone();
+        let dead = names.frame_tag("dead");
+        let mut entries: Vec<Vec<String>> = Vec::new();
+        for (sw, conds) in self.spawned_switches.clone() {
+            let fp = names::fn_path(&sw);
+            let want = names.progress(&sw, "want");
+            let none = conds.len() as i32;
+            let loc = self
+                .tree
+                .node(&sw)
+                .map(|n| self.loc(n.span))
+                .unwrap_or_default();
+            // Removing the mobs of a case that doesn't hold, when there are any.
+            let mut lines = Vec::new();
+            for k in 0..conds.len() {
+                let tag = self.spawned_case_tag(&sw, k);
+                let gone = names.id(&format!("{fp}.gone{k}"));
+                let mut g = Function::new();
+                g.comment(&format!(
+                    "Mobs spawn_near made under case {} of the `{{% if %}}` ({loc}), which no longer holds.",
+                    k + 1
+                ));
+                g.cmd(cmd::tag_add(&format!("@e[tag={tag}]"), &dead));
+                for l in cmd::remove_tagged(&tag) {
+                    g.cmd(l);
+                }
+                g.cmd(cmd::return_value(1));
+                self.emit_fn(gone.clone(), g);
+                lines.push(format!(
+                    "execute {} if entity @e[tag={tag},limit=1] run {}",
+                    cmd::not_matches(&want.name, &want.obj, &k.to_string()),
+                    cmd::call(&gone.to_string())
+                ));
+            }
+            let mut f = Function::new();
+            f.comment(&format!(
+                "The `{{% if %}}` ({loc}) in an element scripts spawn: which case holds now; the mobs made under the others go."
+            ));
+            f.cmd(cmd::score_set(&want.name, &want.obj, none));
+            let mut em = Emitter::new(&names).calling(&fp, conds.iter().flatten());
+            for (k, c) in conds.iter().enumerate().rev() {
+                let set = cmd::score_set(&want.name, &want.obj, k as i32);
+                match c.as_ref().map(|c| (c.as_const(), c)) {
+                    None | Some((Some(1..), _)) => {
+                        f.cmd(set);
+                    }
+                    Some((Some(_), _)) => {}
+                    Some((None, c)) => {
+                        let cond = em.cond(&mut f, c);
+                        f.cmd(cmd::when(&cond, &set));
+                    }
+                }
+            }
+            for l in &lines {
+                f.cmd(l.clone());
+            }
+            f.cmd(cmd::return_value(1));
+            let update = self.spawned_update(&sw);
+            self.emit_fn(update.clone(), f);
+            self.load.cmd(cmd::call(&update.to_string()));
+            entries.push(lines);
+        }
+        self.add_timer(
+            "sys/spawned",
+            SPAWNER_TICKS,
+            &format!(
+                "Every {SPAWNER_TICKS} ticks: mobs spawn_near made under an `{{% if %}}` case that no longer holds, found once their chunks load."
+            ),
+            entries,
+        );
     }
 }

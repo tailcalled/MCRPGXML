@@ -24,7 +24,7 @@ const EXPECTED_PLACEHOLDERS: &[&str] = &[
 
 /// Built-in params the lamplighter writes that aren't implemented yet (BACKLOG, "Locked and
 /// looted containers").
-const EXPECTED_NOT_YET: &[&str] = &["locked", "loot"];
+const EXPECTED_NOT_YET: &[&str] = &["loot"];
 
 /// The params of "`x` isn't implemented yet" warnings.
 fn not_yet_names(checked: &rml::check::Checked) -> Vec<String> {

@@ -43,7 +43,9 @@ leads back to its source element, and the same sources always give the same name
 | Temporaries | `#t<n>` in `<ns>.var` (`#<function path>.t<n>` inside an expression that calls a function) | |
 | Tags | `<ns>.use.<element path with dots>` (click boxes); on frames `<ns>.frame`, `<ns>.new` (due at once), `<ns>.q` (in a `queued` line), `<ns>.u.<function path with dots>` (calls of a function with a policy) | |
 | Entities | tag `<ns>.e.<element path with dots>` on every entity of an element; `<ns>.dead`, `<ns>.mob` (made by the runtime), `<ns>.sp.<spawner>`, `<ns>.init` (to set up), `<ns>.fresh`; players inside an element `<ns>.in.<element>`; objectives `<ns>.eid`, `<ns>.hp`; `#<element>.dead`, `#<spawner>.done/.n/.next/.k` in `<ns>.state` | `tiny_hollow.e.tiny_hollow.map.cat` |
-| Entity functions | `<element>.on.<event>` (dispatch), `.watch`, `.died`, `.summon`, `.born`, `.init`, `.drop<n>`, `.enter`, `.leave`; `<spawner>.check`, `.fill`, `.one`; timers `sys/ent/watch`, `sys/ent/tick<n>`, `sys/ent/init`, `sys/ent/follow`, `sys/regions`, `sys/spawners`; boss bars `<ns>:<element path>` | |
+| Entity functions | `<element>.on.<event>` (dispatch), `.watch`, `.died`, `.summon`, `.born`, `.init`, `.drop<n>`, `.enter`, `.leave`; `<spawner>.check`, `.fill`, `.one`, `.leash`; `<switch in a spawned element>.spawned`, `.gone<k>`; `sys/stand`; boss bars `<ns>:<element path>` | |
+| Timers | `sys/ent/watch`, `sys/ent/tick<n>`, `sys/ent/init`, `sys/ent/follow`, `sys/regions`, `sys/spawners`, `sys/spawned`, `sys/reactive/retry` (a long one split into buckets `<timer>/<i>`); each with `<timer>.at` (macro), the retry with `.arm`; `sys/timer/delay`; `#sys.tnow/.tphase/.tperiod` in `<ns>.var`, storage `<ns>:timers` | `sys/spawners/0` |
+| Locks | `<container>.lock`, `.lockset`, `.locked` (a reactive `locked`); `#<container>.lock`, `.lpending` in `<ns>.state` | |
 
 Path segments are made valid resource paths: lowercase, `#n` (n-th sibling) and `=` (a
 `{% for %}` level) become `-`, anything else outside `[a-z0-9_-]` becomes `_`. `.` is never
@@ -313,8 +315,9 @@ the entities in each. `src/script/reactive.rs` makes them come and go:
   summons the entities and click boxes of the case now shown, each under `execute if score
   #<s>.shown ... matches <case>` for every switch around it (switches nest: an entity exists
   while each enclosing switch shows its case). Otherwise the switch is marked pending
-  (`#<switch>.pending`) and `<ns>:sys/reactive/retry` runs the pending updates again after 20
-  ticks (`schedule ... replace`), until the chunks load. Nothing runs per tick.
+  (`#<switch>.pending`) and `<ns>:sys/reactive/retry` runs the pending updates again every 20
+  ticks (armed through `sys/reactive/retry.arm` at its own tick, see "Timers"), until the chunks
+  load. Nothing runs per tick.
 - Entities of the initial case are written into the world by realize with the same tags; summoned
   ones are built by the same function (`realize::make_entity`: name, `ai`, equipment, offers),
   without a UUID (the game gives a fresh one); an entity with re-applied values (its name, data,
@@ -450,7 +453,8 @@ they land), nor are inherited properties.
 | an item given by a script, or an item component's own markup | fixed: **error** |
 | a villager's `<trade>`s | fixed: **error** |
 | an entity's other settings (`tick`, `bossbar`, `profession`, `dormant`...) | fixed: **error** |
-| a block's own settings (`loot`, `locked`) | fixed: **error** |
+| a container's `locked` | re-apply: rewritten when it changes and when loaded |
+| a block's other settings (`loot`) | fixed: **error** |
 | a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...) | fixed: **error** |
 
 (The table is tested against `places::table()`; adding a place means declaring its sink there.)
@@ -554,7 +558,7 @@ value evaluates for the initial world (the number as text).
 **Unloaded targets catch up.** A target whose chunk isn't loaded can't be written: `rapply` ends
 by checking the target's anchors (the chunk of each placed entity, spawner, container or sign;
 `execute if loaded`) and, unless all are loaded, marks the target pending (`#<key>.rpending`)
-and schedules `sys/reactive/retry` (every 20 ticks while anything is pending, as for switches),
+and arms `sys/reactive/retry` (every 20 ticks while anything is pending, as for switches),
 which runs `rapply` again. So an entity standing in an unloaded chunk is rewritten as soon as its
 chunk loads (within a second). **Limit**: an entity with AI that wandered out of its anchor
 chunk into one that isn't loaded is missed until the next change.
@@ -731,8 +735,11 @@ player to `#sys.by_player`. `by` is that id (an `Entity?` is a score: `by == non
   box is at least the full story from where the element stands up to the next floor's slab
   (`Tree::region_box`): layout makes a floor or room only as tall as its furniture, so the lamp
   room's box was 3 blocks and a player on the top stairs, jumping or flying wasn't in it (the
-  Warden's intermittent wake). A player's box only has to overlap it. Outside buildings the box
-  is the element's own. Cost: two player selectors per element every 10 ticks. A player can be
+  Warden's intermittent wake). A player's box only has to overlap it. Outside buildings (an
+  area, a yard, anything not in a building) the box is the whole column over the element's
+  footprint, from the world's bottom to its build limit (`version::OVERWORLD_MIN_Y`,
+  `OVERWORLD_HEIGHT`; user, 2026-11-30): a player flying high above an area, or on a roof in
+  it, is in it. Cost: two player selectors per element every 10 ticks. A player can be
   up to half a second late, and one who dashes through a small room between two checks isn't
   seen.
 
@@ -794,7 +801,15 @@ an entity whose feet cell is a bed, a bottom slab or a carpet stands on its top,
 feet cell is empty above such a block stands on that block (`version::block_states::
 stand_height`: beds 9/16, slabs 1/2, carpets 1/16 [JAR]). So Pip `at="bed"` (the bed's mark is
 the cell above its foot) lies on the bed, not 7/16 above it; his click box moves with him.
-Entities the runtime summons (reactive cases, spawners) and teleports keep the layout's cell.
+Entities the runtime places stand the same way, as they appear: `sys/stand` (as the entity,
+where it is; `version::commands::stand_lines`) checks the block its feet are in, then the one
+under it (`execute align y if block ~ ~ ~ #minecraft:beds|#minecraft:slabs[type=bottom]|
+#minecraft:wool_carpets`), and lifts or lowers it with a relative `tp`; heights count from the
+bottom of the feet block, so running it twice changes nothing. It runs after a reactive
+`{% if %}` summons its case's entities (tagged `<ns>.stand` while they wait, their click boxes
+too), as a spawner's or `spawn_near`'s mob is born, after `teleport_to` (and on the click box),
+and after a spawner's `leash` brings a mob back. Cost: up to eight commands per entity placed.
+[SERVER: the entity probe's Keeper, a slab set under his feet, is lifted onto it.]
 
 **Babies.** `baby` writes `Age:-24000` and `AgeLocked:1b` (and `IsBaby:1b`, which only zombies
 and their kind read) [JAR `AgeableMob`]: on the 26.3 server Pip's saved data matches a villager
@@ -858,7 +873,76 @@ position now): expansion builds the element at compile time in the calling insta
 spawner in it, or for each entity in it. A runtime number of them is a runtime loop (`for i in
 0..shades { spawn_near(boss, <murk_shade/>); }`). A reactive `{% if %}` in the element is
 decided there and then. Their handlers are the built element's (the spawned `murk_shade` puffs
-and dissolves like the others). They belong to no spawner: nothing removes them.
+and dissolves like the others). They belong to no spawner.
+
+**Spawned mobs follow their `{% if %}`.** A reactive `{% if %}` in a spawned element (the
+Foreman's and the Warden's shades, `{% if gloom > 0.5 %}` in `murk_shade`) is watched like a
+switch (`Compiler::spawned_watch`, before anything assigning is compiled): its mobs carry
+`<ns>.case.<switch path>.c<k>` for the case they were made under, and `<switch>.spawned` (a
+watcher of what its conditions read, also run on load) works out the case that holds now
+(`#<switch>.want`) and removes the mobs of every other case (`<switch>.gone<k>`: marked dead,
+moved down and `kill`ed, as a switch's removal). Mobs standing in chunks that weren't loaded
+then go once they load: `sys/spawned` (every 20 ticks) runs the same check, one score test and,
+for a case that doesn't hold, one selector per case. A condition that can't be followed (a draw
+at random) is decided at the call only, and its mobs stay.
+
+## Timers
+
+`src/script/timers.rs`. The runtime's periodic work is self-renewing `schedule` loops: the
+region poll (`sys/regions`, 10 ticks), click boxes following roaming entities
+(`sys/ent/follow`, 10), the health poll (`sys/ent/watch`, 5), `on:tick` loops
+(`sys/ent/tick<n>`), entity setup (`sys/ent/init`, 20), spawners (`sys/spawners`, 20), spawned
+mobs' sweep (`sys/spawned`, 20), and the retry of changes waiting for chunks
+(`sys/reactive/retry`, 20, only while something waits). Started together they would all run on
+the same ticks (user: one general timer causes lag spikes), so:
+
+- **Buckets.** A job's list (one entry per region, spawner, watched element, ticking element...)
+  is split into buckets of about 24 commands (an entry's cost counts the functions it calls,
+  three levels deep), at most one per tick of its period, in order: `<timer>/0`, `<timer>/1`...
+  (one bucket keeps the plain name). Each entry still runs once per period.
+- **Offsets.** Each timer runs when the game time is its *phase* modulo its period. A job's
+  buckets take successive phases from its *base*; bases are chosen job by job, the most
+  frequent first, so that no two jobs' first buckets ever run on the same tick (when that is
+  still possible), and among those the one that keeps the busiest tick of the cycle (the
+  periods' least common multiple, at most 2400) least busy (`timers::place`).
+- **Arming.** `sys/timer/delay` turns `#sys.tphase`/`#sys.tperiod` into the delay to the next
+  tick of that phase (`time query gametime`, so phases don't depend on when the pack loaded)
+  and `<timer>.at` (a macro: `$schedule function <timer> $(d)t replace`) schedules it. Load
+  arms every timer (four commands each); the retry runs only on demand, armed by
+  `sys/reactive/retry.arm` (what a waiting change calls, instead of a plain `schedule`). A
+  running timer renews itself `period` ticks later, keeping its phase.
+
+Not periodic, so not staggered: next-tick follow-ups of a player's action (the inventory poll
+`sys/poll`, bound items, item uses: `1t`) and the frame dispatcher (every tick while frames
+wait).
+
+Measured on the lamplighter in the interpreter (`timer_tests`; every spawner, mob and region
+found, one player): the most commands on one tick of a 200-tick cycle went from 559 (535 on
+every 20th tick: the 5-, 10- and 20-tick loops together) to 173 (97 in the steady state; the
+rest is mobs' `on:tick` handlers acting), at 75.5 a tick on average (71.2 before: each bucket costs
+two commands). `timer_tests` also checks that no two jobs start on the same tick and that no
+other `schedule` repeats.
+
+## Locked containers
+
+`src/script/locks.rs`. `<chest locked>` (any container) is written with a lock no item matches:
+`lock:{predicates:{"minecraft:custom_data":"{rml_lock:1b}"}}` (minecraft-tech.md §15.6: an item
+predicate tested against the main hand; nothing carries that key). `x.lock()` and `x.unlock()`
+(`Prop`) lock and unlock every container at or under `x` at runtime: they set
+`#<container>.lock` and run `<container>.lock`, which writes it (`data modify block ... lock set
+value ...` or `data remove block ... lock`) once the container's chunk is loaded, else marks it
+pending (`#<container>.lpending`) and arms the retry, which writes it when the chunk loads. A
+reactive `locked={...}` (a re-apply place) has `<container>.locked`, watching what it reads,
+which computes the score and writes it; on first load the score starts as the world was built.
+Whichever ran last wins. Oswin's chest in Emberwick opens once Mira says so
+(`#oswins_chest.unlock()`). `loot` is still not implemented (it needs a design: loot the map
+defines, or a vanilla table).
+
+`lock_doors()`/`unlock_doors()` on rooms, floors and buildings aren't done: the door positions
+are in the building plan (`Plan::floors[].doors`), but which block stands there is decided by
+realize (a wooden door with its facing, hinge and halves, or an open doorway), after the
+scripts are compiled; locking needs that state (to swap a door for an iron one and back, or to
+fill a doorway) and a design for doorways without a door (BACKLOG).
 
 ## Trades
 
@@ -1447,6 +1531,16 @@ console goes on without a choice.
   wakes the warden, tuned for one; its phases, its summons, its fall leading to Oswin's echo,
   "Light the beacon." lighting it and the beacon ending's titles). The interpreter models entity health and `data
   merge`, and who attacked an entity (`Sim::attackers`, for `execute on attacker`).
+- `src/script/timer_tests.rs` and `timers::tests`: timers ("Timers"): splitting into buckets,
+  placement (no two jobs starting on one tick, the peak), and the lamplighter's timers (every
+  job armed, no two jobs' first buckets on one tick, no other repeating `schedule`, the most
+  commands on one tick of a 200-tick cycle under 200; `--nocapture` prints it).
+  `entity_tests`: an outdoor area's `enter` for a player 200 blocks above it (the interpreter
+  checks selector boxes for players given a position) and not for one beside it;
+  `spawn_near` mobs going with their `{% if %}` (one in an unloaded chunk swept once it loads);
+  runtime-placed entities standing (`sys/stand` after a reactive summon, a teleport, a birth).
+  `sink_tests::locked_containers_open_with_unlock_and_follow_the_state`: the lock in the chest's
+  NBT, `unlock()`/`lock()` (waiting for an unloaded chunk) and a reactive `locked`.
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
   so it has no frame runtime; the probe below covers that on the server.
@@ -1547,6 +1641,15 @@ console goes on without a choice.
       --expect 'unless entity @e[tag=last_lamplighter.sp.last_lamplighter.map.mirefen.marsh.area.mire_chapel.chapel.building.floor.nave.room.murk_shade.if.case1.spawner]' \
       --expect 'unless entity @e[type=minecraft:zombie,name="Murk Shade",{box:mire_chapel}]' \
       --expect 'at @e[type=minecraft:villager,name="Pip",limit=1] if block ~ ~ ~ #minecraft:beds' \
+      --run 'execute store success score #locked0 last_lamplighter.var if data block {pos:oswins_chest} lock' \
+      --run 'scoreboard players set #last_lamplighter/map/emberwick/area/hill/village/area/chandlery/building/floor/workshop/room/oswins_chest.lock last_lamplighter.state 0' \
+      --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/village/area/chandlery/building/floor/workshop/room/oswins_chest.lock \
+      --run 'execute store success score #unlocked last_lamplighter.var unless data block {pos:oswins_chest} lock' \
+      --run 'scoreboard players set #last_lamplighter/map/emberwick/area/hill/village/area/chandlery/building/floor/workshop/room/oswins_chest.lock last_lamplighter.state 1' \
+      --call last_lamplighter:last_lamplighter/map/emberwick/area/hill/village/area/chandlery/building/floor/workshop/room/oswins_chest.lock \
+      --expect 'if score #locked0 last_lamplighter.var matches 1' \
+      --expect 'if score #unlocked last_lamplighter.var matches 1' \
+      --expect 'if data block {pos:oswins_chest} lock.predicates' \
       --expect '{swaplook:great_hall/group/hall_floor:1}'
   # Reactive blocks: lighting the Mirefen's shrine lights its lamp and (through its `lit`,
   # which lifts the gloom) turns the fen's cobwebs to flowers; three valves drain the Great
@@ -1555,6 +1658,8 @@ console goes on without a choice.
   # the gloom removes them all, and none is left in the chapel. Pip lies on his bed (his feet
   # are in the bed block, 9/16 up). Last (100+ ticks after the drain): every block of the hall
   # shows the drained look, whole states included: the steps not waterlogged, no water left.
+  # Oswin's chest is built locked; `unlock()`'s function (what Mira's "We're going after him"
+  # runs) removes the lock, and `lock()`'s puts it back.
   # Reactive entities, nested switch state, trades, give, `when` blocks and records
   # (tests/maps/reactive_probe.rml).
   scripts/smoke-test.sh --map tests/maps/reactive_probe.rml \
@@ -1707,6 +1812,10 @@ six chickens of `chance(level)`. The smoke server keeps every chunk loaded;
   # Entities: events, methods, boss bars, spawners, spawn_near, drops (tests/maps/entity_probe.rml).
   scripts/smoke-test.sh --map tests/maps/entity_probe.rml --use \
       --call entity_probe:entity_probe/begin --call entity_probe:entity_probe/map/yard.enter \
+      --run 'execute store result score #shades entity_probe.var if entity @e[type=minecraft:husk,name="Shade"]' \
+      --call entity_probe:entity_probe/dawn \
+      --run 'execute as @e[type=minecraft:villager,name="Keeper",limit=1] at @s run setblock ~ ~ ~ minecraft:oak_slab' \
+      --run 'execute as @e[type=minecraft:villager,name="Keeper",limit=1] at @s run function entity_probe:sys/stand' \
       --run 'execute store result score #barmax entity_probe.var run bossbar get entity_probe:entity_probe/map/yard/dummy max' \
       --run 'damage @e[type=minecraft:zombie,name="Dummy",limit=1] 15' \
       --run 'kill @e[type=minecraft:zombie,name="Dummy"]' \
@@ -1734,10 +1843,15 @@ six chickens of `chance(level)`. The smoke server keeps every chunk loaded;
       --expect 'if data entity @e[type=minecraft:cat,name="Sitter",limit=1] {Sitting:1b,NoAI:1b,variant:"minecraft:calico"}' \
       --expect 'if data entity @e[type=minecraft:husk,name="Born",limit=1] attributes[{id:"minecraft:movement_speed",modifiers:[{id:"entity_probe:speed"}]}]' \
       --expect 'if data entity @e[type=minecraft:husk,name="Born",limit=1] {Health:10.0f,DeathLootTable:"entity_probe:no_loot"}' \
+      --expect 'if score #shades entity_probe.var matches 1' \
+      --expect 'unless entity @e[type=minecraft:husk,name="Shade"]' \
+      --expect 'at @e[type=minecraft:villager,name="Keeper",limit=1] positioned ~ ~-0.25 ~ if block ~ ~ ~ minecraft:oak_slab' \
       --expect 'unless entity @e[type=minecraft:marker,tag=entity_probe.frame]'
   ```
 
-  The entity probe (no player can join the smoke server, so the console stands in): `--use` is
+  `begin` also `spawn_near`s a shade under `{% if dark %}`, and `dawn` makes it go (the
+  spawned switch's watcher). A slab put under Keeper's feet, `sys/stand` lifts him onto it (half
+  a block: a quarter below his feet is still the slab). The entity probe (no player can join the smoke server, so the console stands in): `--use` is
   Keeper's talk; `begin` wakes the dormant dummy (its boss bar, an effect) and `spawn_near`s a
   pack of two whose `spawn` handlers run; the yard's `enter` function is run by hand (the box
   check itself needs a player); `damage` and `kill` hurt and kill the dummy (its `hurt` sees the
@@ -1816,6 +1930,6 @@ six chickens of `chance(level)`. The smoke server keeps every chunk loaded;
    (see Optional values): `by?.effect(...)`, `by.health ?? 0`, `if by != none { ... }`.
 9. **Drops**: `share="each"` drops one item per player within 32 blocks, each only its player
    can pick up; `share="one"` a single item. Mobs with `<drop>`s lose their vanilla loot.
-10. **`spawn_near`'s mobs** belong to no spawner, so nothing removes them (a reactive `{% if %}`
-   in the spawned element only decides whether they appear). `x.alive` for an element's only
-   entity means "hasn't died", not "is loaded".
+10. **`spawn_near`'s mobs** belong to no spawner: only a reactive `{% if %}` in the spawned
+   element removes them (when the case they were made under stops holding). `x.alive` for an
+   element's only entity means "hasn't died", not "is loaded".

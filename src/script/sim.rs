@@ -20,6 +20,9 @@ pub struct Sim {
     pub functions: BTreeMap<String, Vec<String>>,
     pub scores: BTreeMap<(String, String), i32>,
     pub players: Vec<(String, BTreeSet<String>)>,
+    /// Where players stand, for tests that place them (feet): a selector box (`x=..,dx=..`)
+    /// then checks it. A player without a position matches every position, like entities.
+    pub positions: BTreeMap<usize, [f64; 3]>,
     /// Players who left (indices stay valid; selectors skip them).
     pub left: BTreeSet<usize>,
     /// Each player's inventory: stacks of (item key, count); the first stack is in the main
@@ -41,6 +44,9 @@ pub struct Sim {
     pub tick_fns: Vec<String>,
     pub tick: u64,
     steps: usize,
+    /// Commands run on each tick [`Sim::run_ticks`] ran (scheduled functions and the tick
+    /// functions, with every function they call), oldest first.
+    pub tick_cost: Vec<usize>,
     /// Triggers a player may run (`scoreboard players enable`): (player, objective).
     pub enabled: BTreeSet<(String, String)>,
     /// Who last hurt each entity (`execute on attacker`), by entity index; tests set it.
@@ -59,6 +65,8 @@ pub struct Sim {
     pub storage: BTreeMap<(String, String), i32>,
     /// Containers by position: their stacks (tests add them with [`Sim::add_container`]).
     pub containers: BTreeMap<(i32, i32, i32), Vec<Stack>>,
+    /// Containers with a lock (`data modify block ... lock`); tests add the world's.
+    pub locked: BTreeSet<(i32, i32, i32)>,
     /// The pack's loot tables (JSON), for `loot insert`.
     pub loot: BTreeMap<String, String>,
 }
@@ -85,6 +93,25 @@ fn src_in(data: &str) -> Option<String> {
     let i = d.find("src:\"")?;
     let rest = &d[i + 5..];
     Some(rest[..rest.find('"')?].to_string())
+}
+
+/// Whether a point is in a selector's box (`x=,y=,z=,dx=,dy=,dz=`, spanning `[x, x + dx + 1)`
+/// on each axis); true without one.
+fn in_box(args: &str, at: [f64; 3]) -> bool {
+    let get = |k: &str| -> Option<f64> {
+        args.split(',')
+            .find_map(|a| a.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+            .and_then(|v| v.parse().ok())
+    };
+    let (Some(x), Some(y), Some(z)) = (get("x"), get("y"), get("z")) else {
+        return true;
+    };
+    let (Some(dx), Some(dy), Some(dz)) = (get("dx"), get("dy"), get("dz")) else {
+        return true;
+    };
+    (x..x + dx + 1.0).contains(&at[0])
+        && (y..y + dy + 1.0).contains(&at[1])
+        && (z..z + dz + 1.0).contains(&at[2])
 }
 
 /// Who runs a command.
@@ -367,12 +394,16 @@ impl Sim {
                 .map(|(_, f)| f.clone())
                 .collect();
             self.scheduled.retain(|(t, _)| *t > self.tick);
+            let mut cost = 0;
             for f in due {
                 self.call(&f, None);
+                cost += self.steps;
             }
             for f in self.tick_fns.clone() {
                 self.call(&f, None);
+                cost += self.steps;
             }
+            self.tick_cost.push(cost);
         }
     }
 
@@ -498,6 +529,12 @@ impl Sim {
 
     fn matches_args(&self, w: Who, args: &str) -> bool {
         let args = args.trim_start_matches('[').trim_end_matches(']');
+        if let Who::Player(p) = w
+            && let Some(at) = self.positions.get(&p)
+            && !in_box(args, *at)
+        {
+            return false;
+        }
         args.split(',').filter(|a| !a.is_empty()).all(|a| {
             let tags = self.tags(w);
             if let Some(t) = a.strip_prefix("tag=!") {
@@ -643,6 +680,28 @@ impl Sim {
                     }
                     None => Flow::Next(None),
                 }
+            }
+            // A container's lock: noted by position.
+            [
+                "data",
+                "modify",
+                "block",
+                x,
+                y,
+                z,
+                "lock",
+                "set",
+                "value",
+                ..,
+            ] => {
+                let at = (x.parse().unwrap(), y.parse().unwrap(), z.parse().unwrap());
+                self.locked.insert(at);
+                Flow::Next(Some(1))
+            }
+            ["data", "remove", "block", x, y, z, "lock"] => {
+                let at = (x.parse().unwrap(), y.parse().unwrap(), z.parse().unwrap());
+                let had = self.locked.remove(&at);
+                Flow::Next(had.then_some(1))
             }
             ["data", "remove", "block", x, y, z, filter] if filter.starts_with("Items[") => {
                 let at = (x.parse().unwrap(), y.parse().unwrap(), z.parse().unwrap());
@@ -899,6 +958,12 @@ impl Sim {
                             args.push(toks.next().unwrap());
                             args.push(toks.next().unwrap());
                         }
+                        // `if block <x> <y> <z> <predicate>`: blocks aren't modelled (false).
+                        "block" => {
+                            for _ in 0..4 {
+                                args.push(toks.next().unwrap());
+                            }
+                        }
                         // `if data entity <sel> <path>`: entity data isn't modelled (false).
                         "data" => {
                             for _ in 0..3 {
@@ -999,7 +1064,7 @@ impl Sim {
                     }
                     other => panic!("execute on {other:?}"),
                 },
-                "at" | "in" => {
+                "at" | "in" | "align" => {
                     toks.next();
                 }
                 "positioned" => {
@@ -1094,7 +1159,7 @@ impl Sim {
                 let c = |s: &str| s.parse::<i32>().unwrap().div_euclid(16);
                 !self.unloaded_chunks.contains(&(c(args[0]), c(args[2])))
             }
-            "data" => false,
+            "data" | "block" => false,
             "items" => {
                 let key = item_key(args[2]);
                 let Some(i) = slot_index(args[1]) else {

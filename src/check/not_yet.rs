@@ -20,20 +20,12 @@ pub struct NotYet {
     pub why: &'static str,
 }
 
-pub const NOT_YET: &[NotYet] = &[
-    NotYet {
-        element: "block",
-        param: "locked",
-        backlog: "Locked and looted containers",
-        why: "a locked container needs its lock written (minecraft-tech.md §15.6) together with `Prop.lock()`/`unlock()` at runtime, or a locked chest could never open",
-    },
-    NotYet {
-        element: "block",
-        param: "loot",
-        backlog: "Locked and looted containers",
-        why: "`loot=\"marsh_trinkets\"` names loot the map would define; the language has no loot tables yet",
-    },
-];
+pub const NOT_YET: &[NotYet] = &[NotYet {
+    element: "block",
+    param: "loot",
+    backlog: "Looted containers",
+    why: "`loot=\"marsh_trinkets\"` names loot the map would define; the language has no loot tables yet",
+}];
 
 /// The name [`NotYet::element`] uses for a built-in element: a native's name, a vanilla
 /// signature's registry; `None` for user components and tests.
@@ -119,9 +111,8 @@ component c() { <map title="t"><area>
     <chest/>
 </area></map> }"#,
         );
-        let locked = "`locked` isn't implemented yet; it has no effect";
         let loot = "`loot` isn't implemented yet; it has no effect";
-        assert_eq!(w.iter().filter(|m| *m == locked).count(), 2, "{w:?}");
+        assert!(!w.iter().any(|m| m.contains("`locked`")), "{w:?}");
         assert_eq!(w.iter().filter(|m| *m == loot).count(), 3, "{w:?}");
     }
 }

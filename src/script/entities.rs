@@ -632,6 +632,22 @@ impl<'a> Compiler<'a> {
         out
     }
 
+    /// `sys/stand`: as an entity the runtime just summoned or teleported, where it is: onto a
+    /// bed, slab or carpet under it, as realize stands the initial world's entities
+    /// ([`cmd::stand_lines`]).
+    pub fn stand_fn(&mut self) -> ResourceId {
+        let id = self.names.id("sys/stand");
+        if !self.out.contains_key(&id) {
+            let mut f = Function::new();
+            f.comment("As an entity the runtime just placed: onto a bed, slab or carpet in its cell or under it.");
+            for l in cmd::stand_lines() {
+                f.cmd(l);
+            }
+            self.emit_fn(id.clone(), f);
+        }
+        id
+    }
+
     /// `x.teleport_to(...)` to one of `spots` (random among several), with its click box.
     pub fn teleport_cmds(&mut self, r: &EntRef, spots: &[[f64; 3]]) -> Vec<String> {
         let click = match r {
@@ -642,13 +658,13 @@ impl<'a> Compiler<'a> {
                 .map(|i| i.tag.clone()),
             EntRef::Many(..) | EntRef::Id(_) => None,
         };
+        let stand = cmd::call(&self.stand_fn().to_string());
         let one = |c: &Compiler<'_>, at: [f64; 3]| {
-            let mut v = vec![c.ent_run(r, &cmd::tp("@s", at))];
+            let mut v = vec![c.ent_run(r, &cmd::tp("@s", at)), c.ent_run(r, &stand)];
             if let Some(t) = &click {
-                v.push(cmd::tp(
-                    &format!("@e[type=minecraft:interaction,tag={t}]"),
-                    at,
-                ));
+                let b = format!("@e[type=minecraft:interaction,tag={t}]");
+                v.push(cmd::tp(&b, at));
+                v.push(format!("execute as {b} at @s run {stand}"));
             }
             v
         };
@@ -693,22 +709,29 @@ impl<'a> Compiler<'a> {
             load.cmd(cmd::objective_add(&names.frame_obj(o)));
         }
         self.watch_poll(&mut load);
-        self.tick_polls(&mut load);
-        self.init_poll(&mut load);
-        self.region_poll(&mut load);
-        self.follow_poll(&mut load);
+        self.tick_polls();
+        self.init_poll();
+        self.region_poll();
+        self.follow_poll();
         for p in self.ents.summoned.clone() {
             self.born_fn(&p);
         }
         self.load.extend(&load);
     }
 
-    fn timer(&mut self, load: &mut Function, path: &str, every: u32, f: &mut Function) {
-        let id = self.names.id(path);
-        f.cmd(cmd::schedule_replace(&id.to_string(), every));
-        f.cmd(cmd::return_value(1));
-        self.emit_fn(id.clone(), std::mem::take(f));
-        load.cmd(cmd::schedule_replace(&id.to_string(), every));
+    /// A periodic job ([`super::timers`]) from a function: its comment lines say what it
+    /// does, and each command is one entry.
+    fn timer(&mut self, path: &str, every: u32, f: Function) {
+        let mut what = Vec::new();
+        let mut entries = Vec::new();
+        for l in f.lines() {
+            if let Some(c) = l.strip_prefix('#') {
+                what.push(c.trim_start().to_string());
+            } else if !l.is_empty() {
+                entries.push(vec![l.clone()]);
+            }
+        }
+        self.add_timer(path, every, &what.join("\n"), entries);
     }
 
     /// `sys/ent/watch`: every watched entity's health, as `hurt`, `death` and boss bars.
@@ -778,7 +801,7 @@ impl<'a> Compiler<'a> {
                 cmd::call(&ride.to_string())
             ));
         }
-        self.timer(load, "sys/ent/watch", WATCH_TICKS, &mut poll);
+        self.timer("sys/ent/watch", WATCH_TICKS, poll);
     }
 
     /// `<element>.watch`, as one of its entities: hurt, boss bar, death.
@@ -1084,7 +1107,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// `sys/ent/tick<n>`: `on:tick` of every element with period `n`, as each of its entities.
-    fn tick_polls(&mut self, load: &mut Function) {
+    fn tick_polls(&mut self) {
         let dead = self.names.frame_tag("dead");
         for (period, elems) in self.ents.ticking.clone() {
             let mut f = Function::new();
@@ -1100,13 +1123,13 @@ impl<'a> Compiler<'a> {
                     ));
                 }
             }
-            self.timer(load, &format!("sys/ent/tick{period}"), period, &mut f);
+            self.timer(&format!("sys/ent/tick{period}"), period, f);
         }
     }
 
     /// `sys/ent/init`: sets up entities of the initial world (and reactive ones) that wait
     /// for it (tag `<ns>.init`); spawned ones are set up as they are born.
-    fn init_poll(&mut self, load: &mut Function) {
+    fn init_poll(&mut self) {
         if self.ents.init.is_empty() {
             return;
         }
@@ -1123,7 +1146,7 @@ impl<'a> Compiler<'a> {
                 cmd::call(&id.to_string())
             ));
         }
-        self.timer(load, "sys/ent/init", INIT_TICKS, &mut f);
+        self.timer("sys/ent/init", INIT_TICKS, f);
     }
 
     /// `<element>.init`, as one of its entities: its speed.
@@ -1198,13 +1221,17 @@ impl<'a> Compiler<'a> {
             let within = self.switches.within(&sp);
             e.tags.extend(self.switch_tags(&within));
         }
+        // Made by `spawn_near` under a reactive `{% if %}` case: its tag, so it goes with it.
+        let spawned = self.spawned_tags(p);
+        e.tags.extend(spawned.iter().cloned());
         if self.ents.watched.contains(p) {
             let within = self
                 .tree
                 .parent_where(p, |n| n.kind == Kind::Native("spawner".into()))
                 .map(|sp| self.switches.within(&sp))
                 .unwrap_or_default();
-            let tags = self.switch_tags(&within);
+            let mut tags = self.switch_tags(&within);
+            tags.extend(spawned);
             e.passengers.push(self.rider(p, &tags));
         }
         let born = self.names.id(&format!("{elem}.born"));
@@ -1228,6 +1255,11 @@ impl<'a> Compiler<'a> {
             n.tag
         ));
         f.cmd(cmd::tag_remove("@s", &fresh));
+        let stand = self.stand_fn();
+        f.cmd(format!(
+            "execute at @s run {}",
+            cmd::call(&stand.to_string())
+        ));
         let eids = self.names.sys("eids");
         f.cmd(cmd::score_add(&eids.name, &eids.obj, 1));
         f.cmd(cmd::score_op(
@@ -1311,7 +1343,7 @@ impl<'a> Compiler<'a> {
     }
 
     /// `sys/ent/follow`: the click boxes of roaming entities go where they are.
-    fn follow_poll(&mut self, load: &mut Function) {
+    fn follow_poll(&mut self) {
         let roaming = self.roaming();
         if roaming.is_empty() {
             return;
@@ -1326,19 +1358,16 @@ impl<'a> Compiler<'a> {
                 self.tag_of(&p)
             ));
         }
-        self.timer(load, "sys/ent/follow", REGION_TICKS, &mut f);
+        self.timer("sys/ent/follow", REGION_TICKS, f);
     }
 
     /// `sys/regions`: players stepping into or out of the boxes of elements with `enter` /
     /// `leave` handlers.
-    fn region_poll(&mut self, load: &mut Function) {
+    fn region_poll(&mut self) {
         if self.ents.regions.is_empty() {
             return;
         }
-        let mut f = Function::new();
-        f.comment(&format!(
-            "Every {REGION_TICKS} ticks: players entering or leaving elements with `enter`/`leave` (or that reactive values read)."
-        ));
+        let mut entries = Vec::new();
         for p in self.ents.regions.clone() {
             let Some((min, s)) = self.tree.region_box(&p) else {
                 continue;
@@ -1370,20 +1399,29 @@ impl<'a> Compiler<'a> {
             };
             let enter = side(self, "enter", true);
             let leave = side(self, "leave", false);
-            f.cmd(format!(
-                "execute {} as {} run {}",
-                cmd::IN_OVERWORLD,
-                cmd::players_in_box(lo, size, &format!(",tag=!{inside}")),
-                cmd::call(&enter.to_string())
-            ));
-            f.cmd(format!(
-                "execute {} as @a[tag={inside}] unless entity @s[{}] run {}",
-                cmd::IN_OVERWORLD,
-                box_args(lo, size),
-                cmd::call(&leave.to_string())
-            ));
+            entries.push(vec![
+                format!(
+                    "execute {} as {} run {}",
+                    cmd::IN_OVERWORLD,
+                    cmd::players_in_box(lo, size, &format!(",tag=!{inside}")),
+                    cmd::call(&enter.to_string())
+                ),
+                format!(
+                    "execute {} as @a[tag={inside}] unless entity @s[{}] run {}",
+                    cmd::IN_OVERWORLD,
+                    box_args(lo, size),
+                    cmd::call(&leave.to_string())
+                ),
+            ]);
         }
-        self.timer(load, "sys/regions", REGION_TICKS, &mut f);
+        self.add_timer(
+            "sys/regions",
+            REGION_TICKS,
+            &format!(
+                "Every {REGION_TICKS} ticks: players entering or leaving elements with `enter`/`leave` (or that reactive values read)."
+            ),
+            entries,
+        );
     }
 }
 

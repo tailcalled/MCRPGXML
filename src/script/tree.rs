@@ -11,6 +11,7 @@ use crate::expand::value::Target;
 use crate::expand::{Instance, Kind, Path};
 use crate::layout::{Layout, Size3, Thing};
 use crate::structure::plan::Plan;
+use crate::version::{OVERWORLD_HEIGHT, OVERWORLD_MIN_Y};
 use crate::world::{BlockPos, Turn};
 
 pub struct Tree<'t> {
@@ -188,14 +189,23 @@ impl<'t> Tree<'t> {
         ))
     }
 
-    /// The box players are "in" for `enter`/`leave`: the element's own box, but in a building
-    /// at least the full story from where it stands (a floor or a room is laid out only as
-    /// tall as what is in it, and a player on the top stairs, jumping, or flying above the
-    /// furniture would be outside that).
+    /// The box players are "in" for `enter`/`leave`. Outdoors (not in a building): the whole
+    /// column over the element's footprint (user, 2026-11-30). In a building: the element's
+    /// own box, at least the full story from where it stands (a floor or a room is laid out
+    /// only as tall as what is in it, and a player on the top stairs, jumping, or flying above
+    /// the furniture would be outside that).
     pub fn region_box(&self, p: &Path) -> Option<(BlockPos, Size3)> {
         let (min, s) = self.own_box(p)?;
         let Some((_, _, plan)) = self.shell_of(p) else {
-            return Some((min, s));
+            // Outdoors: the whole column over its footprint, from the world's bottom to its
+            // build limit (a player flying or standing on a roof above an area is in it).
+            return Some((
+                BlockPos::new(min.x, OVERWORLD_MIN_Y, min.z),
+                Size3 {
+                    h: OVERWORLD_HEIGHT,
+                    ..s
+                },
+            ));
         };
         Some((
             min,

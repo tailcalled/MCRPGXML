@@ -462,6 +462,25 @@ pub fn replace_equipment_self_count(slot: &str, item: Option<&ItemStack>, count:
     }
 }
 
+/// Locks the container at `at`: no item opens it (the predicate of
+/// [`super::chunk::container_lock`], in the form §15.6 tried) [SERVER §15.6: `data modify
+/// block <pos> lock set value {...}` works on an existing chest].
+pub fn lock_block(at: crate::world::BlockPos) -> String {
+    format!(
+        "data modify block {} {} {} lock set value {{predicates:{{\"minecraft:custom_data\":{{{}:1b}}}}}}",
+        at.x,
+        at.y,
+        at.z,
+        super::chunk::NO_KEY
+    )
+}
+
+/// Unlocks the container at `at`: its data without `lock` (a block entity read without one has
+/// none) [SERVER: the smoke test's `--expect`s on the lamplighter's chest].
+pub fn unlock_block(at: crate::world::BlockPos) -> String {
+    format!("data remove block {} {} {} lock", at.x, at.y, at.z)
+}
+
 /// Sets the contents of the container at `at` to `items` (slots 0, 1, ...), dropping what was
 /// in it [JAR `DataCommands`: `data modify block <pos> Items set value <list>`; the block
 /// entity is reloaded from its data].
@@ -581,6 +600,39 @@ pub fn effect_give(
 /// Teleports `targets` to `at`, keeping their facing.
 pub fn tp(targets: &str, at: [f64; 3]) -> String {
     format!("tp {targets} {}", pos(at))
+}
+
+/// The blocks lower than a full block an entity is lifted onto, as block predicates, with how
+/// high it stands on them (as [`super::block_states::stand_height`]: beds 9/16, bottom slabs
+/// 1/2, wool carpets 1/16) [JAR: block tags `minecraft:beds`, `minecraft:slabs`,
+/// `minecraft:wool_carpets`; SERVER: the entity probe lifts Keeper onto a slab].
+pub const STAND_ON: [(&str, f64); 3] = [
+    ("#minecraft:beds", 9.0 / 16.0),
+    ("#minecraft:slabs[type=bottom]", 0.5),
+    ("#minecraft:wool_carpets", 1.0 / 16.0),
+];
+
+/// As the executor, where it stands: up onto a low block in its own cell, or down onto one
+/// under an empty cell, as realize places entities. Heights count from the bottom of the block
+/// its feet are in (`align y`), so running it again changes nothing. The lines of a function
+/// (it returns 1 if it moved the executor).
+pub fn stand_lines() -> Vec<String> {
+    let mut out = Vec::new();
+    for (pred, h) in STAND_ON {
+        out.push(format!(
+            "execute align y if block ~ ~ ~ {pred} run return run tp @s ~ ~{} ~",
+            num(h)
+        ));
+    }
+    out.push("execute align y unless block ~ ~ ~ minecraft:air run return 0".into());
+    for (pred, h) in STAND_ON {
+        out.push(format!(
+            "execute align y if block ~ ~-1 ~ {pred} run return run tp @s ~ ~{} ~",
+            num(h - 1.0)
+        ));
+    }
+    out.push("return 0".into());
+    out
 }
 
 /// Turns the executor (where it stands) to face `at`.
@@ -1054,6 +1106,12 @@ pub fn schedule_replace(function: &str, ticks: u32) -> String {
     format!("schedule function {function} {ticks}t replace")
 }
 
+/// [`schedule_replace`] as a macro line: the delay is the macro argument `arg` (a whole number
+/// of ticks, at least 1) [JAR `FunctionCommand` macros: `$` lines substitute `$(key)` as text].
+pub fn schedule_replace_macro(function: &str, arg: &str) -> String {
+    format!("$schedule function {function} $({arg})t replace")
+}
+
 // --- Using items and bound items ---------------------------------------------------------------
 //
 // minecraft-tech.md §22 has the sources. A usable item component (docs/SCRIPT.md, "Using
@@ -1286,6 +1344,30 @@ pub fn advancement_on_consume(data: &str, function: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stand_lines_lift_onto_low_blocks_as_realize_does() {
+        assert_eq!(
+            stand_lines(),
+            vec![
+                "execute align y if block ~ ~ ~ #minecraft:beds run return run tp @s ~ ~0.5625 ~",
+                "execute align y if block ~ ~ ~ #minecraft:slabs[type=bottom] run return run tp @s ~ ~0.5 ~",
+                "execute align y if block ~ ~ ~ #minecraft:wool_carpets run return run tp @s ~ ~0.0625 ~",
+                "execute align y unless block ~ ~ ~ minecraft:air run return 0",
+                "execute align y if block ~ ~-1 ~ #minecraft:beds run return run tp @s ~ ~-0.4375 ~",
+                "execute align y if block ~ ~-1 ~ #minecraft:slabs[type=bottom] run return run tp @s ~ ~-0.5 ~",
+                "execute align y if block ~ ~-1 ~ #minecraft:wool_carpets run return run tp @s ~ ~-0.9375 ~",
+                "return 0",
+            ]
+        );
+        // The same heights as realize's.
+        let h = |s: &str| {
+            super::super::block_states::stand_height(&crate::world::BlockState::parse(s).unwrap())
+        };
+        assert_eq!(h("red_bed"), Some(STAND_ON[0].1));
+        assert_eq!(h("oak_slab[type=bottom]"), Some(STAND_ON[1].1));
+        assert_eq!(h("white_carpet"), Some(STAND_ON[2].1));
+    }
 
     #[test]
     fn consume_advancement_matches_a_usable_item_by_its_data() {

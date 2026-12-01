@@ -1358,6 +1358,21 @@ impl<'g, 'a> Gen<'g, 'a> {
             return self.entity_call(name, &r, args, call, f);
         }
         match name {
+            "Prop.lock" | "Prop.unlock" => {
+                let base = match &call.kind {
+                    ExprKind::Call(callee, _) => match &callee.kind {
+                        ExprKind::Member(base, _) => Some(base),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+                .ok_or_else(|| Unsup::new(span, format!("`{name}` without its container")))?;
+                let p = self.c.elem_of(&lx!(self), base)?;
+                for c in self.c.lock_cmds(&p, name == "Prop.lock", span)? {
+                    f.cmd(c);
+                }
+                Ok(())
+            }
             "Party.effect" => {
                 let (id, ticks, amp) = self.effect_args(args, span)?;
                 f.cmd(wrapped(cmd::effect_give(&party, &id, ticks, amp, false)));

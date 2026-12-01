@@ -2144,9 +2144,9 @@ fn a_runtime_value_where_the_place_cant_change_is_an_error() {
             ],
         ),
         (
-            "<chest locked={lit}/>".into(),
+            "<chest loot={if lit { \"a\" } else { \"b\" }}/>".into(),
             &[
-                "`<chest>`'s `locked` can't change once the map is built",
+                "`<chest>`'s `loot` can't change once the map is built",
                 "around the block",
             ],
         ),

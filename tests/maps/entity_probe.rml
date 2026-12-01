@@ -24,6 +24,12 @@ component probe_pack(count: int = 1) {
     }
 }
 
+// A mob made only while it is dark: `spawn_near` decides the `{% if %}` when it runs, and the
+// mob goes when the dark lifts.
+component probe_shade(dark: bool) {
+    {% if dark %}<husk name="Shade" ai={false}/>{% endif %}
+}
+
 component entity_probe() {
     <map title="Entity Probe">
         <area id="yard" length={32} on:enter={entered}>
@@ -64,12 +70,18 @@ component entity_probe() {
     state up: bool = false;
     state by_hp: int = 0;
     state attributed: int = 0;
+    state dark: bool = true;
 
     pub fn begin() {
         dummy.wake();
         dummy.effect("speed", level: 1, duration: 30s);
         spawn_near(dummy, <probe_pack count={2}/>);
+        spawn_near(dummy, <probe_shade dark={dark}/>);
         up = dummy.alive;
+    }
+
+    pub fn dawn() {
+        dark = false;
     }
 
     // `by` is whoever hurt it, if anyone: the console's `damage` has no attacker, so every

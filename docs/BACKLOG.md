@@ -4,33 +4,15 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **Outdoor regions cover the whole column** (decided, user 2026-11-30): an area's or outdoor
-  element's `enter`/`leave` box spans from the world's bottom to its build limit over its
-  footprint, so a player flying above it counts as in it. Indoor regions keep the full-story box.
-  Test: a player high above an area triggers its `enter`.
-- **Stagger periodic work** (user: one general timer can cause lag spikes): `sys/regions` (10t),
-  spawners and entity checks (20t), `tick200`, the poll (unless `inventory_changed` replaces it)
-  are all scheduled from load and can coincide on one tick. Give each periodic job its own
-  offset, and split long lists (regions, spawners, polled checks) into buckets run on successive
-  ticks, so the average cost stays and the peak drops by about the period. Measure and report the
-  most commands run on any single tick over a 200-tick cycle (lamplighter), before and after, and
-  add a test that no two timers share a tick offset.
-- **Mobs `spawn_near` made in a reactive `{% if %}` stay when it turns false** (found with the
-  spawner bug, 2026-11-29): the Foreman's and the Warden's summoned shades are built with the
-  `{% if gloom > 0.5 %}` decided at the call, carry no switch tag, and nothing removes them when
-  the gloom lifts (SCRIPT.md, "Spawners": "nothing removes them"). Needs a watcher per spawned
-  switch (its condition's scores, like a switch's `update`) that removes the mobs tagged with it.
-- Entities the runtime summons (reactive cases) or teleports don't stand on a bed or slab under
-  them the way realize's do (`version::block_states::stand_height`); only matters for one placed
-  `at` a bed's mark inside a reactive `{% if %}`.
-- `lock_doors()`/`unlock_doors()` (needs door positions from structures v2), `cutscene`, fades.
+- `lock_doors()`/`unlock_doors()` (rooms, floors, buildings): the door cells are in the plan
+  (`Plan::floors[].doors`), but the block there (a wooden door's facing, hinge and halves, or an
+  open doorway) is decided by realize after the scripts compile, so the lock needs a
+  post-realize step like `sinks::sign_functions` (in `compile.rs`), and a design for a doorway
+  without a door (an iron door put in? bars? a barrier?). Also `cutscene`, fades.
 
-- **Locked and looted containers** (`<block locked>` and `<block loot>` warn at each use and the
-  param audit allows them until then, `check::not_yet::NOT_YET`): `locked` writes a container lock no item matches
-  (minecraft-tech.md §15.6, `lock:{predicates:{...}}`), `Prop.lock()`/`unlock()` set and remove
-  it at runtime (`data modify block`), a reactive `locked={...}` follows its state; all three
-  together, or Oswin's chest (`#oswins_chest.unlock()`) never opens. `loot="marsh_trinkets"`
-  needs a design first: loot the map defines (a loot table per name) or a vanilla table id.
+- **Looted containers** (`<block loot>` warns at each use and the param audit allows it until
+  then, `check::not_yet::NOT_YET`): `loot="marsh_trinkets"` needs a design first: loot the map
+  defines (a loot table per name) or a vanilla table id.
 
 ## Checker + script compiler
 - Text markup in item names, lore, signs, books and `choose` option labels (only chat, titles

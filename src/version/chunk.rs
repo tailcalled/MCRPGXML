@@ -443,6 +443,19 @@ fn sign_side_nbt(side: &SignSide) -> Compound {
         .with("has_glowing_text", side.glowing)
 }
 
+/// The `custom_data` key a locked container's key would need: nothing the map makes or a
+/// player can get carries it, so no item opens the container (minecraft-tech.md §15.6).
+pub const NO_KEY: &str = "rml_lock";
+
+/// A locked container's `lock`: an item predicate on `custom_data` no item matches, as the game
+/// stores it (`lock:{predicates:{"minecraft:custom_data":"{rml_lock:1b}"}}`) [SERVER §15.6].
+pub fn container_lock() -> Compound {
+    Compound::new().with(
+        "predicates",
+        Compound::new().with("minecraft:custom_data", format!("{{{NO_KEY}:1b}}").as_str()),
+    )
+}
+
 /// A block entity in chunk NBT: `{id, x, y, z, keepPacked, ...}` with absolute coordinates.
 pub fn block_entity_nbt(
     pos: BlockPos,
@@ -471,7 +484,11 @@ pub fn block_entity_nbt(
         .with("z", pos.z)
         .with("keepPacked", false);
     match be {
-        BlockEntity::Container { items, custom_name } => {
+        BlockEntity::Container {
+            items,
+            custom_name,
+            locked,
+        } => {
             if slots == 0 {
                 return Err(mismatch());
             }
@@ -490,6 +507,9 @@ pub fn block_entity_nbt(
             c.insert("Items", Tag::List(list));
             if let Some(name) = custom_name {
                 c.insert("CustomName", text(name));
+            }
+            if *locked {
+                c.insert("lock", container_lock());
             }
         }
         BlockEntity::Sign { front, back, waxed } => {
@@ -1031,6 +1051,7 @@ mod tests {
         let chest = BlockEntity::Container {
             items: vec![(13, ItemStack::new("diamond", 3).named("Gem"))],
             custom_name: None,
+            locked: false,
         };
         let nbt = block_entity_nbt(p, "minecraft:chest", &chest).unwrap();
         assert_eq!(
@@ -1048,6 +1069,7 @@ mod tests {
         let too_far = BlockEntity::Container {
             items: vec![(27, ItemStack::new("stone", 1))],
             custom_name: None,
+            locked: false,
         };
         assert!(matches!(
             block_entity_nbt(p, "minecraft:barrel", &too_far),
