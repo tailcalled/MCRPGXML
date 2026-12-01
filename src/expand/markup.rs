@@ -91,6 +91,9 @@ pub(super) struct Expander<'a> {
     /// The building shell an attachment's build is run against (`shell.marks(...)`, `box.at`;
     /// docs/STRUCTURES.md, "Attachments"); `None` in other builds.
     pub(super) shell: Option<std::rc::Rc<super::interp::ShellCx>>,
+    /// Whether a `build` is running: `chance(...)` and `a~b` with a runtime argument are
+    /// errors there (a build's blocks are drawn when the map is compiled).
+    pub(super) in_build: bool,
     /// The initial values of `static state`, computed at the type's first instance and
     /// shared by every instance (LANGUAGE.md §5, "Static members").
     static_inits: BTreeMap<(CompId, String), StateInit>,
@@ -114,6 +117,7 @@ impl<'a> Expander<'a> {
             compile_time_fns: BTreeMap::new(),
             call_depth: 0,
             shell: None,
+            in_build: false,
             static_inits: BTreeMap::new(),
         };
         ex.defaults = ex.property_defaults();

@@ -1215,3 +1215,18 @@ runtime", CHECKER.md "Content model"):
 - **Item `chance` removed** (user, 2026-12-01): markup randomness is compile-time, so
   `<trident chance={0.2}/>` is `{% if chance(0.2) %}<trident/>{% endif %}` (the param was never
   implemented). `<drop chance>` (rolled at each death) stays.
+
+2026-12-01, what a reactive build may read (user; **applied**, docs/SCRIPT.md "Reactive blocks",
+"What a build may read"; docs/LAYOUT.md "Reactive builds"):
+- A `build` is drawn once per combination of the runtime **true/false and enum** state it reads
+  (enums: one variant per value, under the same cap of 16).
+- **A build that uses any other runtime value is an error**: an `int`, a `real`, anything not a
+  bool or enum, with the hint "use an enum for a few states, or update the blocks with
+  `box.set` from a handler". No int variants. Once `box` exists at runtime, the error is
+  suppressed for a component whose handler calls `box.set` (directly or through its functions).
+- **No derived conditions**: a bool computed from runtime numbers (`lit={level > 0.5}`) makes
+  no variants (recursion and state make it unsound), so it is the error above.
+- **`chance(...)` and `a~b` with a runtime argument in a build are errors.**
+- **The draw check**: in a reactive build that uses randomness, every variant must take the
+  same draws as the initial look, per call site (count and order); otherwise an error at the
+  first diverging call: "draws differ between looks; move the reactive part into a handler".

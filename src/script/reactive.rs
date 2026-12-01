@@ -191,6 +191,37 @@ impl<'a> Compiler<'a> {
         self.emit_fn(names.id(&format!("{sp}.bupdate")), f);
     }
 
+    /// A reactive build's variant number as conditions and what each adds when it holds
+    /// ([`crate::build::Variants`]: mixed radix, read 0 the lowest digit): a true/false read
+    /// adds its digit's weight when true; an enum read adds `k * weight` when it is its `k`-th
+    /// value (`k >= 1`).
+    fn variant_conds(
+        &mut self,
+        reads: &[Read],
+        values: &[Vec<Value>],
+        span: crate::syntax::source::Span,
+    ) -> Result<Vec<(super::ir::Ir, i32)>, super::Unsup> {
+        let mut out = Vec::new();
+        let mut weight = 1usize;
+        for (r, vs) in reads.iter().zip(values) {
+            let read = read_value(r).ok_or_else(|| super::Unsup::new(span, r.to_string()))?;
+            if matches!(vs.first(), Some(Value::Bool(_))) {
+                out.push((self.value_ir(&read, Num::Bool, span)?, weight as i32));
+            } else {
+                for (k, v) in vs.iter().enumerate().skip(1) {
+                    let cond = Value::Runtime(std::rc::Rc::new(Residual::Binary(
+                        crate::syntax::ast::BinOp::Eq,
+                        Box::new(read.residual()),
+                        Box::new(Residual::Const(v.clone())),
+                    )));
+                    out.push((self.value_ir(&cond, Num::Bool, span)?, (k * weight) as i32));
+                }
+            }
+            weight *= vs.len().max(1);
+        }
+        Ok(out)
+    }
+
     /// Lowers every live switch's conditions and every reactive build's reads, and registers
     /// their updates as watchers of the scores they read. Runs before anything that assigns
     /// is compiled.
@@ -231,29 +262,18 @@ impl<'a> Compiler<'a> {
         }
         for j in 0..self.switches.builds.len() {
             let b = &self.switches.builds[j];
-            let reads = b.reads.clone();
+            let (reads, values) = (b.reads.clone(), b.values.clone());
             let span = b.inst.span;
-            let mut conds = Vec::new();
-            let mut failed = None;
-            for r in &reads {
-                let lowered = read_value(r)
-                    .ok_or_else(|| super::Unsup::new(span, r.to_string()))
-                    .and_then(|v| self.value_ir(&v, Num::Bool, span));
-                match lowered {
-                    Ok(ir) => conds.push(ir),
-                    Err(u) => {
-                        failed = Some(u);
-                        break;
-                    }
+            let conds = match self.variant_conds(&reads, &values, span) {
+                Ok(c) => c,
+                Err(u) => {
+                    self.unwatchable(span, &u);
+                    self.build_conds.push(None);
+                    continue;
                 }
-            }
-            if let Some(u) = failed {
-                self.unwatchable(span, &u);
-                self.build_conds.push(None);
-                continue;
-            }
+            };
             let update = self.build_update(j);
-            let irs: Vec<&super::ir::Ir> = conds.iter().collect();
+            let irs: Vec<&super::ir::Ir> = conds.iter().map(|(c, _)| c).collect();
             if !self.watch(&update, &irs, span) {
                 self.build_conds.push(None);
                 continue;
@@ -266,17 +286,9 @@ impl<'a> Compiler<'a> {
                 self.nested_build_conds.push(None);
                 continue;
             }
-            let reads = nb.build.reads.clone();
+            let (reads, values) = (nb.build.reads.clone(), nb.build.values.clone());
             let span = nb.build.inst.span;
-            let lowered: Result<Vec<_>, _> = reads
-                .iter()
-                .map(|r| {
-                    read_value(r)
-                        .ok_or_else(|| super::Unsup::new(span, r.to_string()))
-                        .and_then(|v| self.value_ir(&v, Num::Bool, span))
-                })
-                .collect();
-            let conds = match lowered {
+            let conds = match self.variant_conds(&reads, &values, span) {
                 Ok(c) => c,
                 Err(u) => {
                     self.unwatchable(span, &u);
@@ -285,7 +297,7 @@ impl<'a> Compiler<'a> {
                 }
             };
             let update = self.nested_build_update(b);
-            let irs: Vec<&super::ir::Ir> = conds.iter().collect();
+            let irs: Vec<&super::ir::Ir> = conds.iter().map(|(c, _)| c).collect();
             if !self.watch(&update, &irs, span) {
                 self.nested_build_conds.push(None);
                 continue;
@@ -492,12 +504,12 @@ impl<'a> Compiler<'a> {
             let loc = self.loc(b.inst.span);
             let mut f = Function::new();
             f.comment(&format!(
-                "Reactive build ({loc}): which variant shows (bit i: read i); its blocks change chunk by chunk."
+                "Reactive build ({loc}): which variant shows (the sum of what each read adds); its blocks change chunk by chunk."
             ));
             f.cmd(cmd::score_set(&s.want.name, &s.want.obj, 0));
-            let mut em = Emitter::new(&names).calling(&bp, conds.iter());
-            for (i, c) in conds.iter().enumerate() {
-                let add = cmd::score_add(&s.want.name, &s.want.obj, 1 << i);
+            let mut em = Emitter::new(&names).calling(&bp, conds.iter().map(|(c, _)| c));
+            for (c, n) in &conds {
+                let add = cmd::score_add(&s.want.name, &s.want.obj, *n);
                 match c.as_const() {
                     Some(1..) => {
                         f.cmd(add);
@@ -546,12 +558,12 @@ impl<'a> Compiler<'a> {
             let loc = self.loc(nb.build.inst.span);
             let mut f = Function::new();
             f.comment(&format!(
-                "Reactive build in a reactive `{{% if %}}` ({loc}): which variant (bit i: read i); the outer `{{% if %}}`'s blocks show it."
+                "Reactive build in a reactive `{{% if %}}` ({loc}): which variant (the sum of what each read adds); the outer `{{% if %}}`'s blocks show it."
             ));
             f.cmd(cmd::score_set(&want.name, &want.obj, 0));
-            let mut em = Emitter::new(&names).calling(&bp, conds.iter());
-            for (k, c) in conds.iter().enumerate() {
-                let add = cmd::score_add(&want.name, &want.obj, 1 << k);
+            let mut em = Emitter::new(&names).calling(&bp, conds.iter().map(|(c, _)| c));
+            for (c, n) in &conds {
+                let add = cmd::score_add(&want.name, &want.obj, *n);
                 match c.as_const() {
                     Some(1..) => {
                         f.cmd(add);

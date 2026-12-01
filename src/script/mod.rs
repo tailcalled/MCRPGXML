@@ -370,9 +370,9 @@ pub struct Compiler<'a> {
     pub doors: Vec<doors::DoorSink>,
     /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
     /// when the runtime can't watch them (an error was reported).
-    pub build_conds: Vec<Option<Vec<ir::Ir>>>,
+    pub build_conds: Vec<Option<Vec<(ir::Ir, i32)>>>,
     /// The same for each build inside a switch ([`crate::switches::Switches::nested_builds`]).
-    pub nested_build_conds: Vec<Option<Vec<ir::Ir>>>,
+    pub nested_build_conds: Vec<Option<Vec<(ir::Ir, i32)>>>,
     /// Updates of switches (and `when` checks) whose conditions read inventories, checked after
     /// inventory changes ([`poll`]).
     pub polled_switches: Vec<(ResourceId, Option<String>)>,

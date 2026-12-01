@@ -308,6 +308,44 @@ fn blocks_in_a_reactive_if_swap_when_the_state_changes() {
     assert!(placed(&mut s).is_empty());
 }
 
+const MOOD_LAMP: &str = "enum Mood { calm, grim, wild }
+component lamp(mood: Mood = Mood.calm) -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, if mood == Mood.calm { \"stone\" } else if mood == Mood.grim { \"basalt\" } else { \"magma_block\" });
+    }
+}
+component m() {
+    <map title=\"T\">
+        <area length={20}>
+            <lever on:use={go}/>
+            <lamp mood={feel}/>
+        </area>
+    </map>
+    state feel: Mood = Mood.grim;
+    fn go() {
+        if feel == Mood.calm { feel = Mood.grim; } else if feel == Mood.grim { feel = Mood.wild; } else { feel = Mood.calm; }
+    }
+}
+";
+
+#[test]
+fn a_build_reading_an_enum_swaps_through_every_value() {
+    let c = build(MOOD_LAMP);
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    assert_eq!(c.swaps.len(), 1);
+    let sw = &c.swaps[0];
+    // One variant per value of `Mood`, in declaration order; grim initially.
+    assert_eq!((sw.variants, sw.initial), (3, 1));
+    let mut s = loaded(&c);
+    assert!(placed(&mut s).is_empty(), "nothing changes on load");
+    use_lever(&c, &mut s); // wild
+    assert_eq!(placed(&mut s), templates_of(&c, "/lamp", 2));
+    use_lever(&c, &mut s); // calm
+    assert_eq!(placed(&mut s), templates_of(&c, "/lamp", 0));
+    use_lever(&c, &mut s); // grim again
+    assert_eq!(placed(&mut s), templates_of(&c, "/lamp", 1));
+}
+
 #[test]
 fn a_chunk_that_isnt_loaded_changes_when_it_loads() {
     let c = build(COBWEB);

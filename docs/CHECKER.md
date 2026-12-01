@@ -372,6 +372,11 @@ built-ins.
 
 - Compile-time-only vs runtime-only features (`box` in a handler, `player` in `build`).
 - The limits of reactive attributes (§9: few-valued state only; no reactive terrain shape).
+  What a reactive `build` may read is checked by the build stage, not the checker (it depends on
+  the values that reach the build through params and properties): a runtime value other than
+  true/false or enum state used by a build, `chance`/`a~b` with runtime arguments in a build,
+  and draws that differ between a build's looks are errors there (docs/SCRIPT.md, "Reactive
+  blocks", "What a build may read").
 - Static quest checks (§13: a step nothing can complete).
 - Block state property names and values.
 - Whether a built-in event can actually fire on that kind of element (any element may bind any

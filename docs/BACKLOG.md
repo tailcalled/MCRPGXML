@@ -156,7 +156,16 @@ it came from. Remove items when they're done (the commit message says so).
     "Reactive blocks", "Nested"; at most 64 variants per unit).
   - **No int variants** (user, 2026-12-01: declared ranges are a can of worms; no inference from
     assignments): a few states are an enum; a varying number is updated with `box.set` from a
-    handler. A build reading a runtime value it can't vary on is an error (see "Reactive builds").
+    handler. Done (2026-12-01; docs/SCRIPT.md "Reactive blocks", "What a build may read"): a
+    build using a runtime value it can't vary on (a number, a bool derived from one) is an
+    error, as are `chance`/`a~b` with runtime arguments in a build; enum reads make one variant
+    per value; the draw check. Left: once `box` exists at runtime, suppress the error for a
+    component whose handler calls `box.set` (`expand::interp::runtime_read_in_build`).
+  - **Attachments in a reactive state**: an attachment's build is rerun by layout against its
+    building's shell in the initial state only (`build::attachment_builder`), so a true/false or
+    enum read there keeps its initial value without a warning. Needs a decision whether
+    attachments get variants (layout runs them per shell) or such a read is an error; no
+    example has one yet.
   - play-test with a client: a chunk visible before its markers load (old blocks for up to a
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 

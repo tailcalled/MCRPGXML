@@ -25,9 +25,11 @@
 //! bags.
 //!
 //! Runtime values in `build` (a param bound to state, `lit={burning}`; an inherited reactive
-//! property) are evaluated with their **initial** state, through the `initial` lookup the
-//! caller passes. That is the seam for the reactive stage, which will run `build` once per
-//! state value.
+//! property) are evaluated through the `lookup` the caller passes: the build stage
+//! ([`crate::build`]) gives true/false and enum state the value of the variant being drawn
+//! and nothing else, so any other runtime value the build uses stays runtime and is an error
+//! where it is used (`runtime_read_in_build`), as are `chance(...)` and `a~b` with runtime
+//! arguments (docs/SCRIPT.md, "Reactive blocks", "What a build may read").
 //!
 //! Every loop has a hard cap ([`MAX_LOOP`] iterations per loop, [`MAX_STEPS`] statements per
 //! run, [`MAX_CALL_DEPTH`] nested calls), and the box is bounded ([`BOX_LIMIT`]).
@@ -242,6 +244,21 @@ impl<'a> Builder<'a> {
         self.ex.bags = bags;
     }
 
+    /// Starts noting the draws taken ([`Bags::record`]).
+    pub fn record_draws(&mut self) {
+        self.ex.bags.record();
+    }
+
+    /// The draws taken since [`Builder::record_draws`] (and stops noting).
+    pub fn take_draws(&mut self) -> Vec<super::bags::Draw> {
+        self.ex.bags.take_record()
+    }
+
+    /// Where a random operator is written.
+    pub fn draw_span(&self, d: &super::bags::Draw) -> Option<Span> {
+        self.ex.bags.span_of(d.file, d.node)
+    }
+
     /// Runs `fn build(box)` of the component instance `inst` (a [`Kind::Component`] with
     /// `build: true`). `initial` gives the initial value of each runtime read (the reactive
     /// seam). Returns the box and the errors (with an error, the box is what was built so far).
@@ -381,7 +398,9 @@ impl<'a> Expander<'a> {
                 }
             }
         }
+        let was = std::mem::replace(&mut self.in_build, true);
         self.block(&mut run, body);
+        self.in_build = was;
         // Stair corners and fence/pane joins the game computes on placement but not on load
         // (only for properties the build left out).
         let mut b = crate::structure::Blocks {
@@ -545,6 +564,10 @@ impl<'a> Expander<'a> {
                     return None;
                 }
                 let text = self.src(e.span).to_string();
+                if let Value::Runtime(r) = &v {
+                    self.diags.push(runtime_read_in_build(&text, e.span, r));
+                    return None;
+                }
                 let mut d = Diagnostic::error(
                     e.span,
                     format!("`build` can't compute `{text}` at compile time"),
@@ -1397,6 +1420,30 @@ fn waterlogged(block: &str) -> String {
 
 /// A value with its runtime reads replaced by their initial values (unchanged if it reads
 /// something without one).
+/// A `build` that reads a runtime value it can't be drawn in every state of (a `real`, an
+/// `int`, a value computed from them; user, 2026-12-01: no int variants, no derived
+/// conditions): an error, since its blocks would silently stay in the initial state.
+///
+/// Once `box` exists at runtime (docs/BACKLOG.md, "`box` at runtime"), this error is
+/// suppressed for a component with a handler that calls `box.set` (directly or through
+/// functions it calls): that handler keeps the blocks up to date. Not implemented yet, so
+/// the error is unconditional for now.
+fn runtime_read_in_build(text: &str, span: Span, r: &value::Residual) -> Diagnostic {
+    let mut reads: Vec<String> = r.reads().iter().map(|x| x.to_string()).collect();
+    reads.dedup();
+    let what = if reads.is_empty() {
+        String::from("runtime state")
+    } else {
+        reads.join(", ")
+    };
+    Diagnostic::error(
+        span,
+        format!("`build` reads `{text}`, which depends on {what} and changes at runtime"),
+    )
+    .note("a build is drawn in every state of the true/false and enum state it reads, but not of numbers or values computed from them")
+    .note("use an enum for a few states, or update the blocks with `box.set` from a handler")
+}
+
 pub fn resolve_initial(v: &Value, initial: &dyn Fn(&Read) -> Option<Value>) -> Value {
     match v {
         Value::Runtime(r) => r.eval(initial).unwrap_or_else(|| v.clone()),
