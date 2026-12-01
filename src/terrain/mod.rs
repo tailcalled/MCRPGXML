@@ -129,14 +129,20 @@ pub fn build(
         })
         .map(|(p, _)| p.clone())
         .collect();
+    // (The hidden cases of a reactive `{% if %}` that splits get sites too: the ground is
+    // shaped once, for whichever case shows.)
     let sites: Vec<SiteIn> = units(&layout.root, &paved)
         .into_iter()
+        .chain(hidden_units(&layout.root, &paved))
         .map(|p| {
             let m = p.max();
             let room = skeleton
                 .undergrounds
                 .iter()
-                .find(|u| p.path.0.starts_with(&u.path.0) && u.holds_x(p.min.x))
+                .find(|u| {
+                    p.path.0.starts_with(&u.path.0)
+                        && u.holds(&skeleton.route, (p.min.x, p.min.z), (m.x, m.z))
+                })
                 .map(|_| cave::Room::of(p, &attrs, m.y - base));
             SiteIn {
                 path: p.path.clone(),
@@ -266,6 +272,27 @@ pub fn units<'a, 't>(p: &'a Placed<'t>, paved: &BTreeSet<Path>) -> Vec<&'a Place
             }
         } else if rigid(p) {
             out.push(p);
+        }
+    }
+    walk(p, paved, &mut out);
+    out
+}
+
+/// The rigid pieces of the hidden cases of reactive `{% if %}`s that split (an area, a group
+/// of sites: [`settle_hidden_cases`]), in tree order. They aren't [`units`] (the initial
+/// world doesn't show them), but the terrain gives them sites too: it is shaped once, for
+/// whichever case shows, and a hidden case's pieces settle at their sites' levels.
+pub fn hidden_units<'a, 't>(p: &'a Placed<'t>, paved: &BTreeSet<Path>) -> Vec<&'a Placed<'t>> {
+    let mut out = Vec::new();
+    fn walk<'a, 't>(p: &'a Placed<'t>, paved: &BTreeSet<Path>, out: &mut Vec<&'a Placed<'t>>) {
+        if p.thing.is_leaf() || !splits(p, paved) {
+            return;
+        }
+        for c in &p.children {
+            walk(c, paved, out);
+        }
+        for c in p.cases.iter().flatten() {
+            out.extend(units(c, paved));
         }
     }
     walk(p, paved, &mut out);
@@ -426,14 +453,19 @@ fn settle_hidden_cases(t: &Terrain, p: &mut Placed<'_>, paved: &BTreeSet<Path>, 
     }
 }
 
-/// [`apply`] for pieces without a site: each rigid piece moves to the ground at its corner.
+/// [`apply`] for the pieces of hidden cases: each rigid piece moves to its site's level
+/// ([`hidden_units`]), or to the ground at its corner (a piece of a hidden case nested in another).
 fn settle_free(t: &Terrain, p: &mut Placed<'_>, paved: &BTreeSet<Path>, base: i32) {
     if !p.thing.is_leaf() && splits(p, paved) {
         for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
             settle_free(t, c, paved, base);
         }
     } else if rigid(p) {
-        let s = t.stand_y(p.min.x, p.min.z) - base;
+        let to = match t.shaped.sites.get(&p.path) {
+            Some(sg) => sg.floor_y,
+            None => t.stand_y(p.min.x, p.min.z),
+        };
+        let s = to - base;
         shift(p, s);
     }
 }

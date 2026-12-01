@@ -127,10 +127,7 @@ pub struct Caves {
     pub cells: Grid<Cell>,
     /// Dressed walls: `(wall, ceiling)` blocks.
     pub styles: Vec<(String, String)>,
-    /// Each underground stretch of road: `(x_in, x_out)` (an underground area's road runs
-    /// east).
-    pub stretches: Vec<(i32, i32)>,
-    /// The same stretches as route indices: `(k_in, k_out)`.
+    /// Each underground stretch of road, as route indices: `(k_in, k_out)` (its mouths).
     pub stretches_k: Vec<(usize, usize)>,
 }
 
@@ -140,7 +137,6 @@ impl Caves {
         Caves {
             cells: like.like(Cell::NONE),
             styles: Vec::new(),
-            stretches: Vec::new(),
             stretches_k: Vec::new(),
         }
     }
@@ -148,20 +144,6 @@ impl Caves {
     /// The carved column at `i`, if any.
     pub fn at(&self, i: usize) -> Option<Cell> {
         Some(self.cells.v[i]).filter(Cell::carved)
-    }
-
-    /// Whether road at column x runs inside a mountain.
-    pub fn under_x(&self, x: i32) -> bool {
-        self.stretches.iter().any(|&(a, b)| (a..=b).contains(&x))
-    }
-
-    /// Whether column x is under a mountain over an underground stretch, its foot included
-    /// (the mountain starts [`MOUNTAIN_LEAD`] blocks before each mouth): off the road there,
-    /// the land is the mountain's, past the playable strip.
-    pub fn mountain_x(&self, x: i32) -> bool {
-        self.stretches
-            .iter()
-            .any(|&(a, b)| (a - MOUNTAIN_LEAD..=b + MOUNTAIN_LEAD).contains(&x))
     }
 
     /// Whether route point k runs inside a mountain.
@@ -193,31 +175,49 @@ pub struct Site<'a> {
     pub room: &'a Room,
 }
 
-/// Plans the carved spaces. `route` is the road: (x, z, surface in half blocks).
+/// The road's frame at a point: the unit step along it, snapped to the block grid (an
+/// underground road may run any way since terrain v8; what is carved square to it is carved
+/// square to the grid direction nearest it, as a river's course and a sea stack's bridge).
+pub fn grid_step(route: &[(i32, i32, i32)], k: usize) -> (i32, i32) {
+    let n = route.len();
+    let (a, b) = (route[k.saturating_sub(4)], route[(k + 4).min(n - 1)]);
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+    if dx.abs() >= dz.abs() {
+        (if dx < 0 { -1 } else { 1 }, 0)
+    } else {
+        (0, dz.signum())
+    }
+}
+
+/// Plans the carved spaces. `route` is the road: (x, z, surface in half blocks); `near` and
+/// `dr` are each column's nearest route point and its distance from the road.
 pub fn plan<T: Copy>(
     like: &Grid<T>,
     unders: &[Underground],
     sites: &[Site<'_>],
     route: &[(i32, i32, i32)],
+    (near, dr): (&Grid<i32>, &Grid<f32>),
     seed: u64,
 ) -> Caves {
     let mut caves = Caves::none(like);
     if unders.is_empty() || route.is_empty() {
         return caves;
     }
-    caves.stretches = unders.iter().map(|u| (u.x_in, u.x_out)).collect();
     caves.stretches_k = unders.iter().map(|u| (u.k_in, u.k_out)).collect();
-    // The route point of an underground area at column x (its road runs east, one point
-    // per x), and the road's surface there.
-    let point_at = |x: i32| -> usize {
-        let n = route.len() as i32;
-        let u = unders
-            .iter()
-            .find(|u| (u.x_in - MOUNTAIN_LEAD..=u.x_out + MOUNTAIN_LEAD).contains(&x))
-            .unwrap_or(&unders[0]);
-        (u.k_in as i32 + (x - u.x_in)).clamp(0, n - 1) as usize
+    let n = route.len();
+    // The route point nearest a column (the road abreast of it, whichever way it runs), and
+    // the road's surface there.
+    let k_at = |x: i32, z: i32| -> usize {
+        near.get(x, z)
+            .filter(|&k| k >= 0)
+            .map_or(0, |k| (k as usize).min(n - 1))
     };
-    let surface_at = |x: i32| -> i32 { route[point_at(x)].2.div_euclid(2) };
+    let surface_at = |x: i32, z: i32| -> i32 { route[k_at(x, z)].2.div_euclid(2) };
+    // Whether a column is between the mouths of some stretch (abreast of its road there).
+    let inside = |x: i32, z: i32| -> bool {
+        let k = k_at(x, z);
+        unders.iter().any(|u| u.holds_k(k))
+    };
     let k_wall = noise::sub(seed, "cave-wall");
     let k_roof = noise::sub(seed, "cave-roof");
     let carve = |cells: &mut Grid<Cell>, x: i32, z: i32, c: Cell, over: bool| {
@@ -236,26 +236,42 @@ pub fn plan<T: Copy>(
         }
     };
 
-    // The tunnel along the road: a ragged vault.
+    // The tunnel along the road: a ragged vault, carved across the road from each point of
+    // the stretch (each column from the point nearest it, at its distance from the road).
+    let reach = TUNNEL_HALF + 1;
     for u in unders {
-        for &(x, z, half) in &route[u.k_in..=u.k_out.min(route.len() - 1)] {
-            let floor = half.div_euclid(2);
-            let slab = half.rem_euclid(2) == 1;
-            for dz in -TUNNEL_HALF - 1..=TUNNEL_HALF + 1 {
-                let (fx, fz) = (x as f32, (z + dz) as f32);
-                let n = noise::fbm(k_wall, fx, fz, 6.0, 2);
-                let w = TUNNEL_HALF + i32::from(n > 0.2);
-                if dz.abs() > w {
+        let (a, b) = (u.k_in.min(n - 1), u.k_out.min(n - 1));
+        let xs = route[a..=b].iter().map(|r| r.0);
+        let zs = route[a..=b].iter().map(|r| r.1);
+        let (x0, x1) = (xs.clone().min().unwrap_or(0), xs.max().unwrap_or(0));
+        let (z0, z1) = (zs.clone().min().unwrap_or(0), zs.max().unwrap_or(0));
+        for z in z0 - reach..=z1 + reach {
+            for x in x0 - reach..=x1 + reach {
+                let Some(i) = dr.idx(x, z) else { continue };
+                let k = near.v[i];
+                if k < a as i32 || k > b as i32 {
+                    continue;
+                }
+                let off = dr.v[i].round() as i32;
+                if off > reach {
+                    continue;
+                }
+                let half = route[k as usize].2;
+                let floor = half.div_euclid(2);
+                let slab = half.rem_euclid(2) == 1;
+                let (fx, fz) = (x as f32, z as f32);
+                let w = TUNNEL_HALF + i32::from(noise::fbm(k_wall, fx, fz, 6.0, 2) > 0.2);
+                if off > w {
                     continue;
                 }
                 let r = noise::fbm(k_roof, fx, fz, 5.0, 2);
                 let mut height = 5 + i32::from(r > 0.25);
-                if dz.abs() == w {
+                if off == w {
                     height -= 2;
-                } else if dz.abs() == w - 1 {
+                } else if off == w - 1 {
                     height -= 1;
                 }
-                let road = dz.abs() <= 1;
+                let road = off <= 1;
                 let c = Cell {
                     floor,
                     top: floor + height.max(3) + i32::from(slab),
@@ -263,15 +279,14 @@ pub fn plan<T: Copy>(
                     road,
                     slab: slab && road,
                 };
-                carve(&mut caves.cells, x, z + dz, c, false);
+                carve(&mut caves.cells, x, z, c, false);
             }
         }
     }
 
     // Rooms for what stands along it.
     for s in sites {
-        let cx = (s.min.0 + s.max.0) / 2;
-        let floor = surface_at(cx);
+        let floor = surface_at((s.min.0 + s.max.0) / 2, (s.min.1 + s.max.1) / 2);
         let top = floor + 1 + s.room.top;
         let style = match &s.room.worked {
             Some(st) => {
@@ -290,6 +305,11 @@ pub fn plan<T: Copy>(
         let pad = i32::from(rough);
         for z in s.min.1 - pad..=s.max.1 + pad {
             for x in s.min.0 - pad..=s.max.0 + pad {
+                // Not out past a mouth: an exit portal's forecourt is in the open (v7 roofed
+                // it over with the mountain's cover).
+                if !inside(x, z) {
+                    continue;
+                }
                 let ring = x < s.min.0 || x > s.max.0 || z < s.min.1 || z > s.max.1;
                 let (fx, fz) = (x as f32, z as f32);
                 let mut t = top;
@@ -316,36 +336,46 @@ pub fn plan<T: Copy>(
     }
 
     // Side passages: from where each side path (an area inside the underground one) comes
-    // nearest the route straight to what it leads off, then along the path.
+    // nearest the route straight to what it leads off (along the grid direction nearest the
+    // way to the road), then along the path.
     for u in unders {
         for road in &u.side_roads {
-            let near = |&&(x, z): &&(i32, i32)| {
-                let rz = route[point_at(x)].1;
-                ((z - rz).abs(), x, z)
-            };
-            let Some(&(mx, mz)) = road.iter().min_by_key(near) else {
+            let Some(&(mx, mz)) = road.iter().min_by_key(|&&(x, z)| {
+                let d = dr.get(x, z).unwrap_or(f32::MAX);
+                ((d * 16.0) as i64, x, z)
+            }) else {
                 continue;
             };
-            let floor = surface_at(mx);
-            let toward = route[point_at(mx)].1;
-            let dir = (toward - mz).signum();
-            let passage = |cells: &Grid<Cell>, z: i32| -> bool {
-                (mx - 1..=mx + 1).all(|x| cells.get(x, z).is_some_and(|c| !c.carved()))
+            let floor = surface_at(mx, mz);
+            let (rx, rz, _) = route[k_at(mx, mz)];
+            let (ddx, ddz) = (rx - mx, rz - mz);
+            let (sx, sz) = if ddz.abs() >= ddx.abs() {
+                (0, ddz.signum())
+            } else {
+                (ddx.signum(), 0)
+            };
+            // Three wide across the way it runs.
+            let (px, pz) = (sz.abs(), sx.abs());
+            let passage = |cells: &Grid<Cell>, s: i32| -> bool {
+                (-1..=1).all(|o| {
+                    let (x, z) = (mx + sx * s + px * o, mz + sz * s + pz * o);
+                    cells.get(x, z).is_some_and(|c| !c.carved())
+                })
             };
             let mut end = None;
-            if dir != 0 {
+            if (sx, sz) != (0, 0) {
                 for step in 1..=MAX_PASSAGE {
-                    let z = mz + dir * step;
-                    if !passage(&caves.cells, z) {
-                        end = Some(z);
+                    if !passage(&caves.cells, step) {
+                        end = Some(step);
                         break;
                     }
                 }
             }
             if let Some(end) = end {
-                for z in (mz.min(end - dir))..=(mz.max(end - dir)) {
-                    for x in mx - 1..=mx + 1 {
-                        let t = floor + 4 - i32::from(x != mx && noise::unit(k_roof, x, z) < 0.4);
+                for s in 0..end {
+                    for o in -1..=1 {
+                        let (x, z) = (mx + sx * s + px * o, mz + sz * s + pz * o);
+                        let t = floor + 4 - i32::from(o != 0 && noise::unit(k_roof, x, z) < 0.4);
                         let c = Cell {
                             floor,
                             top: t,
@@ -376,40 +406,64 @@ pub fn plan<T: Copy>(
         }
     }
     // What stands beside a road inside the mountain (a side chamber, a chest) gets the rock
-    // between it and the road's passage carved, so its door opens onto the way.
+    // between it and the road's passage carved, so its door opens onto the way: from its
+    // side facing the nearest road point straight across (along x or z).
     for s in sites {
         let roads = unders
             .iter()
             .flat_map(|u| u.side_roads.iter().flatten().copied())
             .chain(unders.iter().flat_map(|u| {
-                let (a, b) = (u.along.0, u.along.1.min(route.len() - 1));
+                let (a, b) = (u.along.0, u.along.1.min(n - 1));
                 route[a.min(b)..=b].iter().map(|r| (r.0, r.1))
             }));
-        let mut best: Option<i32> = None;
+        // (across z or x, the gap: positive past the far side)
+        let mut best: Option<(bool, i32)> = None;
         for (x, z) in roads {
-            if x < s.min.0 || x > s.max.0 {
-                continue;
-            }
-            let gap = if z > s.max.1 {
-                z - s.max.1
-            } else if z < s.min.1 {
-                z - s.min.1
-            } else {
-                continue;
+            let gap_of = |v: i32, lo: i32, hi: i32| {
+                if v > hi {
+                    Some(v - hi)
+                } else if v < lo {
+                    Some(v - lo)
+                } else {
+                    None
+                }
             };
-            if gap.abs() <= FORECOURT && best.is_none_or(|b| gap.abs() < b.abs()) {
-                best = Some(gap);
+            let in_x = (s.min.0..=s.max.0).contains(&x);
+            let in_z = (s.min.1..=s.max.1).contains(&z);
+            let found = match (in_x, in_z) {
+                (true, false) => gap_of(z, s.min.1, s.max.1).map(|g| (true, g)),
+                (false, true) => gap_of(x, s.min.0, s.max.0).map(|g| (false, g)),
+                _ => None,
+            };
+            if let Some((across_z, gap)) = found
+                && gap.abs() <= FORECOURT
+                && best.is_none_or(|(_, b)| gap.abs() < b.abs())
+            {
+                best = Some((across_z, gap));
             }
         }
-        let Some(gap) = best else { continue };
-        let floor = surface_at((s.min.0 + s.max.0) / 2);
-        let (z0, z1) = if gap > 0 {
-            (s.max.1 + 1, s.max.1 + gap)
-        } else {
-            (s.min.1 + gap, s.min.1 - 1)
+        let Some((across_z, gap)) = best else {
+            continue;
         };
-        for z in z0..=z1 {
-            for x in s.min.0..=s.max.0 {
+        let floor = surface_at((s.min.0 + s.max.0) / 2, (s.min.1 + s.max.1) / 2);
+        let (lo, hi) = if across_z {
+            (s.min.1, s.max.1)
+        } else {
+            (s.min.0, s.max.0)
+        };
+        let (a0, a1) = if gap > 0 {
+            (hi + 1, hi + gap)
+        } else {
+            (lo + gap, lo - 1)
+        };
+        let (b0, b1) = if across_z {
+            (s.min.0, s.max.0)
+        } else {
+            (s.min.1, s.max.1)
+        };
+        for a in a0..=a1 {
+            for b in b0..=b1 {
+                let (x, z) = if across_z { (b, a) } else { (a, b) };
                 let t = floor + 4 - i32::from(noise::unit(k_roof, x, z) < 0.3);
                 let c = Cell {
                     floor,
@@ -438,7 +492,7 @@ pub fn cover(
     route: &[(i32, i32, i32)],
     seed: u64,
 ) {
-    if caves.stretches.is_empty() {
+    if caves.stretches_k.is_empty() {
         return;
     }
     const NONE: f32 = -1.0e9;
@@ -528,7 +582,7 @@ pub fn cover(
             };
         h.v[i] = if n > a - k { m } else { a };
     }
-    mouth_faces(caves, h, route, seed);
+    mouth_faces(caves, h, route, dr, seed);
 }
 
 /// How high the rock face over a mouth stands above the road (the portal is 7 high).
@@ -543,25 +597,36 @@ const WINGS: f32 = 12.0;
 /// portal is set at the back of a recess in the mountain's face; the forecourt in front (5
 /// either side of the road) stays open. It fades out 16 to 32 blocks to the sides into the
 /// mountain around, whatever that is (by the sea, mountains ease down; their mouths don't).
-fn mouth_faces(caves: &Caves, h: &mut Grid<f32>, route: &[(i32, i32, i32)], seed: u64) {
+fn mouth_faces(
+    caves: &Caves,
+    h: &mut Grid<f32>,
+    route: &[(i32, i32, i32)],
+    dr: &Grid<f32>,
+    seed: u64,
+) {
     if route.is_empty() {
         return;
     }
     let k = noise::sub(seed, "cave-face");
-    for (&(a, b), &(ka, _)) in caves.stretches.iter().zip(&caves.stretches_k) {
-        // The road along the stretch runs east, one point per x.
-        let at = |x: i32| route[(ka as i32 + (x - a)).clamp(0, route.len() as i32 - 1) as usize];
-        for (xm, dir) in [(a, 1), (b, -1)] {
-            let (_, zm, half) = at(xm);
+    let last = route.len() - 1;
+    for &(ka, kb) in &caves.stretches_k {
+        let (ka, kb) = (ka.min(last), kb.min(last));
+        // Each mouth in the road's frame there (snapped to the grid: the road may run any
+        // way): `dx` into the mountain, `l` across.
+        for (km, dir) in [(ka, 1), (kb, -1)] {
+            let (xm, zm, half) = route[km];
             let floor = half.div_euclid(2) as f32;
-            for z in zm - 36..=zm + 36 {
+            let (sx, sz) = grid_step(route, km);
+            let (ix, iz) = (sx * dir, sz * dir);
+            let (px, pz) = (-iz, ix);
+            for l in -36..=36 {
                 // (Behind it only as far as the stretch goes: not out past the other mouth.)
-                for dx in -(WINGS as i32) - 3..=40.min(b - a) {
-                    let x = xm + dir * dx;
+                for dx in -(WINGS as i32) - 3..=40.min((kb - ka) as i32) {
+                    let (x, z) = (xm + ix * dx + px * l, zm + iz * dx + pz * l);
                     let Some(i) = h.idx(x, z) else { continue };
                     let (fx, fz) = (x as f32, z as f32);
                     // Across from the road (which may wind away from the mouth's line).
-                    let lateral = (z - at(x).1).abs() as f32;
+                    let lateral = dr.v[i];
                     let n = noise::fbm(k, fx, fz, 9.0, 2);
                     // The face line, in blocks behind the portal's plane: the wings come
                     // forward, ragged.

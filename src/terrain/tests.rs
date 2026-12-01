@@ -64,6 +64,10 @@ struct Out {
     shells: Vec<Shell>,
     /// Paths of the things placed `at="slope"` on a landform's flank.
     slope_kids: Vec<String>,
+    /// Each rigid piece's foot (`SiteIn::stands`), by path.
+    stands: std::collections::BTreeMap<String, Vec<(i32, i32)>>,
+    /// Buildings in the hidden cases of reactive `{% if %}`s, as `shells`.
+    hidden_shells: Vec<Shell>,
 }
 
 fn run(src: &str, seed: u64) -> Result<Out, Vec<Diagnostic>> {
@@ -121,6 +125,36 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
             _ => None,
         })
         .collect();
+    // Buildings in the hidden cases of reactive `{% if %}`s.
+    fn hidden<'a, 't>(p: &'a Placed<'t>, inside: bool, out: &mut Vec<&'a Placed<'t>>) {
+        if inside && matches!(p.thing, Thing::Shell(_)) {
+            out.push(p);
+        }
+        for c in &p.children {
+            hidden(c, inside, out);
+        }
+        for c in p.cases.iter().flatten() {
+            hidden(c, true, out);
+        }
+    }
+    let mut hidden_nodes = Vec::new();
+    hidden(&layout.root, false, &mut hidden_nodes);
+    let hidden_shells = hidden_nodes
+        .into_iter()
+        .filter_map(|p| match &p.thing {
+            Thing::Shell(plan) => Some((
+                p.path.to_string(),
+                body_cells(p, plan),
+                p.min.y + 1,
+                door_fronts(p, plan),
+            )),
+            _ => None,
+        })
+        .collect();
+    let stands = units(&layout.root, &Default::default())
+        .into_iter()
+        .filter_map(|u| Some((u.path.to_string(), stand_columns(u, &builds)?)))
+        .collect();
     let slope_kids = layout
         .root
         .walk()
@@ -141,6 +175,8 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
         forms,
         shells,
         slope_kids,
+        stands,
+        hidden_shells,
     })
 }
 
@@ -577,13 +613,8 @@ fn no_seams(o: &Out) {
 /// stands on it (the hall, the shrine): play-test of v4, where it kept one level all through.
 fn cave_road_slopes(o: &Out) {
     let s = o.terrain.shaped();
-    let &(a, b) = s.caves.stretches.first().expect("the Underdelve");
-    let inside: Vec<i32> = s
-        .route
-        .iter()
-        .filter(|r| (a..=b).contains(&r.0))
-        .map(|r| r.2)
-        .collect();
+    let &(a, b) = s.caves.stretches_k.first().expect("the Underdelve");
+    let inside: Vec<i32> = s.route[a..=b].iter().map(|r| r.2).collect();
     let (lo, hi) = (inside.iter().min().unwrap(), inside.iter().max().unwrap());
     assert!(
         hi - lo >= 4,
@@ -594,12 +625,14 @@ fn cave_road_slopes(o: &Out) {
         let (_, g) = s
             .sites
             .iter()
-            .find(|(p, _)| p.to_string().contains(end) && (a..=b).contains(&p_x(p, s)))
+            .find(|(p, _)| p.to_string().contains(end) && (a..=b).contains(&p_k(p, s)))
             .unwrap_or_else(|| panic!("{end} inside"));
         let under: Vec<i32> = s
             .route
             .iter()
-            .filter(|r| (g.min.0..=g.max.0).contains(&r.0))
+            .filter(|r| {
+                (g.min.0..=g.max.0).contains(&r.0) && (g.min.1 - 1..=g.max.1 + 1).contains(&r.1)
+            })
             .map(|r| r.2)
             .collect();
         assert!(
@@ -609,10 +642,20 @@ fn cave_road_slopes(o: &Out) {
     }
 }
 
-/// A site's middle x.
-fn p_x(p: &Path, s: &shape::Shaped) -> i32 {
+/// The route point nearest a site's middle.
+fn p_k(p: &Path, s: &shape::Shaped) -> usize {
     let g = &s.sites[p];
-    (g.min.0 + g.max.0) / 2
+    nearest_k(s, (g.min.0 + g.max.0) / 2, (g.min.1 + g.max.1) / 2)
+}
+
+/// The route point nearest a column.
+fn nearest_k(s: &shape::Shaped, x: i32, z: i32) -> usize {
+    (0..s.route.len())
+        .min_by_key(|&k| {
+            let (rx, rz, _) = s.route[k];
+            ((rx - x).pow(2) + (rz - z).pow(2), k)
+        })
+        .unwrap_or(0)
 }
 
 /// The Underdelve's side chambers stand at the ends of their side paths: the walk from the
@@ -872,7 +915,7 @@ fn underground(seed: u64) -> Out {
 fn underground_holds(o: &Out) {
     let s = o.terrain.shaped();
     let caves = &s.caves;
-    assert!(!caves.stretches.is_empty(), "an underground stretch");
+    assert!(!caves.stretches_k.is_empty(), "an underground stretch");
     let solid = |p: BlockPos| {
         let id = id_at(&o.world, p);
         id != "minecraft:air" && id != "minecraft:water"
@@ -900,25 +943,22 @@ fn underground_holds(o: &Out) {
             );
         }
     }
-    for &(x_in, x_out) in &caves.stretches {
+    for &(k_in, k_out) in &caves.stretches_k {
         // Enclosed: from the middle of the road inside, the only ways out are at the mouths.
-        let &(mx, mz, _) = s
-            .route
-            .iter()
-            .find(|r| r.0 == (x_in + x_out) / 2)
-            .expect("a road point inside");
+        let (mx, mz, _) = s.route[(k_in + k_out) / 2];
         let exits = walk::cave_exits(&o.terrain, &o.world, (mx, mz));
         assert!(!exits.is_empty(), "the way out through the mouths");
         for &(x, y, z) in &exits {
+            let k = nearest_k(s, x, z);
             assert!(
-                x <= x_in + 1 || x >= x_out - 1,
-                "a way out of the carved space at ({x}, {y}, {z}), between the mouths at x {x_in} and {x_out}"
+                k <= k_in + 1 || k + 1 >= k_out,
+                "a way out of the carved space at ({x}, {y}, {z}) (road point {k}), between the mouths at {k_in} and {k_out}"
             );
         }
         // Walkable: no step over a block, and headroom on the road in the tunnel (in rooms
         // what stands there may be on the line: the walk below goes round it).
         let mut prev: Option<i32> = None;
-        for &(x, z, _) in s.route.iter().filter(|r| (x_in..=x_out).contains(&r.0)) {
+        for &(x, z, _) in &s.route[k_in..=k_out] {
             // On the carved floor (a room's floor is level, the road may climb a little).
             let feet = o.terrain.stand_y(x, z);
             let cell = caves.cells.get(x, z).expect("in the grid");
@@ -933,7 +973,11 @@ fn underground_holds(o: &Out) {
                 );
             }
             if let Some(p) = prev {
-                assert!((feet - p).abs() <= 1, "a step of {} at x {x}", feet - p);
+                assert!(
+                    (feet - p).abs() <= 1,
+                    "a step of {} at ({x}, {z})",
+                    feet - p
+                );
             }
             prev = Some(feet);
         }
@@ -949,12 +993,8 @@ fn underground_holds(o: &Out) {
         over.len(),
         &over[..over.len().min(5)]
     );
-    let last = caves.stretches.iter().map(|s| s.1).max().unwrap();
-    let past = s
-        .route
-        .iter()
-        .find(|r| r.0 == last + 6)
-        .expect("road beyond");
+    let last = caves.stretches_k.iter().map(|s| s.1).max().unwrap();
+    let past = s.route.get(last + 6).expect("road beyond");
     // A grate (iron bars: the lamplighter's sluice grate while the hall is flooded) closes
     // the way completely; with it gone (drained) the way is open. (Play-test of v4: the grate
     // stood in the hall and you could walk round it.)
@@ -986,14 +1026,16 @@ fn underground_holds(o: &Out) {
         reach(&open),
         "the road beyond the mountain can be walked to from the spawn (the grate open)"
     );
-    for &(x_in, x_out) in &caves.stretches {
+    for &(k_in, k_out) in &caves.stretches_k {
         // Through each mouth the road's height changes by at most a block per step (the
         // play-test found a block down, two up and one up at a mouth: what stood at the mouth
         // had a level of its own).
-        let mut prev: Option<(i32, i32)> = None;
-        for &(x, z, _) in s.route.iter().filter(|r| {
-            (x_in - 16..=x_in + 4).contains(&r.0) || (x_out - 4..=x_out + 16).contains(&r.0)
-        }) {
+        let n = s.route.len();
+        let near_mouth =
+            |k: usize| k + 16 >= k_in && k <= k_in + 4 || k + 4 >= k_out && k <= k_out + 16;
+        let mut prev: Option<(usize, i32)> = None;
+        for k in (0..n).filter(|&k| near_mouth(k)) {
+            let (x, z, _) = s.route[k];
             // (Over what stands on the road, a shrine, the road isn't walked.)
             let on = id_at(&o.world, BlockPos::new(x, o.terrain.stand_y(x, z), z));
             if walk::solid(&on) {
@@ -1001,8 +1043,8 @@ fn underground_holds(o: &Out) {
                 continue;
             }
             let feet = walk::feet_at(&o.terrain, &o.world, x, z).expect("a place on the road");
-            if let Some((px, p)) = prev
-                && px == x - 1
+            if let Some((pk, p)) = prev
+                && pk + 1 == k
             {
                 assert!(
                     (feet - p).abs() <= 1,
@@ -1010,18 +1052,14 @@ fn underground_holds(o: &Out) {
                     feet - p
                 );
             }
-            prev = Some((x, feet));
+            prev = Some((k, feet));
         }
         // Everything standing inside can be walked to from the road (the side chambers off
         // the hall: their passages are carved).
-        let &(mx, mz, _) = s
-            .route
-            .iter()
-            .find(|r| r.0 == (x_in + x_out) / 2)
-            .expect("a road point inside");
+        let (mx, mz, _) = s.route[(k_in + k_out) / 2];
         for sg in s.sites.values() {
             let c = ((sg.min.0 + sg.max.0) / 2, (sg.min.1 + sg.max.1) / 2);
-            if !(x_in..=x_out).contains(&c.0)
+            if !(k_in..=k_out).contains(&nearest_k(s, c.0, c.1))
                 || !caves.cells.get(c.0, c.1).is_some_and(|c| c.carved())
             {
                 continue;
@@ -1260,11 +1298,9 @@ fn no_flats_at_mouths(o: &Out) {
             (sg.min.0 - 1..=sg.max.0 + 1).contains(&x) && (sg.min.1 - 1..=sg.max.1 + 1).contains(&z)
         })
     };
-    for &(a, b) in &s.caves.stretches {
-        for xm in [a, b] {
-            let Some(&(_, zm, half)) = s.route.iter().find(|r| r.0 == xm) else {
-                continue;
-            };
+    for &(a, b) in &s.caves.stretches_k {
+        for km in [a, b] {
+            let (xm, zm, half) = s.route[km];
             // (Levelled to about the road's level; the mountain's own rock above is rough.)
             let floor = half.div_euclid(2);
             let r = 44;
@@ -1333,34 +1369,41 @@ fn no_flats_at_mouths(o: &Out) {
 
 fn mouths_in_rock(o: &Out) {
     let s = o.terrain.shaped();
-    let at = |x: i32| {
-        *s.route
-            .iter()
-            .find(|r| r.0 == x)
-            .expect("the road at a mouth")
-    };
-    for &(a, b) in &s.caves.stretches {
-        for (xm, dir) in [(a, 1), (b, -1)] {
-            let (_, zm, half) = at(xm);
+    let n = s.route.len() as i32;
+    for &(a, b) in &s.caves.stretches_k {
+        for (km, dir) in [(a, 1), (b, -1)] {
+            let (xm, zm, half) = s.route[km];
             let floor = half.div_euclid(2);
-            let over = (zm - 2..=zm + 2)
-                .map(|z| s.surface.get(xm + dir * 2, z).unwrap())
+            // The mouth's frame (the road's direction there, snapped to the grid).
+            let (sx, sz) = cave::grid_step(&s.route, km);
+            let (ix, iz) = (sx * dir, sz * dir);
+            let (px, pz) = (-iz, ix);
+            let over = (-2..=2)
+                .map(|l| {
+                    s.surface
+                        .get(xm + 2 * ix + l * px, zm + 2 * iz + l * pz)
+                        .unwrap()
+                })
                 .min()
                 .unwrap();
             assert!(
                 over >= floor + 12,
-                "the rock over the mouth at x {xm} stands {} above the road",
+                "the rock over the mouth at ({xm}, {zm}) stands {} above the road",
                 over - floor
             );
-            let (_, zo, _) = at(xm - 3 * dir);
+            let (xo, zo, _) = s.route[(km as i32 - 3 * dir).clamp(0, n - 1) as usize];
             for side in [-1, 1] {
                 let wing = (9..=12)
-                    .map(|l| s.surface.get(xm - 3 * dir, zo + side * l).unwrap())
+                    .map(|l| {
+                        s.surface
+                            .get(xo + side * l * px, zo + side * l * pz)
+                            .unwrap()
+                    })
                     .max()
                     .unwrap();
                 assert!(
                     wing >= floor + 6,
-                    "beside the mouth at x {xm} (side {side}) the rock stands only {} above the road",
+                    "beside the mouth at ({xm}, {zm}) (side {side}) the rock stands only {} above the road",
                     wing - floor
                 );
             }
@@ -1391,6 +1434,124 @@ fn an_underground_area_is_enclosed_covered_and_walkable() {
             }
         }
     }
+}
+
+/// An underground area that turns (terrain v8): east into the mountain past a worked vault,
+/// a right turn, south past a gallery with a side chamber, out through an exit portal. Its
+/// portals pave their forecourts (`box.pave`) and stand a dressed face on the ground.
+const UNDERGROUND_TURN: &str = r#"
+component mouth(exit: bool = false) -> Prop {
+    fn build(box: Box) {
+        let face = if exit { 1 } else { 4 };
+        let court = if exit { 2 } else { 0 };
+        for x in -4..5 {
+            for z in court..court + 4 {
+                box.pave(x, z, "gravel");
+            }
+        }
+        for x in -4..5 {
+            for y in 0..7 {
+                if x < -2 || x > 2 || y > 4 {
+                    box.set(x, y, face, "stone_bricks");
+                }
+            }
+        }
+    }
+}
+component vault() -> Prop {
+    fn build(box: Box) {
+        for x in 0..11 {
+            for z in 0..9 {
+                box.set(x, -1, z, "polished_andesite");
+            }
+        }
+        for y in 0..6 {
+            box.set(2, y, 2, "stone_bricks");
+            box.set(8, y, 6, "stone_bricks");
+        }
+    }
+}
+component gallery() -> Prop {
+    fn build(box: Box) {
+        for x in 0..5 {
+            for z in 0..12 {
+                box.set(x, -1, z, "gravel");
+            }
+        }
+        box.set(0, 3, 4, "oak_planks");
+    }
+}
+component tmap() {
+    <map title="T" edge="cliffs">
+        <area length={40} biome="meadow">
+            <chest side="left"/>
+        </area>
+        <area underground length={110} biome="meadow" palette.wall="stone_bricks">
+            <mouth/>
+            <vault side="center" cave="worked"/>
+            <turn dir="right"/>
+            <gallery side="center"/>
+            <area side="left">
+                <chest/>
+            </area>
+            <mouth exit at="road_exit"/>
+        </area>
+        <area length={40} biome="meadow">
+            <chest side="left"/>
+        </area>
+    </map>
+}
+"#;
+
+/// Terrain v8: an underground area that turns is carved along its road's frame: enclosed,
+/// covered and walkable like one running east, its mouths set in rock, no flats round them,
+/// and the road inside turns (it heads east at one mouth and south at the other).
+#[test]
+fn an_underground_area_turns() {
+    let o = run(UNDERGROUND_TURN, 3).unwrap_or_else(|d| panic!("{d:?}"));
+    let s = o.terrain.shaped();
+    let &(a, b) = s.caves.stretches_k.first().expect("an underground stretch");
+    let (sa, sb) = (cave::grid_step(&s.route, a), cave::grid_step(&s.route, b));
+    assert_eq!((sa, sb), ((1, 0), (0, 1)), "east in, south out");
+    underground_holds(&o);
+    no_flats_at_mouths(&o);
+    // Everything in the area stands in carved space (the side chamber's chest too).
+    for (path, thing, at) in &o.leaves {
+        if matches!(thing, Thing::Block) && path.contains("/area#2/") {
+            assert!(
+                s.caves.is_air(at.x, at.y, at.z),
+                "{path} at {at:?} isn't in carved space"
+            );
+        }
+    }
+    // The entrance's portal levels only its own row: its forecourt is paving on the ground
+    // (the site's foot is the portal's face, not its whole footprint).
+    let mouth = s
+        .sites
+        .iter()
+        .find(|(p, _)| p.to_string().ends_with("area#2/mouth"))
+        .map(|(_, g)| *g)
+        .expect("the entrance");
+    let foot = mouth_feet(&o);
+    let span = |v: &[(i32, i32)], f: fn(&(i32, i32)) -> i32| {
+        v.iter().map(f).max().unwrap() - v.iter().map(f).min().unwrap() + 1
+    };
+    assert!(!foot.is_empty(), "the portal stands on the ground");
+    assert!(
+        span(&foot, |c| c.0).min(span(&foot, |c| c.1)) == 1,
+        "the portal's foot is one row: {foot:?} in {:?}..{:?}",
+        mouth.min,
+        mouth.max
+    );
+}
+
+/// The columns the underground-turn map's entrance stands on the ground (`SiteIn::stands`).
+fn mouth_feet(o: &Out) -> Vec<(i32, i32)> {
+    o.stands
+        .iter()
+        .find(|(p, _)| p.ends_with("area#2/mouth"))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -2502,6 +2663,68 @@ component tmap() {
         "the village's pieces aren't grounded one by one: {:?}",
         s.sites.keys().map(|p| p.to_string()).collect::<Vec<_>>()
     );
+}
+
+/// Terrain v8: the terrain is shaped once, for whichever case of a reactive `{% if %}` shows,
+/// so the hidden cases of one that splits (a group of sites) get sites, their buildings are
+/// dug in, and a village in a hidden case on a hill gets its access road joined to the road.
+#[test]
+fn hidden_cases_get_sites_digs_and_access_roads() {
+    let src = r#"
+import "std/buildings.rml";
+import "std/places.rml";
+component tmap() {
+    <map title="T">
+        <area length={90} biome="meadow" roughness={0.8}>
+            <lever side="left" on:use={go}/>
+            {% if built %}
+            <group>
+                <cottage/>
+                <stone_bricks/>
+            </group>
+            {% else %}
+            <group>
+                <cobweb/>
+                <stone/>
+            </group>
+            {% endif %}
+            <hill rise={6}>
+                {% if built %}
+                <village><cottage/><cottage/></village>
+                {% else %}
+                <chest/>
+                {% endif %}
+            </hill>
+        </area>
+    </map>
+    state built: bool = false;
+    fn go() { built = !built; }
+}
+"#;
+    let o = run(src, 4).unwrap_or_else(|d| panic!("{d:?}"));
+    let s = o.terrain.shaped();
+    assert!(
+        o.hidden_shells.len() >= 3,
+        "three hidden cottages: {:?}",
+        o.hidden_shells.iter().map(|h| &h.0).collect::<Vec<_>>()
+    );
+    for (path, cells, stand, _) in &o.hidden_shells {
+        // A site of its own (its piece: the building), and the ground cut back under its
+        // walls to its floor slab.
+        assert!(
+            s.sites.keys().any(|p| path.starts_with(&p.to_string())),
+            "no site for {path}"
+        );
+        let slab = stand - 1;
+        for &(x, z) in cells {
+            let g = s.surface.get(x, z).unwrap();
+            assert!(
+                g <= slab,
+                "{path}: ground at ({x}, {z}) is {g}, over its floor slab {slab}"
+            );
+        }
+    }
+    assert_eq!(s.access.len(), 1, "the hidden village's access road");
 }
 
 /// The turns example (`examples/turns`): the terrain follows a road that turns off the grid and

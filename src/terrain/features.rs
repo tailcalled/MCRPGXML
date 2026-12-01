@@ -235,15 +235,12 @@ impl Edge {
     }
 }
 
-/// An `<area underground>`: the road runs inside the mountain between `x_in` and `x_out`.
+/// An `<area underground>`: the road runs inside the mountain between route points `k_in`
+/// and `k_out` (its mouths), whichever way it runs.
 #[derive(Clone, Debug)]
 pub struct Underground {
     pub path: Path,
-    /// The first and last x of road inside the mountain (the tunnel's mouths).
-    pub x_in: i32,
-    pub x_out: i32,
-    /// The same stretch as route indices (an underground area's road runs east, one point
-    /// per x).
+    /// The first and last route point inside the mountain (the tunnel's mouths).
     pub k_in: usize,
     pub k_out: usize,
     /// The underground area's whole stretch of route (indices, inclusive).
@@ -254,14 +251,23 @@ pub struct Underground {
 }
 
 impl Underground {
-    /// Whether column x is inside the mountain's stretch of road.
-    pub fn holds_x(&self, x: i32) -> bool {
-        (self.x_in..=self.x_out).contains(&x)
-    }
-
     /// Whether route point k is inside the mountain's stretch of road.
     pub fn holds_k(&self, k: usize) -> bool {
         (self.k_in..=self.k_out).contains(&k)
+    }
+
+    /// Whether a footprint stands inside the mountain: its front (the first point of the
+    /// road abreast of it) is inside the stretch (an entrance's portal isn't; an exit's is).
+    pub fn holds(&self, route: &[(i32, i32)], min: (i32, i32), max: (i32, i32)) -> bool {
+        let (k0, k1) = (
+            self.along.0,
+            self.along.1.min(route.len().saturating_sub(1)),
+        );
+        if route.is_empty() || k0 > k1 {
+            return false;
+        }
+        let (lo, _) = abreast(&route[k0..=k1], min, max);
+        self.holds_k(k0 + lo)
     }
 }
 
@@ -649,30 +655,40 @@ pub fn is_underground(inst: &Instance) -> bool {
 /// its entrance (a tunnel mouth, standing at the foot of the cliff).
 const MOUTH_REACH: i32 = 12;
 
-/// An underground area's stretch inside the mountain: from the back of its entrance (the first
-/// thing along its road, if that starts near the area's start: a tunnel mouth, whose back two
-/// rows are set into the cliff) or from just inside the area's start, to the front of its exit
-/// (the last thing, if it ends near the area's end) or just before its end.
+/// An underground area's stretch inside the mountain, as route indices: from the back of its
+/// entrance (the first thing along its road, if that starts near the area's start: a tunnel
+/// mouth, whose back two rows are set into the cliff) or from just inside the area's start, to
+/// the front of its exit (the last thing, if it ends near the area's end) or just before its
+/// end. Along the road whichever way it runs (terrain v8: it may turn).
 fn underground(a: &Placed<'_>, route: &[(i32, i32)]) -> Underground {
-    let m = a.max();
-    let units: Vec<_> = super::units(a, &Default::default())
+    let (k0, k1) = road_range(route, a);
+    let k1 = k1.max(k0).min(route.len().saturating_sub(1));
+    let slice = &route[k0.min(k1)..=k1];
+    // Each piece's stretch of the area's road (the points abreast of it).
+    let units: Vec<(usize, usize)> = super::units(a, &Default::default())
         .into_iter()
         .filter(|u| !std::ptr::eq(*u, a))
+        .map(|u| {
+            let m = u.max();
+            let (lo, hi) = abreast(slice, (u.min.x, u.min.z), (m.x, m.z));
+            (k0 + lo, k0 + hi)
+        })
         .collect();
-    let first = units.iter().min_by_key(|u| (u.min.x, u.min.z));
-    let x_in = match first {
-        Some(u) if u.min.x <= a.min.x + MOUTH_REACH && u.size.w >= 3 => u.max().x - 1,
-        _ => a.min.x + 2,
+    let reach = MOUTH_REACH as usize;
+    let first = units.iter().min_by_key(|u| (u.0, u.1));
+    let k_in = match first {
+        Some(&(lo, hi)) if lo <= k0 + reach && hi >= lo + 2 => hi - 1,
+        _ => k0 + 2,
     };
     // The way out, likewise: the last thing along the road, if it ends near the area's end
     // (a portal whose front rows are set into the cliff).
     let last = units
         .iter()
-        .filter(|u| u.min.x > x_in)
-        .max_by_key(|u| (u.max().x, u.min.z));
-    let x_out = match last {
-        Some(u) if u.max().x >= m.x - MOUTH_REACH && u.size.w >= 3 => u.min.x + 1,
-        _ => m.x - 2,
+        .filter(|u| u.0 > k_in)
+        .max_by_key(|u| (u.1, std::cmp::Reverse(u.0)));
+    let k_out = match last {
+        Some(&(lo, hi)) if hi + reach >= k1 && hi >= lo + 2 => lo + 1,
+        _ => k1.saturating_sub(2),
     };
     let mut side_roads = Vec::new();
     for p in a.walk() {
@@ -680,23 +696,35 @@ fn underground(a: &Placed<'_>, route: &[(i32, i32)]) -> Underground {
             side_roads.push(p.road.iter().map(|q| (q.x, q.z)).collect());
         }
     }
-    let x_out = x_out.max(x_in);
-    // The same stretch along the route (an underground area's road runs east).
-    let (k0, k1) = road_range(route, a);
-    let k_of = |x: i32| {
-        (k0..=k1)
-            .find(|&k| route.get(k).is_some_and(|p| p.0 >= x))
-            .unwrap_or(k1)
-    };
+    let k_in = k_in.min(k1);
     Underground {
         path: a.path.clone(),
-        x_in,
-        x_out,
-        k_in: k_of(x_in),
-        k_out: k_of(x_out).max(k_of(x_in)),
+        k_in,
+        k_out: k_out.clamp(k_in, k1),
         along: (k0, k1),
         side_roads,
     }
+}
+
+/// The route point of `route` nearest a footprint's middle within `range` (inclusive), and
+/// whether any of its points lies in the footprint (grown by `pad`).
+pub fn on_road(
+    route: &[(i32, i32)],
+    range: (usize, usize),
+    min: (i32, i32),
+    max: (i32, i32),
+    pad: i32,
+) -> Option<(usize, bool)> {
+    let (a, b) = (range.0, range.1.min(route.len().checked_sub(1)?));
+    let c = ((min.0 + max.0) / 2, (min.1 + max.1) / 2);
+    let k = (a..=b).min_by_key(|&k| {
+        let (x, z) = route[k];
+        ((x - c.0).pow(2) + (z - c.1).pow(2), k)
+    })?;
+    let inside = route[a..=b].iter().any(|&(x, z)| {
+        (min.0 - pad..=max.0 + pad).contains(&x) && (min.1 - pad..=max.1 + pad).contains(&z)
+    });
+    Some((k, inside))
 }
 
 /// An area's stretch of the route: from its first road point to its last (route indices).

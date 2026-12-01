@@ -736,7 +736,7 @@ fn carve(
     road_blocks: &[(BlockId, BlockId)],
 ) -> Result<(), WorldError> {
     let caves = &s.caves;
-    if caves.stretches.is_empty() {
+    if caves.stretches_k.is_empty() {
         return Ok(());
     }
     let g = &caves.cells;

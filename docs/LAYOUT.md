@@ -213,8 +213,10 @@ its heading:
 At the map's level, a turn between two areas curves the connecting road instead of jogging it
 (half its length straight, the arc, the rest straight), its radius from the two areas' room on
 the inside of the turn; compass `facing`s on things along a turned road stay compass directions
-(the leg's frame is undone). An underground area's road runs east for now: a turn inside one,
-or one that leaves it heading another way, is an error (the tunnel is carved along x).
+(the leg's frame is undone). An underground area turns like any other (terrain v8): its tunnel,
+rooms, side passages, forecourts and the mountain's mouths are carved along the road's frame
+(docs/TERRAIN.md, "Underground"); v7 made a turn inside one, or one leaving it heading other
+than east, an error.
 
 **Self-intersection** (`layout/crossing.rs`) is checked once the map is laid out: the road's
 corridor (in chunks of two cells, 2 blocks either side of the centre line) and every thing
@@ -376,12 +378,14 @@ handled). Every case is measured once, by the main layout: buildings get their a
 stretch of road) is the switch's own. The hidden cases are turned and placed with the switch,
 and settle with it: a switch that moves as one piece takes them along, buildings in them settle
 on the ground (`building::settle`), and in a switch that splits (its one child is an area or a
-group of sites) each rigid piece of a hidden case stands on the ground at its corner.
+group of sites) each rigid piece of a hidden case gets a site of its own from the terrain
+(`terrain::hidden_units`) and settles at its level. The terrain is shaped once, for whichever
+case shows (terrain v8): it digs round the hidden cases' buildings too (`terrain::dig`), and a
+village in a hidden case on a hill gets its access road (`landform::entrance` and
+`route::join_access_roads` look into the cases), laid from the start.
 `layout::switch_cases` hands every case's placed children to `crate::switches` (docs/SCRIPT.md
 "Reactive entities", "Reactive blocks"), so a swap template draws a case exactly as the initial
-world would (tested: `switch_tests`). Not done for hidden cases: the terrain doesn't dig around
-their buildings (`terrain::dig`) or give them sites of their own when the switch splits, and a
-village's access paving in one isn't joined to the road.
+world would (tested: `switch_tests`; on terrain: `terrain::tests::hidden_cases_get_sites_digs_and_access_roads`).
 
 **The ground** is behind `layout::ground::Ground` (`stand_y`, `surface_y`, `natural_y`,
 `water_y`, `site`, `paint`). Layout is 2D: everything is placed at one stand level, then the
@@ -486,8 +490,8 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
   thing facing a spot keeps the turn decided before its container's second pass, so it may
   face slightly off the spot. Built-in spots (`road_entry`, `center`...) of an area with turns
   are its legs': `facing="road_exit"` in the first leg faces that leg's end.
-- An underground area doesn't turn (its road runs east). Rivers and sea stacks' bridges take
-  the road's direction snapped to the grid where they meet it.
+- Rivers, sea stacks' bridges, and an underground area's mouths and side passages take the
+  road's direction snapped to the grid where they meet it.
 - Only the initial state is drawn; reactive things reserve room for their other variants, but a
   reactive `{% if %}` packs each case as one unit (a case's children don't keep their own
   `side`s), and only boolean reads of a build are tried both ways.

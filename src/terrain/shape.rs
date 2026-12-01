@@ -824,15 +824,20 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let floor = SEA_LEVEL as f32 + 2.0;
         let before = along[a.saturating_sub(1)].max(floor).round();
         let after = along[b.min(along.len() - 1)].max(floor).round();
+        // What stands on the road (not beside it, like the hall's side chambers): the run of
+        // road through its footprint (grown by a block), as indices into this stretch.
         let pieces: Vec<(i32, i32)> = sites
             .iter()
             .filter(|st| st.room.is_some())
             .filter_map(|st| {
-                // Standing on the road (not beside it, like the hall's side chambers).
-                let c = (st.min.0 + st.max.0) / 2;
-                let rk = (a..b).find(|&k| route[k].0 == c)?;
-                let on = (st.min.1 - 1..=st.max.1 + 1).contains(&route[rk].1);
-                (on && rk > a && rk < b).then_some((st.min.0, st.max.0))
+                let on = |k: &usize| {
+                    let (x, z, _) = route[*k];
+                    (st.min.0 - 1..=st.max.0 + 1).contains(&x)
+                        && (st.min.1 - 1..=st.max.1 + 1).contains(&z)
+                };
+                let first = (a..b).find(on)?;
+                let last = (a..b).rev().find(on)?;
+                (first > a && last + 1 < b).then_some(((first - a) as i32, (last - a) as i32))
             })
             .collect();
         let levels = underground_levels(&route[a..b], before, after, &pieces, seed);
@@ -882,7 +887,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             })
         })
         .collect();
-    let caves = super::cave::plan(&base, &sk.undergrounds, &rooms, &route, seed);
+    let caves = super::cave::plan(&base, &sk.undergrounds, &rooms, &route, (&near, &dr), seed);
 
     let land: Grid<i32> = Grid {
         x0,
@@ -1209,7 +1214,7 @@ fn near_relief(k: u64, fx: f32, fz: f32) -> f32 {
 
 /// The road's levels through an underground stretch (`route`, its mouths' level stretches
 /// included at both ends): level at `before` through the first mouth and at `after` through
-/// the last, level over each piece standing on it (`pieces`: x ranges; pieces less than
+/// the last, level over each piece standing on it (`pieces`: ranges of indices into `route`; pieces less than
 /// [`CAVE_JOIN`] apart share a level), and sloping in between, at most a block in
 /// [`CAVE_SLOPE`]. The pieces' levels go from `before` to `after` in proportion to the
 /// natural cave before them, as far as the slope allows.
@@ -1224,13 +1229,12 @@ fn underground_levels(
     if n == 0 {
         return Vec::new();
     }
-    let x0 = route[0].0;
     let m = MOUTH_LEVEL as i32;
     // Level spans along the road (indices), joined where they nearly touch.
     let mut spans: Vec<(i32, i32)> = vec![(0, m - 1)];
     let mut ps: Vec<(i32, i32)> = pieces
         .iter()
-        .map(|&(lo, hi)| ((lo - x0 - 1).max(0), (hi - x0 + 1).min(n as i32 - 1)))
+        .map(|&(lo, hi)| (lo.max(0), hi.min(n as i32 - 1)))
         .collect();
     ps.sort();
     ps.push((n as i32 - m, n as i32 - 1));

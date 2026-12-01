@@ -242,7 +242,9 @@ fn entrance(kids: &[Kid<'_>]) -> Option<(i32, i32)> {
             *out = Some((o.0 + xs[xs.len() / 2], o.1 + front));
             return;
         }
-        for k in &item.kids {
+        // (A reactive `{% if %}`'s hidden cases too: the terrain is laid once, so a village
+        // that appears later is reached by its access road from the start.)
+        for k in item.kids.iter().chain(item.cases.iter().flatten()) {
             walk(&k.item, (o.0 + k.dx, o.1 + k.dz), out);
         }
     }

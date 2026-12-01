@@ -113,26 +113,14 @@ it came from. Remove items when they're done (the commit message says so).
   (`box.place(contents, ...)`), so `at=` on the component's own build marks goes away; siblings'
   marks stay (resolved by staging, docs/LAYOUT.md). Also settle `at` on a box group ("place me")
   vs on a `contents` group ("default for my children").
-- **An underground area doesn't turn** (route layout batch 1, 2026-11-30): a `<turn>` inside an
-  `<area underground>`, or one that leaves its road heading other than east, is an error. The
-  tunnel, its rooms, side passages, forecourts and the mountain's mouths (`terrain/cave.rs`) are
-  carved along x and across z; turning them means carving along the road's frame (as the river
-  and the sea stack's bridge now do, snapped to the grid). Not done in batch 1 to keep the
-  Underdelve's tests as they are.
 
 ## Terrain (left from v6)
-- Done (2026-11-30): terrain v6, the near/far model (docs/TERRAIN.md, v6). Left:
-  - Small props (36 columns or fewer) and things on the road (a gate, a portal and its
-    forecourt) still get their footprint levelled exactly; a forecourt could pave the ground
-    (`box.pave`) and only the portal's row be levelled, which needs per-column knowledge of a
-    build's solid blocks in the terrain.
+- Done (2026-11-30): terrain v6, the near/far model (docs/TERRAIN.md, v6); 2026-12-01: v8
+  (small props and portals levelled under their foot only, docs/TERRAIN.md v8). Left:
   - Ground-floor windows facing a deep cut are dropped after settling (the plan was made before
     the ground was known); an attachment at such a window other than one just outside it
     (shutters beside it) would stay. Planning windows with the ground known needs layout and
     terrain interleaved.
-  - The road still runs at a hill's top along its whole stretch (open question 3 in
-    docs/TERRAIN.md); with hills now standing out, the road beside `examples/slope`'s hill is
-    on a raised shelf with wide shoulders.
 
 ## Reactive sinks (user 2026-11-30; LANGUAGE.md decision log "reactivity")
 - Done (2026-11-30): the sinks (`check::places`, the docs table tested against it), re-applied
@@ -195,18 +183,10 @@ it came from. Remove items when they're done (the commit message says so).
   - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,
     change only with the outermost one (warned); needs variants per combination of switches.
   - reads that aren't true/false (an `int` state with a few values) don't make build variants.
-  - hidden cases (fixed 2026-12-01: they are the main layout's measure, with attachments, and
-    settle with the switch): the terrain doesn't dig around a hidden case's building or give a
-    hidden case's pieces sites when the switch splits; a village's access paving in a hidden
-    case isn't joined to the road (`route::take` sees only the initial case).
   - play-test with a client: a chunk visible before its markers load (old blocks for up to a
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
-- **A sea stack still holds the road at its top abreast of it** (Gull's Tooth: up to 7 above
-  the land; terrain v7 left it so: its bridge leaves from the road). Under v7's rule only
-  its bridge's start needs the stack's height: a bridge (or steps) that climbs from the
-  road's natural level to the stack's top. Not done in v7: it needs a climbing bridge.
 - **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
   each area's for its half). Three kinds of customization, each with its own mechanism:
   1. **material and shape: inherited properties** (style-bundled): width, a border block, the

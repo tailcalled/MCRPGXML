@@ -306,17 +306,17 @@ fn a_component_with_a_spawn_placed_twice_is_an_error() {
 }
 
 #[test]
-fn an_underground_area_does_not_turn_yet() {
+fn an_underground_area_turns_like_any_other() {
+    // Terrain v8: the tunnel is carved along the road's frame, so an underground area may
+    // follow a turn and turn inside (v7: an error).
     let src = "component m() { <map title=\"t\">\
         <area length={20}/>\
         <turn dir=\"left\"/>\
-        <area underground length={30}><stone side=\"center\"/></area>\
+        <area underground length={50}><stone side=\"center\"/><turn dir=\"right\"/><stone side=\"center\"/></area>\
         </map> }";
     with_layout(src, true, |l| {
         assert!(
-            l.diagnostics
-                .iter()
-                .any(|d| d.is_error() && d.message.contains("underground area's road runs east")),
+            l.diagnostics.iter().all(|d| !d.is_error()),
             "{:?}",
             l.diagnostics
         );

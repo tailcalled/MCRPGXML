@@ -159,18 +159,6 @@ pub(super) fn area<'t>(
             legs.last_mut().expect("a leg").push(k);
         }
     }
-    if is_underground(m, inst)
-        && (!turns.is_empty() || heading.quarters() != 0 || !heading.on_grid())
-    {
-        // The tunnel and its mouths are carved along x (docs/TERRAIN.md, "Underground").
-        m.diags.push(
-            Diagnostic::error(
-                turns.first().map_or(inst.span, |t| t.span),
-                "an underground area's road runs east for now: it can't turn, or follow a turn",
-            )
-            .note("put the turns before the area that leads to it and after the one it leads to, so the road reaches it heading east"),
-        );
-    }
     if turns.is_empty() && heading.on_grid() && heading.quarters() == 0 {
         m.exit_heading = Some(heading);
         let mut spec = LegSpec {
@@ -996,6 +984,13 @@ fn join_access_roads<'t>(
             keep.push(k);
         }
         item.kids = keep;
+        // A reactive `{% if %}`'s hidden cases: the terrain lays the road once, whichever
+        // case shows, so a village that appears later is joined to the road from the start.
+        for case in &mut item.cases {
+            for k in case.iter_mut() {
+                take(&mut k.item, (o.0 + k.dx, o.1 + k.dz), out, depth + 1);
+            }
+        }
     }
     let mut found = Vec::new();
     for k in kids.iter_mut() {
