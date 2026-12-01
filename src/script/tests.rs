@@ -1305,3 +1305,117 @@ fn build_helpers_returning_blocks_are_not_compiled_alone() {
             .all(|(id, _)| !id.to_string().ends_with("/log_of"))
     );
 }
+
+#[test]
+fn a_debug_build_adds_a_book_whose_lines_teleport_and_start_functions() {
+    let src = r#"component lamp() -> Prop {
+    <lantern/>
+    state lit: bool = false;
+    state late: bool = false;
+    pub fn light() { lit = true; }
+    pub fn later() { wait 1s; late = true; }
+    pub fn dim(n: int) { lit = n > 0; }
+    fn hidden() { lit = false; }
+}
+component m() {
+    <map title="T">
+        <area length={20}>
+            <lamp id="lamp"/>
+        </area>
+    </map>
+}
+"#;
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let opts = crate::compile::Options {
+        debug: true,
+        ..Default::default()
+    };
+    let c = crate::compile::compile_opts(&checked, 0, &opts).expect("build");
+    let labels: Vec<(&str, &str)> = c
+        .report
+        .debug
+        .iter()
+        .map(|e| (e.section, e.label.as_str()))
+        .collect();
+    // Public functions without parameters only; the area and the `#id` as teleports.
+    assert_eq!(
+        labels,
+        [
+            ("Areas", "road"),
+            ("Places", "lamp"),
+            ("Events", "lamp.light()"),
+            ("Events", "lamp.later()"),
+            ("State", "show state"),
+        ]
+    );
+    let entry = |label: &str| {
+        c.report
+            .debug
+            .iter()
+            .find(|e| e.label == label)
+            .expect(label)
+            .clone()
+    };
+    // The book is given when a player is placed; its lines set the trigger.
+    let lines = |name: &str| {
+        c.pack
+            .functions()
+            .find(|(id, _)| id.to_string() == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1
+            .lines()
+            .join("\n")
+    };
+    let book = lines("m:sys/debug/book");
+    assert!(
+        book.contains("give @s[type=minecraft:player] minecraft:written_book["),
+        "{book}"
+    );
+    let light = entry("lamp.light()");
+    let click = format!(
+        "{{text:\"> lamp.light()\\n\",color:\"dark_blue\",click_event:{{action:\"run_command\",command:\"/trigger m.debug set {}\"}}}}",
+        light.number
+    );
+    assert!(book.contains(&click), "{book}");
+    assert!(lines("m:player/place").contains("function m:sys/debug/book"));
+
+    let mut s = loaded(&c);
+    let lamp = |s: &Sim, v: &str| s.score(&format!("#m/map/area/lamp.{v}"), "m.state");
+    // The map's tick function (the interpreter runs only the frames' by itself).
+    let tick = |s: &mut Sim| {
+        s.call("m:tick", None);
+    };
+    tick(&mut s); // enables the trigger
+    assert!(s.trigger(0, "m.debug", light.number));
+    tick(&mut s);
+    assert_eq!(lamp(&s, "lit"), Some(1));
+    assert_eq!(s.score("alex", "m.debug"), Some(0));
+    // A function that waits runs on its frame.
+    assert!(s.trigger(0, "m.debug", entry("lamp.later()").number));
+    tick(&mut s);
+    s.run_ticks(5);
+    assert_eq!(lamp(&s, "late"), Some(0));
+    s.run_ticks(30);
+    assert_eq!(lamp(&s, "late"), Some(1));
+    // A teleport to the `#id`.
+    let place = entry("lamp");
+    let at = place.at.expect("a teleport");
+    assert!(s.trigger(0, "m.debug", place.number));
+    tick(&mut s);
+    let tp = format!("tp @s {}", crate::version::commands::pos(at));
+    assert!(s.log.iter().any(|l| l.contains(&tp)), "{tp} in {:?}", s.log);
+
+    // Without --debug nothing of it is compiled.
+    let plain = crate::compile::compile(&checked, 0).expect("build");
+    assert!(plain.report.debug.is_empty());
+    for (id, f) in plain.pack.functions() {
+        assert!(!id.to_string().contains("debug"), "{id}");
+        assert!(f.lines().iter().all(|l| !l.contains("debug")), "{id}");
+    }
+}

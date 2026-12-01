@@ -41,7 +41,7 @@ goes in the main room, and the other rooms are named slots (`<bed slot="bedroom"
 | `farmhouse(size; slots kitchen, cellar, attic)` | L-shaped: the kitchen in a wing at the back, a cellar, a bedroom under a steep roof |
 | `cottage(residents, size, roof)` | one room: bed (marks `bed`), table, chest, its residents; a woodshed sometimes |
 | `smithy(size; slot store)` | forge room (forge, anvil marking `anvil`, grindstone) and a store; a woodshed sometimes |
-| `tavern(name, residents, size; slots kitchen, bedroom)` | common room (counter with an innkeeper behind it, tables), kitchen; three bedrooms above; a sign by the door |
+| `tavern(name, residents, size; slots keeper, kitchen, bedroom)` | common room (counter with its `keeper` behind it: a plain innkeeper, your own `<nell slot="keeper"/>`, or none with `keeper={[]}`; tables), kitchen; three bedrooms above; a sign by the door |
 | `tower(shape, radius, stairs, roof, floors, children: [Floor \| Prop])` | round by default, a stair winding up the walls, a cone roof; pass your own floors |
 | `stilt_hut(height, size)` | one room on posts (`<stilts>`) `height` above the ground: hearth (marks `hearth`), bed |
 | `chapel(size, tower)` | a stone nave (`walls="stone"`, `windows="arched"`) under a steep roof, pews facing the altar (marks `altar`); a bell tower wing in front, the way in |

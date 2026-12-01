@@ -264,12 +264,14 @@ component forge_room(weight: int = 1, children: [Prop | Entity] = [], ..rest) {
     </room>
 }
 
-// A tavern's common room: tables, a counter with someone behind it.
-component common_room(weight: int = 1, keeper: bool = true, children: [Prop | Entity] = [], ..rest) {
+// A tavern's common room: tables, a counter with its `keeper` behind it. The keeper is a plain
+// innkeeper unless you give your own (`<nell slot="keeper"/>`, with trades and talk), or
+// none (`keeper={[]}`).
+component common_room(weight: int = 1,
+                      keeper: [Entity] = [<villager name="Innkeeper" profession="butcher" ai={false}/>],
+                      children: [Prop | Entity] = [], ..rest) {
     <room weight={weight} {..rest}>
-        <counter at="wall">
-            {% if keeper %}<villager name="Innkeeper" profession="butcher" ai={false}/>{% endif %}
-        </counter>
+        <counter at="wall">{keeper}</counter>
         {% for i in 0..2~3 %}
             <table chairs={2}/>
         {% endfor %}

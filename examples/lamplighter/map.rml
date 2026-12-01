@@ -44,12 +44,13 @@ component last_lamplighter() {
                 <chest>
                     <bread count={3}/>
                     <apple count={2}/>
+                    <emerald/>
                 </chest>
             </wrecked_cart>
         </area>
 
         <mirefen/>
-        <underdelve/>
+        <underdelve id="underdelve"/>
         <gulls_tooth/>
     </map>
 

@@ -103,6 +103,11 @@ enum Command {
         /// the default) or `dialog` (a screen for the chooser).
         #[arg(long, default_value = "chat")]
         choices: String,
+        /// Add a debug book for play-testing: given to every player on joining, its lines
+        /// teleport to the map's areas and `#id`s, start the public functions of `#id`'d
+        /// components and show the state (docs/SCRIPT.md, "Debug build").
+        #[arg(long)]
+        debug: bool,
     },
     /// Write a small hand-built demo world (tests the world/datapack back end). Prints where
     /// things were placed as KEY=value lines (used by scripts/smoke-test.sh).
@@ -270,6 +275,7 @@ fn main() -> ExitCode {
             out,
             seed,
             choices,
+            debug,
         } => {
             let choices = match choices.as_str() {
                 "dialog" => rml::compile::Choices::Dialog,
@@ -281,7 +287,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let opts = rml::compile::Options { choices };
+            let opts = rml::compile::Options { choices, debug };
             let checked = rml::check::check_path(&file);
             if checked.errors() > 0 {
                 eprint!("{}", checked.program.render_diagnostics());

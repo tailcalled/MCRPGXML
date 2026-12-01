@@ -19,6 +19,7 @@ component underdelve() {
             <chest>
                 <bread count={2}/>
                 <baked_potato count={3}/>
+                <emerald/>
             </chest>
             <pickup at="floor">
                 <journal_page n={3}>
@@ -36,7 +37,7 @@ component underdelve() {
 
         // The hub of the dungeon. The route leaves through its far side, which is underwater until drained.
         // An <area> inside a site is a side path off it: the hall gets four short corridors.
-        <hall ref="great_hall" size={31x23} height={14} pillars={2x4} flooded={!drained}>
+        <hall ref="great_hall" id="great_hall" size={31x23} height={14} pillars={2x4} flooded={!drained}>
             <area side="left">
                 <valve_chamber valve={1}/>
             </area>
@@ -56,7 +57,7 @@ component underdelve() {
         // Beyond the hall the works give out: the road goes on through natural cave, sloping
         // as the rock does (the terrain keeps it level only under what stands on it), past
         // the last shrine and up to the way out.
-        <wayshrine on:lit={cleanse}/>
+        <wayshrine id="delve_shrine" on:lit={cleanse}/>
 
         // The way out, onto the coast.
         <tunnel_mouth exit at="road_exit" style={abandoned}/>
@@ -76,6 +77,12 @@ component underdelve() {
             party.say("Somewhere, water groans through a pipe. ({valves_open} of 3)");
             return;
         }
+        drain();
+    }
+
+    // The hall's water runs out (the third valve; a debug build can call it directly).
+    pub fn drain() {
+        if drained { return; }
         great_hall.shake(3s);
         sound(great_hall, "block.water.ambient", volume: 2.0);
         wait 3s;

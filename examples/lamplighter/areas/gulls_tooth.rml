@@ -32,6 +32,7 @@ component gulls_tooth() {
             <shipwreck size="small" style={ruined}>
                 <chest loot="shipwreck_supply">
                     <dried_kelp count={8}/>
+                    <emerald/>
                 </chest>
             </shipwreck>
         </beach>
@@ -118,10 +119,10 @@ component lighthouse(floors: int = 4~5) {
         // The lamp room is the boss arena. `enter` fires whenever a player steps in;
         // the `woken` state makes it a one-shot. A gallery rings it outside (an attachment
         // at the floor's edge; the floor gets a door onto it).
-        <floor ref="lamp_room" open_sides on:enter={wake_warden}>
+        <floor ref="lamp_room" id="lamp_room" open_sides on:enter={wake_warden}>
             <room>
                 <great_beacon ref="beacon" at="center"/>
-                <murk_warden ref="warden" at="edge" on:fallen={warden_down}/>
+                <murk_warden ref="warden" id="warden" at="edge" on:fallen={warden_down}/>
             </room>
             <gallery at="floor_edge"/>
         </floor>

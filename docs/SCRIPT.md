@@ -1360,6 +1360,69 @@ smoke test only shows that every `dialog show` and chat line parses when the fun
 (an inline dialog is decoded then [JAR `ResourceOrIdArgument`]) and that a `choose` run from the
 console goes on without a choice.
 
+## Debug build
+
+`rmlc build --debug` (and `scripts/play.sh --debug`) adds a debug book for play-testing
+(`src/script/debug.rs`); without it nothing below is compiled and the datapack is
+byte-identical (`script::tests::a_debug_build_adds_a_book_whose_lines_teleport_and_start_functions`
+checks that no function or line mentions it). The book is given (`<ns>:sys/debug/book`) when
+the map first places a player (`player/place`); `/trigger <ns>.debug set 1` gives it again.
+Every line of it is generated from the map, in this order:
+
+| Section | Lines | What a click does |
+|---|---|---|
+| Areas | the map's areas along the route (`emberwick`, `road`, `mirefen`...; the component that made each, `road` for a plain stretch) | teleports to the road spot nearest the area's middle |
+| Places | every element with an `#id` that takes a place (not a quest) | teleports to where a player can stand at it: a free floor cell of its room, the entity's own spot, the road beside a prop (as `teleport_to` picks) |
+| Events | every `pub fn` without parameters of a component placed with an `#id` (`fen_shrine.kindle()`, `underdelve.drain()`, `warden.wake()`, `lens.complete()`) | starts it as the player who clicked, as an event would (a function that waits gets its frame) |
+| State | `show state` | one chat line per component instance with runtime state: `#id`, or `ref (component)`, or the component (numbered when shown again), then each value as a score (a `bool` 0/1, a `real` in hundredths, an enum its index) |
+
+So an author puts something in the book by giving it an `#id` (the lamplighter's shrines, the
+hall, the lamp room, the warden), and makes an event forceable with a `pub fn` on it (the
+Underdelve's `drain()`, split out of its `on turned`).
+
+**How a click runs.** Each line is a `run_command` click (`/trigger <ns>.debug set N`, `N` from 2):
+a trigger needs no operator rights and no confirmation screen, like `choose`'s chat links. The
+load function adds the trigger objective; the tick function runs `<ns>:sys/debug/run` as
+every player whose trigger is set and enables it again for everyone (`scoreboard players
+enable @a`, every tick: a debug build only). `run` copies the number, resets the trigger and
+runs line `N`'s function `<ns>:sys/debug/e<N>`, which is top-level (it runs the calls of
+waiting functions it started before it ends, see Frames). The book is a `written_book` item
+(`version::chunk`'s `written_book_content`, pages of styled text with click events), ten lines
+to a page, a page per section.
+
+**Tests.** The unit test above runs a teleport, a function and a waiting function through the
+trigger in the interpreter. On the server (`scripts/smoke-test.sh --debug`; `{debug:LABEL}` is
+a line's function, `{debugat:LABEL}` where its teleport goes):
+
+  ```sh
+  scripts/smoke-test.sh --map examples/lamplighter/map.rml --debug \
+      --run 'summon minecraft:marker ~ ~ ~ {Tags:["dbg_a"]}' \
+      --run 'summon minecraft:marker ~ ~ ~ {Tags:["dbg_b"]}' \
+      --run 'execute as @e[tag=dbg_a] run function {debug:fen_shrine}' \
+      --run 'execute as @e[tag=dbg_b] run function {debug:lamp_room}' \
+      --run 'function {debug:fen_shrine.kindle()}' \
+      --run 'function {debug:underdelve.drain()}' \
+      --run 'function {debug:warden.wake()}' \
+      --run 'function {debug:show state}' \
+      --expect 'positioned {debugat:fen_shrine} if entity @e[tag=dbg_a,distance=..0.1]' \
+      --expect 'positioned {debugat:lamp_room} if entity @e[tag=dbg_b,distance=..0.1]' \
+      --expect '{swaplook:fen_shrine/plaza/group/i=0/brazier:1}' \
+      --expect '{swaplook:fen_shrine/plaza/group/i=3/brazier:1}' \
+      --expect '{swaplook:fen_shrine/plaza/group/lamp:1}' \
+      --expect '{swaplook:i#3=0/murk_tangle:1}' \
+      --expect 'if score #last_lamplighter/map/quest.lamps_lit last_lamplighter.state matches 2' \
+      --expect '{swaplook:great_hall/group/hall_floor:1}' \
+      --expect 'unless data entity @e[type=minecraft:skeleton,name="The Murk Warden",limit=1] {NoAI:1b}'
+  # Every debug function loads; the markers land where the book's teleports go; lighting the
+  # Mirefen's shrine from the book lights its braziers (cold campfires to signal fires) and
+  # lamp, lifts the fen's gloom (the tangles past the shrine flower) and counts the lamp;
+  # draining the hall and waking the warden work from the book.
+  ```
+
+**Needs a client:** that the book's lines are clickable and run the trigger without a
+confirmation screen (as `choose`'s chat links), and that a teleport into a tower room lands
+on its floor.
+
 ## Testing
 
 - `src/script/ir/tests.rs`: expression exactness against the evaluator (see Numbers).
@@ -1387,7 +1450,7 @@ console goes on without a choice.
   `give` (types, elements, counts, the runtime-param error), the `share="one"` error, the
   checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map
   (he appears when Pip asks, and once found lands on a free cell inside Pip's house; Bram and
-  Nell sell food).
+  Nell, the Last Wick's keeper, trade; Nell sells the food).
   The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
 - `src/script/static_tests.rs`: `static` members (a static handler running once per join with
   three instances while each instance's own handler runs once each, a static function and
@@ -1508,7 +1571,8 @@ console goes on without a choice.
       --expect 'unless entity @e[type=minecraft:marker,tag=script_probe.frame]'
   # Every generated function loads; Pip's talk starts her quest and Biscuit appears (sitting,
   # still, unhurtable, as written); found (scheduled after Pip's lines), he teleports into Pip's
-  # house (`{box:pips_house}` from the build report); Bram and Nell trade (food too); the shades'
+  # house (`{box:pips_house}` from the build report); Bram and Nell (the Last Wick's keeper,
+  # behind its counter) trade; the shades'
   # spawners have spawned; the Foreman's `wake()` sets his maximum health from the party's size
   # (set low first, so the check sees it change) and heals him; the finale from the console: the
   # lamp room's `enter` wakes the warden (its bar's maximum is its health), a hit sends it to
@@ -1535,17 +1599,19 @@ console goes on without a choice.
       --expect 'if score #last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden.max_hp last_lamplighter.state matches 120' \
       --expect 'if score #last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/tower/building/lamp_room/room/warden/boss.dead last_lamplighter.state matches 1' \
       --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},sell:{id:"minecraft:iron_sword"}}]' \
-      --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{count:4,components:{"minecraft:custom_data":{rml:{item:"glowcap"}}}}}]' \
-      --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{sell:{id:"minecraft:bread",count:4}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Bram",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:shield"}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Nell",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:3}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Nell",limit=1] Offers.Recipes[{sell:{id:"minecraft:cooked_cod"}}]' \
       --expect 'if score #last_lamplighter/map/emberwick/area/hill/village/area/pips_house/building/floor/room/pip/pip/biscuit.started last_lamplighter.state matches 1' \
       --expect 'if function last_lamplighter:sys/poll' \
-      --run 'schedule function last_lamplighter:last_lamplighter/map/mirefen/marsh/area/wayshrine/kindle 100t' \
+      --run 'schedule function last_lamplighter:last_lamplighter/map/mirefen/marsh/area/fen_shrine/kindle 100t' \
       --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
       --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
       --call last_lamplighter:last_lamplighter/map/underdelve/on.turned \
       --call last_lamplighter:last_lamplighter/map/gulls_tooth/shore/area/sea_stack/lighthouse/light_beacon \
-      --expect 'if block {swap:mirefen/marsh/area/wayshrine/plaza/group/lamp} {swap:mirefen/marsh/area/wayshrine/plaza/group/lamp:1}' \
+      --expect 'if block {swap:fen_shrine/plaza/group/lamp} {swap:fen_shrine/plaza/group/lamp:1}' \
+      --expect '{swaplook:fen_shrine/plaza/group/i=0/brazier:1}' \
+      --expect '{swaplook:village_square/group/wayshrine/plaza/group/i=0/brazier:1}' \
       --expect 'if block {swap:i#2=0/murk_tangle} {swap:i#2=0/murk_tangle:1}' \
       --expect 'if block {swap:great_hall/group/hall_floor} minecraft:air' \
       --expect 'if block {swap:beacon/beacon_lamp} {swap:beacon/beacon_lamp:1}' \
@@ -1556,9 +1622,10 @@ console goes on without a choice.
       --expect 'unless entity @e[type=minecraft:zombie,name="Murk Shade",{box:mire_chapel}]' \
       --expect 'at @e[type=minecraft:villager,name="Pip",limit=1] if block ~ ~ ~ #minecraft:beds' \
       --expect '{swaplook:great_hall/group/hall_floor:1}'
-  # Reactive blocks: lighting the Mirefen's shrine lights its lamp and (through its `lit`,
-  # which lifts the gloom) turns the fen's cobwebs to flowers; three valves drain the Great
-  # Hall; the beacon burns. The village's shrine, lit from the start, stays lit. The Mirefen's
+  # Reactive blocks: lighting the Mirefen's shrine lights its lamp and braziers (cold campfires
+  # to signal fires) and (through its `lit`, which lifts the gloom) turns the fen's cobwebs to
+  # flowers; three valves drain the Great
+  # Hall; the beacon burns. The village's shrine, lit from the start, stays lit (lamp and braziers). The Mirefen's
   # shrine is lit 100 ticks in, once the chapel's three shades have spawned (`.n` is 3): lifting
   # the gloom removes them all, and none is left in the chapel. Pip lies on his bed (his feet
   # are in the bed block, 9/16 up). Last (100+ ticks after the drain): every block of the hall

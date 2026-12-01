@@ -31,6 +31,7 @@
 //! never a silent miscompile.
 
 mod calls;
+mod debug;
 mod entities;
 #[cfg(test)]
 mod entity_tests;
@@ -83,6 +84,7 @@ use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
 use crate::world::Hitbox;
 
+pub use debug::DebugEntry;
 use ir::Num;
 use names::{Holder, Names};
 
@@ -154,6 +156,8 @@ pub struct Script {
     pub signs: Vec<sinks::SignSink>,
     pub state_objective: String,
     pub var_objective: String,
+    /// The debug book's lines (`rmlc build --debug`; empty otherwise).
+    pub debug: Vec<DebugEntry>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -191,11 +195,23 @@ pub fn compile<'a>(
     layout: &Layout<'_>,
     switches: &'a crate::switches::Switches<'a>,
     ns: &str,
-    choices: crate::compile::Choices,
+    opts: &crate::compile::Options,
     bags: crate::expand::Bags,
 ) -> Script {
     let mut c = Compiler::new(checked, root, layout, switches, ns, bags);
-    c.choices = choices;
+    c.choices = opts.choices;
+    if opts.debug {
+        let title = match layout.root.inst.attr("title").map(|a| &a.value) {
+            Some(crate::expand::Value::Text(t)) => t.clone(),
+            _ => ns.to_string(),
+        };
+        let areas = layout
+            .route_areas()
+            .into_iter()
+            .map(|a| a.path.clone())
+            .collect();
+        c.debug = Some((title, areas));
+    }
     c.run();
     c.finish()
 }
@@ -374,6 +390,10 @@ pub struct Compiler<'a> {
     pub signs: Vec<sinks::SignSink>,
     /// Loot tables reactive containers insert ([`sinks`]).
     pub loot_tables: BTreeMap<ResourceId, String>,
+    /// `rmlc build --debug`: the map's title and route areas, for the debug book ([`debug`]).
+    pub debug: Option<(String, Vec<Path>)>,
+    /// The debug book's lines, once compiled.
+    pub debug_entries: Vec<DebugEntry>,
 }
 
 impl<'a> Compiler<'a> {
@@ -450,6 +470,8 @@ impl<'a> Compiler<'a> {
             reapplied: BTreeMap::new(),
             signs: Vec::new(),
             loot_tables: BTreeMap::new(),
+            debug: None,
+            debug_entries: Vec::new(),
         }
     }
 
@@ -478,6 +500,9 @@ impl<'a> Compiler<'a> {
         self.every_function();
         while let Some(k) = self.queue.pop_front() {
             self.compile_unit(&k);
+        }
+        if let Some((title, areas)) = self.debug.take() {
+            self.debug_book(&title, &areas);
         }
         self.spawners();
         self.entity_runtime();
@@ -532,6 +557,7 @@ impl<'a> Compiler<'a> {
             signs: std::mem::take(&mut self.signs),
             state_objective: self.names.state_obj.clone(),
             var_objective: self.names.var_obj.clone(),
+            debug: std::mem::take(&mut self.debug_entries),
             diagnostics: self.diags,
         }
     }
