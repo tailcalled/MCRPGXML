@@ -3,9 +3,12 @@
 //! "Containers").
 //!
 //! A table is `{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":<id>,
-//! "functions":[set_count, set_components]}]}]}` [JAR `LootTable`, `LootPool`, `LootItem`,
-//! `SetItemCountFunction` (`count`: a number provider; a plain number is a constant),
-//! `SetComponentsFunction` (`components`: a `DataComponentPatch`, `!` removing one)]. The
+//! "modifier":[{"type":"minecraft:set_count",...},{"type":"minecraft:set_components",...}]}]}]}`
+//! [JAR: 26.3's own tables, e.g. `loot_table/equipment/trial_chamber.json`; an entry's item
+//! functions are its `modifier` list, each named by `type` (the older `functions`/`function`
+//! keys are ignored without an error: SERVER, the stack came out plain); `set_count`'s `count`
+//! a number (a constant); `set_components`' `components` a `DataComponentPatch`, `!` removing
+//! one]. The
 //! components are the stack's NBT components ([`super::chunk::item_components`]) written as
 //! JSON; `custom_data` goes as its SNBT string (the codec takes either, and the string keeps
 //! the tag types, `1b` stays a byte) [JAR `CustomData.CODEC`].
@@ -17,16 +20,16 @@ use crate::world::ItemStack;
 pub fn single_item_table(item: &ItemStack) -> String {
     let components = json_compound(&super::chunk::item_components(item));
     let mut functions = vec![format!(
-        "{{\"function\":\"minecraft:set_count\",\"count\":{}}}",
+        "{{\"type\":\"minecraft:set_count\",\"count\":{}}}",
         item.count.max(1)
     )];
     if components != "{}" {
         functions.push(format!(
-            "{{\"function\":\"minecraft:set_components\",\"components\":{components}}}"
+            "{{\"type\":\"minecraft:set_components\",\"components\":{components}}}"
         ));
     }
     format!(
-        "{{\"pools\":[{{\"rolls\":1,\"entries\":[{{\"type\":\"minecraft:item\",\"name\":{},\"functions\":[{}]}}]}}]}}\n",
+        "{{\"pools\":[{{\"rolls\":1,\"entries\":[{{\"type\":\"minecraft:item\",\"name\":{},\"modifier\":[{}]}}]}}]}}\n",
         super::json_string(&item.id),
         functions.join(",")
     )
@@ -93,11 +96,11 @@ mod tests {
         gem.glint = true;
         assert_eq!(
             single_item_table(&gem),
-            "{\"pools\":[{\"rolls\":1,\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:emerald\",\"functions\":[{\"function\":\"minecraft:set_count\",\"count\":2},{\"function\":\"minecraft:set_components\",\"components\":{\"minecraft:item_name\":\"Gem\",\"minecraft:custom_data\":\"{rml:{item:\\\"gem\\\",src:\\\"m/map/chest/if/case1/gem\\\"}}\",\"minecraft:enchantment_glint_override\":1}}]}]}]}\n"
+            "{\"pools\":[{\"rolls\":1,\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:emerald\",\"modifier\":[{\"type\":\"minecraft:set_count\",\"count\":2},{\"type\":\"minecraft:set_components\",\"components\":{\"minecraft:item_name\":\"Gem\",\"minecraft:custom_data\":\"{rml:{item:\\\"gem\\\",src:\\\"m/map/chest/if/case1/gem\\\"}}\",\"minecraft:enchantment_glint_override\":1}}]}]}]}\n"
         );
         assert_eq!(
             single_item_table(&ItemStack::new("bread", 1)),
-            "{\"pools\":[{\"rolls\":1,\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:bread\",\"functions\":[{\"function\":\"minecraft:set_count\",\"count\":1}]}]}]}\n"
+            "{\"pools\":[{\"rolls\":1,\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:bread\",\"modifier\":[{\"type\":\"minecraft:set_count\",\"count\":1}]}]}]}\n"
         );
     }
 }

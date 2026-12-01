@@ -1457,6 +1457,9 @@ console goes on without a choice.
       --call reactive_probe:reactive_probe/begin \
       --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/toggle \
       --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/gifts \
+      --run 'item replace block {chest} container.2 with minecraft:air' \
+      --run 'item replace block {chest} container.5 with minecraft:dirt 3' \
+      --call reactive_probe:reactive_probe/rouse \
       --call reactive_probe:reactive_probe/raise \
       --run 'kill @e[type=minecraft:pillager,name="Dropper"]' \
       --expect 'if entity @e[type=minecraft:cat,name="Probe Cat",tag=reactive_probe.case.reactive_probe.map.area.if]' \
@@ -1480,18 +1483,36 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:vindicator,name="Alert Guard",limit=1] {Silent:1b,equipment:{mainhand:{id:"minecraft:iron_axe"}}}' \
       --expect 'unless entity @e[type=minecraft:vindicator,name="Guard"]' \
       --expect 'if entity @e[type=minecraft:villager,name="Mira"]' \
-      --expect 'if data block {sign} front_text{messages:["Closed"]}' \
-      --expect 'if items block {chest} container.* minecraft:iron_ingot' \
+      --expect 'if entity @e[type=minecraft:villager,name="Tally 7"]' \
+      --expect 'if data block {sign} front_text{messages:["Closed 7"]}' \
+      --expect 'if data block {chest} Items[{id:"minecraft:iron_ingot",count:2,Slot:0b}]' \
       --expect 'unless items block {chest} container.* minecraft:bread' \
+      --expect 'if data block {chest} Items[{id:"minecraft:emerald",count:7}]' \
+      --expect 'unless items block {chest} container.* minecraft:apple' \
+      --expect 'if data block {chest} Items[{id:"minecraft:dirt",count:3,Slot:5b}]' \
+      --expect 'unless data block {chest} Items[{id:"minecraft:dirt",components:{"minecraft:custom_data":{}}}]' \
+      --expect 'unless data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {NoAI:1b}' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {Health:40.0f}' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] attributes[{id:"minecraft:max_health",base:40.0d}]' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] attributes[{id:"minecraft:scale",base:1.5d}]' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] active_effects[{id:"minecraft:glowing"}]' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] active_effects[{id:"minecraft:speed"}]' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {equipment:{offhand:{id:"minecraft:arrow",count:7}}}' \
+      --expect 'if function reactive_probe:reactive_probe/map/area-2/sleeper.health.rone' \
       --expect 'if score #reactive_probe.drops reactive_probe.state matches 1' \
       --expect 'if entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:emerald"}}]' \
       --expect 'unless entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:bread"}}]'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
-  # the map's two records. Then the second area: raising the alarm re-applies the guard's name,
-  # `silent` and main hand, reveals Mira's name, rewrites the sign and the chest; the dropper,
-  # killed after, drops what the alarm chooses at its death. The smoke server keeps every
-  # chunk loaded; `script::sink_tests` runs each sink in the interpreter with its target's
-  # chunk unloaded, then loaded, and checks the retry writes it.)
+  # the map's two records. Then the second area: a player stand-in takes the chest's apple and
+  # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
+  # guard's name, `silent` and main hand (a `slot=` child in an `{% if %}`), reveals Mira's
+  # name, shows the tally (a number) in a name, the sign and the chest's emerald count, and the
+  # arrows in the sleeper's off hand; the chest's bread goes and the iron goes into its slot,
+  # the apple stays taken and the dirt stays; the sleeper's health, size and glowing follow the
+  # alarm while its AI (woken) and the script's speed stay. The dropper, killed after, drops
+  # what the alarm chooses at its death. The smoke server keeps every chunk loaded;
+  # `script::sink_tests` runs each sink in the interpreter with its target's chunk unloaded,
+  # then loaded, and checks the retry writes it.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,
   # styled text in chat, items, books and names, and bound items (tests/maps/runtime_probe.rml).
   # A bound item with no thrower is kept when claimed; one whose thrower isn't online isn't
