@@ -89,3 +89,40 @@ exits as named spots in a second pass, whose elements must fit in space already 
 - How a road style that crosses water interacts with the terrain's profile and the barrier.
 - Whether `<along>` placements are elements in the final tree (paths, `#id`s) and how they're
   addressed.
+
+## Revision 2 (after the red-team, `build-order-and-roads-redteam.md`, and the user's answers, 2026-12-01)
+
+Still under discussion. Changes to the above:
+
+- **Pipeline:** layout → terrain (driven by data a road style *declares*: width, whether it
+  crosses water, what it needs beside it) → positioned builds with real heights → late placement
+  plus a light settle (stand on ground or deck, no terrain reshaping) → realize. Late elements
+  can't shape the ground (red-team 1).
+- **The hook (user's proposal, corrected):** not a list-of-children layout (that is the shelved
+  custom layout). A component may choose the size and placement of *its own markup* (as one unit)
+  and add new children with a given size and placement.
+- **Attachments** are not positioned builds: they stay measure-phase builds local to their building
+  (red-team 4; no change for them).
+- **Dressings:** placed *on* the road (a lamppost on the border block, an arch over the road, a
+  tunnel's ribs) or *beside* it. Only "beside" needs reserved room. Each `<along>` has an overflow
+  policy: drop (default), override, error. No global overlap check for dressings.
+- **Late instances** live under their placer's node (they move with it; removals such as
+  `drop_windows` take their late descendants too) and are added to every index (state, ids, refs,
+  script tree, spawners, sinks) through a store of late instances (red-team 3, 5).
+- **Blueprints:** no `ref` (it is the writer's lexical name, meaningless once passed on). `#id` and
+  `<spawn/>` are allowed, with an error if the blueprint is placed more than once. Placement
+  attributes are allowed (relative to where the placer puts it).
+- **Slots are parameters:** `post={<lamppost/>}` and `<lamppost slot="post"/>` are the same thing,
+  a blueprint, which becomes an instance only where the component includes it (red-team 10 was
+  mistaken). `border` may be an attribute of `road` or a `default_road` property.
+- **`<along>`** stays a record (data); the loop possibility is inherent in templating (user
+  accepted).
+- **Randomness:** edit-locality of minor draws in positioned builds doesn't matter; determinism
+  (same sources and seed, same output) holds.
+- **Connectors** between areas with different styles: start with both areas drawing their normal
+  road over each other, and look.
+- **Islets:** no islet rule; possibly remove the `islet` component (a thin `<hill>` wrapper).
+- **Reactive positioned builds:** listeners re-run the build when their parameters change (a new
+  sink kind, "re-run the build"), with a lint for a reactive attribute nobody listens to.
+- **Existing bug to check (red-team 6):** a `<building>` in a reactive `{% if %}` may lose its
+  attachments in the switch's own layout of its cases.
