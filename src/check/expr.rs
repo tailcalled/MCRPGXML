@@ -51,6 +51,9 @@ pub(super) struct Scope {
     /// Inside a `static` member (LANGUAGE.md §5): how it is written (`static on join`) and
     /// where its `static` is. It can't read an instance's params, state or refs.
     pub in_static: Option<(String, Span)>,
+    /// Checking a component's markup (its attributes and `{value}`s), where an element value is
+    /// placed with the element it is given to, so it may carry an `#id`.
+    pub in_markup: bool,
 }
 
 impl Scope {
@@ -65,6 +68,7 @@ impl Scope {
             types: vec![BTreeMap::new()],
             player_none: None,
             in_static: None,
+            in_markup: false,
         }
     }
 
@@ -2706,7 +2710,7 @@ impl<'a> Checker<'a> {
             return Ty::Text;
         }
         let errors_before = self.diags.iter().filter(|d| d.is_error()).count();
-        let t = self.resolve_element(owner, sc.file, el, hint, true);
+        let t = self.resolve_element(owner, sc.file, el, hint, Some(sc.in_markup));
         let mismatch = hint.is_some_and(|h| !fits(&t, h));
         self.check_element(sc, el);
         if mismatch && self.diags.iter().filter(|d| d.is_error()).count() > errors_before {

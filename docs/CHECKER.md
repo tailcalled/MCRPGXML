@@ -225,12 +225,30 @@ where this file and the design disagree, the design wins and this file lists the
   file and the `import` line to add (as a path relative to the using file). A component that sets
   an `id` inside its own markup and is placed twice (or in a `{% for %}`) in one world (the map, or
   one test) is an error naming both placements. A component placing itself is an error.
+- **Ids on element values** (user, 2026-12-01): an element given as a value in markup
+  (`post={<lamppost id="x"/>}`) is the slot form (`<lamppost slot="post" id="x"/>`) written
+  another way, so it may have an `id`. It may not have a `ref` (a `ref` is the writer's lexical
+  name; the slot form keeps its `ref`). An element made by code (`spawn_near(boss, <x/>)`, `give`,
+  a `let` or a param default) has neither: it is made at run time, maybe many times. Ids of
+  element values are declared while the markup is resolved, so uses anywhere find them.
+- **The placement graph** (`events.rs`, `markup_seen`) walks a component's markup *and* the
+  element values in its attributes and `{value}`s, with the same counting rules as children: a
+  component reachable only through `post={<lamppost/>}` is placed (its ids exist, its own id
+  uses are checked, `<road post={<road/>}>` is a cycle). An element given to a param (as a value
+  or a slot child, `children` included) is placed as often as the receiving component places
+  that param: `{post}` twice, `{post}` in a `{% for %}`, or `post` forwarded to a param placed
+  more than once (`param_count`, transitively; a `{% for %}` over the param counts once). An
+  `id` on an element placed more than once by one placement of its component (in a loop, or
+  given to such a param) is an error naming why; a component placed more than once keeps the
+  error above. A compile-time function that receives an element value isn't followed (it is
+  counted as placed once).
 - **Ids per world**: each world (the map, or one test's markup) must place every `#id` used by
   its root's markup and script and by every component placed in it (transitively), or the id
   names nothing at run time. Missing in the map, or used by a test's own markup or script: an
   error. Used only by a component a test places: a warning (the test may never reach that code;
   Emberwick's gate watches the main quest), suggesting to place the declaring component too.
-  Element values made at run time (`spawn_near(boss, <x/>)`) aren't followed. One report per id
+  Element values in markup count where they are placed; element values made at run time
+  (`spawn_near(boss, <x/>)`) aren't followed. One report per id
   and world.
 - **Concurrency policies** (`exclusive`/`queued`/`restarting` before `fn` or `on`,
   `src/check/policy.rs`): a warning when the function never waits, since the policy only
@@ -458,7 +476,8 @@ Each lists the options seen and what is implemented now (the narrowest reading).
     villager's type), but it is the property, not a villager param.
 18. **Tests reaching inside.** Tests may read state and refs of placed components (§13) and also
     call their private functions; ordinary code reaches only `pub fn`s.
-19. **Element values carry no `ref`/`id`.** `spawn_near(boss, <murk_shade/>)` makes elements at run
-    time; naming them statically would be wrong, so `ref`/`id` there is an error.
+19. **Element values carry no `ref`.** *Decided (user, 2026-12-01).* An element value in markup
+    may have an `id` (it is the slot form), never a `ref`; one made by code
+    (`spawn_near(boss, <murk_shade/>)`) has neither, since it is made at run time.
 20. **Durations** that aren't a whole number of ticks (`0.01s`) are a lexer error rather than
     rounded.

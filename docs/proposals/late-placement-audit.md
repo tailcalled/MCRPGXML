@@ -41,6 +41,11 @@ realize), that point falls between `t.settle(&mut layout)` (compile.rs:574) and 
 | Realize | after | unchanged over the spliced tree; a side list drawn last would break unit grouping and build-then-contents order | |
 | Build report, `rmlc explain` | after / expansion only | report unchanged; explain never shows late elements (note) | |
 
+*Update 2026-12-01:* the two checker rows are fixed: element values in markup may carry an `#id`
+(never a `ref`), and the placement graph follows element values and param multiplicity
+(docs/CHECKER.md, "Ids on element values", "The placement graph"). What `build` scripts place is
+still not followed.
+
 ## The crux: ownership, not indexes
 
 Splicing means changing `root` while `Layout<'t>` borrows it (`Placed.inst: &'t Instance`,

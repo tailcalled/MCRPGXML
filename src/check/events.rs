@@ -439,10 +439,12 @@ impl<'a> Checker<'a> {
             .collect();
         let mut reported: BTreeSet<CompId> = BTreeSet::new();
         let mut cycles: BTreeSet<CompId> = BTreeSet::new();
+        let mut cache = ParamCounts::new();
+        self.check_local_ids(&mut cache);
         for r in roots {
             let mut sites: BTreeMap<CompId, Vec<(Span, bool)>> = BTreeMap::new();
             let mut stack = vec![r];
-            self.walk_placements(r, false, &mut stack, &mut sites, &mut cycles);
+            self.walk_placements(r, false, &mut stack, &mut sites, &mut cycles, &mut cache);
             self.check_world_ids(r, &sites);
             for (c, s) in sites.clone() {
                 let comp = self.env.comp(c);
@@ -474,10 +476,10 @@ impl<'a> Checker<'a> {
                 }
                 self.error(d.note("`#id`s are global, so each names one element; set the id where the component is placed instead (`<x id=\"...\"/>`)"));
             }
-            self.check_one_spawn(r, &sites);
+            self.check_one_spawn(r, &sites, &mut cache);
         }
         for c in self.user_comps() {
-            for (el, _) in self.native_tags(c, "turn") {
+            for (el, _) in self.native_tags(c, "turn", &mut cache) {
                 self.check_turn(el);
             }
         }
@@ -485,7 +487,12 @@ impl<'a> Checker<'a> {
 
     /// A world has at most one `<spawn/>` (the players' start): counting every placement of
     /// the components that hold one.
-    fn check_one_spawn(&mut self, root: CompId, sites: &BTreeMap<CompId, Vec<(Span, bool)>>) {
+    fn check_one_spawn(
+        &mut self,
+        root: CompId,
+        sites: &BTreeMap<CompId, Vec<(Span, bool)>>,
+        cache: &mut ParamCounts,
+    ) {
         let mut found: Vec<(Span, String)> = Vec::new();
         let world: Vec<CompId> = std::iter::once(root)
             .chain(sites.keys().copied().filter(|c| *c != root))
@@ -497,7 +504,7 @@ impl<'a> Checker<'a> {
                 sites.get(&c).cloned().unwrap_or_default()
             };
             let name = self.env.comp(c).name.clone();
-            for (el, in_loop) in self.native_tags(c, "spawn") {
+            for (el, in_loop) in self.native_tags(c, "spawn", cache) {
                 let many = in_loop || placed.len() > 1 || placed.iter().any(|p| p.1);
                 let how = if in_loop {
                     "in a loop".to_string()
@@ -552,44 +559,29 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The native elements named `name` in a component's markup, each with whether it is
-    /// inside a loop.
-    fn native_tags(&self, c: CompId, name: &str) -> Vec<(&'a ast::Element, bool)> {
-        let mut out = Vec::new();
-        let Some(root) = self.comp_markup(c) else {
-            return out;
-        };
+    /// The native elements named `name` in a component's markup (and its element values), each
+    /// with whether it may be placed more than once per placement of the component.
+    fn native_tags(
+        &self,
+        c: CompId,
+        name: &str,
+        cache: &mut ParamCounts,
+    ) -> Vec<(&'a ast::Element, bool)> {
         let file = self.env.comp(c).file;
-        let mut todo: Vec<(&'a Node, bool)> = vec![(root, false)];
-        while let Some((n, m)) = todo.pop() {
-            match n {
-                Node::Element(el) => {
-                    if let Some(ElementInfo {
-                        target: TagTarget::Native(d),
-                        ..
-                    }) = self.tables[file.0 as usize].elements.get(&el.id)
-                        && self.env.comp(*d).name == name
-                    {
-                        out.push((el, m));
-                    }
-                    todo.extend(el.children.iter().rev().map(|ch| (ch, m)));
-                }
-                Node::For(f) => todo.extend(f.body.iter().rev().map(|ch| (ch, true))),
-                Node::If(i) => {
-                    for (_, b) in &i.branches {
-                        todo.extend(b.iter().rev().map(|ch| (ch, m)));
-                    }
-                    todo.extend(i.else_body.iter().flatten().map(|ch| (ch, m)));
-                }
-                Node::Pick(p) => {
-                    for b in &p.branches {
-                        todo.extend(b.body.iter().rev().map(|ch| (ch, m)));
-                    }
-                }
-                Node::Text(_) | Node::Expr(_) => {}
-            }
-        }
-        out
+        self.markup_seen(c, false, cache)
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::Elem(el, many) => Some((el, many)),
+                _ => None,
+            })
+            .filter(|(el, _)| {
+                matches!(
+                    self.tables[file.0 as usize].elements.get(&el.id),
+                    Some(ElementInfo { target: TagTarget::Native(d), .. }) if self.env.comp(*d).name == name
+                )
+            })
+            .map(|(el, many)| (el, many.is_some()))
+            .collect()
     }
 
     /// Every `#id` used in a world (the root's own markup and script, and every component placed
@@ -655,6 +647,10 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Records where `c`'s markup places components (`sites`), and walks into each. Element
+    /// values given to attributes count like children (`post={<lamppost/>}` places a
+    /// lamppost wherever the param is placed), and so does how often the receiving component
+    /// places that param.
     fn walk_placements(
         &mut self,
         c: CompId,
@@ -662,67 +658,277 @@ impl<'a> Checker<'a> {
         stack: &mut Vec<CompId>,
         sites: &mut BTreeMap<CompId, Vec<(Span, bool)>>,
         cycles: &mut BTreeSet<CompId>,
+        cache: &mut ParamCounts,
     ) {
-        let Some(root) = self.comp_markup(c) else {
-            return;
-        };
         let file = self.env.comp(c).file;
-        let mut todo: Vec<(&'a Node, bool)> = vec![(root, many)];
-        while let Some((n, m)) = todo.pop() {
-            match n {
-                Node::Element(el) => {
-                    if let Some(ElementInfo {
-                        target: TagTarget::Component(d),
-                        ..
-                    }) = self.tables[file.0 as usize].elements.get(&el.id).cloned()
-                    {
-                        if stack.contains(&d) {
-                            if cycles.insert(d) {
-                                let name = self.env.comp(d).name.clone();
-                                self.error(
-                                    Diagnostic::error(el.name.span, format!("`<{name}>` places itself (through its own markup)"))
-                                        .note("a component can't contain itself: expansion would never end"),
-                                );
-                            }
-                        } else {
-                            let entry = sites.entry(d).or_default();
-                            entry.push((el.name.span, m));
-                            // Two placements are enough to know; don't walk further copies.
-                            if entry.len() <= 2 {
-                                stack.push(d);
-                                self.walk_placements(d, m, stack, sites, cycles);
-                                stack.pop();
-                            }
-                        }
-                    }
-                    for ch in el.children.iter().rev() {
-                        todo.push((ch, m));
-                    }
+        let seen = self.markup_seen(c, many, cache);
+        for s in seen {
+            let Seen::Elem(el, m) = s else {
+                continue;
+            };
+            let m = m.is_some();
+            let Some(ElementInfo {
+                target: TagTarget::Component(d),
+                ..
+            }) = self.tables[file.0 as usize].elements.get(&el.id).cloned()
+            else {
+                continue;
+            };
+            if stack.contains(&d) {
+                if cycles.insert(d) {
+                    let name = self.env.comp(d).name.clone();
+                    self.error(
+                        Diagnostic::error(
+                            el.name.span,
+                            format!("`<{name}>` places itself (through its own markup)"),
+                        )
+                        .note("a component can't contain itself: expansion would never end"),
+                    );
                 }
-                Node::For(f) => {
-                    for ch in f.body.iter().rev() {
-                        todo.push((ch, true));
-                    }
-                }
-                Node::If(i) => {
-                    for (_, b) in &i.branches {
-                        for ch in b.iter().rev() {
-                            todo.push((ch, m));
-                        }
-                    }
-                    for ch in i.else_body.iter().flatten() {
-                        todo.push((ch, m));
-                    }
-                }
-                Node::Pick(p) => {
-                    for b in &p.branches {
-                        for ch in b.body.iter().rev() {
-                            todo.push((ch, m));
-                        }
-                    }
-                }
-                Node::Text(_) | Node::Expr(_) => {}
+                continue;
+            }
+            let entry = sites.entry(d).or_default();
+            entry.push((el.name.span, m));
+            // Two placements are enough to know; don't walk further copies.
+            if entry.len() <= 2 {
+                stack.push(d);
+                self.walk_placements(d, m, stack, sites, cycles, cache);
+                stack.pop();
             }
         }
     }
+
+    /// An `id` on an element that one placement of its component places more than once: in a
+    /// `{% for %}`, or as a slot child or element value given to a param that the receiving
+    /// component places more than once. (A component placed more than once is reported by
+    /// [`Self::check_placements`].)
+    fn check_local_ids(&mut self, cache: &mut ParamCounts) {
+        for c in self.user_comps() {
+            let file = self.env.comp(c).file;
+            for s in self.markup_seen(c, false, cache) {
+                let Seen::Elem(el, Some(why)) = s else {
+                    continue;
+                };
+                for a in &el.attrs {
+                    let Some(super::AttrTarget::Id(id)) =
+                        self.tables[file.0 as usize].attrs.get(&a.id).cloned()
+                    else {
+                        continue;
+                    };
+                    let mut d = Diagnostic::error(
+                        a.span,
+                        format!("`id=\"{id}\"` is on an element that is placed more than once"),
+                    );
+                    d = match &why {
+                        Why::Loop(span) => d.label(*span, "inside this loop"),
+                        Why::Param(p, q) => {
+                            let p = self.env.comp(*p).name.clone();
+                            let what = if q == "children" {
+                                "its children".to_string()
+                            } else {
+                                format!("its `{q}`")
+                            };
+                            d.note(format!("`<{p}>` places {what} more than once"))
+                        }
+                        Why::Outer => d,
+                    };
+                    self.error(d.note("`#id`s are global, so each names one element; set the id on an element placed once"));
+                }
+            }
+        }
+    }
+
+    /// Everything `c`'s markup places, in source order, for one placement of `c` (`many`: `c`
+    /// itself is placed more than once): elements of the markup and element values in its
+    /// expressions, each with why it may be placed more than once; `{value}` children; and
+    /// attribute expressions given to a component's param.
+    fn markup_seen(&self, c: CompId, many: bool, cache: &mut ParamCounts) -> Vec<Seen<'a>> {
+        let mut out = Vec::new();
+        let Some(root) = self.comp_markup(c) else {
+            return out;
+        };
+        let file = self.env.comp(c).file;
+        let tab = &self.tables[file.0 as usize];
+        let outer = many.then_some(Why::Outer);
+        // (what, why it repeats, the component whose params the children of the enclosing
+        // element fill).
+        let mut todo: Vec<(Work<'a>, Option<Why>, Option<CompId>)> =
+            vec![(Work::Node(root), outer, None)];
+        while let Some((w, why, slots)) = todo.pop() {
+            match w {
+                Work::Elem(el) => {
+                    let slot = tab
+                        .child_slots
+                        .get(&el.id)
+                        .map(String::as_str)
+                        .unwrap_or("children");
+                    let why = why.or_else(|| {
+                        let d = slots?;
+                        (self.param_count(d, slot, cache) > 1)
+                            .then(|| Why::Param(d, slot.to_string()))
+                    });
+                    out.push(Seen::Elem(el, why.clone()));
+                    let target = tab.elements.get(&el.id).map(|i| &i.target);
+                    let comp = match target {
+                        Some(TagTarget::Component(d)) => Some(*d),
+                        _ => None,
+                    };
+                    let mut more: Vec<(Work<'a>, Option<Why>, Option<CompId>)> = Vec::new();
+                    for a in &el.attrs {
+                        let ast::AttrValue::Expr(e) = &a.value else {
+                            continue;
+                        };
+                        if a.name.prefix.is_some() {
+                            continue; // `on:x={f}`
+                        }
+                        let param = a.name.text();
+                        let given = comp.filter(|d| {
+                            a.name.path.len() == 1 && self.env.comp(*d).param(&param).is_some()
+                        });
+                        let mut vwhy = why.clone();
+                        if let Some(d) = given {
+                            out.push(Seen::Arg(e, d, param.clone(), why.is_some()));
+                            if vwhy.is_none() && self.param_count(d, &param, cache) > 1 {
+                                vwhy = Some(Why::Param(d, param.clone()));
+                            }
+                        }
+                        let mut vals = Vec::new();
+                        super::markup::element_values(e, &mut vals);
+                        more.extend(
+                            vals.into_iter()
+                                .map(|v| (Work::Elem(v), vwhy.clone(), None)),
+                        );
+                    }
+                    // Children fill a component's params; a group passes its parent's slot
+                    // on (already in `why`); other natives place their children once.
+                    for ch in &el.children {
+                        more.push((Work::Node(ch), why.clone(), comp));
+                    }
+                    todo.extend(more.into_iter().rev());
+                }
+                Work::Node(n) => match n {
+                    Node::Element(el) => todo.push((Work::Elem(el), why, slots)),
+                    Node::Expr(e) => {
+                        let why = why.or_else(|| {
+                            let d = slots?;
+                            (self.param_count(d, "children", cache) > 1)
+                                .then(|| Why::Param(d, "children".to_string()))
+                        });
+                        out.push(Seen::Value(e, why.is_some()));
+                        let mut vals = Vec::new();
+                        super::markup::element_values(e, &mut vals);
+                        todo.extend(
+                            vals.into_iter()
+                                .rev()
+                                .map(|v| (Work::Elem(v), why.clone(), None)),
+                        );
+                    }
+                    Node::For(f) => {
+                        out.push(Seen::Value(&f.iter, why.is_some()));
+                        let w = why.or(Some(Why::Loop(f.span)));
+                        todo.extend(
+                            f.body
+                                .iter()
+                                .rev()
+                                .map(|ch| (Work::Node(ch), w.clone(), slots)),
+                        );
+                    }
+                    Node::If(i) => {
+                        let mut more: Vec<&'a Node> = Vec::new();
+                        for (_, b) in &i.branches {
+                            more.extend(b);
+                        }
+                        more.extend(i.else_body.iter().flatten());
+                        todo.extend(
+                            more.into_iter()
+                                .rev()
+                                .map(|ch| (Work::Node(ch), why.clone(), slots)),
+                        );
+                    }
+                    Node::Pick(p) => {
+                        let more: Vec<&'a Node> = p.branches.iter().flat_map(|b| &b.body).collect();
+                        todo.extend(
+                            more.into_iter()
+                                .rev()
+                                .map(|ch| (Work::Node(ch), why.clone(), slots)),
+                        );
+                    }
+                    Node::Text(_) => {}
+                },
+            }
+        }
+        out
+    }
+
+    /// How many times one placement of `d` places what its param `q` is given (2 means "more
+    /// than once": in a loop, twice, or forwarded to a param placed more than once). Natives
+    /// place theirs once. A cycle counts 0 (reported as a component placing itself).
+    fn param_count(&self, d: CompId, q: &str, cache: &mut ParamCounts) -> usize {
+        if self.comp_markup(d).is_none() {
+            return 1;
+        }
+        let key = (d, q.to_string());
+        if let Some(n) = cache.get(&key) {
+            return n.unwrap_or(0);
+        }
+        cache.insert(key.clone(), None);
+        let file = self.env.comp(d).file;
+        let names = &self.tables[file.0 as usize].names;
+        let mentions = |e: &'a ast::Expr| {
+            let mut found = false;
+            super::markup::visit_expr(e, &mut |x| {
+                if matches!(names.get(&x.id), Some(super::NameRef::Param(p, n)) if *p == d && n == q)
+                {
+                    found = true;
+                }
+            });
+            found
+        };
+        let mut n = 0;
+        for s in self.markup_seen(d, false, cache) {
+            n += match s {
+                Seen::Value(e, many) if mentions(e) => 1 + usize::from(many),
+                Seen::Arg(e, to, param, many) if mentions(e) => {
+                    let k = self.param_count(to, &param, cache);
+                    if many && k > 0 { 2 } else { k }
+                }
+                _ => 0,
+            };
+            if n >= 2 {
+                break;
+            }
+        }
+        let n = n.min(2);
+        cache.insert(key, Some(n));
+        n
+    }
+}
+
+/// [`Checker::param_count`]'s memo: `None` while being computed.
+type ParamCounts = BTreeMap<(CompId, String), Option<usize>>;
+
+/// Why an element may be placed more than once per placement of its component.
+#[derive(Clone)]
+enum Why {
+    /// The component itself is placed more than once.
+    Outer,
+    /// Inside this `{% for %}`.
+    Loop(Span),
+    /// Given to this param of this component, which places it more than once.
+    Param(CompId, String),
+}
+
+/// One thing a component's markup places ([`Checker::markup_seen`]).
+enum Seen<'a> {
+    /// An element of the markup or an element value.
+    Elem(&'a ast::Element, Option<Why>),
+    /// A `{value}` child (or a `{% for %}`'s list), and whether it may repeat.
+    Value(&'a ast::Expr, bool),
+    /// An attribute expression given to a component's param, and whether it may repeat.
+    Arg(&'a ast::Expr, CompId, String, bool),
+}
+
+enum Work<'a> {
+    Node(&'a Node),
+    Elem(&'a ast::Element),
 }
