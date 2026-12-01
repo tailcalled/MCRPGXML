@@ -1,0 +1,88 @@
+# Proposal: measure → layout → build, late placement, road styles, the wet Mirefen
+
+Status: **under discussion** (user and main session, 2026-12-01). Not decided; written down so it
+can be red-teamed against the current code and docs. Related backlog items: "Builds that adapt to
+their markup", "Road styles", "The Mirefen isn't wet where it matters", "Village streets use the
+main road system", "Hard-coded block mixes move into palettes", `layout="hub"` (road graph).
+
+## 1. Pipeline order: measure → layout → build (like the web)
+
+Today: expand → initial state → build + measure → layout → terrain → script compile → realize.
+Proposed, per node:
+
+- **Measure** (bottom-up): a pure `build` with no markup (a lamppost, a wagon) runs here; its
+  blocks are its intrinsic size (like an image's natural size: today's build-then-measure, a safe
+  special case). A container measures its children, then derives its own size from them or from
+  a declared `size`.
+- **Layout** (top-down): positions and facings, from measured sizes only.
+- **Build** (after layout): components whose drawing depends on layout (*positioned builds*) run
+  knowing their real box, their laid-out children, and (for roads) their real polyline. Today's
+  attachments are positioned builds in disguise (they run inside the building's layout).
+  Distinguished by signature (e.g. `fn build(box: Box, contents: Laid)`).
+
+## 2. Late placement
+
+A positioned build may create elements (lampposts along a road). It returns (blueprint, position,
+facing); the compiler expands each blueprint there (tree path under the placing component,
+inherited properties from the placement site, its own random draws in a fixed deterministic
+order), runs its intrinsic build, measures it, and inserts it into the laid-out tree before the
+terrain. From then on it is an ordinary instance (settled on the ground by the terrain, state,
+reactivity, `#id`s, realize).
+
+Rules: a positioned build can't change its own size or anyone else's layout; what it places must
+fit in space already reserved (overlaps are errors, as for `at=` marks). Sizes come from measure
+(declared, from children, or a size rule independent of its own drawing).
+
+**Why this is sound (user's framing):** properties are immutable (fixed in expansion, never
+changed later), and late placement adds to the *expanded* tree, not the source tree (the source
+markup is just syntax for attribute values: element literals are values). So nothing that runs
+later can alter what expansion read; there is no cycle. Positions and sizes are never properties.
+
+## 3. Element-valued attributes (Claude's idea; follows from elements as expressions)
+
+`road={<road border="stone_bricks">...</road>}`, `post={<lamppost/>}`, or a type as shorthand
+(`post=lamppost`, like `give(lamp_oil)`). Semantics = slot rules per placement: attribute values
+are evaluated where the element is written (lexical: the writer's params and locals); tree path,
+inherited properties, random draws and state come from each placement. An element value is a
+blueprint; each placement is an instance (ten lampposts = ten instances, own picks, own state).
+
+## 4. Road styles
+
+- An inherited property `road` holds a road-style element (style-settable). Road styles are
+  components of kind `-> Road`; the checker knows what fits.
+- The std `road` component is featureful; its positioned build is called per area's road with the
+  whole polyline (cells, heading, height, distance along), so it bends, climbs and turns (today's
+  `causeway` is a fixed straight box).
+- Dressings along the road are data, not a markup loop: records like
+  `<along every={12} side="both"><lamppost/></along>`; the record holds its child as a blueprint
+  (`pub let thing: Element`), not a placed instance. The road's code repeats them (late placement).
+- A `simple_road` configures `road` from inherited properties (border, one dressing, spacing,
+  side) so styles can set everything attribute-only.
+- Material properties stay properties: width, border, block mix (`palette.path_mix`), winding,
+  slabs.
+- The terrain asks the road style what it needs: a plain road needs ground (a dry line through a
+  marsh); a boardwalk is a deck and crosses water, so the marsh stays wet under it.
+- Unify the main road (terrain-painted) and offshoots (village streets, side paths: `Thing::Paving`)
+  into one road system, width by kind.
+
+## 5. The Mirefen and water
+
+- Water belongs to its container: an islet inside a marsh or lake is surrounded by water (the
+  container guarantees a ring round islets it holds); an islet anywhere else is an error ("an islet
+  needs water around it: put it in a `<marsh>` or `<lake>`").
+- A marsh is wet round its road when the road style can cross water (a boardwalk); otherwise the
+  road gets a dry line.
+
+## 6. Hubs and road graphs (decided earlier, for context)
+
+A node's size never depends on its connections: measure each node, place the nodes, connect
+(roads end at a node's edge and join its own road network at the nearest road cell), then resolve
+exits as named spots in a second pass, whose elements must fit in space already reserved.
+
+## Open points
+
+- The exact contract of a positioned build (what `Laid` exposes; how a road gets its polyline and
+  heights, given the terrain decides heights after layout).
+- How a road style that crosses water interacts with the terrain's profile and the barrier.
+- Whether `<along>` placements are elements in the final tree (paths, `#id`s) and how they're
+  addressed.
