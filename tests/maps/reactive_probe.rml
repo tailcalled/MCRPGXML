@@ -17,12 +17,26 @@ component probe_note() {
     pub fn see() { seen = true; }
 }
 
+// A gate its own handler opens with `box.set` (docs/SCRIPT.md, "`box` at runtime"): two
+// fence posts, written as air in the gate's frame (where layout put it and how it turned).
+component probe_gate() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, "oak_fence");
+        box.set(0, 1, 0, "oak_fence");
+    }
+    pub fn open() {
+        box.clear(0, 1, 0);
+        box.set(0, 0, 0, "air");
+    }
+}
+
 component reactive_probe() {
     <map title="Reactive Probe">
         <quest id="lost" title="Lost"><step ref="find">"Find the cat."</step></quest>
         <area length={24}>
             <lever on:use={toggle}/>
             <probe_note/>
+            <probe_gate ref="gate" id="probe_gate"/>
             // Starting the quest swaps the wolf for the cat (and the cat's click box).
             {% if #lost.started %}
             <cat name="Probe Cat" ai={false} invulnerable on:talk={pet}/>
@@ -116,6 +130,10 @@ component reactive_probe() {
         for n in probe_note.all { n.see(); }
     }
     when #lost.started { begun = 1; }
+
+    pub fn open_gate() {
+        gate.open();
+    }
 
     pub fn begin() {
         #lost.start();

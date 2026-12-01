@@ -30,6 +30,9 @@
 //! Anything not supported yet is a warning at the source, and the statement is left out:
 //! never a silent miscompile.
 
+#[cfg(test)]
+mod box_tests;
+mod boxes;
 mod calls;
 mod debug;
 #[cfg(test)]
@@ -199,16 +202,18 @@ impl Script {
 
 /// Compiles the runtime scripts of an expanded, laid-out map, with every case of its reactive
 /// `{% if %}`s placed (`switches`). `ns` is the datapack namespace.
+#[allow(clippy::too_many_arguments)]
 pub fn compile<'a>(
     checked: &'a Checked,
     root: &'a Instance,
     layout: &Layout<'_>,
     switches: &'a crate::switches::Switches<'a>,
+    builds: &crate::build::Builds,
     ns: &str,
     opts: &crate::compile::Options,
     bags: crate::expand::Bags,
 ) -> Script {
-    let mut c = Compiler::new(checked, root, layout, switches, ns, bags);
+    let mut c = Compiler::new(checked, root, layout, switches, builds, ns, bags);
     c.choices = opts.choices;
     if opts.debug {
         let title = match layout.root.inst.attr("title").map(|a| &a.value) {
@@ -405,6 +410,8 @@ pub struct Compiler<'a> {
     pub sink_targets: Vec<sinks::Target>,
     /// Lines `sys/reactive/retry` runs for them (each pending target again).
     pub sink_retry: Vec<String>,
+    /// Whether some runtime code writes a build's box (`box.set`...; [`boxes`]).
+    pub box_used: bool,
     /// Periodic jobs, placed and emitted at the end ([`timers`]).
     pub timer_jobs: Vec<timers::Job>,
     /// Entity elements with re-applied values, each field group's writer (each new entity of
@@ -426,10 +433,12 @@ impl<'a> Compiler<'a> {
         root: &'a Instance,
         layout: &Layout<'_>,
         switches: &'a crate::switches::Switches<'a>,
+        builds: &crate::build::Builds,
         ns: &str,
         bags: crate::expand::Bags,
     ) -> Compiler<'a> {
         let mut tree = tree::Tree::new(root, layout);
+        tree.add_frames(&layout.root, builds);
         for (p, b) in &switches.boxes {
             tree.boxes.entry(p.clone()).or_insert(*b);
         }
@@ -496,6 +505,7 @@ impl<'a> Compiler<'a> {
             bags,
             sink_targets: Vec::new(),
             sink_retry: Vec::new(),
+            box_used: false,
             timer_jobs: Vec::new(),
             reapplied: BTreeMap::new(),
             signs: Vec::new(),
@@ -544,6 +554,7 @@ impl<'a> Compiler<'a> {
         }
         self.frames();
         self.lock_runtime();
+        self.box_runtime();
         self.door_runtime();
         self.timers();
     }

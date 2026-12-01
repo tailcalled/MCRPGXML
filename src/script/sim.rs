@@ -69,6 +69,49 @@ pub struct Sim {
     pub locked: BTreeSet<(i32, i32, i32)>,
     /// The pack's loot tables (JSON), for `loot insert`.
     pub loot: BTreeMap<String, String>,
+    /// Text fields in command storage (a compound's string field, `w.b`), beside the numbers
+    /// in [`Sim::storage`].
+    pub storage_text: BTreeMap<(String, String), String>,
+    /// Lists of compounds in command storage (the `box` queue): each element's fields, as
+    /// written (numbers as digits, text unquoted).
+    pub storage_lists: BTreeMap<(String, String), Vec<Compound>>,
+    /// Blocks set by `setblock` and `fill` (the world isn't modelled otherwise).
+    pub blocks: BTreeMap<(i32, i32, i32), String>,
+}
+
+/// A compound in storage: its fields in order.
+pub type Compound = Vec<(String, Field)>;
+
+/// A field of a compound in storage.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Field {
+    Int(i32),
+    Text(String),
+}
+
+/// The fields of a flat SNBT compound (`{x:1,b:"minecraft:stone[a=b,c=d]"}`): numbers and
+/// quoted text, no nesting.
+fn parse_compound(v: &str) -> Vec<(String, Field)> {
+    let inner = v
+        .trim()
+        .strip_prefix('{')
+        .and_then(|x| x.strip_suffix('}'))
+        .unwrap_or_else(|| panic!("not a compound: {v}"));
+    let mut out = Vec::new();
+    let mut rest = inner;
+    while !rest.is_empty() {
+        let (k, after) = rest.split_once(':').unwrap();
+        let (val, next) = if let Some(q) = after.strip_prefix('"') {
+            let end = q.find('"').unwrap();
+            (Field::Text(q[..end].to_string()), &q[end + 1..])
+        } else {
+            let end = after.find(',').unwrap_or(after.len());
+            (Field::Int(after[..end].parse().unwrap()), &after[end..])
+        };
+        out.push((k.trim().to_string(), val));
+        rest = next.strip_prefix(',').unwrap_or(next);
+    }
+    out
 }
 
 /// A stack in a modelled container.
@@ -140,6 +183,44 @@ enum Flow {
 const MAX_STEPS: usize = 200_000;
 
 impl Sim {
+    /// Sets the compound at `path` in storage `st` to `fields` (replacing it).
+    fn set_compound(&mut self, st: &str, path: &str, fields: Vec<(String, Field)>) {
+        let prefix = format!("{path}.");
+        self.storage
+            .retain(|(s, p), _| !(s == st && p.starts_with(&prefix)));
+        self.storage_text
+            .retain(|(s, p), _| !(s == st && p.starts_with(&prefix)));
+        for (k, v) in fields {
+            let key = (st.to_string(), format!("{prefix}{k}"));
+            match v {
+                Field::Int(n) => {
+                    self.storage.insert(key, n);
+                }
+                Field::Text(t) => {
+                    self.storage_text.insert(key, t);
+                }
+            }
+        }
+    }
+
+    /// The fields of the compound at `path` in storage `st`.
+    fn compound(&self, st: &str, path: &str) -> Vec<(String, Field)> {
+        let prefix = format!("{path}.");
+        let mut out: Vec<(String, Field)> = self
+            .storage
+            .iter()
+            .filter(|((s, p), _)| s == st && p.starts_with(&prefix))
+            .map(|((_, p), v)| (p[prefix.len()..].to_string(), Field::Int(*v)))
+            .collect();
+        out.extend(
+            self.storage_text
+                .iter()
+                .filter(|((s, p), _)| s == st && p.starts_with(&prefix))
+                .map(|((_, p), v)| (p[prefix.len()..].to_string(), Field::Text(v.clone()))),
+        );
+        out
+    }
+
     /// An entity's maximum health: what `set_max_health` stored, else unlimited (the sim
     /// doesn't model the maximum an entity was written with).
     fn max_health(&self, e: usize) -> f64 {
@@ -637,12 +718,18 @@ impl Sim {
             },
             ["function", id, "with", "storage", st, path] => {
                 let prefix = format!("{path}.");
-                let args: BTreeMap<String, String> = self
+                let mut args: BTreeMap<String, String> = self
                     .storage
                     .iter()
                     .filter(|((s, p), _)| s == st && p.starts_with(&prefix))
                     .map(|((_, p), v)| (p[prefix.len()..].to_string(), v.to_string()))
                     .collect();
+                args.extend(
+                    self.storage_text
+                        .iter()
+                        .filter(|((s, p), _)| s == st && p.starts_with(&prefix))
+                        .map(|((_, p), v)| (p[prefix.len()..].to_string(), v.clone())),
+                );
                 match self.run_fn_with(id, who, false, Some(&args)) {
                     Some(v) => Flow::Next(Some(v)),
                     None => Flow::Next(Some(0)),
@@ -773,6 +860,106 @@ impl Sim {
                 }
                 Flow::Next((!hits.is_empty()).then_some(1))
             }
+            ["data", "modify", "storage", st, path, "set", "value", ..] => {
+                let v = line.splitn(8, ' ').nth(7).unwrap();
+                if v.trim() == "[]" {
+                    self.storage_lists
+                        .insert((st.to_string(), path.to_string()), Vec::new());
+                } else {
+                    self.set_compound(st, path, parse_compound(v));
+                }
+                Flow::Next(Some(1))
+            }
+            ["data", "modify", "storage", st, path, "append", "value", ..] => {
+                let v = line.splitn(8, ' ').nth(7).unwrap();
+                self.storage_lists
+                    .entry((st.to_string(), path.to_string()))
+                    .or_default()
+                    .push(parse_compound(v));
+                Flow::Next(Some(1))
+            }
+            [
+                "data",
+                "modify",
+                "storage",
+                st,
+                path,
+                op,
+                "from",
+                "storage",
+                fs,
+                from,
+            ] => {
+                let fields = match from.strip_suffix("[0]") {
+                    Some(list) => self
+                        .storage_lists
+                        .get(&(fs.to_string(), list.to_string()))
+                        .and_then(|l| l.first().cloned()),
+                    None if *op == "set" => {
+                        // A whole list.
+                        let l = self
+                            .storage_lists
+                            .get(&(fs.to_string(), from.to_string()))
+                            .cloned();
+                        let ok = l.is_some();
+                        if let Some(l) = l {
+                            self.storage_lists
+                                .insert((st.to_string(), path.to_string()), l);
+                        }
+                        return Flow::Next(ok.then_some(1));
+                    }
+                    None => Some(self.compound(fs, from)),
+                };
+                let Some(fields) = fields else {
+                    return Flow::Next(None);
+                };
+                match *op {
+                    "set" => self.set_compound(st, path, fields),
+                    "append" => self
+                        .storage_lists
+                        .entry((st.to_string(), path.to_string()))
+                        .or_default()
+                        .push(fields),
+                    o => panic!("data modify storage ... {o} from"),
+                }
+                Flow::Next(Some(1))
+            }
+            ["data", "remove", "storage", st, path] => {
+                let list = path
+                    .strip_suffix("[0]")
+                    .unwrap_or_else(|| panic!("remove {path}"));
+                match self
+                    .storage_lists
+                    .get_mut(&(st.to_string(), list.to_string()))
+                {
+                    Some(l) if !l.is_empty() => {
+                        l.remove(0);
+                        Flow::Next(Some(1))
+                    }
+                    _ => Flow::Next(None),
+                }
+            }
+            ["setblock", x, y, z, block] => {
+                let at = (x.parse().unwrap(), y.parse().unwrap(), z.parse().unwrap());
+                self.blocks.insert(at, block.to_string());
+                let who_name = self.name(who);
+                self.log.push(format!("{who_name}: {line}"));
+                Flow::Next(Some(1))
+            }
+            ["fill", x0, y0, z0, x1, y1, z1, block] => {
+                let n = |a: &str| a.parse::<i32>().unwrap();
+                let (a, b) = ((n(x0), n(y0), n(z0)), (n(x1), n(y1), n(z1)));
+                for x in a.0.min(b.0)..=a.0.max(b.0) {
+                    for y in a.1.min(b.1)..=a.1.max(b.1) {
+                        for z in a.2.min(b.2)..=a.2.max(b.2) {
+                            self.blocks.insert((x, y, z), block.to_string());
+                        }
+                    }
+                }
+                let who_name = self.name(who);
+                self.log.push(format!("{who_name}: {line}"));
+                Flow::Next(Some(1))
+            }
             ["bossbar" | "effect" | "attribute" | "data" | "damage", ..] => {
                 let who_name = self.name(who);
                 self.log.push(format!("{who_name}: {line}"));
@@ -876,7 +1063,7 @@ impl Sim {
             ["execute", ..] => self.execute(&line["execute ".len()..], who),
             [
                 "tellraw" | "title" | "playsound" | "particle" | "spawnpoint" | "tp" | "dialog"
-                | "advancement" | "place" | "setblock",
+                | "advancement" | "place" | "setblock" | "fill",
                 ..,
             ] => {
                 let who_name = self.name(who);
@@ -1158,6 +1345,20 @@ impl Sim {
             "loaded" => {
                 let c = |s: &str| s.parse::<i32>().unwrap().div_euclid(16);
                 !self.unloaded_chunks.contains(&(c(args[0]), c(args[2])))
+            }
+            // `if data storage <s> <path>`: a list's first element, or a compound's field.
+            "data" if args[0] == "storage" => {
+                let (st, path) = (args[1].to_string(), args[2].to_string());
+                match path.strip_suffix("[0]") {
+                    Some(list) => self
+                        .storage_lists
+                        .get(&(st, list.to_string()))
+                        .is_some_and(|l| !l.is_empty()),
+                    None => {
+                        self.storage.contains_key(&(st.clone(), path.clone()))
+                            || self.storage_text.contains_key(&(st, path))
+                    }
+                }
             }
             "data" | "block" => false,
             "items" => {

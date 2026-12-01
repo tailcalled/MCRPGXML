@@ -759,6 +759,7 @@ impl<'a> Expander<'a> {
             | NameRef::Records(_)
             | NameRef::RecordsAll(_)
             | NameRef::Type(_)
+            | NameRef::BuildBox(_)
             | NameRef::Placeholder => self.unknown(e.span),
         }
     }

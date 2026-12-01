@@ -1,0 +1,295 @@
+//! `box` at runtime (docs/SCRIPT.md, "`box` at runtime"), run in the test interpreter
+//! ([`super::sim`]): a handler extending a bridge by a runtime number of blocks, turned builds
+//! writing the cells (and turned states) realize drew them with, a write waiting for its chunk,
+//! the build-read error suppressed only for a component whose runtime code writes its box,
+//! and the errors for what can't be written at runtime.
+
+use super::sim::Sim;
+use crate::check::check_str;
+use crate::compile::{Compiled, compile};
+use crate::world::BlockPos;
+
+fn build(src: &str) -> Compiled {
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    match compile(&checked, 0) {
+        Ok(c) => c,
+        Err(d) => panic!(
+            "build failed:\n{}",
+            d.iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>()
+        ),
+    }
+}
+
+/// The error messages of a build that must fail.
+fn build_errors(src: &str) -> Vec<String> {
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    match compile(&checked, 0) {
+        Ok(_) => panic!("the build should fail"),
+        Err(d) => d
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| d.message.clone())
+            .collect(),
+    }
+}
+
+fn loaded(c: &Compiled) -> Sim {
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call(&format!("{}:load", c.report.namespace), None);
+    s
+}
+
+/// Where the build report put mark `name` of the element whose path ends in `suffix`.
+fn mark(c: &Compiled, suffix: &str, name: &str) -> BlockPos {
+    let key = format!("{suffix}:{name}");
+    c.report
+        .marks
+        .iter()
+        .find(|(k, _)| k.ends_with(&key))
+        .unwrap_or_else(|| panic!("no mark {key}"))
+        .1
+}
+
+fn world_block(c: &Compiled, p: BlockPos) -> String {
+    c.world.block_state(c.world.get_block(p)).to_string()
+}
+
+fn key(p: BlockPos) -> (i32, i32, i32) {
+    (p.x, p.y, p.z)
+}
+
+/// A bridge as long as a runtime number (`span`, 2 at first), drawn at its initial length;
+/// `go` extends it by `more` (3) blocks from its handler, then caps the end with stone.
+const BRIDGE: &str = "component bridge(length: int = 1) -> Prop {
+    fn build(box: Box) {
+        for i in 0..length { box.set(0, 0, i, \"oak_planks\"); }
+        box.mark(\"p0\", 0, 0, 0); box.mark(\"p1\", 0, 0, 1); box.mark(\"p2\", 0, 0, 2);
+        box.mark(\"p3\", 0, 0, 3); box.mark(\"p4\", 0, 0, 4); box.mark(\"p5\", 0, 0, 5);
+    }
+    pub fn extend(by: int) {
+        let i = 0;
+        while i < by {
+            box.set(0, 0, length + i, \"oak_planks\");
+            i += 1;
+        }
+    }
+    pub fn cap() { box.set(0, 0, length, \"stone\"); }
+}
+component m() {
+    <map title=\"M\">
+        <area length={20}>
+            <lever on:use={go}/>
+            <bridge ref=\"b\" length={span}/>
+        </area>
+    </map>
+    state span: int = 2;
+    state more: int = 3;
+    fn go() { b.extend(more); }
+    pub fn cap() { b.cap(); }
+}
+";
+
+#[test]
+fn a_handler_extends_a_bridge_by_a_runtime_number_of_blocks() {
+    let c = build(BRIDGE);
+    let p: Vec<BlockPos> = (0..6).map(|i| mark(&c, "/b", &format!("p{i}"))).collect();
+    // The build drew the initial length (2): its runtime `length` read at its initial value.
+    assert_eq!(world_block(&c, p[0]), "minecraft:oak_planks");
+    assert_eq!(world_block(&c, p[1]), "minecraft:oak_planks");
+    assert_ne!(world_block(&c, p[2]), "minecraft:oak_planks");
+    let mut s = loaded(&c);
+    assert!(s.blocks.is_empty(), "nothing is written on load");
+    s.call("m:m/go", None);
+    // Three more planks, after the two drawn, in the cells the build's own marks name.
+    let want: std::collections::BTreeMap<_, _> = p[2..5]
+        .iter()
+        .map(|q| (key(*q), "minecraft:oak_planks".to_string()))
+        .collect();
+    assert_eq!(s.blocks, want);
+    assert!(
+        s.storage_lists
+            .get(&("m:box".into(), "q".into()))
+            .is_some_and(Vec::is_empty),
+        "nothing waits"
+    );
+}
+
+/// KIOSK from `layout::turn_tests`: blocks whose states turn; `redo` writes the same blocks at
+/// runtime.
+const KIOSK: &str = "component kiosk() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, \"oak_stairs[facing=north,half=bottom,shape=straight]\");
+        box.set(2, 0, 0, \"oak_log[axis=x]\");
+        box.set(2, 0, 1, \"chest\");
+        box.set(0, 0, 1, \"oak_fence[north=true]\");
+    }
+    pub fn redo() {
+        box.set(0, 0, 0, \"oak_stairs[facing=north,half=bottom,shape=straight]\");
+        box.set(2, 0, 0, \"oak_log[axis=x]\");
+        box.set(2, 0, 1, \"chest\");
+        box.set(0, 0, 1, \"oak_fence[north=true]\");
+    }
+}
+component m() {
+    <map title=\"M\"><area>
+        <kiosk side=\"right\"/><kiosk side=\"left\"/><kiosk side=\"center\"/>
+        <kiosk side=\"right\" facing=\"east\"/>
+    </area></map>
+}
+";
+
+#[test]
+fn turned_builds_write_the_cells_and_states_realize_drew() {
+    let c = build(KIOSK);
+    let mut s = loaded(&c);
+    for k in ["kiosk", "kiosk-2", "kiosk-3", "kiosk-4"] {
+        s.blocks.clear();
+        s.call(&format!("m:m/map/area/{k}/redo"), None);
+        assert_eq!(s.blocks.len(), 4, "{k}");
+        for (&(x, y, z), b) in &s.blocks {
+            assert_eq!(
+                &world_block(&c, BlockPos::new(x, y, z)),
+                b,
+                "{k} at {x} {y} {z}"
+            );
+        }
+    }
+    // The four kiosks really are turned four ways: their stairs face four ways.
+    let mut facings = std::collections::BTreeSet::new();
+    for k in ["kiosk", "kiosk-2", "kiosk-3", "kiosk-4"] {
+        s.blocks.clear();
+        s.call(&format!("m:m/map/area/{k}/redo"), None);
+        let stairs = s.blocks.values().find(|b| b.contains("stairs")).unwrap();
+        facings.insert(stairs.clone());
+    }
+    assert_eq!(facings.len(), 4, "{facings:?}");
+}
+
+#[test]
+fn a_write_whose_chunk_isnt_loaded_waits_and_keeps_its_order() {
+    let c = build(BRIDGE);
+    let p: Vec<BlockPos> = (0..6).map(|i| mark(&c, "/b", &format!("p{i}"))).collect();
+    let mut s = loaded(&c);
+    let chunks: std::collections::BTreeSet<(i32, i32)> = p
+        .iter()
+        .map(|q| (q.x.div_euclid(16), q.z.div_euclid(16)))
+        .collect();
+    s.unloaded_chunks = chunks;
+    s.call("m:m/go", None);
+    s.call("m:m/cap", None);
+    assert!(s.blocks.is_empty());
+    let queue = |s: &Sim| {
+        s.storage_lists
+            .get(&("m:box".into(), "q".into()))
+            .map_or(0, Vec::len)
+    };
+    assert_eq!(queue(&s), 4, "three planks and the cap wait");
+    s.run_ticks(45);
+    assert!(s.blocks.is_empty(), "still not loaded");
+    assert_eq!(queue(&s), 4);
+    s.unloaded_chunks.clear();
+    s.run_ticks(25);
+    assert_eq!(queue(&s), 0);
+    // The cap came after the first plank, so it stands at the bridge's old end.
+    assert_eq!(
+        s.blocks.get(&key(p[2])).map(String::as_str),
+        Some("minecraft:stone")
+    );
+    assert_eq!(
+        s.blocks.get(&key(p[4])).map(String::as_str),
+        Some("minecraft:oak_planks")
+    );
+    // Nothing armed any more: more ticks write nothing again.
+    s.blocks.clear();
+    s.run_ticks(60);
+    assert!(s.blocks.is_empty());
+}
+
+#[test]
+fn the_build_read_error_is_suppressed_only_when_runtime_code_writes_the_box() {
+    // Without a handler writing the box, a build reading a runtime number is an error.
+    let without = BRIDGE
+        .replace("box.set(0, 0, length + i, \"oak_planks\");", "")
+        .replace(
+            "pub fn cap() { box.set(0, 0, length, \"stone\"); }",
+            "pub fn cap() { }",
+        );
+    let errs = build_errors(&without);
+    assert!(
+        errs.iter().any(|e| e.contains("`build` reads `0..length`")),
+        "{errs:?}"
+    );
+    // With one, the build draws the initial value (above) and there is no error.
+    let c = build(BRIDGE);
+    assert!(c.diagnostics.iter().all(|d| !d.is_error()));
+    // A `fill` alone counts too.
+    let fill = without.replace(
+        "pub fn extend(by: int) {",
+        "pub fn extend(by: int) { box.fill(0, 0, length, 0, 0, length + by, \"oak_planks\");",
+    );
+    let c = build(&fill);
+    let mut s = loaded(&c);
+    s.call("m:m/go", None);
+    let p: Vec<BlockPos> = (0..6).map(|i| mark(&c, "/b", &format!("p{i}"))).collect();
+    for q in &p[2..6] {
+        assert_eq!(
+            s.blocks.get(&key(*q)).map(String::as_str),
+            Some("minecraft:oak_planks")
+        );
+    }
+}
+
+#[test]
+fn what_runtime_code_cant_write_is_an_error() {
+    let src = |body: &str| {
+        format!(
+            "component gate() -> Prop {{
+                state shut: bool = true;
+                state n: int = 1;
+                fn build(box: Box) {{ box.set(0, 0, 0, \"oak_fence\"); }}
+                pub fn open() {{ {body} }}
+            }}
+            component m() {{
+                <map title=\"M\"><area><gate ref=\"g\"/></area></map>
+                pub fn go() {{ g.open(); }}
+            }}"
+        )
+    };
+    let errs = build_errors(&src(
+        "box.set(0, 0, 0, if shut { \"oak_fence\" } else { \"air\" });",
+    ));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("must be known when the map is compiled")),
+        "{errs:?}"
+    );
+    let errs = build_errors(&src("box.wall(0, 0, 2, 0, 0, 2, \"stone\");"));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("`box.wall` runs only in `build`")),
+        "{errs:?}"
+    );
+    let errs = build_errors(&src("box.fill(0, 0, 0, 40, 40, 40, \"air\");"));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("`box.fill` of 68921 blocks")),
+        "{errs:?}"
+    );
+    // A computed coordinate is fine.
+    build(&src("box.set(0, n, 0, \"air\");"));
+}

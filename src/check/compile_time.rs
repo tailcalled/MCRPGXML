@@ -112,7 +112,12 @@ impl<'a> CompileTime<'a, '_> {
             }),
             ExprKind::Name(_) => !matches!(
                 names.get(&e.id),
-                Some(NameRef::State(..) | NameRef::Native(_) | NameRef::Placeholder)
+                Some(
+                    NameRef::State(..)
+                        | NameRef::Native(_)
+                        | NameRef::Placeholder
+                        | NameRef::BuildBox(_)
+                )
             ),
             ExprKind::Member(base, _) => {
                 !matches!(

@@ -437,6 +437,15 @@ Native because they'd be painful in RML; each reads the build's palette and weat
 Every build's output also gets stair shapes and fence joins filled in (only properties it
 left out). `Size` has `.w` and `.d` (`for x in 0..size.w`).
 
+**At runtime** (docs/SCRIPT.md, "`box` at runtime"): the component's handlers, functions and
+`when` blocks can use the same `box` with `box.set` (with `facing` and `waterlogged`),
+`box.fill` and `box.clear`, in the same local coordinates: they compile to `setblock`/`fill`
+where the element was placed, turned as it was turned. Coordinates may be computed at runtime;
+the block must be known when the map is compiled. At runtime there is no weathering (`fill`
+writes exactly its block), no stair or fence join (the game updates neighbours instead), and
+none of the other helpers (an error). A component that writes its box at runtime may read
+runtime numbers in its `build` (drawn at their initial value).
+
 ## Looking at it
 
 `rmlc render <map> --out <dir>` writes, besides `top.png` and `oblique.png`, close-ups of every

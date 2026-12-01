@@ -37,6 +37,9 @@ pub struct Tree<'t> {
     /// for the type where an instance is needed (its component, the items its scripts give).
     /// [`Tree::node`] finds these too; they aren't in `nodes`.
     pub statics: BTreeMap<Path, &'t Instance>,
+    /// Every placed build (in the initial world or in a case of a reactive `{% if %}`): how
+    /// its local box maps to the world, for `box.set` in runtime code (`super::boxes`).
+    pub frames: BTreeMap<Path, crate::build::BuildFrame>,
 }
 
 impl<'t> Tree<'t> {
@@ -53,6 +56,7 @@ impl<'t> Tree<'t> {
             shells: BTreeMap::new(),
             spawn: layout.spawn,
             statics: BTreeMap::new(),
+            frames: BTreeMap::new(),
         };
         t.index(root, None);
         // Elements scripts spawn (`spawn_near(at, <x/>)`, built under `<instance>/spawn`): their
@@ -87,6 +91,19 @@ impl<'t> Tree<'t> {
             }
         }
         t
+    }
+
+    /// Notes the frame of every build placed under `p`, the cases of reactive `{% if %}`s
+    /// included (the first placement of a path wins).
+    pub fn add_frames(&mut self, p: &crate::layout::Placed<'_>, builds: &crate::build::Builds) {
+        if p.thing == Thing::Built
+            && let Some(f) = builds.frame(&p.path, p.min, p.turn)
+        {
+            self.frames.entry(p.path.clone()).or_insert(f);
+        }
+        for c in p.children.iter().chain(p.cases.iter().flatten()) {
+            self.add_frames(c, builds);
+        }
     }
 
     fn index(&mut self, n: &'t Instance, parent: Option<&Path>) {

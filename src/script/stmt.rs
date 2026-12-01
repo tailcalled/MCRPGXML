@@ -98,6 +98,9 @@ struct Gen<'g, 'a> {
 #[path = "choose.rs"]
 mod choose;
 
+#[path = "box_stmt.rs"]
+mod box_stmt;
+
 impl<'a> Compiler<'a> {
     /// Compiles one unit (and queues the units it calls).
     pub fn compile_unit(&mut self, key: &UnitKey) {
@@ -1358,6 +1361,9 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
         if let Some(r) = self.entity_method(name, call)? {
             return self.entity_call(name, &r, args, call, f);
+        }
+        if name.starts_with("Box.") {
+            return self.box_call(name, args, call, f);
         }
         match name {
             "Prop.lock" | "Prop.unlock" => {

@@ -1095,6 +1095,11 @@ impl<'a> Compiler<'a> {
                 other => Err(Unsup::new(e.span, format!("`{other}`"))),
             },
             Some(NameRef::Id(_)) => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+            // The build's box: only its `set`/`fill`/`clear` calls use it (`stmt::box_stmt`).
+            Some(NameRef::BuildBox(_)) => Ok(RVal::Const(Value::Native {
+                func: "Box".into(),
+                args: Vec::new(),
+            })),
             Some(NameRef::ItemComponent(c)) => Ok(RVal::Const(Value::ItemComponent(
                 self.ck.env.comp(*c).name.clone(),
             ))),
