@@ -57,7 +57,7 @@ enum Cave { natural, worked }
 enum Roof { gable, steep, hip, shed, flat, cone, open }
 enum Outline { rect, round }
 // How a building's floors are climbed; `none`: no way up (a tower with nothing up there).
-enum Stairs { auto, flight, spiral, ladder, none }
+enum Stairs { auto, flight, spiral, wall, ladder, none }
 enum Enclosure { open, palisade, fence, wall }
 // The sixteen dye colours (beds, candles, wool, carpets, glass).
 enum Color { white, orange, magenta, light_blue, yellow, lime, pink, gray, light_gray, cyan,
@@ -168,9 +168,10 @@ native component stilts(height: int = 3, children: [Building]) -> Building;
 native component group(size: Size? = none, children: [Element] = []) -> Element;
 // One story of a building, split into its rooms; `below`: a cellar, under the ground floor
 // (several stack downwards); `open_sides`: posts and a rail instead of walls (a lamp room);
+// `jetty`: it (and every floor above) oversails the front wall below by a block;
 // `stairs="none"`: no stairs up to it from the floor below.
-native component floor(below: bool = false, open_sides: bool = false, stairs: Stairs = Stairs.auto,
-                       children: [Room | Prop] = []) -> Floor;
+native component floor(below: bool = false, open_sides: bool = false, jetty: bool = false,
+                       stairs: Stairs = Stairs.auto, children: [Room | Prop] = []) -> Floor;
 native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
 // Each entity in a spawner is one mob (a slot), made again in its slot when it dies (with
 // `respawn`). Several: write several, or a `{% for %}`; there is no `count`.

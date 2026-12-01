@@ -85,6 +85,7 @@ cargo run -- parse examples/lamplighter/map.rml [--dump]   # parse a map and eve
 cargo run -- check examples/lamplighter/map.rml           # resolve + type-check; non-zero only on errors
 cargo run -- explain examples/tiny/map.rml [path]         # expanded tree, with where every value came from
 scripts/gen-registries.sh                                 # regenerate data/26.3/ id lists from server.jar
+cargo run -- gen-colors                                   # regenerate data/26.3/block_colors.txt from the local client jar (~/.minecraft)
 cargo run -- build examples/tiny/map.rml --out out/tiny [--seed N]  # compile a map to a world folder
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
 scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.3 server

@@ -123,6 +123,71 @@ fn draw_roof(
     }
 }
 
+/// Moves the front wall of floor `j` and every floor above a block out (a jetty): each block of
+/// the front row from `j`'s slab to the top plate goes one north. The slab's beam stays on the
+/// wall below too (the jetty stands on it); behind the new front the floors and the top plate
+/// run on, the side walls and inner walls reach it, and the rooms gain the strip. Under each
+/// post of the new front, and at the corners, a bracket: an upside-down stair against the wall
+/// below (not over a window or a door).
+fn jetty(b: &mut Blocks, plan: &Plan, style: &Style, j: usize, top: i32) {
+    let body = plan.body;
+    let z0 = body.z0;
+    let ylo = plan.floor_y(j) - 1;
+    let n = plan.floors.len();
+    let slabs: BTreeSet<i32> = (j + 1..n).map(|i| plan.floor_y(i) - 1).collect();
+    // The floor a height belongs to.
+    let floor_at = |y: i32| (j..n).rev().find(|&i| plan.floor_y(i) - 1 <= y);
+    let movable = |bl: &str| !bl.contains("door");
+    for x in body.x0..=body.x1 {
+        let end = x == body.x0 || x == body.x1;
+        for y in ylo..=top {
+            let from = (x, y, z0);
+            let Some(bl) = b.get(from).map(str::to_string) else {
+                continue;
+            };
+            b.set((x, y, z0 - 1), bl.clone());
+            if y == ylo {
+                continue;
+            }
+            let behind = b.get((x, y, z0 + 1)).map(str::to_string);
+            let inner_wall = floor_at(y)
+                .and_then(|i| plan.floors.get(i))
+                .is_some_and(|fp| fp.walls.contains(&(x, z0 + 1)));
+            let fill = if slabs.contains(&y) && !end {
+                style.floor.clone()
+            } else if end || inner_wall {
+                match behind {
+                    Some(bl) if movable(&bl) && !bl.contains("glass") && !bl.contains("pane") => bl,
+                    _ => style.wall.clone(),
+                }
+            } else if y == top {
+                if plan.attic.is_some() {
+                    style.floor.clone()
+                } else {
+                    "air".to_string()
+                }
+            } else {
+                "air".to_string()
+            };
+            b.set(from, fill);
+        }
+    }
+    // Brackets under the posts and the corners.
+    let bracket = stairs_top(&style.floor_stairs, Dir::South);
+    for x in body.x0..=body.x1 {
+        let end = x == body.x0 || x == body.x1;
+        let post = b
+            .get((x, ylo + 1, z0 - 1))
+            .is_some_and(|bl| bl.contains("_log") || bl.contains("_wood") || bl.contains("stem"));
+        let wall_behind = b.get((x, ylo - 1, z0)).is_some_and(|bl| {
+            !bl.contains("glass") && !bl.contains("pane") && !bl.contains("door") && bl != "air"
+        });
+        if (end || post) && wall_behind && b.get((x, ylo - 1, z0 - 1)).is_none() {
+            b.set((x, ylo - 1, z0 - 1), bracket.clone());
+        }
+    }
+}
+
 /// The wall cell beside the first outside door where the building's sign hangs, and the
 /// way out.
 pub fn sign_cell(plan: &Plan) -> Option<(i32, i32, Dir)> {
@@ -576,11 +641,14 @@ fn draw_body(
                     }
                 }
             }
-            StairKind::Spiral => {
-                // The newel, through the floor above; the steps and landings on it.
-                for (x, z) in st.newel.unwrap_or_else(|| plan.newel()).cells() {
-                    for y in y0..=ceiling {
-                        b.set((x, y, z), frame_up.clone());
+            StairKind::Spiral | StairKind::Wall => {
+                // A spiral's newel, through the floor above; the steps and landings on it
+                // (or, up the wall, on the wall), nothing under them.
+                if st.kind == StairKind::Spiral {
+                    for (x, z) in st.newel.unwrap_or_else(|| plan.newel()).cells() {
+                        for y in y0..=ceiling {
+                            b.set((x, y, z), frame_up.clone());
+                        }
                     }
                 }
                 for (&(x, z), (h, dir)) in st.steps.iter().zip(st.rises()) {
@@ -597,12 +665,22 @@ fn draw_body(
         }
     }
 
-    // The railing round each spiral's well on the floor above.
+    // The railing round each spiral's well on the floor above, and along a wall spiral's
+    // open side.
     for st in &plan.stairs {
         let y = plan.level_y(st.from + 1);
         for &(x, z) in &st.rail {
             b.set((x, y, z), style.post.clone());
         }
+        let y0 = plan.level_y(st.from);
+        for &(x, dy, z) in &st.posts {
+            b.set((x, y0 + dy, z), style.post.clone());
+        }
+    }
+
+    // A jetty: from its floor up, the front wall stands a block out over the wall below.
+    if let Some(j) = plan.jetty_from().filter(|&j| j > cellars && j < n) {
+        jetty(b, plan, style, j, top);
     }
 
     // 5. Roof.
@@ -613,13 +691,24 @@ fn draw_body(
     }
     let heights: BTreeMap<(i32, i32), i32> = spans.iter().map(|(&c, &(_, t))| (c, t)).collect();
     // Gable walls up to the underside of the roof (never into it: a steep roof's courses are
-    // two deep), and the attic cleared under it.
-    for &(x, z) in &cells {
+    // two deep), and the attic cleared under it. Over a jetty the outline under the roof is
+    // the jettied one: its front a block out.
+    let (mut roof_cells, mut roof_outer) = (cells.clone(), outer.clone());
+    if plan.jetty_from().is_some_and(|j| j > cellars && j < n) {
+        for x in body.x0..=body.x1 {
+            roof_cells.push((x, body.z0 - 1));
+            roof_outer.insert((x, body.z0 - 1));
+            if x != body.x0 && x != body.x1 {
+                roof_outer.remove(&(x, body.z0));
+            }
+        }
+    }
+    for &(x, z) in &roof_cells {
         let Some(&(h, _)) = spans.get(&(x, z)) else {
             continue;
         };
         for y in top + 1..h {
-            if outer.contains(&(x, z)) {
+            if roof_outer.contains(&(x, z)) {
                 let p = (x, y, z);
                 let block = if all_stone { &style.stone } else { &style.wall };
                 if let Some(bl) = weathered(block, p, 0.3, true, &wkey, "g") {

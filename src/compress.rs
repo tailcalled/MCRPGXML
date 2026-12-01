@@ -7,7 +7,7 @@
 use std::io::{self, Read, Write};
 
 use flate2::Compression;
-use flate2::read::{GzDecoder, ZlibDecoder};
+use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use flate2::write::{GzEncoder, ZlibEncoder};
 
 /// Fixed so output never depends on library defaults.
@@ -39,6 +39,13 @@ pub fn gunzip(data: &[u8]) -> io::Result<Vec<u8>> {
 pub fn unzlib(data: &[u8]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     ZlibDecoder::new(data).read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// Decompress raw deflate data (zip archive entries).
+pub fn inflate(data: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    DeflateDecoder::new(data).read_to_end(&mut out)?;
     Ok(out)
 }
 

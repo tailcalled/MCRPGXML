@@ -1,4 +1,5 @@
-//! A minimal PNG encoder: 8-bit RGB, no interlacing, one IDAT chunk.
+//! A minimal PNG encoder: 8-bit RGB, no interlacing, one IDAT chunk; and a decoder for the
+//! game's textures ([`decode_rgba`]).
 //!
 //! PNG = 8-byte signature, then chunks (`length`, 4-byte type, data, CRC-32 of type + data):
 //! `IHDR` (size and pixel format), `IDAT` (zlib-compressed scanlines, each prefixed with a
@@ -133,6 +134,181 @@ const CRC_TABLE: [u32; 256] = {
     }
     t
 };
+
+/// A decoded image: `width * height` pixels, row-major, RGBA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[u8; 4]>,
+}
+
+/// Decodes a PNG file of any standard pixel format (greyscale, RGB, palette, with or without
+/// alpha; bit depths 1 to 16, 16 rounded down to 8), not interlaced. Used to read textures
+/// (`version::block_colors`); an interlaced or malformed file is an error, never a panic.
+pub fn decode_rgba(png: &[u8]) -> Result<Rgba, String> {
+    if png.len() < 8 || png[..8] != SIGNATURE {
+        return Err("not a PNG file".into());
+    }
+    let mut pos = 8;
+    let (mut width, mut height, mut depth, mut kind) = (0u32, 0u32, 0u8, 0u8);
+    let mut palette: Vec<[u8; 4]> = Vec::new();
+    let mut trns: Vec<u8> = Vec::new();
+    let mut idat = Vec::new();
+    while pos + 12 <= png.len() {
+        let len = u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]]) as usize;
+        let tag = &png[pos + 4..pos + 8];
+        let data = png
+            .get(pos + 8..pos + 8 + len)
+            .ok_or("a chunk runs past the end")?;
+        match tag {
+            b"IHDR" => {
+                if len != 13 {
+                    return Err("bad IHDR".into());
+                }
+                width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+                height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+                (depth, kind) = (data[8], data[9]);
+                if data[12] != 0 {
+                    return Err("interlaced PNGs are not supported".into());
+                }
+            }
+            b"PLTE" => {
+                palette = data
+                    .chunks_exact(3)
+                    .map(|c| [c[0], c[1], c[2], 255])
+                    .collect();
+            }
+            b"tRNS" => trns = data.to_vec(),
+            b"IDAT" => idat.extend_from_slice(data),
+            b"IEND" => break,
+            _ => {}
+        }
+        pos += 12 + len;
+    }
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 1 << 26 {
+        return Err(format!("bad size {width} x {height}"));
+    }
+    let channels: usize = match kind {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => return Err(format!("unknown colour type {kind}")),
+    };
+    if !matches!(depth, 1 | 2 | 4 | 8 | 16) {
+        return Err(format!("unknown bit depth {depth}"));
+    }
+    for (i, a) in trns.iter().enumerate() {
+        if let Some(p) = palette.get_mut(i) {
+            p[3] = *a;
+        }
+    }
+    let raw = compress::unzlib(&idat).map_err(|e| format!("IDAT: {e}"))?;
+    let bits = channels * depth as usize;
+    let stride = (width as usize * bits).div_ceil(8);
+    let bpp = bits.div_ceil(8).max(1);
+    if raw.len() < height as usize * (stride + 1) {
+        return Err("too little pixel data".into());
+    }
+    // Undo the row filters.
+    let mut rows = vec![0u8; height as usize * stride];
+    for r in 0..height as usize {
+        let filter = raw[r * (stride + 1)];
+        let line = &raw[r * (stride + 1) + 1..(r + 1) * (stride + 1)];
+        for i in 0..stride {
+            let a = if i >= bpp {
+                rows[r * stride + i - bpp]
+            } else {
+                0
+            };
+            let b = if r > 0 { rows[(r - 1) * stride + i] } else { 0 };
+            let c = if r > 0 && i >= bpp {
+                rows[(r - 1) * stride + i - bpp]
+            } else {
+                0
+            };
+            let predicted = match filter {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                4 => paeth(a, b, c),
+                _ => return Err(format!("bad filter {filter}")),
+            };
+            rows[r * stride + i] = line[i].wrapping_add(predicted);
+        }
+    }
+    // Samples to RGBA.
+    let sample = |row: &[u8], k: usize| -> u16 {
+        match depth {
+            8 => u16::from(row[k]),
+            16 => u16::from(row[2 * k]),
+            d => {
+                let d = d as usize;
+                let bit = k * d;
+                let byte = row[bit / 8];
+                let shift = 8 - d - bit % 8;
+                u16::from((byte >> shift) & ((1u8 << d) - 1))
+            }
+        }
+    };
+    // Low bit depths scale up to 0..255 (greyscale); palette indices don't.
+    let scale = |v: u16| -> u8 {
+        match depth {
+            1 => (v * 255) as u8,
+            2 => (v * 85) as u8,
+            4 => (v * 17) as u8,
+            _ => v as u8,
+        }
+    };
+    let grey_key = (trns.len() >= 2).then(|| u16::from_be_bytes([trns[0], trns[1]]));
+    let rgb_key =
+        (trns.len() >= 6).then(|| [0, 2, 4].map(|i| u16::from_be_bytes([trns[i], trns[i + 1]])));
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    for r in 0..height as usize {
+        let row = &rows[r * stride..(r + 1) * stride];
+        for x in 0..width as usize {
+            let s = |c: usize| sample(row, x * channels + c);
+            let raw16 = |c: usize| -> u16 {
+                if depth == 16 {
+                    u16::from_be_bytes([
+                        row[2 * (x * channels + c)],
+                        row[2 * (x * channels + c) + 1],
+                    ])
+                } else {
+                    s(c)
+                }
+            };
+            let px = match kind {
+                0 => {
+                    let v = scale(s(0));
+                    let a = if grey_key == Some(raw16(0)) { 0 } else { 255 };
+                    [v, v, v, a]
+                }
+                2 => {
+                    let key = [raw16(0), raw16(1), raw16(2)];
+                    let a = if rgb_key == Some(key) { 0 } else { 255 };
+                    [s(0) as u8, s(1) as u8, s(2) as u8, a]
+                }
+                3 => *palette
+                    .get(s(0) as usize)
+                    .ok_or("a palette index past the palette")?,
+                4 => {
+                    let v = scale(s(0));
+                    [v, v, v, s(1) as u8]
+                }
+                _ => [s(0) as u8, s(1) as u8, s(2) as u8, s(3) as u8],
+            };
+            pixels.push(px);
+        }
+    }
+    Ok(Rgba {
+        width,
+        height,
+        pixels,
+    })
+}
 
 /// A decoded PNG's header and pixels, for tests that read our output back.
 #[cfg(test)]

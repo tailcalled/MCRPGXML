@@ -299,6 +299,24 @@ fn every_village_building_is_reachable_from_its_streets() {
                     _ => None,
                 })
                 .expect("streets");
+            // No street runs along the enclosure: a street cell beside the ring (within a
+            // block) is only at the entrance, where the street crosses it (user, 2026-12-01).
+            let ring: BTreeSet<(i32, i32)> = paving.ring.iter().copied().collect();
+            let beside = |&(x, z): &(i32, i32)| {
+                (-1..=1).any(|a| (-1..=1).any(|b| ring.contains(&(x + a, z + b))))
+            };
+            let along: Vec<&(i32, i32)> = paving.streets.iter().filter(|c| beside(c)).collect();
+            if let Some(&&first) = along.first() {
+                let spread = along
+                    .iter()
+                    .map(|&&(x, z)| (x - first.0).abs().max((z - first.1).abs()))
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    spread <= 6,
+                    "seed {seed}: streets run beside the palisade away from the entrance: {along:?}"
+                );
+            }
             // Street cells in the world.
             let (w0, d0) = paving.size;
             let streets: BTreeSet<(i32, i32)> = paving
@@ -696,6 +714,7 @@ fn walk_all(l: &Layout<'_>, initial: &Initial, seed: u64) -> usize {
         walk_stairs(plan, &d.blocks, &p.path.to_string());
         nothing_floats(&d.blocks, &|_, _| -1, &p.path.to_string());
         no_wall_shows_through_roofs(plan, &key, &p.path.to_string());
+        wall_stairs_are_railed(plan, &d.blocks, &p.path.to_string());
         n += plan.bodies().iter().map(|b| b.stairs.len()).sum::<usize>();
     }
     n
@@ -785,7 +804,7 @@ fn no_wall_shows_through_any_roof() {
 fn round_towers_wind_a_spiral_round_a_newel() {
     let mut src = String::from("component m() { <map title=\"t\"><area>");
     for r in 3..=6 {
-        src += &format!("<tower radius={{{r}}} floors={{3}}/>");
+        src += &format!("<tower radius={{{r}}} floors={{3}} stairs=\"spiral\"/>");
     }
     src += "<tower radius={4} stairs=\"none\"/></area></map> }";
     for seed in [0, 1] {
@@ -823,7 +842,7 @@ fn split_round_towers_keep_their_spiral() {
     let mut src = String::from("component m() { <map title=\"t\"><area>");
     for r in [5, 6] {
         src += &format!(
-            "<tower radius={{{r}}}><floor><room door=\"street\"/></floor>\
+            "<tower radius={{{r}}} stairs=\"spiral\"><floor><room door=\"street\"/></floor>\
              <floor><storeroom/><room/></floor><floor><bedroom/><room/></floor>\
              <floor><study/><room/></floor></tower>"
         );
@@ -887,6 +906,131 @@ fn wells_are_railed(plan: &Plan, b: &crate::structure::Blocks, what: &str) {
                         !(stands(y0) || stands(y0 + 1)),
                         "{what}: the well at {:?} (level {}) is open beside {:?}",
                         (x, z),
+                        st.from + 1,
+                        (nx, nz)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Big round towers (and any that ask for `stairs="wall"`) climb by a spiral up the inside of
+/// the outer wall: every flight along the wall, each going on round from the landing below
+/// (or a cell or three past it), walkable, railed along its open side and round its hole,
+/// nothing floating; `auto` keeps the newel for small towers.
+#[test]
+fn big_towers_climb_by_a_spiral_up_the_wall() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <tower radius={5} floors={4} stairs=\"wall\"/>\
+        <tower radius={6} floors={3}/>\
+        <tower radius={4} floors={3}/>\
+        <tower radius={5} stairs=\"wall\"><floor><room door=\"street\"/></floor>\
+        <floor><storeroom/></floor><floor><bedroom/></floor><floor><study/></floor></tower>\
+        </area></map> }";
+    for seed in [0, 1, 2] {
+        with_layout(src, seed, &FlatGround, |l| {
+            let towers = shells(l);
+            assert_eq!(towers.len(), 4);
+            for (k, (p, plan)) in towers.iter().enumerate() {
+                check_plan(plan);
+                let want = if k == 2 {
+                    StairKind::Spiral
+                } else {
+                    StairKind::Wall
+                };
+                assert!(
+                    plan.stairs.iter().all(|s| s.kind == want),
+                    "{}: {:?}",
+                    p.path,
+                    plan.stairs.iter().map(|s| s.kind).collect::<Vec<_>>()
+                );
+                if want != StairKind::Wall {
+                    continue;
+                }
+                for st in &plan.stairs {
+                    for &(x, z) in &st.steps {
+                        // (Where the wall curves, a step meets it at a corner.)
+                        assert!(
+                            (-1..=1)
+                                .any(|dx| (-1..=1).any(|dz| plan.is_outer_wall(x + dx, z + dz))),
+                            "{}: a step at {:?} away from the wall",
+                            p.path,
+                            (x, z)
+                        );
+                    }
+                }
+                for w in plan.stairs.windows(2) {
+                    let (a, b) = (w[0].landing, w[1].approach);
+                    assert!(
+                        (a.0 - b.0).abs() + (a.1 - b.1).abs() <= 4,
+                        "{}: the flight up from level {} starts by the landing",
+                        p.path,
+                        w[1].from
+                    );
+                }
+                let key = crate::rng::Rng::new(seed).fork_path(p.path.segments());
+                let d = crate::structure::shell::draw(plan, &Default::default(), &|_, _| -1, &key);
+                walk_stairs(plan, &d.blocks, &p.path.to_string());
+                nothing_floats(&d.blocks, &|_, _| -1, &p.path.to_string());
+                wall_stairs_are_railed(plan, &d.blocks, &p.path.to_string());
+            }
+        });
+    }
+}
+
+/// Nobody walks off a wall spiral: beside every step and landing (on the room's side), either
+/// something blocks the way at the walker's feet (a fence, a wall, the floor above) or there
+/// is something to stand on at most a block down; and on the floor above, no cell of the hole
+/// open two or more blocks down is beside a cell someone stands on.
+fn wall_stairs_are_railed(plan: &Plan, b: &crate::structure::Blocks, what: &str) {
+    use crate::structure::Dir;
+    let stand_on = |x: i32, y: i32, z: i32| {
+        b.solid((x, y, z))
+            && !crate::version::families::is_connector(b.get((x, y, z)).unwrap_or("air"))
+    };
+    for body in plan.bodies() {
+        for st in body.stairs.iter().filter(|s| s.kind == StairKind::Wall) {
+            let y0 = body.level_y(st.from);
+            let own: BTreeSet<(i32, i32)> = std::iter::once(st.approach)
+                .chain(st.steps.iter().copied())
+                .chain(std::iter::once(st.landing))
+                .collect();
+            for (&c, &(h, _)) in st.steps.iter().zip(&st.rises()) {
+                let y = y0 + h;
+                for d in Dir::ALL {
+                    let (dx, dz) = d.step();
+                    let q = (c.0 + dx, c.1 + dz);
+                    if own.contains(&q) || !body.is_inside(q.0, q.1) {
+                        continue;
+                    }
+                    let blocked = b.solid((q.0, y, q.1));
+                    let low = stand_on(q.0, y - 1, q.1) || stand_on(q.0, y - 2, q.1);
+                    assert!(
+                        blocked || low,
+                        "{what}: the step at {c:?} (level {}, {h} up) is open beside {q:?}",
+                        st.from
+                    );
+                }
+            }
+            // Round the hole on the floor above.
+            let y1 = body.level_y(st.from + 1);
+            for c in st.holes(body.story) {
+                let pit = (y1 - 2..y1 + 2).all(|y| !b.solid((c.0, y, c.1)));
+                if !pit {
+                    continue;
+                }
+                for d in Dir::ALL {
+                    let (dx, dz) = d.step();
+                    let (nx, nz) = (c.0 + dx, c.1 + dz);
+                    let stands = |f: i32| {
+                        stand_on(nx, f - 1, nz)
+                            && !b.solid((nx, f, nz))
+                            && !b.solid((nx, f + 1, nz))
+                    };
+                    assert!(
+                        !(stands(y1) || stands(y1 + 1)),
+                        "{what}: the hole at {c:?} (level {}) is open beside {:?}",
                         st.from + 1,
                         (nx, nz)
                     );

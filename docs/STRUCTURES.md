@@ -126,7 +126,8 @@ component bakery(children: [Prop | Entity] = []) {
 
 `<building>` attributes: `size` (outside of the walls; without it the building fits its rooms,
 growing up to 5 times), `radius` (round towers), `shape` (`rect`, `round`), `story`
-(floor-to-floor height, 4), `stairs` (`auto`, `flight`, `spiral`, `ladder`, `none`: no way up, a
+(floor-to-floor height, 4), `stairs` (`auto`, `flight`, `spiral` (round a newel), `wall` (a spiral up
+the inside of the outer wall), `ladder`, `none`: no way up, a
 real volume under its own roof with nothing to reach, like the chapel's tower), `sign` (text by the
 door), and the looks the shell generator reads (with the inherited `lintel`, below): `walls` (`auto`: plain, a stone ground floor or
 timber framing, picked per building as in v1; `plain`, `timber`, `stone` (stone to the corners
@@ -136,7 +137,8 @@ bricks polished andesite, sandstone cut sandstone...), `stone_base`; every stone
 odd block of its family mixed in, see "The shell") and `windows` (`plain`; `arched`: tall lancets under a pointed head,
 evenly spaced; `slit`: few and narrow). `<roof>`: `kind` (`gable`, `steep`, `hip`, `shed`,
 `flat` with a parapet, `cone` (a spire on a square body), `open`), `overhang` (0 to 2).
-`<floor>`: `below`, `open_sides` (posts and a rail instead of walls), `stairs` (how the floor
+`<floor>`: `below`, `open_sides` (posts and a rail instead of walls), `jetty` (it and every floor
+above oversail the front wall below by a block, below), `stairs` (how the floor
 below climbs up to it; `none`: not at all). `<room>`: `weight` (its
 share of the floor), `door` (`street`/`front`, `yard`/`back`, `left`, `right`: an outside door on
 that wall).
@@ -293,6 +295,24 @@ A `<building>` is measured whole, since its parts depend on each other:
    off from the floor's doors are left out. Where the spiral starts is chosen so its wells leave
    the fewest cells the railing can't close (the spirals above simulated from each start). A
    floor with a spiral going on up is open only where it steps one block down onto the steps
+   below. **Wall spirals** (`StairKind::Wall`; `stairs="wall"`, or `"auto"` on a round body
+   11 blocks or wider, radius 5 up: the std `tower` and the lighthouse) wind up the inside of
+   the outer wall instead, the middle of every floor left to its rooms (`wall_spiral`): the
+   ring of cells along the wall (`wall_ring`), each floor's flight going on round from the
+   landing below (a cell or three past it where the wall curves just there), steps on the
+   straight runs and landings where the ring turns (a round wall turns often, so a flight of
+   five steps covers about half the ring and successive flights wind over each other a lap
+   apart, `wall_clear` checking two blocks of headroom, three where the next cell steps up).
+   Every start round the wall and both ways round is tried; the flights stay out of the middle
+   of the walls where outside doors go (the front, a gallery's floor), and each floor's rooms
+   are cut round the cells it uses (`wall_zone`: the flight up, the top of the flight in, the
+   railings, the walk from landing to next flight; a cut that can't miss them across the
+   longer side tries the other); the cheapest split wins. Its **railings**
+   (`Stair::posts`, `wall_rails`): beside every step and landing two or more blocks up, on the
+   room's side, two fence blocks (level with the step and the one above, so neighbours join
+   into a rail climbing with the flight; never in the floor above), and round the hole on the
+   floor above as for a newel spiral. Where no start works (a floor split in two leaves the
+   stair too little of the wall) the tower climbs round a newel as before.
    below. The floor above is open where people's
    heads would reach it: two free blocks over every step and landing, and a third over the
    cell you step up from (stepping up lifts the head before the feet move on; user play-test:
@@ -341,7 +361,9 @@ face the square, with 2 or 3 free blocks around a building. Then the streets: fr
 building's door (in front of its steps) a cheapest path (turns and walls cost more, existing
 streets less) to the square or a street already laid, nearest buildings first, two blocks
 wide; and the entrance street from the network out through the front of the village, three
-wide. The village's outline is everything grown by a margin that wavers round it (a chamfer
+wide: through the village to a cell as far from the enclosure as buildings are, then straight
+out through it and on to the front edge clear of the hull, so it never runs along the fence
+(`entrance_street`). The village's outline is everything grown by a margin that wavers round it (a chamfer
 distance field, holes filled); `walls="palisade"` (or `fence`, `wall`) draws the enclosure on
 it with a gap where the entrance street crosses, where `at="road_entry"`/`"road_exit"` things
 (the gate) stand, across the street. The cluster can turn as a whole: beside a road it faces
@@ -374,7 +396,9 @@ stairs come up; the windows layout chose; with `lintel` (an inherited property, 
 default; user: a differently coloured block over every door nearly always looked bad), a
 lintel over each outside door that reads as part of the wall: a frame beam across the door and
 a block either side, or the dressed stone in a stone wall; stairs (flights with landings, a
-spiral round a newel) or ladders, into the attic too; the roof with its eaves, gable walls up
+spiral round a newel) or ladders, into the attic too; a jetty (`shell::jetty`: the front wall of the jettied floors moved a block out, on the slab's
+beam, side and inner walls run on to it, an upside-down stair bracket under each post and
+corner); the roof with its eaves (a block further at the front over a jetty), gable walls up
 to its underside (never into it: a steep roof's or spire's courses are two blocks deep, and
 walls filling up to the top block showed through the chapels' roofs as a stripe), a small gable window, tie beams across
 an empty attic (or the attic's floor and its rooms' walls); the sign by the door, steps down to
@@ -428,7 +452,8 @@ v3 (attachments asking for marks, stairs, the chapel's tower, the cart, side pat
 trees): `out/structures-v3/`; v4 (no lintels, chapel roofs, a ridge chimney through the roof,
 spiral stairs in round towers, gnarled trees): `out/structures-v4/`; v5 (spiral railings,
 the lighthouse's spirals, cone chimneys, dormers, masonry mix, pentices, render colours):
-`out/structures-v5/` (their READMEs say what to look at).
+`out/structures-v5/`; v6 (wall spirals, the lighthouse, the entrance street off the palisade,
+jetties, colours from the textures): `out/structures-v6/` (their READMEs say what to look at).
 
 ## Tests
 
@@ -462,6 +487,10 @@ the lighthouse's spirals, cone chimneys, dormers, masonry mix, pentices, render 
   too, round one newel on every floor. **No well is open beside a floor**: on the floor above
   every spiral, no cell round the newel open two blocks down is beside a cell someone stands
   on (railings).
+  Towers of radius 5 and 6 (and any with `stairs="wall"`) climb by wall spirals: every step
+  by the wall, each flight starting by the landing below, walked, nothing floating, every
+  step two or more up railed on its open side and the hole above railed (also checked on
+  every example building).
 - `tests/build_examples.rs`: the village example builds byte-identically with every building
   drawn and no warnings; the lamplighter map builds with its buildings.
 
@@ -475,16 +504,20 @@ the lighthouse's spirals, cone chimneys, dormers, masonry mix, pentices, render 
   split floors and a spiral (radius 4 and less with two rooms a floor) climbs by ladders.
 - The attic is one rectangle with headroom (gable and steep roofs only). Dormers are one size
   (three wide, the window on the wall's top) and don't make the attic any roomier.
-- A true jetty (an upper floor standing a block out over the one below) would be a shell look,
-  not an attachment (attachments never move the shell's walls); `upper_wall` serves the
-  pentice and anything else that runs along an upper floor.
+- A wall spiral needs most of each floor's ring of wall: a round tower of radius 5 or 6 whose
+  floors are split in two climbs round a newel instead (the lighthouse's floors are one room
+  each). Its flights have many landings where the wall curves (steps only on straight runs).
+- A jetty oversails only the front, by one block, from its floor to the top (no stepped
+  jetties, no side jetties); on a front-gabled roof the gable triangle stays over the old
+  front line, a block behind the jettied wall, under the roof.
 - `slit` and `arched` windows are drawn by the shell; shutters, a porch or a hanging sign are
   still to be written as attachments.
 - Steps at doors run straight out into the apron; on very steep fronts the last step may stop
   short of the ground (the building then usually stands on stilts).
 - `count` on a vanilla block in a room places one block.
 - The cluster puts everything around one square; buildings face the square, not the nearest
-  street; streets don't loop.
+  street; streets don't loop. The entrance street keeps the buildings' clearance from the
+  enclosure and crosses it square on (a tight village falls back to any way out).
 - Underground areas are laid on the surface (docs/TERRAIN.md), so the lamplighter's chambers,
   tunnels and hall stand in the open as stone buildings and timbered cuts.
 - Block entities for beds, bells, campfires, lecterns, furnaces and banners are written empty
@@ -500,7 +533,6 @@ the lighthouse's spirals, cone chimneys, dormers, masonry mix, pentices, render 
    (user, 2026-12-01) and implemented: an unknown tag within the typo distance of a known
    component is an error only if everything written on it fits that component; otherwise a
    placeholder warning that keeps the "did you mean" note (CHECKER.md, "Leniency").
-3. **A true jetty**: `upper_wall` marks each upper floor's wall runs (the std `pentice` uses
-   them), but an upper floor that oversails the one below needs the shell to draw its walls a
-   block out: a `<floor jetty>` look (which sides; brackets under it) rather than an
-   attachment. Wanted?
+3. **Jetty sides**: `<floor jetty>` oversails the front only (decided in structures v6, the
+   open question 3 of v5). Should a corner house jetty two sides (front and the side street),
+   or should `jetty` take sides (`jetty="front"|"all"`)?

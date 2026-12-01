@@ -10,6 +10,7 @@
 //! - [`commands`]: the command, text-component and advancement syntax the script compiler emits;
 //! - [`level`]: `level.dat`, `world_gen_settings.dat`, `game_rules.dat`;
 //! - [`looks`]: block colours and rough shapes for the map renderer (`crate::render`);
+//! - [`texture_colors`]: generates looks' colour table from the client jar's textures;
 //! - [`loot`]: loot tables (one stack each, for reactive containers);
 //! - [`server`]: the recommended `server.properties` for dedicated servers;
 //! - [`structure`]: structure templates (`.nbt`) and the `place template` command;
@@ -26,6 +27,7 @@ pub mod loot;
 pub mod registries;
 pub mod server;
 pub mod structure;
+pub mod texture_colors;
 
 /// Human-readable target version.
 pub const MC_VERSION: &str = "26.3";
