@@ -104,6 +104,11 @@ pub struct EntState {
     /// Reactive values reading which players are in an element's box: called on enter and
     /// leave.
     pub region_watchers: BTreeMap<Path, BTreeSet<ResourceId>>,
+    /// Rooms whose id a player's `<ns>.room` score takes on entering (a script compares a
+    /// player's room with them): docs/SCRIPT.md, "Room ids".
+    pub rooms: BTreeSet<Path>,
+    /// Every room keeps players' room scores (two players' rooms compared, or `== none`).
+    pub all_rooms: bool,
 }
 
 impl<'a> Compiler<'a> {
@@ -699,6 +704,8 @@ impl<'a> Compiler<'a> {
             || !self.ents.ticking.is_empty()
             || !self.ents.summoned.is_empty()
             || !self.ents.regions.is_empty()
+            || !self.ents.rooms.is_empty()
+            || self.ents.all_rooms
             || !self.ents.init.is_empty()
             || !self.roaming().is_empty();
         if !any {
@@ -707,6 +714,18 @@ impl<'a> Compiler<'a> {
         load.comment("Entities (docs/SCRIPT.md, \"Entities\"): ids, health, polls.");
         for o in ["eid", "hp"] {
             load.cmd(cmd::objective_add(&names.frame_obj(o)));
+        }
+        if self.ents.all_rooms {
+            let root = self.tree.root.path.clone();
+            self.ents.rooms.extend(self.tree.rooms_under(&root));
+        }
+        if !self.ents.rooms.is_empty() {
+            load.cmd(cmd::objective_add(&self.room_obj()));
+            for p in self.ents.rooms.clone() {
+                if !self.ents.regions.contains(&p) {
+                    self.ents.regions.push(p);
+                }
+            }
         }
         self.watch_poll(&mut load);
         self.tick_polls();
@@ -1386,6 +1405,21 @@ impl<'a> Compiler<'a> {
                 } else {
                     cmd::tag_remove("@s", &inside)
                 });
+                // The player's room id (docs/SCRIPT.md, "Room ids"): set on entering, cleared
+                // on leaving unless they already entered another.
+                if c.ents.rooms.contains(&p)
+                    && let Some(id) = c.tree.room_id(&p)
+                {
+                    let obj = c.room_obj();
+                    g.cmd(if add {
+                        cmd::score_set("@s", &obj, id)
+                    } else {
+                        cmd::when(
+                            &cmd::matches("@s", &obj, &id.to_string()),
+                            &cmd::score_reset("@s", &obj),
+                        )
+                    });
+                }
                 // Reactive values reading who is inside (`party.inside(x)`), then handlers.
                 if let Some(ws) = c.ents.region_watchers.get(&p) {
                     Self::call_watchers(&mut g, ws);
@@ -1450,6 +1484,54 @@ impl Compiler<'_> {
             conds: test,
             seen: Seen::Not("`party.any(near: ...)` (players moving)".into()),
         }))
+    }
+
+    /// The objective holding the id of the room each player is in (docs/SCRIPT.md, "Room ids").
+    pub fn room_obj(&self) -> String {
+        self.names.frame_obj("room")
+    }
+
+    /// `if score @s <ns>.room matches <range>`.
+    pub fn room_matches(&self, range: &str) -> String {
+        format!("if score @s {} matches {range}", self.room_obj())
+    }
+
+    /// A player's room compared with room `r`: `r`'s id, and the region poll keeps players'
+    /// room scores for it from now on.
+    pub fn track_room(
+        &mut self,
+        r: &Path,
+        span: crate::syntax::source::Span,
+    ) -> Result<i32, Unsup> {
+        let room = if self.tree.room_id(r).is_some() {
+            r.clone()
+        } else {
+            match self.tree.rooms_under(r).as_slice() {
+                [one] => one.clone(),
+                _ => {
+                    return Err(Unsup::new(
+                        span,
+                        "a player's room compared with something that isn't one room",
+                    ));
+                }
+            }
+        };
+        let id = self.tree.room_id(&room).expect("a room");
+        self.ents.rooms.insert(room);
+        Ok(id)
+    }
+
+    /// The `execute` subcommands running as an entity known only at runtime (`by`, a param
+    /// taking any entity), or `None` for anything else.
+    pub fn runtime_ent_context(&self, lx: &Lx<'_>, e: &Expr) -> Option<String> {
+        let e = super::lower::strip_opt(e);
+        let ExprKind::Name(n) = &e.kind else {
+            return None;
+        };
+        match lx.local(&n.name) {
+            Some(Local::AnyEnt(h)) => Some(self.ent_context(&EntRef::Id(h.clone()))),
+            _ => None,
+        }
     }
 
     /// The tag on players inside element `p`'s box (`sys/regions`).

@@ -4,24 +4,13 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **`lock_doors()`/`unlock_doors()`** (user, 2026-12-01): a room with a doorway that has no door
-  is a compile error for `lock_doors()` (never place a door the author didn't ask for). Needs the
-  door blocks after realize (a post-realize step). In the Lamplighter, reconsider using it at all:
-  in multiplayer players can be locked out, and the lighthouse's lamp room is entered by stairs.
-- `lock_doors()`/`unlock_doors()` (rooms, floors, buildings): the door cells are in the plan
-  (`Plan::floors[].doors`), but the block there (a wooden door's facing, hinge and halves, or an
-  open doorway) is decided by realize after the scripts compile, so the lock needs a
-  post-realize step like `sinks::sign_functions` (in `compile.rs`), and a design for a doorway
-  without a door (an iron door put in? bars? a barrier?). Also `cutscene`, fades.
+- `cutscene`, fades (`party.fade_out/in`): not compiled yet (a warning).
 
 - **Looted containers** (`<block loot>` warns at each use and the param audit allows it until
   then, `check::not_yet::NOT_YET`): `loot="marsh_trinkets"` needs a design first: loot the map
   defines (a loot table per name) or a vanilla table id.
 
 ## Checker + script compiler
-- Text markup in item names, lore, signs, books and `choose` option labels (only chat, titles
-  and the action bar style it now; elsewhere tags show as written). Item names are text
-  components already, so this is the version layer writing the same styled parts there.
 - Compile-time inspection of a child element (its tag, its placement attributes) so a library
   can check its children itself: the `share` rule for std's `<reward>` is still the checker's
   (CHECKER.md, "`share` is required").
@@ -166,11 +155,6 @@ it came from. Remove items when they're done (the commit message says so).
   `health`, `party.inside(x)` (region poll), pure functions (dependency sets, purity check),
   `chance(level)` / `a~b` split into a compile-time draw and a runtime comparison; anything else
   an error. Left:
-  - **`party.inside(x)` is an implementer's name** for "is a player in X" (the language had no
-    way to say it): confirm with the user, or pick another (`x.occupied`, `party.any(in: x)`).
-  - A runtime room as a value (`by.room == hall`, a player's current room) isn't representable
-    (a room is an element known when compiled; `x.room` is where it was placed). Needs a
-    runtime element type if wanted; non-player entities' rooms would need a poll.
   - The fields of one of a spawner's many mobs (`.alive`, `.health` of a template), and
     `party.size()` (players joining and leaving: the `join` event and a leave poll would do),
     are errors in reactive values until needed.
@@ -181,10 +165,6 @@ it came from. Remove items when they're done (the commit message says so).
     draw the right case from the start.
   - Needs a client: a real player entering the probe's yard (the smoke server has no player).
 
-- **Room ids** (decided, user 2026-12-01): every `<room>` (an element instance known when the map
-  is compiled) gets a number; a player's current room is a score kept by the region enter/leave
-  events, so `by.room == hall` (and a player's room as a value) compiles to a score comparison.
-  Non-player entities' rooms stay an error until needed. `party.inside(x)` (applied) is confirmed.
 
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:
@@ -230,12 +210,6 @@ it came from. Remove items when they're done (the commit message says so).
   further on (a peddler at the Mirefen's or the Underdelve's shrine; Hesper is a witch, which
   can't trade), or let the later emeralds go. The numbers are in
   `tests/expand_examples.rs` (`lamplighter_economy_adds_up`).
-- **A wave of particles is written out burst by burst** (lamplighter content, 2026-12-01):
-  `particles(at, id, count:, spread:)` takes a constant spread and fills a cube round the
-  spot, so the wayshrine's spreading wave is five bursts of growing spread with waits between.
-  A ring or disc shape (`particles(lamp, "end_rod", ring: 12)`) or a runtime spread would say
-  it directly; `particle` itself has no ring shape, so a ring is many commands (a function per
-  radius) or a spread with `count: 0` per point.
 
 ## Lamplighter example content
 - **A trader beyond Emberwick** (user, 2026-12-01): every trader is in Emberwick, so emeralds

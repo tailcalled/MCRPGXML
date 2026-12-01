@@ -31,6 +31,7 @@ use super::frames::{self, UnitFrame};
 use super::ir::{self, Emitter, Ir, Num};
 use super::lower::{Local, Lx, RVal};
 use super::names::Names;
+use super::particles::{self, Shape};
 use super::text::{self, Piece};
 use super::{Compiler, Decl, Slot, Unit, UnitKey, Unsup};
 use crate::check::NameRef;
@@ -38,6 +39,7 @@ use crate::check::types::{FnRef, Ty};
 use crate::datapack::{Function, ResourceId};
 use crate::expand::Value;
 use crate::syntax::ast::{self, AssignOp, Block, Expr, ExprKind, Speaker, Stmt, StmtKind};
+use crate::syntax::diag::Diagnostic;
 use crate::version::commands::{self as cmd, TextPart, TitleKind};
 use crate::version::registries::RegistryKind;
 
@@ -1373,6 +1375,29 @@ impl<'g, 'a> Gen<'g, 'a> {
                 }
                 Ok(())
             }
+            "Room.lock_doors"
+            | "Room.unlock_doors"
+            | "Floor.lock_doors"
+            | "Floor.unlock_doors"
+            | "Building.lock_doors"
+            | "Building.unlock_doors" => {
+                let base = match &call.kind {
+                    ExprKind::Call(callee, _) => match &callee.kind {
+                        ExprKind::Member(base, _) => Some(base),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+                .ok_or_else(|| Unsup::new(span, format!("`{name}` without its place")))?;
+                let p = self.c.elem_of(&lx!(self), base)?;
+                for c in self
+                    .c
+                    .lock_doors_cmds(&p, name.ends_with(".lock_doors"), span)?
+                {
+                    f.cmd(c);
+                }
+                Ok(())
+            }
             "Party.effect" => {
                 let (id, ticks, amp) = self.effect_args(args, span)?;
                 f.cmd(wrapped(cmd::effect_give(&party, &id, ticks, amp, false)));
@@ -1459,13 +1484,98 @@ impl<'g, 'a> Gen<'g, 'a> {
                     None => 1,
                 };
                 let spread = self.const_real(arg(3), 0.0)?;
-                f.cmd(match &at {
-                    Place::Fixed(p) => cmd::particle(&id, *p, spread, 0.0, count),
-                    // Around the middle of the entity.
-                    Place::Ent(r) => self
-                        .c
-                        .ent_run(r, &cmd::particle_here(&id, 1.0, spread, 0.0, count)),
-                });
+                let ring = self.opt_real(arg(4))?;
+                let disc = self.opt_real(arg(5))?;
+                let shape = match (ring, disc) {
+                    (None, None) => Shape::Burst,
+                    (Some((r, _)), None) => Shape::Ring(r),
+                    (None, Some((d, _))) => Shape::Disc(d),
+                    (Some(_), Some((_, e))) => {
+                        self.c.diags.push(
+                            Diagnostic::error(e.span, "`particles` takes both `ring:` and `disc:`")
+                                .note("one shape at a time: a ring, or a filled disc"),
+                        );
+                        return Ok(());
+                    }
+                };
+                for (r, e) in [ring, disc].into_iter().flatten() {
+                    if !(r > 0.0 && r <= particles::MAX_RADIUS) {
+                        self.c.diags.push(
+                            Diagnostic::error(e.span, format!("a particle shape with a radius of {r}"))
+                                .note(format!(
+                                    "a ring or disc is more than 0 and at most {} blocks across from its middle",
+                                    particles::MAX_RADIUS
+                                )),
+                        );
+                        return Ok(());
+                    }
+                }
+                let steps = match arg(6) {
+                    None => vec![(0, shape, count)],
+                    Some(w) => {
+                        if shape == Shape::Burst {
+                            self.c.diags.push(
+                                Diagnostic::error(w.span, "`particles` takes `wave:` without `ring:` or `disc:`")
+                                    .note("a wave grows a ring or a disc: `particles(lamp, \"end_rod\", ring: 24, wave: 16t)`"),
+                            );
+                            return Ok(());
+                        }
+                        if let Place::Ent(r) = &at
+                            && !matches!(r, EntRef::One(_))
+                        {
+                            return Err(Unsup::new(
+                                w.span,
+                                "a wave round an entity known only at runtime (its steps run later, as the server)",
+                            ));
+                        }
+                        let t = u32::try_from(self.ticks(w)?.max(0)).unwrap_or(0);
+                        particles::wave(shape, count, t)
+                    }
+                };
+                for (t, shape, count) in steps {
+                    let mut lines = Vec::new();
+                    for p in particles::points(shape, count, spread) {
+                        lines.push(match &at {
+                            Place::Fixed(c) => cmd::particle_at(
+                                &id,
+                                &cmd::pos([
+                                    particles::r2(c[0] + p.dx),
+                                    c[1],
+                                    particles::r2(c[2] + p.dz),
+                                ]),
+                                p.delta,
+                                0.0,
+                                p.count,
+                            ),
+                            // Around the middle of the entity.
+                            Place::Ent(r) => self.c.ent_run(
+                                r,
+                                &cmd::particle_at(
+                                    &id,
+                                    &format!("~{} ~1 ~{}", rel(p.dx), rel(p.dz)),
+                                    p.delta,
+                                    0.0,
+                                    p.count,
+                                ),
+                            ),
+                        });
+                    }
+                    if t == 0 {
+                        for l in lines {
+                            f.cmd(l);
+                        }
+                    } else {
+                        // A later step of a wave: its own function, scheduled (the call goes on).
+                        let id = self.new_block("wave");
+                        let mut g = Function::new();
+                        g.comment(&format!("A step of a particle wave, {t} ticks in."));
+                        for l in lines {
+                            g.cmd(l);
+                        }
+                        self.blocks.push((id.clone(), g));
+                        f.cmd(cmd::schedule_append(&id.to_string(), t));
+                    }
+                }
                 Ok(())
             }
             "command" => {
@@ -1749,6 +1859,18 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
     }
 
+    /// An optional real known when compiled (`ring: 12`): its value and expression, or `None`
+    /// when left out or `none`.
+    fn opt_real(&mut self, e: Option<&'a Expr>) -> Result<Option<(f64, &'a Expr)>, Unsup> {
+        let Some(e) = e else {
+            return Ok(None);
+        };
+        if matches!(self.c.lower(&lx!(self), e)?, RVal::Const(Value::None)) {
+            return Ok(None);
+        }
+        Ok(Some((self.const_real(Some(e), 0.0)?, e)))
+    }
+
     fn const_real(&mut self, e: Option<&'a Expr>, default: f64) -> Result<f64, Unsup> {
         let Some(e) = e else {
             return Ok(default);
@@ -1771,4 +1893,9 @@ impl<'g, 'a> Gen<'g, 'a> {
             _ => Err(Unsup::new(e.span, "a count computed at runtime")),
         }
     }
+}
+
+/// A relative coordinate's offset (`~` alone for none).
+fn rel(v: f64) -> String {
+    if v == 0.0 { String::new() } else { cmd::num(v) }
 }

@@ -32,6 +32,9 @@
 
 mod calls;
 mod debug;
+#[cfg(test)]
+mod door_tests;
+pub mod doors;
 mod entities;
 #[cfg(test)]
 mod entity_tests;
@@ -42,6 +45,7 @@ mod ir;
 mod locks;
 mod lower;
 pub mod names;
+mod particles;
 mod pickup;
 mod poll;
 pub mod reactive;
@@ -158,6 +162,8 @@ pub struct Script {
     /// Signs that follow the state: after realize, [`sinks::sign_functions`] writes them where
     /// realize drew them.
     pub signs: Vec<sinks::SignSink>,
+    /// Doorways scripts lock: after realize, [`doors::door_functions`] writes their looks.
+    pub doors: Vec<doors::DoorSink>,
     pub state_objective: String,
     pub var_objective: String,
     /// The debug book's lines (`rmlc build --debug`; empty otherwise).
@@ -360,6 +366,8 @@ pub struct Compiler<'a> {
     pub locks: BTreeMap<Path, crate::world::BlockPos>,
     /// Containers with a reactive `locked`: its condition.
     pub lock_watch: Vec<(Path, ir::Ir)>,
+    /// Doorways `lock_doors()`/`unlock_doors()` change, in the order first met ([`doors`]).
+    pub doors: Vec<doors::DoorSink>,
     /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
     /// when the runtime can't watch them (an error was reported).
     pub build_conds: Vec<Option<Vec<ir::Ir>>>,
@@ -466,6 +474,7 @@ impl<'a> Compiler<'a> {
             spawned_switches: BTreeMap::new(),
             locks: BTreeMap::new(),
             lock_watch: Vec::new(),
+            doors: Vec::new(),
             build_conds: Vec::new(),
             polled_switches: Vec::new(),
             self_clicks: BTreeMap::new(),
@@ -532,6 +541,7 @@ impl<'a> Compiler<'a> {
         }
         self.frames();
         self.lock_runtime();
+        self.door_runtime();
         self.timers();
     }
 
@@ -578,6 +588,7 @@ impl<'a> Compiler<'a> {
             records,
             bound: self.bound_tag.is_some(),
             signs: std::mem::take(&mut self.signs),
+            doors: std::mem::take(&mut self.doors),
             state_objective: self.names.state_obj.clone(),
             var_objective: self.names.var_obj.clone(),
             debug: std::mem::take(&mut self.debug_entries),

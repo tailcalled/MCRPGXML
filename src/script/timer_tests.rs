@@ -122,12 +122,14 @@ fn lamplighter_timers_each_start_on_their_own_tick_and_spread_the_work() {
             assert_ne!(a.2 % g, b.2 % g, "{a:?} and {b:?} start on the same tick");
         }
     }
-    // No periodic `schedule` outside the timers: every other one is a next-tick follow-up.
+    // No periodic `schedule` outside the timers: every other one is a next-tick follow-up or
+    // a particle wave's later step (once, `append`: docs/SCRIPT.md, "Particles").
     for (id, f) in c.pack.functions() {
         for l in f.lines() {
             if let Some(i) = l.find("schedule function ") {
                 let rest = &l[i..];
                 let ok = rest.ends_with(" 1t replace")
+                    || (rest.contains(".wave") && rest.ends_with("t append"))
                     || l.starts_with('$')
                     || ts
                         .iter()

@@ -118,6 +118,9 @@ pub enum RVal {
     OptNum(Ir, Ir),
     /// A player chosen at runtime (`party.random()`).
     Picked(Picked),
+    /// The room a player is in now (`player.room`, `by.room`): the `execute` subcommands
+    /// running as that entity, whose room id is its `<ns>.room` score (none: unset).
+    RoomOf(String),
 }
 
 /// The value inside any `x?` (`by` in `by?`): what lowers, while the chain or call around it
@@ -140,7 +143,7 @@ pub struct Lx<'s> {
 }
 
 impl Lx<'_> {
-    fn local(&self, name: &str) -> Option<&Local> {
+    pub fn local(&self, name: &str) -> Option<&Local> {
         self.scope
             .iter()
             .rev()
@@ -893,7 +896,7 @@ impl<'a> Compiler<'a> {
         Ok(Piece::Styled(st, body))
     }
 
-    fn binary(&self, op: BinOp, a: RVal, b: RVal, span: Span) -> Result<RVal, Unsup> {
+    fn binary(&mut self, op: BinOp, a: RVal, b: RVal, span: Span) -> Result<RVal, Unsup> {
         if op == BinOp::Coalesce {
             return self.coalesce(a, b, span);
         }
@@ -939,6 +942,56 @@ impl<'a> Compiler<'a> {
                 let mut p = self.rval_text(a, span)?;
                 p.extend(self.rval_text(b, span)?);
                 Ok(RVal::Text(p))
+            }
+            // A player's room (docs/SCRIPT.md, "Room ids").
+            (RVal::RoomOf(ctx), RVal::Elem(r)) | (RVal::Elem(r), RVal::RoomOf(ctx)) if eq => {
+                let id = self.track_room(&r, span)?;
+                let test = Ir::Inv(Box::new(Inv::Test {
+                    conds: format!("{ctx} {}", self.room_matches(&id.to_string())),
+                    seen: Seen::By(super::sources::Source::Region(r)),
+                }));
+                Ok(RVal::Num(if op == BinOp::Ne {
+                    ir::not(test)
+                } else {
+                    test
+                }))
+            }
+            (RVal::RoomOf(ctx), RVal::Const(Value::None))
+            | (RVal::Const(Value::None), RVal::RoomOf(ctx))
+                if eq =>
+            {
+                // In no room: no score (an entity that isn't there is in none either).
+                self.ents.all_rooms = true;
+                let some = Ir::Inv(Box::new(Inv::Test {
+                    conds: format!("{ctx} {}", self.room_matches("1..")),
+                    seen: Seen::Not("whether a player is in any room".into()),
+                }));
+                Ok(RVal::Num(if op == BinOp::Eq {
+                    ir::not(some)
+                } else {
+                    some
+                }))
+            }
+            (RVal::RoomOf(a), RVal::RoomOf(b)) if eq => {
+                // Two players' rooms: every room's id is kept.
+                self.ents.all_rooms = true;
+                let obj = self.room_obj();
+                let q = |ctx: String| {
+                    Ir::Inv(Box::new(Inv::Query {
+                        context: ctx,
+                        command: format!("scoreboard players get @s {obj}"),
+                        seen: Seen::Not("two players' rooms".into()),
+                    }))
+                };
+                // Both in the same room, and in one (not both in none).
+                let same =
+                    ir::binary(BinOp::Eq, q(a.clone()), q(b)).map_err(|m| Unsup::new(span, m))?;
+                let inside = Ir::Inv(Box::new(Inv::Test {
+                    conds: format!("{a} {}", self.room_matches("1..")),
+                    seen: Seen::Not("two players' rooms".into()),
+                }));
+                let t = Ir::And(Box::new(same), Box::new(inside));
+                Ok(RVal::Num(if op == BinOp::Ne { ir::not(t) } else { t }))
             }
             (RVal::Elem(x), RVal::Elem(y)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
                 Ok(RVal::Num(Ir::bool((x == y) == (op == BinOp::Eq))))
@@ -1113,9 +1166,19 @@ impl<'a> Compiler<'a> {
                     let r = self.ent_ref(lx, base)?;
                     Ok(RVal::Num(self.alive_ir(&r)))
                 }
-                "room" => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+                // An entity known only at runtime (`by`): where it is now, if a player.
+                "room" => match self.runtime_ent_context(lx, base) {
+                    Some(ctx) => Ok(RVal::RoomOf(ctx)),
+                    None => Ok(RVal::Elem(self.elem_of(lx, e)?)),
+                },
                 _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
             },
+            Some(NameRef::Native(full)) if full == "Player.room" => {
+                match self.lower(lx, strip_opt(base))? {
+                    RVal::Player => Ok(RVal::RoomOf(format!("as {}", cmd::SELF_PLAYER))),
+                    _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
+                }
+            }
             _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
         }
     }

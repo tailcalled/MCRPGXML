@@ -45,6 +45,9 @@ component entity_probe() {
                       effects={[effect("glowing", hidden: true)]} dormant/>
             // An NPC people talk to: still and unhurtable, as written; the sitting cat is still too.
             <villager name="Keeper" ai={false} invulnerable on:talk={hello}/>
+            // A lodge whose porch scripts lock (`shut`, `open`) and ask about (`hello`: a
+            // player's room).
+            <building ref="lodge"><floor><room ref="porch" door="street"/><room/></floor></building>
             <cat name="Sitter" variant="calico" sitting ai={false} tick={1s} on:tick={purr}/>
             // A spawner with two slots (one mob each), a slot's mob made again 2 seconds after
             // it goes missing.
@@ -124,7 +127,14 @@ component entity_probe() {
         entries += 1;
     }
 
+    state in_porch: int = 0;
+
     fn hello() {
         hellos += 1;
+        if player.room == porch { in_porch += 1; }
     }
+
+    // The porch's doorways: iron doors while shut, the doors as built once open again.
+    pub fn shut() { porch.lock_doors(); }
+    pub fn open() { porch.unlock_doors(); }
 }

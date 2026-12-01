@@ -626,6 +626,7 @@ checks the world says how it is seen, `ir::Seen`):
 | `x.alive` of an element's only entity | `Score` (`#<element>.dead`) | the health poll's death (`<element>.died`) and a reactive `{% if %}` bringing it back (`<element>.back`) call the watchers |
 | `x.health` of an element's only entity | `Health` | the health poll (`sys/ent/watch`, every 5 ticks) calls `<element>.health` when the health differs from the last poll's (or is seen the first time) |
 | `party.inside(x).size()` (who is in a room, a floor, an area) | `Region` | the region poll (`sys/regions`, every 10 ticks): `<element>.enter`/`.leave` call the watchers, as the player |
+| `player.room == hall`, `by.room == hall` (a player's current room; "Room ids") | `Region` (of `hall`) | the same: `hall`'s `enter`/`leave` |
 | a call of a user function | its **dependency set** | the union of the sources of everything its body reads, through the functions it calls |
 
 - **Entity fields covered**: `alive` and `health` of an element's only entity (an NPC, a boss).
@@ -634,8 +635,9 @@ checks the world says how it is seen, `ir::Seen`):
   computed then (at load, or because something else it reads changed) may show the wrong case
   until the poll first sees the entity, which counts as a change and computes it again. Not
   covered: the fields of one of a spawner's many mobs (`.alive`/`.health` of a template: an
-  error), and `x.room`, which in runtime code is the room the element was placed in and in a
-  reactive value would mean where it is now: an error ("only players' rooms are followed").
+  error), and `x.room` of an entity element, which in runtime code is the room the element was
+  placed in and in a reactive value would mean where it is now: an error ("only players' rooms
+  are followed"). A player's room is followed: see "Room ids".
 - **Rooms and regions**: `party.inside(x)` is the players inside `x`'s box (a `Party`:
   `.size()`, and `say`/`title`/`effect` to them in runtime code). Every element a reactive value
   or a script reads this way gets a box in the region poll, as elements with `enter`/`leave`
@@ -688,6 +690,33 @@ ticks, as an `enter` handler does); a change calls the watchers it has. The lamp
 datapack is unchanged by this (only the region poll's comment line); the reactive probe's
 yard adds one region (2 lines in `sys/regions`) and one watched entity (1 line in
 `sys/ent/watch`).
+
+## Room ids
+
+(User, 2026-12-01.) Every `<room>` with a box has a number: 1 + its index among the map's rooms
+in path order (`Tree::room_id`; deterministic, and the same for every build of the same
+sources). A player's current room is their score in `<ns>.room` (unset: in no room), kept by the
+region poll: entering a room sets it to the room's id, leaving clears it unless it already
+holds another room's (so stepping from one room into the next in one poll keeps the new one,
+whichever the poll checks first). So:
+
+- `player.room` (`Player.room: Room?`) and `by.room` (an attacker that is a player; a `by` that
+  isn't a player has no score, so it is in no room) are **a player's room as a value**, which
+  can be compared: `player.room == hall` is `execute as @s[type=player] if score @s <ns>.room
+  matches <id>`; `== none` is "in no room"; `by.room == player.room` compares the two scores
+  (both in the same room, and in one). Other uses of a runtime room (its methods) are
+  unsupported (a warning) until needed.
+- **Cost**: only rooms a script compares with join the region poll and set the score (as an
+  `enter` handler would add them); a comparison of two runtime rooms, or with `none`, needs
+  every room's id, so it adds every room. A map comparing no rooms gets nothing (no objective).
+- **Reactive**: a comparison with a room is watched through that room's region (`Source::
+  Region`), like `party.inside(hall)`. In practice a reactive value has no player to ask about;
+  `party.inside(hall).size() > 0` is the reactive way to say "someone is in the hall".
+- Non-player entities' rooms (`boss.room` in a reactive value: where the boss is now) stay an
+  error; in runtime code `boss.room` is the room the boss was placed in, as before.
+- Tests: `source_tests::a_players_room_is_a_score_kept_by_the_region_poll` (the ids, the
+  enter/leave commands and the objective; a player walking hall -> den -> outside in the
+  interpreter).
 
 ## Entities
 
@@ -946,11 +975,41 @@ Whichever ran last wins. Oswin's chest in Emberwick opens once Mira says so
 (`#oswins_chest.unlock()`). `loot` is still not implemented (it needs a design: loot the map
 defines, or a vanilla table).
 
-`lock_doors()`/`unlock_doors()` on rooms, floors and buildings aren't done: the door positions
-are in the building plan (`Plan::floors[].doors`), but which block stands there is decided by
-realize (a wooden door with its facing, hinge and halves, or an open doorway), after the
-scripts are compiled; locking needs that state (to swap a door for an iron one and back, or to
-fill a doorway) and a design for doorways without a door (BACKLOG).
+## Locked doors
+
+(User, 2026-12-01; `script::doors`.) `x.lock_doors()` and `x.unlock_doors()` on a room, a floor
+or a building (or a component whose root is one) lock and unlock **its doorways**: the doors of
+the building's plan (every level, every wing) that open into exactly one of its rooms. So a
+room locks all its doors; a floor its doors out of the floor (not those between two of its own
+rooms); a building its outside doors. Stairs aren't doorways: a floor reached only by stairs
+(the lighthouse's lamp room) has none, and locking it is a warning that the call does nothing.
+
+- **The look.** The door block at a doorway (the style's door, its facing, hinge and halves) is
+  decided by realize, after the scripts compile, so the script records each doorway it locks
+  (`DoorSink`: the lower half's position, the room it opens into and which wall) and, after
+  realize, `door_functions` (called from `compile.rs`, like the signs) reads the built block.
+  Locked, a doorway is an **iron door in the same place** (facing, half, hinge; closed,
+  unpowered), which no hand opens (minecraft-tech.md 15.7); unlocked, **the door as built**,
+  exactly (so a door a player left open is closed again either way). Both halves are written
+  with `setblock ... strict` (no neighbour or shape updates), so neither half breaks the other
+  while they differ; without `strict`, replacing the lower half of a wooden door with an iron one
+  would pop the wooden upper half (it no longer stands on its own door).
+- **A doorway with no door** (the block there isn't a `*_door`) is a **compile error** naming the
+  room, the wall and the position: a door is never added where the author didn't ask for one.
+  (Today every shell door is the style's wooden door, so this guards future styles and builds.)
+- **Runtime.** Each doorway has `#door<i>.lock` (1: locked) and `sys/doors/<i>`, which writes its
+  look once its chunk is loaded, else marks it pending and arms the reactive retry (as locked
+  containers do); `lock_doors()` sets the scores of its doorways and calls their functions. A
+  doorway shared by two places (a room and its floor) is one doorway: the last call wins. Nothing
+  runs per tick.
+- **The Lamplighter** no longer locks anything: the lamp room is entered by stairs (no doors), and
+  in multiplayer a locked Foreman's office or lamp room would shut out players still on their way.
+- Tests: `door_tests` (a house: the hall's two doorways, the ground floor's and the house's one,
+  the iron door and the restore written from the built blocks, the wait for an unloaded chunk,
+  the warning for a floor with no doorways, the error for a doorway without a door).
+  [SERVER: the entity probe's porch: `shut` makes both halves iron doors, `open` puts the built
+  door back (`{door}`, `{doorstate}` in the smoke test). Needs a client: that a player can't open
+  the locked door and can open the restored one.]
 
 ## Trades
 
@@ -1270,14 +1329,32 @@ looks.
 ## Built-ins
 
 Supported: `party.say(text)` (chat to everyone), `player.tell(text)` (chat to that player),
-`player.actionbar(text)`, `party.title(title, subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spread:)` at an
-element's position (constant volume, pitch, count, spread; particles that need options are a
-warning), `party.checkpoint(at)`, `command("...")` (a constant raw command), `chance(p)`,
+`player.actionbar(text)`, `party.title(title, subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spread:, ring:, disc:, wave:)` at an
+element's position (constant volume, pitch, count, spread and shape; particles that need options are a
+warning; shapes below), `party.checkpoint(at)`, `command("...")` (a constant raw command), `chance(p)`,
 reading another component's `pub state` and `pub let` (`#q.started`, `#q.two.active`: the state's
 score, or the `let`'s value lowered in that instance), `x is T` (known when compiled: the element's component or kind), the item
 checks, takes and gifts (`player.holds/has/count/take/give`, `party.has/count/take/give`, also of
 an item element of a list param: `for item in children { party.give(item); }`; see Items),
 `choose` (see Choices).
+
+**Particles** (`script::particles`). `particles(at, id, count: n, spread: s)` is one vanilla
+burst: `n` particles in a box `s` blocks each way. `ring: r` draws a horizontal ring of radius
+`r` round the spot (at its middle's height, an entity's one block up), `disc: r` a filled disc;
+`count` is the shape's total, shared among its points (at least one each), and `spread` the
+jitter of each point (a disc's points also spread over the gap between them). The particle
+command has no ring shape, so a shape is one command per point, about 1.5 blocks apart: at
+most 64 on a ring; a disc's rings are spaced so it keeps to about 128 points. `wave: t` grows
+the ring or disc from nothing to full size over `t`, a step every 2 ticks (at most 20 steps):
+the first step is drawn at once, each later one is its own function scheduled with
+`schedule ... append` (so the call doesn't wait, and two waves at once both play). `count` is
+the full-size shape's; smaller steps get fewer (a ring's count grows with its radius, a disc's
+with its area), so the density stays. Errors: both `ring:` and `disc:`; `wave:` without
+either; a radius not in `0 < r <= 48`; a wave round an entity known only at runtime (its later
+steps run as the server). The wayshrine's `kindle()` (`examples/lamplighter/lib/lamplight.rml`)
+is `particles(lamp, "end_rod", count: 700, spread: 2.0, ring: 24, wave: 16t)`. [SERVER: the
+lamplighter's smoke run schedules `kindle`, so every step's commands load and run; how it
+looks needs a client.]
 
 **`party.random()`** is a `Player`: one online player, chosen where it is used. A call on it
 runs as that player: one command as `execute as @r run ...`; several (text with runtime cases)
@@ -1297,7 +1374,7 @@ Entities: their fields and methods, `party.near`, `party.any`, `party.effect`, `
 compile time. `choose` is supported (see Choices).
 
 Not supported yet (a warning; the statement is left out): `cutscene`,
-`party.fade_out/in`, room and floor methods (`lock_doors`, `unlock_doors`), `swing`,
+`party.fade_out/in`, `lock_doors`/`unlock_doors` on a player's room (a runtime room), `swing`,
 passing text to a function (so std's `quest.hint(...)` is left out), runtime `|` choices, lists,
 text state. A left-out statement is a comment
 in the generated function too. Note that leaving out an `if` whose condition is unsupported
@@ -1895,7 +1972,16 @@ six chickens of `chance(level)`. The smoke server keeps every chunk loaded;
       --run 'damage @e[type=minecraft:zombie,name="Dummy",limit=1] 15' \
       --run 'kill @e[type=minecraft:zombie,name="Dummy"]' \
       --run 'kill @e[type=minecraft:husk,name="Born"]' \
+      --call entity_probe:entity_probe/shut \
+      --run 'execute store success score #iron entity_probe.var if block {door} minecraft:iron_door[half=lower,open=false]' \
+      --run 'execute store success score #iron_top entity_probe.var positioned {door} if block ~ ~1 ~ minecraft:iron_door[half=upper,open=false]' \
+      --call entity_probe:entity_probe/open \
       --expect 'if score #entity_probe.hellos entity_probe.state matches 1' \
+      --expect 'if score #entity_probe.in_porch entity_probe.state matches 0' \
+      --expect 'if score #iron entity_probe.var matches 1' \
+      --expect 'if score #iron_top entity_probe.var matches 1' \
+      --expect 'if block {door} {doorstate}' \
+      --expect 'positioned {door} if block ~ ~1 ~ #minecraft:wooden_doors[half=upper]' \
       --expect 'if score #entity_probe.entries entity_probe.state matches 1' \
       --expect 'if score #entity_probe/spawn/probe_pack.seen entity_probe.state matches 2' \
       --expect 'if entity @e[type=minecraft:husk,name="Pack"]' \

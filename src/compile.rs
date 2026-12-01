@@ -55,6 +55,9 @@ pub struct BuildReport {
     pub swaps: Vec<crate::swaps::SwapReport>,
     /// The first sign that follows the state (the smoke test's `{sign}`).
     pub sign: Option<BlockPos>,
+    /// The first doorway a script locks, and its door as built (the smoke test's `{door}` and
+    /// `{doorstate}`).
+    pub door: Option<(BlockPos, String)>,
     /// The debug book's lines (`--debug`; the smoke test's `{debug:...}`).
     pub debug: Vec<crate::script::DebugEntry>,
 }
@@ -190,6 +193,8 @@ impl BuildReport {
                 .signs
                 .iter()
                 .find_map(|s| r.signs.get(&s.path).copied()),
+            door: crate::script::doors::first_door(&script.doors, &r.world)
+                .map(|(p, st)| (p, st.to_string())),
             debug: script.debug.clone(),
         }
     }
@@ -303,6 +308,12 @@ impl BuildReport {
         // `SIGN`: the first sign that follows the state, for the smoke test's `{sign}`.
         if let Some(p) = self.sign {
             pos(&mut s, "SIGN", p);
+        }
+        // `DOOR`: the first doorway a script locks, for the smoke test's `{door}`; `DOOR_STATE`
+        // its built lower half (`{doorstate}`).
+        if let Some((p, st)) = &self.door {
+            pos(&mut s, "DOOR", *p);
+            text(&mut s, "DOOR_STATE", st);
         }
         let _ = writeln!(s, "AREAS={}", self.areas.len());
         // `BOX_<id>`: an `#id`'d element's box as selector arguments (`x=..,dx=..`), for the
@@ -646,6 +657,16 @@ fn compile_on(
     for (f_id, f) in crate::script::sinks::sign_functions(&names, &script.signs, &r.signs) {
         pack.add_function(f_id, f);
     }
+    // Locked doorways: their looks, from the doors realize built (docs/SCRIPT.md, "Locked
+    // doors").
+    let (door_fns, door_errs) =
+        crate::script::doors::door_functions(&names, &script.doors, &r.world, |span| {
+            crate::expand::explain::location(&checked.program.sources, span)
+        });
+    for (f_id, f) in door_fns {
+        pack.add_function(f_id, f);
+    }
+    diags.extend(door_errs);
     for s in &live {
         for piece in s.pieces() {
             for res in 0..s.results.len() {

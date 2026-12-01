@@ -273,7 +273,10 @@ native fn wall_of(block: Block) -> Block;
 // `dyed("candle", c)` a candle of colour `c` (states are kept).
 native fn dyed(block: Block, color: Color) -> Block;
 native fn sound(at: Element, id: Sound, volume: real = 1.0, pitch: real = 1.0);
-native fn particles(at: Element, id: Particle, count: int = 1, spread: real = 0.0);
+// `count` particles round `at`, `spread` blocks each way; or a horizontal `ring` or filled
+// `disc` of that radius; `wave` grows the ring or disc from nothing to full size over its time
+// (it plays on: the call doesn't wait). docs/SCRIPT.md, "Particles".
+native fn particles(at: Element, id: Particle, count: int = 1, spread: real = 0.0, ring: real? = none, disc: real? = none, wave: duration? = none);
 native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
                  hidden: bool = false) -> Effect;
 native fn spawn_near(at: Element, what: Entity);
@@ -386,6 +389,9 @@ native fn Entity.set_max_health(health: int);   // and heals it to full (1..1024
 native let Entity.health: int;
 native let Entity.alive: bool;
 native let Entity.room: Room;
+// The room a player is in now (none outside every room): kept by the region poll, so
+// `player.room == hall` and `by.room == hall` (an attacking player) are score checks.
+native let Player.room: Room?;
 
 native fn Prop.lock();
 native fn Prop.unlock();

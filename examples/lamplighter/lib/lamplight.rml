@@ -202,20 +202,14 @@ component wayshrine(lit: bool = false) {
         particles(lamp, "lava", count: 24, spread: 1.0);
         wait 10t;
         sound(lamp, "block.beacon.activate", volume: 4.0);
-        // The wave: bursts of light, each wider than the last (a particle burst's `spread`
-        // is a constant, so each one is written out).
-        particles(lamp, "end_rod", count: 80, spread: 3.0);
-        wait 4t;
-        particles(lamp, "end_rod", count: 160, spread: 6.0);
-        wait 4t;
+        // The wave: a ring of light spreading out from the shrine to 24 blocks over 16 ticks
+        // (it plays on while the script goes on).
+        particles(lamp, "end_rod", count: 700, spread: 2.0, ring: 24, wave: 16t);
+        wait 8t;
         // The gloom lifts as the wave goes out (whoever placed the shrine handles `lit`).
         emit lit;             // an explicit emit always leaves the component
-        particles(lamp, "end_rod", count: 300, spread: 10.0);
-        particles(lamp, "glow", count: 120, spread: 10.0);
-        wait 4t;
-        particles(lamp, "end_rod", count: 500, spread: 16.0);
-        wait 4t;
-        particles(lamp, "end_rod", count: 700, spread: 24.0);
+        particles(lamp, "glow", count: 120, spread: 1.5, disc: 10);
+        wait 8t;
         party.checkpoint(here);   // every player respawns here from now on
         party.give(emerald, 2);   // the road pays its lamplighters
         party.say("The shrine burns again. You find a little coin left as an offering.");
