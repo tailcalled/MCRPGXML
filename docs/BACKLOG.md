@@ -30,16 +30,12 @@ it came from. Remove items when they're done (the commit message says so).
 - **Lighthouse stairs** (user, 2026-12-01): the newel spiral works but passes right by every room;
   a lighthouse's stair should wind up along the inside of the outer wall, rooms off it (a wall
   spiral). Keep the newel spiral for small towers; choose by size or let a tower say which.
-- **`hall` vs `hill` near-miss rule accepted** (user, 2026-12-01; STRUCTURES.md open question 2):
-  an unknown tag close in spelling to a known component is an error only if everything written
-  on it fits that component; otherwise a placeholder warning that still says "did you mean".
 - **A true jetty** (nice to have, user): an overhanging upper storey as a shell look
   (`<floor jetty>`, STRUCTURES.md open question 3).
 - From structures v5: the climb side of a spiral is open to the room below (a drop of up to a
   story); radius-4 towers with two rooms a floor still climb by ladders; dormers are one size
   and only on gable/steep slopes (not hips); a true jetty needs a shell look (STRUCTURES.md
-  open question 3); the `hall`/`hill` near-miss rule has a proposal awaiting the user
-  (STRUCTURES.md open question 2); gnarled trees may read low and bush-like (user to judge in
+  open question 3); gnarled trees may read low and bush-like (user to judge in
   game).
 - From structures v3's report: `layout="overlay"` only works on builds with `<group layout="room">` markup
   (elsewhere packed in rows, warned); side paths on flat test ground are painted as 3-wide gravel
