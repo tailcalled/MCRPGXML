@@ -40,6 +40,19 @@ pub const RETRY_TICKS: u32 = 20;
 /// The retry timer's function path.
 pub const RETRY: &str = "sys/reactive/retry";
 
+/// What the retry timer's function says it does.
+pub fn retry_what() -> String {
+    format!(
+        "Every {RETRY_TICKS} ticks while armed: changes waiting for their chunks to load (reactive `{{% if %}}`s and builds, re-applied values, locks)."
+    )
+}
+
+/// The function that starts the retry timer at its next tick (docs/SCRIPT.md, "Timers"): what
+/// a change waiting for its chunks calls.
+pub fn retry_arm(names: &Names) -> ResourceId {
+    names.id(&format!("{RETRY}.arm"))
+}
+
 /// A runtime read as a value the script compiler can lower.
 fn read_value(r: &Read) -> Option<Value> {
     let res = match r {
@@ -218,11 +231,8 @@ impl<'a> Compiler<'a> {
                 self.entity_tags.entry(p.clone()).or_default().extend(tags);
             }
         }
-        let retry = names.id(RETRY);
         let mut retry_f = Function::new();
-        retry_f.comment(
-            "Reactive `{% if %}`s and builds whose entities or blocks wait for their chunks to load.",
-        );
+        // Its lines (the timer's comment is `retry_what`).
         let mut load = Function::new();
         for i in 0..self.switches.list.len() {
             let Some(conds) = self.switch_conds[i].clone() else {
@@ -299,7 +309,7 @@ impl<'a> Compiler<'a> {
                 ));
                 f.comment("Not loaded yet: try again later.");
                 f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-                f.cmd(cmd::schedule_replace(&retry.to_string(), RETRY_TICKS));
+                f.cmd(cmd::call(&retry_arm(&names).to_string()));
             }
             f.cmd(cmd::return_value(1));
             self.emit_fn(self.switch_update(i), f);
@@ -421,8 +431,13 @@ impl<'a> Compiler<'a> {
         for l in &self.sink_retry {
             retry_f.cmd(l.clone());
         }
-        retry_f.cmd(cmd::return_value(1));
-        self.emit_fn(retry, retry_f);
+        let lines: Vec<String> = retry_f
+            .lines()
+            .iter()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .cloned()
+            .collect();
+        self.add_armed_timer(RETRY, RETRY_TICKS, &retry_what(), lines);
         self.load.extend(&load);
     }
 
@@ -457,6 +472,8 @@ impl<'a> Compiler<'a> {
     fn summons(&mut self, i: usize) -> Vec<String> {
         let names = self.names.clone();
         let mut out = Vec::new();
+        // The entities summoned now stand on a bed, slab or carpet under them afterwards.
+        let stand_tag = names.frame_tag("stand");
         let guard = |c: &Compiler<'_>, within: &[(usize, usize)]| -> String {
             within
                 .iter()
@@ -491,6 +508,7 @@ impl<'a> Compiler<'a> {
                 self.diags.extend(diags);
             }
             ent.tags.extend(self.switch_tags(&e.within));
+            ent.tags.push(stand_tag.clone());
             if let Some(t) = self.self_clicks.get(&p) {
                 ent.tags.push(t.clone());
             }
@@ -531,9 +549,21 @@ impl<'a> Compiler<'a> {
             .cloned()
             .collect();
         for (within, b) in boxes {
-            let ent = b.entity(&names.ns, 0);
+            let mut ent = b.entity(&names.ns, 0);
+            // An entity's click box stands with it.
+            if self.is_entity(&b.path) {
+                ent.tags.push(stand_tag.clone());
+            }
             let g = format!("{}{}", guard(self, &within), self.not_taken(&b.path));
             out.push(cmd::when(&g, &cmd::summon(&ent)));
+        }
+        if !out.is_empty() {
+            let stand = self.stand_fn();
+            out.push(format!(
+                "execute as @e[tag={stand_tag}] at @s run {}",
+                cmd::call(&stand.to_string())
+            ));
+            out.push(cmd::tag_remove(&format!("@e[tag={stand_tag}]"), &stand_tag));
         }
         out
     }
@@ -560,7 +590,6 @@ pub fn template_id(
 /// the marker. The caller passes the units the scripts change (those with an update).
 pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Function)> {
     let mut out = Vec::new();
-    let retry = names.id(RETRY);
     for &s in swaps {
         let unit = names::fn_path(&s.path);
         let b = block_scores(names, &s.path);
@@ -588,7 +617,7 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
         ));
         f.cmd(cmd::when(
             &some_left,
-            &cmd::schedule_replace(&retry.to_string(), RETRY_TICKS),
+            &cmd::call(&retry_arm(names).to_string()),
         ));
         f.cmd(cmd::when(
             &cmd::matches(&b.left.name, obj, "..0"),

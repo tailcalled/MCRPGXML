@@ -761,7 +761,12 @@ impl Realizer<'_> {
                         ),
                     ));
                 }
-                let be = BlockEntity::container(items.into_iter().take(usize::from(slots)));
+                let mut be = BlockEntity::container(items.into_iter().take(usize::from(slots)));
+                // `locked` (as the initial state gives it, when it follows the state).
+                if let BlockEntity::Container { locked, .. } = &mut be {
+                    *locked = p.inst.attr("locked").map(|a| self.initial.value(&a.value))
+                        == Some(crate::expand::Value::Bool(true));
+                }
                 if let Err(e) = self.world.set_block_entity(p.min, be) {
                     self.world_error(p.inst, &e);
                 }

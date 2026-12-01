@@ -419,6 +419,66 @@ fn a_containers_elements_come_and_go_one_by_one() {
     );
 }
 
+/// `locked` writes a lock no item matches; `lock()`/`unlock()` set and remove it at runtime,
+/// waiting for the chunk; a reactive `locked` follows its state.
+#[test]
+fn locked_containers_open_with_unlock_and_follow_the_state() {
+    let c = build(&format!(
+        "{}component holder() {{
+    <group><chest ref=\"box\" locked><bread/></chest>
+    <barrel locked={{alarm2}}/>
+    <chest/></group>
+    state alarm2: bool = true;
+    pub fn open() {{ box.unlock(); }}
+    pub fn shut() {{ box.lock(); }}
+    pub fn ease() {{ alarm2 = false; }}
+}}
+",
+        map("<holder/>")
+    ));
+    let lock_of = |p: BlockPos| match c.world.get_block_entity(p) {
+        Some(BlockEntity::Container { locked, .. }) => *locked,
+        _ => panic!("no container at {p}"),
+    };
+    let all = chests(&c);
+    assert_eq!(all.len(), 3);
+    let (chest, barrel, open) = (all[0], all[1], all[2]);
+    // As built: the chest and the barrel (its state starts true) locked, the other not.
+    assert!(lock_of(chest) && lock_of(barrel) && !lock_of(open));
+    let nbt = crate::nbt::Tag::Compound(
+        crate::version::chunk::block_entity_nbt(
+            chest,
+            "minecraft:chest",
+            c.world.get_block_entity(chest).unwrap(),
+        )
+        .unwrap(),
+    )
+    .to_snbt();
+    assert!(
+        nbt.contains(r#"lock:{predicates:{"minecraft:custom_data":"{rml_lock:1b}"}}"#),
+        "{nbt}"
+    );
+    let mut s = loaded(&c);
+    s.locked.extend([at(chest), at(barrel)]);
+    s.call("m:m/map/area/holder/open", None);
+    assert!(!s.locked.contains(&at(chest)), "unlocked");
+    s.call("m:m/map/area/holder/shut", None);
+    assert!(s.locked.contains(&at(chest)), "locked again");
+    // Not loaded: written once the chunk loads.
+    s.unloaded_chunks.insert(chunk(chest));
+    s.call("m:m/map/area/holder/open", None);
+    assert!(s.locked.contains(&at(chest)));
+    s.run_ticks(u64::from(RETRY_TICKS) + 1);
+    assert!(s.locked.contains(&at(chest)));
+    s.unloaded_chunks.clear();
+    s.run_ticks(u64::from(RETRY_TICKS) + 1);
+    assert!(!s.locked.contains(&at(chest)), "unlocked once loaded");
+    // The reactive one follows its state.
+    assert!(s.locked.contains(&at(barrel)));
+    s.call("m:m/map/area/holder/ease", None);
+    assert!(!s.locked.contains(&at(barrel)));
+}
+
 #[test]
 fn more_looks_than_the_budget_is_an_error() {
     let src = map(

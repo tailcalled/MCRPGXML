@@ -156,6 +156,8 @@ pub enum BlockEntity {
         items: Vec<(u8, ItemStack)>,
         /// Title of the container screen.
         custom_name: Option<String>,
+        /// Locked: no item opens it (`locked`; `Prop.unlock()` opens it at runtime).
+        locked: bool,
     },
     /// Any standing, wall or hanging sign.
     Sign {
@@ -179,6 +181,7 @@ impl BlockEntity {
                 .map(|(i, s)| (i as u8, s))
                 .collect(),
             custom_name: None,
+            locked: false,
         }
     }
 

@@ -360,8 +360,8 @@ built-ins.
   allows exactly those. An entry that becomes read, or is no longer declared, fails the test,
   so the list can't rot. A param read only on a branch no map takes needs a probe that takes it:
   `tests/maps/param_probe.rml` holds such uses (`<ridge>`, every equipment slot, `<map
-  difficulty>`). Not implemented today: a block's `locked` and `loot` (BACKLOG, "Locked and
-  looted containers").
+  difficulty>`). Not implemented today: a block's `loot` (BACKLOG, "Looted
+  containers").
 
 ## Not checked yet
 

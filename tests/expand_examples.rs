@@ -21,7 +21,7 @@ fn explain_tiny(seed: u64) -> String {
         "{}",
         checked.program.render_diagnostics()
     );
-    // The only warnings: the cache's `locked` and `loot`, not implemented yet
+    // The only warning: the cache's `loot`, not implemented yet
     // (`check::not_yet`).
     let not_yet = checked
         .program
@@ -34,7 +34,7 @@ fn explain_tiny(seed: u64) -> String {
         .count();
     assert_eq!(
         (checked.warnings(), not_yet),
-        (2, 2),
+        (1, 1),
         "{}",
         checked.program.render_diagnostics()
     );

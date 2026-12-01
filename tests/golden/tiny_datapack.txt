@@ -321,10 +321,28 @@ return 1
 # After an inventory changed: reactive `{% if %}`s and `when` blocks reading inventories.
 function tiny_hollow:sys/bound/drops
 return 1
+=== data/tiny_hollow/function/sys/reactive/retry.arm.mcfunction
+# Starts tiny_hollow:sys/reactive/retry at its next tick (0 modulo 20).
+scoreboard players set #sys.tphase tiny_hollow.var 0
+scoreboard players set #sys.tperiod tiny_hollow.var 20
+function tiny_hollow:sys/timer/delay
+function tiny_hollow:sys/reactive/retry.at with storage tiny_hollow:timers at
+return 1
+=== data/tiny_hollow/function/sys/reactive/retry.at.mcfunction
+# Runs tiny_hollow:sys/reactive/retry in `d` ticks (from sys/timer/delay).
+$schedule function tiny_hollow:sys/reactive/retry $(d)t replace
 === data/tiny_hollow/function/sys/reactive/retry.mcfunction
-# Reactive `{% if %}`s and builds whose entities or blocks wait for their chunks to load.
+# Every 20 ticks while armed: changes waiting for their chunks to load (reactive `{% if %}`s and builds, re-applied values, locks).
 execute if score #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/garden/area/if.blocks
 execute if score #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.blocks
+return 1
+=== data/tiny_hollow/function/sys/timer/delay.mcfunction
+# A timer's next run: the delay (1 to #sys.tperiod ticks) until the game time is #sys.tphase modulo #sys.tperiod.
+execute store result score #sys.tnow tiny_hollow.var run time query gametime
+scoreboard players operation #sys.tnow tiny_hollow.var -= #sys.tphase tiny_hollow.var
+scoreboard players operation #sys.tnow tiny_hollow.var %= #sys.tperiod tiny_hollow.var
+scoreboard players operation #sys.tperiod tiny_hollow.var -= #sys.tnow tiny_hollow.var
+execute store result storage tiny_hollow:timers at.d int 1 run scoreboard players get #sys.tperiod tiny_hollow.var
 return 1
 === data/tiny_hollow/function/tick.mcfunction
 # Runs every tick (#minecraft:tick). Cheap: one selector over online players.
@@ -611,7 +629,7 @@ scoreboard players set #tiny_hollow/map/garden/area/if.left tiny_hollow.state 1
 execute as @e[type=minecraft:marker,tag=tiny_hollow.swap.tiny_hollow.map.garden.area.if] run function tiny_hollow:tiny_hollow/map/garden/area/if.chunk
 # A chunk not loaded yet: try again later.
 execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches 1.. run scoreboard players set #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state 1
-execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches 1.. run schedule function tiny_hollow:sys/reactive/retry 20t replace
+execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches 1.. run function tiny_hollow:sys/reactive/retry.arm
 execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches ..0 run scoreboard players set #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state 0
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/if.c0_0.mcfunction
@@ -646,7 +664,7 @@ scoreboard players set #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.s
 execute as @e[type=minecraft:marker,tag=tiny_hollow.swap.tiny_hollow.map.garden.area.lamp_post] run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.chunk
 # A chunk not loaded yet: try again later.
 execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches 1.. run scoreboard players set #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state 1
-execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches 1.. run schedule function tiny_hollow:sys/reactive/retry 20t replace
+execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches 1.. run function tiny_hollow:sys/reactive/retry.arm
 execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches ..0 run scoreboard players set #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state 0
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.c0_0.mcfunction

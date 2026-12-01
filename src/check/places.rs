@@ -11,7 +11,7 @@
 //!   summoned), a whole container, pickup or spawner.
 //! - [`Sink::Reapply`]: a command rewrites the current value when what it reads changes, and
 //!   when its target loads: an entity's name, data and settings, each on its own, its
-//!   equipment; a building's sign; a container's contents, element by element.
+//!   equipment; a building's sign; a container's contents, element by element, and its `locked`.
 //! - [`Sink::Display`]: text shown at runtime (chat, titles, the action bar), decided when shown.
 //! - [`Sink::Decided`]: decided at a moment at runtime: a drop when the mob dies, a pickup's
 //!   items when it is clicked, a spawner's slot at each spawn.
@@ -62,6 +62,8 @@ pub enum Reapply {
     Sign,
     /// A container's contents, the items included (element by element).
     Container,
+    /// A container's `locked` (`data modify block ... lock`).
+    Lock,
 }
 
 /// When a decided value is decided.
@@ -86,7 +88,7 @@ pub enum Fixed {
     EntityAttr,
     /// A child of an entity that isn't equipment, a drop or a trade.
     EntityPart,
-    /// A block's own settings (`loot`, `locked`).
+    /// A block's own settings other than `locked` (`loot`).
     Block,
     /// A native element's setting (layout, `<spawner respawn>`, `<drop chance>`...).
     Native,
@@ -222,6 +224,7 @@ impl Ctx {
             }
             Elem::Entity => Sink::Fixed(Fixed::EntityAttr),
             Elem::Item { .. } => self.inner(e).content(),
+            Elem::Block if attr == "locked" => Sink::Reapply(Reapply::Lock),
             Elem::Block => Sink::Fixed(Fixed::Block),
             Elem::Native("building") if attr == "sign" => Sink::Reapply(Reapply::Sign),
             Elem::Native(_) => Sink::Fixed(Fixed::Native),
@@ -415,7 +418,11 @@ pub fn table() -> Vec<Row> {
             w.attr(Entity, "tick").unwrap_or(Sink::Whole),
         ),
         row(
-            "a block's own settings (`loot`, `locked`)",
+            "a container's `locked`",
+            w.attr(Block, "locked").unwrap_or(Sink::Whole),
+        ),
+        row(
+            "a block's other settings (`loot`)",
             w.attr(Block, "loot").unwrap_or(Sink::Whole),
         ),
         row(

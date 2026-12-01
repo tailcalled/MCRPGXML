@@ -865,7 +865,7 @@ impl<'a> Compiler<'a> {
         for o in objs {
             load.cmd(cmd::objective_add(&o));
         }
-        let retry = names.id(super::reactive::RETRY);
+        let retry = super::reactive::retry_arm(&names);
         for t in self.sink_targets.clone() {
             let want = self.t_hold(&t, "rwant");
             let shown = self.t_hold(&t, "rshown");
@@ -928,10 +928,7 @@ impl<'a> Compiler<'a> {
             let wait = |f: &mut Function| {
                 f.comment("Not loaded yet: try again later.");
                 f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-                f.cmd(cmd::schedule_replace(
-                    &retry.to_string(),
-                    super::reactive::RETRY_TICKS,
-                ));
+                f.cmd(cmd::call(&retry.to_string()));
                 f.cmd(cmd::return_value(0));
             };
             let loaded: Vec<String> = t.anchors.iter().map(|a| cmd::if_loaded(*a)).collect();
@@ -1405,7 +1402,7 @@ pub fn sign_functions(
     at: &BTreeMap<Path, BlockPos>,
 ) -> Vec<(crate::datapack::ResourceId, Function)> {
     let mut out = Vec::new();
-    let retry = names.id(super::reactive::RETRY);
+    let retry = super::reactive::retry_arm(names);
     for s in signs {
         let Some(&pos) = at.get(&s.path) else {
             continue;
@@ -1430,10 +1427,7 @@ pub fn sign_functions(
         ));
         f.comment("Not loaded yet: try again later.");
         f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-        f.cmd(cmd::schedule_replace(
-            &retry.to_string(),
-            super::reactive::RETRY_TICKS,
-        ));
+        f.cmd(cmd::call(&retry.to_string()));
         f.cmd(cmd::return_value(0));
         out.push((names.id(&format!("{tp}.rapply")), f));
 

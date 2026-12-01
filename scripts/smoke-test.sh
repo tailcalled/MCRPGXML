@@ -17,7 +17,8 @@
 #                  'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1'
 # In --run and --expect, `{chest}` is the first container's position from the build report
 # (never a hardcoded coordinate), e.g. 'if items block {chest} container.* minecraft:emerald',
-# and `{box:ID}` the box of the element with `id="ID"`, e.g. 'if entity @e[{box:pips_house}]'.
+# and `{box:ID}` the box of the element with `id="ID"`, e.g. 'if entity @e[{box:pips_house}]',
+# and `{pos:ID}` its low corner as a block position, e.g. 'if data block {pos:oswins_chest} lock'.
 # `{sign}` is the first sign that follows the state (a building's re-applied `sign`).
 # `{swap:SUFFIX}` is the first block a reactive unit (path ending in SUFFIX) changes, and
 # `{swap:SUFFIX:R}` that block in its look R, e.g. 'if block {swap:lamp_post} {swap:lamp_post:1}',
@@ -110,6 +111,13 @@ at_chest() {
         local id="${BASH_REMATCH[1]}" var="BOX_${BASH_REMATCH[1]}"
         [[ -n "${!var:-}" ]] || fail "{box:$id} used, but the build report has no element with id=\"$id\""
         t="${t//\{box:$id\}/${!var}}"
+    done
+    # `{pos:ID}`: the low corner of that box as a block position (`x y z`), e.g. a container's.
+    while [[ "$t" =~ \{pos:([A-Za-z0-9_]+)\} ]]; do
+        local id="${BASH_REMATCH[1]}" var="BOX_${BASH_REMATCH[1]}"
+        [[ -n "${!var:-}" ]] || fail "{pos:$id} used, but the build report has no element with id=\"$id\""
+        [[ "${!var}" =~ ^x=(-?[0-9]+),y=(-?[0-9]+),z=(-?[0-9]+), ]] || fail "{pos:$id}: can't read ${!var}"
+        t="${t//\{pos:$id\}/${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}}"
     done
     # `{swap:SUFFIX}`: the first block the reactive unit whose path ends in SUFFIX changes;
     # `{swap:SUFFIX:R}`: that block in the unit's look R (0 is the first variant's).

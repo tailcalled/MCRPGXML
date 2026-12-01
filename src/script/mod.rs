@@ -39,6 +39,7 @@ mod events;
 mod frames;
 pub mod held;
 mod ir;
+mod locks;
 mod lower;
 pub mod names;
 mod pickup;
@@ -67,6 +68,9 @@ mod tests;
 mod text;
 #[cfg(test)]
 mod text_tests;
+#[cfg(test)]
+mod timer_tests;
+pub mod timers;
 mod tree;
 mod when;
 #[cfg(test)]
@@ -348,6 +352,14 @@ pub struct Compiler<'a> {
     /// Per switch: its cases' conditions as IR (`None` for an `else`), or `None` when the
     /// runtime can't watch them (an error was reported).
     pub switch_conds: Vec<Option<Vec<Option<ir::Ir>>>>,
+    /// Reactive `{% if %}`s inside elements scripts spawn (`spawn_near`), by path: each
+    /// case's condition. Their mobs go when the case they were made under stops holding
+    /// ([`spawners`]).
+    pub spawned_switches: BTreeMap<Path, Vec<Option<ir::Ir>>>,
+    /// Containers whose lock changes at runtime, with their block ([`locks`]).
+    pub locks: BTreeMap<Path, crate::world::BlockPos>,
+    /// Containers with a reactive `locked`: its condition.
+    pub lock_watch: Vec<(Path, ir::Ir)>,
     /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
     /// when the runtime can't watch them (an error was reported).
     pub build_conds: Vec<Option<Vec<ir::Ir>>>,
@@ -383,6 +395,8 @@ pub struct Compiler<'a> {
     pub sink_targets: Vec<sinks::Target>,
     /// Lines `sys/reactive/retry` runs for them (each pending target again).
     pub sink_retry: Vec<String>,
+    /// Periodic jobs, placed and emitted at the end ([`timers`]).
+    pub timer_jobs: Vec<timers::Job>,
     /// Entity elements with re-applied values, each field group's writer (each new entity of
     /// one is written at once).
     pub reapplied: BTreeMap<Path, Vec<sinks::EntityGroup>>,
@@ -449,6 +463,9 @@ impl<'a> Compiler<'a> {
             when_list: Vec::new(),
             switches,
             switch_conds: Vec::new(),
+            spawned_switches: BTreeMap::new(),
+            locks: BTreeMap::new(),
+            lock_watch: Vec::new(),
             build_conds: Vec::new(),
             polled_switches: Vec::new(),
             self_clicks: BTreeMap::new(),
@@ -467,6 +484,7 @@ impl<'a> Compiler<'a> {
             bags,
             sink_targets: Vec::new(),
             sink_retry: Vec::new(),
+            timer_jobs: Vec::new(),
             reapplied: BTreeMap::new(),
             signs: Vec::new(),
             loot_tables: BTreeMap::new(),
@@ -483,6 +501,8 @@ impl<'a> Compiler<'a> {
         // What reactive `{% if %}`s and `when` blocks read: assignments call
         // their updates and checks, so these come before anything assigning is compiled.
         self.reactive_watch();
+        self.spawned_watch();
+        self.locks_watch();
         self.sinks_watch();
         self.whens();
         self.states();
@@ -505,11 +525,14 @@ impl<'a> Compiler<'a> {
             self.debug_book(&title, &areas);
         }
         self.spawners();
+        self.spawned_sweeps();
         self.entity_runtime();
         while let Some(k) = self.queue.pop_front() {
             self.compile_unit(&k);
         }
         self.frames();
+        self.lock_runtime();
+        self.timers();
     }
 
     fn finish(mut self) -> Script {

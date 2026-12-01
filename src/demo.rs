@@ -175,6 +175,7 @@ pub fn build(seed: u64) -> Result<(World, LevelSettings, Datapack, DemoLayout), 
         BlockEntity::Container {
             items: vec![(13, item)],
             custom_name: Some("Demo Chest".into()),
+            locked: false,
         },
     )?;
 
