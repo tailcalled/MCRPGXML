@@ -499,6 +499,41 @@ component c() { <area><lamp_colum/></area> }"#,
 }
 
 #[test]
+fn near_miss_that_fits_the_near_component_is_a_typo() {
+    // Everything written on `<hil>` fits `<hill>`: a typo (STRUCTURES.md open question 2).
+    one_error(
+        r#"component c() -> Area { <area><hil rise={10}/></area> }"#,
+        &["unknown component `<hil>`", "did you mean `<hill>`?"],
+    );
+    // A bare tag fits anything with optional params.
+    one_error(
+        r#"component c() -> Area { <area><hil/></area> }"#,
+        &["unknown component `<hil>`", "did you mean `<hill>`?"],
+    );
+}
+
+#[test]
+fn near_miss_that_doesnt_fit_is_a_placeholder_with_a_suggestion() {
+    // `hill` has no `pillars`: `<hall>` is a new name, not a typo.
+    let c =
+        no_errors(r#"component c() -> Area { <area><hall size={21x15} pillars={2x3}/></area> }"#);
+    assert_eq!(placeholder_names(&c), vec!["component <hall>"]);
+    let w = c.program.render_diagnostics();
+    assert!(w.contains("did you mean `<hill>`?"), "{w}");
+    // Children `<lamp_column>` can't take (it has no `children` param) make it a new name too.
+    let c = check_files(&[
+        (
+            "main.rml",
+            r#"import "lib.rml";
+component c() { <area><lamp_colum><lamp_oil/></lamp_colum></area> }"#,
+        ),
+        ("lib.rml", LIB),
+    ]);
+    assert!(errors(&c).is_empty(), "{}", errors(&c).join("\n"));
+    assert_eq!(placeholder_names(&c), vec!["component <lamp_colum>"]);
+}
+
+#[test]
 fn undefined_standard_component_is_one_warning() {
     let c = no_errors(r#"component c() { <area><grove trees={3}/><grove/></area> }"#);
     assert_eq!(placeholder_names(&c), vec!["component <grove>"]);

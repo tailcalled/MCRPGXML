@@ -31,6 +31,7 @@ use crate::datapack::{Function, ResourceId};
 use crate::expand::value::{Read, Residual, Value};
 use crate::expand::{Kind, Path};
 use crate::swaps::Swap;
+use crate::switches::Dim;
 use crate::version::commands as cmd;
 use crate::version::structure as st;
 
@@ -138,7 +139,56 @@ impl<'a> Compiler<'a> {
     /// Whether switch `i` has anything the runtime changes (an entity, blocks, or a click box
     /// on one of them).
     pub(super) fn switch_live(&self, i: usize) -> bool {
-        !self.switches.list[i].anchors.is_empty() || self.switches.has_blocks(i)
+        !self.switches.list[i].anchors.is_empty()
+            || self.switches.has_blocks(i)
+            || self.switches.outer_of(Dim::Switch(i)).is_some()
+    }
+
+    fn nested_build_update(&self, b: usize) -> ResourceId {
+        let p = names::fn_path(&self.switches.nested_builds[b].build.path);
+        self.names.id(&format!("{p}.update"))
+    }
+
+    /// `<outer>.bupdate`: the variant of outer switch `i`'s blocks, from its case and each
+    /// dimension's (`#want` of each), into `#bwant`; placed if it differs from `#blocks`.
+    fn combined_update(&mut self, i: usize) {
+        let names = self.names.clone();
+        let sw = &self.switches.list[i];
+        let sp = self.switch_path(i);
+        let want = names.progress(&sw.inst.path, "want");
+        let bwant = names.progress(&sw.inst.path, "bwant");
+        let blocks = names.progress(&sw.inst.path, "blocks");
+        let (_, weights, _) = self.switches.unit_shape(i);
+        let mut f = Function::new();
+        f.comment(
+            "Reactive blocks of nested `{% if %}`s and builds: the variant is this switch's case plus each nested one's value times its weight.",
+        );
+        f.cmd(cmd::score_op(
+            &bwant.name,
+            &bwant.obj,
+            "=",
+            &want.name,
+            &want.obj,
+        ));
+        for (d, w) in weights {
+            let path = match d {
+                Dim::Switch(j) => self.switches.list[j].inst.path.clone(),
+                Dim::Build(b) => self.switches.nested_builds[b].build.path.clone(),
+            };
+            let dw = names.progress(&path, "want");
+            for k in 1..self.switches.radix(d) {
+                f.cmd(cmd::when(
+                    &cmd::matches(&dw.name, &dw.obj, &k.to_string()),
+                    &cmd::score_add(&bwant.name, &bwant.obj, (k * w) as i32),
+                ));
+            }
+        }
+        f.cmd(cmd::when(
+            &cmd::not_compare(&bwant.name, &bwant.obj, "=", &blocks.name, &blocks.obj),
+            &cmd::call(&names.id(&format!("{sp}.place")).to_string()),
+        ));
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(names.id(&format!("{sp}.bupdate")), f);
     }
 
     /// Lowers every live switch's conditions and every reactive build's reads, and registers
@@ -210,6 +260,38 @@ impl<'a> Compiler<'a> {
             }
             self.build_conds.push(Some(conds));
         }
+        for b in 0..self.switches.nested_builds.len() {
+            let nb = &self.switches.nested_builds[b];
+            if self.switches.outer_of(Dim::Build(b)).is_none() {
+                self.nested_build_conds.push(None);
+                continue;
+            }
+            let reads = nb.build.reads.clone();
+            let span = nb.build.inst.span;
+            let lowered: Result<Vec<_>, _> = reads
+                .iter()
+                .map(|r| {
+                    read_value(r)
+                        .ok_or_else(|| super::Unsup::new(span, r.to_string()))
+                        .and_then(|v| self.value_ir(&v, Num::Bool, span))
+                })
+                .collect();
+            let conds = match lowered {
+                Ok(c) => c,
+                Err(u) => {
+                    self.unwatchable(span, &u);
+                    self.nested_build_conds.push(None);
+                    continue;
+                }
+            };
+            let update = self.nested_build_update(b);
+            let irs: Vec<&super::ir::Ir> = conds.iter().collect();
+            if !self.watch(&update, &irs, span) {
+                self.nested_build_conds.push(None);
+                continue;
+            }
+            self.nested_build_conds.push(Some(conds));
+        }
     }
 
     /// The update and apply functions of every live switch and reactive build, the retry
@@ -234,6 +316,8 @@ impl<'a> Compiler<'a> {
         let mut retry_f = Function::new();
         // Its lines (the timer's comment is `retry_what`).
         let mut load = Function::new();
+        // The values of nested switches and builds, set before any update reads them.
+        let mut dim_inits: Vec<String> = Vec::new();
         for i in 0..self.switches.list.len() {
             let Some(conds) = self.switch_conds[i].clone() else {
                 continue;
@@ -289,11 +373,19 @@ impl<'a> Compiler<'a> {
                     }
                 }
             }
-            if let Some(b) = &blocks {
+            let nested = self.switches.dims.contains_key(&i);
+            if nested {
+                f.cmd(cmd::call(&names.id(&format!("{sp}.bupdate")).to_string()));
+            } else if let Some(b) = &blocks {
                 f.cmd(cmd::when(
                     &cmd::not_compare(&want.name, &want.obj, "=", &b.blocks.name, &b.blocks.obj),
                     &cmd::call(&names.id(&format!("{sp}.place")).to_string()),
                 ));
+            }
+            // A switch inside another: the outer unit's blocks follow its case too.
+            if let Some(o) = self.switches.outer_of(Dim::Switch(i)) {
+                let op = self.switch_path(o);
+                f.cmd(cmd::call(&names.id(&format!("{op}.bupdate")).to_string()));
             }
             if entities {
                 f.cmd(cmd::when(
@@ -367,10 +459,26 @@ impl<'a> Compiler<'a> {
             if entities {
                 load.cmd(cmd::score_init(&shown.name, &shown.obj, init));
             }
+            // A dimension of an outer unit starts at its initial value, so the outer unit's
+            // first update (before this one's) sees it.
+            if self.switches.outer_of(Dim::Switch(i)).is_some() {
+                dim_inits.push(cmd::score_init(&want.name, &want.obj, init));
+            }
             if let Some(b) = &blocks {
                 let after = self.sink_block_resets(i);
-                self.block_stand_ins(&sp, b, &mut retry_f, &after);
-                load.cmd(cmd::score_init(&b.blocks.name, &b.blocks.obj, init));
+                if nested {
+                    let (_, _, cinit) = self.switches.unit_shape(i);
+                    let cb = BlockScores {
+                        want: names.progress(&sw.inst.path, "bwant"),
+                        ..block_scores(&names, &sw.inst.path)
+                    };
+                    self.combined_update(i);
+                    self.block_stand_ins(&sp, &cb, &mut retry_f, &after);
+                    load.cmd(cmd::score_init(&b.blocks.name, &b.blocks.obj, cinit as i32));
+                } else {
+                    self.block_stand_ins(&sp, b, &mut retry_f, &after);
+                    load.cmd(cmd::score_init(&b.blocks.name, &b.blocks.obj, init));
+                }
             }
             load.cmd(cmd::call(&self.switch_update(i).to_string()));
         }
@@ -423,6 +531,57 @@ impl<'a> Compiler<'a> {
                 b.initial as i32,
             ));
             load.cmd(cmd::call(&self.build_update(j).to_string()));
+        }
+        for b in 0..self.switches.nested_builds.len() {
+            let Some(conds) = self.nested_build_conds[b].clone() else {
+                continue;
+            };
+            let Some(o) = self.switches.outer_of(Dim::Build(b)) else {
+                continue;
+            };
+            let nb = &self.switches.nested_builds[b];
+            let bp = names::fn_path(&nb.build.path);
+            let want = names.progress(&nb.build.path, "want");
+            let init = nb.build.initial as i32;
+            let loc = self.loc(nb.build.inst.span);
+            let mut f = Function::new();
+            f.comment(&format!(
+                "Reactive build in a reactive `{{% if %}}` ({loc}): which variant (bit i: read i); the outer `{{% if %}}`'s blocks show it."
+            ));
+            f.cmd(cmd::score_set(&want.name, &want.obj, 0));
+            let mut em = Emitter::new(&names).calling(&bp, conds.iter());
+            for (k, c) in conds.iter().enumerate() {
+                let add = cmd::score_add(&want.name, &want.obj, 1 << k);
+                match c.as_const() {
+                    Some(1..) => {
+                        f.cmd(add);
+                    }
+                    Some(_) => {}
+                    None => {
+                        let cond = em.cond(&mut f, c);
+                        f.cmd(cmd::when(&cond, &add));
+                    }
+                }
+            }
+            let op = self.switch_path(o);
+            f.cmd(cmd::return_run(&cmd::call(
+                &names.id(&format!("{op}.bupdate")).to_string(),
+            )));
+            self.emit_fn(self.nested_build_update(b), f);
+            if load.is_empty() {
+                load.comment("Reactive `{% if %}`s and builds: the case or variant shown (set on first load only), then any change.");
+            }
+            dim_inits.push(cmd::score_init(&want.name, &want.obj, init));
+            load.cmd(cmd::call(&self.nested_build_update(b).to_string()));
+        }
+        if !dim_inits.is_empty() {
+            let mut pre = Function::new();
+            pre.comment("Nested reactive `{% if %}`s and builds start at their initial values.");
+            for l in dim_inits {
+                pre.cmd(l);
+            }
+            pre.extend(&load);
+            load = pre;
         }
         if load.is_empty() && self.sink_retry.is_empty() {
             return;
@@ -597,6 +756,24 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
         let pieces = s.pieces();
         let obj = &b.blocks.obj;
         let chunk_id = names.id(&format!("{unit}.chunk"));
+        // Several variants looking alike (a nested `{% if %}` whose case isn't shown): markers
+        // and pieces go by the look (`#look`, the result) instead of the variant, so a change
+        // between such variants places nothing.
+        let mut seen = std::collections::BTreeSet::new();
+        let shared = !s.result_of.iter().all(|r| seen.insert(*r));
+        let (key, marker_init, choices): (names::Holder, usize, Vec<(usize, usize)>) = if shared {
+            (
+                names.progress(&s.path, "look"),
+                s.result_of[s.initial],
+                (0..s.results.len()).map(|r| (r, r)).collect(),
+            )
+        } else {
+            (
+                b.blocks.clone(),
+                s.initial,
+                (0..s.variants).map(|v| (v, s.result_of[v])).collect(),
+            )
+        };
 
         let mut f = Function::new();
         f.comment(&format!(
@@ -604,6 +781,15 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
             s.positions.len(),
             pieces.len()
         ));
+        if shared {
+            f.comment("The look of the variant in #blocks.");
+            for (v, r) in s.result_of.iter().enumerate() {
+                f.cmd(cmd::when(
+                    &cmd::matches(&b.blocks.name, obj, &v.to_string()),
+                    &cmd::score_set(&key.name, obj, *r as i32),
+                ));
+            }
+        }
         f.cmd(cmd::score_set(&b.left.name, obj, pieces.len() as i32));
         f.cmd(cmd::when(
             &cmd::as_each(&format!("@e[type=minecraft:marker,tag={tag}]")),
@@ -631,9 +817,9 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
         f.comment("As a marker of a chunk this unit changes (a marker seen for the first time shows the initial variant).");
         f.cmd(cmd::when(
             &cmd::unset("@s", obj),
-            &cmd::score_set("@s", obj, s.initial as i32),
+            &cmd::score_set("@s", obj, marker_init as i32),
         ));
-        let same = cmd::compare("@s", obj, "=", &b.blocks.name, obj);
+        let same = cmd::compare("@s", obj, "=", &key.name, obj);
         f.cmd(cmd::when(&same, &cmd::score_add(&b.left.name, obj, -1)));
         f.cmd(cmd::when(&same, &cmd::return_value(1)));
         for piece in &pieces {
@@ -673,11 +859,10 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
                 f.comment("Every chunk the template reaches is loaded.");
             }
             let mut looks_done = Vec::new();
-            for v in 0..s.variants {
-                let r = s.result_of[v];
+            for &(v, r) in &choices {
                 let id = template_id(names, s, r, piece);
                 let place = st::place_template(&id.to_string(), piece.min);
-                let is_v = cmd::matches(&b.blocks.name, obj, &v.to_string());
+                let is_v = cmd::matches(&key.name, obj, &v.to_string());
                 // Dry blocks the template's waterlogging may fill: set again, exactly.
                 let dry: Vec<usize> = piece
                     .cells
@@ -707,7 +892,7 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
                 }
                 out.push((look_id, g));
             }
-            f.cmd(cmd::score_op("@s", obj, "=", &b.blocks.name, obj));
+            f.cmd(cmd::score_op("@s", obj, "=", &key.name, obj));
             f.cmd(cmd::score_add(&b.left.name, obj, -1));
             f.cmd(cmd::return_value(1));
             let id = if loaded.is_empty() {

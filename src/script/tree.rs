@@ -269,6 +269,21 @@ impl<'t> Tree<'t> {
         self.spawn
     }
 
+    /// A room's id (docs/SCRIPT.md, "Room ids"): 1 + its index among the map's rooms in
+    /// tree order; `None` if `p` isn't a room with a box.
+    pub fn room_id(&self, p: &Path) -> Option<i32> {
+        let n = self.nodes.get(p)?;
+        if n.kind != Kind::Native("room".into()) || !self.boxes.contains_key(p) {
+            return None;
+        }
+        let i = self
+            .nodes
+            .range(..p.clone())
+            .filter(|(q, n)| n.kind == Kind::Native("room".into()) && self.boxes.contains_key(q))
+            .count();
+        Some(i as i32 + 1)
+    }
+
     /// The rooms (native `<room>`s with a box) at or under `p`, in tree order.
     pub fn rooms_under(&self, p: &Path) -> Vec<Path> {
         self.nodes
@@ -277,6 +292,19 @@ impl<'t> Tree<'t> {
             .filter(|(q, n)| n.kind == Kind::Native("room".into()) && self.boxes.contains_key(q))
             .map(|(q, _)| q.clone())
             .collect()
+    }
+
+    /// The path of the shell of the building a node is in (or is).
+    pub fn shell_path(&self, p: &Path) -> Option<Path> {
+        let mut cur = Some(p.clone());
+        while let Some(c) = cur {
+            let sh = c.child("shell");
+            if self.shells.contains_key(&sh) {
+                return Some(sh);
+            }
+            cur = self.parent.get(&c).cloned();
+        }
+        None
     }
 
     /// The shell of the building a node is in (or is): its plan, placement and floor 0's

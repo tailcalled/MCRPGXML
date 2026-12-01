@@ -121,7 +121,7 @@ component foreman_office() {
     <chamber ref="office" size={11x9} height={5} style={abandoned} on:enter={ambush}>
         <desk at="wall"/>
         {% for i in 0..2 %}<bookshelf at="wall"/>{% endfor %}
-        <foreman ref="foreman" at="center" on:defeated={office.unlock_doors}/>
+        <foreman ref="foreman" at="center"/>
     </chamber>
 
     state sprung: bool = false;
@@ -129,7 +129,8 @@ component foreman_office() {
     fn ambush() {
         if sprung { return; }
         sprung = true;
-        office.lock_doors();
+        // The office isn't locked (`office.lock_doors()`): in multiplayer a lock would shut
+        // out players still on their way in.
         foreman.wake();
     }
 }

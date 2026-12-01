@@ -20,6 +20,7 @@
 # and `{box:ID}` the box of the element with `id="ID"`, e.g. 'if entity @e[{box:pips_house}]',
 # and `{pos:ID}` its low corner as a block position, e.g. 'if data block {pos:oswins_chest} lock'.
 # `{sign}` is the first sign that follows the state (a building's re-applied `sign`).
+# `{door}` is the first doorway a script locks (`lock_doors()`) and `{doorstate}` its door as built.
 # `{swap:SUFFIX}` is the first block a reactive unit (path ending in SUFFIX) changes, and
 # `{swap:SUFFIX:R}` that block in its look R, e.g. 'if block {swap:lamp_post} {swap:lamp_post:1}',
 # and `{swaplook:SUFFIX:R}` a condition that every block the unit changes shows look R (block
@@ -93,6 +94,10 @@ at_chest() {
     # `{sign}`: the first sign that follows the state (a building's `sign` re-applied).
     if [[ "$t" == *"{sign}"* && -z "${SIGN:-}" ]]; then fail "{sign} used, but the map has no sign that follows the state"; fi
     t="${t//\{sign\}/${SIGN:-}}"
+    # `{door}`: the first doorway a script locks; `{doorstate}`: its door as built (lower half).
+    if [[ ( "$t" == *"{door}"* || "$t" == *"{doorstate}"* ) && -z "${DOOR:-}" ]]; then fail "{door} used, but no script locks a doorway"; fi
+    t="${t//\{door\}/${DOOR:-}}"
+    t="${t//\{doorstate\}/${DOOR_STATE:-}}"
     # `{debug:LABEL}`, `{debugat:LABEL}`: a line of the debug book (`--debug`): its function, and
     # where its teleport goes.
     while [[ "$t" =~ \{debug(at)?:([^}]+)\} ]]; do

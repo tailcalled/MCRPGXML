@@ -153,7 +153,7 @@ impl<'a> Checker<'a> {
         if !visiting.insert(c) {
             return Ty::Unknown; // a cycle; reported where it is placed
         }
-        let k = match self.resolve_tag(file, &root.name, None, false) {
+        let k = match self.resolve_tag(file, &root.name, None, false, Some(root)) {
             TagTarget::Component(d) => self.kind_of(d, visiting),
             TagTarget::Native(n) => {
                 if self.is_transparent(n) || self.is_landform(n) {
@@ -197,6 +197,7 @@ impl<'a> Checker<'a> {
         tag: &ast::TagName,
         expected: Option<&Ty>,
         report: bool,
+        el: Option<&ast::Element>,
     ) -> TagTarget {
         let parts = &tag.path.parts;
         // `item:x`, `block:x`, `entity:x`
@@ -366,23 +367,85 @@ impl<'a> Checker<'a> {
                 .filter(|c| c.origin == Origin::Native)
                 .map(|c| c.name.clone()),
         );
-        if let Some(near) = suggest::nearest(name, cands.iter().map(String::as_str)) {
-            if report {
-                self.error(
-                    Diagnostic::error(tag.span, format!("unknown component `<{name}>`"))
-                        .note(format!("did you mean `<{near}>`?")),
-                );
+        // A near-miss is a typo only if everything written on the element fits the near
+        // component (`<hil rise={10}/>`); otherwise it's a new name (`<hall pillars={2x3}>`:
+        // `hill` has no `pillars`), a placeholder that still suggests the near one.
+        let near = suggest::nearest(name, cands.iter().map(String::as_str)).map(str::to_string);
+        if let Some(near) = &near {
+            let fits = match (el, self.comp_named(file, near)) {
+                (Some(el), Some(c)) => self.written_fits(file, el, c),
+                _ => true,
+            };
+            if fits {
+                if report {
+                    self.error(
+                        Diagnostic::error(tag.span, format!("unknown component `<{name}>`"))
+                            .note(format!("did you mean `<{near}>`?"))
+                            .note(format!(
+                                "taken as a typo because everything written on it fits `<{near}>`; a new component this close in spelling must be defined first"
+                            )),
+                    );
+                }
+                return TagTarget::Error;
             }
-            return TagTarget::Error;
         }
         if report {
-            self.placeholder(
-                format!("component `{name}`"),
-                tag.span,
-                format!("component `<{name}>`"),
-            );
+            let key = format!("component `{name}`");
+            let first = !self.placeholders.contains_key(&key);
+            self.placeholder(key, tag.span, format!("component `<{name}>`"));
+            if let (true, Some(n)) = (first, &near) {
+                let d = self.diags.last_mut().expect("just pushed");
+                d.notes.push(format!(
+                    "did you mean `<{n}>`? not taken as a typo: what is written on it doesn't fit `<{n}>`"
+                ));
+            }
         }
         TagTarget::Placeholder(name.to_string())
+    }
+
+    /// The component `name` names from `file` (a visible user component or a native).
+    fn comp_named(&self, file: FileId, name: &str) -> Option<CompId> {
+        match self.lookup_decl(file, name, |d| matches!(d, DeclRef::Comp(_))) {
+            Ok(Some(DeclRef::Comp(c))) => Some(c),
+            _ => self.env.native_comp(name),
+        }
+    }
+
+    /// Whether everything written on `el` fits component `c`: each attribute is one of its
+    /// params (or anything, if it forwards `..rest`), a placement, a fixed attribute or a
+    /// declared property; `slot="x"` children name its params; other children need its
+    /// `children` param. Event handlers (`on:`) fit anything.
+    fn written_fits(&self, file: FileId, el: &ast::Element, c: CompId) -> bool {
+        let comp = self.env.comp(c);
+        let props = self.visible_names(file, |d| matches!(d, DeclRef::Prop(_)));
+        let attrs_fit = el.attrs.iter().all(|a| {
+            if a.name.prefix.is_some() {
+                return true;
+            }
+            let n = a.name.text();
+            comp.rest.is_some()
+                || comp.param(&n).is_some()
+                || self.env.placements.contains_key(&n)
+                || FIXED_ATTRS.contains(&n.as_str())
+                || props.contains(&n)
+        });
+        let takes_children = comp.param("children").is_some();
+        let children_fit = el.children.iter().all(|ch| match ch {
+            Node::Text(t) => t.as_plain().is_some_and(|s| s.trim().is_empty()) || takes_children,
+            Node::Element(e) => {
+                match e
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.prefix.is_none() && a.name.text() == "slot")
+                    .and_then(plain_attr)
+                {
+                    Some(slot) => comp.param(&slot).is_some(),
+                    None => takes_children,
+                }
+            }
+            _ => takes_children,
+        });
+        attrs_fit && children_fit
     }
 
     fn own_comp_names(&self, file: FileId) -> Vec<String> {
@@ -547,7 +610,7 @@ impl<'a> Checker<'a> {
     ) -> Ty {
         let r = ElementRef { file, node: el.id };
         self.elements.insert(r, el);
-        let target = self.resolve_tag(file, &el.name, expected, true);
+        let target = self.resolve_tag(file, &el.name, expected, true, Some(el));
         let ty = self.target_type(&target, expected, r);
         self.tab(file).elements.insert(
             el.id,

@@ -1419,3 +1419,80 @@ component m() {
         assert!(f.lines().iter().all(|l| !l.contains("debug")), "{id}");
     }
 }
+
+#[test]
+fn particle_rings_discs_and_waves() {
+    // docs/SCRIPT.md, "Particles": a ring is one command per point; a wave's later steps are
+    // scheduled functions, and the handler goes on at once.
+    let c = build(&map(
+        "state after: int = 0;
+    fn go() {
+        particles(here, \"end_rod\", count: 100, ring: 12);
+        particles(here, \"glow\", count: 40, spread: 0.5, disc: 4);
+        particles(here, \"end_rod\", count: 80, ring: 8, wave: 8t);
+        after = 1;
+    }",
+        "",
+    ));
+    let go: Vec<String> = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.to_string() == "m:m/go")
+        .map(|(_, f)| f.lines().to_vec())
+        .expect("go");
+    let rings = go
+        .iter()
+        .filter(|l| l.starts_with("particle minecraft:end_rod") && l.ends_with(" 0 0 0 0 2"))
+        .count();
+    assert_eq!(rings, 50, "{go:#?}"); // 2π·12/1.5 points, 2 each
+    assert!(
+        go.iter()
+            .any(|l| l.starts_with("particle minecraft:glow") && l.contains(" 0.75 0.5 0.75 0 ")),
+        "{go:#?}"
+    );
+    // The wave: steps of 2 ticks, the first now, three scheduled.
+    let scheduled: Vec<&String> = go
+        .iter()
+        .filter(|l| l.starts_with("schedule function"))
+        .collect();
+    assert_eq!(scheduled.len(), 3, "{scheduled:?}");
+    assert!(scheduled.iter().all(|l| l.ends_with("t append")));
+    assert!(scheduled[2].ends_with(" 8t append"), "{scheduled:?}");
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    assert_eq!(st(&s, "after"), Some(1));
+    s.run_ticks(10);
+    assert!(s.scheduled.is_empty());
+}
+
+#[test]
+fn particle_shape_errors() {
+    for (call, want) in [
+        (
+            "particles(here, \"glow\", ring: 3, disc: 3);",
+            "both `ring:` and `disc:`",
+        ),
+        (
+            "particles(here, \"glow\", wave: 1s);",
+            "`wave:` without `ring:` or `disc:`",
+        ),
+        ("particles(here, \"glow\", ring: 0);", "a radius of 0"),
+    ] {
+        let src = map(&format!("fn go() {{ {call} }}"), "");
+        let checked = check_str(&src);
+        assert_eq!(
+            checked.errors(),
+            0,
+            "{}",
+            checked.program.render_diagnostics()
+        );
+        let errs = match compile(&checked, 0) {
+            Ok(_) => panic!("{call} should fail"),
+            Err(d) => d
+                .iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>(),
+        };
+        assert!(errs.contains(want), "{call}: {errs}");
+    }
+}

@@ -9,24 +9,13 @@ it came from. Remove items when they're done (the commit message says so).
   in a handler compiles to `setblock` in the element's own frame, through its placed position and
   turn (and the version layer). A reactive attribute on something that can't react yet gets a
   hint to update it with `box.set` from a handler. The escape hatch for unbounded runtime inputs.
-- **`lock_doors()`/`unlock_doors()`** (user, 2026-12-01): a room with a doorway that has no door
-  is a compile error for `lock_doors()` (never place a door the author didn't ask for). Needs the
-  door blocks after realize (a post-realize step). In the Lamplighter, reconsider using it at all:
-  in multiplayer players can be locked out, and the lighthouse's lamp room is entered by stairs.
-- `lock_doors()`/`unlock_doors()` (rooms, floors, buildings): the door cells are in the plan
-  (`Plan::floors[].doors`), but the block there (a wooden door's facing, hinge and halves, or an
-  open doorway) is decided by realize after the scripts compile, so the lock needs a
-  post-realize step like `sinks::sign_functions` (in `compile.rs`), and a design for a doorway
-  without a door (an iron door put in? bars? a barrier?). Also `cutscene`, fades.
+- `cutscene`, fades (`party.fade_out/in`): not compiled yet (a warning).
 
 - **Looted containers** (`<block loot>` warns at each use and the param audit allows it until
   then, `check::not_yet::NOT_YET`): `loot="marsh_trinkets"` needs a design first: loot the map
   defines (a loot table per name) or a vanilla table id.
 
 ## Checker + script compiler
-- Text markup in item names, lore, signs, books and `choose` option labels (only chat, titles
-  and the action bar style it now; elsewhere tags show as written). Item names are text
-  components already, so this is the version layer writing the same styled parts there.
 - Compile-time inspection of a child element (its tag, its placement attributes) so a library
   can check its children itself: the `share` rule for std's `<reward>` is still the checker's
   (CHECKER.md, "`share` is required").
@@ -35,16 +24,12 @@ it came from. Remove items when they're done (the commit message says so).
 - **Lighthouse stairs** (user, 2026-12-01): the newel spiral works but passes right by every room;
   a lighthouse's stair should wind up along the inside of the outer wall, rooms off it (a wall
   spiral). Keep the newel spiral for small towers; choose by size or let a tower say which.
-- **`hall` vs `hill` near-miss rule accepted** (user, 2026-12-01; STRUCTURES.md open question 2):
-  an unknown tag close in spelling to a known component is an error only if everything written
-  on it fits that component; otherwise a placeholder warning that still says "did you mean".
 - **A true jetty** (nice to have, user): an overhanging upper storey as a shell look
   (`<floor jetty>`, STRUCTURES.md open question 3).
 - From structures v5: the climb side of a spiral is open to the room below (a drop of up to a
   story); radius-4 towers with two rooms a floor still climb by ladders; dormers are one size
   and only on gable/steep slopes (not hips); a true jetty needs a shell look (STRUCTURES.md
-  open question 3); the `hall`/`hill` near-miss rule has a proposal awaiting the user
-  (STRUCTURES.md open question 2); gnarled trees may read low and bush-like (user to judge in
+  open question 3); gnarled trees may read low and bush-like (user to judge in
   game).
 - From structures v3's report: `layout="overlay"` only works on builds with `<group layout="room">` markup
   (elsewhere packed in rows, warned); side paths on flat test ground are painted as 3-wide gravel
@@ -175,11 +160,6 @@ it came from. Remove items when they're done (the commit message says so).
   `health`, `party.inside(x)` (region poll), pure functions (dependency sets, purity check),
   `chance(level)` / `a~b` split into a compile-time draw and a runtime comparison; anything else
   an error. Left:
-  - **`party.inside(x)` is an implementer's name** for "is a player in X" (the language had no
-    way to say it): confirm with the user, or pick another (`x.occupied`, `party.any(in: x)`).
-  - A runtime room as a value (`by.room == hall`, a player's current room) isn't representable
-    (a room is an element known when compiled; `x.room` is where it was placed). Needs a
-    runtime element type if wanted; non-player entities' rooms would need a poll.
   - The fields of one of a spawner's many mobs (`.alive`, `.health` of a template), and
     `party.size()` (players joining and leaving: the `join` event and a leave poll would do),
     are errors in reactive values until needed.
@@ -190,16 +170,14 @@ it came from. Remove items when they're done (the commit message says so).
     draw the right case from the start.
   - Needs a client: a real player entering the probe's yard (the smoke server has no player).
 
-- **Room ids** (decided, user 2026-12-01): every `<room>` (an element instance known when the map
-  is compiled) gets a number; a player's current room is a score kept by the region enter/leave
-  events, so `by.room == hall` (and a player's room as a value) compiles to a score comparison.
-  Non-player entities' rooms stay an error until needed. `party.inside(x)` (applied) is confirmed.
 
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:
-  - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,
-    change only with the outermost one (warned); needs variants per combination of switches.
-  - reads that aren't true/false (an `int` state with a few values) don't make build variants.
+  - Done (2026-12-01): nested `{% if %}`s and builds inside an `{% if %}` (docs/SCRIPT.md,
+    "Reactive blocks", "Nested"; at most 64 variants per unit).
+  - **No int variants** (user, 2026-12-01: declared ranges are a can of worms; no inference from
+    assignments): a few states are an enum; a varying number is updated with `box.set` from a
+    handler. A build reading a runtime value it can't vary on is an error (see "Reactive builds").
   - hidden cases (fixed 2026-12-01: they are the main layout's measure, with attachments, and
     settle with the switch): the terrain doesn't dig around a hidden case's building or give a
     hidden case's pieces sites when the switch splits; a village's access paving in a hidden
@@ -239,12 +217,6 @@ it came from. Remove items when they're done (the commit message says so).
   further on (a peddler at the Mirefen's or the Underdelve's shrine; Hesper is a witch, which
   can't trade), or let the later emeralds go. The numbers are in
   `tests/expand_examples.rs` (`lamplighter_economy_adds_up`).
-- **A wave of particles is written out burst by burst** (lamplighter content, 2026-12-01):
-  `particles(at, id, count:, spread:)` takes a constant spread and fills a cube round the
-  spot, so the wayshrine's spreading wave is five bursts of growing spread with waits between.
-  A ring or disc shape (`particles(lamp, "end_rod", ring: 12)`) or a runtime spread would say
-  it directly; `particle` itself has no ring shape, so a ring is many commands (a function per
-  radius) or a spread with `count: 0` per point.
 
 ## Lamplighter example content
 - **A trader beyond Emberwick** (user, 2026-12-01): every trader is in Emberwick, so emeralds

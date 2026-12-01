@@ -137,12 +137,12 @@ component lighthouse(floors: int = 4~5) {
     fn wake_warden() {
         if woken { return; }
         woken = true;
-        lamp_room.lock_doors();   // nobody leaves until the fight is over
+        // No `lamp_room.lock_doors()`: the lamp room is entered by stairs (no doors to lock),
+        // and in multiplayer a lock would shut out players still on their way up.
         warden.wake();
     }
 
     fn warden_down() {
-        lamp_room.unlock_doors();
         emit warden_fallen;
     }
 }

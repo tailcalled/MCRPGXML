@@ -496,17 +496,10 @@ the lighthouse's spirals, cone chimneys, dormers, masonry mix, pentices, render 
    (`Enclosure`: `open`, `palisade`, `fence`, `wall`), since only the layout knows the
    outline. Is an `area` attribute right, or should it be a child (`<palisade/>`) the cluster
    lays on its outline?
-2. **Placeholders that are near-misses of names in the prelude** (`hall` vs `hill`) are errors,
-   now that the landforms are native and visible everywhere: the lamplighter's `hall` had to be
-   defined. Proposal (structures v5, not implemented): decide typo vs new name by **how the tag
-   is used**, not by spelling alone. An unknown tag within the typo distance of a known
-   component is an error only if everything written on it fits that component (each attribute
-   is one of its params, its children fit its slots); otherwise (`<hall size={21x15}
-   pillars={2x3}>`: `hill` has no `pillars`) it is a placeholder warning that keeps the "did
-   you mean `<hill>`?" note. A bare `<hal/>` stays an error. This keeps catching real typos
-   (`<hil rise={10}/>`), needs no list of exceptions, and treats user components and natives
-   alike. (Alternatives: only warn for near-misses of natives, which loses `<chset/>`-style
-   typo errors; or no near-miss errors for names of four letters or fewer, which is arbitrary.)
+2. **Placeholders that are near-misses of names in the prelude** (`hall` vs `hill`): decided
+   (user, 2026-12-01) and implemented: an unknown tag within the typo distance of a known
+   component is an error only if everything written on it fits that component; otherwise a
+   placeholder warning that keeps the "did you mean" note (CHECKER.md, "Leniency").
 3. **A true jetty**: `upper_wall` marks each upper floor's wall runs (the std `pentice` uses
    them), but an upper floor that oversails the one below needs the shell to draw its walls a
    block out: a `<floor jetty>` look (which sides; brackets under it) rather than an

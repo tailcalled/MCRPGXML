@@ -329,3 +329,58 @@ fn party_inside_is_a_group_of_players_in_runtime_code() {
     s.call("m:m/go", Some(0));
     assert_eq!(st(&s, "seen"), Some(1));
 }
+
+#[test]
+fn a_players_room_is_a_score_kept_by_the_region_poll() {
+    // docs/SCRIPT.md, "Room ids": `player.room == hall` and `by.room == hall` are score checks.
+    let c = build(&map(
+        "state here: int = 0;
+    state hit_inside: int = 0;
+    state nowhere: int = 0;
+    fn where() {
+        if player.room == hall { here = 1; } else if player.room == den { here = 2; } else { here = 0; }
+        if player.room == none { nowhere += 1; }
+    }
+    fn hurt(by: Entity?) { if by.room == hall { hit_inside += 1; } }",
+        "<building><floor><room ref=\"hall\"><lever on:use={where}/></room><room ref=\"den\"/></floor></building>
+         <zombie ref=\"boss\" name=\"Boss\" ai={false} on:hurt={hurt}/>",
+        "",
+    ));
+    // Every room has an id (tree order); compared rooms are in the region poll, which sets and
+    // clears the player's `m.room` score.
+    let enter = function(&c, "floor/hall.enter").join("\n");
+    // `den` comes before `hall` in path order: the hall is room 2.
+    assert!(
+        enter.contains("scoreboard players set @s m.room 2"),
+        "{enter}"
+    );
+    let leave = function(&c, "floor/hall.leave").join("\n");
+    assert!(
+        leave.contains("if score @s m.room matches 2 run scoreboard players reset @s m.room"),
+        "{leave}"
+    );
+    let load = function(&c, "m:load").join("\n");
+    assert!(
+        load.contains("scoreboard objectives add m.room dummy"),
+        "{load}"
+    );
+    let mut s = loaded(&c);
+    let hall = "m:m/map/yard/building/floor/hall";
+    let den = "m:m/map/yard/building/floor/den";
+    let lever = "m:m/where";
+    s.call(lever, Some(0));
+    assert_eq!(st(&s, "here"), Some(0));
+    assert_eq!(st(&s, "nowhere"), Some(1));
+    s.call(&format!("{hall}.enter"), Some(0));
+    s.call(lever, Some(0));
+    assert_eq!(st(&s, "here"), Some(1), "{:?}", s.log);
+    // Into the den before the poll notices leaving the hall: the den's id stays.
+    s.call(&format!("{den}.enter"), Some(0));
+    s.call(&format!("{hall}.leave"), Some(0));
+    s.call(lever, Some(0));
+    assert_eq!(st(&s, "here"), Some(2));
+    s.call(&format!("{den}.leave"), Some(0));
+    s.call(lever, Some(0));
+    assert_eq!(st(&s, "here"), Some(0));
+    assert_eq!(st(&s, "nowhere"), Some(2));
+}

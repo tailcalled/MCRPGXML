@@ -332,6 +332,18 @@ pub fn particle(id: &str, at: [f64; 3], delta: f64, speed: f64, count: i32) -> S
     )
 }
 
+/// `count` particles at `at` (three command coordinates, absolute or `~`), spread by `delta`
+/// per axis.
+pub fn particle_at(id: &str, at: &str, delta: [f64; 3], speed: f64, count: i32) -> String {
+    format!(
+        "particle {id} {at} {} {} {} {} {count}",
+        num(delta[0]),
+        num(delta[1]),
+        num(delta[2]),
+        num(speed)
+    )
+}
+
 /// Particles that need options after their id (`dust{color:...}`, `block{block_state:...}`):
 /// `particle <id>` alone fails for them. From memory of the wiki's particle list, UNVERIFIED on 26.3;
 /// erring on the side of listing too many (those are a warning, never a broken command).
@@ -1104,6 +1116,35 @@ pub fn give_argument(targets: &str, item: &str, count: u32) -> String {
 /// timer started on every load runs once).
 pub fn schedule_replace(function: &str, ticks: u32) -> String {
     format!("schedule function {function} {ticks}t replace")
+}
+
+/// `setblock` without block or shape updates (`strict`): both halves of a door can be
+/// rewritten one after the other without the first breaking the second [JAR `SetBlockCommand`:
+/// flags `2 | 816`; minecraft-tech.md, "place template"].
+pub fn setblock_strict(at: crate::world::BlockPos, state: &crate::world::BlockState) -> String {
+    format!("setblock {} {} {} {state} strict", at.x, at.y, at.z)
+}
+
+/// A door's locked look: an iron door in the same place (facing, half, hinge), closed and
+/// unpowered, which no hand opens [minecraft-tech.md 15.7: an iron door only opens by
+/// redstone or `setblock`]. `None` for anything that isn't a door.
+pub fn locked_door(state: &crate::world::BlockState) -> Option<crate::world::BlockState> {
+    let id = state.id().strip_prefix("minecraft:").unwrap_or(state.id());
+    if !id.ends_with("_door") {
+        return None;
+    }
+    let mut out = crate::world::BlockState::new("iron_door");
+    for key in ["facing", "half", "hinge"] {
+        if let Some((_, v)) = state.properties().iter().find(|(k, _)| k == key) {
+            out = out.with(key, v);
+        }
+    }
+    Some(out.with("open", "false").with("powered", "false"))
+}
+
+/// Runs `function` in `ticks` ticks, beside any earlier schedule of it.
+pub fn schedule_append(function: &str, ticks: u32) -> String {
+    format!("schedule function {function} {ticks}t append")
 }
 
 /// [`schedule_replace`] as a macro line: the delay is the macro argument `arg` (a whole number

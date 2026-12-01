@@ -78,6 +78,9 @@ component reactive_probe() {
             {% if party.inside(yard).size() == 0 %}<rabbit name="Lonely" ai={false}/>{% endif %}
             {% if lamps() >= 3 %}<goat name="Lamp Goat" ai={false}/>{% endif %}
             {% for i in 0..6 %}{% if chance(level) %}<chicken name="Lucky {i}" ai={false}/>{% endif %}{% endfor %}
+            // Nested reactive blocks: the sea lantern with the alarm, the shroomlight only
+            // while the lamp is lit too (the inner `{% if %}` changes on its own).
+            {% if alarm %}<sea_lantern/>{% if lit %}<shroomlight/>{% endif %}{% endif %}
         </area>
     </map>
 

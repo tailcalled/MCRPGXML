@@ -240,8 +240,13 @@ where this file and the design disagree, the design wins and this file lists the
 - **Leniency**: an unknown tag, attribute or built-in API member that isn't a near-miss of
   something defined is a *placeholder*: one warning per name (later uses are counted in a note),
   typed `Unknown`, which fits everything and has every member. A near-miss (edit distance 1, or 2
-  for names of 8+ characters) is an error with "did you mean". Members of user components and
-  unknown names in script are always errors.
+  for names of 8+ characters) is an error with "did you mean". **A near-miss tag** (user,
+  2026-12-01) is an error only if everything written on it fits the near component (each
+  attribute one of its params, a placement, a fixed attribute or a declared property; `slot=`
+  children naming its params; other children only if it takes `children`): `<hil rise={10}/>`
+  and a bare `<hil/>` are typos of `<hill>`, while `<hall size={21x15} pillars={2x3}>` (`hill`
+  has no `pillars`) is a placeholder whose warning still says "did you mean `<hill>`?".
+  Members of user components and unknown names in script are always errors.
 - **Output** (`Checked`): the program, the declarations (`Env`), and per-file tables keyed by
   `NodeId`: expression types, element targets and types, attribute targets, child slots, name
   references, calls with their argument-to-param mapping, handler bindings, resolved type
