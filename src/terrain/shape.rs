@@ -1569,7 +1569,10 @@ fn stack(
     // The route point level with the stack's middle (where the bridge leaves), else the
     // middle of its stretch.
     let a_of_route = |r: &(i32, i32, i32)| if along_x { r.0 } else { r.1 };
-    let (lo, hi_k) = (lf.along.0.min(route.len() - 1), lf.along.1.min(route.len() - 1));
+    let (lo, hi_k) = (
+        lf.along.0.min(route.len() - 1),
+        lf.along.1.min(route.len() - 1),
+    );
     let k = (lo..=hi_k)
         .min_by_key(|&j| ((a_of_route(&route[j]) - ca.round() as i32).abs(), j))
         .unwrap_or(k);

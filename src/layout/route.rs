@@ -434,9 +434,7 @@ fn leg<'t>(
         along
             .iter()
             .filter(|(side, _)| s.contains(side))
-            .map(|(_, i)| {
-                i.size.d + stack_gap(m, i)
-            })
+            .map(|(_, i)| i.size.d + stack_gap(m, i))
             .max()
             .unwrap_or(0)
     };

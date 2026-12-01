@@ -1948,7 +1948,11 @@ fn a_sea_stack_stands_in_water_and_a_bridge_reaches_it() {
         .collect();
     let road_y = s.route.iter().find(|r| r.0 == cx).unwrap().2 / 2;
     assert!(feet[0].1 <= road_y + 1, "the bridge starts at {feet:?}");
-    assert_eq!(feet.last().unwrap().1, top, "the bridge ends at the top: {feet:?}");
+    assert_eq!(
+        feet.last().unwrap().1,
+        top,
+        "the bridge ends at the top: {feet:?}"
+    );
     for w in feet.windows(2) {
         let climb = w[1].1 - w[0].1;
         assert!((0..=1).contains(&climb), "{w:?}");

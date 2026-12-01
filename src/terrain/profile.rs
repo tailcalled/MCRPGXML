@@ -57,7 +57,8 @@ pub fn profile(
         // A hill, a mountain or a sea stack beside the road (not holding its area) asks
         // nothing of it unless the road crosses its top (a sea stack's bridge climbs).
         let along = match lf.form {
-            Form::Plateau | Form::Peak | Form::Pillar if !lf.wraps_area => match crossed(route, lf) {
+            Form::Plateau | Form::Peak | Form::Pillar if !lf.wraps_area => match crossed(route, lf)
+            {
                 Some(r) => r,
                 None => continue,
             },

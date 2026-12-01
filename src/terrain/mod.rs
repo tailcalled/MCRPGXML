@@ -181,7 +181,8 @@ fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
                 }
             }
             Thing::Built => {
-                let (Some(bx), Some((lo, hi))) = (builds.boxes.get(&q.path), builds.extent(&q.path))
+                let (Some(bx), Some((lo, hi))) =
+                    (builds.boxes.get(&q.path), builds.extent(&q.path))
                 else {
                     continue;
                 };
