@@ -6,27 +6,45 @@
 //! from the blocks placed ([`crate::expand::interp::BuildBox::bounds`]) and keeps the marks for
 //! layout and script. The interpreter itself is [`crate::expand::interp`].
 //!
-//! **Reactive builds** (docs/LAYOUT.md, "Reactive footprints"): a build whose params or
-//! properties read runtime state may build differently in another state. For every boolean
-//! read (initially `true` or `false`; at most [`MAX_VARIANT_READS`] of them), the build runs
-//! once per combination, and [`Builds::extent`] is the union of all their bounding boxes, so
-//! layout reserves room for every variant. The box kept is the initial one; every variant's box
-//! is kept too ([`Builds::variants`]), so realize can draw each and diff it against the initial
-//! world (reactive blocks, docs/SCRIPT.md). Builds inside every case of a reactive `{% if %}`
-//! run too, so layout can measure each case.
+//! **Reactive builds** (docs/LAYOUT.md, "Reactive footprints"; docs/SCRIPT.md, "Reactive
+//! blocks"): a build whose params or properties read runtime state may build differently in
+//! another state. What a build may read at runtime (user, 2026-12-01):
+//!
+//! - **true/false and enum state** (read directly: `lit={burning}`, `lit={a && !b}`,
+//!   `look={mood}`, `dark={mood == Mood.grim}`): the build runs once per combination of their
+//!   values (at most [`MAX_BUILD_VARIANTS`] combinations), and [`Builds::extent`] is the union
+//!   of all their bounding boxes, so layout reserves room for every variant. The box kept is
+//!   the initial one; every variant's box is kept too ([`Builds::variants`]), so realize can
+//!   draw each and diff it against the initial world.
+//! - **anything else** (an `int` or `real` state, a value computed from one, even a true/false
+//!   one like `lit={level > 0.5}`) is an error where the build uses it
+//!   ([`crate::expand::interp`]): its blocks would stay in the initial state. No int variants
+//!   and no derived conditions (recursion and state make them unsound).
+//! - `chance(...)` and `a~b` with a runtime argument are errors in a build.
+//!
+//! **The draw check.** Every variant starts from the bags the initial run started from, so a
+//! random operator gives the same values in every look as long as each operator takes the same
+//! draws, in the same order, in every look. A reactive build that draws differently in some
+//! variant (a `chance` under `if lit`, a `chance(p)` whose `p` is 0 or 1 in one look and
+//! draws in another, a range whose bounds follow the state) would change blocks that don't
+//! depend on the state; that is an error at the first diverging operator.
+//!
+//! Builds inside every case of a reactive `{% if %}` run too, so layout can measure each case.
 
 use std::collections::BTreeMap;
 
 use crate::check::Checked;
 use crate::expand::Bags;
+use crate::expand::bags::{Draw, DrawFrom};
 use crate::expand::interp::{BoxPos, BuildBox, Builder};
 use crate::expand::value::{Read, Value};
 use crate::expand::{Instance, Kind, Path};
 use crate::reactive::Initial;
 use crate::syntax::diag::Diagnostic;
 
-/// Boolean runtime reads per build that layout tries both ways (2^n runs).
-pub const MAX_VARIANT_READS: usize = 4;
+/// The most variants (combinations of the runtime true/false and enum values it reads) one
+/// build is drawn in: 4 true/false reads, or an enum of up to 16 values.
+pub const MAX_BUILD_VARIANTS: usize = 16;
 
 /// Every build's output, by the instance's path.
 #[derive(Debug, Default)]
@@ -36,7 +54,8 @@ pub struct Builds {
     /// For reactive builds: the union of every variant's bounds (min, max), when it is larger
     /// than the initial box's.
     pub reserved: BTreeMap<Path, (BoxPos, BoxPos)>,
-    /// For reactive builds: the box of every combination of their runtime true/false reads.
+    /// For reactive builds: the box of every combination of their runtime true/false and
+    /// enum reads.
     pub variants: BTreeMap<Path, Variants>,
     pub diagnostics: Vec<Diagnostic>,
     /// The shuffle bags after the stage, for the builds layout runs later (attachments at a
@@ -47,12 +66,42 @@ pub struct Builds {
 /// A reactive build in every state it can be in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Variants {
-    /// The runtime true/false values it reads (sorted; at most [`MAX_VARIANT_READS`]).
+    /// The runtime true/false and enum values it reads (sorted).
     pub reads: Vec<Read>,
-    /// One box per combination: bit `i` of the index is the value of `reads[i]`.
+    /// The values each read takes, by digit: `[false, true]` for a true/false read, an enum's
+    /// variants in declaration order.
+    pub values: Vec<Vec<Value>>,
+    /// One box per combination, numbered in mixed radix: read 0 is the lowest digit (the
+    /// index of its value in `values[0]`), each next read's digit is worth the product of the
+    /// sizes before it. With only true/false reads, bit `i` is the value of `reads[i]`.
     pub boxes: Vec<BuildBox>,
     /// The combination of the initial state.
     pub initial: usize,
+}
+
+impl Variants {
+    /// The weight of read `i`'s digit.
+    pub fn weight(&self, i: usize) -> usize {
+        self.values[..i].iter().map(Vec::len).product()
+    }
+
+    /// The value of each read in combination `combo`.
+    pub fn combination(&self, combo: usize) -> Vec<&Value> {
+        self.values
+            .iter()
+            .enumerate()
+            .map(|(i, vs)| &vs[(combo / self.weight(i)) % vs.len()])
+            .collect()
+    }
+}
+
+/// The initial value of a runtime read a build can be drawn in every state of: true/false and
+/// enum state. Anything else stays runtime, which `build` reports where it is used.
+fn variant_value(initial: &Initial, r: &Read) -> Option<Value> {
+    match initial.lookup(r)? {
+        v @ (Value::Bool(_) | Value::Enum { .. }) => Some(v),
+        _ => None,
+    }
 }
 
 /// Runs attachments' builds during layout, against their building's shell (its marks),
@@ -72,7 +121,11 @@ pub fn attachment_builder<'a>(
     let mut builder = Builder::with_bags(checked, bags);
     move |inst, shell, dry| {
         let before = dry.then(|| builder.snapshot());
-        let out = builder.run_in(inst, &|r: &Read| initial.lookup(r), Some(shell.clone()));
+        let out = builder.run_in(
+            inst,
+            &|r: &Read| variant_value(initial, r),
+            Some(shell.clone()),
+        );
         if let Some(b) = before {
             builder.restore(b);
         }
@@ -105,25 +158,40 @@ impl Builds {
 pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) -> Builds {
     let mut builder = Builder::with_bags(checked, bags);
     let mut out = Builds::default();
-    let lookup = |r: &Read| initial.lookup(r);
+    let lookup = |r: &Read| variant_value(initial, r);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if let Kind::Component { build: true, .. } = n.kind {
-            // Only a reactive build runs again, so only it needs the bags kept.
-            let before = (!bool_reads(n, initial).is_empty()).then(|| builder.snapshot());
+            let reads = variant_reads(checked, n, initial);
+            // Only a reactive build runs again, so only it needs the bags kept and its draws
+            // noted.
+            let before = (!reads.is_empty()).then(|| builder.snapshot());
+            if before.is_some() {
+                builder.record_draws();
+            }
             let (bx, diags) = builder.run(n, &lookup);
+            let first_errors = diags.iter().any(Diagnostic::is_error);
             out.diagnostics.extend(diags);
             if let Some(before) = before {
+                let drawn = builder.take_draws();
                 let after = builder.snapshot();
-                let (ext, variants) =
-                    variant_extent(&mut builder, n, initial, &bx, &before, &mut out.diagnostics);
+                let (ext, variants) = run_variants(
+                    &mut builder,
+                    checked,
+                    initial,
+                    n,
+                    reads,
+                    &bx,
+                    &before,
+                    &drawn,
+                    !first_errors,
+                    &mut out.diagnostics,
+                );
                 builder.restore(after);
                 if let Some(ext) = ext {
                     out.reserved.insert(n.path.clone(), ext);
                 }
-                if let Some(v) = variants {
-                    out.variants.insert(n.path.clone(), v);
-                }
+                out.variants.insert(n.path.clone(), variants);
             }
             out.boxes.insert(n.path.clone(), bx);
         }
@@ -134,8 +202,9 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
     out
 }
 
-/// The boolean runtime reads in a build's params and properties.
-fn bool_reads(inst: &Instance, initial: &Initial) -> Vec<Read> {
+/// The runtime true/false and enum reads in a build's params and properties, with the values
+/// each takes (sorted by read).
+fn variant_reads(checked: &Checked, inst: &Instance, initial: &Initial) -> Vec<(Read, Vec<Value>)> {
     let mut reads: Vec<Read> = inst
         .attrs
         .iter()
@@ -143,60 +212,119 @@ fn bool_reads(inst: &Instance, initial: &Initial) -> Vec<Read> {
         .chain(inst.props.values().map(|p| &p.value))
         .filter(|v| v.is_runtime())
         .flat_map(|v| v.residual().reads())
-        .filter(|r| matches!(initial.lookup(r), Some(Value::Bool(_))))
         .collect();
     reads.sort();
     reads.dedup();
     reads
+        .into_iter()
+        .filter_map(|r| {
+            let values = match variant_value(initial, &r)? {
+                Value::Bool(_) => vec![Value::Bool(false), Value::Bool(true)],
+                Value::Enum { ty, .. } => {
+                    let en = checked.env.enums.iter().find(|e| e.name == ty)?;
+                    en.variants
+                        .iter()
+                        .map(|v| Value::Enum {
+                            ty: ty.clone(),
+                            variant: v.clone(),
+                        })
+                        .collect()
+                }
+                _ => return None,
+            };
+            Some((r, values))
+        })
+        .collect()
 }
 
 /// Runs every variant of a reactive build: the union of all bounds, if it is larger than the
-/// initial box's, and every variant's box. Only the initial run reports errors (the variants
-/// only measure). Each variant starts from `before`, the bags the initial run started from, so
-/// it makes the same random draws (the caller restores the bags afterwards).
-fn variant_extent(
+/// initial box's, and every variant's box. Each variant starts from `before`, the bags the
+/// initial run started from, so it makes the same random draws (the caller restores the bags
+/// afterwards). Errors a variant meets that the initial run didn't (a runtime number used only
+/// in another state) are reported once; then, when `check_draws`, the draws of every variant
+/// are compared with the initial run's (`drawn`): see the module docs, "The draw check".
+#[allow(clippy::too_many_arguments)]
+fn run_variants(
     builder: &mut Builder<'_>,
-    inst: &Instance,
+    checked: &Checked,
     initial: &Initial,
+    inst: &Instance,
+    mut reads: Vec<(Read, Vec<Value>)>,
     first: &BuildBox,
     before: &Bags,
+    drawn: &[Draw],
+    check_draws: bool,
     diags: &mut Vec<Diagnostic>,
-) -> (Option<(BoxPos, BoxPos)>, Option<Variants>) {
-    let mut reads = bool_reads(inst, initial);
-    if reads.is_empty() {
-        return (None, None);
+) -> (Option<(BoxPos, BoxPos)>, Variants) {
+    // Take reads in order while the combinations fit; the rest keep their initial value.
+    let mut size = 1;
+    let mut kept = 0;
+    for (_, vs) in &reads {
+        if size * vs.len() > MAX_BUILD_VARIANTS {
+            break;
+        }
+        size *= vs.len();
+        kept += 1;
     }
-    if reads.len() > MAX_VARIANT_READS {
+    if kept < reads.len() {
+        let names: Vec<String> = reads[kept..].iter().map(|(r, _)| r.to_string()).collect();
         diags.push(
             Diagnostic::warning(
                 inst.span,
                 format!(
-                    "this build reads {} runtime true/false values; layout measures it in every combination of the first {MAX_VARIANT_READS} only",
-                    reads.len()
+                    "this build reads too many runtime states to be drawn in every combination (at most {MAX_BUILD_VARIANTS}); {} keep their initial value",
+                    names.join(", ")
                 ),
             )
             .note("a variant larger than the ones measured may overlap its neighbours"),
         );
-        reads.truncate(MAX_VARIANT_READS);
+        reads.truncate(kept);
+    }
+    let (reads, values): (Vec<Read>, Vec<Vec<Value>>) = reads.into_iter().unzip();
+    let mut variants = Variants {
+        reads,
+        values,
+        boxes: Vec::new(),
+        initial: 0,
+    };
+    for (i, (r, vs)) in variants.reads.iter().zip(&variants.values).enumerate() {
+        let v = variant_value(initial, r);
+        let k = vs.iter().position(|x| Some(x) == v.as_ref()).unwrap_or(0);
+        variants.initial += k * variants.weight(i);
     }
     let mut ext = first.bounds();
-    let mut boxes = Vec::new();
-    let mut init = 0;
-    for (i, r) in reads.iter().enumerate() {
-        if matches!(initial.lookup(r), Some(Value::Bool(true))) {
-            init |= 1 << i;
-        }
-    }
-    for combo in 0u32..(1 << reads.len()) {
+    let mut errors: Vec<Diagnostic> = Vec::new();
+    let mut diverged = !check_draws;
+    for combo in 0..size {
+        let vals = variants.combination(combo);
         let set = |r: &Read| {
-            reads
+            variants
+                .reads
                 .iter()
                 .position(|x| x == r)
-                .map(|i| Value::Bool(combo & (1 << i) != 0))
-                .or_else(|| initial.lookup(r))
+                .map(|i| vals[i].clone())
+                .or_else(|| variant_value(initial, r))
         };
         builder.restore(before.clone());
-        let (bx, _) = builder.run(inst, &set);
+        builder.record_draws();
+        let (bx, ds) = builder.run(inst, &set);
+        let mine = builder.take_draws();
+        for d in ds.into_iter().filter(Diagnostic::is_error) {
+            let seen = diags
+                .iter()
+                .chain(&errors)
+                .any(|x| x.span == d.span && x.message == d.message);
+            if !seen {
+                errors.push(d);
+            }
+        }
+        if !diverged
+            && combo != variants.initial
+            && let Some(d) = draw_divergence(builder, checked, &variants, combo, drawn, &mine)
+        {
+            errors.push(d);
+            diverged = true;
+        }
         ext = match (ext, bx.bounds()) {
             (Some((a0, a1)), Some((b0, b1))) => Some((
                 (a0.0.min(b0.0), a0.1.min(b0.1), a0.2.min(b0.2)),
@@ -204,14 +332,105 @@ fn variant_extent(
             )),
             (a, b) => a.or(b),
         };
-        boxes.push(bx);
+        variants.boxes.push(bx);
     }
-    let variants = Variants {
-        reads,
-        boxes,
-        initial: init,
+    diags.extend(errors);
+    (ext.filter(|e| Some(*e) != first.bounds()), variants)
+}
+/// The draw check (module docs): the first random operator that draws differently in
+/// combination `combo` (`mine`) than in the initial run (`initial`), as an error there.
+///
+/// Each operator's draws are compared on their own (its count, and for each draw whether it is
+/// independent or from which bag): an operator's values depend only on its own draws, so
+/// operators drawing in another order between them is fine. Of the operators that differ, the
+/// one whose first differing draw comes earliest (in the initial run, else in the variant) is
+/// reported.
+fn draw_divergence(
+    builder: &Builder<'_>,
+    checked: &Checked,
+    variants: &Variants,
+    combo: usize,
+    initial: &[Draw],
+    mine: &[Draw],
+) -> Option<Diagnostic> {
+    type Site = (crate::syntax::source::FileId, crate::syntax::ast::NodeId);
+    let by_site = |log: &[Draw]| {
+        let mut m: BTreeMap<Site, Vec<(usize, DrawFrom)>> = BTreeMap::new();
+        for (i, d) in log.iter().enumerate() {
+            m.entry((d.file, d.node)).or_default().push((i, d.from));
+        }
+        m
     };
-    (ext.filter(|e| Some(*e) != first.bounds()), Some(variants))
+    let (a, b) = (by_site(initial), by_site(mine));
+    let mut first: Option<(usize, usize, Site)> = None;
+    for site in a.keys().chain(b.keys()) {
+        let empty = Vec::new();
+        let (xs, ys) = (a.get(site).unwrap_or(&empty), b.get(site).unwrap_or(&empty));
+        let Some(k) =
+            (0..xs.len().max(ys.len())).find(|&k| xs.get(k).map(|x| x.1) != ys.get(k).map(|y| y.1))
+        else {
+            continue;
+        };
+        // Order: where it diverges in the initial run, else (an extra draw) in the variant.
+        let at = match (xs.get(k), ys.get(k)) {
+            (Some(x), _) => (0, x.0),
+            (None, Some(y)) => (1, y.0),
+            (None, None) => continue,
+        };
+        if first.is_none_or(|(o, p, _)| (at.0, at.1) < (o, p)) {
+            first = Some((at.0, at.1, *site));
+        }
+    }
+    let (_, _, site) = first?;
+    let draw = Draw {
+        file: site.0,
+        node: site.1,
+        from: DrawFrom::Independent,
+    };
+    let span = builder.draw_span(&draw)?;
+    let text = checked
+        .program
+        .sources
+        .get(span.file)
+        .text
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("")
+        .to_string();
+    let count = |m: &BTreeMap<Site, Vec<(usize, DrawFrom)>>| m.get(&site).map_or(0, Vec::len);
+    let times = |n: usize| {
+        if n == 1 {
+            "1 time".to_string()
+        } else {
+            format!("{n} times")
+        }
+    };
+    let state: Vec<String> = variants
+        .reads
+        .iter()
+        .zip(variants.combination(combo))
+        .map(|(r, v)| format!("{r} = {v}"))
+        .collect();
+    let (n0, n1) = (count(&a), count(&b));
+    let how = if n0 == n1 {
+        format!(
+            "it draws {} in both, but from a different bag (its bounds change with the state)",
+            times(n0)
+        )
+    } else {
+        format!("it draws {} initially, {} there", times(n0), times(n1))
+    };
+    Some(
+        Diagnostic::error(
+            span,
+            format!(
+                "draws differ between looks of this reactive build: `{text}` draws differently with {} than in the initial state; move the reactive part into a handler",
+                state.join(", ")
+            ),
+        )
+        .note(how)
+        .note("a reactive build must make the same random draws (the same calls, in the same order) in every state, so that the blocks that don't depend on the state stay where they are when it changes")
+        .note("draw before or outside the state-dependent part (e.g. `let roll = chance(0.5);` then `if lit && roll`), keep `chance(p)` away from 0 and 1 where `p` follows the state, or update the blocks with `box.set` from a handler"),
+    )
 }
 
 #[cfg(test)]
@@ -403,5 +622,268 @@ mod tests {
         assert!(b.diagnostics.is_empty(), "{:?}", b.diagnostics);
         let bx = b.boxes.values().next().unwrap();
         assert_eq!(blocks(bx), [((0, 0, 0), "lantern")]);
+    }
+}
+
+/// What a build may read at runtime, and the draw check (module docs; user, 2026-12-01).
+#[cfg(test)]
+mod reactive_read_tests {
+    use super::tests::builds_of;
+    use super::*;
+
+    fn map(comp: &str, use_: &str, state: &str) -> String {
+        format!("{comp}\ncomponent m() {{ <map title=\"t\"><area>{use_}</area></map> {state} }}")
+    }
+
+    fn errors(b: &Builds) -> Vec<&Diagnostic> {
+        b.diagnostics.iter().filter(|d| d.is_error()).collect()
+    }
+
+    fn run_builds(src: &str, seed: u64) -> Builds {
+        builds_of(src, seed).0
+    }
+
+    #[test]
+    fn a_runtime_real_in_a_build_is_an_error() {
+        // Audit case A: was frozen at its initial value, with no variants and no error.
+        let b = run_builds(
+            &map(
+                "component lamp(level: real = 0.0) -> Prop { fn build(box: Box) { \
+                 if level > 0.5 { box.set(0, 0, 0, \"lantern\"); } } }",
+                "<lamp level={glow}/>",
+                "state glow: real = 1.0;",
+            ),
+            0,
+        );
+        let e = errors(&b);
+        assert_eq!(e.len(), 1, "{:?}", b.diagnostics);
+        assert!(
+            e[0].message.contains("`build` reads `level > 0.5`"),
+            "{}",
+            e[0].message
+        );
+        assert!(e[0].message.contains("state `glow`"), "{}", e[0].message);
+        assert!(
+            e[0].notes.iter().any(|n| n.contains(
+                "use an enum for a few states, or update the blocks with `box.set` from a handler"
+            )),
+            "{:?}",
+            e[0]
+        );
+        assert!(b.variants.is_empty());
+    }
+
+    #[test]
+    fn a_bool_computed_from_a_real_is_an_error() {
+        // Audit case B: no derived conditions.
+        let b = run_builds(
+            &map(
+                "component lamp(lit: bool = false) -> Prop { fn build(box: Box) { \
+                 if lit { box.set(0, 0, 0, \"lantern\"); } } }",
+                "<lamp lit={glow > 0.5}/>",
+                "state glow: real = 1.0;",
+            ),
+            0,
+        );
+        let e = errors(&b);
+        assert_eq!(e.len(), 1, "{:?}", b.diagnostics);
+        assert!(
+            e[0].message.contains("`build` reads `lit`"),
+            "{}",
+            e[0].message
+        );
+    }
+
+    #[test]
+    fn a_runtime_int_used_only_in_another_state_is_an_error() {
+        // The initial run never reads `n`; the variant with `lit` true does.
+        let b = run_builds(
+            &map(
+                "component lamp(lit: bool = false, n: int = 0) -> Prop { fn build(box: Box) { \
+                 if lit { box.set(0, n, 0, \"lantern\"); } } }",
+                "<lamp lit={burning} n={count}/>",
+                "state burning: bool = false; state count: int = 2;",
+            ),
+            0,
+        );
+        let e = errors(&b);
+        assert_eq!(e.len(), 1, "{:?}", b.diagnostics);
+        assert!(
+            e[0].message.contains("`build` reads `n`"),
+            "{}",
+            e[0].message
+        );
+    }
+
+    #[test]
+    fn an_unused_runtime_number_is_fine() {
+        let b = run_builds(
+            &map(
+                "component lamp(lit: bool = false, n: int = 0) -> Prop { fn build(box: Box) { \
+                 if lit { box.set(0, 0, 0, \"lantern\"); } } }",
+                "<lamp lit={burning} n={count}/>",
+                "state burning: bool = false; state count: int = 2;",
+            ),
+            0,
+        );
+        assert!(b.diagnostics.is_empty(), "{:?}", b.diagnostics);
+        assert_eq!(b.variants.values().next().map(|v| v.boxes.len()), Some(2));
+    }
+
+    #[test]
+    fn chance_and_ranges_with_runtime_arguments_are_errors_in_a_build() {
+        let b = run_builds(
+            &map(
+                "component lamp(level: real = 0.0) -> Prop { fn build(box: Box) { \
+                 if chance(level) { box.set(0, 0, 0, \"lantern\"); } } }\n\
+                 component post(h: int = 1) -> Prop { fn build(box: Box) { \
+                 box.set(1, 1~h, 0, \"stone\"); } }",
+                "<lamp level={glow}/><post h={tall}/>",
+                "state glow: real = 0.5; state tall: int = 4;",
+            ),
+            0,
+        );
+        let e: Vec<&str> = errors(&b).iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(e.len(), 2, "{:?}", b.diagnostics);
+        assert!(
+            e[0].contains("`chance(level)` in a `build` depends on state `glow`"),
+            "{}",
+            e[0]
+        );
+        assert!(
+            e[1].contains("`1~h` in a `build` depends on state `tall`"),
+            "{}",
+            e[1]
+        );
+    }
+
+    #[test]
+    fn a_chance_at_zero_or_one_in_one_look_fails_the_draw_check() {
+        // Audit case C: `chance(1.0)` takes no draw, so with `lit` every later iteration's
+        // draw moved by one (blocks that don't depend on `lit` changed with it).
+        let b = run_builds(
+            &map(
+                "component lamp(lit: bool = false) -> Prop { fn build(box: Box) { \
+                 for i in 0..40 { let p = if lit && i == 0 { 1.0 } else { 0.5 }; \
+                 if chance(p) { box.set(i, 0, 0, \"stone\"); } } } }",
+                "<lamp lit={glow}/>",
+                "state glow: bool = false;",
+            ),
+            0,
+        );
+        let e = errors(&b);
+        assert_eq!(e.len(), 1, "{:?}", b.diagnostics);
+        let m = &e[0].message;
+        assert!(m.starts_with("draws differ between looks"), "{m}");
+        assert!(m.contains("`chance(p)`"), "{m}");
+        assert!(m.contains("move the reactive part into a handler"), "{m}");
+        assert!(
+            e[0].notes[0].contains("40 times initially, 39 times there"),
+            "{:?}",
+            e[0].notes
+        );
+    }
+
+    #[test]
+    fn a_chance_only_in_one_look_fails_the_draw_check() {
+        // `if lit { chance } ; chance`: the first `chance` draws only with `lit`.
+        let b = run_builds(
+            &map(
+                "component lamp(lit: bool = false) -> Prop { fn build(box: Box) { \
+                 if lit { if chance(0.5) { box.set(0, 1, 0, \"stone\"); } } \
+                 for i in 0..10 { if chance(0.4) { box.set(i, 0, 0, \"stone\"); } } } }",
+                "<lamp lit={glow}/>",
+                "state glow: bool = false;",
+            ),
+            0,
+        );
+        let e = errors(&b);
+        assert_eq!(e.len(), 1, "{:?}", b.diagnostics);
+        assert!(
+            e[0].message.starts_with("draws differ between looks"),
+            "{}",
+            e[0].message
+        );
+        // The first `chance`, not the loop's.
+        assert!(e[0].message.contains("`chance(0.5)`"), "{}", e[0].message);
+        assert!(
+            e[0].notes[0].contains("0 times initially, 1 time there"),
+            "{:?}",
+            e[0].notes
+        );
+    }
+
+    #[test]
+    fn a_range_whose_bounds_follow_the_state_fails_the_draw_check() {
+        let b = run_builds(
+            &map(
+                "component lamp(lit: bool = false) -> Prop { fn build(box: Box) { \
+                 let top = if lit { 9 } else { 6 }; box.set(0, 1~top, 0, \"stone\"); } }",
+                "<lamp lit={glow}/>",
+                "state glow: bool = false;",
+            ),
+            0,
+        );
+        let e = errors(&b);
+        assert_eq!(e.len(), 1, "{:?}", b.diagnostics);
+        assert!(
+            e[0].notes[0].contains("from a different bag"),
+            "{:?}",
+            e[0].notes
+        );
+    }
+
+    #[test]
+    fn randomness_independent_of_the_state_keeps_working_with_the_same_draws() {
+        // Draws first, then the state picks the block: every look has the same stones.
+        let lamp = "component lamp(lit: bool = false) -> Prop { fn build(box: Box) { \
+                    for i in 0..30 { let roll = chance(0.5); let h = 1~5; \
+                    if roll { box.set(i, h, 0, if lit { \"glowstone\" } else { \"stone\" }); } } } }";
+        let reactive = run_builds(
+            &map(lamp, "<lamp lit={glow}/>", "state glow: bool = false;"),
+            3,
+        );
+        assert!(
+            reactive.diagnostics.is_empty(),
+            "{:?}",
+            reactive.diagnostics
+        );
+        let v = reactive.variants.values().next().expect("variants");
+        let cells = |bx: &BuildBox| bx.blocks.keys().copied().collect::<Vec<_>>();
+        assert_eq!(cells(&v.boxes[0]), cells(&v.boxes[1]));
+        assert!(!v.boxes[1].blocks.is_empty());
+        assert!(v.boxes[1].blocks.values().all(|b| b.block == "glowstone"));
+        // The same draws as a plain (not reactive) build of each look.
+        for (k, lit) in [(0, "false"), (1, "true")] {
+            let plain = run_builds(&map(lamp, &format!("<lamp lit={{{lit}}}/>"), ""), 3);
+            let bx = plain.boxes.values().next().unwrap();
+            assert_eq!(bx, &v.boxes[k], "lit = {lit}");
+        }
+    }
+
+    #[test]
+    fn an_enum_read_makes_one_variant_per_value() {
+        let src = "enum Mood { calm, grim, wild }\n".to_string()
+            + &map(
+                "component lamp(mood: Mood = Mood.calm, lit: bool = false) -> Prop { fn build(box: Box) { \
+                 box.set(0, 0, 0, if mood == Mood.calm { \"stone\" } else if mood == Mood.grim { \"basalt\" } else { \"magma_block\" }); \
+                 if lit { box.set(0, 1, 0, \"lantern\"); } } }",
+                "<lamp mood={feel} lit={burning}/>",
+                "state feel: Mood = Mood.grim; state burning: bool = true;",
+            );
+        let b = run_builds(&src, 0);
+        assert!(b.diagnostics.is_empty(), "{:?}", b.diagnostics);
+        let v = b.variants.values().next().expect("variants");
+        assert_eq!(v.values.iter().map(Vec::len).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(v.boxes.len(), 6);
+        // Reads are sorted: `burning` is read 0 (true = 1), `feel` read 1, worth 2 (grim = 1).
+        assert_eq!(v.initial, 1 + 2);
+        let ground = |k: usize| v.boxes[k].blocks[&(0, 0, 0)].block.clone();
+        assert_eq!(
+            [ground(0), ground(2), ground(4), ground(5)],
+            ["stone", "basalt", "magma_block", "magma_block"]
+        );
+        assert!(!v.boxes[2].blocks.contains_key(&(0, 1, 0)));
+        assert!(v.boxes[3].blocks.contains_key(&(0, 1, 0)));
     }
 }

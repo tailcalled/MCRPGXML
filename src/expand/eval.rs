@@ -18,6 +18,7 @@ use super::{Path, Pick, PropKey, Props, Provenance};
 use crate::check::types::{CompId, FnRef, StyleId};
 use crate::check::{Conversion, NameRef};
 use crate::syntax::ast::{self, BinOp, Element, Expr, ExprKind, Node, StrLit, StrPart};
+use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 
 /// A component instance's script scope: its params (bound), path (whose state it reads), and
@@ -390,6 +391,9 @@ impl<'a> Expander<'a> {
         };
         let Some((mut lo, mut hi, unit)) = bounds else {
             if va.is_runtime() || vb.is_runtime() {
+                if self.in_build {
+                    return self.runtime_random_in_build(e, &[&va, &vb]);
+                }
                 return self.runtime_range(e, va, vb);
             }
             return self.unknown(e.span);
@@ -412,6 +416,35 @@ impl<'a> Expander<'a> {
         };
         self.pick(e.span, &v);
         Val::V(v)
+    }
+
+    /// `chance(...)` or `a~b` with an argument read at runtime, inside a `build`: an error
+    /// (user, 2026-12-01). A build's blocks are drawn when the map is compiled, so a draw
+    /// compared at runtime has nowhere to go; the blocks can't follow it.
+    fn runtime_random_in_build(&mut self, e: &'a Expr, args: &[&Value]) -> Val<'a> {
+        let reads: Vec<String> = args
+            .iter()
+            .filter(|v| v.is_runtime())
+            .flat_map(|v| v.residual().reads())
+            .map(|r| r.to_string())
+            .collect();
+        let what = if reads.is_empty() {
+            String::from("runtime state")
+        } else {
+            reads.join(", ")
+        };
+        self.diags.push(
+            Diagnostic::error(
+                e.span,
+                format!(
+                    "`{}` in a `build` depends on {what}, which changes at runtime",
+                    self.src(e.span)
+                ),
+            )
+            .note("a build's random draws are made when the map is compiled; `chance(...)` and `a~b` in a `build` need arguments known then (params, properties, `let`s, true/false state)")
+            .note("use an enum for a few states, or update the blocks with `box.set` from a handler"),
+        );
+        Val::V(Value::Unknown(String::new()))
     }
 
     /// `a~b` with a bound read at runtime: the draw is made now (`u` in `0..1`, once for this
@@ -911,6 +944,9 @@ impl<'a> Expander<'a> {
                     // and as `p` rises the same elements come and stay (docs/SCRIPT.md,
                     // "Reactive sources").
                     if let Some((_, pv @ Value::Runtime(_))) = vals.first() {
+                        if self.in_build {
+                            return self.runtime_random_in_build(e, &[pv]);
+                        }
                         let u = self.bags.unit(e.span.file, e.id);
                         return runtime(Residual::Binary(
                             BinOp::Gt,

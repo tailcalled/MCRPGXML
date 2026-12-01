@@ -60,7 +60,16 @@ pub struct ReactiveBuild<'t> {
     pub path: Path,
     /// What it reads, and its initial variant ([`crate::build::Variants`]).
     pub reads: Vec<crate::expand::value::Read>,
+    /// The values each read takes ([`crate::build::Variants::values`]).
+    pub values: Vec<Vec<crate::expand::value::Value>>,
     pub initial: usize,
+}
+
+impl ReactiveBuild<'_> {
+    /// How many variants it has.
+    pub fn size(&self) -> usize {
+        self.values.iter().map(Vec::len).product()
+    }
 }
 
 /// The most variants one block unit is drawn in (the product of its dimensions' sizes). A
@@ -204,7 +213,7 @@ impl<'t> Switches<'t> {
     pub fn radix(&self, d: Dim) -> usize {
         match d {
             Dim::Switch(j) => self.list[j].cases.len() + 1,
-            Dim::Build(b) => 1 << self.nested_builds[b].build.reads.len(),
+            Dim::Build(b) => self.nested_builds[b].build.size(),
         }
     }
 
@@ -302,6 +311,7 @@ impl<'t> Switches<'t> {
                 inst: p.inst,
                 path: p.path.clone(),
                 reads: v.reads.clone(),
+                values: v.values.clone(),
                 initial: v.initial,
             };
             if within.is_empty() {

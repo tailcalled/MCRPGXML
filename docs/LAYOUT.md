@@ -58,13 +58,16 @@ attributes.
 The footprint is the bounding box of the placed blocks; the marks are kept (in world
 coordinates after realize, turned with the build: `Realized::marks`, and in the build report).
 
-**Reactive builds** (`build.rs`): a build whose params or properties read runtime state
-(`<lamp_post lit={lamp_lit}/>`) runs once more per combination of its boolean reads (at most 4
-reads, 16 runs; more is a warning and the rest stay at their initial value). Its footprint is
-the union of every run's bounding box (`Builds::extent`); the blocks kept and drawn are the
-initial run's, at their place inside that union. Only the initial run reports errors. Reads that
-aren't booleans (an `int` counter) are measured at their initial value only. Builds inside every
-case of a reactive `{% if %}` run too, so layout can measure every case.
+**Reactive builds** (`build.rs`): a build whose params or properties read runtime true/false
+or enum state (`<lamp_post lit={lamp_lit}/>`) runs once more per combination of their values
+(at most 16 combinations, `MAX_BUILD_VARIANTS`; more is a warning and the rest stay at their
+initial value). Its footprint is the union of every run's bounding box (`Builds::extent`); the
+blocks kept and drawn are the initial run's, at their place inside that union. Errors any run
+meets are reported once. A build that uses any other runtime value (an `int` counter, a `real`,
+a true/false value computed from one) is an error, and so are `chance(...)` and `a~b` with
+runtime arguments; every variant must make the same random draws as the initial run (the draw
+check). docs/SCRIPT.md, "Reactive blocks", "What a build may read". Builds inside every case of
+a reactive `{% if %}` run too, so layout can measure every case.
 
 ## Layout v0
 

@@ -337,12 +337,12 @@ behind until the next change; the smoke test keeps every chunk loaded, so it can
 
 Blocks change with the state too (LANGUAGE.md §9): the blocks in the cases of a reactive
 `{% if %}`, and the blocks of a **reactive build**, a `build` whose params or properties read
-runtime true/false values (`<lamp_column lit={burning}/>`, a build reading an inherited `gloom`
-that depends on state). Each of these is a *unit*: an outermost switch with blocks in a case
+runtime true/false or enum state (`<lamp_column lit={burning}/>`, a build reading an inherited
+property that depends on such state; "What a build may read" below). Each of these is a *unit*: an outermost switch with blocks in a case
 (`Switches::blocks`), or a reactive build outside every switch (`Switches::builds`).
 
 **At compile time** (`crate::realize`, `crate::swaps`). The build stage runs a reactive build
-once per combination of its reads (at most 4 reads, 16 variants; `build::Variants`); the
+once per combination of its reads (at most 16 variants; `build::Variants`); the
 switch's cases are placed in their reserved room (`Switches::list[i].placed`). Realize draws
 each unit's initial variant in the world as usual, noting every position it writes and what was
 there before; then draws every other variant in the same place (no entities, nothing
@@ -358,7 +358,11 @@ at each piece's lowest corner.
 
 **At runtime** (`script::reactive`). Each unit has `#<unit>.want` and `#<unit>.blocks` (the
 variant its chunks should show; set to the initial one on first load). A switch's variant is
-its case (the number of cases for "none"), a build's the sum of `1 << i` over its true reads.
+its case (the number of cases for "none"), a build's a mixed-radix number over its reads
+(`build::Variants`: read 0 is the lowest digit; a true/false read's digit is 1 when true, an
+enum's the index of its value; each digit is worth the product of the sizes before it; with
+only true/false reads, bit `i` is read `i`). Its update adds each digit's worth for the
+condition that holds (an enum: one `execute if` per value but the first).
 The unit's `update` is a watcher of the scores it reads, like a switch's (for a switch it is the
 same update that changes its entities). When `want` differs from `blocks`, `<unit>.place` sets
 `blocks` and runs `<unit>.blocks`: every marker of the unit that is loaded runs `<unit>.chunk`,
@@ -402,7 +406,7 @@ and megabytes of templates: that is terrain shape or a whole area, which isn't r
 switch, change on their own: the outermost switch's unit has **dimensions**, every switch
 between it and such blocks (in tree order) and every reactive build inside it. The unit's
 variant is a mixed-radix number: its own case is the lowest digit (cases + 1 values), then each
-dimension's value (a switch's case, cases + 1; a build's variant, `2^reads`) times the product of
+dimension's value (a switch's case, cases + 1; a build's variant, its number of variants) times the product of
 the sizes before it. Realize draws every combination (`Realize::draw_combination`: a nested
 switch draws the chosen case's children in its reserved room, a nested build the chosen box);
 combinations that look alike (a nested switch whose case isn't shown) share one result, so
@@ -423,10 +427,42 @@ combinations"). Tests: `reactive_tests::nested_ifs_and_builds_in_an_if_change_on
 placing another initial state's variant gives that world block for block),
 `a_unit_past_the_variant_cap_keeps_what_fits_and_warns`.
 
-**Not done.** Reads that aren't true/false (an `int` state, a `real` like `gloom` itself) don't
-make variants: only the true/false state under them does (`gloom={if cleansed {0.0} else
-{1.0}}` reads `cleansed`); a declared range on an `int` state is under discussion (BACKLOG).
-Entities in reactive builds don't exist (builds place blocks).
+**What a build may read** (user, 2026-12-01; `build.rs`, `expand::interp`). A build is drawn
+when the map is compiled, once per state it can be in, so it may read only runtime values with
+a few known values:
+- **true/false and enum state**, read directly or combined (`lit={burning}`,
+  `lit={a && !b}`, `look={mood}`, `dark={mood == Mood.grim}`, `gloom={if cleansed {0.0} else
+  {1.0}}`, which reads `cleansed`): one variant per combination of the values of the states
+  read (at most 16).
+- **Anything else is an error where the build uses it**: an `int` or `real` state, a value
+  computed from one, even a true/false one (`lit={level > 0.5}`: no derived conditions, since
+  recursion and state make them unsound), a function without an initial value. The error names
+  what it reads and says "use an enum for a few states, or update the blocks with `box.set` from
+  a handler" (no int variants: user). A runtime number the build gets but never uses is fine.
+  Once `box` exists at runtime (BACKLOG, "`box` at runtime"), the error is to be suppressed
+  for a component with a handler that calls `box.set` (`expand::interp::runtime_read_in_build`
+  marks the place); until then it is unconditional.
+- **`chance(...)` and `a~b` with a runtime argument** are errors in a build (in markup they are
+  a compile-time draw compared at runtime, "Reactive sources"; a build's blocks can't follow
+  that).
+- **The draw check.** Every variant starts from the bags the initial run started from, and
+  each random operator draws from its own stream (docs/EXPANSION.md, "Randomness"), so the
+  blocks that don't depend on the state come out the same in every look exactly when every
+  operator takes the same draws (count, and for each whether independent or from which bag) in
+  every variant. The build stage notes the draws of each run (`Bags::record`) and compares
+  them per operator; the first operator that differs is an error: "draws differ between looks
+  of this reactive build: `chance(0.5)` draws differently with state `lit` of m = true than in
+  the initial state; move the reactive part into a handler", with how (counts, or a different
+  bag when a range's bounds follow the state). This catches a `chance` under `if lit`, a
+  `chance(p)` whose `p` is 0 or 1 in one look (it takes no draw then) and draws in another, and
+  `a~b` with state-dependent bounds. A build that draws first and lets the state choose only
+  the blocks (`let roll = chance(0.5); if roll { box.set(..., if lit {...} else {...}) }`)
+  passes. Tests: `build::reactive_read_tests`.
+
+**Not done.** Entities in reactive builds don't exist (builds place blocks). An attachment's
+build is run again by layout against its building's shell in the initial state only
+(`build::attachment_builder`): a true/false or enum read keeps its initial value there (other
+runtime reads are errors as above); BACKLOG, "Reactive blocks".
 **Needs a client:** whether a chunk can be visible to a player before its markers are loaded
 (entity sections load separately); then the chunk shows its old blocks for up to a second.
 

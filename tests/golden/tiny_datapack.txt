@@ -692,7 +692,7 @@ return 1
 scoreboard players operation #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state
 return run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.blocks
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.update.mcfunction
-# Reactive build (map.rml:68): which variant shows (bit i: read i); its blocks change chunk by chunk.
+# Reactive build (map.rml:68): which variant shows (the sum of what each read adds); its blocks change chunk by chunk.
 scoreboard players set #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state 0
 execute if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1 run scoreboard players add #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state 1
 execute unless score #tiny_hollow/map/garden/area/lamp_post.want tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.place

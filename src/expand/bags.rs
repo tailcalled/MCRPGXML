@@ -42,7 +42,7 @@ use crate::syntax::ast::{
     self, AttrValue, BinOp, Block, Element, Expr, ExprKind, Item, Member, Node, StmtKind, StrLit,
     StrPart,
 };
-use crate::syntax::source::FileId;
+use crate::syntax::source::{FileId, Span};
 
 /// Integer ranges with at most this many values bag the values themselves.
 pub const SMALL_RANGE: u64 = 32;
@@ -86,6 +86,31 @@ pub struct Bags {
     bags: BTreeMap<(FileId, ast::NodeId, Sub), Bag>,
     /// Independent (two-outcome) draws taken so far, per expression.
     draws: BTreeMap<(FileId, ast::NodeId), u64>,
+    /// Where each random operator is written (for diagnostics about its draws).
+    spans: BTreeMap<(FileId, ast::NodeId), Span>,
+    /// While recording ([`Bags::record`]): every draw taken, in order.
+    log: Option<Vec<Draw>>,
+}
+
+/// One draw taken from the bags, as [`Bags::record`] notes it: which operator, and from what
+/// (its independent stream, or which bag). Two runs that take the same draws in the same
+/// order per operator get the same values.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Draw {
+    pub file: FileId,
+    pub node: ast::NodeId,
+    pub from: DrawFrom,
+}
+
+/// Where a [`Draw`] came from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DrawFrom {
+    /// The operator's independent stream (`chance`, two outcomes).
+    Independent,
+    /// A bag of `n` alternatives.
+    Choice(u64),
+    /// The bag of a range with these bounds.
+    Range(i64, i64),
 }
 
 impl fmt::Debug for Bags {
@@ -111,6 +136,7 @@ impl Bags {
         let root = Rng::new(seed).fork("bag");
         let mut ids = BTreeMap::new();
         let mut taken = BTreeMap::new();
+        let mut spans = BTreeMap::new();
         let base_dir = ck
             .program
             .sources
@@ -128,7 +154,8 @@ impl Bags {
                 found: Vec::new(),
             };
             w.file(&rel, &file.items);
-            for (node, mut ident) in w.found {
+            for (node, mut ident, span) in w.found {
+                spans.insert((fid, node), span);
                 // Two operators with one identity would be a walker bug; keep them apart.
                 let n: &mut u32 = taken.entry(ident.clone()).or_insert(0);
                 *n += 1;
@@ -143,6 +170,30 @@ impl Bags {
             ids,
             bags: BTreeMap::new(),
             draws: BTreeMap::new(),
+            spans,
+            log: None,
+        }
+    }
+
+    /// Starts noting every draw (dropping any earlier notes): the `build` stage compares the
+    /// draws of a reactive build's variants ([`crate::build`], "the draw check").
+    pub fn record(&mut self) {
+        self.log = Some(Vec::new());
+    }
+
+    /// Stops noting draws and returns what was noted since [`Bags::record`].
+    pub fn take_record(&mut self) -> Vec<Draw> {
+        self.log.take().unwrap_or_default()
+    }
+
+    /// Where the random operator `node` of `file` is written.
+    pub fn span_of(&self, file: FileId, node: ast::NodeId) -> Option<Span> {
+        self.spans.get(&(file, node)).copied()
+    }
+
+    fn note(&mut self, file: FileId, node: ast::NodeId, from: DrawFrom) {
+        if let Some(log) = &mut self.log {
+            log.push(Draw { file, node, from });
         }
     }
 
@@ -165,6 +216,14 @@ impl Bags {
     }
 
     fn bag(&mut self, file: FileId, node: ast::NodeId, sub: Sub) -> &mut Bag {
+        self.note(
+            file,
+            node,
+            match sub {
+                Sub::Choice(n) => DrawFrom::Choice(n),
+                Sub::Range(lo, hi, _) => DrawFrom::Range(lo, hi),
+            },
+        );
         let id = self.id(file, node);
         self.bags.entry((file, node, sub)).or_insert_with(|| {
             let label = match sub {
@@ -181,6 +240,7 @@ impl Bags {
     /// The stream of the next independent draw of the operator `node`: keyed by its identity
     /// and how many independent draws it has taken before.
     fn independent(&mut self, file: FileId, node: ast::NodeId) -> Rng {
+        self.note(file, node, DrawFrom::Independent);
         let id = self.id(file, node);
         let n = self.draws.entry((file, node)).or_insert(0);
         let rng = Rng::new(id).fork(&format!("draw#{n}"));
@@ -319,7 +379,7 @@ impl Sibs {
 struct Walker<'c> {
     ck: &'c Checked,
     file: FileId,
-    found: Vec<(ast::NodeId, String)>,
+    found: Vec<(ast::NodeId, String, Span)>,
 }
 
 impl Walker<'_> {
@@ -424,8 +484,8 @@ impl Walker<'_> {
         }
     }
 
-    fn found(&mut self, node: ast::NodeId, ident: String) {
-        self.found.push((node, ident));
+    fn found(&mut self, node: ast::NodeId, ident: String, span: Span) {
+        self.found.push((node, ident, span));
     }
 
     fn nodes(&mut self, nodes: &[Node], path: &str) {
@@ -464,7 +524,7 @@ impl Walker<'_> {
             }
             Node::Pick(p) => {
                 let id = format!("{path}/{}", sibs.next("pick"));
-                self.found(p.id, id.clone());
+                self.found(p.id, id.clone(), p.span);
                 for (bi, b) in p.branches.iter().enumerate() {
                     self.nodes(&b.body, &format!("{id}/{bi}"));
                 }
@@ -511,14 +571,14 @@ impl Walker<'_> {
         let at = |what: &str| format!("{root}|{what}@{}", e.span.start.saturating_sub(start));
         match &e.kind {
             ExprKind::Choice(xs) => {
-                self.found(e.id, at("|"));
+                self.found(e.id, at("|"), e.span);
                 for x in xs {
                     self.expr(x, root, start);
                 }
             }
             ExprKind::Binary(op, a, b) => {
                 if *op == BinOp::Random {
-                    self.found(e.id, at("~"));
+                    self.found(e.id, at("~"), e.span);
                 }
                 self.expr(a, root, start);
                 self.expr(b, root, start);
@@ -530,7 +590,7 @@ impl Walker<'_> {
                     _ => None,
                 };
                 if last.is_some_and(|n| n == "chance") {
-                    self.found(e.id, at("chance"));
+                    self.found(e.id, at("chance"), e.span);
                 }
                 self.expr(callee, root, start);
                 for a in args {
@@ -671,7 +731,7 @@ mod tests {
             found: Vec::new(),
         };
         w.file("main.rml", &ck.program.files[0].items);
-        let mut v: Vec<String> = w.found.into_iter().map(|(_, s)| s).collect();
+        let mut v: Vec<String> = w.found.into_iter().map(|(_, s, _)| s).collect();
         v.sort();
         v
     }
