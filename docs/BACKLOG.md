@@ -4,6 +4,11 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **`box` at runtime** (decided, user 2026-12-01): a build component's runtime code (handlers,
+  functions) can use the same `box` as its `build` (no separate `self`): `box.set(x, y, z, block)`
+  in a handler compiles to `setblock` in the element's own frame, through its placed position and
+  turn (and the version layer). A reactive attribute on something that can't react yet gets a
+  hint to update it with `box.set` from a handler. The escape hatch for unbounded runtime inputs.
 - **`lock_doors()`/`unlock_doors()`** (user, 2026-12-01): a room with a doorway that has no door
   is a compile error for `lock_doors()` (never place a door the author didn't ask for). Needs the
   door blocks after realize (a post-realize step). In the Lamplighter, reconsider using it at all:

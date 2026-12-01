@@ -126,3 +126,11 @@ Still under discussion. Changes to the above:
   sink kind, "re-run the build"), with a lint for a reactive attribute nobody listens to.
 - **Existing bug to check (red-team 6):** a `<building>` in a reactive `{% if %}` may lose its
   attachments in the switch's own layout of its cases.
+- **`#id` in blueprints** (user, 2026-12-01): no rule needed. A blueprint placed in a component's
+  own markup is expanded like any element; only a genuinely late `#id` fails, and then the error
+  says so ("`#x` is placed after layout (by `<road>`'s build), so it can't be read here").
+- **Indexes:** each index exposes one `add(instance)` and is only built through it (expansion folds
+  it over the tree; late placement calls it). An audit of every index comes first, for sign-off.
+- **Reactive positioned builds:** finite runtime inputs (true/false, enums, small ints) give
+  precomputed looks as reactive builds do today; unbounded inputs use `box` at runtime (BACKLOG).
+
