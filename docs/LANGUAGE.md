@@ -549,9 +549,18 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   `<gate open={pulled >= 3}/>`; `when party.has(key) { ... }`), watched like a reactive
   attribute: on each assignment to what it reads, or after an inventory changes for inventories. A value
   that holds on the first load counts as turning true then; `/reload` doesn't run a block again.
-  `player` is optional inside (a timer may be what noticed). A value the runtime can't watch (an
-  entity's `health`) is a warning: the block never runs. Policies (`exclusive`...) don't apply
-  to `when` blocks.
+  `player` is optional inside (a timer may be what noticed). Policies (`exclusive`...) don't
+  apply to `when` blocks.
+- **Reactive sources**: a value that follows the state (a reactive `{% if %}` or attribute, a
+  `when` value) is computed again when what it reads changes, so it may read only what
+  announces its changes: state, inventories (`party.has`, `party.count`), an entity's `alive`
+  and `health`, who is in a place (`party.inside(room).size()`), and **pure** functions of
+  those (no assignment to state, wait, command or draw at random; called as they are).
+  `chance(level)` and `a~b` with runtime bounds draw once when the map is compiled (each element
+  keeps its draw) and compare at runtime, so they never flicker and rise monotonely with the
+  level. Anything else (`party.any(near: ...)`, `player.holds(x)`, an entity's `room`) is an
+  error: "this value depends on `<x>`, whose changes the runtime can't observe"
+  (docs/SCRIPT.md, "Reactive sources").
 
 ## 10. The script language
 
@@ -1171,6 +1180,22 @@ state are deferred; randomness never is). Item `chance` is removed (it equals `{
 per-spawn variety is written in runtime code (`on:spawn`). `<drop chance>` is the one documented
 exception (rolled at each death).
 
+
+2026-11-30, reactive sources (user; **applied** 2026-12-01, §9, docs/SCRIPT.md "Reactive
+sources", docs/CHECKER.md): the counterpart of the sinks. Every readable thing declares a
+source kind saying how its changes are observed, and a reactive value watches the union of its
+sources: state (assignment hooks), inventories (`inventory_changed`), entity fields (`alive`
+and `health` of an element's only entity, through the entity poll), rooms and regions (the
+region poll's enter and leave; every element a reactive value reads gets a box), functions (a
+dependency set, transitively, plus a purity check: an impure one is an error naming the
+statement; a pure one is called as is), randomness with runtime arguments (`chance(level)`, `a~b`:
+a compile-time draw per element and a runtime comparison). Anything unobservable is an error
+with one wording, never a frozen look with a warning. Implementer's choices: "is a player in X"
+is written `party.inside(x).size() > 0` (`Party.inside(place) -> Party`, also a receiver for
+`say`/`title`/`effect`; new in the prelude, a question for the user); a non-player entity's
+`room` in a reactive value is an error ("only players' rooms are followed"); `player.holds(x)`
+can't be watched (switching the hotbar slot fires nothing); a function run when the map is
+compiled isn't a runtime read.
 
 2026-11-30, reactive sinks follow-ups (user; **applied**, SCRIPT.md "Re-applied values at
 runtime", CHECKER.md "Content model"):

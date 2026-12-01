@@ -54,6 +54,9 @@ mod sim;
 #[cfg(test)]
 mod sink_tests;
 pub mod sinks;
+#[cfg(test)]
+mod source_tests;
+mod sources;
 mod spawners;
 #[cfg(test)]
 mod static_tests;
@@ -306,6 +309,8 @@ pub struct Compiler<'a> {
     asyncness: BTreeMap<UnitKey, bool>,
     /// What each unit's body calls (see [`calls`]).
     bodies: BTreeMap<UnitKey, std::rc::Rc<calls::Body>>,
+    /// Each pure function's dependency set, or why it can't be watched ([`sources`]).
+    fn_deps: BTreeMap<UnitKey, sources::FnDeps>,
     /// Checks and updates to call when a holder is assigned (`when` blocks, reactive
     /// `{% if %}`s).
     pub watchers: BTreeMap<Holder, BTreeSet<ResourceId>>,
@@ -325,10 +330,10 @@ pub struct Compiler<'a> {
     /// Every case of each reactive `{% if %}`, placed ([`reactive`]).
     pub switches: &'a crate::switches::Switches<'a>,
     /// Per switch: its cases' conditions as IR (`None` for an `else`), or `None` when the
-    /// runtime can't watch them (the switch keeps its initial case).
+    /// runtime can't watch them (an error was reported).
     pub switch_conds: Vec<Option<Vec<Option<ir::Ir>>>>,
     /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
-    /// when the runtime can't watch them (it keeps its initial look).
+    /// when the runtime can't watch them (an error was reported).
     pub build_conds: Vec<Option<Vec<ir::Ir>>>,
     /// Updates of switches (and `when` checks) whose conditions read inventories, checked after
     /// inventory changes ([`poll`]).
@@ -412,6 +417,7 @@ impl<'a> Compiler<'a> {
             asyncness: BTreeMap::new(),
             bodies: BTreeMap::new(),
             watchers: BTreeMap::new(),
+            fn_deps: BTreeMap::new(),
             checkpoints: Vec::new(),
             initial: crate::reactive::Initial::new(root),
             load: Function::new(),

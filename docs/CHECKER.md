@@ -135,6 +135,24 @@ where this file and the design disagree, the design wins and this file lists the
   through a param are judged after expansion (`expand::places`) with the same functions and
   words; that pass also reports a runtime number in a re-applied or decided place ("not yet":
   those follow the state only by choosing between values known when compiled).
+- **Reactive sources** (`check::sources`, SCRIPT.md "Reactive sources"; user, 2026-11-30): a
+  value that follows the state must read only what announces its changes. While checking, the
+  values written directly in a watched place are collected (`Checker::reactive`): an `{% if %}`
+  condition in markup whose context's sink is whole or re-applied (not among an entity's
+  children, where each child decides; the script compiler checks those), an attribute or text
+  with a whole or re-apply sink (`Sink::is_watched`), every `when` value. After the scripts are
+  checked (every call table filled), `check_reactive_sources` walks each: a read the runtime
+  can't observe (`party.any`, `party.near`, `party.size()` but of `party.inside(x)`,
+  `player.holds`, `party.random()`, `room.random_edge()`, an entity's `room`, `party.take`) is an
+  error "this value depends on `<x>`, whose changes the runtime can't observe"; a call of a user
+  function needs it to be **pure**: each function's findings (`FnReads`: the first impure
+  statement or expression, and the first unobservable read, through the functions it calls,
+  memoised; recursion adds nothing) are computed for every function (`Checked::fn_reads`, which
+  the script compiler reuses) and an impure one is an error naming the statement ("this value
+  calls `count()`, which isn't pure: it assigns the state `lit`: `lit += 1;`", labelled there).
+  A call of a function run when the map is compiled (`check::CompileTime`, the rule expansion
+  uses: no state read, arguments known) isn't a runtime read. `let` members are followed into
+  their values.
 - **Properties a component reads** (`FileTables::prop_reads`): every property its source names
   (bare, `gloom`, or dotted, `palette.wall`) in its markup, members and handlers. A usable
   item's id hashes their values with its params (SCRIPT.md, "Using items").

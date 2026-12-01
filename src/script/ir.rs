@@ -109,11 +109,25 @@ pub enum Inv {
     },
     /// Whether `execute <conditions> run ...` runs at least once (a bool): a check of the world
     /// (`if entity @e[...]`, `at <entity> as @a[distance=..10] if items ...`). The conditions
-    /// may change the executor, so they are run on their own into a temporary.
-    Test(String),
+    /// may change the executor, so they are run on their own into a temporary. `seen`: how a
+    /// reactive value reading it notices a change.
+    Test { conds: String, seen: Seen },
     /// The result of `command` run under `execute <context>` (an int; 0 when the context finds
     /// nothing): `as <entity> run data get entity @s Health`.
-    Query { context: String, command: String },
+    Query {
+        context: String,
+        command: String,
+        seen: Seen,
+    },
+}
+
+/// How a reactive value (docs/SCRIPT.md, "Reactive sources") notices that a check of the
+/// world changed: through a source the runtime announces, or not at all (what it reads, in
+/// words, for the error).
+#[derive(Clone, PartialEq, Debug)]
+pub enum Seen {
+    By(super::sources::Source),
+    Not(String),
 }
 
 /// Score holders the party's take hands to its helper: how many are still to take, and how
@@ -400,6 +414,15 @@ impl<'n> Emitter<'n> {
         }
     }
 
+    /// Temporaries of its own (`#<scope>.t<n>`) when what it computes calls a user function,
+    /// whose body may use the shared ones (a pure function in a reactive value).
+    pub fn calling<'i>(mut self, scope: &str, irs: impl IntoIterator<Item = &'i Ir>) -> Self {
+        if irs.into_iter().any(Ir::has_call) {
+            self.scope = Some(scope.to_string());
+        }
+        self
+    }
+
     /// A fresh temporary.
     pub fn temp(&mut self) -> Holder {
         let h = self.names.temp(self.scope.as_deref(), self.next);
@@ -540,7 +563,7 @@ impl<'n> Emitter<'n> {
                 f.cmd(cmd::store_success(&t.name, &t.obj, &cmd::holds_item(pred)));
                 Opnd::Score(t)
             }
-            Inv::Test(conds) => {
+            Inv::Test { conds, .. } => {
                 let t = self.temp();
                 self.set(f, &t, 0);
                 f.cmd(format!(
@@ -549,7 +572,9 @@ impl<'n> Emitter<'n> {
                 ));
                 Opnd::Score(t)
             }
-            Inv::Query { context, command } => {
+            Inv::Query {
+                context, command, ..
+            } => {
                 let t = self.temp();
                 self.set(f, &t, 0);
                 let ctx = if context.is_empty() {

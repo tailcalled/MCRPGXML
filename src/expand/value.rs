@@ -368,6 +368,11 @@ pub enum Residual {
         func: String,
         recv: Option<Box<Residual>>,
         args: Vec<Residual>,
+        /// A user function: the instance whose source made the call (its own function when
+        /// `recv` is `None`, else the component `recv` names). `None` for a built-in.
+        owner: Option<String>,
+        /// The param each argument fills (by index), for a user function.
+        params: Vec<usize>,
     },
 }
 
@@ -583,7 +588,9 @@ impl fmt::Display for Residual {
                     paren(b)
                 )
             }
-            Residual::Call { func, recv, args } => {
+            Residual::Call {
+                func, recv, args, ..
+            } => {
                 let name = func.rsplit('.').next().unwrap_or(func);
                 let a: Vec<String> = args.iter().map(Residual::to_string).collect();
                 match recv {

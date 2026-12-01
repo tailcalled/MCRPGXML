@@ -42,9 +42,7 @@ use super::value::{self, Read, Value};
 use super::{Instance, Kind, PropKey, PropValue, Props, Role};
 use crate::check::types::{CompId, FnRef};
 use crate::check::{Checked, NameRef};
-use crate::syntax::ast::{
-    self, AssignOp, BinOp, Block, Expr, ExprKind, Item, Member, StmtKind, StrPart,
-};
+use crate::syntax::ast::{self, AssignOp, BinOp, Block, Expr, ExprKind, Item, Member, StmtKind};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 use crate::version::registries::RegistryKind;
@@ -59,11 +57,6 @@ pub const MAX_CALL_DEPTH: usize = 32;
 pub const MAX_BLOCKS: usize = 200_000;
 /// Box coordinates must lie within `-BOX_LIMIT..=BOX_LIMIT` on every axis.
 pub const BOX_LIMIT: i32 = 256;
-
-/// The native functions a compile-time function may call (the evaluator computes them).
-const COMPILE_TIME_NATIVES: [&str; 9] = [
-    "chance", "effect", "List.len", "stairs", "slab", "wall_of", "dyed", "error", "warning",
-];
 
 /// A local box position: `(x, y, z)`, `(0, 0, 0)` is the bottom centre.
 pub type BoxPos = (i32, i32, i32);
@@ -414,126 +407,13 @@ impl<'a> Expander<'a> {
     /// Memoised; a function on a call cycle counts as compile-time while its cycle is checked
     /// (the call depth cap stops endless recursion).
     pub(super) fn fn_is_compile_time(&mut self, c: CompId, name: &str) -> bool {
-        let key = (c, name.to_string());
-        if let Some(v) = self.compile_time_fns.get(&key) {
-            return *v;
+        crate::check::CompileTime {
+            tables: &self.ck.tables,
+            env: &self.ck.env,
+            files: &self.ck.program.files,
+            memo: &mut self.compile_time_fns,
         }
-        self.compile_time_fns.insert(key.clone(), true);
-        let ok = match self.fn_decl(c, name) {
-            Some(f) => {
-                let takes_box = self.ck.env.comp(c).fns.get(name).is_some_and(|u| {
-                    u.sig
-                        .params
-                        .iter()
-                        .any(|p| self.ck.env.show(&p.ty) == "Box")
-                });
-                !takes_box
-                    && f.params
-                        .iter()
-                        .all(|p| p.default.as_ref().is_none_or(|d| self.pure_expr(d)))
-                    && self.pure_block(&f.body)
-            }
-            None => false,
-        };
-        self.compile_time_fns.insert(key, ok);
-        ok
-    }
-
-    fn pure_block(&mut self, b: &'a Block) -> bool {
-        b.stmts.iter().all(|s| self.pure_stmt(s))
-    }
-
-    fn pure_stmt(&mut self, s: &'a ast::Stmt) -> bool {
-        match &s.kind {
-            StmtKind::Let { value, .. } => self.pure_expr(value),
-            StmtKind::Assign { target, value, .. } => {
-                matches!(
-                    self.ck.table(target.span.file).names.get(&target.id),
-                    Some(NameRef::Local)
-                ) && self.pure_expr(value)
-            }
-            StmtKind::If {
-                branches,
-                else_body,
-            } => {
-                branches
-                    .iter()
-                    .all(|(c, b)| self.pure_expr(c) && self.pure_block(b))
-                    && else_body.as_ref().is_none_or(|b| self.pure_block(b))
-            }
-            StmtKind::For { iter, body, .. } => self.pure_expr(iter) && self.pure_block(body),
-            StmtKind::While { cond, body } => self.pure_expr(cond) && self.pure_block(body),
-            StmtKind::Return(e) => e.as_ref().is_none_or(|e| self.pure_expr(e)),
-            StmtKind::Expr(e) => self.pure_expr(e),
-            _ => false,
-        }
-    }
-
-    fn pure_expr(&mut self, e: &'a Expr) -> bool {
-        let names = &self.ck.table(e.span.file).names;
-        match &e.kind {
-            ExprKind::Int(_)
-            | ExprKind::Real(_)
-            | ExprKind::Duration(_)
-            | ExprKind::Size(..)
-            | ExprKind::Bool(_)
-            | ExprKind::None
-            | ExprKind::Id(_) => true,
-            ExprKind::Str(s) => s.parts.iter().all(|p| match p {
-                StrPart::Expr(x) => self.pure_expr(x),
-                _ => true,
-            }),
-            ExprKind::Name(_) => !matches!(
-                names.get(&e.id),
-                Some(NameRef::State(..) | NameRef::Native(_) | NameRef::Placeholder)
-            ),
-            ExprKind::Member(base, _) => {
-                !matches!(
-                    names.get(&e.id),
-                    Some(
-                        NameRef::State(..)
-                            | NameRef::Let(..)
-                            | NameRef::Native(_)
-                            | NameRef::Ref(..)
-                            | NameRef::Inner(..)
-                    )
-                ) && self.pure_expr(base)
-            }
-            ExprKind::Is(..) => false,
-            ExprKind::List(xs) | ExprKind::Choice(xs) => xs.iter().all(|x| self.pure_expr(x)),
-            ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) => self.pure_expr(x),
-            ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } => {
-                self.pure_expr(a) && self.pure_expr(b)
-            }
-            ExprKind::If(c, a, b) => self.pure_expr(c) && self.pure_expr(a) && self.pure_expr(b),
-            ExprKind::Call(callee, args) => {
-                if !args.iter().all(|a| self.pure_expr(&a.value)) {
-                    return false;
-                }
-                if let ExprKind::Member(base, _) = &callee.kind
-                    && !self.pure_expr(base)
-                {
-                    return false;
-                }
-                match self
-                    .ck
-                    .table(e.span.file)
-                    .calls
-                    .get(&e.id)
-                    .map(|i| i.target.clone())
-                {
-                    Some(FnRef::Native(f)) => {
-                        let name = &self.ck.env.native_fns[f.0 as usize].name;
-                        COMPILE_TIME_NATIVES.contains(&name.as_str())
-                    }
-                    Some(FnRef::User(c, n)) => {
-                        matches!(callee.kind, ExprKind::Name(_)) && self.fn_is_compile_time(c, &n)
-                    }
-                    _ => false,
-                }
-            }
-            ExprKind::Element(_) | ExprKind::Error => false,
-        }
+        .func(c, name)
     }
 
     /// Runs `fn name` of component `c` at compile time, in the caller's component instance

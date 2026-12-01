@@ -405,6 +405,7 @@ impl<'a> Checker<'a> {
                             fsc.player_none = Some(flow::WHEN_NO_PLAYER.to_string());
                             fsc.ret = Some(Ty::Unit);
                             self.check_cond(&mut fsc, &w.cond);
+                            self.reactive.push((file, &w.cond));
                             self.check_block(&mut fsc, &w.body);
                         }
                         Member::Let(l) => {
@@ -445,6 +446,7 @@ impl<'a> Checker<'a> {
                                 fsc.ret = Some(Ty::Unit);
                                 fsc.define(&fw.var.name, elem.clone(), false);
                                 self.check_cond(&mut fsc, &w.cond);
+                                self.reactive.push((file, &w.cond));
                                 self.check_block(&mut fsc, &w.body);
                             }
                         }
@@ -1455,6 +1457,13 @@ impl<'a> Checker<'a> {
             && let Some(reads) = self.runtime_read(sc, x)
         {
             self.error(super::places::fixed(f, &what, x.span, &reads));
+        }
+        if self
+            .text_place
+            .as_ref()
+            .is_some_and(|(s, _)| s.is_watched())
+        {
+            self.watched_value(sc, x);
         }
         if !printable(&t) {
             let shown = self.env.show(&t);

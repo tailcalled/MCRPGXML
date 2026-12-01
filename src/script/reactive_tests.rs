@@ -780,6 +780,39 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
         items.iter().any(|i| i.contains("minecraft:emerald")),
         "{items:?}"
     );
+
+    // Reactive sources (the yard): nobody is in it, the toggles made `lamps()` 3, `luck`
+    // raises the level to 1 (every chicken), and the target's death swaps its glowstone
+    // for a sheep and runs the `when`.
+    for e in c.world.chunks().flat_map(|(_, ch)| ch.entities().iter()) {
+        if e.tags.iter().any(|t| t.contains(".yard."))
+            && !e.tags.iter().any(|t| t.contains(".case."))
+        {
+            let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
+            s.add_entity(&e.id, &e.tags, &data);
+        }
+    }
+    assert_eq!(named(&s, "minecraft:rabbit", "Lonely"), 1);
+    assert_eq!(named(&s, "minecraft:goat", "Lamp Goat"), 1);
+    assert_eq!(s.living("minecraft:chicken").len(), 0);
+    s.call("reactive_probe:reactive_probe/luck", None);
+    assert_eq!(s.living("minecraft:chicken").len(), 6);
+    let target = s
+        .tagged("reactive_probe.e.reactive_probe.map.yard.target")
+        .unwrap();
+    s.run_ticks(5);
+    assert_eq!(named(&s, "minecraft:sheep", "Mourner"), 0);
+    s.health[target] = 0.0;
+    s.run_ticks(5);
+    assert_eq!(named(&s, "minecraft:sheep", "Mourner"), 1);
+    assert_eq!(
+        s.score("#reactive_probe/map/yard/if.blocks", "reactive_probe.state"),
+        Some(1)
+    );
+    assert_eq!(
+        s.score("#reactive_probe.mourned", "reactive_probe.state"),
+        Some(1)
+    );
 }
 
 #[test]

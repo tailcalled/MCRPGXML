@@ -190,19 +190,24 @@ fn a_when_block_may_wait() {
 }
 
 #[test]
-fn a_when_the_runtime_cant_watch_is_a_warning() {
-    let c = build(&map(
+fn a_when_the_runtime_cant_observe_is_an_error() {
+    let checked = check_str(&map(
         "fn go() { }
     state seen: int = 0;
-    when cat.health < 5 { seen = 1; }",
+    when party.any(near: cat, within: 5) { seen = 1; }",
         "<cat ref=\"cat\" ai={false} invulnerable/>",
     ));
-    assert!(
-        warnings(&c)
-            .iter()
-            .any(|w| w.starts_with("a `when` reading")
-                && w.ends_with("can't be watched at runtime yet")),
-        "{:?}",
-        warnings(&c)
+    let errs: Vec<String> = checked
+        .program
+        .diagnostics
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.message.clone())
+        .collect();
+    assert_eq!(
+        errs,
+        [
+            "this value depends on `party.any(near: cat, within: 5)` (players moving), whose changes the runtime can't observe"
+        ]
     );
 }

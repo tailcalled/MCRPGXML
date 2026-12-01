@@ -296,6 +296,9 @@ native fn Party.take(item: ItemType, count: int = 1) -> bool;   // all or nothin
 native fn Party.give(item: ItemType | Item, count: int = 1);
 native fn Party.any(near: Element, within: int, holding: ItemType? = none) -> bool;
 native fn Party.near(at: Element, within: int) -> Party;
+// The players inside an element's box (a room, a floor, an area): `party.inside(hall).size() > 0`
+// is "a player is in the hall". A reactive value reading it follows players entering and leaving.
+native fn Party.inside(place: Element) -> Party;
 native fn Party.effect(id: EffectType, level: int = 0, duration: duration? = none);
 native fn Party.size() -> int;   // how many players: everyone online, or those `near`
 // One online player, chosen when it is used (a `let` of it chooses once).

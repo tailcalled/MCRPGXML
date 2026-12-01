@@ -173,24 +173,25 @@ it came from. Remove items when they're done (the commit message says so).
   - **Needs a client**: how a re-applied name, equipment, scale or effect change looks (no
     flicker expected: one command each), and a chest open while an element appears or goes.
 
-## Reactive sources (decided, user 2026-11-30; the counterpart of the sinks)
-Today a reactive value (`{% if %}`, `when`, a re-applied sink) whose condition reads anything but
-state or inventories gets "can't watch yet" and freezes at its initial look with a warning
-(`script/reactive.rs`, `when.rs`, `sinks.rs`). Instead, every readable thing declares a **source
-kind** saying how its changes are observed, and a reactive value watches the union of its sources:
-- **state**: assignment hooks; **inventories**: the `inventory_changed` trigger;
-- **entity fields** (`boss.alive`, `boss.health`): the existing entity poll (`sys/ent/watch`);
-- **regions / rooms** (`by.room`, a player's room): our own enter/leave events; every room a
-  reactive value reads gets a region box (today only rooms with handlers do); non-player
-  entities: a poll, or an error until needed;
-- **functions**: a computed **dependency set** (everything it reads, transitively) plus a
-  **purity check** (no assignments, waits, commands, or per-call randomness); a pure function in
-  a reactive condition is watched through its dependency set and called as is (not inlined); an
-  impure one is an error naming the offending statement;
-- **randomness with runtime arguments** (`chance(level)`, `a~b` with runtime bounds): split into a
-  compile-time draw (a fixed `u` per element) and a runtime comparison (`level > u`): no flicker,
-  monotone in `p`, the right proportion;
-- anything unobservable: an **error** with the uniform wording (no frozen look with a warning).
+## Reactive sources
+- Done (2026-12-01; docs/SCRIPT.md "Reactive sources"): state, inventories, entity `alive` and
+  `health`, `party.inside(x)` (region poll), pure functions (dependency sets, purity check),
+  `chance(level)` / `a~b` split into a compile-time draw and a runtime comparison; anything else
+  an error. Left:
+  - **`party.inside(x)` is an implementer's name** for "is a player in X" (the language had no
+    way to say it): confirm with the user, or pick another (`x.occupied`, `party.any(in: x)`).
+  - A runtime room as a value (`by.room == hall`, a player's current room) isn't representable
+    (a room is an element known when compiled; `x.room` is where it was placed). Needs a
+    runtime element type if wanted; non-player entities' rooms would need a poll.
+  - The fields of one of a spawner's many mobs (`.alive`, `.health` of a template), and
+    `party.size()` (players joining and leaving: the `join` event and a leave poll would do),
+    are errors in reactive values until needed.
+  - `chance(...)` in a `for` member's `when` (lowered from source, not expansion) is still a
+    draw each time: an error; it could take a draw per element like markup.
+  - A pure function has no initial value (its case counts as false in the initial world; the
+    load function corrects it at once). Running it at compile time with the initial state would
+    draw the right case from the start.
+  - Needs a client: a real player entering the probe's yard (the smoke server has no player).
 
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:

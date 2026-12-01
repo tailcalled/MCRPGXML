@@ -7,39 +7,10 @@
 //! read scores hold ([`super::when::poll_guard`]: a quest step's `active && party.has(x)`
 //! costs one condition while the step isn't active).
 
-use std::collections::BTreeSet;
-
 use super::Compiler;
 use super::ir::Ir;
-use super::names::Holder;
 use crate::datapack::{Function, ResourceId};
 use crate::version::commands as cmd;
-
-/// The score holders an expression reads.
-pub(super) fn reads(ir: &Ir, out: &mut BTreeSet<Holder>) {
-    match ir {
-        Ir::Score(h, _) => {
-            out.insert(h.clone());
-        }
-        Ir::Const(..) | Ir::Random(..) => {}
-        Ir::Widen(a) | Ir::Neg(a) | Ir::Not(a) | Ir::Chance(a) => reads(a, out),
-        Ir::Arith(_, a, b, _) | Ir::Cmp(_, a, b) | Ir::And(a, b) | Ir::Or(a, b) => {
-            reads(a, out);
-            reads(b, out);
-        }
-        Ir::If(c, a, b, _) => {
-            reads(c, out);
-            reads(a, out);
-            reads(b, out);
-        }
-        Ir::Call(c, _) => {
-            for (_, a) in &c.args {
-                reads(a, out);
-            }
-        }
-        Ir::Inv(_) => {}
-    }
-}
 
 /// Whether an expression reads inventories (which no assignment announces, so what reads
 /// them is polled).

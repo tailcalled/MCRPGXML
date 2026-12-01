@@ -227,6 +227,13 @@ impl Bags {
         self.independent(file, node).below(100) < p as u64
     }
 
+    /// The draw `chance(p)` would compare `p` with, for a `p` known only at runtime
+    /// (`chance(level)`): `u` in `0..100` (hundredths), from the same independent stream, so
+    /// `chance(p)` is `p > u` either way. Also the fraction a range with runtime bounds takes.
+    pub fn unit(&mut self, file: FileId, node: ast::NodeId) -> i32 {
+        self.independent(file, node).below(100) as i32
+    }
+
     /// `{% pick %}` over branches with these weights (their sum `> 0`): the chosen branch.
     /// Two branches are an independent weighted draw; more draw a bagged ticket.
     pub fn pick(&mut self, file: FileId, node: ast::NodeId, weights: &[u32]) -> usize {

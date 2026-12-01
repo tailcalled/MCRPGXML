@@ -24,8 +24,6 @@
 //! chunk is loaded), which places its chunk's template of that variant. A chunk that isn't
 //! loaded keeps its marker's old variant, and the unit stays pending for the retry.
 
-use std::collections::BTreeSet;
-
 use super::Compiler;
 use super::ir::{Emitter, Num};
 use super::names::{self, Names};
@@ -140,6 +138,7 @@ impl<'a> Compiler<'a> {
                 self.switch_conds.push(None);
                 continue;
             }
+            let span = sw.inst.span;
             let mut conds = Vec::new();
             let mut failed = None;
             for case in &sw.cases {
@@ -155,19 +154,16 @@ impl<'a> Compiler<'a> {
                 }
             }
             if let Some(u) = failed {
-                self.warn(
-                    sw.inst.span,
-                    format!(
-                        "this reactive `{{% if %}}` reads {}, which the runtime can't watch yet",
-                        u.what
-                    ),
-                    Some("its entities and blocks stay as the initial world has them".into()),
-                );
+                self.unwatchable(span, &u);
                 self.switch_conds.push(None);
                 continue;
             }
             let update = self.switch_update(i);
-            self.watch(&update, conds.iter().flatten());
+            let irs: Vec<&super::ir::Ir> = conds.iter().flatten().collect();
+            if !self.watch(&update, &irs, span) {
+                self.switch_conds.push(None);
+                continue;
+            }
             self.switch_conds.push(Some(conds));
         }
         for j in 0..self.switches.builds.len() {
@@ -178,54 +174,28 @@ impl<'a> Compiler<'a> {
             let mut failed = None;
             for r in &reads {
                 let lowered = read_value(r)
-                    .ok_or(None)
-                    .and_then(|v| self.value_ir(&v, Num::Bool, span).map_err(Some));
+                    .ok_or_else(|| super::Unsup::new(span, r.to_string()))
+                    .and_then(|v| self.value_ir(&v, Num::Bool, span));
                 match lowered {
                     Ok(ir) => conds.push(ir),
                     Err(u) => {
-                        failed = Some(u.map_or_else(|| r.to_string(), |u| u.what));
+                        failed = Some(u);
                         break;
                     }
                 }
             }
-            if let Some(what) = failed {
-                self.warn(
-                    span,
-                    format!("this build reads {what}, which the runtime can't watch yet"),
-                    Some("its blocks stay as the initial world has them".into()),
-                );
+            if let Some(u) = failed {
+                self.unwatchable(span, &u);
                 self.build_conds.push(None);
                 continue;
             }
             let update = self.build_update(j);
-            self.watch(&update, conds.iter());
+            let irs: Vec<&super::ir::Ir> = conds.iter().collect();
+            if !self.watch(&update, &irs, span) {
+                self.build_conds.push(None);
+                continue;
+            }
             self.build_conds.push(Some(conds));
-        }
-    }
-
-    /// Registers `update` as a watcher of every score `conds` read (polled when they read
-    /// inventories).
-    pub(super) fn watch<'i>(
-        &mut self,
-        update: &ResourceId,
-        conds: impl Iterator<Item = &'i super::ir::Ir>,
-    ) {
-        let mut hs = BTreeSet::new();
-        let mut items = false;
-        let conds_vec: Vec<&super::ir::Ir> = conds.collect();
-        for c in conds_vec.iter().copied() {
-            super::poll::reads(c, &mut hs);
-            items |= super::poll::reads_items(c);
-        }
-        for h in hs {
-            self.watchers.entry(h).or_default().insert(update.clone());
-        }
-        if items {
-            let guard = match conds_vec.as_slice() {
-                [c] => super::when::poll_guard(&self.names, c),
-                _ => None,
-            };
-            self.polled_switches.push((update.clone(), guard));
         }
     }
 
@@ -295,7 +265,7 @@ impl<'a> Compiler<'a> {
                 "Reactive `{{% if %}}` ({loc}): which case shows; its blocks change chunk by chunk, its entities once their chunks are loaded."
             ));
             f.cmd(cmd::score_set(&want.name, &want.obj, none));
-            let mut em = Emitter::new(&names);
+            let mut em = Emitter::new(&names).calling(&sp, conds.iter().flatten());
             for (k, c) in conds.iter().enumerate().rev() {
                 let set = cmd::score_set(&want.name, &want.obj, k as i32);
                 match c.as_ref().map(|c| (c.as_const(), c)) {
@@ -407,7 +377,7 @@ impl<'a> Compiler<'a> {
                 "Reactive build ({loc}): which variant shows (bit i: read i); its blocks change chunk by chunk."
             ));
             f.cmd(cmd::score_set(&s.want.name, &s.want.obj, 0));
-            let mut em = Emitter::new(&names);
+            let mut em = Emitter::new(&names).calling(&bp, conds.iter());
             for (i, c) in conds.iter().enumerate() {
                 let add = cmd::score_add(&s.want.name, &s.want.obj, 1 << i);
                 match c.as_const() {
@@ -533,9 +503,25 @@ impl<'a> Compiler<'a> {
             }
             out.push(cmd::when(&g, &cmd::summon(&ent)));
             if self.ents.watched.contains(&p) {
-                // Back again: alive.
+                // Back again: alive. Reactive values reading `.alive` hear of it if it was
+                // dead (docs/SCRIPT.md, "Reactive sources").
                 let dead = names.progress(&p, "dead");
-                out.push(cmd::when(&g, &cmd::score_reset(&dead.name, &dead.obj)));
+                match self.watchers.get(&dead).cloned() {
+                    Some(ws) => {
+                        let back = names.id(&format!("{}.back", names::fn_path(&p)));
+                        let mut f = Function::new();
+                        f.comment(&format!("<{p}> is back: alive again."));
+                        f.cmd(cmd::score_reset(&dead.name, &dead.obj));
+                        Self::call_watchers(&mut f, &ws);
+                        f.cmd(cmd::return_value(1));
+                        self.emit_fn(back.clone(), f);
+                        out.push(cmd::when(
+                            &format!("{g} {}", cmd::matches(&dead.name, &dead.obj, "1")),
+                            &cmd::call(&back.to_string()),
+                        ));
+                    }
+                    None => out.push(cmd::when(&g, &cmd::score_reset(&dead.name, &dead.obj))),
+                }
             }
         }
         let boxes: Vec<_> = self

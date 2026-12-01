@@ -22,6 +22,7 @@
 //! all reported in one run. Open language questions found while writing this are in
 //! `docs/CHECKER.md`.
 
+mod compile_time;
 mod env;
 mod events;
 mod expr;
@@ -31,6 +32,7 @@ pub mod not_yet;
 pub mod places;
 mod policy;
 mod rest;
+mod sources;
 mod suggest;
 mod text;
 pub mod types;
@@ -38,6 +40,8 @@ mod unread;
 
 #[cfg(test)]
 mod layout_table_tests;
+#[cfg(test)]
+mod source_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -52,7 +56,9 @@ use crate::syntax::loader::Program;
 use crate::syntax::source::{FileId, Span};
 use crate::version::registries::RegistryKind;
 
+pub use compile_time::CompileTime;
 pub use env::{Env, Origin};
+pub use sources::{Finding, FnReads, PURE_NOTE, REACTIVE_SOURCES_NOTE, impure, unobservable};
 use types::*;
 
 /// Path the prelude is listed under in diagnostics.
@@ -70,6 +76,9 @@ pub struct Checked {
     pub tables: Vec<FileTables>,
     /// Every `#id` and the element that declares it.
     pub ids: BTreeMap<String, ElementRef>,
+    /// What each user function's body does that matters to a reactive value calling it
+    /// (docs/SCRIPT.md, "Reactive sources"), by (component, function name).
+    pub fn_reads: BTreeMap<(CompId, String), FnReads>,
 }
 
 impl Checked {
@@ -260,6 +269,7 @@ pub fn check(mut program: Program) -> Checked {
         env: out.env,
         tables: out.tables,
         ids: out.ids,
+        fn_reads: out.fn_reads,
     }
 }
 
@@ -313,6 +323,7 @@ struct Output {
     tables: Vec<FileTables>,
     ids: BTreeMap<String, ElementRef>,
     diags: Vec<Diagnostic>,
+    fn_reads: BTreeMap<(CompId, String), FnReads>,
 }
 
 /// One placeholder warning per name, at its first use; later uses are counted.
@@ -352,6 +363,12 @@ pub(crate) struct Checker<'a> {
     /// While checking an attribute or children whose text is written into the world once
     /// (an item's `name`, a `<lore>` line...): which.
     text_place: Option<(places::Sink, String)>,
+    /// Values that follow the state, written directly (a reactive `{% if %}`'s condition, a
+    /// re-applied attribute, a `when` value): their reads are checked once every table is
+    /// filled ([`sources`]).
+    reactive: Vec<(FileId, &'a ast::Expr)>,
+    /// Every user function's findings ([`sources`]), once computed.
+    fn_reads: BTreeMap<(CompId, String), FnReads>,
 }
 
 impl<'a> Checker<'a> {
@@ -374,6 +391,8 @@ impl<'a> Checker<'a> {
             places: Vec::new(),
             entity_if: None,
             text_place: None,
+            reactive: Vec::new(),
+            fn_reads: BTreeMap::new(),
         }
     }
 
@@ -384,6 +403,7 @@ impl<'a> Checker<'a> {
         self.resolve_rests();
         self.check_all_markup();
         self.check_all_scripts();
+        self.check_reactive_sources();
         self.check_events();
         self.check_policies();
         self.check_placements();
@@ -397,6 +417,7 @@ impl<'a> Checker<'a> {
             tables: self.tables,
             ids: self.ids.into_iter().map(|(k, (r, _))| (k, r)).collect(),
             diags: self.diags,
+            fn_reads: self.fn_reads,
         }
     }
 

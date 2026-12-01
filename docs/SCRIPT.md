@@ -321,7 +321,8 @@ the entities in each. `src/script/reactive.rs` makes them come and go:
   equipment) is then written in the look the state gives now ("Re-applied values at runtime").
 - Blocks in cases change too (next section). A click box on a block in a case comes and goes
   with the case, as an entity's does.
-- A condition the runtime can't lower (a warning) leaves the switch as the initial world has it.
+- What a condition reads is watched through its sources ("Reactive sources"): state, inventories,
+  an entity's `alive` and `health`, who is in a place, pure functions. Anything else is an error.
 
 Cost: nothing per tick. A change costs the conditions, one `kill @e[tag=...]` (it scans every
 loaded entity once) and one `summon` per entity of the new case. **Unverified**: an entity saved
@@ -597,6 +598,85 @@ grammar allows nothing else), markup picks draw from the expression's shuffle ba
 compiled function (`lower::text_nodes`), never at runtime (a runtime draw would flicker, as a
 structure would).
 
+## Reactive sources
+
+(User, 2026-11-30, the counterpart of the sinks; LANGUAGE.md decision log, "reactive sources".)
+A value that follows the state (a reactive `{% if %}`, a reactive build, a re-applied value, a
+`when` value) is computed again when something it reads changes. Every readable thing declares
+a **source kind** saying how its changes are observed, and the value watches the union of its
+sources (`script::sources`: found in its lowered IR, `Compiler::observe`; each IR leaf that
+checks the world says how it is seen, `ir::Seen`):
+
+| Reads | Source | Noticed by |
+|---|---|---|
+| component state, quest progress (`#q.started`) | `Score` | every assignment calls the score's watchers |
+| `party.has(x)`, `party.count(x)` (and `player.has/count`) | `Items` | `sys/poll` after an `inventory_changed` ("Watching inventories") |
+| `x.alive` of an element's only entity | `Score` (`#<element>.dead`) | the health poll's death (`<element>.died`) and a reactive `{% if %}` bringing it back (`<element>.back`) call the watchers |
+| `x.health` of an element's only entity | `Health` | the health poll (`sys/ent/watch`, every 5 ticks) calls `<element>.health` when the health differs from the last poll's (or is seen the first time) |
+| `party.inside(x).size()` (who is in a room, a floor, an area) | `Region` | the region poll (`sys/regions`, every 10 ticks): `<element>.enter`/`.leave` call the watchers, as the player |
+| a call of a user function | its **dependency set** | the union of the sources of everything its body reads, through the functions it calls |
+
+- **Entity fields covered**: `alive` and `health` of an element's only entity (an NPC, a boss).
+  Watching one adds the element to the health poll (as `hurt`/`death` handlers do). Not
+  covered: an entity that isn't loaded reads as health 0 (as in runtime code), so a value
+  computed then (at load, or because something else it reads changed) may show the wrong case
+  until the poll first sees the entity, which counts as a change and computes it again. Not
+  covered: the fields of one of a spawner's many mobs (`.alive`/`.health` of a template: an
+  error), and `x.room`, which in runtime code is the room the element was placed in and in a
+  reactive value would mean where it is now: an error ("only players' rooms are followed").
+- **Rooms and regions**: `party.inside(x)` is the players inside `x`'s box (a `Party`:
+  `.size()`, and `say`/`title`/`effect` to them in runtime code). Every element a reactive value
+  or a script reads this way gets a box in the region poll, as elements with `enter`/`leave`
+  handlers do (today only those had one); a player inside carries `<ns>.in.<element>`, so the
+  count is `execute if entity @a[tag=...]`. Nobody is inside anything when the world starts (the
+  initial world shows that). Non-player entities' rooms: an error until needed.
+- **Functions** (`fn lamps() -> int { return toggles; }` in `{% if lamps() >= 3 %}`): the
+  checker finds whether each function is **pure** (`check::sources`, `Checked::fn_reads`): no
+  assignment to state (locals are fine), no `wait`, dialogue line, `choose`, `parallel`,
+  cutscene, `fork` or `emit`, no built-in run as a statement (a command: `party.say`, `sound`...;
+  a library's `error`/`warning` are compile-time and allowed), no `party.take`, no draw at random
+  (`chance`, `a~b`, `a | b`), through every function it calls. A pure one is watched through its
+  dependency set (`Compiler::fn_sources`: its body lowered as the unit is, its IR's sources) and
+  **called as is** in the update (not inlined; the update's temporaries are its own,
+  `Emitter::calling`). An impure one is an error naming the statement: "this value calls
+  `count()`, which isn't pure: it assigns the state `lit`: `lit += 1;`" (with a label there). A
+  function run when the map is compiled (no state read, arguments known; docs/EXPANSION.md, Q7)
+  isn't a runtime read at all.
+- **Randomness with runtime arguments** (user, 2026-12-01: markup randomness is compile-time).
+  `chance(level)` in markup or a `when` value is split when expanded: the draw `u` (hundredths,
+  `Bags::unit`: the same independent stream `chance(p)` with a known `p` uses, so a constant
+  `p` would give the same answer) is made then, once per element, and the runtime compares
+  `level > u`. Nothing flickers, it is monotone in `level` (as it rises the same elements come
+  and stay; as it falls they go in reverse order), and over many elements the share shown is
+  `level`. `a~b` with a runtime bound is `a + (b-a+1)*u/100` for ints (each value about equally
+  often), `a + (b-a)*u` for reals. A draw each time a value is computed (a `chance` lowered from
+  a `for` member's `when` source) can't be watched: an error.
+- **Anything unobservable** is an **error** with one wording: "this value depends on `<x>`,
+  whose changes the runtime can't observe", noting what can be watched. Examples:
+  `party.any(near: ...)` and `party.near(...)` (players moving), `party.size()` (players joining
+  and leaving), `player.holds(x)` (switching the selected hotbar slot fires no event),
+  `party.random()`, `room.random_edge()`, `party.take(x)` (it changes the inventories). The
+  checker reports reads written directly in the value (`check::sources`, after every table is
+  filled: `{% if %}` conditions in markup that becomes blocks, entities, equipment or a
+  container's contents; re-applied attributes and text; `when` values); the script compiler
+  reports the same, in the same words, for a value that reaches its place through a param, and
+  for anything it can't lower. (Before, all of these were a warning and the value kept its
+  initial look.) A value decided at a moment (a drop at the death, a pickup at the click, a
+  spawner slot) or read in runtime code isn't watched and may read anything.
+
+**Initial values.** The initial world shows each reactive value as the state starts: an
+element's entity is alive with the `health` it is written with, nobody is inside anything; a
+function call has no initial value (its case counts as false), and the load function's update
+puts the right case in place at once.
+
+**Cost.** Nothing new per tick: no new tick or poll function. A watched `health` adds one score
+comparison per poll of that entity (and the element to the health poll if nothing watched it
+yet); a watched region adds the element to the region poll (two player selectors every 10
+ticks, as an `enter` handler does); a change calls the watchers it has. The lamplighter's
+datapack is unchanged by this (only the region poll's comment line); the reactive probe's
+yard adds one region (2 lines in `sys/regions`) and one watched entity (1 line in
+`sys/ent/watch`).
+
 ## Entities
 
 `src/script/entities.rs`. Every entity the map has, summons or spawns carries
@@ -632,8 +712,10 @@ player to `#sys.by_player`. `by` is that id (an `Entity?` is a score: `by == non
   hurt at most once in 10 ticks (its invulnerability after a hit) and a dying one stays 20 ticks,
   so the poll misses neither; several hits between two polls are one `hurt`. The first time the
   poll sees an entity it only notes its health. Watched: entities with `hurt`/`death` handlers,
-  a boss bar, or whose `.alive` a script reads. Cost: one selector per watched element and, per
-  entity found, one `data get` (it serialises the entity) and about six commands, every 5 ticks.
+  a boss bar, whose `.alive` a script reads, or whose `.health` a reactive value reads (then
+  a change of health calls what reads it: "Reactive sources"). Cost: one selector per watched
+  element and, per entity found, one `data get` (it serialises the entity) and about six
+  commands, every 5 ticks.
 - `death` also hides the boss bar and drops the element's `<drop>`s (below), then runs the
   handlers. An element's only entity also sets `#<element>.dead` (what `.alive` reads).
   Entities a reactive `{% if %}` removes are marked dead first: removal isn't a death.
@@ -643,7 +725,8 @@ player to `#sys.by_player`. `by` is that id (an `Entity?` is a score: `by == non
   id and setup; entities of the initial world, and those a reactive `{% if %}` brings back,
   don't fire it.
 - `enter` / `leave` (rooms, floors, areas, anything with a box): every 10 ticks (`sys/regions`)
-  each element's box is checked against players: `@a[x,y,z,dx,dy,dz,tag=!<ns>.in.<element>]`
+  each element's box (those with these handlers, and those read through `party.inside(x)`) is
+  checked against players: `@a[x,y,z,dx,dy,dz,tag=!<ns>.in.<element>]`
   entering (tagged, `enter` runs as them), tagged players outside it leaving. In a building the
   box is at least the full story from where the element stands up to the next floor's slab
   (`Tree::region_box`): layout makes a floor or room only as tall as its furniture, so the lamp
@@ -679,7 +762,10 @@ it. `sound(x, ...)`, `particles(x, ...)` and dialogue (`boss: "..."`) play where
 `party.near(x, r)` is the players within `r` blocks of `x` (an entity's position now, else the
 element's middle): `.say`, `.title`, `.effect` and `.size()` take it as their receiver.
 `party.size()` is how many players are online (`execute if entity @a`, whose result is the
-count). `party.effect(...)`
+count). `party.inside(x)` is the players inside `x`'s box (a room, a floor, an area; the region
+poll tags them `<ns>.in.<element>`, and checks `x`'s box from then on): `.size()`, and `.say`,
+`.title`, `.effect` as a receiver; a reactive value reading it follows players entering and
+leaving ("Reactive sources"). `party.effect(...)`
 gives every player an effect. `party.any(near: x, within: r, holding: item)` is whether such a
 player (holding the item in either hand) is there.
 
@@ -1145,6 +1231,12 @@ run it again. A check called from an assignment runs inline, as whoever assigned
 optional in the block regardless. Cost: nothing per tick; per assignment to what it reads, the
 check (one condition) and a call; per inventory change, the checks reading inventories.
 
+The value is watched through its sources like any reactive value ("Reactive sources"): `when
+!boss.alive { ... }` runs when the boss dies (the health poll), `when boss.health < 10` when its
+health drops below 10, `when party.inside(hall).size() > 0` when someone enters the hall,
+`when lamps() >= 3` through what `lamps` reads. A value the runtime can't observe is an error
+(it was a warning, and the block never ran).
+
 **In a `for` member** (`for s in children { when s is step && s.ready { advance(); } }`): one
 block per element of the list (a list param of elements, or `T.all`), known when the map is
 compiled. The value is lowered from the source with the loop variable bound to the element (not
@@ -1308,8 +1400,20 @@ console goes on without a choice.
   per container block of the built world, the ender chest, the cursor, the macro).
 - `src/script/when_tests.rs`: `when` blocks (each time the value turns true, not again while
   it holds, again after it was false; a value holding on the first load; `/reload`; a reactive
-  param; the inventory poll; a block that waits; the warning for a value the runtime can't
-  watch). `src/script/record_tests.rs`: records anywhere (an area, an entity, another record)
+  param; the inventory poll; a block that waits; the error for a value the runtime can't
+  observe). `src/script/source_tests.rs`: reactive sources ("Reactive sources"): an `{% if
+  boss.alive %}` swapping when the boss dies, one on `boss.health` following the poll both ways,
+  one on who is in a room (the yard's `enter`/`leave`, its box added to the region poll without
+  handlers), a pure function in a condition (called, not inlined; watched through a function it
+  calls), `chance(level)` over 48 elements rising and falling (only appearing as it rises, the
+  same ones going as it falls, the share within 0.2 of the level), `when` on `alive` and
+  `health`, the build errors for what reaches a place through a param, and `party.inside` in
+  runtime code. `check::source_tests`: every source kind accepted in an `{% if %}`, a re-applied
+  attribute and a `when`; the "can't observe" errors (directly, in a `when`, through a pure
+  function); the purity check naming the statement (assignment, wait, command, draw, `emit`,
+  through a called function, in a `when`); compile-time functions and values decided at a
+  moment not watched. `expand::tests::chance_and_ranges_with_runtime_arguments_draw_once_and_compare_at_runtime`:
+  the draws (reference values) and the runtime range. `src/script/record_tests.rs`: records anywhere (an area, an entity, another record)
   and `T.all` in source order, its checker and compile-time errors, and the reactive probe's
   `when` blocks and records. `src/script/tests.rs` also has a `Player` param.
 - `src/script/runtime_tests.rs`: sequential steps (a later step's condition holding early,
@@ -1462,6 +1566,8 @@ console goes on without a choice.
       --call reactive_probe:reactive_probe/rouse \
       --call reactive_probe:reactive_probe/raise \
       --run 'kill @e[type=minecraft:pillager,name="Dropper"]' \
+      --call reactive_probe:reactive_probe/luck \
+      --run 'kill @e[type=minecraft:husk,name="Target"]' \
       --expect 'if entity @e[type=minecraft:cat,name="Probe Cat",tag=reactive_probe.case.reactive_probe.map.area.if]' \
       --expect 'unless entity @e[type=minecraft:wolf]' \
       --expect 'if entity @e[type=minecraft:fox,name="Probe Fox"]' \
@@ -1501,7 +1607,15 @@ console goes on without a choice.
       --expect 'if function reactive_probe:reactive_probe/map/area-2/sleeper.health.rone' \
       --expect 'if score #reactive_probe.drops reactive_probe.state matches 1' \
       --expect 'if entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:emerald"}}]' \
-      --expect 'unless entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:bread"}}]'
+      --expect 'unless entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:bread"}}]' \
+      --expect 'if entity @e[type=minecraft:sheep,name="Mourner"]' \
+      --expect 'if block {swap:yard/if} minecraft:air' \
+      --expect 'if score #reactive_probe.mourned reactive_probe.state matches 1' \
+      --expect 'if entity @e[type=minecraft:rabbit,name="Lonely"]' \
+      --expect 'if function reactive_probe:reactive_probe/map/yard.enter' \
+      --expect 'if entity @e[type=minecraft:goat,name="Lamp Goat"]' \
+      --expect 'if entity @e[type=minecraft:chicken,name="Lucky 0"]' \
+      --expect 'if entity @e[type=minecraft:chicken,name="Lucky 5"]'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
   # the map's two records. Then the second area: a player stand-in takes the chest's apple and
   # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
@@ -1510,7 +1624,12 @@ console goes on without a choice.
   # arrows in the sleeper's off hand; the chest's bread goes and the iron goes into its slot,
   # the apple stays taken and the dirt stays; the sleeper's health, size and glowing follow the
   # alarm while its AI (woken) and the script's speed stay. The dropper, killed after, drops
-  # what the alarm chooses at its death. The smoke server keeps every chunk loaded;
+  # what the alarm chooses at its death. Reactive sources (the yard): killing the target husk
+swaps its glowstone for a sheep and runs `when !target.alive` (the health poll); nobody is in
+the yard, so the lonely rabbit shows (`party.inside`; a player walking in needs a client, the
+smoke server has none, so this checks the region functions load and the initial state); three
+toggles make the pure `lamps()` 3, bringing the goat; `luck` raises `level` to 1, bringing all
+six chickens of `chance(level)`. The smoke server keeps every chunk loaded;
   # `script::sink_tests` runs each sink in the interpreter with its target's chunk unloaded,
   # then loaded, and checks the retry writes it.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,

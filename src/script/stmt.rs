@@ -1342,15 +1342,17 @@ impl<'g, 'a> Gen<'g, 'a> {
             arg(i).ok_or_else(|| Unsup::new(span, format!("`{name}` without its {what}")))
         };
         // `party.near(x, r)` as the receiver: players near a place.
+        // `party.inside(x)`: the players in its box.
         let (wrap, party) = match &recv {
             Some(RVal::Near(place, r)) => self.near_targets(place, *r),
+            Some(RVal::Inside(p)) => (String::new(), self.c.inside_selector(p)),
             _ => (String::new(), cmd::ALL_PLAYERS.to_string()),
         };
         let wrapped = |c: String| format!("{wrap}{c}");
-        if matches!(recv, Some(RVal::Near(..)))
+        if matches!(recv, Some(RVal::Near(..) | RVal::Inside(..)))
             && !matches!(name, "Party.say" | "Party.title" | "Party.effect")
         {
-            return Err(Unsup::new(span, format!("`{name}` on `party.near(...)`")));
+            return Err(Unsup::new(span, format!("`{name}` on a group of players")));
         }
         if let Some(r) = self.entity_method(name, call)? {
             return self.entity_call(name, &r, args, call, f);
