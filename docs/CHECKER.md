@@ -235,13 +235,18 @@ where this file and the design disagree, the design wins and this file lists the
   element values in its attributes and `{value}`s, with the same counting rules as children: a
   component reachable only through `post={<lamppost/>}` is placed (its ids exist, its own id
   uses are checked, `<road post={<road/>}>` is a cycle). An element given to a param (as a value
-  or a slot child, `children` included) is placed as often as the receiving component places
-  that param: `{post}` twice, `{post}` in a `{% for %}`, or `post` forwarded to a param placed
-  more than once (`param_count`, transitively; a `{% for %}` over the param counts once). An
-  `id` on an element placed more than once by one placement of its component (in a loop, or
-  given to such a param) is an error naming why; a component placed more than once keeps the
-  error above. A compile-time function that receives an element value isn't followed (it is
-  counted as placed once).
+  or a slot child, `children` included, or an attribute a `..rest` forwards) is placed as often
+  as the receiving component *uses* that param in its markup (`param_count`, static, from the
+  source; user, 2026-12-01): each `{children}`/`{post}`, each `post={post}` passed on (times
+  how often that component places it), each `{..rest}` spread; a use inside a `{% for %}`
+  counts as many, two uses as many, and an `{% if %}`/`{% else %}` (or `{% pick %}`) counts its
+  busiest branch, so a pair placing it once per branch is once. A use anywhere inside an
+  expression counts (a sound over-approximation). This count feeds `#id` uniqueness, the one
+  `<spawn/>` rule and the walk of placed components: an `id` on an element placed more than once
+  by one placement of its component (in a loop, or given to such a param) is an error naming
+  why, and a component placed more than once keeps the error above. (Components written
+  directly in both branches of an `{% if %}` still count as two placements, as before.) A
+  compile-time function that receives an element value isn't followed (counted as placed once).
 - **Ids per world**: each world (the map, or one test's markup) must place every `#id` used by
   its root's markup and script and by every component placed in it (transitively), or the id
   names nothing at run time. Missing in the map, or used by a test's own markup or script: an

@@ -2336,6 +2336,60 @@ fn an_id_given_to_a_param_placed_twice_is_placed_twice() {
     );
 }
 
+/// Components placing their `children` (or a forwarded attribute) in different ways.
+const KIDS: &str = r#"
+component kids(children: [Prop] = []) { <group>{children}{children}</group> }
+component loop_kids(children: [Prop] = []) { <group>{% for i in 0..2 %}{children}{% endfor %}</group> }
+component either(on_: bool = false, children: [Prop] = []) { <group>{% if on_ %}{children}{% else %}<group>{children}</group>{% endif %}</group> }
+component spread(..rest) { <group><twice {..rest}/></group> }"#;
+
+fn with_kids(body: &str) -> String {
+    with_posts(body).replace("component m()", &format!("{KIDS}\ncomponent m()"))
+}
+
+#[test]
+fn the_placement_count_follows_each_param_to_its_uses() {
+    for (body, why) in [
+        (
+            r#"<kids><lamppost id="lamp"/></kids>"#,
+            "places its children more than once",
+        ),
+        (
+            r#"<loop_kids><lamppost id="lamp"/></loop_kids>"#,
+            "places its children more than once",
+        ),
+        (
+            r#"<spread post={<lamppost id="lamp"/>}/>"#,
+            "places its `post` more than once",
+        ),
+        (
+            r#"<twice post={<lamppost id="lamp"/>}/>"#,
+            "places its `post` more than once",
+        ),
+    ] {
+        one_error(
+            &with_kids(body),
+            &[
+                "`id=\"lamp\"` is on an element that is placed more than once",
+                why,
+            ],
+        );
+    }
+    // An `{% if %}`/`{% else %}` pair placing them once per branch: once.
+    no_errors(&with_kids(r#"<either><lamppost id="lamp"/></either>"#));
+    // At most one `<spawn/>`, counted the same way.
+    one_error(
+        &with_kids(r#"<kids><spawn/></kids>"#),
+        &["more than one `<spawn/>`"],
+    );
+    no_errors(&with_kids(r#"<either><spawn/></either>"#));
+    // A component in a slot placed twice is placed more than once.
+    one_error(
+        &with_kids(r#"<loop_kids><quest_post/></loop_kids>"#),
+        &["`id=\"road\"` is inside component `quest_post`, which is placed more than once"],
+    );
+}
+
 #[test]
 fn the_placement_graph_follows_element_values() {
     // Its id is placed (no false "names nothing").

@@ -570,10 +570,6 @@ impl<'a> Checker<'a> {
         let file = self.env.comp(c).file;
         self.markup_seen(c, false, cache)
             .into_iter()
-            .filter_map(|s| match s {
-                Seen::Elem(el, many) => Some((el, many)),
-                _ => None,
-            })
             .filter(|(el, _)| {
                 matches!(
                     self.tables[file.0 as usize].elements.get(&el.id),
@@ -663,9 +659,7 @@ impl<'a> Checker<'a> {
         let file = self.env.comp(c).file;
         let seen = self.markup_seen(c, many, cache);
         for s in seen {
-            let Seen::Elem(el, m) = s else {
-                continue;
-            };
+            let (el, m) = s;
             let m = m.is_some();
             let Some(ElementInfo {
                 target: TagTarget::Component(d),
@@ -706,7 +700,7 @@ impl<'a> Checker<'a> {
         for c in self.user_comps() {
             let file = self.env.comp(c).file;
             for s in self.markup_seen(c, false, cache) {
-                let Seen::Elem(el, Some(why)) = s else {
+                let (el, Some(why)) = s else {
                     continue;
                 };
                 for a in &el.attrs {
@@ -738,10 +732,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Everything `c`'s markup places, in source order, for one placement of `c` (`many`: `c`
-    /// itself is placed more than once): elements of the markup and element values in its
-    /// expressions, each with why it may be placed more than once; `{value}` children; and
-    /// attribute expressions given to a component's param.
+    /// Every element `c`'s markup places, in source order, for one placement of `c` (`many`:
+    /// `c` itself is placed more than once): elements of the markup and element values in its
+    /// expressions, each with why it may be placed more than once.
     fn markup_seen(&self, c: CompId, many: bool, cache: &mut ParamCounts) -> Vec<Seen<'a>> {
         let mut out = Vec::new();
         let Some(root) = self.comp_markup(c) else {
@@ -767,7 +760,7 @@ impl<'a> Checker<'a> {
                         (self.param_count(d, slot, cache) > 1)
                             .then(|| Why::Param(d, slot.to_string()))
                     });
-                    out.push(Seen::Elem(el, why.clone()));
+                    out.push((el, why.clone()));
                     let target = tab.elements.get(&el.id).map(|i| &i.target);
                     let comp = match target {
                         Some(TagTarget::Component(d)) => Some(*d),
@@ -782,15 +775,13 @@ impl<'a> Checker<'a> {
                             continue; // `on:x={f}`
                         }
                         let param = a.name.text();
-                        let given = comp.filter(|d| {
-                            a.name.path.len() == 1 && self.env.comp(*d).param(&param).is_some()
-                        });
+                        let given = comp.filter(|_| a.name.path.len() == 1);
                         let mut vwhy = why.clone();
-                        if let Some(d) = given {
-                            out.push(Seen::Arg(e, d, param.clone(), why.is_some()));
-                            if vwhy.is_none() && self.param_count(d, &param, cache) > 1 {
-                                vwhy = Some(Why::Param(d, param.clone()));
-                            }
+                        if let Some(d) = given
+                            && vwhy.is_none()
+                            && self.param_count(d, &param, cache) > 1
+                        {
+                            vwhy = Some(Why::Param(d, param.clone()));
                         }
                         let mut vals = Vec::new();
                         super::markup::element_values(e, &mut vals);
@@ -814,7 +805,6 @@ impl<'a> Checker<'a> {
                             (self.param_count(d, "children", cache) > 1)
                                 .then(|| Why::Param(d, "children".to_string()))
                         });
-                        out.push(Seen::Value(e, why.is_some()));
                         let mut vals = Vec::new();
                         super::markup::element_values(e, &mut vals);
                         todo.extend(
@@ -824,7 +814,6 @@ impl<'a> Checker<'a> {
                         );
                     }
                     Node::For(f) => {
-                        out.push(Seen::Value(&f.iter, why.is_some()));
                         let w = why.or(Some(Why::Loop(f.span)));
                         todo.extend(
                             f.body
@@ -860,48 +849,172 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// How many times one placement of `d` places what its param `q` is given (2 means "more
-    /// than once": in a loop, twice, or forwarded to a param placed more than once). Natives
-    /// place theirs once. A cycle counts 0 (reported as a component placing itself).
+    /// How many times one placement of `d` places what it is given as `q` (a param, slot or
+    /// `children`, or an attribute its `..rest` forwards), from the source: each use in its
+    /// markup (`{q}`, `q` passed on to another component, a `{..rest}` spread) counts as often
+    /// as what receives it places it; inside a `{% for %}` it counts as many; an `{% if %}`
+    /// or `{% pick %}` counts its busiest branch. 2 means "more than once". A sound
+    /// over-approximation: a use anywhere in an expression counts. Natives place theirs once;
+    /// a cycle counts 0 (reported as a component placing itself).
     fn param_count(&self, d: CompId, q: &str, cache: &mut ParamCounts) -> usize {
-        if self.comp_markup(d).is_none() {
+        let Some(root) = self.comp_markup(d) else {
             return 1;
-        }
+        };
+        let comp = self.env.comp(d);
+        let rest = if comp.param(q).is_some() {
+            None
+        } else {
+            match &comp.rest {
+                Some(r) => Some(r.name.clone()),
+                None => return 1, // not a param of `d`: reported elsewhere
+            }
+        };
         let key = (d, q.to_string());
         if let Some(n) = cache.get(&key) {
             return n.unwrap_or(0);
         }
         cache.insert(key.clone(), None);
-        let file = self.env.comp(d).file;
-        let names = &self.tables[file.0 as usize].names;
-        let mentions = |e: &'a ast::Expr| {
-            let mut found = false;
-            super::markup::visit_expr(e, &mut |x| {
-                if matches!(names.get(&x.id), Some(super::NameRef::Param(p, n)) if *p == d && n == q)
-                {
-                    found = true;
-                }
-            });
-            found
+        let u = Uses {
+            d,
+            q,
+            rest: rest.as_deref(),
+            file: comp.file,
         };
-        let mut n = 0;
-        for s in self.markup_seen(d, false, cache) {
-            n += match s {
-                Seen::Value(e, many) if mentions(e) => 1 + usize::from(many),
-                Seen::Arg(e, to, param, many) if mentions(e) => {
-                    let k = self.param_count(to, &param, cache);
-                    if many && k > 0 { 2 } else { k }
-                }
-                _ => 0,
-            };
-            if n >= 2 {
-                break;
-            }
-        }
-        let n = n.min(2);
+        let n = self.uses_in(&u, root, cache);
         cache.insert(key, Some(n));
         n
     }
+
+    /// [`Self::param_count`]'s uses in one markup node (at most 2).
+    fn uses_in(&self, u: &Uses<'_>, n: &'a Node, cache: &mut ParamCounts) -> usize {
+        let sum = |this: &Self, body: &'a [Node], cache: &mut ParamCounts| {
+            body.iter()
+                .fold(0, |acc, ch| sat(acc + this.uses_in(u, ch, cache)))
+        };
+        match n {
+            Node::Element(el) => self.uses_el(u, el, cache),
+            Node::Expr(e) => {
+                let mut k = usize::from(self.mentions(u, e));
+                let mut vals = Vec::new();
+                super::markup::element_values(e, &mut vals);
+                for v in vals {
+                    k = sat(k + self.uses_el(u, v, cache));
+                }
+                k
+            }
+            Node::For(f) => {
+                let body = sum(self, &f.body, cache);
+                sat(usize::from(self.mentions(u, &f.iter)) + 2 * body)
+            }
+            Node::If(i) => {
+                let mut k = 0;
+                for (_, b) in &i.branches {
+                    k = k.max(sum(self, b, cache));
+                }
+                if let Some(b) = &i.else_body {
+                    k = k.max(sum(self, b, cache));
+                }
+                k
+            }
+            Node::Pick(p) => p
+                .branches
+                .iter()
+                .map(|b| sum(self, &b.body, cache))
+                .max()
+                .unwrap_or(0),
+            Node::Text(_) => 0,
+        }
+    }
+
+    /// [`Self::uses_in`] for one element: its attributes (and the element values in them), its
+    /// `{..rest}` and its children, each times how often the element's component places them.
+    fn uses_el(&self, u: &Uses<'_>, el: &'a ast::Element, cache: &mut ParamCounts) -> usize {
+        let tab = &self.tables[u.file.0 as usize];
+        let target = match tab.elements.get(&el.id).map(|i| &i.target) {
+            Some(TagTarget::Component(e)) => Some(*e),
+            _ => None,
+        };
+        let times = |this: &Self, name: &str, cache: &mut ParamCounts| match target {
+            Some(e) => this.param_count(e, name, cache),
+            None => 1,
+        };
+        let mut k = 0;
+        for a in &el.attrs {
+            let ast::AttrValue::Expr(e) = &a.value else {
+                continue;
+            };
+            if a.name.prefix.is_some() {
+                continue;
+            }
+            let name = a.name.text();
+            let t = times(self, &name, cache);
+            if self.mentions(u, e) {
+                k = sat(k + t);
+            }
+            let mut vals = Vec::new();
+            super::markup::element_values(e, &mut vals);
+            for v in vals {
+                k = sat(k + t * self.uses_el(u, v, cache));
+            }
+        }
+        if let Some(r) = u.rest
+            && el.spreads.iter().any(|sp| sp.name.name == r)
+        {
+            k = sat(k + times(self, u.q, cache));
+        }
+        let transparent = matches!(
+            tab.elements.get(&el.id).map(|i| &i.target),
+            Some(TagTarget::Native(n)) if self.is_transparent(*n)
+        );
+        for ch in &el.children {
+            let inner = self.uses_in(u, ch, cache);
+            if inner == 0 {
+                continue;
+            }
+            let slot = match ch {
+                Node::Element(c) => tab
+                    .child_slots
+                    .get(&c.id)
+                    .map(String::as_str)
+                    .unwrap_or("children"),
+                _ => "children",
+            };
+            let t = if transparent {
+                1
+            } else {
+                times(self, slot, cache)
+            };
+            k = sat(k + inner * t);
+        }
+        k
+    }
+
+    /// Whether `e` reads `u`'s param (a `{..rest}` is a spread, not a name).
+    fn mentions(&self, u: &Uses<'_>, e: &'a ast::Expr) -> bool {
+        let names = &self.tables[u.file.0 as usize].names;
+        let mut found = false;
+        super::markup::visit_expr(e, &mut |x| {
+            if matches!(names.get(&x.id), Some(super::NameRef::Param(p, n)) if *p == u.d && n == u.q)
+            {
+                found = true;
+            }
+        });
+        found
+    }
+}
+
+/// What [`Checker::param_count`] looks for: uses of `q` in `d`'s markup (`rest`: `q` isn't a
+/// param, so its uses are the spreads of `d`'s `..rest`).
+struct Uses<'q> {
+    d: CompId,
+    q: &'q str,
+    rest: Option<&'q str>,
+    file: FileId,
+}
+
+/// Counts saturate at 2 ("more than once").
+fn sat(n: usize) -> usize {
+    n.min(2)
 }
 
 /// [`Checker::param_count`]'s memo: `None` while being computed.
@@ -918,15 +1031,9 @@ enum Why {
     Param(CompId, String),
 }
 
-/// One thing a component's markup places ([`Checker::markup_seen`]).
-enum Seen<'a> {
-    /// An element of the markup or an element value.
-    Elem(&'a ast::Element, Option<Why>),
-    /// A `{value}` child (or a `{% for %}`'s list), and whether it may repeat.
-    Value(&'a ast::Expr, bool),
-    /// An attribute expression given to a component's param, and whether it may repeat.
-    Arg(&'a ast::Expr, CompId, String, bool),
-}
+/// One element a component's markup places ([`Checker::markup_seen`]): an element of the
+/// markup or an element value, and why it may be placed more than once.
+type Seen<'a> = (&'a ast::Element, Option<Why>);
 
 enum Work<'a> {
     Node(&'a Node),
