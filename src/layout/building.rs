@@ -678,13 +678,9 @@ fn lay_out<'t>(
     if let Err(why) = split_floors(m, &mut laid, ladders, rng) {
         return Err(Box::new((shell_only(inst, laid.plan), Some(*why), 0)));
     }
-    // A jetty, unless a wing stands in front.
-    if !wings
-        .iter()
-        .any(|w| wing_side(&laid, w) == Dir::North && w.toward.is_none())
-    {
-        mark_jetty(&mut laid);
-    }
+    // A jetty, on every side no wing stands against.
+    let wing_sides: Vec<Dir> = wings.iter().map(|w| wing_side(&laid, w)).collect();
+    mark_jetty(&mut laid, &wing_sides);
     bodies.push(laid);
     // 2. The wings, against the main body.
     let sides: Vec<Dir> = wings.iter().map(|w| wing_side(&bodies[0], w)).collect();
@@ -1048,7 +1044,7 @@ fn split_level(
         walls: walls.iter().flat_map(|w| w.cells.iter().copied()).collect(),
         doors: Vec::new(),
         open_sides: false,
-        jetty: false,
+        jetty: Vec::new(),
     };
     for w in &walls {
         let mid = w.cells.len() as i32 / 2;
@@ -1586,28 +1582,45 @@ fn stairs_and_attic(
     Ok(())
 }
 
-/// `<floor jetty>`: that floor and every one above oversail the front wall by a block. Not
-/// the ground floor nor a cellar (nothing to oversail), nor a round body.
-fn mark_jetty(b: &mut Laid<'_, '_>) {
+/// `<floor jetty>`: that floor and every one above oversail the walls below by a block, on
+/// every side of the main body that no wing stands against (`wing_sides`: a free-standing
+/// house jetties all round). Not the ground floor nor a cellar (nothing to oversail), nor a
+/// round body.
+fn mark_jetty(b: &mut Laid<'_, '_>, wing_sides: &[Dir]) {
     if b.plan.shape != Shape::Rect {
         return;
     }
+    let sides: Vec<Dir> = Dir::ALL
+        .into_iter()
+        .filter(|d| !wing_sides.contains(d))
+        .collect();
     let ground = b.src.cellars;
     let mut on = false;
     for (i, (fp, f)) in b.plan.floors.iter_mut().zip(&b.src.floors).enumerate() {
         on |= f.jetty && i > ground;
-        fp.jetty = on;
+        fp.jetty = if on { sides.clone() } else { Vec::new() };
     }
 }
 
-/// Marks on a jettied floor's front wall move out with the wall (a window's sill).
+/// Marks on a jettied floor's outside walls move out with the wall (a window's sill).
 fn jetty_marks(plan: &Plan, marks: &mut [Mark]) {
+    let body = plan.body;
     for mk in marks.iter_mut() {
         let jettied = mk
             .floor
-            .is_some_and(|f| plan.floors.get(f).is_some_and(|fp| fp.jetty));
-        if jettied && mk.dir == Dir::North && mk.origin.2 < plan.body.z0 {
-            mk.origin.2 -= 1;
+            .and_then(|f| plan.floors.get(f))
+            .is_some_and(|fp| fp.jetty.contains(&mk.dir));
+        let (x, _, z) = mk.origin;
+        let outside = match mk.dir {
+            Dir::North => z < body.z0,
+            Dir::South => z > body.z1,
+            Dir::West => x < body.x0,
+            Dir::East => x > body.x1,
+        };
+        if jettied && outside {
+            let (dx, dz) = mk.dir.step();
+            mk.origin.0 += dx;
+            mk.origin.2 += dz;
         }
     }
 }

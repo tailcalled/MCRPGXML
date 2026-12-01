@@ -1,0 +1,28 @@
+// Jettied buildings, for renders (`rmlc render tests/maps/jetty_probe.rml --ground flat`):
+// free-standing town houses (one with a chimney), a jettied body with a wing, and a chimney on
+// a jettied gable.
+import "../../std/buildings.rml";
+import "../../std/rooms.rml";
+
+component jetty_probe() {
+    <map title="Jetty probe">
+        <area length={60}>
+            <house jetty={true} chimney={false} roof="gable" size={10x8}/>
+            <house jetty={true} chimney={true} roof="hip" size={10x8}/>
+            <building size={10x8} walls="timber">
+                <floor><living_room door="street"/></floor>
+                <floor jetty><bedroom/></floor>
+                <roof kind="gable"/>
+                <wing side="right" size={6x6}>
+                    <floor><kitchen door="yard"/></floor>
+                </wing>
+            </building>
+            <building size={10x8}>
+                <floor><living_room door="street"/></floor>
+                <floor jetty><bedroom/></floor>
+                <roof kind="gable"/>
+                <chimney at="gable"/>
+            </building>
+        </area>
+    </map>
+}

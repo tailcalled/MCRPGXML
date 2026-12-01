@@ -289,8 +289,8 @@ component gallery(at: text = "floor_edge", width: int = 2) -> Prop {
 
 // ===================== Buildings =====================
 
-// A town house: a living room and a kitchen below, two bedrooms above (often on a `jetty`
-// over the street, timber-framed). What's written inside goes in the living room; `kitchen`
+// A town house: a living room and a kitchen below, two bedrooms above (often on a `jetty`:
+// timber-framed, the upper floor oversailing every wall by a block, no balcony). What's written inside goes in the living room; `kitchen`
 // and `bedroom` (the first one) are slots.
 component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size: Size? = none,
                 chimney: bool = chance(0.7), jetty: bool = chance(0.4),

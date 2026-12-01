@@ -42,12 +42,19 @@ it came from. Remove items when they're done (the commit message says so).
 - Compile-time inspection of a child element (its tag, its placement attributes) so a library
   can check its children itself: the `share` rule for std's `<reward>` is still the checker's
   (CHECKER.md, "`share` is required").
+- The placement graph (2026-12-01) follows element values in markup and param multiplicity, but
+  not an element value passed into a compile-time function (`post={wrap(<lamppost id="x"/>)}`:
+  counted as placed once) nor what `build` scripts place; both wait for late placement
+  (docs/proposals/late-placement-audit.md).
 
 ## Structures
 - From structures v5: the climb side of a spiral is open to the room below (a drop of up to a
   story); radius-4 towers with two rooms a floor still climb by ladders; dormers are one size
   and only on gable/steep slopes (not hips); gnarled trees may read low and bush-like (user to judge in
   game).
+- Jetties all round (2026-12-01): a chimney on a jettied gable stands outside the wall below and
+  the jettied wall takes its place above (renders look fine; user to judge in game). A wing
+  never jetties.
 - From structures v3's report: `layout="overlay"` only works on builds with `<group layout="room">` markup
   (elsewhere packed in rows, warned); side paths on flat test ground are painted as 3-wide gravel
   (test renders only; the real map's terrain paints them properly).
