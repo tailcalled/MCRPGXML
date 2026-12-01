@@ -390,7 +390,7 @@ impl<'a> Compiler<'a> {
             // The entity poll reads it every few ticks and announces a change.
             EntRef::One(p) => Seen::By(Source::Health(p.clone())),
             EntRef::Many(..) | EntRef::Id(_) => {
-                Seen::Not("the health of one of an element's many entities".into())
+                Seen::Not(crate::check::fields::Unseen::OneOfMany("health"))
             }
         };
         Ir::Inv(Box::new(Inv::Query {
@@ -415,7 +415,7 @@ impl<'a> Compiler<'a> {
                     self.ent_context(r),
                     self.names.frame_tag("dead")
                 ),
-                seen: Seen::Not("whether one of an element's many entities is alive".into()),
+                seen: Seen::Not(crate::check::fields::Unseen::OneOfMany("alive")),
             })),
         }
     }
@@ -1482,7 +1482,7 @@ impl Compiler<'_> {
         };
         Ir::Inv(Box::new(Inv::Test {
             conds: test,
-            seen: Seen::Not("`party.any(near: ...)` (players moving)".into()),
+            seen: Seen::Not(crate::check::fields::Unseen::PartyAny),
         }))
     }
 

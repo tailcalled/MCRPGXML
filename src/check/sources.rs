@@ -8,7 +8,8 @@
 //! ([`super::Checker::reactive`]):
 //!
 //! - a read the runtime can't observe (`party.any(near: ...)`, `player.holds(x)`, an entity's
-//!   `room`, `party.size()`) is an error with one wording ([`unobservable`]);
+//!   `room`, `party.size()`) is an error with one wording ([`unobservable_read`]): which reads
+//!   are observed, and why the others aren't, is the field table's ([`super::fields`]);
 //! - a call of a user function needs a pure function: no assignment to state, no wait,
 //!   dialogue or `choose`, no command or other action, no draw at random. Each function's
 //!   findings ([`FnReads`], through the functions it calls) are kept in
@@ -20,6 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::fields::{self, Unseen};
 use super::types::{CompId, FnRef};
 use super::{Checker, NameRef};
 use crate::syntax::ast::{BinOp, Expr, ExprKind, Member, Stmt, StmtKind};
@@ -48,10 +50,34 @@ pub struct FnReads {
     /// The first thing that makes it impure.
     pub impure: Option<Finding>,
     /// The first read whose changes the runtime can't observe.
-    pub unobserved: Option<Finding>,
+    pub unobserved: Option<UnseenAt>,
 }
 
-/// The error for a value depending on something the runtime can't observe.
+/// A read the runtime can't observe, where it is, and the function it is in.
+#[derive(Clone, PartialEq, Debug)]
+pub struct UnseenAt {
+    pub span: Span,
+    pub unseen: Unseen,
+    pub func: String,
+}
+
+/// The error for a value depending on a read the runtime can't observe (`func`: the function
+/// it is in, when the value calls one): the same words from the checker and the script
+/// compiler.
+pub fn unobservable_read(span: Span, u: Unseen, func: Option<&str>) -> Diagnostic {
+    let what = match func {
+        Some(f) => format!("{} (in `{f}`)", u.what()),
+        None => u.what(),
+    };
+    let d = unobservable(span, &what);
+    match u.note() {
+        Some(n) => d.note(n),
+        None => d,
+    }
+}
+
+/// The error for a value depending on something the runtime can't observe (in words: a read
+/// the field table doesn't declare, such as a call the script compiler can't follow).
 pub fn unobservable(span: Span, what: &str) -> Diagnostic {
     Diagnostic::error(
         span,
@@ -85,25 +111,9 @@ type FnMemo = BTreeMap<FnKey, FnReads>;
 
 /// A problem with one read.
 enum Problem {
-    Unobserved(Span, String),
+    /// A read the runtime can't observe, and the function it is in (when the value calls one).
+    Unobserved(Span, Unseen, Option<String>),
     Impure(String, Finding),
-}
-
-/// Built-ins whose result changes without anything the runtime notices.
-fn unobserved_native(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "Party.any" => "players moving",
-        "Party.near" => "players moving",
-        "Party.random" => "a player chosen each time",
-        "Player.holds" => "switching the selected hotbar slot",
-        "Room.random_edge" => "a spot chosen each time",
-        _ => return None,
-    })
-}
-
-/// Built-ins that change something (an action, not a read).
-fn acting_native(name: &str) -> bool {
-    matches!(name, "Party.take" | "Player.take")
 }
 
 impl<'a> Checker<'a> {
@@ -256,11 +266,11 @@ impl<'a> Checker<'a> {
                 }
                 w.impure(f);
             }
-            Some(Problem::Unobserved(span, what)) if w.out.unobserved.is_none() => {
-                w.out.unobserved = Some(Finding {
+            Some(Problem::Unobserved(span, unseen, func)) if w.out.unobserved.is_none() => {
+                w.out.unobserved = Some(UnseenAt {
                     span,
-                    what,
-                    func: w.func.to_string(),
+                    unseen,
+                    func: func.unwrap_or_else(|| w.func.to_string()),
                 });
             }
             _ => {}
@@ -289,13 +299,10 @@ impl<'a> Checker<'a> {
                 _ => None,
             },
             ExprKind::Member(b, m) => match names.get(&e.id) {
-                Some(NameRef::Native(n)) if n == "Entity.room" => Some(Problem::Unobserved(
-                    e.span,
-                    format!(
-                        "`{}` (where an entity is now; only players' rooms are followed, with `party.inside(room)`)",
-                        src(e.span)
-                    ),
-                )),
+                // A field of an element (`boss.room`) the field table says can't be observed.
+                Some(NameRef::Native(n)) if let Some(u) = fields::unseen_native(n) => {
+                    Some(Problem::Unobserved(e.span, u, None))
+                }
                 Some(NameRef::Let(c, n)) => self.let_problem(cx, *c, n),
                 _ => {
                     let _ = m;
@@ -330,8 +337,7 @@ impl<'a> Checker<'a> {
                             return Some(Problem::Impure(n.clone(), f));
                         }
                         if let Some(f) = r.unobserved {
-                            let inner = format!("{} (in `{}`)", f.what, f.func);
-                            return Some(Problem::Unobserved(e.span, inner));
+                            return Some(Problem::Unobserved(e.span, f.unseen, Some(f.func)));
                         }
                     }
                     Some(FnRef::Native(f)) => {
@@ -346,48 +352,39 @@ impl<'a> Checker<'a> {
                                 },
                             ));
                         }
-                        if acting_native(n) {
-                            let what = format!("changes the inventories (`{}`)", src(e.span));
-                            return Some(if cx.in_fn {
-                                Problem::Impure(
-                                    String::new(),
-                                    Finding {
-                                        span: e.span,
-                                        what,
-                                        func: String::new(),
-                                    },
-                                )
-                            } else {
-                                Problem::Unobserved(
-                                    e.span,
-                                    format!("`{}`, which {what}", src(e.span)),
-                                )
-                            });
-                        }
-                        if let Some(why) = unobserved_native(n) {
-                            return Some(Problem::Unobserved(
-                                e.span,
-                                format!("`{}` ({why})", src(e.span)),
+                        let unseen = fields::unseen_native(n);
+                        // An action (`party.take`): impure in a function, unobservable in a
+                        // value.
+                        if unseen == Some(Unseen::Take) && cx.in_fn {
+                            return Some(Problem::Impure(
+                                String::new(),
+                                Finding {
+                                    span: e.span,
+                                    what: format!("changes the inventories (`{}`)", src(e.span)),
+                                    func: String::new(),
+                                },
                             ));
                         }
-                        // `party.size()` is only followed for the players inside a place.
-                        if n == "Party.size" {
-                            let inside = match &callee.kind {
-                                ExprKind::Member(base, _) => matches!(
-                                    self.tables[file.0 as usize].calls.get(&base.id).map(|i| &i.target),
-                                    Some(FnRef::Native(g)) if self.env.native_fns[g.0 as usize].name == "Party.inside"
-                                ),
-                                _ => false,
+                        // `party.size()` is followed for the players inside a place; of those
+                        // `near` a place, the `near` is what can't be observed.
+                        if unseen == Some(Unseen::PartySize) {
+                            let base = match &callee.kind {
+                                ExprKind::Member(base, _) => self.tables[file.0 as usize]
+                                    .calls
+                                    .get(&base.id)
+                                    .and_then(|i| match i.target {
+                                        FnRef::Native(g) => {
+                                            Some(self.env.native_fns[g.0 as usize].name.as_str())
+                                        }
+                                        _ => None,
+                                    }),
+                                _ => None,
                             };
-                            if !inside {
-                                return Some(Problem::Unobserved(
-                                    e.span,
-                                    format!(
-                                        "`{}` (players joining, leaving or moving)",
-                                        src(e.span)
-                                    ),
-                                ));
+                            if !matches!(base, Some("Party.inside" | "Party.near")) {
+                                return Some(Problem::Unobserved(e.span, Unseen::PartySize, None));
                             }
+                        } else if let Some(u) = unseen {
+                            return Some(Problem::Unobserved(e.span, u, None));
                         }
                     }
                     _ => {}
@@ -502,7 +499,9 @@ impl<'a> Checker<'a> {
                 ct: BTreeMap::new(),
             };
             let d = match self.read_problem(&mut cx, e) {
-                Some(Problem::Unobserved(span, what)) => unobservable(span, &what),
+                Some(Problem::Unobserved(span, u, func)) => {
+                    unobservable_read(span, u, func.as_deref())
+                }
                 Some(Problem::Impure(func, f)) => impure(e.span, &func, &f),
                 None => continue,
             };

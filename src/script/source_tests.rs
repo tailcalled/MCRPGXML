@@ -283,7 +283,7 @@ fn what_the_runtime_cant_observe_through_a_param_is_a_build_error() {
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(
         errs[0].contains(
-            "this value depends on `party.any(boss, 5)`, whose changes the runtime can't observe"
+            "this value depends on `party.any(near: ...)` (players moving), whose changes the runtime can't observe"
         ),
         "{}",
         errs[0]
@@ -296,9 +296,73 @@ fn what_the_runtime_cant_observe_through_a_param_is_a_build_error() {
         ),
     );
     assert!(
-        errs.iter().any(|e| e.contains("`.room` of <zombie>")),
+        errs.iter()
+            .any(|e| e.contains("`.room` of an entity element")),
         "{errs:?}"
     );
+}
+
+/// The "can't observe" error (message and notes) for `cond` read directly in a reactive
+/// `{% if %}` (the checker) and through a param (the script compiler).
+fn unobservable_both_ways(cond: &str) -> (Vec<String>, Vec<String>) {
+    let said = |d: &crate::syntax::diag::Diagnostic| {
+        let mut v = vec![d.message.clone()];
+        v.extend(d.notes.iter().cloned());
+        v
+    };
+    let direct = check_str(&map(
+        "",
+        BOSS,
+        &format!("{{% if {cond} %}}<fox/>{{% endif %}}"),
+    ));
+    let checker: Vec<_> = direct
+        .program
+        .diagnostics
+        .iter()
+        .filter(|d| d.is_error())
+        .collect();
+    assert_eq!(checker.len(), 1, "{}", direct.program.render_diagnostics());
+    let src = map("", BOSS, &format!("<shown when_={{{cond}}}/>")).replace(
+        "component m()",
+        "component shown(when_: bool) { {% if when_ %}<fox/>{% endif %} }\ncomponent m()",
+    );
+    let checked = check_str(&src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let script = match compile(&checked, 0) {
+        Ok(_) => panic!("`{cond}` through a param should be a build error"),
+        Err(d) => d,
+    };
+    let script: Vec<_> = script.iter().filter(|d| d.is_error()).collect();
+    assert_eq!(script.len(), 1, "{script:?}");
+    (said(checker[0]), said(script[0]))
+}
+
+#[test]
+fn the_checker_and_the_script_compiler_say_the_same_about_what_cant_be_observed() {
+    use crate::check::fields::Unseen;
+    for (cond, u) in [
+        ("party.any(near: boss, within: 5)", Unseen::PartyAny),
+        ("party.size() > 1", Unseen::PartySize),
+        ("party.near(boss, 5).size() > 1", Unseen::PartyNear),
+        ("boss.room == boss.room", Unseen::EntityRoom),
+        ("party.take(emerald)", Unseen::Take),
+    ] {
+        let (checker, script) = unobservable_both_ways(cond);
+        assert_eq!(checker, script, "`{cond}`");
+        assert_eq!(
+            checker[0],
+            format!(
+                "this value depends on {}, whose changes the runtime can't observe",
+                u.what()
+            ),
+            "`{cond}`"
+        );
+    }
 }
 
 #[test]

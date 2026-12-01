@@ -122,12 +122,12 @@ pub enum Inv {
 }
 
 /// How a reactive value (docs/SCRIPT.md, "Reactive sources") notices that a check of the
-/// world changed: through a source the runtime announces, or not at all (what it reads, in
-/// words, for the error).
+/// world changed: through a source the runtime announces, or not at all (why, from the field
+/// table: the checker's words).
 #[derive(Clone, PartialEq, Debug)]
 pub enum Seen {
     By(super::sources::Source),
-    Not(String),
+    Not(crate::check::fields::Unseen),
 }
 
 /// Score holders the party's take hands to its helper: how many are still to take, and how

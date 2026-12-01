@@ -143,8 +143,10 @@ where this file and the design disagree, the design wins and this file lists the
   with a whole or re-apply sink (`Sink::is_watched`), every `when` value. After the scripts are
   checked (every call table filled), `check_reactive_sources` walks each: a read the runtime
   can't observe (`party.any`, `party.near`, `party.size()` but of `party.inside(x)`,
-  `player.holds`, `party.random()`, `room.random_edge()`, an entity's `room`, `party.take`) is an
-  error "this value depends on `<x>`, whose changes the runtime can't observe"; a call of a user
+  `player.holds`, `party.random()`, `room.random_edge()`, an entity's `room`, `party.take`;
+  which ones, and why, is the field table's: `check::fields`, SCRIPT.md "Fields") is an
+  error "this value depends on `<x>`, whose changes the runtime can't observe", worded from
+  the table (`fields::Unseen`), the same in the script compiler; a call of a user
   function needs it to be **pure**: each function's findings (`FnReads`: the first impure
   statement or expression, and the first unobservable read, through the functions it calls,
   memoised; recursion adds nothing) are computed for every function (`Checked::fn_reads`, which

@@ -8,9 +8,10 @@
 //!
 //! - [`Initial::lookup`] gives the initial value of one runtime read: a component's `state`
 //!   (its initial value, per instance), read inside it or from outside as a `pub state`
-//!   (`#biscuit.started`, `#q.two.completed`). Everything else (entity health,
-//!   `party.has(...)`, a `let` member) has no initial value; a condition reading it counts as
-//!   false.
+//!   (`#biscuit.started`, `#q.two.completed`); a field of a native element (an entity's
+//!   `alive` and `health`, who is inside a place) starts as the field table says
+//!   (`crate::check::fields`, [`Start`]). Everything else (`party.has(...)`, a `let` member)
+//!   has no initial value; a condition reading it counts as false.
 //! - [`Initial::children`] is an instance's children as the initial world has them: a
 //!   `Switch` is replaced by the children of the case that holds initially.
 //!
@@ -21,8 +22,23 @@ use std::collections::BTreeMap;
 
 use std::rc::Rc;
 
+use crate::check::fields::{FIELDS, Observe, Owner, Start};
 use crate::expand::value::{Read, Residual, Target, Value};
 use crate::expand::{Instance, Kind, Path};
+
+/// The kind of native element `n` is, for the field table: a vanilla entity or block, a
+/// `<building>`.
+fn owner_of(n: &Instance) -> Option<Owner> {
+    match &n.kind {
+        Kind::Vanilla { registry, .. } => match registry {
+            crate::syntax::ast::Registry::Entity => Some(Owner::Entity),
+            crate::syntax::ast::Registry::Block => Some(Owner::Block),
+            crate::syntax::ast::Registry::Item => None,
+        },
+        Kind::Native(k) if k == "building" => Some(Owner::Building),
+        _ => None,
+    }
+}
 
 /// The initial state of a whole expanded tree.
 #[derive(Clone, Debug, Default)]
@@ -34,9 +50,11 @@ pub struct Initial {
     refs: BTreeMap<(Path, String), Vec<Path>>,
     /// Each node's owner (the instance whose markup wrote it).
     owners: BTreeMap<Path, Path>,
-    /// Entity elements, with their written `health` when it is a constant: a reactive value
-    /// reading `x.alive` starts true, `x.health` that health.
-    entities: BTreeMap<Path, Option<i32>>,
+    /// The elements with fields of their own (docs/SCRIPT.md, "Fields"): what each is, and the
+    /// constant values written for its readable fields that start as written (an entity's
+    /// `health`).
+    fielded: BTreeMap<Path, Owner>,
+    written: BTreeMap<(Path, &'static str), Value>,
     /// Values taken as given (one combination of [`Decisions`]): a runtime value or `{% if %}`
     /// condition equal to one of these is that `bool`, whatever the state says; a runtime
     /// number shown is its macro placeholder ([`Decisions::numbers`]).
@@ -61,22 +79,18 @@ impl Initial {
                     .push(n.path.clone());
             }
             init.owners.insert(n.path.clone(), n.owner.clone());
-            if matches!(
-                &n.kind,
-                Kind::Vanilla {
-                    registry: crate::syntax::ast::Registry::Entity,
-                    ..
+            if let Some(owner) = owner_of(n) {
+                init.fielded.insert(n.path.clone(), owner);
+                for f in FIELDS.iter().filter(|f| f.owner == owner) {
+                    if f.start == Start::Written
+                        && f.observe != Observe::Unreadable
+                        && let Some(a) = n.attrs.iter().find(|a| a.name == f.name)
+                        && !a.value.is_runtime()
+                    {
+                        init.written
+                            .insert((n.path.clone(), f.name), a.value.clone());
+                    }
                 }
-            ) {
-                let health =
-                    n.attrs
-                        .iter()
-                        .find(|a| a.name == "health")
-                        .and_then(|a| match a.value {
-                            Value::Int(h) => Some(h),
-                            _ => None,
-                        });
-                init.entities.insert(n.path.clone(), health);
             }
         }
         init
@@ -123,13 +137,16 @@ impl Initial {
             }
             // Another component's `pub state` (`#biscuit.started`): its initial value.
             Read::Field { of, field } => {
+                let field_name = field.as_str();
                 let p = self.target(of)?;
-                // An entity at the start: alive, with the health it is written with.
-                if let Some(health) = self.entities.get(&p) {
-                    return match field.as_str() {
-                        "alive" => Some(Value::Bool(true)),
-                        "health" => health.map(Value::Int),
-                        _ => None,
+                // A field of a native element: what the field table says it starts as (an
+                // entity is alive, with the health it is written with).
+                if let Some(owner) = self.fielded.get(&p) {
+                    return match crate::check::fields::field(*owner, field_name).map(|f| f.start) {
+                        Some(Start::Written) => self.written.get(&(p, field_name)).cloned(),
+                        Some(Start::Bool(b)) => Some(Value::Bool(b)),
+                        Some(Start::Int(i)) => Some(Value::Int(i)),
+                        Some(Start::Unknown) | None => None,
                     };
                 }
                 self.lookup(&Read::State {
@@ -137,9 +154,13 @@ impl Initial {
                     name: field.clone(),
                 })
             }
-            // Nobody is inside anything when the world starts (`party.inside(x).size()`).
+            // Who is inside a place when the world starts (`party.inside(x).size()`): the field
+            // table's start (nobody).
             Read::Call(c) if c.starts_with("party.inside(") && c.ends_with(").size()") => {
-                Some(Value::Int(0))
+                match crate::check::fields::field(Owner::Place, "inside").map(|f| f.start) {
+                    Some(Start::Int(i)) => Some(Value::Int(i)),
+                    _ => None,
+                }
             }
             Read::Builtin(_) | Read::Call(_) => None,
         }

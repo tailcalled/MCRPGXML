@@ -92,15 +92,15 @@ fn a_read_the_runtime_cant_observe_is_an_error() {
     for (cond, what) in [
         (
             "party.any(near: boss, within: 5)",
-            "`party.any(near: boss, within: 5)` (players moving)",
+            "`party.any(near: ...)` (players moving)",
         ),
         (
             "boss.room == boss.room",
-            "`boss.room` (where an entity is now",
+            "`.room` of an entity element (where it is now",
         ),
         (
             "party.size() > 1",
-            "`party.size()` (players joining, leaving or moving)",
+            "`party.size()` (players joining and leaving)",
         ),
     ] {
         let e = one_error(
@@ -119,12 +119,12 @@ fn a_read_the_runtime_cant_observe_is_an_error() {
         "state seen: int = 0;
     when player?.holds(emerald) { seen += 1; }",
         "",
-        &["this value depends on `player?.holds(emerald)` (switching the selected hotbar slot)"],
+        &["this value depends on `player.holds(...)` (switching the selected hotbar slot)"],
     );
     one_error(
         "fn near() -> bool { return party.any(near: boss, within: 5); }",
         "{% if near() %}<fox/>{% endif %}",
-        &["this value depends on `party.any(near: boss, within: 5)` (players moving) (in `near`)"],
+        &["this value depends on `party.any(near: ...)` (players moving) (in `near`)"],
     );
 }
 

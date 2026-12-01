@@ -26,6 +26,7 @@ mod compile_time;
 mod env;
 mod events;
 mod expr;
+pub mod fields;
 mod flow;
 mod markup;
 pub mod not_yet;
@@ -58,7 +59,10 @@ use crate::version::registries::RegistryKind;
 
 pub use compile_time::CompileTime;
 pub use env::{Env, Origin};
-pub use sources::{Finding, FnReads, PURE_NOTE, REACTIVE_SOURCES_NOTE, impure, unobservable};
+pub use sources::{
+    Finding, FnReads, PURE_NOTE, REACTIVE_SOURCES_NOTE, UnseenAt, impure, unobservable,
+    unobservable_read,
+};
 use types::*;
 
 /// Path the prelude is listed under in diagnostics.

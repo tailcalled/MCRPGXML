@@ -207,7 +207,7 @@ fn a_when_the_runtime_cant_observe_is_an_error() {
     assert_eq!(
         errs,
         [
-            "this value depends on `party.any(near: cat, within: 5)` (players moving), whose changes the runtime can't observe"
+            "this value depends on `party.any(near: ...)` (players moving), whose changes the runtime can't observe"
         ]
     );
 }

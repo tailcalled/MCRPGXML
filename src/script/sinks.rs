@@ -140,14 +140,6 @@ pub struct SignSink {
     pub args: Option<(String, String)>,
 }
 
-/// The entity's own params that are re-applied.
-fn entity_fields() -> Vec<&'static str> {
-    let mut v = vec!["name"];
-    v.extend(crate::check::places::ENTITY_DATA);
-    v.extend(crate::check::places::ENTITY_SETTINGS);
-    v
-}
-
 fn is_entity(n: &Instance) -> bool {
     matches!(
         n.kind,
@@ -536,20 +528,22 @@ impl<'a> Compiler<'a> {
     fn entity_targets(&mut self, n: &'a Instance) {
         // Each field and its decisions.
         let mut fields: Vec<(String, Decisions)> = Vec::new();
-        for f in entity_fields() {
-            let Some(a) = n.attr(f).filter(|a| a.role == Role::Param) else {
-                continue;
+        // The re-applied fields the field table declares, in its order (docs/SCRIPT.md, "Fields").
+        for f in crate::check::fields::reapplied(crate::check::fields::Owner::Entity) {
+            let d = match f.write {
+                crate::check::fields::Write::Slot(_) => slot_decisions(n, f.name, &self.initial),
+                _ => n
+                    .attr(f.name)
+                    .filter(|a| a.role == Role::Param)
+                    .and_then(|a| {
+                        let mut d = Decisions::default();
+                        d.value(&a.value, &self.initial).is_ok().then_some(d)
+                    }),
             };
-            let mut d = Decisions::default();
-            if d.value(&a.value, &self.initial).is_ok() && !d.is_empty() {
-                fields.push((f.to_string(), d));
-            }
-        }
-        for s in crate::realize::EQUIPMENT_SLOTS {
-            if let Some(d) = slot_decisions(n, s, &self.initial)
+            if let Some(d) = d
                 && !d.is_empty()
             {
-                fields.push((s.to_string(), d));
+                fields.push((f.name.to_string(), d));
             }
         }
         // Fields with the same inputs, together (in field order).
