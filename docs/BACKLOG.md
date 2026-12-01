@@ -4,6 +4,14 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick
+  one element out of a compile-time-known set at runtime (`by.room`, a non-player's room, "the
+  chest this player opened", "the shrine lit last"): every referable element type gets ids (as
+  rooms did), a runtime reference is a score, and a method call on one compiles to a dispatch over
+  that type's instances (`by.room.lock_doors()`). Replaces the room-id special cases. Open: whether
+  to add an optimization pass over the script IR (`src/script/ir.rs`) so statically known cases
+  compile to direct calls without separate code paths (user: maybe; might also make the
+  simulator more realistic). Design before implementing.
 - **`box` at runtime** (decided, user 2026-12-01): a build component's runtime code (handlers,
   functions) can use the same `box` as its `build` (no separate `self`): `box.set(x, y, z, block)`
   in a handler compiles to `setblock` in the element's own frame, through its placed position and
