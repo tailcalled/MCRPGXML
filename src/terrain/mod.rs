@@ -57,6 +57,12 @@ pub struct SiteIn {
     pub room: Option<cave::Room>,
     /// How it meets the ground.
     pub contact: Contact,
+    /// The columns where it stands something on the ground (a block at its foot, not
+    /// `box.pave` paving and not air), if known (terrain v8): a prop or a portal levels the
+    /// ground exactly only under these, and elsewhere in its footprint only keeps it from
+    /// poking up into it. `None`: the whole footprint (it has no build: a reactive
+    /// `{% if %}` whose cases differ, a stand-in).
+    pub stands: Option<Vec<(i32, i32)>>,
 }
 
 /// How a site meets the ground (docs/TERRAIN.md, "Ground contact").
@@ -147,11 +153,56 @@ pub fn build(
                 } else {
                     Contact::Level
                 },
+                stands: stand_columns(p, builds),
             }
         })
         .collect();
     let shaped = shape::shape(&skeleton, &sites, seed)?;
     Ok(Terrain { shaped, paved })
+}
+
+/// The columns where a rigid piece stands something on the ground ([`SiteIn::stands`]): the
+/// foot (build-local y 0, or y -1 if it isn't paving) of each of its builds' blocks, and its
+/// blocks and markers. `None` when that isn't known (a reactive `{% if %}` in it: its cases
+/// stand on different columns).
+fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
+    let mut out = std::collections::BTreeSet::new();
+    for q in p.walk() {
+        if q.inst.kind == Kind::Switch || !q.cases.is_empty() {
+            return None;
+        }
+        match &q.thing {
+            Thing::Block | Thing::Marker { .. } => {
+                let m = q.max();
+                for z in q.min.z..=m.z {
+                    for x in q.min.x..=m.x {
+                        out.insert((x, z));
+                    }
+                }
+            }
+            Thing::Built => {
+                let (Some(bx), Some((lo, hi))) = (builds.boxes.get(&q.path), builds.extent(&q.path))
+                else {
+                    continue;
+                };
+                let (w0, d0) = (hi.0 - lo.0 + 1, hi.2 - lo.2 + 1);
+                for (&(x, y, z), b) in &bx.blocks {
+                    let foot = y == 0 || (y == -1 && !bx.paves.contains(&(x, z)));
+                    let id = b.block.split('[').next().unwrap_or(&b.block);
+                    let air = matches!(
+                        id.trim_start_matches("minecraft:"),
+                        "air" | "cave_air" | "void_air"
+                    );
+                    if foot && !air {
+                        let (cx, cz) = q.turn.cell(x - lo.0, z - lo.2, w0, d0);
+                        out.insert((q.min.x + cx, q.min.z + cz));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out.into_iter().collect())
 }
 
 /// Whether a piece holds a building's shell (it meets the ground by itself).
@@ -416,7 +467,7 @@ impl Ground for Terrain {
             return c.feet();
         }
         if s.deck.v[i] != NO_WATER {
-            return s.deck.v[i] + 1;
+            return s.deck.v[i] + 1 + i32::from(s.deck_step.v[i] == shape::STEP_SLAB);
         }
         if s.water.v[i] != NO_WATER {
             return s.water.v[i] + 1;

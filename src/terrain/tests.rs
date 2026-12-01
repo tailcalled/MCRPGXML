@@ -1696,10 +1696,8 @@ fn a_climb_too_steep_is_an_error_saying_what_is_missing() {
     let src = r#"
 component tmap() {
     <map title="T">
-        <area length={40}>
-            <sea_stack height={8} side="left"><chest/></sea_stack>
-            <sea_stack height={40} side="left"><chest/></sea_stack>
-        </area>
+        <hill rise={4}><area length={20}><chest/></area></hill>
+        <hill rise={40}><area length={20}><chest/></area></hill>
     </map>
 }
 "#;
@@ -1736,6 +1734,7 @@ fn level_on_slope_sized(
         single: false,
         room: None,
         contact: Contact::Level,
+        stands: None,
     };
     let mut occ = h.like(false);
     let (plan, road, channel) = (h.like(NO_WATER), h.like(0u8), h.like(NO_WATER));
@@ -1918,9 +1917,52 @@ fn a_sea_stack_stands_in_water_and_a_bridge_reaches_it() {
     }
     assert!(deck >= 4, "a bridge of {deck} blocks");
     assert!(wet >= 2, "only {wet} blocks of water under the bridge");
-    // The stack's middle stays at its full height.
-    let (mx, mz) = ((lo.0 + hi.0) / 2, (lo.1 + hi.1) / 2);
-    assert_eq!(s.surface.at(mx, mz), SEA_LEVEL + 18);
+    // Terrain v8: the road abreast of the stack keeps to the land (v7 ran it at the stack's
+    // top, up to 15 above the land here)...
+    for &(x, z, h) in s.route.iter().filter(|r| (lo.0..=hi.0).contains(&r.0)) {
+        let land = s.land.get(x, z).unwrap();
+        assert!(
+            (h / 2 - land).abs() <= 1,
+            "the road at ({x}, {z}) at y {} on land at {land}",
+            h / 2
+        );
+    }
+    // ...and the bridge climbs from it to the stack's top, never more than a block a row,
+    // a stair on each row that climbs a block.
+    let top = SEA_LEVEL + 18;
+    let feet: Vec<(i32, i32, String)> = (rz + 2..=hi.1)
+        .filter_map(|z| {
+            let i = s.deck.idx(cx, z)?;
+            (s.deck.v[i] != NO_WATER).then(|| {
+                let y = s.deck.v[i];
+                // (A half step: a slab on the deck block.)
+                let over = id_at(&o.world, BlockPos::new(cx, y + 1, z));
+                let id = if over.ends_with("_slab") {
+                    over
+                } else {
+                    id_at(&o.world, BlockPos::new(cx, y, z))
+                };
+                (z, y, id)
+            })
+        })
+        .collect();
+    let road_y = s.route.iter().find(|r| r.0 == cx).unwrap().2 / 2;
+    assert!(feet[0].1 <= road_y + 1, "the bridge starts at {feet:?}");
+    assert_eq!(feet.last().unwrap().1, top, "the bridge ends at the top: {feet:?}");
+    for w in feet.windows(2) {
+        let climb = w[1].1 - w[0].1;
+        assert!((0..=1).contains(&climb), "{w:?}");
+        if climb == 1 && !w[0].2.ends_with("_slab") {
+            assert!(w[1].2.ends_with("_stairs"), "a step without a stair: {w:?}");
+        }
+    }
+    // The stack keeps its full height (round the bridge's steps).
+    let highest = (lo.1..=hi.1)
+        .flat_map(|z| (lo.0..=hi.0).map(move |x| (x, z)))
+        .map(|(x, z)| s.surface.at(x, z))
+        .max()
+        .unwrap();
+    assert_eq!(highest, top);
     // Its faces step and slope down: plenty of ground partway between the sea and the top
     // around it, not a box standing in the water.
     let partway = (lo.1 - 8..=hi.1 + 8)
@@ -1931,8 +1973,9 @@ fn a_sea_stack_stands_in_water_and_a_bridge_reaches_it() {
         })
         .count();
     assert!(partway > 60, "only {partway} columns of broken face");
-    // The bridge's rails join along it: every rail with a rail on both sides along the
-    // bridge is joined to both.
+    // The bridge's rails join along it: every rail is joined to the rail or the deck beside
+    // it along the bridge (where the deck climbs a block, the next row's deck block stands
+    // beside the rail).
     let mut joined = 0;
     for i in 0..s.deck.v.len() {
         let (x, z) = s.deck.xz(i);
@@ -1940,31 +1983,32 @@ fn a_sea_stack_stands_in_water_and_a_bridge_reaches_it() {
             continue;
         }
         let y = s.deck.v[i] + 1;
-        let rail = |z: i32| id_at(&o.world, BlockPos::new(x, y, z)).ends_with("_fence");
-        if rail(z) && rail(z - 1) && rail(z + 1) {
-            let st = o
-                .world
-                .block_state(o.world.get_block(BlockPos::new(x, y, z)));
-            let prop = |k: &str| {
-                st.properties()
-                    .iter()
-                    .find(|(n, _)| n == k)
-                    .map(|(_, v)| v.clone())
-            };
-            assert_eq!(
-                prop("north").as_deref(),
-                Some("true"),
-                "rail at ({x}, {y}, {z})"
-            );
-            assert_eq!(
-                prop("south").as_deref(),
-                Some("true"),
-                "rail at ({x}, {y}, {z})"
-            );
-            joined += 1;
+        let at = |z: i32| id_at(&o.world, BlockPos::new(x, y, z));
+        if !at(z).ends_with("_fence") {
+            continue;
+        }
+        let st = o
+            .world
+            .block_state(o.world.get_block(BlockPos::new(x, y, z)));
+        let prop = |k: &str| {
+            st.properties()
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+        };
+        for (dz, side) in [(-1, "north"), (1, "south")] {
+            let n = at(z + dz);
+            if n.ends_with("_fence") || n.ends_with("_planks") {
+                assert_eq!(
+                    prop(side).as_deref(),
+                    Some("true"),
+                    "rail at ({x}, {y}, {z}) beside {n} to the {side}"
+                );
+                joined += 1;
+            }
         }
     }
-    assert!(joined >= 2, "{joined} joined rails");
+    assert!(joined >= 4, "{joined} joined rails");
 }
 
 #[test]
@@ -2743,6 +2787,40 @@ fn report(o: &Out) {
         }
     }
     eprintln!("paths and streets: steps (size: count) {steps:?}");
+    for &(a, b) in &s.caves.stretches_k {
+        let (p, q) = (s.route[a], s.route[b.min(s.route.len() - 1)]);
+        eprintln!(
+            "mouths: in at ({}, {}) y {}, out at ({}, {}) y {}",
+            p.0,
+            p.1,
+            p.2 / 2,
+            q.0,
+            q.1,
+            q.2 / 2
+        );
+    }
+    // Climbing bridges (a sea stack's): the deck columns with steps, their extent and levels.
+    let stepped: Vec<(i32, i32, i32)> = (0..s.deck.v.len())
+        .filter(|&i| s.deck.v[i] != NO_WATER && s.deck_step.v[i] != shape::STEP_FLAT)
+        .map(|i| {
+            let (x, z) = s.deck.xz(i);
+            (x, s.deck.v[i], z)
+        })
+        .collect();
+    if !stepped.is_empty() {
+        let lo = |f: fn(&(i32, i32, i32)) -> i32| stepped.iter().map(f).min().unwrap_or(0);
+        let hi = |f: fn(&(i32, i32, i32)) -> i32| stepped.iter().map(f).max().unwrap_or(0);
+        eprintln!(
+            "bridge steps: {} columns, x {}..{} z {}..{}, deck y {}..{}",
+            stepped.len(),
+            lo(|p| p.0),
+            hi(|p| p.0),
+            lo(|p| p.2),
+            hi(|p| p.2),
+            lo(|p| p.1),
+            hi(|p| p.1)
+        );
+    }
 }
 
 /// How the land rises from the near land into the far terrain (the seam and the foot of the

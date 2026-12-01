@@ -454,8 +454,8 @@ component wisp() -> Prop {
 // from their front (-z, where you arrive) to their back.
 
 // A tunnel mouth: a dressed portal (`palette.stone`, a `palette.trim` lintel) round an arch,
-// set into the cliff where the tunnel starts, with rubble and gravel on the forecourt; what's
-// inside stands on the forecourt. The way in (first along an underground area's road) has the
+// set into the cliff where the tunnel starts, with rubble and gravel paving the forecourt (the
+// ground as it is: only the portal's row is levelled); what's inside stands on the forecourt. The way in (first along an underground area's road) has the
 // portal at its back, the mountain beginning at its back rows; the way out (`exit`, last) has
 // it at its front, the forecourt outside.
 component tunnel_mouth(exit: bool = false, children: [Prop | Entity] = []) {
@@ -468,7 +468,7 @@ component tunnel_mouth(exit: bool = false, children: [Prop | Entity] = []) {
         let court = if exit { 2 } else { 0 };
         for x in -5..6 {
             for z in court..court + 4 {
-                box.set(x, -1, z, if chance(0.3) { "gravel" } else { palette.path });
+                box.pave(x, z, if chance(0.3) { "gravel" } else { palette.path });
             }
         }
         for x in -5..6 {

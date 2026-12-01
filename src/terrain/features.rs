@@ -106,8 +106,8 @@ impl Form {
     /// The road running over it must run at its top (option b of the proposal: the route's
     /// height derives from the landforms it crosses). Since terrain v7 a hill or a mountain
     /// sets the road's level only where the road crosses its top (or it holds the road's
-    /// area); one beside the road leaves the road on the land (`profile::crossed`). A sea
-    /// stack still holds the road at its top abreast of it: its bridge leaves from there.
+    /// area); one beside the road leaves the road on the land (`profile::crossed`). So does a
+    /// sea stack (terrain v8): its bridge climbs from the road to its top.
     pub fn carries_road(self) -> bool {
         matches!(
             self,

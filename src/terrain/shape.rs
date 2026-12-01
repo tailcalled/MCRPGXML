@@ -74,8 +74,17 @@ const SITE_ROOM: i32 = 9;
 pub const RING: [f32; 3] = [0.0, 1.0, 5.0];
 /// Invisible barriers rise this far above the highest place a player could stand nearby.
 const BARRIER_HEADROOM: i32 = 4;
-/// Water between a sea stack and the headland its bridge starts from.
+/// Water between a sea stack and the headland its bridge starts from, at least.
 pub const STACK_GAP: i32 = 8;
+/// A sea stack's default height above the sea (`Form::Pillar`'s).
+pub const STACK_HEIGHT: i32 = 20;
+
+/// The water between a sea stack `height` above the sea and the road's headland (terrain
+/// v8): its bridge climbs from the road (about [`LAND`]) to the stack's top a block per row at
+/// most, so a tall stack stands further out.
+pub fn stack_gap(height: i32) -> i32 {
+    STACK_GAP.max(height - 5)
+}
 /// How far a wetland around a whole area spreads beyond the area's footprint.
 const WETLAND_SPREAD: f32 = 22.0;
 /// No water level marker.
@@ -205,6 +214,9 @@ pub struct Shaped {
     pub slab: Grid<bool>,
     /// Bridge deck y (on road columns over a river), or [`NO_WATER`].
     pub deck: Grid<i32>,
+    /// How a deck block is shaped where a bridge climbs ([`STEP_FLAT`], [`STEP_SLAB`]: a
+    /// bottom slab on it, or a stair: [`STEP_SOUTH`] and the others).
+    pub deck_step: Grid<u8>,
     /// The top of the forest barrier on a column of the band, or [`NO_WATER`].
     pub wall: Grid<i32>,
     /// Distance from the playable strip (0 inside).
@@ -1000,9 +1012,12 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     for (i, v) in hi.v.iter_mut().enumerate() {
         *v = h.v[i].round() as i32;
     }
-    // Inside a site's footprint the ground is exactly its level (not where a mountain stands
-    // over carved space: a tunnel mouth's back is set into the cliff).
-    for sg in surface_sites
+    // Under what a site stands on the ground (its blocks' foot, `SiteIn::stands`) the ground
+    // is exactly its level; elsewhere in its footprint (a forecourt's paving, the air under
+    // an arch) it may be lower but never pokes up into it (terrain v8: v6 levelled the whole
+    // footprint of a small prop or a portal exactly, a flat pad). Not where a mountain stands
+    // over carved space: a tunnel mouth's back is set into the cliff.
+    for s in surface_sites
         .iter()
         .filter(|s| !s.single && s.contact == Contact::Level)
         .filter(|s| {
@@ -1010,8 +1025,12 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                 .any(|z| (s.min.0..=s.max.0).any(|x| road.get(x, z).is_some_and(|r| r == 1)));
             !eased(s, on_road)
         })
-        .filter_map(|s| site_grounds.get(&s.path))
     {
+        let Some(sg) = site_grounds.get(&s.path) else {
+            continue;
+        };
+        let stands: Option<std::collections::BTreeSet<(i32, i32)>> =
+            s.stands.as_ref().map(|v| v.iter().copied().collect());
         for z in sg.min.1..=sg.max.1 {
             for x in sg.min.0..=sg.max.0 {
                 if let Some(i) = hi.idx(x, z)
@@ -1019,7 +1038,11 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                     && channel.v[i] == NO_WATER
                     && !under_at(i)
                 {
-                    hi.v[i] = sg.floor_y - 1;
+                    if stands.as_ref().is_none_or(|st| st.contains(&(x, z))) {
+                        hi.v[i] = sg.floor_y - 1;
+                    } else {
+                        hi.v[i] = hi.v[i].min(sg.floor_y - 1);
+                    }
                 }
             }
         }
@@ -1043,6 +1066,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     // --- Sea stacks stand apart: water between them and the headland, a bridge across.
     let mut posts = base.like(NO_WATER);
     let mut arch = base.like(NO_WATER);
+    let mut deck_step = base.like(STEP_FLAT);
     let mut overhang = Vec::new();
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Pillar) {
         stack(
@@ -1051,6 +1075,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             &mut plan_kind,
             &mut road,
             &mut deck,
+            &mut deck_step,
             &mut posts,
             &mut arch,
             &mut overhang,
@@ -1058,6 +1083,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             &route,
             &rf,
             &dr,
+            &occupied,
         );
     }
 
@@ -1130,6 +1156,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         road,
         slab,
         deck,
+        deck_step,
         wall,
         strip,
         band_start,
@@ -1502,8 +1529,9 @@ fn barriers(
 }
 
 /// A sea stack stands apart from the land: the ground between it and the road (beyond the
-/// road's edge) drops into water, and a bridge spans the gap from the road to the top, at
-/// the road's level, with rails and supports (palette blocks; see `paint`). The stack's lip
+/// road's edge) drops into water, and a bridge spans the gap from the road to the top,
+/// climbing from the road's level ([`bridge_climb`]), with rails and supports (palette
+/// blocks; see `paint`). The stack's lip
 /// juts out here and there over the water. The bridge runs straight across the road (the
 /// road's direction there snapped to the block grid): in local `(a, b)`, `a` along the road
 /// and `b` across it.
@@ -1514,6 +1542,7 @@ fn stack(
     plan_kind: &mut Grid<WaterKind>,
     road: &mut Grid<u8>,
     deck: &mut Grid<i32>,
+    deck_step: &mut Grid<u8>,
     posts: &mut Grid<i32>,
     arch: &mut Grid<i32>,
     overhang: &mut Vec<(i32, i32, i32)>,
@@ -1521,6 +1550,7 @@ fn stack(
     route: &[(i32, i32, i32)],
     rf: &RouteFrame,
     dr: &Grid<f32>,
+    occupied: &Grid<bool>,
 ) {
     if route.is_empty() {
         return;
@@ -1529,18 +1559,25 @@ fn stack(
     let Some(ci) = hi.idx(cx.round() as i32, cz.round() as i32) else {
         return;
     };
-    // The nearest route point abreast of it.
+    // The road's direction abreast of it.
     let k = ((lf.along.0 + lf.along.1) / 2).min(route.len() - 1);
-    let (rx, rz, half) = route[k];
     let (tx, tz) = rf.tangent[k];
     let along_x = tx.abs() >= tz.abs();
     // Local frame: `a` along the road, `b` across it.
     let to_world = |a: i32, b: i32| -> (i32, i32) { if along_x { (a, b) } else { (b, a) } };
     let (ca, cb) = if along_x { (cx, cz) } else { (cz, cx) };
+    // The route point level with the stack's middle (where the bridge leaves), else the
+    // middle of its stretch.
+    let a_of_route = |r: &(i32, i32, i32)| if along_x { r.0 } else { r.1 };
+    let (lo, hi_k) = (lf.along.0.min(route.len() - 1), lf.along.1.min(route.len() - 1));
+    let k = (lo..=hi_k)
+        .min_by_key(|&j| ((a_of_route(&route[j]) - ca.round() as i32).abs(), j))
+        .unwrap_or(k);
+    let (rx, rz, half) = route[k];
     let rb = if along_x { rz } else { rx };
     let sign = if cb >= rb as f32 { 1 } else { -1 };
     let stack_side = rf.lat.v[ci] >= 0.0;
-    let road_y = half / 2;
+    let road_y = half.div_euclid(2);
     let top = lf.top;
     // Only by the sea (sea planned near it).
     const NEAR: i32 = 16;
@@ -1561,9 +1598,10 @@ fn stack(
     let b_of = |x: i32, z: i32| if along_x { z } else { x };
     let a_of = |x: i32, z: i32| if along_x { x } else { z };
     let sd = |x: i32, z: i32| pillar_sd(lf, x, z);
-    let gap = STACK_GAP as f32;
+    let span = stack_gap(top - SEA_LEVEL);
+    let gap = span as f32;
     let floor = SEA_LEVEL - 3;
-    let reach = STACK_GAP + 3;
+    let reach = span + 3;
     for z in lf.min.1 - reach..=lf.max.1 + reach {
         for x in lf.min.0 - reach..=lf.max.0 + reach {
             let Some(i) = hi.idx(x, z) else { continue };
@@ -1676,7 +1714,9 @@ fn stack(
             }
         }
     }
-    // The bridge: straight out from the road to the stack's top, at the road's level.
+    // The bridge: straight out from the road to the stack's top, climbing from the road's
+    // level (terrain v8: the road keeps to the land abreast of the stack; v7 ran it at the
+    // stack's top along the whole stretch, up to 7 blocks above Gull's Tooth's land).
     let (lb0, lb1) = if along_x {
         (lf.min.1, lf.max.1)
     } else {
@@ -1692,11 +1732,37 @@ fn stack(
         }
         b_to = b;
     }
-    let deck_y = road_y.max(top);
+    let rows = (b_to - b_from).abs() + 1;
+    // Each row's deck (row j at `b_from + sign * j`), and steps cut into the stack's rim past
+    // the bridge when it is too short for the climb (a few, short of what stands on top).
+    let into = (1..=MAX_CUT_STEPS)
+        .take_while(|&s| {
+            (-1..=1).all(|da| {
+                let (x, z) = to_world(ba + da, b_to + sign * s);
+                occupied.get(x, z) != Some(true)
+            })
+        })
+        .count() as i32;
+    let climb = bridge_climb(road_y, top, rows, into.min((lb1 - lb0 - 3).max(0)));
     let (za, zb) = (b_from.min(b_to), b_from.max(b_to));
+    let deck_at = |b: i32| -> Option<i32> {
+        let j = (b - b_from) * sign;
+        usize::try_from(j)
+            .ok()
+            .and_then(|j| climb.get(j))
+            .map(|c| c.0)
+    };
+    // Facing up the steps (toward the stack), as a stair's `facing`.
+    let up = match (along_x, sign > 0) {
+        (true, true) => STEP_SOUTH,
+        (true, false) => STEP_NORTH,
+        (false, true) => STEP_EAST,
+        (false, false) => STEP_WEST,
+    };
     // The open span (where the ground under the deck falls away) is carried on an arch
-    // springing from the rock on both sides: a single round arch, its crown one block under
-    // the deck, standing on short piers where the rock at its ends is lower still.
+    // springing from the rock on both sides: a single round arch, its crown a block under the
+    // deck (a rampant arch where the deck climbs), standing on short piers where the rock at
+    // its ends is lower still.
     let low = |b: i32| -> i32 {
         (-2..=2)
             .filter_map(|da| {
@@ -1704,37 +1770,64 @@ fn stack(
                 hi.get(x, z)
             })
             .min()
-            .unwrap_or(deck_y)
+            .unwrap_or(top)
     };
-    let open: Vec<i32> = (za..=zb).filter(|&b| low(b) < deck_y - 2).collect();
+    let open: Vec<i32> = (za..=zb)
+        .filter(|&b| deck_at(b).is_some_and(|y| low(b) < y - 2))
+        .collect();
     let (sa, sb) = (
         open.first().copied().unwrap_or(za),
         open.last().copied().unwrap_or(za),
     );
     let len = (sb - sa + 1).max(1) as f32;
-    let rise = (len / 2.0).min((deck_y - SEA_LEVEL - 3) as f32).max(1.0);
-    let spring = (deck_y - 2) as f32 - rise;
-    for b in za..=zb {
+    // Each half of the arch drops as far below the deck as its end allows (its foot above
+    // the water): where the deck climbs, the half by the stack is the deeper.
+    let rise_at = |b: i32| {
+        let y = deck_at(b).unwrap_or(road_y);
+        (len / 2.0).min((y - SEA_LEVEL - 3) as f32).max(1.0)
+    };
+    let (rise_a, rise_b) = (rise_at(sa), rise_at(sb));
+    for (j, &(deck_y, step)) in climb.iter().enumerate() {
+        let b = b_from + sign * j as i32;
+        let cut = j as i32 >= rows;
         for da in -2..=2 {
             let (x, z) = to_world(ba + da, b);
             let Some(i) = hi.idx(x, z) else { continue };
             if road.v[i] == 1 && deck.v[i] == NO_WATER {
                 continue; // the road itself
             }
-            if hi.v[i] >= deck_y {
-                continue; // on solid ground already
+            let lane = da.abs() <= 1;
+            let step = if step == STEP_STAIR { up } else { step };
+            if cut {
+                // Steps cut into the stack's top: the rock either side stands as their walls.
+                if lane && hi.v[i] >= deck_y {
+                    hi.v[i] = deck_y - 1;
+                    deck.v[i] = deck_y;
+                    deck_step.v[i] = step;
+                    road.v[i] = 1;
+                }
+                continue;
+            }
+            if lane {
+                // The deck's lane: ground standing higher (the headland's edge) is cut down to
+                // it.
+                hi.v[i] = hi.v[i].min(deck_y - 1);
+                road.v[i] = 1;
+                deck_step.v[i] = step;
+            } else if hi.v[i] > deck_y {
+                continue; // the rock stands as the rail
+            } else {
+                hi.v[i] = hi.v[i].min(deck_y - 1);
             }
             deck.v[i] = deck_y;
-            if da.abs() <= 1 {
-                road.v[i] = 1;
-            }
             if hi.v[i] >= deck_y - 1 {
                 continue;
             }
             if !open.is_empty() && (sa..=sb).contains(&b) {
                 let t = (b - sa) as f32 / (len - 1.0).max(1.0) * 2.0 - 1.0;
-                let under = (spring + rise * (1.0 - t * t).max(0.0).sqrt()).floor() as i32;
-                let under = under.min(deck_y - 1);
+                let rise = if t < 0.0 { rise_a } else { rise_b };
+                let sag = rise * (1.0 - (1.0 - t * t).max(0.0).sqrt());
+                let under = (((deck_y - 2) as f32 - sag).floor() as i32).min(deck_y - 1);
                 if hi.v[i] >= under - 1 {
                     posts.v[i] = deck_y - 1; // the rock meets the arch: fill it solid
                 } else {
@@ -1747,6 +1840,62 @@ fn stack(
             }
         }
     }
+}
+
+/// The most steps a sea stack's bridge cuts into its rim.
+const MAX_CUT_STEPS: i32 = 4;
+
+/// A bridge row's deck is a full block.
+pub const STEP_FLAT: u8 = 0;
+/// A half step: a bottom slab on the deck block.
+pub const STEP_SLAB: u8 = 1;
+/// A stair, climbing toward +z, -z, +x or -x (the deck block is the stair).
+pub const STEP_SOUTH: u8 = 2;
+pub const STEP_NORTH: u8 = 3;
+pub const STEP_EAST: u8 = 4;
+pub const STEP_WEST: u8 = 5;
+/// A stair in [`bridge_climb`]'s plan (the bridge turns it toward the stack).
+const STEP_STAIR: u8 = STEP_SOUTH;
+
+/// A sea stack's bridge, row by row from the road out (terrain v8): each row's deck block y
+/// and its step ([`STEP_FLAT`], [`STEP_SLAB`] or a stair). It climbs from `road` (the road's
+/// surface) to `top` (the stack's) over `rows` rows: in half steps (a slab on every other
+/// row) where it has two rows per block of climb, the road's own way of climbing; else a
+/// stair on each row that climbs (a stepped bridge). Where even a stair per row isn't enough,
+/// the steps go on past the bridge cut into the stack's top (up to `into` more rows: the
+/// entries past `rows`). Its last row is level with the top.
+fn bridge_climb(road: i32, top: i32, rows: i32, into: i32) -> Vec<(i32, u8)> {
+    let rows = rows.max(1);
+    let rise = top - road;
+    if rise <= 0 {
+        // A stack no higher than the road: a level bridge at the road's level.
+        return vec![(road, STEP_FLAT); rows as usize];
+    }
+    if 2 * rise <= rows {
+        // Half steps: row j (from 1) at `rise * j / rows` blocks, rounded to halves.
+        return (1..=rows)
+            .map(|j| {
+                let half = 2 * road + (2 * rise * j + rows / 2) / rows;
+                let step = if half % 2 == 1 { STEP_SLAB } else { STEP_FLAT };
+                (half.div_euclid(2), step)
+            })
+            .collect();
+    }
+    let total = rows + (rise - rows).clamp(0, into.max(0));
+    let mut out = Vec::with_capacity(total as usize);
+    let mut prev = road;
+    for j in 1..=total {
+        // A block per row at most, the last row at the top.
+        let y = if total >= rise {
+            road + (rise * j + total / 2) / total
+        } else {
+            road + j
+        }
+        .min(top);
+        out.push((y, if y > prev { STEP_STAIR } else { STEP_FLAT }));
+        prev = y;
+    }
+    out
 }
 
 /// The median height of the land in a ring 4 to 14 blocks round a landform's footprint, over
@@ -2632,11 +2781,18 @@ pub(super) fn level_sites(
         // Paving is eased toward its level, never flattened: it follows the ground gently; so
         // is the ground under a wide prop or stand-in beside the road (terrain v6: v5
         // levelled each exactly, a flat rectangle in the land).
-        let strength = if s.contact == Contact::Paved || eased(s, !on_road.is_empty()) {
-            0.55
-        } else {
-            1.0
-        };
+        let soft = s.contact == Contact::Paved || eased(s, !on_road.is_empty());
+        let strength = if soft { 0.55 } else { 1.0 };
+        // A prop or a portal whose foot is known is levelled round what it stands on the
+        // ground, not round its whole footprint (terrain v8: a portal's forecourt paves the
+        // ground as it is; only the portal's row is level).
+        let feet = s
+            .stands
+            .as_ref()
+            .filter(|_| !soft && s.contact == Contact::Level && !s.single);
+        if feet.is_some_and(Vec::is_empty) {
+            continue;
+        }
         let key = noise::sub(seed, &s.path.to_string());
         let spread = (top - lo).max((floor - lo).abs()) as f32;
         let fall = (1.5 * spread).clamp(3.0, 10.0);
@@ -2654,9 +2810,21 @@ pub(super) fn level_sites(
                     continue;
                 }
                 let (px, pz) = (x as f32, z as f32);
-                let dx = (fx0 - px).max(px - fx1).max(0.0);
-                let dz = (fz0 - pz).max(pz - fz1).max(0.0);
-                let r = (dx * dx + dz * dz).sqrt();
+                let r = match feet {
+                    Some(f) => f
+                        .iter()
+                        .map(|&(a, b)| {
+                            let (dx, dz) = ((a - x) as f32, (b - z) as f32);
+                            dx * dx + dz * dz
+                        })
+                        .fold(f32::MAX, f32::min)
+                        .sqrt(),
+                    None => {
+                        let dx = (fx0 - px).max(px - fx1).max(0.0);
+                        let dz = (fz0 - pz).max(pz - fz1).max(0.0);
+                        (dx * dx + dz * dz).sqrt()
+                    }
+                };
                 // Exactly level just around the footprint (a rounded, noisy outline half a
                 // block to two blocks out); beyond, the pull eases off quickly and never
                 // fully flattens.
