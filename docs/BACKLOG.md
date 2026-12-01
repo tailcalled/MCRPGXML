@@ -195,6 +195,10 @@ it came from. Remove items when they're done (the commit message says so).
   - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,
     change only with the outermost one (warned); needs variants per combination of switches.
   - reads that aren't true/false (an `int` state with a few values) don't make build variants.
+  - hidden cases (fixed 2026-12-01: they are the main layout's measure, with attachments, and
+    settle with the switch): the terrain doesn't dig around a hidden case's building or give a
+    hidden case's pieces sites when the switch splits; a village's access paving in a hidden
+    case isn't joined to the road (`route::take` sees only the initial case).
   - play-test with a client: a chunk visible before its markers load (old blocks for up to a
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 

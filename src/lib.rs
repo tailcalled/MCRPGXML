@@ -38,3 +38,5 @@ pub mod world;
 
 #[cfg(test)]
 mod param_audit_tests;
+#[cfg(test)]
+mod switch_tests;

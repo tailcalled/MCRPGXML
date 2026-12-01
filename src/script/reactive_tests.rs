@@ -427,7 +427,7 @@ fn every_case_is_placed_where_layout_reserved_room() {
     let builds = crate::build::run(&checked, exp.bags, &root, &initial);
     let ground = crate::layout::ground::FlatGround;
     let layout = crate::layout::layout(&root, &builds, &initial, &ground, 0).unwrap();
-    let sw = crate::switches::Switches::new(&layout, &builds, &initial, 0);
+    let sw = crate::switches::Switches::new(&layout, &builds, &initial);
     assert_eq!(sw.list.len(), 1);
     // The initial case (the wolf) where the layout put it.
     let wolf = layout

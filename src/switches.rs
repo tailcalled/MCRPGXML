@@ -95,13 +95,13 @@ pub struct Switches<'t> {
 }
 
 impl<'t> Switches<'t> {
-    /// Finds every switch in `layout` and places each of its cases. `seed` is the layout's.
-    pub fn new(layout: &Layout<'t>, builds: &Builds, initial: &Initial, seed: u64) -> Switches<'t> {
+    /// Finds every switch in `layout` and places each of its cases (as the layout measured
+    /// and settled them).
+    pub fn new(layout: &Layout<'t>, builds: &Builds, initial: &Initial) -> Switches<'t> {
         let mut s = Switches::default();
         let mut cx = Cx {
             builds,
             initial,
-            seed,
             nested: BTreeSet::new(),
             nested_builds: BTreeMap::new(),
         };
@@ -178,7 +178,7 @@ impl<'t> Switches<'t> {
                 placed: Vec::new(),
             });
             let mut placed = Vec::new();
-            for (k, (_, kids)) in crate::layout::switch_cases(p, cx.builds, cx.initial, cx.seed)
+            for (k, (_, kids)) in crate::layout::switch_cases(p, cx.initial)
                 .into_iter()
                 .enumerate()
             {
@@ -272,7 +272,6 @@ impl<'t> Switches<'t> {
 struct Cx<'c> {
     builds: &'c Builds,
     initial: &'c Initial,
-    seed: u64,
     /// Switches inside another with blocks in a case (index of the innermost).
     nested: BTreeSet<usize>,
     /// Reactive builds inside a switch, once per source position.

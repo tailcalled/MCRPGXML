@@ -47,6 +47,7 @@ pub fn padded(item: Item<'_>, skew: f64) -> Item<'_> {
         loose: item.loose,
         at_owner: None,
         defaults: item.defaults.clone(),
+        cases: Vec::new(),
         kids: vec![Kid {
             dx: ox,
             dy: 0,

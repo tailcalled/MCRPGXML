@@ -414,6 +414,7 @@ pub(super) fn cluster<'t>(
             loose: false,
             at_owner: None,
             defaults: Vec::new(),
+            cases: Vec::new(),
         },
     }];
     all.extend(kids);

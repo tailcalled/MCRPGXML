@@ -65,6 +65,9 @@ the main layout measured it with them (not checked whether realize draws the ini
 this placement or from the main layout). Under the proposal, positioned builds and late elements
 in non-initial cases would never run. Decide: forbid them under a Switch, or run the post-layout
 stages per case. Fix the attachments bug either way.
+*Fixed 2026-12-01 (attachments): confirmed (hidden cases had empty attachments and weren't
+settled); `switch_cases` now hands out the cases the main layout measured and settled
+(`Item::cases`/`Placed::cases`). The decision about positioned builds and late elements stands.*
 
 ## Needs a decision
 

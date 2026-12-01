@@ -320,6 +320,7 @@ pub(super) fn area<'t>(
         loose: false,
         at_owner: None,
         defaults: Vec::new(),
+        cases: Vec::new(),
     }
 }
 
@@ -695,6 +696,7 @@ fn leg<'t>(
         loose: false,
         at_owner: None,
         defaults: Vec::new(),
+        cases: Vec::new(),
     }
 }
 
@@ -878,6 +880,7 @@ pub(super) fn side_path<'t>(
         loose: false,
         at_owner: None,
         defaults: Vec::new(),
+        cases: Vec::new(),
     }
 }
 
@@ -952,6 +955,7 @@ fn join_side_paths<'t>(
                 loose: false,
                 at_owner: None,
                 defaults: Vec::new(),
+                cases: Vec::new(),
             },
         });
     }
@@ -1059,6 +1063,7 @@ fn join_access_roads<'t>(
                 loose: false,
                 at_owner: None,
                 defaults: Vec::new(),
+                cases: Vec::new(),
             },
         });
     }
@@ -1484,6 +1489,7 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
         loose: false,
         at_owner: None,
         defaults: Vec::new(),
+        cases: Vec::new(),
     };
     m.start_heading = start_heading;
     if !marks.is_empty() {
