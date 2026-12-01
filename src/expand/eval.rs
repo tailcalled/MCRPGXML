@@ -1002,8 +1002,19 @@ impl<'a> Expander<'a> {
                         });
                     }
                 }
+                // `sin(degrees)`, `cos(degrees)` (docs/LANGUAGE.md, "Built-ins").
+                "sin" | "cos" => {
+                    let d = match vals.first().map(|(_, v)| v) {
+                        Some(Value::Real(d)) => Some(*d),
+                        Some(Value::Int(n)) => Some(Fixed::from_int(*n)),
+                        _ => None,
+                    };
+                    if let Some(d) = d {
+                        return Val::V(Value::Real(Fixed::sin_cos(d, func == "cos")));
+                    }
+                }
                 // Compile-time constructors: the value is the call itself.
-                "effect" if vals.iter().all(|(_, v)| !v.is_runtime()) => {
+                "effect" | "vec" if vals.iter().all(|(_, v)| !v.is_runtime()) => {
                     let mut ordered = vals.clone();
                     ordered.sort_by_key(|(n, _)| {
                         param_names

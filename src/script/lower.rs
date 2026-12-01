@@ -1279,6 +1279,49 @@ impl<'a> Compiler<'a> {
             FnRef::Native(f) => {
                 let name = self.ck.env.native_fns[f.0 as usize].name.clone();
                 match name.as_str() {
+                    // Known when the map is compiled; the runtime has no sines.
+                    "sin" | "cos" => {
+                        let d = args
+                            .first()
+                            .ok_or_else(|| Unsup::new(e.span, "`sin` without an argument"))?;
+                        let d = ir::widen(self.num(lx, &d.value)?);
+                        match d.as_const() {
+                            Some(v) => Ok(RVal::Num(Ir::Const(
+                                crate::expand::value::Fixed::sin_cos(
+                                    crate::expand::value::Fixed(v),
+                                    name == "cos",
+                                )
+                                .0,
+                                Num::Real,
+                            ))),
+                            None => Err(Unsup::new(
+                                e.span,
+                                format!("`{name}` of a value known only at runtime"),
+                            )),
+                        }
+                    }
+                    // An offset known when the map is compiled (`particles(..., offset:)`).
+                    "vec" => {
+                        let mut out = Vec::new();
+                        for (a, n) in args.iter().zip(["x", "y", "z"]) {
+                            match ir::widen(self.num(lx, &a.value)?).as_const() {
+                                Some(v) => out.push((
+                                    n.to_string(),
+                                    Value::Real(crate::expand::value::Fixed(v)),
+                                )),
+                                None => {
+                                    return Err(Unsup::new(
+                                        a.value.span,
+                                        "an offset computed at runtime",
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(RVal::Const(Value::Native {
+                            func: name.clone(),
+                            args: out,
+                        }))
+                    }
                     "chance" => {
                         let p = args
                             .first()

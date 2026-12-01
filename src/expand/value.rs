@@ -59,6 +59,14 @@ impl Fixed {
         let v = w * 100 + f;
         i32::try_from(if neg { -v } else { v }).ok().map(Fixed)
     }
+
+    /// `sin(degrees)` (`cos` with `cos: true`), rounded to hundredths. Computed with the layout's
+    /// fixed polynomial ([`crate::layout::frame::sin_cos`]), so every machine gets the same value.
+    pub fn sin_cos(degrees: Fixed, cos: bool) -> Fixed {
+        let (s, c) = crate::layout::frame::sin_cos(f64::from(degrees.0) / 100.0);
+        let v = (if cos { c } else { s } * 100.0).round() as i32;
+        Fixed(v)
+    }
 }
 
 impl fmt::Display for Fixed {

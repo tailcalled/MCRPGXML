@@ -1466,6 +1466,44 @@ fn particle_rings_discs_and_waves() {
 }
 
 #[test]
+fn particle_offsets_and_sines_are_folded_when_compiled() {
+    // `offset: vec(x, y, z)` moves the spot; `sin`/`cos` of known angles are constants.
+    let c = build(&map(
+        "state after: int = 0;
+    fn go() {
+        particles(here, \"glow\", count: 3);
+        let up = vec(0.0, 2.0, 0.0);
+        particles(here, \"glow\", count: 4, offset: up);
+        particles(here, \"glow\", count: 5, offset: vec(10.0 * cos(60.0), 0.5, 10.0 * sin(-90.0)));
+        after = 1;
+    }",
+        "",
+    ));
+    let go: Vec<String> = c
+        .pack
+        .functions()
+        .find(|(id, _)| id.to_string() == "m:m/go")
+        .map(|(_, f)| f.lines().to_vec())
+        .expect("go");
+    let pos = |n: &str| -> [f64; 3] {
+        let l = go
+            .iter()
+            .find(|l| l.starts_with("particle minecraft:glow") && l.ends_with(&format!(" 0 {n}")))
+            .unwrap_or_else(|| panic!("{n} in {go:#?}"));
+        let w: Vec<f64> = l
+            .split(' ')
+            .skip(2)
+            .take(3)
+            .map(|x| x.parse().expect("num"))
+            .collect();
+        [w[0], w[1], w[2]]
+    };
+    let base = pos("3");
+    assert_eq!(pos("4"), [base[0], base[1] + 2.0, base[2]]);
+    assert_eq!(pos("5"), [base[0] + 5.0, base[1] + 0.5, base[2] - 10.0]);
+}
+
+#[test]
 fn particle_shape_errors() {
     for (call, want) in [
         (

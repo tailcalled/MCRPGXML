@@ -430,6 +430,10 @@ impl<'g, 'a> Gen<'g, 'a> {
                     .push((name.to_string(), Local::OptVar(h, set, num)));
             }
             Ok(RVal::Elem(p)) => self.scope.push((name.to_string(), Local::Elem(p))),
+            // `let o = vec(0.0, 2.0, 0.0);`: known when the map is compiled.
+            Ok(RVal::Const(v @ Value::Native { .. })) => {
+                self.scope.push((name.to_string(), Local::Const(v)));
+            }
             // `let p = party.random();`: chosen once; tagged if it is used more than once.
             Ok(RVal::Picked(pk)) => {
                 let local = match pk {
@@ -1532,6 +1536,7 @@ impl<'g, 'a> Gen<'g, 'a> {
                         particles::wave(shape, count, t)
                     }
                 };
+                let [ox, oy, oz] = self.offset(arg(7))?;
                 for (t, shape, count) in steps {
                     let mut lines = Vec::new();
                     for p in particles::points(shape, count, spread) {
@@ -1539,9 +1544,9 @@ impl<'g, 'a> Gen<'g, 'a> {
                             Place::Fixed(c) => cmd::particle_at(
                                 &id,
                                 &cmd::pos([
-                                    particles::r2(c[0] + p.dx),
-                                    c[1],
-                                    particles::r2(c[2] + p.dz),
+                                    particles::r2(c[0] + ox + p.dx),
+                                    particles::r2(c[1] + oy),
+                                    particles::r2(c[2] + oz + p.dz),
                                 ]),
                                 p.delta,
                                 0.0,
@@ -1552,7 +1557,12 @@ impl<'g, 'a> Gen<'g, 'a> {
                                 r,
                                 &cmd::particle_at(
                                     &id,
-                                    &format!("~{} ~1 ~{}", rel(p.dx), rel(p.dz)),
+                                    &format!(
+                                        "~{} ~{} ~{}",
+                                        rel(particles::r2(ox + p.dx)),
+                                        rel(particles::r2(1.0 + oy)),
+                                        rel(particles::r2(oz + p.dz))
+                                    ),
                                     p.delta,
                                     0.0,
                                     p.count,
@@ -1869,6 +1879,26 @@ impl<'g, 'a> Gen<'g, 'a> {
             return Ok(None);
         }
         Ok(Some((self.const_real(Some(e), 0.0)?, e)))
+    }
+
+    /// An `offset: vec(x, y, z)` argument in blocks (none: no offset).
+    fn offset(&mut self, e: Option<&'a Expr>) -> Result<[f64; 3], Unsup> {
+        let Some(e) = e else {
+            return Ok([0.0; 3]);
+        };
+        match self.c.lower(&lx!(self), e)? {
+            RVal::Const(Value::None) => Ok([0.0; 3]),
+            RVal::Const(Value::Native { func, args }) if func == "vec" => {
+                let mut out = [0.0; 3];
+                for (o, (_, v)) in out.iter_mut().zip(&args) {
+                    if let Value::Real(r) = v {
+                        *o = f64::from(r.0) / 100.0;
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err(Unsup::new(e.span, "an offset computed at runtime")),
+        }
     }
 
     fn const_real(&mut self, e: Option<&'a Expr>, default: f64) -> Result<f64, Unsup> {

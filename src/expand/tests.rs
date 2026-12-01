@@ -152,6 +152,35 @@ component probe(
 }
 
 #[test]
+fn sines_and_cosines_in_degrees() {
+    let decls = r#"
+component probe(
+    a: real = sin(30.0),
+    b: real = cos(60),
+    c: real = sin(45.0),
+    d: real = cos(-90.0),
+    e: real = sin(1000.5),
+    f: real = 24.0 * cos(22.5),
+) -> Prop {
+    fn build(box: Box) { }
+}
+"#;
+    let root = expand(&map_with(decls, "<probe/>"));
+    let p = node(&root, "m/map/area/probe");
+    assert_eq!(attr(p, "a"), real("0.5"));
+    assert_eq!(attr(p, "b"), real("0.5"));
+    assert_eq!(attr(p, "c"), real("0.71"));
+    assert_eq!(attr(p, "d"), real("0"));
+    // 1000.5 degrees is 280.5: sin = -0.98329...
+    assert_eq!(attr(p, "e"), real("-0.98"));
+    // 24 * 0.92 (cos 22.5 = 0.92388, in hundredths).
+    assert_eq!(attr(p, "f"), real("22.08"));
+    // The same in runtime code, folded when the map is compiled.
+    assert_eq!(Fixed::sin_cos(Fixed(-3000), false), Fixed(-50));
+    assert_eq!(Fixed::sin_cos(Fixed(18000), true), Fixed(-100));
+}
+
+#[test]
 fn text_is_verbatim_and_adjacent_strings_join_with_nothing() {
     let decls = r#"
 component note(n: int, children: text) {
