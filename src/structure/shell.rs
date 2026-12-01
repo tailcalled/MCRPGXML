@@ -578,7 +578,7 @@ fn draw_body(
             }
             StairKind::Spiral => {
                 // The newel, through the floor above; the steps and landings on it.
-                for (x, z) in plan.newel().cells() {
+                for (x, z) in st.newel.unwrap_or_else(|| plan.newel()).cells() {
                     for y in y0..=ceiling {
                         b.set((x, y, z), frame_up.clone());
                     }
@@ -594,6 +594,14 @@ fn draw_body(
                     }
                 }
             }
+        }
+    }
+
+    // The railing round each spiral's well on the floor above.
+    for st in &plan.stairs {
+        let y = plan.level_y(st.from + 1);
+        for &(x, z) in &st.rail {
+            b.set((x, y, z), style.post.clone());
         }
     }
 

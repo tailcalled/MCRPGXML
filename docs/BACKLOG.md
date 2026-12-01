@@ -23,17 +23,12 @@ it came from. Remove items when they're done (the commit message says so).
   (CHECKER.md, "`share` is required").
 
 ## Structures
-- From structures v4: the spiral stairwell has no railing and floors can be open on up to 6 of
-  the 8 cells round the newel (players can fall); round towers whose floors are split across the
-  middle (the lighthouse's upper floors) still fall back to a wall flight or ladder; gnarled
-  trees may now read low and bush-like (user to judge in game); ridge chimneys on cone roofs
-  untested.
-- From structures v2's report: no dormers; the `hall` vs `hill` near-miss (STRUCTURES.md open
-  question 2).
-- From v2.1: the render colour table gives cobblestone, stone bricks and polished andesite
-  nearly the same grey, so quoins and string courses barely show in renders (they do in game);
-  stone walls have no mixed blocks beyond `wear`/`moss`; a wall run per upper floor (a jetty)
-  has no mark.
+- From structures v5: the climb side of a spiral is open to the room below (a drop of up to a
+  story); radius-4 towers with two rooms a floor still climb by ladders; dormers are one size
+  and only on gable/steep slopes (not hips); a true jetty needs a shell look (STRUCTURES.md
+  open question 3); the `hall`/`hill` near-miss rule has a proposal awaiting the user
+  (STRUCTURES.md open question 2); gnarled trees may read low and bush-like (user to judge in
+  game).
 - From structures v3's report: `layout="overlay"` only works on builds with `<group layout="room">` markup
   (elsewhere packed in rows, warned); side paths on flat test ground are painted as 3-wide gravel
   (test renders only; the real map's terrain paints them properly).

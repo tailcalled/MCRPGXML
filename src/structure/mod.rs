@@ -298,6 +298,9 @@ pub struct Style {
     /// `wear` and `moss`, 0..1.
     pub wear: f64,
     pub moss: f64,
+    /// `stone_mix`, 0..1: the share of masonry blocks swapped for an odd variant of their
+    /// family (cracked, mossy, carved: `families::masonry_mix`), however new the place is.
+    pub mix: f64,
 }
 
 /// The palette roles a [`Style`] reads, with the prelude's defaults.
@@ -370,6 +373,7 @@ impl Style {
             lintel: false,
             wear: wear.clamp(0.0, 1.0),
             moss: moss.clamp(0.0, 1.0),
+            mix: 0.0,
         }
     }
 
@@ -408,7 +412,29 @@ impl Style {
         {
             return Some(format!("{c}{state}"));
         }
-        Some(block.to_string())
+        Some(self.mixed(block, r))
+    }
+
+    /// `block`, or now and then (`mix`) an odd block of its masonry family: a cracked,
+    /// mossy or carved one, so a stone wall isn't one flat texture. Only full blocks (no
+    /// state) of a family `families::masonry_mix` knows; anything else is returned as is.
+    pub fn mixed(&self, block: &str, r: &mut Rng) -> String {
+        if self.mix <= 0.0 || block.contains('[') {
+            return block.to_string();
+        }
+        let kinds = families::masonry_mix(block);
+        if kinds.is_empty() || !r.chance(self.mix) {
+            return block.to_string();
+        }
+        let total: u32 = kinds.iter().map(|k| k.1).sum();
+        let mut pick = r.below(u64::from(total)) as u32;
+        for (v, w) in kinds {
+            if pick < *w {
+                return (*v).to_string();
+            }
+            pick -= w;
+        }
+        block.to_string()
     }
 }
 
@@ -427,6 +453,7 @@ pub fn style_of(
     };
     Style {
         lintel: matches!(get("lintel"), Some(Value::Bool(true))),
+        mix: real("stone_mix").clamp(0.0, 1.0),
         ..Style::from_lookup(
             |n| match get(n)? {
                 Value::Id { id, .. } | Value::Text(id) => Some(id),

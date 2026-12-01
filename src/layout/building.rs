@@ -639,6 +639,9 @@ struct Laid<'s, 't> {
     /// Cells taken on each level (`floors.len()` is the attic) and cells to keep free.
     reserved: Vec<BTreeSet<(i32, i32)>>,
     keeps: Vec<BTreeSet<(i32, i32)>>,
+    /// A round tower's spiral newel, chosen with its floors' rooms so its ring stays in one
+    /// room on every floor ([`split_floors`]).
+    newel: Option<Rect>,
 }
 
 /// One attempt at laying the building out with each body `sizes[i]` (walls included). All
@@ -665,7 +668,7 @@ fn lay_out<'t>(
         foundation,
         lift,
     );
-    if let Err(why) = split_floors(m, &mut laid, rng) {
+    if let Err(why) = split_floors(m, &mut laid, ladders, rng) {
         return Err(Box::new((shell_only(inst, laid.plan), Some(*why), 0)));
     }
     bodies.push(laid);
@@ -683,7 +686,7 @@ fn lay_out<'t>(
             foundation,
             lift,
         );
-        if let Err(why) = split_floors(m, &mut laid, &wr) {
+        if let Err(why) = split_floors(m, &mut laid, ladders, &wr) {
             return Err(Box::new((
                 shell_only(inst, bodies.remove(0).plan),
                 Some(*why),
@@ -898,6 +901,7 @@ fn new_body<'s, 't>(
         plan,
         reserved: vec![BTreeSet::new(); levels],
         keeps: vec![BTreeSet::new(); levels],
+        newel: None,
     }
 }
 
@@ -905,13 +909,73 @@ fn new_body<'s, 't>(
 fn split_floors(
     m: &mut Measurer<'_>,
     b: &mut Laid<'_, '_>,
+    ladders: bool,
     rng: &Rng,
 ) -> Result<(), Box<Diagnostic>> {
     let body = b.plan.body;
     let inner = Rect::new(body.x0 + 1, body.z0 + 1, body.x1 - 1, body.z1 - 1);
+    // A round tower climbed by a spiral whose floors have several rooms: its rooms are cut
+    // round the newel's ring, so the spiral winds up through one room on every floor. The
+    // middle first, then cells near it (not against the front, where the door comes in).
+    let split_spiral = !ladders
+        && b.plan.shape == Shape::Round
+        && matches!(b.src.spec.stairs.as_str(), "spiral" | "auto")
+        && b.src.floors.iter().any(|f| f.rooms.len() > 1);
+    if split_spiral {
+        let mid = b.plan.newel();
+        let (cx2, cz2) = (mid.x0 + mid.x1, mid.z0 + mid.z1);
+        let mut near: Vec<(i32, Rect)> = body
+            .cells()
+            .map(|(x, z)| Rect::new(x, z, x, z))
+            .filter(|nw| {
+                let a = nw.grow(1);
+                a.z0 > inner.z0 && a.cells().all(|(x, z)| b.plan.is_inside(x, z))
+            })
+            .map(|nw| {
+                let (vx, vz) = (2 * nw.x0 - cx2, 2 * nw.z0 - cz2);
+                (vx * vx + vz * vz, nw)
+            })
+            .collect();
+        near.sort_by_key(|&(d, nw)| (d, -nw.z0, nw.x0));
+        // Of the middle and the 24 cells nearest it, the one that moves the cuts least
+        // from where the rooms' weights put them (so no room is squeezed thin), in the
+        // rooms with the least furniture.
+        let cands = std::iter::once(mid).chain(near.into_iter().map(|c| c.1).take(24));
+        let mut best: Option<(i32, Rect, Vec<FloorPlan>)> = None;
+        for nw in cands {
+            let around = nw.grow(1);
+            let mut floors = Vec::new();
+            let mut moved = 0;
+            for (i, f) in b.src.floors.iter().enumerate() {
+                let mut r = rng.fork(&format!("split{i}"));
+                let mut shift = 0;
+                match split_level(&b.plan, inner, &f.rooms, Some(around), &mut shift, &mut r) {
+                    Ok(mut fp) => {
+                        let Some(room) = in_one_room(&b.plan, &fp, around) else {
+                            break;
+                        };
+                        fp.open_sides = f.open_sides;
+                        floors.push(fp);
+                        // The spiral is best in the room with the least furniture to fit.
+                        let need = room_needs(b.src, i).get(room).copied().unwrap_or(0);
+                        moved += 4 * shift + need;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if floors.len() == b.src.floors.len() && best.as_ref().is_none_or(|b| moved < b.0) {
+                best = Some((moved, nw, floors));
+            }
+        }
+        if let Some((_, nw, floors)) = best {
+            b.plan.floors = floors;
+            b.newel = Some(nw);
+            return Ok(());
+        }
+    }
     for (i, f) in b.src.floors.iter().enumerate() {
         let mut r = rng.fork(&format!("split{i}"));
-        let fp = split_level(&b.plan, inner, &f.rooms, &mut r).map_err(|e| {
+        let fp = split_level(&b.plan, inner, &f.rooms, None, &mut 0, &mut r).map_err(|e| {
             Diagnostic::error(
                 f.floor.map_or(b.src.inst.span, |fl| fl.span),
                 e.unwrap_or_else(|| format!(
@@ -931,11 +995,15 @@ fn split_floors(
     Ok(())
 }
 
-/// Splits `inner` among rooms and joins them with doors. `Err(None)`: they don't fit.
+/// Splits `inner` among rooms and joins them with doors. `Err(None)`: they don't fit. No
+/// cut runs through `avoid` (a spiral's ring), nor has a door opening into it; `shift` adds
+/// up how far that moved the cuts.
 fn split_level(
     plan: &Plan,
     inner: Rect,
     rooms: &[RoomSrc<'_>],
+    avoid: Option<Rect>,
+    shift: &mut i32,
     r: &mut Rng,
 ) -> Result<FloorPlan, Option<String>> {
     let reqs: Vec<(i32, i32)> = rooms
@@ -949,7 +1017,7 @@ fn split_level(
             (rm.weight, pref)
         })
         .collect();
-    let (rects, walls) = split(inner, &reqs, r).ok_or(None)?;
+    let (rects, walls) = split(inner, &reqs, avoid, shift, r).ok_or(None)?;
     let mut fp = FloorPlan {
         rooms: rects,
         walls: walls.iter().flat_map(|w| w.cells.iter().copied()).collect(),
@@ -964,12 +1032,22 @@ fn split_level(
             .enumerate()
             .filter(|&(_, &(x, z))| {
                 let (dx, dz) = w.across.step();
-                room_in(plan, &fp, x + dx, z + dz).is_some()
-                    && room_in(plan, &fp, x - dx, z - dz).is_some()
+                let open = |x: i32, z: i32| {
+                    room_in(plan, &fp, x, z).is_some() && !avoid.is_some_and(|a| a.contains(x, z))
+                };
+                open(x + dx, z + dz) && open(x - dx, z - dz)
             })
             .map(|(k, &c)| {
+                // Not right beside a spiral's ring either, where its railing would be.
+                let (dx, dz) = w.across.step();
+                let near = avoid.is_some_and(|a| {
+                    let a = a.grow(1);
+                    a.contains(c.0 + dx, c.1 + dz) || a.contains(c.0 - dx, c.1 - dz)
+                });
                 (
-                    (k as i32 - mid).abs() as i64 * 1000 + r.below(900) as i64,
+                    (k as i32 - mid).abs() as i64 * 1000
+                        + r.below(900) as i64
+                        + if near { 1_000_000 } else { 0 },
                     c,
                 )
             })
@@ -1319,7 +1397,7 @@ fn stairs_and_attic(
             ));
         };
         let mut r = rng.fork("attic");
-        let fp = split_level(&b.plan, rect, &b.src.roof.rooms, &mut r).map_err(|e| {
+        let fp = split_level(&b.plan, rect, &b.src.roof.rooms, None, &mut 0, &mut r).map_err(|e| {
             Diagnostic::error(
                 span,
                 e.unwrap_or_else(|| {
@@ -1348,16 +1426,36 @@ fn stairs_and_attic(
         }
     }
     let levels = n + usize::from(b.plan.attic.is_some());
-    for i in 0..levels.saturating_sub(1) {
-        let mut r = rng.fork(&format!("stairs{i}"));
-        let needs = (room_needs(b.src, i), room_needs(b.src, i + 1));
-        // `stairs` on the floor above, else the body's.
-        let own = b
-            .src
+    // `stairs` on the floor above level `i`, else the body's.
+    let own_of = |i: usize| {
+        b.src
             .floors
             .get(i + 1)
             .and_then(|f| f.stairs.as_deref())
-            .unwrap_or(b.src.spec.stairs.as_str());
+            .unwrap_or(b.src.spec.stairs.as_str())
+    };
+    // A round tower's spirals all wind round one newel: in the middle where its ring is in
+    // one room on every floor, else as near the middle as it is.
+    let spiral_levels: Vec<usize> = (0..levels.saturating_sub(1))
+        .filter(|&i| !ladders && matches!(own_of(i), "spiral" | "auto"))
+        .collect();
+    let newel = if b.plan.shape == Shape::Round && !spiral_levels.is_empty() {
+        b.newel.or_else(|| {
+            pick_newel(
+                &b.plan,
+                &spiral_levels,
+                &b.reserved,
+                &b.keeps,
+                &rng.fork("newel"),
+            )
+        })
+    } else {
+        None
+    };
+    for i in 0..levels.saturating_sub(1) {
+        let mut r = rng.fork(&format!("stairs{i}"));
+        let needs = (room_needs(b.src, i), room_needs(b.src, i + 1));
+        let own = own_of(i);
         if own == "none" {
             // No way up: the floor is a real volume under its roof, with nothing to reach.
             continue;
@@ -1365,15 +1463,16 @@ fn stairs_and_attic(
         let kind = if ladders { "ladder" } else { own };
         // A round tower winds a spiral round a newel, where one fits; else a flight along
         // its walls (or a ladder).
-        let spiral = if b.plan.shape == Shape::Round && matches!(kind, "spiral" | "auto") {
-            let prev = b
-                .plan
-                .stairs
-                .last()
-                .filter(|s| s.kind == StairKind::Spiral && s.from + 1 == i);
-            spiral_stairs(&b.plan, i, prev, &b.reserved, &b.keeps, &mut r)
-        } else {
-            None
+        let spiral = match newel {
+            Some(newel) if matches!(kind, "spiral" | "auto") => {
+                let prev = b
+                    .plan
+                    .stairs
+                    .last()
+                    .filter(|s| s.kind == StairKind::Spiral && s.from + 1 == i);
+                spiral_stairs(&b.plan, newel, i, prev, &b.reserved, &b.keeps, &mut r)
+            }
+            _ => None,
         };
         let found = spiral.or_else(|| {
             stairs(
@@ -1388,8 +1487,8 @@ fn stairs_and_attic(
         });
         match found {
             Some(st) => {
-                if st.kind == StairKind::Spiral {
-                    for c in b.plan.newel().cells() {
+                if let Some(nw) = st.newel {
+                    for c in nw.cells() {
                         b.reserved[i].insert(c);
                         b.reserved[i + 1].insert(c);
                     }
@@ -1428,6 +1527,15 @@ fn stairs_and_attic(
                 .note("stairs need a room on both floors with a free run along a wall; give the building a larger `size`, or `stairs=\"ladder\"`")));
             }
         }
+    }
+    // A railing round each spiral's well on the floor above, its cells kept free.
+    for k in 0..b.plan.stairs.len() {
+        let rail = rails(&b.plan, k, &b.keeps);
+        let up = b.plan.stairs[k].from + 1;
+        for &c in &rail {
+            b.reserved[up].insert(c);
+        }
+        b.plan.stairs[k].rail = rail;
     }
     Ok(())
 }
@@ -1717,6 +1825,48 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
                     },
                 });
             }
+            // A pitched roof's slope over this wall, for dormers: (0, 0, 1) is the roof's
+            // block over the wall's left end; the slope rises `height` over `d` cells in to
+            // the ridge.
+            if eave && matches!(plan.roof, RoofShape::Gable | RoofShape::Steep) {
+                let wall = (ox - dx, oz - dz);
+                let h = |k: i32| heights.get(&(wall.0 - k * dx, wall.1 - k * dz)).copied();
+                if let Some(h0) = h(0) {
+                    let mut run = 0;
+                    while run < 64 && h(run + 1).is_some_and(|n| n > h(run).unwrap_or(n)) {
+                        run += 1;
+                    }
+                    if run > 0 {
+                        out.push(Mark {
+                            name: "slope",
+                            floor: None,
+                            origin: (ox, h0, oz),
+                            dir: d,
+                            cx: MarkCx {
+                                w: len,
+                                d: run,
+                                height: h(run).unwrap_or(h0) - h0,
+                                round: false,
+                            },
+                        });
+                    }
+                }
+            }
+            // Each upper floor's run of this wall (a jetty, a pentice), at the floor's level.
+            for i in plan.cellars + 1..plan.floors.len() {
+                out.push(Mark {
+                    name: "upper_wall",
+                    floor: Some(i),
+                    origin: (ox, plan.floor_y(i), oz),
+                    dir: d,
+                    cx: MarkCx {
+                        w: len,
+                        d: 1,
+                        height: plan.story,
+                        round: false,
+                    },
+                });
+            }
         }
         if !free_sides.is_empty() {
             let mut r = Rng::new(plan.key).fork("side_wall");
@@ -1749,16 +1899,48 @@ fn marks(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool) -> Vec<Mark> {
             cands = cands[n / 6..n - n / 6].to_vec();
         }
         let mut r = Rng::new(plan.key).fork("ridge");
-        let (x, z) = cands[r.below(cands.len() as u64) as usize];
+        // A cone or a spire has no ridge, only a point: a stack there is a pole on its tip.
+        // Its "ridge" is half way down the slope instead (towards the back, where a hearth
+        // against the back wall would send its flue), the stack's foot just over the roof
+        // round it, so it clears the slope on the uphill side.
+        let pointed = plan.roof == RoofShape::Cone;
+        let slope: Vec<(i32, i32)> = if pointed {
+            let (cx2, cz2) = (b.x0 + b.x1, b.z0 + b.z1);
+            let half = (b.w().min(b.d()) - 1) / 2;
+            b.cells()
+                .filter(|&(x, z)| {
+                    let (vx, vz) = (2 * x - cx2, 2 * z - cz2);
+                    let d2 = vx * vx + vz * vz;
+                    plan.is_inside(x, z)
+                        && vz > 0
+                        && d2 >= half * half
+                        && d2 <= (half + 2) * (half + 2)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (x, z, y) = if slope.is_empty() {
+            let (x, z) = cands[r.below(cands.len() as u64) as usize];
+            (x, z, peak + 1)
+        } else {
+            let (x, z) = slope[r.below(slope.len() as u64) as usize];
+            let over = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz)))
+                .filter_map(|c| heights.get(&c).copied())
+                .max()
+                .unwrap_or(peak);
+            (x, z, over + 1)
+        };
         out.push(Mark {
             name: "ridge",
             floor: None,
-            origin: (x, peak + 1, z),
+            origin: (x, y, z),
             dir: Dir::North,
             cx: MarkCx {
                 w: 1,
                 d: 1,
-                height: peak + 1 - top,
+                height: y - top,
                 round: false,
             },
         });
@@ -2219,11 +2401,25 @@ struct Cut {
 /// Splits `r` among rooms `(weight, preference)` (preference -1: front, 1: back): cuts
 /// across the longer side, sizes by weight (with a block of jitter), rooms that want the
 /// street towards the front. `None` if a room would be smaller than [`MIN_ROOM`].
-fn split(r: Rect, reqs: &[(i32, i32)], rng: &mut Rng) -> Option<(Vec<Rect>, Vec<Cut>)> {
+fn split(
+    r: Rect,
+    reqs: &[(i32, i32)],
+    avoid: Option<Rect>,
+    shift: &mut i32,
+    rng: &mut Rng,
+) -> Option<(Vec<Rect>, Vec<Cut>)> {
     let mut rects = vec![None; reqs.len()];
     let mut cuts = Vec::new();
     let idx: Vec<usize> = (0..reqs.len()).collect();
-    split_rec(r, &idx, reqs, rng, &mut rects, &mut cuts, 0)?;
+    let mut cx = SplitCx {
+        reqs,
+        avoid,
+        shift,
+        rng,
+        rects: &mut rects,
+        cuts: &mut cuts,
+    };
+    split_rec(r, &idx, &mut cx, 0)?;
     Some((
         rects
             .into_iter()
@@ -2233,22 +2429,27 @@ fn split(r: Rect, reqs: &[(i32, i32)], rng: &mut Rng) -> Option<(Vec<Rect>, Vec<
     ))
 }
 
-fn split_rec(
-    r: Rect,
-    idx: &[usize],
-    reqs: &[(i32, i32)],
-    rng: &mut Rng,
-    rects: &mut [Option<Rect>],
-    cuts: &mut Vec<Cut>,
-    depth: usize,
-) -> Option<()> {
+/// What [`split_rec`] carries down: the rooms' requests, the rectangle no cut may cross,
+/// and what it has cut so far.
+struct SplitCx<'a, 'r> {
+    reqs: &'a [(i32, i32)],
+    avoid: Option<Rect>,
+    /// How far, all told, cuts were moved off `avoid`.
+    shift: &'a mut i32,
+    rng: &'a mut Rng,
+    rects: &'r mut [Option<Rect>],
+    cuts: &'r mut Vec<Cut>,
+}
+
+fn split_rec(r: Rect, idx: &[usize], cx: &mut SplitCx<'_, '_>, depth: usize) -> Option<()> {
     if r.w() < MIN_ROOM || r.d() < MIN_ROOM || depth > 16 {
         return None;
     }
     if idx.len() == 1 {
-        rects[idx[0]] = Some(r);
+        cx.rects[idx[0]] = Some(r);
         return Some(());
     }
+    let reqs = cx.reqs;
     // Cut across the longer side; a cut across z separates front from back.
     let cut_x = r.w() >= r.d();
     let mut order = idx.to_vec();
@@ -2277,13 +2478,9 @@ fn split_rec(
         if alt - 1 - MIN_ROOM < MIN_ROOM {
             return None;
         }
-        return split_rec_axis(
-            r, &order, k, left, total, !cut_x, reqs, rng, rects, cuts, depth,
-        );
+        return split_rec_axis(r, &order, k, left, total, !cut_x, cx, depth);
     }
-    split_rec_axis(
-        r, &order, k, left, total, cut_x, reqs, rng, rects, cuts, depth,
-    )
+    split_rec_axis(r, &order, k, left, total, cut_x, cx, depth)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2294,10 +2491,7 @@ fn split_rec_axis(
     left: i32,
     total: i32,
     cut_x: bool,
-    reqs: &[(i32, i32)],
-    rng: &mut Rng,
-    rects: &mut [Option<Rect>],
-    cuts: &mut Vec<Cut>,
+    cx: &mut SplitCx<'_, '_>,
     depth: usize,
 ) -> Option<()> {
     let len = if cut_x { r.w() } else { r.d() };
@@ -2307,8 +2501,23 @@ fn split_rec_axis(
         return None;
     }
     let mut a = ((f64::from(avail) * f64::from(left)) / f64::from(total.max(1))).round() as i32;
-    a += rng.range_i32(-1, 1);
+    a += cx.rng.range_i32(-1, 1);
     let a = a.clamp(lo, hi);
+    // Off `avoid`: the nearest cut that misses it, if the rectangle reaches it at all.
+    let crosses = |a: i32| {
+        cx.avoid.is_some_and(|v| {
+            if cut_x {
+                (v.x0..=v.x1).contains(&(r.x0 + a)) && v.z0 <= r.z1 && r.z0 <= v.z1
+            } else {
+                (v.z0..=v.z1).contains(&(r.z0 + a)) && v.x0 <= r.x1 && r.x0 <= v.x1
+            }
+        })
+    };
+    let want = a;
+    let a = (0..=len)
+        .flat_map(|o| [a - o, a + o])
+        .find(|&c| (lo..=hi).contains(&c) && !crosses(c))?;
+    *cx.shift += (a - want).abs();
     let (ra, rb, cut) = if cut_x {
         let x = r.x0 + a;
         (
@@ -2330,9 +2539,9 @@ fn split_rec_axis(
             },
         )
     };
-    cuts.push(cut);
-    split_rec(ra, &order[..k], reqs, rng, rects, cuts, depth + 1)?;
-    split_rec(rb, &order[k..], reqs, rng, rects, cuts, depth + 1)
+    cx.cuts.push(cut);
+    split_rec(ra, &order[..k], cx, depth + 1)?;
+    split_rec(rb, &order[k..], cx, depth + 1)
 }
 
 /// The cells of a room along its walls, in order around it (a loop, each next to the one
@@ -2458,6 +2667,8 @@ fn stairs(
                         steps: steps.to_vec(),
                         landing,
                         wall: Dir::North,
+                        newel: None,
+                        rail: Vec::new(),
                     };
                     let holes: BTreeSet<(i32, i32)> = st.holes(plan.story).into_iter().collect();
                     let last = steps[steps.len() - 1];
@@ -2543,6 +2754,8 @@ fn stairs(
                                 steps: vec![c],
                                 landing: a,
                                 wall,
+                                newel: None,
+                                rail: Vec::new(),
                             },
                         ));
                     }
@@ -2558,6 +2771,7 @@ fn stairs(
 /// level `i`) the same way round, or else from a free corner of the ring.
 fn spiral_stairs(
     plan: &Plan,
+    newel: Rect,
     i: usize,
     prev: Option<&Stair>,
     reserved: &[BTreeSet<(i32, i32)>],
@@ -2566,22 +2780,11 @@ fn spiral_stairs(
 ) -> Option<Stair> {
     let lower = plan.level(i)?;
     let upper = plan.level(i + 1)?;
-    let newel = plan.newel();
     let around = newel.grow(1);
-    // The ring round the newel, clockwise from its north-west corner.
-    let mut ring: Vec<(i32, i32)> = Vec::new();
-    ring.extend((around.x0..around.x1).map(|x| (x, around.z0)));
-    ring.extend((around.z0..around.z1).map(|z| (around.x1, z)));
-    ring.extend((around.x0 + 1..=around.x1).rev().map(|x| (x, around.z1)));
-    ring.extend((around.z0 + 1..=around.z1).rev().map(|z| (around.x0, z)));
+    let ring = newel_ring(newel);
     // The newel and its ring in one room on each level.
-    let one_room = |fp: &FloorPlan| {
-        let mut rooms = around.cells().map(|(x, z)| room_in(plan, fp, x, z));
-        let first = rooms.next()?;
-        first.filter(|_| rooms.all(|r| r == first))
-    };
-    one_room(lower)?;
-    one_room(upper)?;
+    in_one_room(plan, lower, around)?;
+    in_one_room(plan, upper, around)?;
     let n = ring.len() as i64;
     let at = |k: i64| ring[k.rem_euclid(n) as usize];
     let pos = |c: (i32, i32)| ring.iter().position(|&q| q == c).map(|p| p as i64);
@@ -2595,6 +2798,8 @@ fn spiral_stairs(
             steps: Vec::new(),
             landing: at(start),
             wall: Dir::North,
+            newel: Some(newel),
+            rail: Vec::new(),
         };
         for k in 1..=4 * n {
             st.steps.push(at(start + dir * k));
@@ -2642,8 +2847,290 @@ fn spiral_stairs(
     if options.is_empty() {
         return None;
     }
-    let k = r.below(options.len() as u64) as usize;
-    Some(options.swap_remove(k))
+    // Where the spiral starts decides where each floor's well opens: the start that leaves
+    // the fewest open cells its railing can't close (the spirals above simulated from it),
+    // then any.
+    let mut scored: Vec<(usize, u64, Stair)> = options
+        .into_iter()
+        .map(|st| {
+            let mut sim = plan.clone();
+            sim.stairs.push(st.clone());
+            let mut j = i + 1;
+            while j < 64 && sim.level(j + 1).is_some() {
+                let prev = sim.stairs.last().cloned();
+                let Some(next) = spiral_stairs(
+                    &sim,
+                    newel,
+                    j,
+                    prev.as_ref(),
+                    reserved,
+                    keeps,
+                    &mut Rng::new(0),
+                ) else {
+                    break;
+                };
+                sim.stairs.push(next);
+                j += 1;
+            }
+            let open: usize = (plan.stairs.len()..sim.stairs.len())
+                .map(|k| rails_of(&sim, k, keeps).1)
+                .sum();
+            (open, r.below(1 << 20), st)
+        })
+        .collect();
+    scored.sort_by_key(|o| (o.0, o.1));
+    Some(scored.swap_remove(0).2)
+}
+
+/// The ring of cells round a newel, clockwise from its north-west corner.
+fn newel_ring(newel: Rect) -> Vec<(i32, i32)> {
+    let a = newel.grow(1);
+    let mut ring: Vec<(i32, i32)> = Vec::new();
+    ring.extend((a.x0..a.x1).map(|x| (x, a.z0)));
+    ring.extend((a.z0..a.z1).map(|z| (a.x1, z)));
+    ring.extend((a.x0 + 1..=a.x1).rev().map(|x| (x, a.z1)));
+    ring.extend((a.z0 + 1..=a.z1).rev().map(|z| (a.x0, z)));
+    ring
+}
+
+/// The room of a level holding every cell of `r`, if one does.
+fn in_one_room(plan: &Plan, fp: &FloorPlan, r: Rect) -> Option<usize> {
+    let mut rooms = r.cells().map(|(x, z)| room_in(plan, fp, x, z));
+    let first = rooms.next()?;
+    first.filter(|_| rooms.all(|q| q == first))
+}
+
+/// The newel a round tower's spirals wind round, climbing from each of `levels`: the
+/// middle ([`Plan::newel`]) if its ring is in one room on every one of them and the level
+/// above; else the cell nearest the middle whose ring is (in one room, clear of door
+/// insides and anything reserved), so a floor split across the middle still gets its
+/// spiral, in one of its rooms; else the middle (and a floor its rooms split climbs by a
+/// flight or a ladder).
+fn pick_newel(
+    plan: &Plan,
+    levels: &[usize],
+    reserved: &[BTreeSet<(i32, i32)>],
+    keeps: &[BTreeSet<(i32, i32)>],
+    rng: &Rng,
+) -> Option<Rect> {
+    let in_rooms = |nw: Rect| {
+        levels.iter().all(|&i| {
+            [i, i + 1].into_iter().all(|l| {
+                plan.level(l)
+                    .is_some_and(|fp| in_one_room(plan, fp, nw.grow(1)).is_some())
+            })
+        })
+    };
+    let mid = plan.newel();
+    if in_rooms(mid) {
+        return Some(mid);
+    }
+    let clear = |nw: Rect| {
+        levels.iter().all(|&i| {
+            [i, i + 1].into_iter().all(|l| {
+                nw.grow(1)
+                    .cells()
+                    .all(|c| !keeps[l].contains(&c) && !reserved[l].contains(&c))
+            })
+        })
+    };
+    let (cx2, cz2) = (mid.x0 + mid.x1, mid.z0 + mid.z1);
+    let mut r = rng.fork("near");
+    let mut cands: Vec<(i64, Rect)> = plan
+        .body
+        .cells()
+        .map(|(x, z)| {
+            let (vx, vz) = (i64::from(2 * x - cx2), i64::from(2 * z - cz2));
+            (
+                (vx * vx + vz * vz) * 1000 + r.below(1000) as i64,
+                Rect::new(x, z, x, z),
+            )
+        })
+        .collect();
+    cands.sort_by_key(|c| c.0);
+    cands
+        .into_iter()
+        .map(|(_, nw)| nw)
+        .find(|&nw| in_rooms(nw) && clear(nw))
+        .or(Some(mid))
+}
+
+/// The railing round spiral `k`'s well on the floor above it. Wherever a cell someone can
+/// stand on at that floor (its floor, or the next spiral's first step) is beside a cell of
+/// the ring open two or more blocks down (the well over the steps below, where the next
+/// spiral's steps don't cover it), a fence: in the open cell itself where the climber below
+/// has headroom under it, else on the floor cell beside it (not the landing, a door's
+/// inside, nor anything reserved, like the next flight). Fences on the floor that would cut
+/// the floor's doors from the landing are left out.
+fn rails(plan: &Plan, k: usize, keeps: &[BTreeSet<(i32, i32)>]) -> Vec<(i32, i32)> {
+    rails_of(plan, k, keeps).0
+}
+
+/// [`rails`], and how many open cells of the well (beside a floor cell) it can't close.
+fn rails_of(plan: &Plan, k: usize, keeps: &[BTreeSet<(i32, i32)>]) -> (Vec<(i32, i32)>, usize) {
+    let st = &plan.stairs[k];
+    let Some(newel) = st.newel else {
+        return (Vec::new(), 0);
+    };
+    let lvl = st.from + 1;
+    let Some(fp) = plan.level(lvl) else {
+        return (Vec::new(), 0);
+    };
+    let story = plan.story;
+    let ring = newel_ring(newel);
+    let in_ring = |c: (i32, i32)| ring.contains(&c);
+    let holes: BTreeSet<(i32, i32)> = st.holes(story).into_iter().collect();
+    let rises = st.rises();
+    let need = |r: &[(i32, Option<Dir>)], j: usize| {
+        if r.get(j + 1).is_some_and(|q| q.1.is_some()) {
+            3
+        } else {
+            2
+        }
+    };
+    // The surface under a ring cell, from the floor's stand level (0: the floor, or the
+    // last step standing in it).
+    let surface = |c: (i32, i32)| -> i32 {
+        if !holes.contains(&c) {
+            return 0;
+        }
+        let mut s = if c == st.approach { -story } else { i32::MIN };
+        for (j, &q) in st.steps.iter().enumerate() {
+            if q == c && rises[j].0 < story {
+                s = s.max(rises[j].0 - story);
+            }
+        }
+        s
+    };
+    // A fence in the open cell itself: no climber's head below reaches the floor's level.
+    let fence_in = |c: (i32, i32)| {
+        holes.contains(&c)
+            && c != st.approach
+            && st
+                .steps
+                .iter()
+                .enumerate()
+                .filter(|&(_, &q)| q == c)
+                .all(|(j, _)| rises[j].0 + need(&rises, j) <= story)
+    };
+    let up = plan
+        .stairs
+        .iter()
+        .find(|s| s.from == lvl && s.kind == StairKind::Spiral && s.newel == st.newel);
+    let up_rises = up.map(Stair::rises).unwrap_or_default();
+    // The lowest block of the next spiral in a cell, from the floor's stand level.
+    let up_low = |c: (i32, i32)| -> Option<i32> {
+        let u = up?;
+        u.steps
+            .iter()
+            .enumerate()
+            .filter(|&(_, &q)| q == c)
+            .map(|(j, _)| up_rises[j].0 - 1)
+            .min()
+    };
+    // Open two or more blocks down, and nothing of the next spiral at head or foot height.
+    let pit = |c: (i32, i32)| in_ring(c) && up_low(c).is_none_or(|y| y >= 2) && surface(c) <= -2;
+    // Where someone stands at (or a step above) the floor's level: with no spiral going on
+    // up, the newel's top is part of the floor.
+    let stand = |c: (i32, i32)| {
+        if newel.contains(c.0, c.1) {
+            up.is_none()
+        } else if in_ring(c) {
+            up_low(c) == Some(0) || (up_low(c).is_none_or(|y| y >= 2) && surface(c) == 0)
+        } else {
+            room_in(plan, fp, c.0, c.1).is_some()
+        }
+    };
+    // A fence may go on a floor cell: not the landing, a step, a door's inside, nor reserved
+    // (the hole, the next flight's way).
+    let may_fence = |c: (i32, i32)| {
+        c != st.landing
+            && up_low(c).is_none()
+            && !keeps[lvl].contains(&c)
+            && !(in_ring(c) && holes.contains(&c))
+            && up.is_none_or(|u| u.approach != c)
+            && plan
+                .stairs
+                .iter()
+                .filter(|s| s.from == lvl)
+                .all(|s| s.approach != c && !s.steps.contains(&c))
+    };
+    let mut inside: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let mut outside: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let mut open = 0;
+    for &c in &ring {
+        if !pit(c) {
+            continue;
+        }
+        for d in Dir::ALL {
+            let (dx, dz) = d.step();
+            let n = (c.0 + dx, c.1 + dz);
+            if !stand(n) || inside.contains(&n) || outside.contains(&n) {
+                continue;
+            }
+            if fence_in(c) {
+                inside.insert(c);
+                break;
+            }
+            if may_fence(n) {
+                outside.insert(n);
+            } else {
+                open += 1;
+            }
+        }
+    }
+    // Close the rail's corners outside the ring, where two fences meet diagonally.
+    let pairs: Vec<((i32, i32), (i32, i32))> = outside
+        .iter()
+        .flat_map(|&a| outside.iter().map(move |&b| (a, b)))
+        .filter(|&(a, b)| a < b && (a.0 - b.0).abs() == 1 && (a.1 - b.1).abs() == 1)
+        .collect();
+    for (a, b) in pairs {
+        for q in [(a.0, b.1), (b.0, a.1)] {
+            if !in_ring(q) && stand(q) && may_fence(q) {
+                outside.insert(q);
+            }
+        }
+    }
+    // Fences on the floor must not cut the landing off from the floor's doors.
+    if !outside.is_empty() {
+        let doors: BTreeSet<(i32, i32)> = fp.doors.iter().map(|d| (d.x, d.z)).collect();
+        let walk = |c: (i32, i32), fenced: bool| {
+            if newel.contains(c.0, c.1) || inside.contains(&c) || (fenced && outside.contains(&c)) {
+                return false;
+            }
+            if in_ring(c) {
+                // Round the well: anything but the open well and the next spiral overhead.
+                !pit(c) && up_low(c).is_none_or(|y| y == 0 || y >= 2) && surface(c) >= -1
+            } else {
+                room_in(plan, fp, c.0, c.1).is_some() || doors.contains(&c)
+            }
+        };
+        let reach = |fenced: bool| {
+            let mut seen: BTreeSet<(i32, i32)> = BTreeSet::from([st.landing]);
+            let mut queue = vec![st.landing];
+            while let Some(c) = queue.pop() {
+                for d in Dir::ALL {
+                    let (dx, dz) = d.step();
+                    let n = (c.0 + dx, c.1 + dz);
+                    if walk(n, fenced) && seen.insert(n) {
+                        queue.push(n);
+                    }
+                }
+            }
+            seen
+        };
+        let (before, after) = (reach(false), reach(true));
+        // The doors' insides the landing reached before (a corner fenced off is no loss).
+        let cut = keeps[lvl]
+            .iter()
+            .any(|c| before.contains(c) && !in_ring(*c) && !after.contains(c));
+        if cut {
+            open += outside.len();
+            outside.clear();
+        }
+    }
+    (inside.into_iter().chain(outside).collect(), open)
 }
 
 /// Puts every building's floor at the median of the ground under its walls (terrain v6: it

@@ -808,9 +808,91 @@ fn round_towers_wind_a_spiral_round_a_newel() {
                 let d = crate::structure::shell::draw(plan, &Default::default(), &|_, _| -1, &key);
                 walk_stairs(plan, &d.blocks, &p.path.to_string());
                 nothing_floats(&d.blocks, &|_, _| -1, &p.path.to_string());
+                wells_are_railed(plan, &d.blocks, &p.path.to_string());
             }
             assert!(towers[4].1.stairs.is_empty());
         });
+    }
+}
+
+/// A round tower whose upper floors are split into two rooms across the middle (the
+/// lighthouse's) still climbs by a spiral on every floor, its newel moved into one room;
+/// every floor's well is railed.
+#[test]
+fn split_round_towers_keep_their_spiral() {
+    let mut src = String::from("component m() { <map title=\"t\"><area>");
+    for r in [5, 6] {
+        src += &format!(
+            "<tower radius={{{r}}}><floor><room door=\"street\"/></floor>\
+             <floor><storeroom/><room/></floor><floor><bedroom/><room/></floor>\
+             <floor><study/><room/></floor></tower>"
+        );
+    }
+    src += "</area></map> }";
+    for seed in [0, 1, 2] {
+        with_layout(&src, seed, &FlatGround, |l| {
+            for (p, plan) in shells(l) {
+                check_plan(plan);
+                assert!(
+                    plan.stairs.iter().all(|s| s.kind == StairKind::Spiral),
+                    "{}: {:?}",
+                    p.path,
+                    plan.stairs.iter().map(|s| s.kind).collect::<Vec<_>>()
+                );
+                for w in plan.stairs.windows(2) {
+                    assert_eq!(w[1].approach, w[0].landing);
+                    assert_eq!(w[1].newel, w[0].newel);
+                }
+                let key = crate::rng::Rng::new(seed).fork_path(p.path.segments());
+                let d = crate::structure::shell::draw(plan, &Default::default(), &|_, _| -1, &key);
+                walk_stairs(plan, &d.blocks, &p.path.to_string());
+                nothing_floats(&d.blocks, &|_, _| -1, &p.path.to_string());
+                wells_are_railed(plan, &d.blocks, &p.path.to_string());
+            }
+        });
+    }
+}
+
+/// Nobody walks off a floor into a spiral's well: no cell round the newel open two or more
+/// blocks down (at the floor above each spiral) is beside a cell someone stands on there
+/// (its floor, or a step one up).
+fn wells_are_railed(plan: &Plan, b: &crate::structure::Blocks, what: &str) {
+    use crate::structure::Dir;
+    for body in plan.bodies() {
+        for st in body.stairs.iter().filter(|s| s.kind == StairKind::Spiral) {
+            let newel = st.newel.expect("a spiral has a newel");
+            let y0 = body.level_y(st.from + 1);
+            let solid = |x: i32, y: i32, z: i32| b.solid((x, y, z));
+            for (x, z) in newel.grow(1).cells() {
+                if newel.contains(x, z) {
+                    continue;
+                }
+                let pit = (y0 - 2..y0 + 2).all(|y| !solid(x, y, z));
+                if !pit {
+                    continue;
+                }
+                for d in Dir::ALL {
+                    let (dx, dz) = d.step();
+                    let (nx, nz) = (x + dx, z + dz);
+                    // On a block (not a fence: nobody stands on a rail), two free above.
+                    let floor = |y: i32| {
+                        solid(nx, y, nz)
+                            && !crate::version::families::is_connector(
+                                b.get((nx, y, nz)).unwrap_or("air"),
+                            )
+                    };
+                    let stands =
+                        |f: i32| floor(f - 1) && !solid(nx, f, nz) && !solid(nx, f + 1, nz);
+                    assert!(
+                        !(stands(y0) || stands(y0 + 1)),
+                        "{what}: the well at {:?} (level {}) is open beside {:?}",
+                        (x, z),
+                        st.from + 1,
+                        (nx, nz)
+                    );
+                }
+            }
+        }
     }
 }
 
