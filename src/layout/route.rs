@@ -159,18 +159,6 @@ pub(super) fn area<'t>(
             legs.last_mut().expect("a leg").push(k);
         }
     }
-    if is_underground(m, inst)
-        && (!turns.is_empty() || heading.quarters() != 0 || !heading.on_grid())
-    {
-        // The tunnel and its mouths are carved along x (docs/TERRAIN.md, "Underground").
-        m.diags.push(
-            Diagnostic::error(
-                turns.first().map_or(inst.span, |t| t.span),
-                "an underground area's road runs east for now: it can't turn, or follow a turn",
-            )
-            .note("put the turns before the area that leads to it and after the one it leads to, so the road reaches it heading east"),
-        );
-    }
     if turns.is_empty() && heading.on_grid() && heading.quarters() == 0 {
         m.exit_heading = Some(heading);
         let mut spec = LegSpec {
@@ -434,14 +422,7 @@ fn leg<'t>(
         along
             .iter()
             .filter(|(side, _)| s.contains(side))
-            .map(|(_, i)| {
-                i.size.d
-                    + if is_native(i, "sea_stack") {
-                        crate::terrain::shape::STACK_GAP
-                    } else {
-                        0
-                    }
-            })
+            .map(|(_, i)| i.size.d + stack_gap(m, i))
             .max()
             .unwrap_or(0)
     };
@@ -1003,6 +984,13 @@ fn join_access_roads<'t>(
             keep.push(k);
         }
         item.kids = keep;
+        // A reactive `{% if %}`'s hidden cases: the terrain lays the road once, whichever
+        // case shows, so a village that appears later is joined to the road from the start.
+        for case in &mut item.cases {
+            for k in case.iter_mut() {
+                take(&mut k.item, (o.0 + k.dx, o.1 + k.dz), out, depth + 1);
+            }
+        }
     }
     let mut found = Vec::new();
     for k in kids.iter_mut() {
@@ -1097,6 +1085,26 @@ fn is_crossing(item: &Item<'_>) -> bool {
     is_native(item, "river")
 }
 
+/// The water a sea stack stands across from the road (its bridge's span: wider for a taller
+/// stack, whose bridge climbs from the road to its top), or 0 for anything else.
+fn stack_gap(m: &Measurer<'_>, item: &Item<'_>) -> i32 {
+    let mut it = item;
+    for _ in 0..64 {
+        if matches!(&it.inst.kind, crate::expand::Kind::Native(n) if n == "sea_stack") {
+            let height = m
+                .attrs
+                .int(it.inst, "height")
+                .unwrap_or(crate::terrain::shape::STACK_HEIGHT);
+            return crate::terrain::shape::stack_gap(height);
+        }
+        match it.kids.as_slice() {
+            [k] => it = &k.item,
+            _ => return 0,
+        }
+    }
+    0
+}
+
 /// Whether an item is the native element `name`, through single-child component wrappers.
 fn is_native(item: &Item<'_>, name: &str) -> bool {
     let mut it = item;
@@ -1185,11 +1193,7 @@ fn geometry(
             let (bl, bh) = span(&base, x, w);
             let (rl, rh) = span(&road, x, w);
             // A sea stack stands apart, across a gap its bridge spans.
-            let gap = if is_native(item, "sea_stack") {
-                crate::terrain::shape::STACK_GAP
-            } else {
-                0
-            };
+            let gap = stack_gap(m, item);
             let beside = on_road.iter().filter(|&&(a, b, _, _)| a < x + w && b >= x);
             shift
                 + match side {

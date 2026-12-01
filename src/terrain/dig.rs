@@ -44,7 +44,9 @@ fn collect(p: &Placed<'_>, out: &mut Vec<Dig>) {
         }
         return;
     }
-    for c in &p.children {
+    // (A reactive `{% if %}`'s hidden cases too: the ground is cut once, for whichever case
+    // shows.)
+    for c in p.children.iter().chain(p.cases.iter().flatten()) {
         collect(c, out);
     }
 }

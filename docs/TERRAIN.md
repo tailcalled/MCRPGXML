@@ -1,4 +1,4 @@
-# Terrain (v7)
+# Terrain (v8)
 
 `src/terrain/` turns a laid-out map into a landscape: hills, a marsh, a coast, a river, the
 valley the road runs along, and mountains, forest or open sea beyond it. The design and its
@@ -150,6 +150,60 @@ v7 (the user's review of v6, the "Terrain v7" items):
   such stretch, lamplighter seed 0: 925 columns → 0; seed 42: 0; landforms: 18 and 7 (a
   river valley's head and the end cap at the route's start). Renders: `out/terrain-seam/`
   (`before/` and `after/`; `look0_*` in `seed0/`, `seed42/` and `mountain/`).
+
+v8 (the terrain leftovers of v6 and v7):
+- **A climbing bridge to a sea stack.** A sea stack beside the road sets no level for it
+  (`profile`: like a hill, only if the road crosses it), so the road keeps to the land abreast
+  of it (v7 ran it at the stack's top along its whole stretch: Gull's Tooth's road stood up to
+  7 above the land on a headland, the landforms map's up to 15). Its bridge climbs instead
+  (`shape::bridge_climb`): straight out from the road at the stack's middle, from the road's
+  level to the top, in half steps (a bottom slab of the deck's wood on every other row: the
+  road's own way of climbing) where it has two rows per block of climb, else a stair on each
+  row that climbs (a stepped bridge, `palette.floor`'s stairs facing the stack); where even a
+  stair per row isn't enough, up to 4 steps are cut into the stack's rim (short of anything
+  standing on top), the rock either side as their walls. A taller stack stands further out
+  (`shape::stack_gap`: its height less 5, at least 8; the route layout reserves it), so its
+  bridge has the rows. The arch under the open span is rampant: each half drops as far below
+  the deck as its own end allows. Measured (`terrain_report`, seed 0; road vs land along each
+  area): the landforms' shore max 15 → 0 (earthwork 6930 → 423 blocks), its mountain area
+  (which the stack's climb pulled up too) max 7 → 0; the lamplighter's Gull's Tooth max 4 (on
+  the causeway, which shallows hold a block over the sea), its bridge climbing 5 blocks in
+  half steps over 13 rows. Test: `a_sea_stack_stands_in_water_and_a_bridge_reaches_it` (the
+  road abreast within a block of the land, the bridge from the road's level to the top, a
+  block a row at most, a stair or a slab on every step).
+- **Underground areas turn.** The tunnel is carved from the route point nearest each column
+  (its distance from the road decides the vault's shape), rooms and forecourts take the level
+  of the road nearest them, side passages run from a side path to the road along the grid
+  direction nearest the way there, and the mouths' faces and wings are set in the road's frame
+  at each mouth (snapped to the grid, as a river's course and a sea stack's bridge); the
+  mountain's stretch is route indices (`features::Underground::k_in..k_out`, the first and
+  last things along the road found by the road abreast of them). So `<turn>` inside an
+  `<area underground>` (or one leading into it heading any way) works; v7 made it an error.
+  Rooms aren't carved past a mouth: an exit portal's forecourt is in the open (v7 carved it
+  as part of the portal's room, so the mountain's cover roofed it over, the road painted on
+  the rock above). Test: `an_underground_area_turns` (east in, south out past a worked vault,
+  a gallery and a side chamber: enclosed, covered, walkable, mouths in rock, no flats round
+  them), and the Underdelve's tests as before.
+- **Props level the ground under their foot only.** A rigid piece's foot is the columns
+  where it stands something on the ground (`SiteIn::stands`: its builds' blocks at y 0, or at
+  y -1 when not `box.pave` paving, and its blocks and markers; unknown for a reactive
+  `{% if %}`). A small prop or a thing on the road is levelled round its foot (the exact
+  levelling and its soft falloff measured from the foot, not the footprint), and elsewhere in
+  its footprint the ground is only kept from poking up into it (v6 levelled the whole
+  footprint exactly: a flat pad). The lamplighter's `tunnel_mouth` paves its forecourt
+  (`box.pave`), so only the portal's row is levelled and the rubble follows the ground. Test:
+  `a_prop_is_levelled_under_its_foot_not_its_footprint`.
+- **Hidden reactive cases** (docs/LAYOUT.md, "Reactive footprints"): the terrain is shaped
+  once, for whichever case shows, so the pieces of a hidden case of a `{% if %}` that splits
+  get sites (`terrain::hidden_units`) and settle at them, the terrain digs round hidden
+  buildings too, and a village in a hidden case on a hill gets its access road. Test:
+  `hidden_cases_get_sites_digs_and_access_roads`.
+- Checked and dropped from the backlog: "the road still runs at a hill's top along its whole
+  stretch" (v6's open question 3) no longer holds since v7; beside `examples/slope`'s hill the
+  road is on the land (road vs land max 0, earthwork 0).
+- Renders: `out/terrain-v8/` (`before/` and `after/`: `lamplighter/look0_*` Gull's Tooth's
+  bridge, `look1_*` and `look2_*` the Underdelve's mouths; `landforms/look0_*` the tall
+  stack's stepped bridge; `after/underground_turn*` the probe map `underground_turn.rml`).
 
 Underground (the first local 3D pass): an `<area underground>` runs its road through a **tunnel
 inside a mountain**, with carved rooms for what stands along it and side passages to the areas
@@ -333,9 +387,11 @@ and painting carves it out of the rock.
   starts within 12 blocks of the area's start: a tunnel mouth, whose back two rows are set into
   the cliff) to the front of its last (if it ends within 12 blocks of the area's end: an exit,
   `at="road_exit"`, whose front rows are set into the cliff), else two blocks before the area's
-  end (`features::Underground`, `x_in..x_out`). The lamplighter's `tunnel_mouth(exit)` is a
-  dressed portal (`palette.stone`, a `palette.trim` lintel and keystone) round a 5 x 5 arch,
-  ragged where the rock takes over, with a forecourt of rubble; `exit` puts it at the front.
+  end (`features::Underground`, route points `k_in..k_out`: the things are found by the road
+  abreast of them, so the road may run any way and turn, v8). The lamplighter's
+  `tunnel_mouth(exit)` is a dressed portal (`palette.stone`, a `palette.trim` lintel and
+  keystone) round a 5 x 5 arch, ragged where the rock takes over, with a forecourt of rubble
+  paving the ground (`box.pave`, v8); `exit` puts it at the front.
 - **The road** inside is level **through each mouth** (12 blocks out of each, at the land's
   level there), so what stands at a mouth is level with the road through it, and level under
   everything standing on it (a gallery, the hall, a shrine: pieces closer than 4 blocks share
@@ -349,22 +405,24 @@ and painting carves it out of the rock.
   (`climb` was a parameter of the lamplighter's `tunnel` that nothing read: removed, so writing
   it is an error; its last tunnel is now natural cave.)
 - **Carving** (`cave::plan`): the tunnel along the road, 5 to 7 wide and 4 to 6 high, its sides
-  and vault ragged by noise; a **room** for every site in the stretch (`SiteIn::room`): its
-  footprint up to its highest block; a building's walls meet the rock, a site whose inherited
-  `cave` is `worked` gets dressed walls (`palette.wall`) and vault (`palette.stone`), others hewn
-  rock a block larger with a lumpy ceiling; each **side area** gets a 3-wide passage along its
-  path and a straight passage from where the path comes nearest the route to what it leads off,
-  and whatever stands
-  within 10 blocks of a road inside gets the rock between it and the road carved (a
-  forecourt), so a side chamber's door opens onto its passage (play-test: the chambers stood
-  sealed in rock).
+  and vault ragged by noise, each column carved from the route point nearest it at its
+  distance from the road (so it follows a turn; v8: v7 carved along x); a **room** for every
+  site in the stretch (`SiteIn::room`): its footprint up to its highest block, not past a
+  mouth (an exit portal's forecourt is in the open; v7 roofed it over); a building's walls
+  meet the rock, a site whose inherited `cave` is `worked` gets dressed walls (`palette.wall`)
+  and vault (`palette.stone`), others hewn rock a block larger with a lumpy ceiling; each
+  **side area** gets a 3-wide passage along its path and a straight passage (along the grid
+  direction nearest the way to the road) from where the path comes nearest the route to what
+  it leads off, and whatever stands within 10 blocks of a road inside gets the rock between it
+  and the road carved straight across (a forecourt), so a side chamber's door opens onto its
+  passage (play-test: the chambers stood sealed in rock).
 - **Cover** (`cave::cover`): the land is raised over every carved column to at least `COVER`
   (4) blocks above its air: a cone from each carved column falling away at 2.2 blocks per block
   (steep: a cliff around a mouth), roughened, never flat over a room (a level top would show
   its outline), blended in with a smooth maximum, and notched outside each mouth for the road
   (a cutting, its sides rising 1.1 per block; within 8 blocks of the mouth they close in, 9
   blocks higher beyond the portal's width). Over each mouth a **rock face** (`cave::mouth_faces`,
-  v5): 14 blocks over the road at the portal's plane, climbing on behind it, and **wings**
+  v5; set in the road's frame at the mouth, snapped to the grid, v8): 14 blocks over the road at the portal's plane, climbing on behind it, and **wings**
   either side coming forward by up to 12 blocks from 5 blocks out as the mountain's own slope
   (a block or so per block; v6: v5's wings were sheer from their front, a cliff standing out
   of the mountain), so the portal is set at the back of a recess pushed into the mountain's
@@ -461,12 +519,17 @@ Each rigid piece (`terrain::units`) meets the ground by its `Contact`:
   the **median** of the ground under its footprint, never below water planned there (a site in
   a marsh or the sea gets an islet); on the road (a gate, a portal), the road's level. The
   reshaping is soft and local: inside a rounded, noisy outline half a block to 2 blocks beyond
-  the footprint the land is at the level; beyond it the pull drops to 80% at once and eases
-  off with a smoothstep over 3 to 10 blocks. Inside the footprint of a small one (36 columns
-  or fewer) or one on the road the ground is exactly the level (so nothing pokes into a
-  floor); a wider one beside the road (a thicket, a patch, an orchard) is only eased toward
-  it, like paving (v6: v5 levelled each exactly, a flat rectangle in the land). Test:
-  `a_wide_stand_in_is_eased_not_levelled`.
+  what it stands on the ground the land is at the level; beyond it the pull drops to 80% at
+  once and eases off with a smoothstep over 3 to 10 blocks. For a small one (36 columns or
+  fewer) or one on the road, "what it stands on the ground" is its **foot** (v8,
+  `SiteIn::stands`: its builds' blocks at y 0, or at y -1 when not paving, its blocks and
+  markers): the ground under the foot is exactly the level, and elsewhere in the footprint it
+  is only kept from poking up into it (a portal's forecourt paving follows the ground; v6
+  levelled the whole footprint exactly, a flat pad). Without a known foot (a reactive
+  `{% if %}`) it is the whole footprint, exactly level. A wider one beside the road (a
+  thicket, a patch, an orchard) is only eased toward the level over its footprint, like paving
+  (v6: v5 levelled each exactly, a flat rectangle in the land). Tests:
+  `a_wide_stand_in_is_eased_not_levelled`, `a_prop_is_levelled_under_its_foot_not_its_footprint`.
 - Every site keeps 9 blocks of playable room around it before the seam (3 for a single block,
   or near a mountain over an underground area). That room is near land with its own relief,
   not a flat pad.
@@ -609,8 +672,9 @@ forest and cliff edges, an all-forest map (no barriers), and the lamplighter map
 
 ## Sea stacks
 
-A `pillar` beside the road stands 8 blocks out from its lane (`STACK_GAP`, reserved by the route
-layout). Its plan is a blob between a circle and a square, broken by noise at two scales into
+A `pillar` beside the road stands out from its lane across water as wide as its height less 5,
+at least 8 (`shape::stack_gap`, reserved by the route layout; v8: always 8). Its plan is a
+blob between a circle and a square, broken by noise at two scales into
 bays, buttresses and spurs; its faces drop 1.5 to 11.5 blocks per block (here sheer, there a
 steep slope) and stick at ledges every 3 to 6 blocks, flaring into a talus at the foot. Along
 the waterline the sea has cut a **notch** under it in stretches (the face's rock overhangs a
@@ -620,13 +684,17 @@ in, so the stack leans out over the water, wider above than at the waterline (`\
 and there. By the sea, the strait between the stack and the road's shoulder (only on the
 stack's road side) drops to the sea floor and fills with sea, but the stack keeps its own
 ledged face on that side too (`shape::pillar_face`; v3 cut it sheer along the strait),
-and a **bridge** spans it straight out from the road at the stack's middle: a 3-wide deck at
-the road's level (`palette.floor`), rails (`palette.post`) joined to each other and to the
-solid blocks beside them (fences, walls and panes alike), and under the open span a single
-round **arch** (`palette.frame`) whose crown is a block under the deck and whose feet bear on
-the rock faces of the headland and the stack; where the rock reaches up under the deck, it is
-filled solid. The road beside it still runs at the stack's top along its stretch, on a
-headland.
+and a **bridge** spans it straight out from the road at the stack's middle: a 3-wide deck
+(`palette.floor`) **climbing** from the road's level to the stack's top (v8,
+`shape::bridge_climb`: half steps, a bottom slab of the deck's wood on every other row, where
+it has two rows per block of climb; else a stair on each row that climbs; up to 4 steps cut
+into the stack's rim, short of what stands on top, where even that isn't enough), rails
+(`palette.post`) joined to each other and to the solid blocks beside them (fences, walls and
+panes alike, the next row's deck where it climbs), and under the open span a **rampant
+arch** (`palette.frame`) whose crown is a block under the deck and whose feet bear on the rock
+faces of the headland and the stack, each half as deep as its end allows; where the rock
+reaches up under the deck, it is filled solid. The road beside it keeps to the land (v7 ran
+it at the stack's top along its stretch, on a headland).
 
 ## The route (layout)
 
@@ -671,24 +739,19 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
   is chosen by the terrain (no way to ask for a climb); an exit portal needs `at="road_exit"`
   (else the mountain ends two blocks before the area's end in a plain opening).
 - **Shallows** are a block deep (sand, mud and clay showing through; sandbars breaking the
-  surface; seagrass); they go on the road and hold the road a block above the sea along what they carry,
-  so a causeway and a tall sea stack need room between them (1 block of climb per 3 of road;
-  the lamplighter's stack is 10 high, its area 120 to 140 long).
+  surface; seagrass); they go on the road and hold the road a block above the sea along what they carry.
 - **No `<scenery>`** element yet (features placed beyond the strip on purpose); the scenery is
   generated from the edge.
 - There is no override of the route's height and no explicit stairs.
 - Rivers are cascades of still pools with falls between them (see Water), not long sloped
   flowing runs; they always cross the road north-south, and end in the scenery (spring and
   sink) unless they reach the sea.
-- The road still runs at a stack's top along its whole stretch (a headland: Gull's Tooth's road
-  departs up to 7 from the land there); v7's rule (only what the road crosses sets its level)
-  would need a bridge that climbs; a causeway at low
-  tide isn't modelled. The bridge goes straight out from the stack's middle, wherever the
-  lighthouse's door is.
-- Turns: an underground area's road runs east (a turn inside one, or one leaving it heading
-  another way, is an error). A river crosses the road square to the grid direction nearest the
-  road's there, and a sea stack's bridge runs out the same way: beside a diagonal road both are
-  a little askew to it. The forest or mountains between two stretches that come back are only
+- A sea stack's bridge climbs at most a block a row (a stepped bridge: steep for a tall stack,
+  which stands further out for it); a causeway at low tide isn't modelled. The bridge goes
+  straight out from the stack's middle, wherever the lighthouse's door is.
+- Turns: a river crosses the road square to the grid direction nearest the road's there, and a
+  sea stack's bridge, an underground area's mouths and its side passages run out the same way:
+  beside a diagonal road they are a little askew to it. The forest or mountains between two stretches that come back are only
   as wide as the layout's 10-block gap allows (a band, not a mountain range) unless the source
   leaves more.
 - The road is a 3-wide strip of `palette.path` with shoulders (between two areas, each one's
@@ -706,13 +769,12 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
 2. (Answered in v6: a hill's and a mountain's heights are measured from the base land round
    them, in fixed passes; a sea stack's and a marsh's stay above the sea.)
 3. (Answered in v7: a hill or a mountain beside the road sets nothing; a village on one is
-   reached by an access road from the road to its gate. The sea stack keeps the old rule,
-   question 4.)
-4. **Sea stacks** now stand apart with a bridge (above); the road still runs at their top beside
-   them. Only the bridge's start (one point) needs the stack's height (question 3).
-5. **Fill under a footprint** (answered in v4 for buildings, v6: they dig in; in v5 for builds
-   on footings; in v6 a wide prop or stand-in beside the road is eased, not levelled). Small
-   props and things on the road are still levelled exactly.
+   reached by an access road from the road to its gate.)
+4. (Answered in v8: a sea stack sets nothing either; its bridge climbs from the road's level
+   to its top.)
+5. (Answered: buildings dig in (v4, v6); builds on footings meet the ground as it is (v5); a
+   wide prop or stand-in beside the road is eased (v6); a small prop or a thing on the road is
+   levelled under its foot only (v8).)
 6. **Locality** (above): accept that an edit changes the road's climb up to the neighbouring hard
    landforms, or pin the road's level at area borders (each area gets a fixed entry/exit level,
    at the cost of more climbs)?

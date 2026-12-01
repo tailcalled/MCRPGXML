@@ -206,15 +206,21 @@ fn road_slab(block: &str) -> String {
     if !alike.is_empty() {
         return alike.into();
     }
+    shaped_like(id, "slab").unwrap_or_else(|| "mud_brick_slab".into())
+}
+
+/// The `kind` (`slab`, `stairs`) of a full block (`spruce_planks` -> `spruce_slab`,
+/// `stone_bricks` -> `stone_brick_stairs`), if the game has one.
+fn shaped_like(block: &str, kind: &str) -> Option<String> {
+    let id = block.split('[').next().unwrap_or(block);
     let candidates = [
-        format!("{id}_slab"),
-        format!("{}_slab", id.trim_end_matches('s')),
-        format!("{}_slab", id.trim_end_matches("_planks")),
+        format!("{id}_{kind}"),
+        format!("{}_{kind}", id.trim_end_matches('s')),
+        format!("{}_{kind}", id.trim_end_matches("_planks")),
     ];
     candidates
         .into_iter()
         .find(|c| RegistryKind::Block.contains(c))
-        .unwrap_or_else(|| "mud_brick_slab".into())
 }
 
 /// Paints the terrain into `world`.
@@ -281,6 +287,31 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
             .get(a as usize)
             .copied()
             .unwrap_or((b.planks, b.fence, b.planks))
+    };
+    // A climbing bridge's steps, per area: the deck's slab and its stairs facing south,
+    // north, east and west (the deck block itself where it has no such shapes).
+    let step_blocks: Vec<[BlockId; 5]> = s
+        .areas
+        .iter()
+        .zip(&bridge_blocks)
+        .map(|(a, &(deck, _, _))| {
+            let mut get = |kind: &str, props: &str| match shaped_like(&a.deck_block, kind) {
+                Some(id) => world.block_str(&format!("{id}{props}")).unwrap_or(deck),
+                None => deck,
+            };
+            [
+                get("slab", "[type=bottom]"),
+                get("stairs", "[facing=south,half=bottom]"),
+                get("stairs", "[facing=north,half=bottom]"),
+                get("stairs", "[facing=east,half=bottom]"),
+                get("stairs", "[facing=west,half=bottom]"),
+            ]
+        })
+        .collect();
+    let step_of = |i: usize, step: u8| -> Option<BlockId> {
+        let (a, _, _) = s.area_blend.v[i];
+        let k = usize::from(step).checked_sub(1)?;
+        step_blocks.get(a as usize).and_then(|v| v.get(k)).copied()
     };
     let barrier = world.block_str("barrier")?;
 
@@ -509,7 +540,18 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         if s.deck.v[i] != NO_WATER {
             let y = s.deck.v[i];
             let (deck, rail, _) = bridge_of(i);
-            world.set_block(BlockPos::new(x, y, z), deck)?;
+            match s.deck_step.v[i] {
+                super::shape::STEP_FLAT => world.set_block(BlockPos::new(x, y, z), deck)?,
+                super::shape::STEP_SLAB => {
+                    world.set_block(BlockPos::new(x, y, z), deck)?;
+                    let slab = step_of(i, super::shape::STEP_SLAB).unwrap_or(deck);
+                    world.set_block(BlockPos::new(x, y + 1, z), slab)?;
+                }
+                st => {
+                    let stair = step_of(i, st).unwrap_or(deck);
+                    world.set_block(BlockPos::new(x, y, z), stair)?;
+                }
+            }
             if s.road.v[i] != 1 {
                 world.set_block(BlockPos::new(x, y + 1, z), rail)?;
             }
@@ -694,7 +736,7 @@ fn carve(
     road_blocks: &[(BlockId, BlockId)],
 ) -> Result<(), WorldError> {
     let caves = &s.caves;
-    if caves.stretches.is_empty() {
+    if caves.stretches_k.is_empty() {
         return Ok(());
     }
     let g = &caves.cells;

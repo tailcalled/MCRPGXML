@@ -57,6 +57,12 @@ pub struct SiteIn {
     pub room: Option<cave::Room>,
     /// How it meets the ground.
     pub contact: Contact,
+    /// The columns where it stands something on the ground (a block at its foot, not
+    /// `box.pave` paving and not air), if known (terrain v8): a prop or a portal levels the
+    /// ground exactly only under these, and elsewhere in its footprint only keeps it from
+    /// poking up into it. `None`: the whole footprint (it has no build: a reactive
+    /// `{% if %}` whose cases differ, a stand-in).
+    pub stands: Option<Vec<(i32, i32)>>,
 }
 
 /// How a site meets the ground (docs/TERRAIN.md, "Ground contact").
@@ -123,14 +129,20 @@ pub fn build(
         })
         .map(|(p, _)| p.clone())
         .collect();
+    // (The hidden cases of a reactive `{% if %}` that splits get sites too: the ground is
+    // shaped once, for whichever case shows.)
     let sites: Vec<SiteIn> = units(&layout.root, &paved)
         .into_iter()
+        .chain(hidden_units(&layout.root, &paved))
         .map(|p| {
             let m = p.max();
             let room = skeleton
                 .undergrounds
                 .iter()
-                .find(|u| p.path.0.starts_with(&u.path.0) && u.holds_x(p.min.x))
+                .find(|u| {
+                    p.path.0.starts_with(&u.path.0)
+                        && u.holds(&skeleton.route, (p.min.x, p.min.z), (m.x, m.z))
+                })
                 .map(|_| cave::Room::of(p, &attrs, m.y - base));
             SiteIn {
                 path: p.path.clone(),
@@ -147,11 +159,57 @@ pub fn build(
                 } else {
                     Contact::Level
                 },
+                stands: stand_columns(p, builds),
             }
         })
         .collect();
     let shaped = shape::shape(&skeleton, &sites, seed)?;
     Ok(Terrain { shaped, paved })
+}
+
+/// The columns where a rigid piece stands something on the ground ([`SiteIn::stands`]): the
+/// foot (build-local y 0, or y -1 if it isn't paving) of each of its builds' blocks, and its
+/// blocks and markers. `None` when that isn't known (a reactive `{% if %}` in it: its cases
+/// stand on different columns).
+fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
+    let mut out = std::collections::BTreeSet::new();
+    for q in p.walk() {
+        if q.inst.kind == Kind::Switch || !q.cases.is_empty() {
+            return None;
+        }
+        match &q.thing {
+            Thing::Block | Thing::Marker { .. } => {
+                let m = q.max();
+                for z in q.min.z..=m.z {
+                    for x in q.min.x..=m.x {
+                        out.insert((x, z));
+                    }
+                }
+            }
+            Thing::Built => {
+                let (Some(bx), Some((lo, hi))) =
+                    (builds.boxes.get(&q.path), builds.extent(&q.path))
+                else {
+                    continue;
+                };
+                let (w0, d0) = (hi.0 - lo.0 + 1, hi.2 - lo.2 + 1);
+                for (&(x, y, z), b) in &bx.blocks {
+                    let foot = y == 0 || (y == -1 && !bx.paves.contains(&(x, z)));
+                    let id = b.block.split('[').next().unwrap_or(&b.block);
+                    let air = matches!(
+                        id.trim_start_matches("minecraft:"),
+                        "air" | "cave_air" | "void_air"
+                    );
+                    if foot && !air {
+                        let (cx, cz) = q.turn.cell(x - lo.0, z - lo.2, w0, d0);
+                        out.insert((q.min.x + cx, q.min.z + cz));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out.into_iter().collect())
 }
 
 /// Whether a piece holds a building's shell (it meets the ground by itself).
@@ -214,6 +272,27 @@ pub fn units<'a, 't>(p: &'a Placed<'t>, paved: &BTreeSet<Path>) -> Vec<&'a Place
             }
         } else if rigid(p) {
             out.push(p);
+        }
+    }
+    walk(p, paved, &mut out);
+    out
+}
+
+/// The rigid pieces of the hidden cases of reactive `{% if %}`s that split (an area, a group
+/// of sites: [`settle_hidden_cases`]), in tree order. They aren't [`units`] (the initial
+/// world doesn't show them), but the terrain gives them sites too: it is shaped once, for
+/// whichever case shows, and a hidden case's pieces settle at their sites' levels.
+pub fn hidden_units<'a, 't>(p: &'a Placed<'t>, paved: &BTreeSet<Path>) -> Vec<&'a Placed<'t>> {
+    let mut out = Vec::new();
+    fn walk<'a, 't>(p: &'a Placed<'t>, paved: &BTreeSet<Path>, out: &mut Vec<&'a Placed<'t>>) {
+        if p.thing.is_leaf() || !splits(p, paved) {
+            return;
+        }
+        for c in &p.children {
+            walk(c, paved, out);
+        }
+        for c in p.cases.iter().flatten() {
+            out.extend(units(c, paved));
         }
     }
     walk(p, paved, &mut out);
@@ -374,14 +453,19 @@ fn settle_hidden_cases(t: &Terrain, p: &mut Placed<'_>, paved: &BTreeSet<Path>, 
     }
 }
 
-/// [`apply`] for pieces without a site: each rigid piece moves to the ground at its corner.
+/// [`apply`] for the pieces of hidden cases: each rigid piece moves to its site's level
+/// ([`hidden_units`]), or to the ground at its corner (a piece of a hidden case nested in another).
 fn settle_free(t: &Terrain, p: &mut Placed<'_>, paved: &BTreeSet<Path>, base: i32) {
     if !p.thing.is_leaf() && splits(p, paved) {
         for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
             settle_free(t, c, paved, base);
         }
     } else if rigid(p) {
-        let s = t.stand_y(p.min.x, p.min.z) - base;
+        let to = match t.shaped.sites.get(&p.path) {
+            Some(sg) => sg.floor_y,
+            None => t.stand_y(p.min.x, p.min.z),
+        };
+        let s = to - base;
         shift(p, s);
     }
 }
@@ -416,7 +500,7 @@ impl Ground for Terrain {
             return c.feet();
         }
         if s.deck.v[i] != NO_WATER {
-            return s.deck.v[i] + 1;
+            return s.deck.v[i] + 1 + i32::from(s.deck_step.v[i] == shape::STEP_SLAB);
         }
         if s.water.v[i] != NO_WATER {
             return s.water.v[i] + 1;

@@ -1,11 +1,11 @@
 //! The route's height profile, derived from the landforms along it (the proposal's option b).
 //!
 //! Layout placed the route in 2D. Each landform the road runs over (a hill or a mountain it
-//! crosses, shallows) or that stands beside it with a bridge (a sea stack) is a **hard**
-//! requirement: along that stretch the road runs at its top. A hill or a mountain *beside*
-//! the road sets nothing (terrain v7: the road kept to the top of Emberwick's hill beside it,
-//! pulling a strip of land up with a hole between hill and road); what stands on it is
-//! reached by its slope or an access road. Landforms that
+//! crosses, shallows) is a **hard** requirement: along that stretch the road runs at its top.
+//! A hill or a mountain *beside* the road sets nothing (terrain v7: the road kept to the top
+//! of Emberwick's hill beside it, pulling a strip of land up with a hole between hill and
+//! road); what stands on it is reached by its slope or an access road. Nor does a sea stack
+//! (terrain v8): its bridge climbs from the road to its top (`shape::stack`). Landforms that
 //! hold a whole area at a water level (a wetland, a shore) are **soft**: the road keeps to
 //! their level where it can, and leaves it where it must climb to a hard one. Elsewhere the
 //! road eases between them.
@@ -54,10 +54,11 @@ pub fn profile(
     let index = |k: usize| k.min(n - 1);
     let mut needs: Vec<Need> = Vec::new();
     for lf in landforms {
-        // A hill or a mountain beside the road (not holding its area) asks nothing of it
-        // unless the road crosses its top.
+        // A hill, a mountain or a sea stack beside the road (not holding its area) asks
+        // nothing of it unless the road crosses its top (a sea stack's bridge climbs).
         let along = match lf.form {
-            Form::Plateau | Form::Peak if !lf.wraps_area => match crossed(route, lf) {
+            Form::Plateau | Form::Peak | Form::Pillar if !lf.wraps_area => match crossed(route, lf)
+            {
                 Some(r) => r,
                 None => continue,
             },
