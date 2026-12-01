@@ -144,29 +144,34 @@ it came from. Remove items when they're done (the commit message says so).
 
 ## Reactive sinks (user 2026-11-30; LANGUAGE.md decision log "reactivity")
 - Done (2026-11-30): the sinks (`check::places`, the docs table tested against it), re-applied
-  entity names, `silent`/`baby`/`sitting`/`variant`, equipment, containers and building signs
-  (`script::sinks`), drops, pickup items and spawner slots decided when they happen (docs/SCRIPT.md
-  "Where reactive `{% if %}` works"). Left, fixed (an error) until a completeness pass:
-  - **Numbers in re-applied values** (`name="Guard {hp}"`, a sign "Lamps lit: {n}", an item
-    `count={n}` in a chest): a "not yet" error. A macro function (`$data merge entity @s
-    {CustomName:"Guard $(n)"}` with the scores copied into storage) would do names and item
-    stacks; signs could resolve score components themselves (`SignBlockEntity.resolveLines`
-    resolves on load, but only with `allow_op_features`; JAR, unverified on the server).
+  entity names, data, settings (`ai`, `invulnerable`, `health`, `scale`,
+  `knockback_resistance`, `speed`, `effects`; each field on its own, last writer wins),
+  equipment, containers (element by element, `loot insert`), building signs, runtime whole
+  numbers in names, signs, equipment and container items (macros), `slot=` inside `{% if %}`/
+  `{% pick %}` (`script::sinks`; docs/SCRIPT.md "Where reactive `{% if %}` works"), drops,
+  pickup items and spawner slots decided when they happen. Left, fixed (an error) until a
+  completeness pass:
+  - **Numbers elsewhere**: in entity settings (`health={hp}`: an attribute value can't be a
+    text placeholder in our looks; a macro per setting would do it), drops and pickups (decided
+    places would need the numbers at the moment), reals and words anywhere.
   - **Other places that could be rewritten**: a villager's trades (`data merge entity`
-    `Offers`), entity settings that interact with other machinery (`health`/`scale`/
-    `knockback_resistance`: `attributes` is one list with `speed`'s modifier; `ai`/`invulnerable`:
-    `dormant` and `wake()`; `effects`: `active_effects` holds effects scripts gave; `tick`,
-    `bossbar`, `profession`), a block's own settings (`locked`, `loot`), a drop's `chance`, a
-    spawner's `respawn`/`leash`/`radius`, items given by a script (could be decided at the
-    `give`, as drops are at the death), an item component's own markup (fixed wherever it goes,
-    even in a chest).
+    `Offers`), `tick`, `bossbar`, `profession`, a block's own settings (`locked`, `loot`), a
+    drop's `chance`, a spawner's `respawn`/`leash`/`radius`, items given by a script (could be
+    decided at the `give`, as drops are at the death), an item component's own markup (fixed
+    wherever it goes, even in a chest).
+  - **A reactive `ai` on a dormant mob**: a change of its condition while the mob is still
+    dormant writes `NoAI` (last writer wins), waking it in effect; a newly made one stays
+    dormant. Fine for now; revisit if a map wants "dormant until woken, then follows `ai`".
+  - **A container that is full** when an element appears: `loot insert` drops what doesn't fit
+    (lost until it goes and comes back) [JAR, unverified]; a play-test should say whether that
+    needs a fallback (an item entity on top of the chest?).
   - **A building's sign drawn from the initial look only**: a look with text where the initial
     one has none gets no sign block (the shell draws none for empty text).
   - **Wandering targets**: an entity with AI that walked out of its anchor chunk (its placed cell,
     or its spawner's) into one that isn't loaded misses a change until the next one; a
     `spawn_near` mob has no anchor (written only where loaded at the change).
-  - **Needs a client**: how a re-applied name or equipment change looks (no flicker expected:
-    one `data merge`/`item replace` each).
+  - **Needs a client**: how a re-applied name, equipment, scale or effect change looks (no
+    flicker expected: one command each), and a chest open while an element appears or goes.
 
 ## Reactive sources (decided, user 2026-11-30; the counterpart of the sinks)
 Today a reactive value (`{% if %}`, `when`, a re-applied sink) whose condition reads anything but

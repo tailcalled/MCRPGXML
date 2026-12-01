@@ -711,7 +711,38 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
             s.add_entity(&e.id, &e.tags, &data);
         }
     }
+    s.call("reactive_probe:reactive_probe/rouse", None);
+    let sleeper = s
+        .tagged("reactive_probe.e.reactive_probe.map.area-2.sleeper")
+        .unwrap();
+    let woke = s.kinds[sleeper].1.len();
     s.call("reactive_probe:reactive_probe/raise", None);
+    // The sleeper: health, size and glowing follow the alarm; its AI (woken) and the
+    // script's speed effect stay.
+    let after = s.kinds[sleeper].1[woke..].to_string();
+    assert!(after.contains("Health:40f"), "{after}");
+    assert!(!after.contains("NoAI"), "{after}");
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("effect give @s minecraft:glowing"))
+    );
+    assert!(
+        !s.log
+            .iter()
+            .any(|l| l.contains("effect clear @s minecraft:speed"))
+    );
+    // Numbers: the tally's name and the sign.
+    let tally = s
+        .tagged("reactive_probe.e.reactive_probe.map.area-2.villager-2")
+        .unwrap();
+    assert!(s.kinds[tally].1.contains("CustomName:\"Tally 7\""));
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.contains("data merge block") && l.contains("\"Closed 7\"")),
+        "the sign"
+    );
     let guard = s
         .tagged("reactive_probe.e.reactive_probe.map.area-2.vindicator")
         .unwrap();
@@ -725,17 +756,14 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
         .tagged("reactive_probe.e.reactive_probe.map.area-2.villager")
         .unwrap();
     assert!(s.kinds[mira].1.contains("CustomName:\"Mira\""));
+    // The chest's iron goes in (its bread, not in the sim's model of it, is taken out).
     assert!(
-        s.log
-            .iter()
-            .any(|l| l.contains("data merge block") && l.contains("\"Closed\"")),
-        "the sign"
-    );
-    assert!(
-        s.log
-            .iter()
-            .any(|l| l.contains("Items set value [{id:\"minecraft:iron_ingot\",count:2")),
-        "the chest"
+        s.containers
+            .values()
+            .flatten()
+            .any(|x| x.key == "minecraft:iron_ingot" && x.count == 2 && x.src.is_some()),
+        "the chest: {:?}",
+        s.containers
     );
     let dropper = s
         .tagged("reactive_probe.e.reactive_probe.map.area-2.pillager")

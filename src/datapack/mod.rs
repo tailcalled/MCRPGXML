@@ -152,6 +152,8 @@ pub struct Datapack {
     /// Advancement JSON files (hidden event hooks whose reward runs a function).
     advancements: BTreeMap<ResourceId, String>,
     structures: BTreeMap<ResourceId, Compound>,
+    /// Loot table JSON files.
+    loot_tables: BTreeMap<ResourceId, String>,
 }
 
 impl Datapack {
@@ -163,6 +165,7 @@ impl Datapack {
             function_tags: BTreeMap::new(),
             advancements: BTreeMap::new(),
             structures: BTreeMap::new(),
+            loot_tables: BTreeMap::new(),
         }
     }
 
@@ -228,6 +231,16 @@ impl Datapack {
         self.structures.insert(id, template);
     }
 
+    /// Add (or replace) a loot table, as its JSON text.
+    pub fn add_loot_table(&mut self, id: ResourceId, json: String) {
+        self.loot_tables.insert(id, json);
+    }
+
+    /// The loot tables, by id.
+    pub fn loot_tables(&self) -> impl Iterator<Item = (&ResourceId, &String)> {
+        self.loot_tables.iter()
+    }
+
     /// The structure templates, by id.
     pub fn structures(&self) -> impl Iterator<Item = (&ResourceId, &Compound)> {
         self.structures.iter()
@@ -262,6 +275,9 @@ impl Datapack {
         }
         for (id, json) in &self.advancements {
             files.insert(&id.file(version::ADVANCEMENT_DIR, "json"), json.clone());
+        }
+        for (id, json) in &self.loot_tables {
+            files.insert(&id.file(version::LOOT_TABLE_DIR, "json"), json.clone());
         }
         for (id, template) in &self.structures {
             let bytes = nbt::encode("", template).map_err(|e| DatapackError::Structure {

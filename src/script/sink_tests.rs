@@ -1,8 +1,9 @@
 //! Re-applied and decided values (docs/SCRIPT.md, "Where reactive `{% if %}` works"): small
-//! maps through the whole pipeline, run in the interpreter with the world's entities. An
-//! entity's name, data and equipment, a container's contents and a building's sign are
-//! rewritten when the state changes (and catch up when their chunk loads); drops, pickups and
-//! spawner slots are decided when they happen.
+//! maps through the whole pipeline, run in the interpreter with the world's entities and
+//! containers. An entity's name, data, settings and equipment (each field on its own), a
+//! container's elements and a building's sign are rewritten when the state changes (and catch
+//! up when their chunk loads), runtime whole numbers included; drops, pickups and spawner slots
+//! are decided when they happen.
 
 use super::entities::WATCH_TICKS;
 use super::reactive::RETRY_TICKS;
@@ -11,7 +12,7 @@ use super::spawners::SPAWNER_TICKS;
 use crate::check::check_str;
 use crate::compile::{Compiled, compile};
 use crate::realize::DrawnKind;
-use crate::world::{BlockPos, Entity};
+use crate::world::{BlockEntity, BlockPos, Entity};
 
 fn build(src: &str) -> Compiled {
     let checked = check_str(src);
@@ -34,7 +35,8 @@ fn build(src: &str) -> Compiled {
 }
 
 /// A map `m` whose area holds `markup`, with `state alarm: bool` and `raise`/`calm` setting
-/// it.
+/// it, `state shown: bool` (`show`/`hide`), `state n: int = 2` (`bump` adds one) and
+/// `state frozen: bool` (`freeze`).
 fn map(markup: &str) -> String {
     format!(
         "component m() {{
@@ -45,10 +47,14 @@ fn map(markup: &str) -> String {
     </map>
     state alarm: bool = false;
     state shown: bool = false;
+    state frozen: bool = false;
+    state n: int = 2;
     pub fn raise() {{ alarm = true; }}
     pub fn calm() {{ alarm = false; }}
     pub fn show() {{ shown = true; }}
     pub fn hide() {{ shown = false; }}
+    pub fn freeze() {{ frozen = true; }}
+    pub fn bump() {{ n += 1; }}
 }}
 "
     )
@@ -61,12 +67,33 @@ fn entities(c: &Compiled) -> Vec<&Entity> {
         .collect()
 }
 
-/// The compiled map in the interpreter, with the world's entities and one player online.
+/// The positions of the map's containers (from the build report).
+fn chests(c: &Compiled) -> Vec<BlockPos> {
+    c.report
+        .drawn
+        .iter()
+        .filter(|d| d.kind == DrawnKind::Chest)
+        .map(|d| d.pos)
+        .collect()
+}
+
+fn at(p: BlockPos) -> (i32, i32, i32) {
+    (p.x, p.y, p.z)
+}
+
+/// The compiled map in the interpreter, with the world's entities and containers and one
+/// player online.
 fn loaded(c: &Compiled) -> Sim {
     let mut s = Sim::new(&c.pack);
     for e in entities(c) {
         let data = crate::nbt::Tag::Compound(crate::version::chunk::entity_data(e)).to_snbt();
         s.add_entity(&e.id, &e.tags, &data);
+    }
+    for p in chests(c) {
+        if let Some(BlockEntity::Container { items, .. }) = c.world.get_block_entity(p) {
+            let stacks: Vec<_> = items.iter().map(|(_, i)| i.clone()).collect();
+            s.add_container(at(p), &stacks);
+        }
     }
     s.join("alex");
     s.call("m:load", None);
@@ -93,12 +120,27 @@ fn logged(s: &Sim, needle: &str) -> usize {
     s.log.iter().filter(|l| l.contains(needle)).count()
 }
 
+/// What a container holds, as `key xcount` per slot (`key*` for a tagged stack).
+fn contents(s: &Sim, p: BlockPos) -> Vec<String> {
+    s.container(at(p))
+        .iter()
+        .map(|x| {
+            format!(
+                "{}{} x{}",
+                x.key,
+                if x.src.is_some() { "*" } else { "" },
+                x.count
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn an_entitys_name_data_and_equipment_follow_the_state_and_catch_up_when_loaded() {
     let c = build(&map(
         r#"<vindicator ref="g" name={if alarm { "Alert" } else { "Guard" }} ai={false}
                        invulnerable silent={alarm}>
-               <group slot="mainhand">{% if alarm %}<iron_axe/>{% else %}<stick/>{% endif %}</group>
+               {% if alarm %}<iron_axe slot="mainhand"/>{% else %}<stick slot="mainhand"/>{% endif %}
            </vindicator>"#,
     ));
     // The world has the initial look.
@@ -108,7 +150,7 @@ fn an_entitys_name_data_and_equipment_follow_the_state_and_catch_up_when_loaded(
         .expect("the guard");
     assert_eq!(w.equipment[0].0, "mainhand");
     assert_eq!(w.equipment[0].1.id, "minecraft:stick");
-    let at = BlockPos::new(w.pos[0] as i32, w.pos[1] as i32, w.pos[2] as i32);
+    let pos = BlockPos::new(w.pos[0] as i32, w.pos[1] as i32, w.pos[2] as i32);
     let mut s = loaded(&c);
     let g = ent(&s, "g");
     s.call("m:m/raise", None);
@@ -120,15 +162,18 @@ fn an_entitys_name_data_and_equipment_follow_the_state_and_catch_up_when_loaded(
         "{data}"
     );
     assert!(data.contains("drop_chances:{mainhand:0f}"), "{data}");
+    // The three read the same state: one target (named after the first field); look 0: the
+    // alarm's condition holds.
+    assert_eq!(st(&s, "#m/map/area/g.name.rshown"), Some(0));
     // Assigning what it already is writes nothing.
     s.call("m:m/raise", None);
     assert_eq!(s.kinds[g].1, data);
     // Its chunk isn't loaded: nothing is written, and it waits.
     s.unloaded.insert(g);
-    s.unloaded_chunks.insert(chunk(at));
+    s.unloaded_chunks.insert(chunk(pos));
     s.call("m:m/calm", None);
     assert_eq!(s.kinds[g].1, data);
-    assert_eq!(st(&s, "#m/map/area/g.rpending"), Some(1));
+    assert_eq!(st(&s, "#m/map/area/g.name.rpending"), Some(1));
     s.run_ticks(u64::from(RETRY_TICKS) + 1);
     assert_eq!(s.kinds[g].1, data, "still unloaded");
     // Loaded again: the retry writes the look the state gives now.
@@ -142,7 +187,7 @@ fn an_entitys_name_data_and_equipment_follow_the_state_and_catch_up_when_loaded(
         now.contains("item weapon.mainhand=minecraft:stick 1"),
         "{now}"
     );
-    assert_eq!(st(&s, "#m/map/area/g.rpending"), Some(0));
+    assert_eq!(st(&s, "#m/map/area/g.name.rpending"), Some(0));
     assert!(s.scheduled.is_empty(), "nothing left to retry");
 }
 
@@ -164,49 +209,214 @@ fn an_entity_a_reactive_if_brings_back_shows_the_current_look() {
 }
 
 #[test]
-fn a_containers_contents_follow_the_state_and_catch_up_when_loaded() {
+fn entity_settings_follow_their_own_inputs_only() {
     let c = build(&map(
-        r#"<chest>{% if alarm %}<iron_ingot count={2}/>{% else %}<bread/>{% endif %}<emerald name={if alarm { "Shiny" } else { "Dull" }}/></chest>"#,
+        r#"<zombie ref="b" dormant ai={!frozen} name={if alarm { "Angry" } else { "Calm" }}
+                   health={if alarm {40} else {20}} scale={if alarm {1.5} else {1.0}}
+                   speed={if alarm {1.5} else {1.0}}
+                   effects={if alarm {[effect("glowing")]} else {[effect("glowing", level: 1), effect("slowness")]}}/>"#,
+    )
+    .replace(
+        "pub fn raise()",
+        "pub fn wake_b() { b.wake(); }\n    pub fn haste() { b.effect(\"speed\", level: 1); }\n    pub fn raise()",
     ));
-    let chest = c
-        .report
-        .drawn
-        .iter()
-        .find(|d| d.kind == DrawnKind::Chest)
-        .expect("the chest")
-        .pos;
     let mut s = loaded(&c);
-    let set = format!(
-        "data modify block {} {} {} Items set value",
-        chest.x, chest.y, chest.z
+    let b = ent(&s, "b");
+    assert!(s.kinds[b].1.contains("NoAI:1b"), "dormant");
+    // A script wakes it: AI on.
+    s.call("m:m/wake_b", None);
+    let woke = s.kinds[b].1.len();
+    assert!(s.kinds[b].1[..].ends_with("NoAI:0b}"), "{}", s.kinds[b].1);
+    // A script gives it an effect; then an unrelated state change: its name, health, scale,
+    // speed and the effects that differ are written, its AI isn't (the boss stays awake), and
+    // the script's effect stays.
+    s.call("m:m/haste", None);
+    let before = s.log.len();
+    s.call("m:m/raise", None);
+    let after = &s.kinds[b].1[woke..];
+    assert!(after.contains("CustomName:\"Angry\""), "{after}");
+    assert!(after.contains("Health:40f"), "{after}");
+    assert!(!after.contains("NoAI"), "{after}");
+    let log = s.log[before..].join("\n");
+    assert!(
+        log.contains("attribute @s minecraft:max_health base set 40"),
+        "{log}"
     );
+    assert!(
+        log.contains("attribute @s minecraft:scale base set 1.5"),
+        "{log}"
+    );
+    assert!(
+        log.contains("attribute @s minecraft:movement_speed modifier remove m:speed"),
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            "attribute @s minecraft:movement_speed modifier add m:speed 0.5 add_multiplied_base"
+        ),
+        "{log}"
+    );
+    // Glowing changes level and slowness goes: each cleared on its own; speed (the script's)
+    // isn't touched.
+    assert!(log.contains("effect clear @s minecraft:glowing"), "{log}");
+    assert!(
+        log.contains("effect give @s minecraft:glowing infinite 0"),
+        "{log}"
+    );
+    assert!(log.contains("effect clear @s minecraft:slowness"), "{log}");
+    assert!(!log.contains("effect give @s minecraft:slowness"), "{log}");
+    assert!(!log.contains("minecraft:speed"), "{log}");
+    // Its own input flips: now the markup writes AI off (last writer wins).
+    s.call("m:m/freeze", None);
+    assert!(s.kinds[b].1.ends_with("NoAI:1b}"), "{}", s.kinds[b].1);
+}
+
+#[test]
+fn a_spawned_dormant_mob_keeps_its_dormancy() {
+    let c = build(&map(
+        r#"<spawner><zombie ref="z" dormant ai={!frozen} name={if alarm { "A" } else { "B" }}/></spawner>"#,
+    ));
+    let mut s = loaded(&c);
+    s.call("m:m/raise", None);
+    s.call("m:m/freeze", None);
+    s.run_ticks(u64::from(SPAWNER_TICKS) + 1);
+    let z = s.living("minecraft:zombie");
+    assert_eq!(z.len(), 1);
+    // Made in the initial look (dormant), then its name as the state gives; not its AI.
+    let after = &z[0][z[0].find("CustomName:\"A\"").expect(z[0])..];
+    assert!(!after.contains("NoAI:"), "{}", z[0]);
+}
+
+#[test]
+fn numbers_follow_the_state_in_names_signs_equipment_and_containers() {
+    let c = build(&map(
+        r#"<villager ref="v" ai={false} invulnerable name="Guard {n}">
+               <iron_axe slot="mainhand" name="Axe {n}" count={n}/>
+           </villager>
+           <building sign="Lamps lit: {n}"><floor><room/></floor></building>
+           <chest><emerald count={n} name="Gem {n * 10}"/><bread count={n + 100}/><apple/></chest>"#,
+    ));
+    let chest = chests(&c)[0];
+    let mut s = loaded(&c);
+    // The world shows the initial values; loading writes them again (the numbers are applied
+    // once).
     assert_eq!(
-        logged(&s, &set),
+        contents(&s, chest),
+        [
+            "minecraft:emerald* x2",
+            "minecraft:bread* x64",
+            "minecraft:apple x1"
+        ]
+    );
+    let v = ent(&s, "v");
+    assert!(s.kinds[v].1.starts_with("{Rotation"));
+    assert!(s.kinds[v].1.contains("CustomName:\"Guard 2\""), "the world");
+    let before = s.kinds[v].1.len();
+    s.call("m:m/bump", None);
+    let data = &s.kinds[v].1[before..];
+    assert!(data.contains("CustomName:\"Guard 3\""), "{data}");
+    assert!(data.contains("Axe 3"), "{data}");
+    assert!(data.ends_with("] 3"), "the count: {data}");
+    let sign = s
+        .log
+        .iter()
+        .rfind(|l| l.contains("data merge block"))
+        .unwrap();
+    assert!(sign.contains("\"Lamps lit: 3\""), "{sign}");
+    // The emerald's count and name in place; the bread's count kept within a stack (64); the
+    // apple untouched.
+    let cs = s.container(at(chest));
+    assert_eq!(cs[0].count, 3);
+    assert!(cs[0].data.contains("\"Gem 30\""), "{}", cs[0].data);
+    assert_eq!(cs[1].count, 64);
+    assert_eq!(cs[2].key, "minecraft:apple");
+    // Nothing changes: nothing is written.
+    let n = s.log.len();
+    let d = s.kinds[v].1.len();
+    s.call("m:m/raise", None);
+    assert_eq!((s.log.len(), s.kinds[v].1.len()), (n, d));
+}
+
+#[test]
+fn a_containers_elements_come_and_go_one_by_one() {
+    let c = build(&map(
+        r#"<chest>{% if alarm %}<iron_ingot count={2}/>{% else %}<bread/>{% endif %}<emerald name={if alarm { "Shiny" } else { "Dull" }}/><apple/>{% if shown %}<diamond/>{% endif %}</chest>"#,
+    ));
+    let chest = chests(&c)[0];
+    // Only the items that come and go or change carry their source.
+    let Some(BlockEntity::Container { items, .. }) = c.world.get_block_entity(chest) else {
+        panic!("the chest");
+    };
+    let tagged: Vec<(String, bool)> = items
+        .iter()
+        .map(|(_, i)| (i.id.clone(), i.source.is_some()))
+        .collect();
+    assert_eq!(
+        tagged,
+        [
+            ("minecraft:bread".to_string(), true),
+            ("minecraft:emerald".to_string(), true),
+            ("minecraft:apple".to_string(), false)
+        ]
+    );
+    let mut s = loaded(&c);
+    assert_eq!(
+        logged(&s, "loot insert"),
         0,
         "the world already has the initial look"
     );
-    s.call("m:m/raise", None);
-    let line = s.log.last().cloned().unwrap_or_default();
-    assert!(line.contains(&set), "{line}");
-    assert!(line.contains("minecraft:iron_ingot\",count:2"), "{line}");
-    assert!(line.contains("Shiny"), "{line}");
+    // Raised: the bread goes, the iron goes into the first free slot, the emerald changes in
+    // place, the apple stays.
     s.call("m:m/raise", None);
     assert_eq!(
-        logged(&s, &set),
-        1,
-        "unchanged: the contents aren't put back"
+        contents(&s, chest),
+        [
+            "minecraft:iron_ingot* x2",
+            "minecraft:emerald* x1",
+            "minecraft:apple x1"
+        ]
     );
+    assert_eq!(s.container(at(chest))[0].slot, 0, "the slot the bread left");
+    assert!(s.container(at(chest))[1].data.contains("Shiny"));
+    // A player takes the iron and puts dirt in; then another element appears: the iron stays
+    // taken, the dirt stays.
+    s.take_slot(at(chest), 0);
+    s.put(at(chest), "minecraft:dirt", 5);
+    s.call("m:m/show", None);
+    assert_eq!(
+        contents(&s, chest),
+        [
+            "minecraft:dirt x5",
+            "minecraft:emerald* x1",
+            "minecraft:apple x1",
+            "minecraft:diamond* x1"
+        ]
+    );
+    // The same element flipping back and forth: no copies pile up.
+    s.call("m:m/hide", None);
+    s.call("m:m/show", None);
+    assert_eq!(contents(&s, chest).len(), 4);
+    // Calm again while its chunk isn't loaded: written once it loads.
     s.unloaded_chunks.insert(chunk(chest));
     s.call("m:m/calm", None);
-    assert_eq!(logged(&s, &set), 1);
     s.run_ticks(u64::from(RETRY_TICKS) + 1);
-    assert_eq!(logged(&s, &set), 1);
+    assert!(contents(&s, chest).iter().all(|x| !x.contains("bread")));
     s.unloaded_chunks.clear();
     s.run_ticks(u64::from(RETRY_TICKS) + 1);
-    assert_eq!(logged(&s, &set), 2);
-    let line = s.log.iter().rfind(|l| l.contains(&set)).unwrap();
-    assert!(line.contains("minecraft:bread"), "{line}");
-    assert!(line.contains("Dull"), "{line}");
+    let now = contents(&s, chest);
+    assert!(now.contains(&"minecraft:bread* x1".to_string()), "{now:?}");
+    assert!(now.contains(&"minecraft:dirt x5".to_string()), "{now:?}");
+    assert!(
+        s.container(at(chest))
+            .iter()
+            .any(|x| x.data.contains("Dull"))
+    );
+    // Each tagged element's loot table is in the pack.
+    assert!(
+        c.pack
+            .loot_tables()
+            .any(|(id, _)| id.path.starts_with("sink/m/map/area/chest/"))
+    );
 }
 
 #[test]

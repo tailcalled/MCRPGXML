@@ -365,10 +365,8 @@ impl<'a> Compiler<'a> {
                 // The values they re-apply, in the look the state gives now.
                 let mut again: Vec<String> = Vec::new();
                 for (p, e) in &self.switches.entities {
-                    if e.within.iter().any(|&(s, _)| s == i)
-                        && let Some(l) = self.reapply_all(p)
-                    {
-                        again.push(l);
+                    if e.within.iter().any(|&(s, _)| s == i) {
+                        again.extend(self.reapply_all(p));
                     }
                 }
                 for l in again {

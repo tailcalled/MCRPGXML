@@ -956,34 +956,63 @@ component big_bell() -> Prop { <bell/> }"#,
 }
 
 #[test]
-fn slots_inside_templates_are_rejected_with_the_group_form() {
-    let decls =
-        r#"component post(sign: Prop, children: [Prop] = []) { <group>{sign}{children}</group> }"#;
-    for tmpl in [
-        r#"{% if gloom > 0.5 %}<oak_sign slot="sign"/>{% endif %}"#,
-        r#"{% for i in 0..1 %}<oak_sign slot="sign"/>{% endfor %}"#,
-        r#"{% pick %}<oak_sign slot="sign"/>{% or %}<birch_sign slot="sign"/>{% endpick %}"#,
-    ] {
-        let src = format!(
-            "import \"lib.rml\";\n{decls}\ncomponent c() {{ <area><post>{tmpl}</post></area> }}"
-        );
-        let errs = errors(&check_src(&src));
-        assert!(!errs.is_empty(), "{tmpl}: no error");
-        assert!(
-            errs[0].contains("can't be inside a template block"),
-            "{tmpl}: {}",
-            errs[0]
-        );
-        assert!(errs[0].contains("<group slot=\"sign\">"), "{}", errs[0]);
-    }
-    // The suggested form is accepted for a `Prop` slot, and its contents are checked.
-    no_errors(&format!(
-        "import \"lib.rml\";\n{decls}\ncomponent c() {{ <area><post><group slot=\"sign\">{{% if gloom > 0.5 %}}<oak_sign/>{{% else %}}<lamp_column/>{{% endif %}}</group></post></area> }}"
+fn slots_in_templates_take_at_most_one_element_per_branch() {
+    let decls = r#"component post(sign: Prop, children: [Prop] = []) { <group>{sign}{children}</group> }
+component stall(awning: Prop? = none, children: [Prop] = []) { <group>{awning}{children}</group> }"#;
+    let src = |body: &str| {
+        format!("import \"lib.rml\";\n{decls}\ncomponent c() {{ <area>{body}</area> }}")
+    };
+    // An `{% if %}` or `{% pick %}` whose every branch fills the slot once: fine.
+    no_errors(&src(
+        r#"<post>{% if gloom > 0.5 %}<oak_sign slot="sign"/>{% else %}<birch_sign slot="sign"/>{% endif %}</post>
+           <post>{% pick %}<oak_sign slot="sign"/>{% or %}<birch_sign slot="sign"/>{% endpick %}</post>
+           <stall>{% if gloom > 0.5 %}<oak_sign slot="awning"/>{% endif %}<barrel/></stall>"#,
+    ));
+    // On an entity (its equipment params are optional), a branch may fill nothing.
+    no_errors(&src(
+        r#"<zombie>{% if gloom > 0.5 %}<iron_axe slot="mainhand"/><iron_helmet slot="head"/>{% endif %}</zombie>"#,
+    ));
+    // A `{% for %}` can't fill a slot.
+    one_error(
+        &src(r#"<post>{% for i in 0..1 %}<oak_sign slot="sign"/>{% endfor %}</post>"#),
+        &["can't be inside a `{% for %}`", "<group slot=\"sign\">"],
+    );
+    // Two elements for one slot in a branch.
+    one_error(
+        &src(
+            r#"<post>{% if gloom > 0.5 %}<oak_sign slot="sign"/><birch_sign slot="sign"/>{% else %}<oak_sign slot="sign"/>{% endif %}</post>"#,
+        ),
+        &["fills `slot=\"sign\"` of `<post>` with 2 elements; it takes one"],
+    );
+    one_error(
+        &src(
+            r#"<zombie>{% if gloom > 0.5 %}<iron_axe slot="mainhand"/>{% if gloom > 0.7 %}<stick slot="mainhand"/>{% endif %}{% endif %}</zombie>"#,
+        ),
+        &["with 2 elements"],
+    );
+    // A required param must be filled in every branch.
+    one_error(
+        &src(r#"<post>{% if gloom > 0.5 %}<oak_sign slot="sign"/>{% endif %}</post>"#),
+        &["`<post>`'s `sign` must be given", "add an `{% else %}`"],
+    );
+    // Directly and in a block: twice.
+    one_error(
+        &src(
+            r#"<stall><oak_sign slot="awning"/>{% if gloom > 0.5 %}<birch_sign slot="awning"/>{% endif %}</stall>"#,
+        ),
+        &["`awning` of `<stall>` is given more than once"],
+    );
+    // A block filling a component's slot holds nothing else.
+    one_error(
+        &src(r#"<stall>{% if gloom > 0.5 %}<oak_sign slot="awning"/><barrel/>{% endif %}</stall>"#),
+        &["holds other children too", "<group slot=\"awning\">"],
+    );
+    // The group form still works, and its contents are checked.
+    no_errors(&src(
+        r#"<post><group slot="sign">{% if gloom > 0.5 %}<oak_sign/>{% else %}<lamp_column/>{% endif %}</group></post>"#,
     ));
     one_error(
-        &format!(
-            "import \"lib.rml\";\n{decls}\ncomponent c() {{ <area><post><group slot=\"sign\"><zombie/></group></post></area> }}"
-        ),
+        &src(r#"<post><group slot="sign"><zombie/></group></post>"#),
         &["`<zombie>`", "can't go here: expected `Prop`"],
     );
 }
@@ -2108,10 +2137,10 @@ fn a_runtime_value_where_the_place_cant_change_is_an_error() {
             ],
         ),
         (
-            "<villager ai={false} health={n}/>".into(),
+            "<zombie burns_in_daylight={lit}/>".into(),
             &[
-                "`<villager>`'s `health` can't change once the entity is made",
-                "the state `n`",
+                "`<zombie>`'s `burns_in_daylight` can't change once the entity is made",
+                "the state `lit`",
             ],
         ),
         (
@@ -2175,6 +2204,11 @@ component m() { <map title="m"/> }"#,
             <group slot="mainhand">{{% if lit %}}<iron_sword/>{{% else %}}<stick/>{{% endif %}}</group>
         </villager>
         <zombie>{{% if lit %}}<drop share="one"><emerald/></drop>{{% endif %}}<drop share="one">{{% if lit %}}<diamond/>{{% endif %}}</drop></zombie>
+        <zombie ai={{!lit}} invulnerable={{lit}} health={{if lit {{40}} else {{20}}}} scale={{if lit {{1.5}} else {{1.0}}}}
+                speed={{if lit {{1.2}} else {{1.0}}}} knockback_resistance={{if lit {{0.5}} else {{0.0}}}}
+                effects={{if lit {{[effect("glowing")]}} else {{[]}}}}>
+            {{% if lit %}}<iron_axe slot="mainhand"/>{{% endif %}}
+        </zombie>
         <pickup>{{% if lit %}}<emerald/>{{% endif %}}</pickup>
         <spawner>{{% if lit %}}<zombie/>{{% else %}}<skeleton/>{{% endif %}}</spawner>
         <building sign={{{t}}}/>

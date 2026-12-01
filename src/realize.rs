@@ -66,7 +66,7 @@ const COLOURS: [&str; 16] = [
 ];
 
 /// The entity params (prelude `vanilla entity`) that are equipment slots.
-const EQUIPMENT_SLOTS: [&str; 6] = ["head", "chest", "legs", "feet", "mainhand", "offhand"];
+pub const EQUIPMENT_SLOTS: [&str; 6] = ["head", "chest", "legs", "feet", "mainhand", "offhand"];
 
 /// Characters per sign line that comfortably fit.
 const SIGN_LINE: usize = 15;
@@ -730,11 +730,22 @@ impl Realizer<'_> {
                 return;
             }
         };
+        // Items of elements that come and go or change with the state carry their source
+        // (docs/SCRIPT.md, "Containers"); the rest stack as usual.
+        let tracked: Vec<Path> = crate::script::sinks::container_plan(self.initial, p.inst)
+            .map(|plan| plan.elems.into_iter().map(|e| e.path).collect())
+            .unwrap_or_default();
         let items: Vec<ItemStack> = self
             .initial
             .children(p.inst)
             .into_iter()
-            .filter_map(|c| self.item_stack(c))
+            .filter_map(|c| {
+                let mut s = self.item_stack(c)?;
+                if tracked.contains(&c.path) {
+                    s.source = Some(crate::script::sinks::source_of(&c.path));
+                }
+                Some(s)
+            })
             .collect();
         self.set(p.inst, p.min, &state);
         let mut kind = DrawnKind::Block;

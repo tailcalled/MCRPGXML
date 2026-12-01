@@ -444,12 +444,16 @@ pub fn equipment_slot(slot: &str) -> String {
 /// Puts `item` (nothing: air) in the executor's equipment `slot` [JAR `ItemCommands`:
 /// `item replace entity <targets> <slot> with <item> [<count>]`].
 pub fn replace_equipment_self(slot: &str, item: Option<&ItemStack>) -> String {
+    replace_equipment_self_count(slot, item, &item.map_or(1, |i| i.count).to_string())
+}
+
+/// [`replace_equipment_self`] with the count written as given (a macro argument, `$(c0)`).
+pub fn replace_equipment_self_count(slot: &str, item: Option<&ItemStack>, count: &str) -> String {
     match item {
         Some(i) => format!(
-            "item replace entity @s {} with {} {}",
+            "item replace entity @s {} with {} {count}",
             equipment_slot(slot),
             item_argument(i),
-            i.count
         ),
         None => format!(
             "item replace entity @s {} with minecraft:air",
@@ -470,6 +474,69 @@ pub fn set_container(at: crate::world::BlockPos, items: &[ItemStack]) -> String 
         super::chunk::container_items(items).to_snbt()
     )
 }
+
+/// The `Items` path of a container's stacks of one source element (docs/SCRIPT.md,
+/// "Containers"): `Items[{components:{"minecraft:custom_data":{rml:{src:"..."}}}}]` (a list
+/// filter matching every such stack) [JAR `NbtPathArgument`].
+pub fn source_items(src: &str) -> String {
+    let filter = crate::nbt::Compound::new().with(
+        "components",
+        crate::nbt::Compound::new().with("minecraft:custom_data", super::chunk::source_data(src)),
+    );
+    format!("Items[{}]", crate::nbt::Tag::Compound(filter).to_snbt())
+}
+
+fn block_pos(at: crate::world::BlockPos) -> String {
+    format!("{} {} {}", at.x, at.y, at.z)
+}
+
+/// Removes every stack of source element `src` from the container at `at` (what a player
+/// took is gone already; nothing else is touched).
+pub fn remove_source_items(at: crate::world::BlockPos, src: &str) -> String {
+    format!("data remove block {} {}", block_pos(at), source_items(src))
+}
+
+/// Puts the loot table `table`'s items into the container at `at`, filling the first free
+/// slots (and partial stacks of the same item); what doesn't fit is not inserted [JAR
+/// `LootCommand`: `loot insert <pos> loot <table>`].
+pub fn loot_insert(at: crate::world::BlockPos, table: &str) -> String {
+    format!("loot insert {} loot {table}", block_pos(at))
+}
+
+/// Sets the components of the stacks of source element `src` in the container at `at` to
+/// those of `item` (its other stacks, and their slots, stay).
+pub fn set_source_components(at: crate::world::BlockPos, src: &str, item: &ItemStack) -> String {
+    format!(
+        "data modify block {} {}.components set value {}",
+        block_pos(at),
+        source_items(src),
+        crate::nbt::Tag::Compound(super::chunk::item_components(item)).to_snbt()
+    )
+}
+
+/// Sets the count of the stacks of source element `src` in the container at `at`.
+pub fn set_source_count(at: crate::world::BlockPos, src: &str, count: u8) -> String {
+    format!(
+        "data modify block {} {}.count set value {count}",
+        block_pos(at),
+        source_items(src)
+    )
+}
+
+/// The `execute store` target "the count of the stacks of source element `src` in the
+/// container at `at`".
+pub fn store_source_count(at: crate::world::BlockPos, src: &str) -> String {
+    format!(
+        "store result block {} {}.count int 1",
+        block_pos(at),
+        source_items(src)
+    )
+}
+
+/// What a runtime count is kept within: at least one, at most a usual full stack, as the
+/// compiler keeps a written one (`crate::items::MAX_STACK`; the game takes 1..99 [JAR
+/// `ItemStack` codec]).
+pub const STACK_COUNT_RANGE: (i32, i32) = (1, 64);
 
 /// Writes `lines` on both sides of the sign at `at` [JAR `SignBlockEntity` save keys
 /// `front_text`, `back_text`].
@@ -566,6 +633,44 @@ pub fn playsound_here(sound: &str, targets: &str, volume: f64, pitch: f64) -> St
         num(volume),
         num(pitch)
     )
+}
+
+// --- Entity settings re-applied (docs/SCRIPT.md, "Entity settings") --------------------------
+
+/// The attributes an entity element's settings set [JAR `Attributes`].
+pub const MAX_HEALTH: &str = "minecraft:max_health";
+pub const SCALE: &str = "minecraft:scale";
+pub const KNOCKBACK_RESISTANCE: &str = "minecraft:knockback_resistance";
+pub const MOVEMENT_SPEED: &str = "minecraft:movement_speed";
+
+/// Sets the base of the executor's attribute `attr` (its modifiers stay) [JAR
+/// `AttributeCommand`: `attribute <target> <attribute> base set <value>`].
+pub fn attribute_base_set_self(attr: &str, value: f64) -> String {
+    format!("attribute @s {attr} base set {}", num(value))
+}
+
+/// Puts the base of the executor's attribute `attr` back to its type's default [JAR
+/// `AttributeCommand`: `base reset`].
+pub fn attribute_base_reset_self(attr: &str) -> String {
+    format!("attribute @s {attr} base reset")
+}
+
+/// Sets the executor's health (a mob; the game keeps it within its maximum).
+pub fn set_health_self(health: f32) -> String {
+    format!(
+        "data merge entity @s {}",
+        crate::nbt::Tag::Compound(crate::nbt::Compound::new().with("Health", health)).to_snbt()
+    )
+}
+
+/// Removes the speed modifier `id` from the executor (fails harmlessly if it has none).
+pub fn speed_remove_self(id: &str) -> String {
+    format!("attribute @s {MOVEMENT_SPEED} modifier remove {id}")
+}
+
+/// Takes effect `id` off the executor (only that one).
+pub fn effect_clear_self(id: &str) -> String {
+    format!("effect clear @s {id}")
 }
 
 /// Changes the executor's speed by a factor given in hundredths (100: unchanged): an
@@ -1089,6 +1194,43 @@ pub fn unbox_lines(from: &str, kind: &str, tag: &str, claim: &str) -> Vec<String
         format!("execute as {me} run function {claim}"),
         format!("tag @e[type=minecraft:item,tag={tag}] remove {tag}"),
     ]
+}
+
+/// A macro argument where a macro line uses it: `$(name)` (the line starts with `$`) [JAR
+/// `MacroFunction`; SERVER: the bound-item macro, docs/SCRIPT.md "Testing"].
+pub fn macro_arg(name: &str) -> String {
+    format!("$({name})")
+}
+
+/// Whether a command uses a macro argument (it must be written as a macro line).
+pub fn uses_macro(line: &str) -> bool {
+    line.contains("$(")
+}
+
+/// `line` as a line of a macro function: `$` before it when it uses an argument.
+pub fn macro_line(line: &str) -> String {
+    if uses_macro(line) && !line.starts_with('$') {
+        format!("${line}")
+    } else {
+        line.to_string()
+    }
+}
+
+/// Calls the macro function `f` with the compound at `path` in storage `storage` as its
+/// arguments [JAR `FunctionCommand`: `function <f> with storage <id> <path>`].
+pub fn call_with_storage(f: &str, storage: &str, path: &str) -> String {
+    format!("function {f} with storage {storage} {path}")
+}
+
+/// Stores the result of `command` (a whole number) at `path` in storage `storage` [JAR
+/// `ExecuteCommand`: `store result storage <id> <path> int <scale>`].
+pub fn store_in_storage(storage: &str, path: &str, command: &str) -> String {
+    format!("execute store result storage {storage} {path} int 1 run {command}")
+}
+
+/// Reads a score as a command's result.
+pub fn score_get(holder: &str, obj: &str) -> String {
+    format!("scoreboard players get {holder} {obj}")
 }
 
 /// Calls the macro function `f` with `{slot:N}`.

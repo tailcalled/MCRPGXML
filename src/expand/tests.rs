@@ -356,6 +356,37 @@ component sign_post(label: text = "Road", sign: Prop, children: [Prop] = []) {
 }
 
 #[test]
+fn a_slot_filled_inside_an_if_is_the_params_value() {
+    let decls = r#"
+component sign_post(sign: Prop, children: [Prop] = []) {
+    <group>{sign}{children}</group>
+}
+"#;
+    // Reactive: the param is the `{% if %}` (a switch where the param is placed), the barrel
+    // stays a child.
+    let body = r#"<sign_post>{% if on_ %}<oak_sign slot="sign"/>{% else %}<birch_sign slot="sign"/>{% endif %}<barrel/></sign_post>"#;
+    let root = expand(&map_with(decls, body));
+    let a = node(&root, "m/map/area/sign_post");
+    assert_eq!(
+        a.attr("sign").map(|x| x.from.clone()),
+        Some(Provenance::Slot)
+    );
+    let g = node(&root, "m/map/area/sign_post/group");
+    let kids: Vec<String> = g
+        .children
+        .iter()
+        .map(|c| c.path.0.last().cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(kids, ["if", "barrel"]);
+    assert_eq!(g.children[0].kind, Kind::Switch);
+    node(&root, "m/map/area/sign_post/group/if/case1/oak_sign");
+    // Known when compiled: just the chosen element.
+    let body = r#"<sign_post>{% if 1 > 2 %}<oak_sign slot="sign"/>{% else %}<birch_sign slot="sign"/>{% endif %}</sign_post>"#;
+    let root = expand(&map_with(decls, body));
+    node(&root, "m/map/area/sign_post/group/birch_sign");
+}
+
+#[test]
 fn random_picks_are_recorded() {
     let decls =
         "component r(h: int = 3~5, s: text = \"a\" | \"b\") -> Prop { fn build(box: Box) { } }";
@@ -1191,21 +1222,23 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
         ),
         (
             "<hp h={n}/>",
-            &["`<zombie>`'s `health` can't change once the entity is made"],
+            &[
+                "not yet: `<zombie>`'s `health` can follow runtime state only by choosing between values known when the map is compiled, and this shows the number state `n` of m",
+            ],
         ),
         (
             "<trader on_={lit}/>",
             &["`<trade>` can't change once the villager's offers are made"],
         ),
         (
-            r#"<named label="Guard {n}"/>"#,
+            r#"<named label="Guard {r}"/>"#,
             &[
-                "not yet: `<villager>`'s `name` can follow runtime state only by choosing between values known when the map is compiled, and this shows state `n` of m",
+                "not yet: `<villager>`'s `name` can follow runtime state by choosing between values known when the map is compiled or by showing a whole number, and this shows state `r` of m",
             ],
         ),
         (
-            "<chest><emerald count={n}/></chest>",
-            &["not yet: `<emerald>`'s `count`"],
+            "<pickup><emerald count={n}/></pickup>",
+            &["not yet: `<emerald>`'s `count` can follow runtime state only by choosing"],
         ),
     ];
     for (markup, needles) in cases {
@@ -1215,7 +1248,7 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
             ""
         };
         let errs = expand_errors(&format!(
-            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; fn g() {{ {give} }} }}"
+            "{lib}component m() {{ <map title=\"m\"><area>{markup}</area></map> state lit: bool = false; state n: int = 2; state r: real = 1.0; fn g() {{ {give} }} }}"
         ));
         assert_eq!(errs.len(), 1, "{markup}: {errs:?}");
         for n in needles {
@@ -1231,44 +1264,10 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
             <named label={{if lit {{\"A\"}} else {{\"B\"}}}}/>
             <chest><gem shine={{true}}/><either shine={{false}}/></chest>
             <named label={{<text>{{% if 1 > 2 %}}\"A\"{{% endif %}}\"B\"</text>}}/>
-        </area></map> state lit: bool = false; }}"
+            <named label=\"Guard {{n}}\"/>
+            <chest><emerald count={{n}} name=\"Gem {{n + 1}}\"/></chest>
+            <hp h={{if lit {{40}} else {{20}}}}/>
+        </area></map> state lit: bool = false; state n: int = 2; }}"
     ));
     assert!(errs.is_empty(), "{errs:?}");
-}
-
-/// `chance` on a vanilla item: kept or left out when the map is compiled, per element
-/// (keyed by its path and the seed); `chance={1.0}` (the default) always keeps it.
-#[test]
-fn an_item_with_chance_is_there_only_sometimes() {
-    let src = r#"component m() { <map title="t"><area>
-        <chest>
-            {% for i in 0..40 %}<emerald chance={0.5}/>{% endfor %}
-            <bread chance={1.0}/>
-        </chest>
-    </area></map> }"#;
-    let count = |seed: u64| {
-        let root = expand_seed(src, seed);
-        let chest = root
-            .walk()
-            .into_iter()
-            .find(|n| n.tag == "chest")
-            .unwrap()
-            .clone();
-        let kept = chest
-            .walk()
-            .into_iter()
-            .filter(|n| n.tag == "emerald")
-            .count();
-        let bread = chest
-            .walk()
-            .into_iter()
-            .filter(|n| n.tag == "bread")
-            .count();
-        (kept, bread)
-    };
-    let (kept, bread) = count(0);
-    assert_eq!(bread, 1);
-    assert!((8..=32).contains(&kept), "{kept} of 40 kept at chance 0.5");
-    assert_eq!(count(0), (kept, 1), "deterministic");
-    assert!((0..6).any(|s| count(s).0 != kept), "seeded");
 }

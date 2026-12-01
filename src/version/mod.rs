@@ -10,6 +10,7 @@
 //! - [`commands`]: the command, text-component and advancement syntax the script compiler emits;
 //! - [`level`]: `level.dat`, `world_gen_settings.dat`, `game_rules.dat`;
 //! - [`looks`]: block colours and rough shapes for the map renderer (`crate::render`);
+//! - [`loot`]: loot tables (one stack each, for reactive containers);
 //! - [`server`]: the recommended `server.properties` for dedicated servers;
 //! - [`structure`]: structure templates (`.nbt`) and the `place template` command;
 //! - [`registries`]: the vanilla block, item, entity, sound, particle, effect and biome ids.
@@ -21,6 +22,7 @@ pub mod commands;
 pub mod families;
 pub mod level;
 pub mod looks;
+pub mod loot;
 pub mod registries;
 pub mod server;
 pub mod structure;
@@ -76,6 +78,9 @@ pub const ADVANCEMENT_DIR: &str = "advancement";
 /// Structure templates (`.nbt`, gzipped), placeable with `/place template`. Not a dynamic
 /// registry, so it does not trigger the "experimental settings" warning (research section 2).
 pub const STRUCTURE_DIR: &str = "structure";
+/// Loot tables (`loot insert`; a reloadable resource, not a dynamic registry) [JAR
+/// `Registries.LOOT_TABLE` folder `loot_table`].
+pub const LOOT_TABLE_DIR: &str = "loot_table";
 /// Function tags the game runs on (re)load and every tick.
 pub const LOAD_TAG: (&str, &str) = ("minecraft", "load");
 pub const TICK_TAG: (&str, &str) = ("minecraft", "tick");

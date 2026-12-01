@@ -1456,3 +1456,21 @@ through his watch marker (`execute as @e[type=marker,tag=...] on vehicle`), neve
 worlds; on a re-saved copy of the same world he woke fine. So `version::chunk::entity_nbt` writes
 every rider at its vehicle's `Pos`. (Riders added by `/summon ... {Passengers:[...]}` need none;
 §20.)
+
+## 27. Macros, storage paths, loot tables, attributes (2026-12-01) [JAR, SERVER]
+
+From the reactive sinks (docs/SCRIPT.md, "Re-applied values at runtime"), on the 26.3 server:
+- `execute store result storage <ns>:sinks "a/b.c".n0 int 1 run ...` takes a quoted first key
+  (slashes, dots and `#` inside), and `function <f> with storage <ns>:sinks "a/b.c"` passes
+  that compound to a macro function [SERVER].
+- **Loot tables changed shape**: an entry's item functions are a `modifier` list of objects
+  named by `type` (`{"type":"minecraft:set_count","count":2}`, `set_components`), as the
+  game's own tables have them (`loot_table/equipment/trial_chamber.json`) [JAR]. A table
+  written the old way (`"functions":[{"function":...}]`) loads without an error and its
+  functions are silently ignored: `loot insert` put in one plain stack [SERVER].
+- `loot insert <pos> loot <table>` fills the first free slot (a slot freed by `data remove block
+  <pos> Items[{...}]` in the same function is reused) [SERVER]; what doesn't fit is dropped
+  [JAR `LootCommand`, unverified].
+- `execute store result block <pos> Items[{components:{...}}].count int 1` sets a filtered
+  stack's count; `attribute @s <attr> base set|reset`, `effect clear @s <id>` load and run
+  [SERVER: the reactive probe].

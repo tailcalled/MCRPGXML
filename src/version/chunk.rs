@@ -195,6 +195,14 @@ pub const SPENT_FIELD: &str = "spent";
 /// another's (`{rml:{item:"x",use:"<id>"}}`), so a use runs that instance's handler
 /// (docs/SCRIPT.md, "Using items").
 pub const USE_FIELD: &str = "use";
+/// The field naming the element of a reactive container a stack comes from
+/// (`{rml:{src:"<element path>"}}`; docs/SCRIPT.md, "Containers").
+pub const SOURCE_FIELD: &str = "src";
+
+/// The `custom_data` marking a reactive container's stacks of one element (for matching).
+pub fn source_data(src: &str) -> Compound {
+    Compound::new().with(DATA_KEY, Compound::new().with(SOURCE_FIELD, src))
+}
 
 /// A stack's `custom_data`: its identity, and the bound and spent marks.
 fn item_data(item: &ItemStack) -> Option<Compound> {
@@ -210,6 +218,9 @@ fn item_data(item: &ItemStack) -> Option<Compound> {
     }
     if item.spent {
         rml.insert(SPENT_FIELD, true);
+    }
+    if let Some(s) = &item.source {
+        rml.insert(SOURCE_FIELD, s.as_str());
     }
     (!rml.is_empty()).then(|| Compound::new().with(DATA_KEY, rml))
 }

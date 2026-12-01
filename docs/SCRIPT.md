@@ -438,6 +438,7 @@ they land), nor are inherited properties.
 | a whole entity, container, pickup or spawner | whole: replaced |
 | an entity's `name` | re-apply: rewritten when it changes and when loaded |
 | an entity's `silent`, `baby`, `sitting`, `variant` | re-apply: rewritten when it changes and when loaded |
+| an entity's `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects` (each on its own) | re-apply: rewritten when it changes and when loaded |
 | an entity's equipment (`slot=` items, and everything in them) | re-apply: rewritten when it changes and when loaded |
 | a building's `sign` | re-apply: rewritten when it changes and when loaded |
 | a container's contents (and everything in its items) | re-apply: rewritten when it changes and when loaded |
@@ -447,7 +448,7 @@ they land), nor are inherited properties.
 | text in runtime code (chat, titles, the action bar, dialogue) | display: decided when shown |
 | an item given by a script, or an item component's own markup | fixed: **error** |
 | a villager's `<trade>`s | fixed: **error** |
-| an entity's other settings (`health`, `ai`, `effects`, `tick`...) | fixed: **error** |
+| an entity's other settings (`tick`, `bossbar`, `profession`, `dormant`...) | fixed: **error** |
 | a block's own settings (`loot`, `locked`) | fixed: **error** |
 | a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...) | fixed: **error** |
 
@@ -460,54 +461,111 @@ runtime value lands in one of the places above and is judged there; std is ordin
 its stack is made; this value depends on runtime state: the state `lit`", with what to do
 instead (an `{% if %}` around the whole entity or block, a param, one item per case given from a
 script). An `{% if %}` among an entity's children is judged by what it holds: equipment (a `slot`
-item, or `<group slot="mainhand">{% if %}...{% endif %}</group>`, since `slot=` inside a
-template block is an error) is re-applied, a `<drop>` is decided at the death, a `<trade>` is
-fixed.
+item, directly in the `{% if %}` or in a `<group slot="mainhand">`) is re-applied, a `<drop>` is
+decided at the death, a `<trade>` is fixed. (`slot=` inside an `{% if %}` or `{% pick %}` is
+allowed when every branch yields at most one element for that slot; docs/CHECKER.md, "Content
+model".)
 
 **What a re-applied or decided value may be.** It follows the state by choosing between values
 known when compiled: reactive `{% if %}`s, `if` choices, a runtime `bool` (`silent={!awake}`).
 Each such choice is a *decision* (`reactive::Decisions`); every combination of their outcomes is
 one *look*, computed at compile time by running the same code as the initial world
 (`realize::make_entity`, `items::stack`, the sign's lines) with the choices taken as given
-(`Initial::forced`). At most 16 looks per place (an error beyond). A runtime number or word
-shown in one (`name="Guard {n}"`) is a "not yet" error: it would need every value written out.
+(`Initial::forced`). At most 16 looks per place (an error beyond). A place that is re-applied
+with a whole value may also **show a runtime whole number** (below, "Numbers"): an entity's
+name, its equipment, a sign, a container's items (`name="Guard {hp}"`, `count={n}`). Anywhere
+else a runtime number (`health={hp}`, a drop's `count={n}`), and anywhere a runtime real or
+word, is a "not yet" error (`places::no_numbers`, `places::not_yet`).
 
 ### Re-applied values at runtime
 
-`src/script/sinks.rs`. Each re-applied target (an entity element, a container, a building's
-sign) has `#<path>.rwant` (the look its decisions give now) and `#<path>.rshown` (the look
-applied) in `<ns>.state`. Its `<path>.rupdate` computes the look from the decisions' conditions
-(each decision's outcome times its radix); it is a watcher of every score they read, like a
-switch's update (called by assignments, or after inventory changes for reads of inventories);
-when the look differs from `rshown`, it sets `rshown` and runs `<path>.rapply`. The load
-function sets `rshown` to the initial look if it has none, then runs the update.
+`src/script/sinks.rs`. Each re-applied target has `#<key>.rwant` (the look its decisions give
+now) and `#<key>.rshown` (the look applied) in `<ns>.state`, `<key>` being the element's path
+(and `.<field>` for an entity's fields, below). Its `<key>.rupdate` computes the look from the
+decisions' conditions (each decision's outcome times its radix) and the numbers it shows; it
+is a watcher of every score they read, like a switch's update (called by assignments, or after
+inventory changes for reads of inventories); when the look or a number differs from what was
+applied, it notes them and runs `<key>.rapply`. The load function sets `rshown` to the initial
+look if it has none, then runs the update.
 
-- **Entities** (name, data, equipment): `rapply` runs `<path>.rone` as every loaded entity of
-  the element whose own `<ns>.rlook` score isn't the look; `rone` writes that look (`data merge
-  entity @s {...}` with the keys that differ between looks, `data remove` for a name some look
-  doesn't have, `item replace entity @s <slot> with <item>` (or `air`) for each slot that
-  differs) and notes the look on the entity. An entity summoned later (a reactive `{% if %}`
-  bringing it back, a spawner's mob, `spawn_near`) runs `rone` right after it is made.
-- **Containers**: `data modify block <pos> Items set value [...]`: the whole contents of that
-  look (what players took comes back with a change; nothing is put back while the look stays).
-  A container in a reactive `{% if %}` is written only while that switch's blocks show its case
-  (`#<switch>.blocks`); when the case comes back its template puts back the initial look, so
-  the switch's `place` sets the container's `rshown` to the initial look and runs its update.
+- **Entities: each field on its own, last writer wins** (user, 2026-11-30). An entity's
+  re-applied fields are its `name`, `silent`, `baby`, `sitting`, `variant`, `ai`,
+  `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects` and each
+  equipment slot. Each field's decisions are its own (an attribute's value; for a slot, the
+  reactive `{% if %}`s holding an element for it and those elements' values); fields with the
+  same decisions form one target (`<path>.<first field>`), so **a field is written only when
+  its own inputs change**. As on the web (CSS and script both write `style`), the markup and
+  scripts write the same entity and the later write stands: a script's `wake()` holds until the
+  markup's `ai` condition actually flips, an unrelated change (the name) never touches the AI.
+  Every field is written with its own command, never a whole list that would clobber what
+  something else wrote: `data merge entity @s {Key:...}` for one key (`CustomName`, `Silent`,
+  `NoAI`, `Invulnerable`, `Age`...), `attribute @s <attr> base set <v>` (or `base reset` in a
+  look without it) for `health` (then `Health`, healing to the new maximum, as
+  `set_max_health` does), `scale` and `knockback_resistance`, the speed modifier by its own id
+  (`modifier remove`, then `modifier add` unless 1.0), `effect clear @s <id>` then `effect give`
+  for each effect whose settings differ between looks (effects that don't differ, and effects
+  scripts gave, are left alone), `item replace entity @s <slot>` per slot. `rapply` runs
+  `<key>.rone` as every loaded entity of the element whose own `<ns>.look.<field>` score isn't
+  the target's generation (`#<key>.rgen`, counted up at each change); `rone` writes the look and
+  notes the generation. An entity made later (a reactive `{% if %}` bringing it back, a
+  spawner's mob, `spawn_near`) runs `<path>.rall` right after it is made: each target whose look
+  isn't the initial one (or that shows numbers). A `dormant` mob made later keeps its own
+  `ai`/`invulnerable` until `wake()`; `wake()` writes them as the markup gives them now, and the
+  speed setup of a reactive `speed` writes the current look too.
+- **Containers: element by element** (user, 2026-11-30; `sinks::container_plan`). Each item
+  element in a reactive container whose presence or values change is a small state machine,
+  `#<path>.e<i>` (0: absent, else the variant its stacks show): when it appears its stack is put
+  in with `loot insert <pos> loot <ns>:sink/<element>/<variant>` (one loot table per variant,
+  `version::loot`), which fills the first free slots (and partial stacks of the same item);
+  when it goes, only its stacks still in the container are removed (`data remove block <pos>
+  Items[{components:{"minecraft:custom_data":{rml:{src:"<element>"}}}}]`); when its values
+  change while present, its stacks are rewritten in place (`data modify ... Items[{...}]
+  .components set value`, and `.count`). Removals run before insertions, so a slot freed is
+  the one filled. **Only those elements' stacks carry the source tag** (`custom_data`
+  `rml.src`, also in the initial world): items whose presence and values never change,
+  non-reactive containers, items scripts give, drops and pickups stay untagged and stack as
+  usual (a tagged stack doesn't stack with an untagged one of the same item: the price, paid
+  only where reactivity needs it). **What players do is left alone**: items they took stay
+  taken (a removal finds nothing; an element present all along isn't put back), items they
+  added or moved aren't touched (untagged, or no longer in the container). **A full
+  container**: `loot insert` puts in what fits and drops the rest [JAR `LootCommand`;
+  unverified on the server], so an element appearing in a full container is lost until it
+  goes and comes back. A container in a reactive `{% if %}` is written only while that switch's
+  blocks show its case (`#<switch>.blocks`); when the case comes back its template puts back
+  the initial contents, so the switch's `place` resets the container's elements and `rshown`
+  to the initial look (and its numbers) and runs its update.
 - **Signs**: `data merge block <pos> {front_text:..., back_text:...}`, the lines wrapped at
   compile time per look. Realize reports where each building's sign went
   (`Realized::signs`); the block functions are written after realize.
 
+**Numbers** (user, 2026-11-30). A runtime whole number shown as it is (`name="Guard {hp}"`, a
+sign "Lamps lit: {n}", an item's `count={n}`) is a *number* of its place
+(`Decisions::numbers`): in every look it is the macro argument `$(n<k>)`. Its update computes
+each number into `#<key>.rn<k>` and applies when one differs from the applied `#<key>.rs<k>`
+(unset on the first load, so the first load writes them once); `rapply` copies the applied
+values into storage `<ns>:sinks` at `"<key>".n<k>` (`execute store result storage ...`) and
+runs the writer as a macro function (`function ... with storage <ns>:sinks "<key>"`; its lines
+using an argument start with `$`). A count is kept within 1..64, as a written one is
+(`"<key>".c<k>`, `#<key>.rc<k>`); in a container it is stored into the stacks directly
+(`execute store result block <pos> Items[{...}].count int 1`). Text interpolating a runtime
+value evaluates for the initial world (the number as text).
+
 **Unloaded targets catch up.** A target whose chunk isn't loaded can't be written: `rapply` ends
 by checking the target's anchors (the chunk of each placed entity, spawner, container or sign;
-`execute if loaded`) and, unless all are loaded, marks the target pending (`#<path>.rpending`)
+`execute if loaded`) and, unless all are loaded, marks the target pending (`#<key>.rpending`)
 and schedules `sys/reactive/retry` (every 20 ticks while anything is pending, as for switches),
 which runs `rapply` again. So an entity standing in an unloaded chunk is rewritten as soon as its
 chunk loads (within a second). **Limit**: an entity with AI that wandered out of its anchor
 chunk into one that isn't loaded is missed until the next change.
 
-Cost: nothing per tick while nothing changes. A change costs the conditions, one selector over
-the loaded entities per entity element (none for blocks), and the commands of one look per
-target; a pending target, one `if loaded` per anchor every second until they load.
+Cost: nothing per tick while nothing changes (no new tick or poll function; the retry runs only
+while something is pending). A change costs, per target that reads the changed score, its
+conditions and numbers, one selector over the loaded entities (an entity target) or one
+`if loaded` and a few score checks per element (a container), and the commands of the one look
+written; a pending target, one `if loaded` per anchor every second until they load. Splitting
+an entity into field targets costs one more selector per target only when several of its
+fields change at once (fields with the same inputs share one target). The first load writes
+each target that shows numbers once.
 
 ### Decided at runtime
 
@@ -522,9 +580,9 @@ target; a pending target, one `if loaded` per anchor every second until they loa
   computes the look and summons that look's entity. A slot is empty while none of its entities
   is alive (any look's).
 
-Not done (BACKLOG.md, "Reactive sinks"): numbers in re-applied values, and every other place
-that could be rewritten at runtime (trades, entity attributes, block settings, item components'
-own markup...).
+Not done (BACKLOG.md, "Reactive sinks"): numbers in entity settings, drops and pickups, and
+every other place that could be rewritten at runtime (trades, `tick`/`bossbar`/`profession`,
+block settings, item components' own markup...).
 
 **`{% for %}`** is unrolled when the map is compiled everywhere: in markup and in `<text>`, in
 markup and in runtime code. A range or list reading runtime state is a checker error ("`{% for
@@ -679,7 +737,7 @@ The health poll sets its value and shows it to players within 48 blocks; `wake()
 landings, and mobs spread out by themselves), where the datapack (not the vanilla spawner
 block) makes its mobs. **Each entity element in it is one slot** (user, 2026-11-29): one mob,
 made again in that slot when it dies, as the same element, so it keeps that element's own
-compile-time picks (a name drawn from a bag, a `chance` trident). Several mobs are several
+compile-time picks (a name drawn from a bag, a trident in an `{% if chance(0.2) %}`). Several mobs are several
 children, usually a `{% for %}`; a mixed group is just different children. There is no `count`
 (a checker error on spawners and entities). A reactive `{% if %}` among its children is decided at each spawn: slot `i` is the `i`-th entity of the look the state gives then ("Decided at runtime"). Every 20 ticks `sys/spawners` checks each spawner
 whose chunk is loaded (with `trigger="near"`, only while a player is within `radius`, default 8):
@@ -1399,6 +1457,9 @@ console goes on without a choice.
       --call reactive_probe:reactive_probe/begin \
       --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/toggle \
       --call reactive_probe:reactive_probe/toggle --call reactive_probe:reactive_probe/gifts \
+      --run 'item replace block {chest} container.2 with minecraft:air' \
+      --run 'item replace block {chest} container.5 with minecraft:dirt 3' \
+      --call reactive_probe:reactive_probe/rouse \
       --call reactive_probe:reactive_probe/raise \
       --run 'kill @e[type=minecraft:pillager,name="Dropper"]' \
       --expect 'if entity @e[type=minecraft:cat,name="Probe Cat",tag=reactive_probe.case.reactive_probe.map.area.if]' \
@@ -1422,18 +1483,36 @@ console goes on without a choice.
       --expect 'if data entity @e[type=minecraft:vindicator,name="Alert Guard",limit=1] {Silent:1b,equipment:{mainhand:{id:"minecraft:iron_axe"}}}' \
       --expect 'unless entity @e[type=minecraft:vindicator,name="Guard"]' \
       --expect 'if entity @e[type=minecraft:villager,name="Mira"]' \
-      --expect 'if data block {sign} front_text{messages:["Closed"]}' \
-      --expect 'if items block {chest} container.* minecraft:iron_ingot' \
+      --expect 'if entity @e[type=minecraft:villager,name="Tally 7"]' \
+      --expect 'if data block {sign} front_text{messages:["Closed 7"]}' \
+      --expect 'if data block {chest} Items[{id:"minecraft:iron_ingot",count:2,Slot:0b}]' \
       --expect 'unless items block {chest} container.* minecraft:bread' \
+      --expect 'if data block {chest} Items[{id:"minecraft:emerald",count:7}]' \
+      --expect 'unless items block {chest} container.* minecraft:apple' \
+      --expect 'if data block {chest} Items[{id:"minecraft:dirt",count:3,Slot:5b}]' \
+      --expect 'unless data block {chest} Items[{id:"minecraft:dirt",components:{"minecraft:custom_data":{}}}]' \
+      --expect 'unless data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {NoAI:1b}' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {Health:40.0f}' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] attributes[{id:"minecraft:max_health",base:40.0d}]' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] attributes[{id:"minecraft:scale",base:1.5d}]' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] active_effects[{id:"minecraft:glowing"}]' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] active_effects[{id:"minecraft:speed"}]' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {equipment:{offhand:{id:"minecraft:arrow",count:7}}}' \
+      --expect 'if function reactive_probe:reactive_probe/map/area-2/sleeper.health.rone' \
       --expect 'if score #reactive_probe.drops reactive_probe.state matches 1' \
       --expect 'if entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:emerald"}}]' \
       --expect 'unless entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:bread"}}]'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
-  # the map's two records. Then the second area: raising the alarm re-applies the guard's name,
-  # `silent` and main hand, reveals Mira's name, rewrites the sign and the chest; the dropper,
-  # killed after, drops what the alarm chooses at its death. The smoke server keeps every
-  # chunk loaded; `script::sink_tests` runs each sink in the interpreter with its target's
-  # chunk unloaded, then loaded, and checks the retry writes it.)
+  # the map's two records. Then the second area: a player stand-in takes the chest's apple and
+  # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
+  # guard's name, `silent` and main hand (a `slot=` child in an `{% if %}`), reveals Mira's
+  # name, shows the tally (a number) in a name, the sign and the chest's emerald count, and the
+  # arrows in the sleeper's off hand; the chest's bread goes and the iron goes into its slot,
+  # the apple stays taken and the dirt stays; the sleeper's health, size and glowing follow the
+  # alarm while its AI (woken) and the script's speed stay. The dropper, killed after, drops
+  # what the alarm chooses at its death. The smoke server keeps every chunk loaded;
+  # `script::sink_tests` runs each sink in the interpreter with its target's chunk unloaded,
+  # then loaded, and checks the retry writes it.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,
   # styled text in chat, items, books and names, and bound items (tests/maps/runtime_probe.rml).
   # A bound item with no thrower is kept when claimed; one whose thrower isn't online isn't

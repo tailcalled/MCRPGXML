@@ -44,19 +44,26 @@ component reactive_probe() {
         </area>
         // Values that follow the state without replacing what holds them
         // (docs/SCRIPT.md, "Where reactive `{% if %}` works"): raising the alarm re-applies a
-        // guard's name, data and equipment, reveals a stranger's name, rewrites a sign and a
-        // chest's contents; a drop is chosen when its mob dies.
+        // guard's name, data and equipment, reveals a stranger's name, rewrites a sign (with
+        // a number) and a chest's elements one by one, and the sleeper's settings each on its
+        // own; a drop is chosen when its mob dies.
         <area length={24}>
             <vindicator name={if alarm { "Alert Guard" } else { "Guard" }} ai={false}
                         invulnerable silent={alarm}>
-                <group slot="mainhand">{% if alarm %}<iron_axe/>{% else %}<stick/>{% endif %}</group>
+                {% if alarm %}<iron_axe slot="mainhand"/>{% else %}<stick slot="mainhand"/>{% endif %}
             </vindicator>
             <villager name={<text>{% if revealed %}"Mira"{% else %}"Stranger"{% endif %}</text>}
                       ai={false} invulnerable/>
-            <building sign={<text>{% if alarm %}"Closed"{% else %}"Open"{% endif %}</text>}>
+            <villager name="Tally {tally}" ai={false} invulnerable/>
+            <building sign={<text>{% if alarm %}"Closed {tally}"{% else %}"Open"{% endif %}</text>}>
                 <floor><room/></floor>
             </building>
-            <chest>{% if alarm %}<iron_ingot count={2}/>{% else %}<bread/>{% endif %}</chest>
+            <chest>{% if alarm %}<iron_ingot count={2}/>{% else %}<bread/>{% endif %}<emerald count={tally}/><apple/></chest>
+            <zombie ref="sleeper" name="Sleeper" dormant invulnerable ai={!frozen}
+                    health={if alarm {40} else {20}} scale={if alarm {1.5} else {none}}
+                    effects={if alarm {[effect("glowing")]} else {[]}}>
+                <arrow slot="offhand" count={tally}/>
+            </zombie>
             <pillager name="Dropper" ai={false} on:death={dropped}>
                 {% if alarm %}<drop share="one"><emerald/></drop>{% else %}<drop share="one"><bread/></drop>{% endif %}
             </pillager>
@@ -73,6 +80,8 @@ component reactive_probe() {
     state alarm: bool = false;
     state revealed: bool = false;
     state drops: int = 0;
+    state tally: int = 1;
+    state frozen: bool = false;
 
     // `when` blocks: once the lever was toggled three times (and not again on the fourth), and
     // when the quest starts (quest progress is watched like state).
@@ -94,6 +103,14 @@ component reactive_probe() {
     pub fn raise() {
         alarm = true;
         revealed = true;
+        tally = 7;
+    }
+
+    // A script wakes the sleeper and gives it an effect; raising the alarm later changes its
+    // health, size and effects, but not its AI (only `frozen` does) nor the script's effect.
+    pub fn rouse() {
+        sleeper.wake();
+        sleeper.effect("speed", level: 1);
     }
 
     fn dropped() {

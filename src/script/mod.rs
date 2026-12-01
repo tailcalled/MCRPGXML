@@ -125,6 +125,8 @@ pub struct HandlerInfo {
 pub struct Script {
     pub functions: BTreeMap<ResourceId, Function>,
     pub advancements: BTreeMap<ResourceId, String>,
+    /// Loot tables (JSON): the stacks reactive containers insert ([`sinks`]).
+    pub loot_tables: BTreeMap<ResourceId, String>,
     /// Appended to the map's load function.
     pub load: Function,
     /// Appended to the map's tick function.
@@ -166,6 +168,9 @@ impl Script {
         }
         for (id, a) in &self.advancements {
             pack.add_advancement(id.clone(), a.clone());
+        }
+        for (id, t) in &self.loot_tables {
+            pack.add_loot_table(id.clone(), t.clone());
         }
         pack.function_mut(load).extend(&self.load);
         pack.function_mut(tick).extend(&self.tick);
@@ -357,10 +362,13 @@ pub struct Compiler<'a> {
     pub sink_targets: Vec<sinks::Target>,
     /// Lines `sys/reactive/retry` runs for them (each pending target again).
     pub sink_retry: Vec<String>,
-    /// Entity elements with re-applied values (each new entity of one is written at once).
-    pub reapplied: BTreeSet<Path>,
+    /// Entity elements with re-applied values, each field group's writer (each new entity of
+    /// one is written at once).
+    pub reapplied: BTreeMap<Path, Vec<sinks::EntityGroup>>,
     /// Signs that follow the state, written after realize ([`sinks::sign_functions`]).
     pub signs: Vec<sinks::SignSink>,
+    /// Loot tables reactive containers insert ([`sinks`]).
+    pub loot_tables: BTreeMap<ResourceId, String>,
 }
 
 impl<'a> Compiler<'a> {
@@ -433,8 +441,9 @@ impl<'a> Compiler<'a> {
             bags,
             sink_targets: Vec::new(),
             sink_retry: Vec::new(),
-            reapplied: BTreeSet::new(),
+            reapplied: BTreeMap::new(),
             signs: Vec::new(),
+            loot_tables: BTreeMap::new(),
         }
     }
 
@@ -504,6 +513,7 @@ impl<'a> Compiler<'a> {
         Script {
             functions: self.out,
             advancements: self.advancements,
+            loot_tables: std::mem::take(&mut self.loot_tables),
             load: self.load,
             tick: self.tick,
             place,

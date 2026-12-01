@@ -34,9 +34,10 @@ pub struct Initial {
     refs: BTreeMap<(Path, String), Vec<Path>>,
     /// Each node's owner (the instance whose markup wrote it).
     owners: BTreeMap<Path, Path>,
-    /// Conditions taken as given (one combination of [`Decisions`]): a runtime value or
-    /// `{% if %}` condition equal to one of these is that `bool`, whatever the state says.
-    forced: Vec<(Residual, bool)>,
+    /// Values taken as given (one combination of [`Decisions`]): a runtime value or `{% if %}`
+    /// condition equal to one of these is that `bool`, whatever the state says; a runtime
+    /// number shown is its macro placeholder ([`Decisions::numbers`]).
+    forced: Vec<(Residual, Value)>,
 }
 
 impl Initial {
@@ -172,11 +173,11 @@ impl Initial {
     }
 }
 
-/// `r` with every sub-expression equal to a forced condition replaced by its value.
-fn force(r: &Residual, forced: &[(Residual, bool)]) -> Value {
-    fn go(r: &Residual, forced: &[(Residual, bool)]) -> Residual {
-        if let Some((_, b)) = forced.iter().find(|(c, _)| c == r) {
-            return Residual::Const(Value::Bool(*b));
+/// `r` with every sub-expression equal to a forced value replaced by it.
+fn force(r: &Residual, forced: &[(Residual, Value)]) -> Value {
+    fn go(r: &Residual, forced: &[(Residual, Value)]) -> Residual {
+        if let Some((_, v)) = forced.iter().find(|(c, _)| c == r) {
+            return Residual::Const(v.clone());
         }
         let bx = |x: &Residual| Box::new(go(x, forced));
         match r {
@@ -258,10 +259,20 @@ impl Decision {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Decisions {
     pub list: Vec<Decision>,
+    /// Runtime whole numbers shown as they are (`name="Guard {hp}"`, `count={n}`): in every
+    /// look, number `k` is the macro placeholder [`number_arg`]`(k)`, which the runtime fills
+    /// in (docs/SCRIPT.md, "Numbers in re-applied values"). Not a choice: they don't make looks.
+    pub numbers: Vec<Value>,
 }
 
-/// Why a value can't be split into decisions: it shows a runtime value that isn't a choice
-/// between values known when compiled (a number, a word read from state); the read.
+/// The macro argument runtime number `k` of a place is passed as.
+pub fn number_arg(k: usize) -> String {
+    format!("n{k}")
+}
+
+/// Why a value can't be split into decisions and numbers: it shows a runtime value that is
+/// neither a choice between values known when compiled nor a whole number (a real, a word
+/// read from state); the read.
 #[derive(Clone, PartialEq, Debug)]
 pub struct NotDecided(pub Read);
 
@@ -276,8 +287,21 @@ impl Decisions {
             .fold(1usize, |n, d| n.saturating_mul(d.outcomes()))
     }
 
+    /// Whether it decides nothing and shows no runtime number.
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
+        self.list.is_empty() && self.numbers.is_empty()
+    }
+
+    /// Adds a runtime number shown unless an equal one is there.
+    fn push_number(&mut self, v: Value) {
+        if !self.numbers.contains(&v) {
+            self.numbers.push(v);
+        }
+    }
+
+    /// Which number `v` is, if it is one.
+    pub fn number_of(&self, v: &Value) -> Option<usize> {
+        self.numbers.iter().position(|n| n == v)
     }
 
     /// Adds a decision unless an equal one is there.
@@ -312,15 +336,25 @@ impl Decisions {
             .collect()
     }
 
-    /// The conditions taken as given in combination `combo`.
-    fn forced(&self, combo: usize) -> Vec<(Residual, bool)> {
-        let mut out: Vec<(Residual, bool)> = Vec::new();
+    /// The conditions taken as given in combination `combo`, and the numbers as their
+    /// placeholders.
+    fn forced(&self, combo: usize) -> Vec<(Residual, Value)> {
+        let mut out: Vec<(Residual, Value)> = Vec::new();
         for (d, k) in self.list.iter().zip(self.outcomes_of(combo)) {
             for (j, c) in d.conds.iter().enumerate().take(k + 1) {
                 let r = c.residual();
                 if !out.iter().any(|(x, _)| *x == r) {
-                    out.push((r, j == k));
+                    out.push((r, Value::Bool(j == k)));
                 }
+            }
+        }
+        for (k, n) in self.numbers.iter().enumerate() {
+            let r = n.residual();
+            if !out.iter().any(|(x, _)| *x == r) {
+                out.push((
+                    r,
+                    Value::Text(crate::version::commands::macro_arg(&number_arg(k))),
+                ));
             }
         }
         out
@@ -356,7 +390,8 @@ impl Decisions {
     }
 
     /// A runtime value written into the world: itself, when it is a `bool` (initially), else
-    /// each `if` choice in it. A runtime read left outside every choice can't be decided.
+    /// each `if` choice in it, and each whole number it shows ([`Decisions::numbers`]). Any
+    /// other runtime read left outside every choice (a real, a word) can't be decided.
     pub fn value(&mut self, v: &Value, init: &Initial) -> Result<(), NotDecided> {
         let Value::Runtime(r) = v else {
             return Ok(());
@@ -367,31 +402,53 @@ impl Decisions {
             });
             return Ok(());
         }
-        self.choices(r)
+        self.choices(r, init)
     }
 
-    /// The `if` choices in `r` (outermost first); a read outside them is [`NotDecided`].
-    fn choices(&mut self, r: &Residual) -> Result<(), NotDecided> {
+    /// The `if` choices in `r` (outermost first) and the numbers it shows; any other read
+    /// outside them is [`NotDecided`].
+    fn choices(&mut self, r: &Residual, init: &Initial) -> Result<(), NotDecided> {
         match r {
             Residual::If(c, a, b) => {
                 self.push(Decision {
                     conds: vec![Value::Runtime(Rc::new((**c).clone()))],
                 });
-                self.choices(a)?;
-                self.choices(b)
+                self.choices(a, init)?;
+                self.choices(b, init)
             }
-            Residual::Const(Value::Runtime(x)) => self.choices(x),
+            Residual::Const(Value::Runtime(x)) => self.choices(x, init),
             Residual::Const(_) => Ok(()),
-            Residual::Via { value, .. } => self.choices(value),
-            Residual::Styled(_, a) => self.choices(a),
-            Residual::Binary(_, a, b) | Residual::Hovered(a, b) | Residual::Clicked(_, a, b) => {
-                self.choices(a)?;
-                self.choices(b)
+            Residual::Via { value, .. } => self.choices(value, init),
+            Residual::Styled(_, a) => self.choices(a, init),
+            _ if r.reads().is_empty() => Ok(()),
+            _ => {
+                // A whole number (its initial value says so: state has one), or a `bool`
+                // shown in text: shown as it is, or chosen.
+                let v = Value::Runtime(Rc::new(r.clone()));
+                match init.value(&v) {
+                    Value::Int(_) => {
+                        self.push_number(v);
+                        return Ok(());
+                    }
+                    Value::Bool(_) => {
+                        self.push(Decision { conds: vec![v] });
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+                match r {
+                    Residual::Binary(_, a, b)
+                    | Residual::Hovered(a, b)
+                    | Residual::Clicked(_, a, b) => {
+                        self.choices(a, init)?;
+                        self.choices(b, init)
+                    }
+                    _ => match r.reads().into_iter().next() {
+                        Some(read) => Err(NotDecided(read)),
+                        None => Ok(()),
+                    },
+                }
             }
-            _ => match r.reads().into_iter().next() {
-                Some(read) => Err(NotDecided(read)),
-                None => Ok(()),
-            },
         }
     }
 
