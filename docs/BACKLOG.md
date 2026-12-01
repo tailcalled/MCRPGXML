@@ -244,3 +244,8 @@ it came from. Remove items when they're done (the commit message says so).
   A ring or disc shape (`particles(lamp, "end_rod", ring: 12)`) or a runtime spread would say
   it directly; `particle` itself has no ring shape, so a ring is many commands (a function per
   radius) or a spread with `count: 0` per point.
+
+## Lamplighter example content
+- **A trader beyond Emberwick** (user, 2026-12-01): every trader is in Emberwick, so emeralds
+  found later can only be spent by walking back; add one further along (e.g. at the Underdelve's
+  exit or in Gull's Tooth).
