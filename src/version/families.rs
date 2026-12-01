@@ -198,6 +198,57 @@ pub fn dressed_of(id: &str) -> Option<String> {
     block(mapped.to_string())
 }
 
+/// The odd blocks mixed into a wall of a masonry block, with their weights: the cracked,
+/// mossy and carved variants of its family, or a stone of a near colour among rubble
+/// (`stone_bricks` -> cracked, mossy, chiselled stone bricks). Empty for blocks that have
+/// none (wood, `bricks`...), so mixing never changes them. Full blocks only.
+pub fn masonry_mix(id: &str) -> &'static [(&'static str, u32)] {
+    match base(id) {
+        "cobblestone" => &[("mossy_cobblestone", 3), ("andesite", 1), ("stone", 1)],
+        "mossy_cobblestone" => &[("cobblestone", 3), ("andesite", 1)],
+        "stone" => &[("cobblestone", 2), ("andesite", 2)],
+        "stone_bricks" => &[
+            ("cracked_stone_bricks", 4),
+            ("mossy_stone_bricks", 2),
+            ("chiseled_stone_bricks", 1),
+        ],
+        "mossy_stone_bricks" => &[("stone_bricks", 3), ("cracked_stone_bricks", 1)],
+        "cobbled_deepslate" => &[("deepslate", 2), ("tuff", 1)],
+        "deepslate_bricks" => &[
+            ("cracked_deepslate_bricks", 4),
+            ("deepslate_tiles", 1),
+            ("polished_deepslate", 1),
+        ],
+        "deepslate_tiles" => &[("cracked_deepslate_tiles", 4), ("deepslate_bricks", 1)],
+        "polished_blackstone_bricks" => &[
+            ("cracked_polished_blackstone_bricks", 4),
+            ("chiseled_polished_blackstone", 1),
+        ],
+        "blackstone" => &[("polished_blackstone", 1), ("basalt", 1)],
+        "sandstone" => &[
+            ("cut_sandstone", 2),
+            ("smooth_sandstone", 1),
+            ("chiseled_sandstone", 1),
+        ],
+        "red_sandstone" => &[
+            ("cut_red_sandstone", 2),
+            ("smooth_red_sandstone", 1),
+            ("chiseled_red_sandstone", 1),
+        ],
+        "tuff_bricks" => &[
+            ("chiseled_tuff_bricks", 2),
+            ("polished_tuff", 1),
+            ("tuff", 1),
+        ],
+        "tuff" => &[("tuff_bricks", 1), ("andesite", 1)],
+        "mud_bricks" => &[("packed_mud", 1)],
+        "nether_bricks" => &[("cracked_nether_bricks", 3), ("chiseled_nether_bricks", 1)],
+        "end_stone_bricks" => &[("end_stone", 1)],
+        "andesite" => &[("stone", 1), ("cobblestone", 1)],
+        _ => &[],
+    }
+}
+
 /// The cracked variant (`stone_bricks` -> `cracked_stone_bricks`, `deepslate_tiles` ->
 /// `cracked_deepslate_tiles`).
 pub fn cracked_of(id: &str) -> Option<String> {
@@ -353,6 +404,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every block a masonry mix names is a real block, and a mix never changes a family
+    /// it doesn't know.
+    #[test]
+    fn masonry_mixes_are_blocks() {
+        let known = [
+            "cobblestone",
+            "mossy_cobblestone",
+            "stone",
+            "stone_bricks",
+            "mossy_stone_bricks",
+            "cobbled_deepslate",
+            "deepslate_bricks",
+            "deepslate_tiles",
+            "polished_blackstone_bricks",
+            "blackstone",
+            "sandstone",
+            "red_sandstone",
+            "tuff_bricks",
+            "tuff",
+            "mud_bricks",
+            "nether_bricks",
+            "end_stone_bricks",
+            "andesite",
+        ];
+        for k in known {
+            assert!(!masonry_mix(k).is_empty(), "{k}");
+            for (v, w) in masonry_mix(k) {
+                assert!(RegistryKind::Block.contains(v), "{k}: {v}");
+                assert!(*w > 0);
+            }
+        }
+        assert!(masonry_mix("oak_planks").is_empty());
+        assert!(masonry_mix("bricks").is_empty());
     }
 
     #[test]

@@ -56,9 +56,15 @@ stack `height` tall on the ridge), `woodshed(at = "side_wall", depth)` (a lean-t
 a side wall, open at the end towards the building's front, a woodpile at the closed end, its
 wall claimed so it gets no windows), `gallery(at = "floor_edge", width)` (a balcony round a
 floor, `width` deep with a rail at its edge), `balcony(at = "door", width, depth)` (outside an
-upper floor's door: `<floor>...<balcony/></floor>`). The templates include them with v1's odds; houses,
+upper floor's door: `<floor>...<balcony/></floor>`), `dormer(at = "slope", count, odds)`
+(small gabled windows standing out of a gable or steep roof's slope, their fronts in the wall's
+plane and their windows on the wall's top, `count` per slope spaced evenly; each takes the roof
+blocks it stands in and opens the roof behind its window into the attic), `pentice(at =
+"upper_wall", depth)` (a narrow pent roof along each upper floor's walls at its floor line, on
+brackets, sheltering the windows below). The templates include them with v1's odds; houses,
 farmhouses, cottages, smithies and taverns mostly put their chimney at a gable, the tavern
-(60%) and the house (30%) get a balcony.
+(60%) and the house (30%) get a balcony; farmhouses always get a dormer, houses 40%, taverns
+half the time two dormers and half the time a pentice.
 
 Sizes and roofs default to small shuffle bags (`size: Size = 8x7 | 9x7 | ...`), so a row of
 cottages varies.
@@ -126,7 +132,8 @@ door), and the looks the shell generator reads (with the inherited `lintel`, bel
 timber framing, picked per building as in v1; `plain`, `timber`, `stone` (stone to the corners
 and beams: long-and-short quoins at the corners and a string course at every floor line and
 under the eaves, of a dressed partner of `palette.stone`: cobblestone gets stone bricks, stone
-bricks polished andesite, sandstone cut sandstone...), `stone_base`) and `windows` (`plain`; `arched`: tall lancets under a pointed head,
+bricks polished andesite, sandstone cut sandstone...), `stone_base`; every stone wall gets the
+odd block of its family mixed in, see "The shell") and `windows` (`plain`; `arched`: tall lancets under a pointed head,
 evenly spaced; `slit`: few and narrow). `<roof>`: `kind` (`gable`, `steep`, `hip`, `shed`,
 `flat` with a parapet, `cone` (a spire on a square body), `open`), `overhang` (0 to 2).
 `<floor>`: `below`, `open_sides` (posts and a rail instead of walls), `stairs` (how the floor
@@ -210,7 +217,9 @@ shell.mark("ridge") }`; with the `??` operator (optional values, in progress) th
 | `front_wall`, `back_wall`, `left_wall`, `right_wall` | each free wall run, from its left end seen from outside | the wall's length x 1; up to the eaves |
 | `side_wall` | one of the free side walls, picked per building | as above |
 | `eaves` | under the eaves on the sides the roof comes down to | the wall's length x 1; 1 |
-| `ridge` | a cell on top of the roof along its ridge, away from the ends | 1 x 1; the roof's height |
+| `slope` | a gable or steep roof's slope over a wall it comes down to: (0, 0, 1) is the roof's block over the wall's left end, (0, 0, 0) the cell outside it (dormers) | the wall's length x the cells in to the ridge; the ridge's height above (`height / size.d` is the pitch) |
+| `upper_wall` | each free wall run of each floor above the ground, from its left end, at that floor's level (a pentice) | the wall's length x 1; the story |
+| `ridge` | a cell on top of the roof along its ridge, away from the ends; on a cone or spire (no ridge, only a point) a cell half way down its back slope, just over the roof round it, so a chimney there clears the slope instead of standing on the tip like a pole | 1 x 1; the roof's height |
 | `gable` | outside one gable end (of a gable or steep roof) where a chimney stack fits: off the middle (the gable window), no door on or beside it, clear past the verge; the end a `side_wall` didn't take. None where none fits | 1 x the verge's depth plus one (at least 2); two over the ridge |
 | `floor_edge` | each floor's outline, from the body's corner | the body (`round` for a round one); the story |
 
@@ -266,12 +275,25 @@ A `<building>` is measured whole, since its parts depend on each other:
    the side), and where the flight turns a corner, a **landing** (a full block level with the
    step before) instead of a turning step, so no step needs a jump; at most 3 landings (6 in a
    round tower), else a ladder on an outer wall. **Round towers** (`stairs="spiral"` or
-   `"auto"`) wind a **spiral round a newel** post in the middle instead (`StairKind::Spiral`,
-   `Plan::newel`: one cell, or two by two on an even width): steps along the sides of the ring
-   round it and landings at its corners, so every step is still entered from its front; it
-   winds over itself with exactly three blocks of headroom, its steps resting on the newel and
-   each other, and each floor's spiral goes on from the landing below. Where a floor's rooms
-   split the middle, the flight along the walls (or a ladder) as before. The floor above is open where people's
+   `"auto"`) wind a **spiral round a newel** post instead (`StairKind::Spiral`, `Stair::newel`:
+   the middle, `Plan::newel`, one cell or two by two on an even width): steps along the sides
+   of the ring round it and landings at its corners, so every step is still entered from its
+   front; it winds over itself with exactly three blocks of headroom, its steps resting on the
+   newel and each other, and each floor's spiral goes on from the landing below. **Floors split
+   into rooms across the middle** (the lighthouse's) keep the spiral: the floors are split round
+   the newel's ring (no cut through it, no door opening into it or right beside it), the newel
+   moved off the middle as little as that takes, preferring the cuts the rooms' weights ask for
+   and the rooms with the least furniture (`split_floors`); only when no such split works (or
+   the furniture then doesn't fit and the building is laid out again with ladders) a flight or
+   a ladder as before. **Railings** (`Stair::rail`, `rails`): on the floor above each spiral,
+   wherever a cell people stand on (the floor, the newel's top, the next spiral's first step)
+   is beside a cell of the well open two or more blocks down, a fence (`palette.post`): in the
+   open cell itself where the climber below has headroom under it, else on the floor beside it
+   (never the landing, a door's inside or the next flight); fences that would shut the landing
+   off from the floor's doors are left out. Where the spiral starts is chosen so its wells leave
+   the fewest cells the railing can't close (the spirals above simulated from each start). A
+   floor with a spiral going on up is open only where it steps one block down onto the steps
+   below. The floor above is open where people's
    heads would reach it: two free blocks over every step and landing, and a third over the
    cell you step up from (stepping up lifts the head before the feet move on; user play-test:
    flights blocked by the floor above). Flights prefer outer walls, the back, few landings, and rooms with
@@ -361,7 +383,14 @@ above the main roof), then the attachments where the shell left nothing, and fin
 corner shapes and fence/pane/wall joins as the game would compute them (`Blocks::finish`; it
 doesn't on load). Weathering (`Style::weather`): `moss` swaps in mossy variants, `wear` cracked
 ones and, past 0.5, breaks blocks away (holes in roofs and walls), more where walls meet the
-ground. Each step has its own rng fork keyed by the building's path.
+ground. **Masonry mix** (`Style::mixed`, the inherited `stone_mix: real = 0.12`): however new
+the place, that share of a masonry wall's blocks (foundations, stone walls, quoins, cellars,
+`box.fill`/`box.wall`) is an odd block of its family (`families::masonry_mix`: stone bricks get
+cracked, mossy and chiselled stone bricks; cobblestone mossy cobblestone, andesite and stone;
+sandstone cut, smooth and chiselled; deepslate bricks cracked bricks, tiles and polished
+deepslate...), so a stone wall isn't one flat texture; `stone_mix: 0` turns it off (wood and
+`bricks` have no family and never change). Each step has its own rng fork keyed by the
+building's path.
 
 ## The `Box` building helpers
 
@@ -397,8 +426,9 @@ stand-in, to see foundations and steps on slopes. `examples/village/map.rml` sho
 on its own. v1 and v2 side by side: `out/structures-v2/`; v2 and v2.1: `out/structures-v2.1/`;
 v3 (attachments asking for marks, stairs, the chapel's tower, the cart, side paths, gnarled
 trees): `out/structures-v3/`; v4 (no lintels, chapel roofs, a ridge chimney through the roof,
-spiral stairs in round towers, gnarled trees): `out/structures-v4/`
-(their READMEs say what to look at).
+spiral stairs in round towers, gnarled trees): `out/structures-v4/`; v5 (spiral railings,
+the lighthouse's spirals, cone chimneys, dormers, masonry mix, pentices, render colours):
+`out/structures-v5/` (their READMEs say what to look at).
 
 ## Tests
 
@@ -427,7 +457,11 @@ spiral stairs in round towers, gnarled trees): `out/structures-v4/`
   with a roof of its own material, every column under each body's roof is roof from its
   underside up (every example building, and a sweep of every roof kind over even and odd
   sizes, 4, 5 and 7 block stories, every overhang, wings and a round tower). Round towers of
-  radius 3 to 6 climb by spirals round a newel, each going on from the landing below.
+  radius 3 to 6 climb by spirals round a newel, each going on from the landing below; towers
+  of radius 5 and 6 whose upper floors are split in two across the middle (the lighthouse's)
+  too, round one newel on every floor. **No well is open beside a floor**: on the floor above
+  every spiral, no cell round the newel open two blocks down is beside a cell someone stands
+  on (railings).
 - `tests/build_examples.rs`: the village example builds byte-identically with every building
   drawn and no warnings; the lamplighter map builds with its buildings.
 
@@ -436,10 +470,14 @@ spiral stairs in round towers, gnarled trees): `out/structures-v4/`
 - Shapes are boxes joined at walls (a body and its wings); rooms are rectangles from straight
   cuts; round towers' rooms are cut from their square. Wings don't attach to wings.
 - Stairs are one flight per floor along one room's walls, with landings at the turns; no
-  switchbacks or railings round the holes (nor round a spiral's stairwell). A round tower's
-  floor split into rooms across its middle falls back to a flight along the walls, which in a
-  small tower is often a ladder.
-- The attic is one rectangle with headroom (gable and steep roofs only); no dormers.
+  switchbacks or railings round a flight's hole (a spiral's well has one). The climb side of a
+  spiral is open to the room below (at most a story's drop). A round tower too small for its
+  split floors and a spiral (radius 4 and less with two rooms a floor) climbs by ladders.
+- The attic is one rectangle with headroom (gable and steep roofs only). Dormers are one size
+  (three wide, the window on the wall's top) and don't make the attic any roomier.
+- A true jetty (an upper floor standing a block out over the one below) would be a shell look,
+  not an attachment (attachments never move the shell's walls); `upper_wall` serves the
+  pentice and anything else that runs along an upper floor.
 - `slit` and `arched` windows are drawn by the shell; shutters, a porch or a hanging sign are
   still to be written as attachments.
 - Steps at doors run straight out into the apron; on very steep fronts the last step may stop
@@ -460,8 +498,16 @@ spiral stairs in round towers, gnarled trees): `out/structures-v4/`
    lays on its outline?
 2. **Placeholders that are near-misses of names in the prelude** (`hall` vs `hill`) are errors,
    now that the landforms are native and visible everywhere: the lamplighter's `hall` had to be
-   defined. Should near-miss suggestions only be warnings for names that are placeholders
-   elsewhere?
-3. **Attachment marks on upper floors' walls**: wall runs are ground-floor marks of each body.
-   A balcony on one upper wall now stands at that floor's `door` (the floor gets one); a whole
-   wall run per floor (a jetty, a long gallery on one side) still has no mark.
+   defined. Proposal (structures v5, not implemented): decide typo vs new name by **how the tag
+   is used**, not by spelling alone. An unknown tag within the typo distance of a known
+   component is an error only if everything written on it fits that component (each attribute
+   is one of its params, its children fit its slots); otherwise (`<hall size={21x15}
+   pillars={2x3}>`: `hill` has no `pillars`) it is a placeholder warning that keeps the "did
+   you mean `<hill>`?" note. A bare `<hal/>` stays an error. This keeps catching real typos
+   (`<hil rise={10}/>`), needs no list of exceptions, and treats user components and natives
+   alike. (Alternatives: only warn for near-misses of natives, which loses `<chset/>`-style
+   typo errors; or no near-miss errors for names of four letters or fewer, which is arbitrary.)
+3. **A true jetty**: `upper_wall` marks each upper floor's wall runs (the std `pentice` uses
+   them), but an upper floor that oversails the one below needs the shell to draw its walls a
+   block out: a `<floor jetty>` look (which sides; brackets under it) rather than an
+   attachment. Wanted?

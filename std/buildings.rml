@@ -140,6 +140,83 @@ component woodshed(at: text = "side_wall", depth: int = 3) -> Prop {
     }
 }
 
+// Dormers: small gabled windows standing out of a pitched roof (`at="slope"`: a gable or
+// steep roof's side over a wall), their fronts in the wall's plane, `count` along each slope
+// (on `odds` of the slopes), spaced evenly and clear of the roof's ends. A dormer takes the
+// roof's blocks it stands in (the roof gives way to an attachment over the walls) and opens
+// the roof behind its window into the attic.
+component dormer(at: text = "slope", count: int = 1, odds: real = 1.0) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        for s in shell.marks(at) {
+            let b = box.at(s);
+            // The slope climbs `pitch` blocks per cell in: 1 (gable) or 2 (steep).
+            let pitch = if b.size.d > 0 { b.height / b.size.d } else { 0 };
+            let n = if count < 1 { 1 } else { count };
+            if pitch > 0 && b.height >= 3 && b.size.w >= 7 && chance(odds) {
+                for k in 0..n {
+                    // Each one three wide, centred on `x`, its window standing on the wall's
+                    // top (at the attic's floor), its ridge two above the roof at the wall.
+                    let x = clamp(b.size.w * (2 * k + 1) / (2 * n), 3, b.size.w - 4);
+                    for dx in -2..3 {
+                        let off = if dx < 0 { -dx } else { dx };
+                        let top = 2 - off;
+                        for z in 0..8 {
+                            // The main roof's height `z` cells in from the wall's face; the
+                            // dormer runs in until it meets it.
+                            let main = pitch * (z - 1);
+                            if main >= top {
+                            } else if dx == 0 {
+                                b.set(x, top, z, slab(palette.roof));
+                                if z == 1 {
+                                    b.set(x, 0, z, palette.glass);
+                                    b.set(x, 1, z, palette.wall);
+                                } else if z > 1 {
+                                    // Open into the attic behind the window.
+                                    for y in main - pitch + 1..top {
+                                        b.set(x, y, z, "air");
+                                    }
+                                }
+                            } else if top >= 0 {
+                                b.set(x + dx, top, z, palette.roof,
+                                      facing: if dx < 0 { "east" } else { "west" });
+                                if off == 1 && z > 0 {
+                                    // The cheeks, from the roof up to the dormer's.
+                                    for y in (if main < 0 { 0 } else { main })..top {
+                                        b.set(x + dx, y, z, palette.wall);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn clamp(v: int, lo: int, hi: int) -> int {
+        return if v < lo { lo } else if v > hi { hi } else { v };
+    }
+}
+
+// A pentice: a narrow pent roof along an upper floor's walls (`at="upper_wall"`, each wall
+// run of each floor above the ground), `depth` blocks out at its floor line, sheltering the
+// windows and doors below, on brackets at its ends.
+component pentice(at: text = "upper_wall", depth: int = 1) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        for w in shell.marks(at) {
+            let b = box.at(w);
+            for x in 1..b.size.w - 1 {
+                for k in 0..depth {
+                    b.set(x, -1 - k, -k, palette.roof, facing: "south");
+                }
+            }
+            for x in [1, b.size.w - 2] {
+                b.set(x, -2, 0, stairs(palette.frame, top: true), facing: "south");
+            }
+        }
+    }
+}
+
 // A balcony outside an upper floor's door, `width` blocks along the wall and `depth` out, a
 // rail round it and brackets under it. Put it in the floor: `<floor><bedroom door="street"/>
 // <balcony/></floor>`; that floor gets an outside door (the one its rooms ask for, else one
@@ -231,6 +308,7 @@ component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size
         <window_sill/>
         <door_hood/>
         {% if chimney %}<chimney at={"gable" | "gable" | "ridge"}/>{% endif %}
+        {% if chance(0.4) %}<dormer/>{% endif %}
     </building>
 }
 
@@ -253,6 +331,7 @@ component farmhouse(size: Size = 11x8 | 12x8 | 11x9, children: [Prop | Entity] =
         <window_sill/>
         <door_hood/>
         <chimney/>
+        <dormer/>
         {% if chance(0.5) %}<woodshed/>{% endif %}
     </building>
 }
@@ -324,6 +403,8 @@ component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 
         <window_sill/>
         <door_hood/>
         <chimney/>
+        {% if chance(0.5) %}<pentice/>{% endif %}
+        {% if chance(0.5) %}<dormer count={2}/>{% endif %}
     </building>
 }
 

@@ -1098,14 +1098,17 @@ impl<'a> Expander<'a> {
             Some(Value::Int(n)) => f64::from(n),
             _ => 0.0,
         };
-        let style = structure::Style::from_lookup(
-            |n| match get(n)? {
-                Value::Id { id, .. } | Value::Text(id) => Some(id),
-                _ => None,
-            },
-            real("wear"),
-            real("moss"),
-        );
+        let style = structure::Style {
+            mix: real("stone_mix").clamp(0.0, 1.0),
+            ..structure::Style::from_lookup(
+                |n| match get(n)? {
+                    Value::Id { id, .. } | Value::Text(id) => Some(id),
+                    _ => None,
+                },
+                real("wear"),
+                real("moss"),
+            )
+        };
         let key = self
             .bags
             .root()

@@ -100,6 +100,10 @@ inherit property cave: Cave = Cave.natural;
 // Buildings: a lintel over each outside door (a beam of `palette.frame`, or the dressed stone
 // of a stone wall), for styles that want one (docs/STRUCTURES.md).
 inherit property lintel: bool = false;
+// Masonry: the share of a stone wall's blocks that are an odd one of its family (cracked,
+// mossy, carved; `stone_bricks` gets cracked, mossy and chiselled stone bricks), even on a new
+// building; 0 for walls of one block (docs/STRUCTURES.md).
+inherit property stone_mix: real = 0.12;
 inherit property palette.wall: Block = "oak_planks";
 inherit property palette.roof: Block = "oak_stairs";
 inherit property palette.post: Block = "oak_fence";
@@ -134,8 +138,8 @@ native component spawn() -> Prop;
 // (one that fits the rooms if left out); `story` the floor-to-floor height; `sign` text by
 // the door. Attachments are components whose build takes the shell (`fn build(box: Box,
 // shell: Shell)`) and asks it for its marks (`window`, `door`, `front_wall`, `back_wall`,
-// `left_wall`, `right_wall`, `side_wall`, `eaves`, `ridge`, `gable`, `floor_edge`); a block `at` a
-// mark goes at one of them.
+// `left_wall`, `right_wall`, `side_wall`, `eaves`, `slope`, `ridge`, `gable`, `floor_edge`,
+// `upper_wall`); a block `at` a mark goes at one of them.
 native component building(size: Size? = none, radius: int? = none, shape: Outline = Outline.rect,
                           story: int = 4, stairs: Stairs = Stairs.auto,
                           walls: Walls = Walls.auto, windows: Windows = Windows.plain,
@@ -355,7 +359,8 @@ native fn Shell.mark(name: text) -> Mark?;
 native fn Shell.claim(mark: Mark?, from: int, to: int, height: int = 99);
 native fn Box.at(mark: Mark?) -> Box;
 // A mark: `size.w` along it (a wall's length; 1 for a window or a door), `size.d` across it
-// (a floor edge: the building's depth), `height` up to the eaves above it, `round` for a
+// (a floor edge: the building's depth; a roof's `slope`: the cells in to the ridge, which is
+// `height` higher), `height` up to the eaves above it, `round` for a
 // round building's floor edge; its `floor` (0 the ground floor), the `side` of the building
 // it is on (front, back, left, right; top for the ridge), `toward_front` (1 or -1: which way
 // along it, in x, the building's front is; 0 on the front or back wall), and whether a mark

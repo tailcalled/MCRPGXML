@@ -161,6 +161,13 @@ pub struct Stair {
     pub landing: (i32, i32),
     /// A ladder's wall side (it hangs on the wall that way).
     pub wall: Dir,
+    /// A spiral's newel post: the cells it winds round (the middle of the body, or as near
+    /// it as its ring fits in one room on every floor).
+    pub newel: Option<Rect>,
+    /// The railing round the stairwell on the floor above (`from + 1`): fence cells at its
+    /// stand level, so nobody walks off its floor into the open well (layout decides them,
+    /// `layout::building::rails`).
+    pub rail: Vec<(i32, i32)>,
 }
 
 impl Stair {
@@ -334,7 +341,7 @@ impl Plan {
     }
 
     /// The cells in the middle of the body a spiral stair winds round (one, or two by two
-    /// when the body's width is even).
+    /// when the body's width is even): where a spiral's newel goes when its ring fits there.
     pub fn newel(&self) -> Rect {
         let b = self.body;
         let (cx, cz) = (b.x0 + (b.w() - 1) / 2, b.z0 + (b.d() - 1) / 2);
@@ -438,6 +445,12 @@ impl Plan {
             s.landing = c(s.landing);
             for st in &mut s.steps {
                 *st = c(*st);
+            }
+            for r in &mut s.rail {
+                *r = c(*r);
+            }
+            if let Some(n) = &mut s.newel {
+                *n = n.shift(dx, dz);
             }
         }
         for w in &mut self.windows {
