@@ -1134,16 +1134,23 @@ impl<'t, 'd> Parser<'t, 'd> {
         }
     }
 
-    /// `when value { body }` (at `when`).
+    /// `when value { body }` or `when value changes { body }` (at `when`).
     fn when_decl(&mut self) -> PResult<WhenDecl> {
         let start = self.span();
         let kw = self.bump().span;
         let cond = self.expr()?;
+        // `changes` is a word only here, after the value (not a keyword).
+        let changes = if self.at_word("changes") {
+            Some(self.bump().span)
+        } else {
+            None
+        };
         let body = self.block("the `when` body")?;
         Ok(WhenDecl {
             id: self.id(),
             static_kw: None,
             cond,
+            changes,
             kw,
             span: start.to(body.span),
             body,

@@ -158,7 +158,16 @@ where this file and the design disagree, the design wins and this file lists the
   item's id hashes their values with its params (SCRIPT.md, "Using items").
 - **`when` blocks** (`when value { }`, LANGUAGE.md §9): `value` is checked as a condition (a
   `bool`, or a `bool?` read counting none as false), the block like a handler in which `player`
-  may be none. Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`
+  may be none. In `when value changes { }` the value is anything kept in a score: an `int`,
+  `real`, `bool` or enum (an error otherwise: "`when ... changes` watches a number, a true/false
+  or an enum value, found `text`"); both are reactive values (sources, below).
+- **What a `when` block reaches** (`FileTables::box_writes`, `member_calls`;
+  `Checked::when_writes_box`, `box_kept_reads`): each `box.set`/`fill`/`clear` on the build's
+  box is noted with the member it is in (a function, a `when` block by its number), and so is
+  every call from a member to a component's function. A `when` block writes the box when it or
+  a function it reaches does. The build stage reads a build's runtime number at its initial
+  value only if a `when ... changes` block writing the box watches it (SCRIPT.md, "What a build
+  may read"). Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`
   and `on`).
 - **`error` / `warning`** (prelude `native fn error(message: text, at: Any = none, notes: [text]
   = [])`): `Any`, only in the prelude, takes any value. They run in expansion (EXPANSION.md,

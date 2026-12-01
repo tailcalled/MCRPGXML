@@ -76,11 +76,16 @@ member    = "pub"? "static"? "state" word ":" type "=" expr ";"  // `pub`: reada
           | "pub"? "static"? "let" word ":" type "=" expr ";"    // a read-only value, computed when read
           | "pub"? "static"? policy? "fn" word params ("->" type)? block
           | "static"? policy? "on" word params? block
-          | "static"? "when" expr block                  // runs each time expr turns true
-          | "for" word "in" expr "{" ("when" expr block)* "}"   // one set of `when`s per element
+          | "static"? when                               // a `when` block
+          | "for" word "in" expr "{" when* "}"           // one set of `when`s per element
           | "bubble" word ";"
 policy    = "exclusive" | "queued" | "restarting"        // how overlapping calls behave
+when      = "when" expr "changes"? block                // each time expr turns true / changes
 ```
+
+`changes` is not a keyword: it means "on every change" only right after a `when` value, before
+the block (`when level changes { }`); anywhere else it is an ordinary name (`when changes { }`
+watches a value named `changes`).
 
 `let` and `for` are statements too; inside a block they never end it (error recovery treats
 only the unambiguous member starts as the end of a block missing its `}`: `state x:`, `fn f(`,

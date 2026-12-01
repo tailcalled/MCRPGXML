@@ -442,7 +442,7 @@ impl<'a> Expander<'a> {
                 ),
             )
             .note("a build's random draws are made when the map is compiled; `chance(...)` and `a~b` in a `build` need arguments known then (params, properties, `let`s, true/false state)")
-            .note("use an enum for a few states, or update the blocks with `box.set` from a handler"),
+            .note("use an enum for a few states, or keep the blocks up to date with `box.set` in a `when <value> changes` block"),
         );
         Val::V(Value::Unknown(String::new()))
     }

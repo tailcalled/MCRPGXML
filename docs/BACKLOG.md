@@ -181,8 +181,13 @@ it came from. Remove items when they're done (the commit message says so).
     handler. Done (2026-12-01; docs/SCRIPT.md "Reactive blocks", "What a build may read"): a
     build using a runtime value it can't vary on (a number, a bool derived from one) is an
     error, as are `chance`/`a~b` with runtime arguments in a build; enum reads make one variant
-    per value; the draw check; the error suppressed for a component whose runtime code writes
-    its box (`Checked::writes_box_at_runtime`).
+    per value; the draw check. Tightened (user, 2026-12-01; docs/SCRIPT.md "What a build may
+    read", "`when` blocks"): the error is suppressed only for a read a `when <value> changes`
+    block writing the box watches (`Checked::box_kept_reads`), no longer for any handler
+    writing the box.
+  - **`when ... changes` in a `for` member** compiles (one block per element) but has no
+    initial value (expansion doesn't evaluate `for`-member values), so it starts from the value
+    at the first load, and it doesn't keep a build's reads. Revisit if a list of builds needs it.
   - **Attachments in a reactive state**: an attachment's build is rerun by layout against its
     building's shell in the initial state only (`build::attachment_builder`), so a true/false or
     enum read there keeps its initial value without a warning. Needs a decision whether

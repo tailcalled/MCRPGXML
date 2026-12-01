@@ -27,7 +27,7 @@ leads back to its source element, and the same sources always give the same name
 | Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
-| `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise`; the last value `#<instance path>.when` in `<ns>.state`; in a `for` member, per element `when-2.e1.check`, `.rise`, `#<instance>.when-2.e1` (numbered by position in the list) | `tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check` |
+| `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise` (a `when ... changes` has no `.rise`); the last value `#<instance path>.when` in `<ns>.state` (for `changes`, the value itself); in a `for` member, per element `when-2.e1.check`, `.rise`, `#<instance>.when-2.e1` (numbered by position in the list) | `tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check` |
 | Quests (std code) | the quest's and steps' functions like any component's: `<quest path>/start`, `/advance`, `/complete`, `/next_step`...; `<step path>/begin`, `/finish` | `tiny_hollow:tiny_hollow/map/first_light/advance` |
 | Joining (`on join`) | `<ns>:sys/join/first` (from `player/place`), `sys/join/again`; objective `<ns>.left` (`leave_game`) | |
 | Using items | advancement and function `<ns>:item/<item component>` (`-2`, `-3`... for further distinct instances); `sys/items/restore`, `sys/items/restore_player`; `use:"<id>"` in the stacks' `custom_data` | `tiny_hollow:item/quest_journal` |
@@ -440,11 +440,21 @@ a few known values:
   recursion and state make them unsound), a function without an initial value. The error names
   what it reads and says "use an enum for a few states, or update the blocks with `box.set` from
   a handler" (no int variants: user). A runtime number the build gets but never uses is fine.
-  **Not for a component whose runtime code writes its box** (`box.set`, `box.fill` or
-  `box.clear` in a handler, function or `when` block; `Checked::writes_box_at_runtime`): its
-  build reads every runtime value at its initial value, draws that look, and the handler keeps
-  the blocks up to date ("`box` at runtime" below). A value with no initial value (a function
-  call) is still the error.
+  **Not for a value a `when <value> changes` block writing the box watches** (user,
+  2026-12-01): if the component has a `when ... changes` block that writes its box (`box.set`,
+  `box.fill` or `box.clear`, in the block or in a function it calls, through any depth:
+  `Checked::when_writes_box`), each runtime read of that block's value is **kept** by the
+  component (`Checked::box_kept_reads`), and the build reads a kept read at its initial value,
+  draws that look, and the block keeps the blocks up to date ("`box` at runtime" below). The
+  match is by source: the build's `0..height` reads the state the param `height` is bound to,
+  and so does `when height changes`. A read no such block watches is still the error, even if
+  a handler or function writes the box (it was enough before), and so is a `when` turning true
+  (`when height > 3 { ... }`), a `static when`, and a `when` in a `for` member. A value with no
+  initial value (a function call) is still the error. **A param passed through**: the component
+  that builds watches its own param (`when height changes`), which is reactive when the
+  argument it was given is (`<column height={toggles + 1}/>`; a wrapper passing its own param
+  on, `<column height={h}/>`, works the same: expansion resolves `h` to what the wrapper was
+  given). The wrapper needs no `when` of its own.
 - **`chance(...)` and `a~b` with a runtime argument** are errors in a build (in markup they are
   a compile-time draw compared at runtime, "Reactive sources"; a build's blocks can't follow
   that).
@@ -529,11 +539,16 @@ component bridge(length: int = 1) -> Prop {
 
 Cost: nothing per tick; a write costs its coordinate arithmetic and about ten commands (the
 queue and the macro); a waiting write, one `if loaded` per second until its chunk loads.
-Tests: `script::box_tests` (a handler extending a bridge by a runtime number, turned builds
-writing the cells and turned states realize drew, a write waiting for its chunk and keeping its
-order, the build-read error suppressed only with a writer, the errors) and the reactive probe's
-gate (`reactive_tests::reactive_probe_runs_like_the_smoke_test_expects`, and the smoke test's
-`{pos:probe_gate}`).
+A build that reads a runtime number keeps its blocks following it from a `when <value>
+changes` block ("What a build may read"): the bridge's `when length changes` lays the planks
+past what it has built.
+
+Tests: `script::box_tests` (a bridge's `when length changes` extending it by a runtime number,
+turned builds writing the cells and turned states realize drew, a write waiting for its chunk
+and keeping its order, the build-read error suppressed only by a `when ... changes` on that
+value writing the box, directly or through a function, the errors) and the reactive probe's
+gate and column (`reactive_tests::reactive_probe_runs_like_the_smoke_test_expects`, and the
+smoke test's `{pos:probe_gate}`, `{pos:probe_column}`).
 
 ## Where reactive `{% if %}` works
 
@@ -1540,6 +1555,34 @@ run it again. A check called from an assignment runs inline, as whoever assigned
 optional in the block regardless. Cost: nothing per tick; per assignment to what it reads, the
 check (one condition) and a call; per inventory change, the checks reading inventories.
 
+**`when value changes { ... }`** (user, 2026-12-01; LANGUAGE.md decision log) runs its block
+each time the value changes at all, not only when it turns true. The value is anything kept in
+a score (an `int`, a `real` in hundredths, a `bool` as 0/1, an enum as its variant index; the
+checker rejects others), watched the same way. Its check computes the value and compares it
+with the remembered one (`#<instance>.when` holds the value itself): equal, it returns; else it
+remembers the new value and starts the block (no `.rise`). So an assignment that leaves the
+value as it was, or one to something it doesn't read, runs nothing, and one change runs the
+block once however many times the value reads what changed. **On load** the remembered value
+is set, only if unset, to the value's **initial** value (the residual evaluated against the
+initial state, `reactive::Initial`), then the check runs: the block runs on the first load
+only if the value already differs from what the initial world shows (a world whose state was
+changed before the pack first loaded). A value with no initial value (a function call, an
+entity's `health` written as a non-constant, a `when` in a `for` member, which expansion
+doesn't evaluate) starts from what it is at the first load, so it doesn't run then. `/reload`
+keeps the remembered value. `static when ... changes` is one check for the type, like `static
+when`. `player` is optional in the block.
+
+```
+component column(height: int = 1) -> Prop {
+    state shown: int = height;
+    fn build(box: Box) { for y in 0..height { box.set(0, y, 0, "gold_block"); } }
+    when height changes {
+        while shown < height { box.set(0, shown, 0, "gold_block"); shown += 1; }
+        while shown > height { shown -= 1; box.clear(0, shown, 0); }
+    }
+}
+```
+
 The value is watched through its sources like any reactive value ("Reactive sources"): `when
 !boss.alive { ... }` runs when the boss dies (the health poll), `when boss.health < 10` when its
 health drops below 10, `when party.inside(hall).size() > 0` when someone enters the hall,
@@ -1773,7 +1816,8 @@ on its floor.
 - `src/script/when_tests.rs`: `when` blocks (each time the value turns true, not again while
   it holds, again after it was false; a value holding on the first load; `/reload`; a reactive
   param; the inventory poll; a block that waits; the error for a value the runtime can't
-  observe). `src/script/source_tests.rs`: reactive sources ("Reactive sources"): an `{% if
+  observe; `when ... changes` on each change and only then, on load only when the value
+  differs from its initial one, on true/false, enum and real values, `static`, its errors). `src/script/source_tests.rs`: reactive sources ("Reactive sources"): an `{% if
   boss.alive %}` swapping when the boss dies, one on `boss.health` following the poll both ways,
   one on who is in a room (the yard's `enter`/`leave`, its box added to the region poll without
   handlers), a pure function in a condition (called, not inlined; watched through a function it
@@ -1832,7 +1876,8 @@ on its floor.
 - `src/script/box_tests.rs`: `box` at runtime ("`box` at runtime"): a bridge extended by a
   runtime number of blocks at its own marks, four turned kiosks writing exactly the cells and
   turned states realize drew, writes waiting for an unloaded chunk and landing in order once it
-  loads, the build-read error suppressed only for a component that writes its box, and the
+  loads, the build-read error suppressed only by a `when ... changes` on that value writing
+  the box, and the
   errors (a block chosen at runtime, another helper, a `fill` over the game's limit). The
   interpreter models storage compounds and lists, and the blocks `setblock`/`fill` write
   (`Sim::blocks`).
@@ -2024,6 +2069,9 @@ on its floor.
       --expect '{swaplook:yard/if#4:0}' \
       --call reactive_probe:reactive_probe/open_gate \
       --expect 'if block {pos:probe_gate} minecraft:air' \
+      --expect 'positioned {pos:probe_column} if block ~ ~3 ~ minecraft:gold_block' \
+      --expect 'positioned {pos:probe_column} unless block ~ ~4 ~ minecraft:gold_block' \
+      --expect 'if score #reactive_probe/map/area/probe_column.shown reactive_probe.state matches 4' \
       --expect 'unless data storage reactive_probe:box q[0]'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
   # the map's two records. Then the second area: a player stand-in takes the chest's apple and
@@ -2040,7 +2088,9 @@ smoke server has none, so this checks the region functions load and the initial 
 toggles make the pure `lamps()` 3, bringing the goat; `luck` raises `level` to 1, bringing all
 six chickens of `chance(level)`. The nested `{% if alarm %}<sea_lantern/>{% if lit %}<shroomlight/>{% endif %}{% endif %}`
 shows both blocks at the end (variant 0, look 0: "Reactive blocks", "Nested"). `open_gate` opens the gate with
-`box.set` from its handler ("`box` at runtime"): its post becomes air and nothing waits. The smoke server keeps every chunk loaded;
+`box.set` from its handler ("`box` at runtime"): its post becomes air and nothing waits. The
+column (`height={toggles + 1}`, a build reading a number) is drawn one block tall; its `when
+height changes` block lays a gold block on each toggle, so after three it is four tall. The smoke server keeps every chunk loaded;
   # `script::sink_tests` runs each sink in the interpreter with its target's chunk unloaded,
   # then loaded, and checks the retry writes it.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,

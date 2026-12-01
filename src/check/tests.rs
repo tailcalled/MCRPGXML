@@ -2255,3 +2255,47 @@ component m() { <map title="m"/> }"#,
 }}"#
     ));
 }
+
+#[test]
+fn a_when_block_writes_the_box_directly_or_through_the_functions_it_calls() {
+    let c = no_errors(
+        "component gate(a: int = 0, b: int = 0) -> Prop {
+    fn build(box: Box) { box.set(0, 0, 0, \"oak_fence\"); }
+    when a changes { lay(); }
+    when b changes { }
+    when a > 2 { box.clear(0, 0, 0); }
+    pub fn other() { box.clear(0, 1, 0); }
+    fn lay() { more(); }
+    fn more() { box.set(0, 0, 0, \"air\"); }
+}
+component m() { <map title=\"M\"><area><gate/></area></map> }",
+    );
+    let gate = CompId(c.env.comps.iter().position(|x| x.name == "gate").unwrap() as u32);
+    let writes: Vec<bool> = (0..3).map(|n| c.when_writes_box(gate, n)).collect();
+    assert_eq!(writes, [true, false, true]);
+}
+
+#[test]
+fn when_changes_takes_a_value_kept_in_a_score() {
+    no_errors(
+        "enum Mood { calm, grim }
+component m() {
+    <map title=\"M\"><area/></map>
+    state n: int = 0;
+    state r: real = 0.0;
+    state mood: Mood = Mood.calm;
+    when n changes { }
+    when r * 2.0 changes { }
+    when mood changes { }
+    when n > 2 changes { }
+}",
+    );
+    one_error(
+        "component m() {
+    <map title=\"M\"><area/></map>
+    state n: int = 0;
+    when \"x {n}\" changes { }
+}",
+        &["`when ... changes` watches a number, a true/false or an enum value, found `text`"],
+    );
+}
