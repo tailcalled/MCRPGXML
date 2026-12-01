@@ -168,9 +168,11 @@ it came from. Remove items when they're done (the commit message says so).
 
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:
-  - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,
-    change only with the outermost one (warned); needs variants per combination of switches.
-  - reads that aren't true/false (an `int` state with a few values) don't make build variants.
+  - Done (2026-12-01): nested `{% if %}`s and builds inside an `{% if %}` (docs/SCRIPT.md,
+    "Reactive blocks", "Nested"; at most 64 variants per unit).
+  - reads that aren't true/false (an `int` state with a few values) don't make build variants:
+    waits on the user's decision about a declared range (`state phase: int in 1..3 = 1`, syntax
+    not settled); don't infer values from assignments.
   - hidden cases (fixed 2026-12-01: they are the main layout's measure, with attachments, and
     settle with the switch): the terrain doesn't dig around a hidden case's building or give a
     hidden case's pieces sites when the switch splits; a village's access paving in a hidden

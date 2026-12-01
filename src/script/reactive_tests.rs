@@ -1288,3 +1288,130 @@ fn draining_the_great_hall_leaves_its_steps_dry_in_the_game() {
         );
     }
 }
+
+/// An outer `{% if a %}` holding blocks, an inner `{% if b %}` with blocks of its own, and a
+/// build reading `c` inside it (docs/SCRIPT.md, "Reactive blocks", "Nested").
+fn nested_src(a: bool, b: bool, c: bool) -> String {
+    format!(
+        "component post(lit: bool = false) -> Prop {{
+    fn build(box: Box) {{ box.set(0, 0, 0, if lit {{ \"lantern\" }} else {{ \"soul_lantern\" }}); }}
+}}
+component m() {{
+    <map title=\"T\">
+        <area length={{20}}>
+            <lever on:use={{go}}/>
+            {{% if a %}}<glowstone/>{{% if b %}}<cobweb/>{{% endif %}}<post lit={{c}}/>{{% endif %}}
+        </area>
+    </map>
+    state a: bool = {a};
+    state b: bool = {b};
+    state c: bool = {c};
+    fn go() {{ a = !a; }}
+    pub fn flip_b() {{ b = !b; }}
+    pub fn flip_c() {{ c = !c; }}
+}}
+"
+    )
+}
+
+#[test]
+fn nested_ifs_and_builds_in_an_if_change_on_their_own() {
+    let c = build(&nested_src(true, false, false));
+    // No "change only with the outermost" warning any more.
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    // One unit: the outer switch, in 2 (its case, none) x 2 (the inner's) x 2 (the build's)
+    // variants.
+    assert_eq!(c.swaps.len(), 1);
+    let sw = &c.swaps[0];
+    assert_eq!(sw.variants, 8);
+    // Initial: a (case 0), b false (the inner's "none", 1), c false (0): 0 + 2*1 + 4*0.
+    assert_eq!(sw.initial, 2);
+    let mut s = loaded(&c);
+    assert!(placed(&mut s).is_empty(), "nothing changes on load");
+    assert_eq!(s.score("#m/map/area/if.blocks", "m.state"), Some(2));
+    // The inner switch alone: the outer unit shows b's cobweb.
+    s.call("m:m/flip_b", None);
+    assert_eq!(placed(&mut s), templates_of(&c, "/area/if", 0));
+    // The build alone: its lit look.
+    s.call("m:m/flip_c", None);
+    assert_eq!(s.score("#m/map/area/if.blocks", "m.state"), Some(4));
+    assert_eq!(placed(&mut s), templates_of(&c, "/area/if", 4));
+    // The outer case off: everything goes, whatever the inner values.
+    use_lever(&c, &mut s);
+    assert_eq!(s.score("#m/map/area/if.blocks", "m.state"), Some(5));
+    assert_eq!(placed(&mut s), templates_of(&c, "/area/if", 5));
+}
+
+#[test]
+fn each_combination_of_nested_ifs_and_builds_gives_that_states_world() {
+    // From the world built with everything false, placing the variant another initial state
+    // starts in gives that state's world, block for block.
+    let flat = |src: &str| {
+        let checked = check_str(src);
+        assert_eq!(checked.errors(), 0);
+        crate::compile::compile_flat(&checked, 3).unwrap_or_else(|_| panic!("build failed"))
+    };
+    let base = flat(&nested_src(false, false, false));
+    assert_eq!(base.swaps.len(), 1);
+    let s = &base.swaps[0];
+    for (a, b, cc) in [
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+        (true, true, true),
+        (false, true, true),
+    ] {
+        let other = flat(&nested_src(a, b, cc));
+        let target = other.swaps[0].initial;
+        let mut world = base.world.clone();
+        let r = s.result_of[target];
+        for (i, p) in s.positions.iter().enumerate() {
+            let cell = &s.results[r][i];
+            let id = world.block(&cell.state);
+            world.set_block(*p, id).unwrap();
+        }
+        let d = world_diff(&world, &other.world);
+        assert!(
+            d.is_empty(),
+            "{a} {b} {cc}: {} differences: {:?}",
+            d.len(),
+            &d[..d.len().min(10)]
+        );
+    }
+}
+
+#[test]
+fn a_unit_past_the_variant_cap_keeps_what_fits_and_warns() {
+    // Two builds of three reads each in one `{% if %}`: 2 x 8 x 8 = 128 variants, over the
+    // cap (64): the second build changes only with the `{% if %}` (a warning).
+    let c = build(
+        "component post(x: bool = false, y: bool = false, z: bool = false) -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, if x { \"lantern\" } else { \"soul_lantern\" });
+        box.set(0, 1, 0, if y { \"glowstone\" } else { \"stone\" });
+        box.set(0, 2, 0, if z { \"glass\" } else { \"dirt\" });
+    }
+}
+component m() {
+    <map title=\"T\">
+        <area length={20}>
+            <lever on:use={go}/>
+            {% if a %}<post x={p} y={q} z={r}/><post x={q} y={r} z={p}/>{% endif %}
+        </area>
+    </map>
+    state a: bool = true;
+    state p: bool = false;
+    state q: bool = false;
+    state r: bool = false;
+    fn go() { a = !a; }
+}
+",
+    );
+    assert_eq!(c.swaps[0].variants, 16);
+    let w = warnings(&c);
+    assert!(
+        w.iter()
+            .any(|m| m.starts_with("too many combinations: a build")),
+        "{w:?}"
+    );
+}

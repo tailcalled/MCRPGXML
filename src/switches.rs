@@ -15,9 +15,11 @@
 //! **Reactive blocks** (docs/SCRIPT.md, "Reactive blocks"): an outermost switch with blocks in
 //! a case ([`Switches::blocks`]) and a reactive build outside every switch
 //! ([`Switches::builds`]) are the units whose blocks change at runtime; realize draws each of
-//! their variants and diffs them against the initial world ([`crate::swaps`]). Blocks in a
-//! switch inside another switch, or a reactive build inside a switch, change only with the
-//! outer switch (they show the look the initial state gives them): a warning.
+//! their variants and diffs them against the initial world ([`crate::swaps`]). Switches inside
+//! an outer one with blocks under them, and reactive builds inside it, are its
+//! **dimensions** ([`Switches::dims`]): the outer unit is drawn in every combination (its case,
+//! then each dimension's value, a mixed-radix number), up to [`MAX_UNIT_VARIANTS`]; past the cap,
+//! the dimensions that don't fit change only with the outer switch (a warning).
 //!
 //! Pure: the order is the tree's, positions come from the layout.
 
@@ -61,6 +63,29 @@ pub struct ReactiveBuild<'t> {
     pub initial: usize,
 }
 
+/// The most variants one block unit is drawn in (the product of its dimensions' sizes). A
+/// unit with more keeps only the dimensions that fit, in tree order; the others change with the
+/// outermost switch only (a warning).
+pub const MAX_UNIT_VARIANTS: usize = 64;
+
+/// One more way an outermost switch's blocks vary besides its own case: a switch inside it
+/// with blocks under it, or a reactive build inside it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Dim {
+    /// Switch index: its case (the number of cases for "none").
+    Switch(usize),
+    /// Index into [`Switches::nested_builds`]: its variant.
+    Build(usize),
+}
+
+/// A reactive build inside a reactive `{% if %}`.
+#[derive(Debug)]
+pub struct NestedBuild<'t> {
+    pub build: ReactiveBuild<'t>,
+    /// The outermost switch, whose unit draws it.
+    pub outer: usize,
+}
+
 /// An entity in a case of a switch.
 #[derive(Clone, Debug)]
 pub struct CaseEntity<'t> {
@@ -91,6 +116,12 @@ pub struct Switches<'t> {
     pub blocks: BTreeSet<usize>,
     /// Reactive builds outside every switch, in tree order.
     pub builds: Vec<ReactiveBuild<'t>>,
+    /// Reactive builds inside a switch with blocks, in tree order.
+    pub nested_builds: Vec<NestedBuild<'t>>,
+    /// Per outermost switch with blocks: the other ways its blocks vary, in tree order
+    /// (docs/SCRIPT.md, "Reactive blocks", "Nested"). Its unit's variant is the mixed-radix
+    /// number of its own case (the lowest digit) and each dimension's value.
+    pub dims: BTreeMap<usize, Vec<Dim>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -104,8 +135,38 @@ impl<'t> Switches<'t> {
             initial,
             nested: BTreeSet::new(),
             nested_builds: BTreeMap::new(),
+            dims: BTreeMap::new(),
         };
         s.visit(&mut cx, &layout.root, &[], true);
+        // The dimensions of each outer unit, as many as fit the variant cap; the rest are
+        // warned below as before.
+        let wanted = std::mem::take(&mut cx.dims);
+        for (outer, ds) in wanted {
+            let mut n = s.list[outer].cases.len() + 1;
+            let mut kept = Vec::new();
+            for d in ds {
+                let r = s.radix(d);
+                if n * r <= MAX_UNIT_VARIANTS {
+                    n *= r;
+                    kept.push(d);
+                } else {
+                    match d {
+                        Dim::Switch(j) => {
+                            cx.nested.insert(j);
+                        }
+                        Dim::Build(b) => {
+                            let inst = s.nested_builds[b].build.inst;
+                            cx.nested_builds
+                                .entry((inst.span.file.0, inst.span.start))
+                                .or_insert(inst.span);
+                        }
+                    }
+                }
+            }
+            if !kept.is_empty() {
+                s.dims.insert(outer, kept);
+            }
+        }
         // Once per `{% if %}` (or build) in the source (a component placed ten times warns once).
         let mut warned = BTreeSet::new();
         for i in cx.nested {
@@ -116,7 +177,7 @@ impl<'t> Switches<'t> {
             s.diagnostics.push(
                 Diagnostic::warning(
                     sw.span,
-                    "not yet: blocks in a reactive `{% if %}` inside another one don't change on their own",
+                    format!("too many combinations: blocks in this reactive `{{% if %}}` inside another one don't change on their own (an outer unit is drawn in at most {MAX_UNIT_VARIANTS} variants)"),
                 )
                 .note("they change with the outermost reactive `{% if %}` only, showing the look the initial state gives them; entities in it still come and go"),
             );
@@ -125,7 +186,7 @@ impl<'t> Switches<'t> {
             s.diagnostics.push(
                 Diagnostic::warning(
                     span,
-                    "not yet: a build that reads runtime state inside a reactive `{% if %}` doesn't change on its own",
+                    format!("too many combinations: a build that reads runtime state inside a reactive `{{% if %}}` doesn't change on its own (an outer unit is drawn in at most {MAX_UNIT_VARIANTS} variants)"),
                 )
                 .note("it changes with the `{% if %}` around it only, built as the initial state has it"),
             );
@@ -137,6 +198,48 @@ impl<'t> Switches<'t> {
     /// Whether switch `i` has blocks that change at runtime.
     pub fn has_blocks(&self, i: usize) -> bool {
         self.blocks.contains(&i)
+    }
+
+    /// How many values a dimension takes.
+    pub fn radix(&self, d: Dim) -> usize {
+        match d {
+            Dim::Switch(j) => self.list[j].cases.len() + 1,
+            Dim::Build(b) => 1 << self.nested_builds[b].build.reads.len(),
+        }
+    }
+
+    /// A dimension's value in the initial state.
+    pub fn dim_initial(&self, d: Dim) -> usize {
+        match d {
+            Dim::Switch(j) => {
+                let sw = &self.list[j];
+                sw.initial.unwrap_or(sw.cases.len())
+            }
+            Dim::Build(b) => self.nested_builds[b].build.initial,
+        }
+    }
+
+    /// The outer switch whose unit has `d` as a dimension.
+    pub fn outer_of(&self, d: Dim) -> Option<usize> {
+        self.dims
+            .iter()
+            .find(|(_, ds)| ds.contains(&d))
+            .map(|(&o, _)| o)
+    }
+
+    /// Outer switch `i`'s unit: how many variants, the weight of each dimension (its own case
+    /// has weight 1), and the initial variant.
+    pub fn unit_shape(&self, i: usize) -> (usize, Vec<(Dim, usize)>, usize) {
+        let sw = &self.list[i];
+        let mut n = sw.cases.len() + 1;
+        let mut init = sw.initial.unwrap_or(sw.cases.len());
+        let mut weights = Vec::new();
+        for &d in self.dims.get(&i).map(Vec::as_slice).unwrap_or(&[]) {
+            weights.push((d, n));
+            init += n * self.dim_initial(d);
+            n *= self.radix(d);
+        }
+        (n, weights, init)
     }
 
     /// The switches the node at `path` is in, outermost first (none for most nodes).
@@ -195,24 +298,33 @@ impl<'t> Switches<'t> {
         if p.thing == Thing::Built
             && let Some(v) = cx.builds.variants.get(&p.path)
         {
+            let build = ReactiveBuild {
+                inst: p.inst,
+                path: p.path.clone(),
+                reads: v.reads.clone(),
+                initial: v.initial,
+            };
             if within.is_empty() {
-                self.builds.push(ReactiveBuild {
-                    inst: p.inst,
-                    path: p.path.clone(),
-                    reads: v.reads.clone(),
-                    initial: v.initial,
-                });
+                self.builds.push(build);
             } else {
-                cx.nested_builds
-                    .entry((p.inst.span.file.0, p.inst.span.start))
-                    .or_insert(p.inst.span);
+                // Drawn by the outermost switch's unit, in every combination.
+                let outer = within[0].0;
+                let b = self.nested_builds.len();
+                self.nested_builds.push(NestedBuild { build, outer });
+                let ds = cx.dims.entry(outer).or_default();
+                for &(j, _) in &within[1..] {
+                    if !ds.contains(&Dim::Switch(j)) {
+                        ds.push(Dim::Switch(j));
+                    }
+                }
+                ds.push(Dim::Build(b));
             }
         }
         if !within.is_empty() && p.inst.kind == Kind::Native("spawner".into()) {
             self.spawners
                 .insert(p.path.clone(), (p.min, within.to_vec()));
         }
-        if let Some(&(outer, _)) = within.last() {
+        if !within.is_empty() {
             match p.thing {
                 Thing::Entity => {
                     self.entities.insert(
@@ -234,10 +346,16 @@ impl<'t> Switches<'t> {
                 | Thing::Reserved { .. }
                 | Thing::Shell(_)
                 | Thing::Paving(_) => {
-                    // The outermost switch changes them; an inner one can't on its own.
+                    // The outermost switch's unit changes them, in every combination of the
+                    // switches between it and them.
                     self.blocks.insert(within[0].0);
                     if within.len() > 1 {
-                        cx.nested.insert(outer);
+                        let ds = cx.dims.entry(within[0].0).or_default();
+                        for &(j, _) in &within[1..] {
+                            if !ds.contains(&Dim::Switch(j)) {
+                                ds.push(Dim::Switch(j));
+                            }
+                        }
                     }
                 }
                 Thing::Container | Thing::Area | Thing::Zone => {}
@@ -276,4 +394,6 @@ struct Cx<'c> {
     nested: BTreeSet<usize>,
     /// Reactive builds inside a switch, once per source position.
     nested_builds: BTreeMap<(u32, u32), crate::syntax::source::Span>,
+    /// The dimensions each outer switch's blocks want, before the cap.
+    dims: BTreeMap<usize, Vec<Dim>>,
 }

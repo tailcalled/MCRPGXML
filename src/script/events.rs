@@ -316,7 +316,7 @@ impl<'a> Compiler<'a> {
                             "`on:{}` here never runs: this element is in a reactive `{{% if %}}` that doesn't change at runtime yet",
                             b.event
                         ),
-                        Some("blocks in a reactive `{% if %}` inside another change only with the outermost one, so far".into()),
+                        Some("its `{% if %}` (or one around it) isn't followed at runtime: an earlier warning or error says why".into()),
                     );
                 }
                 continue;

@@ -398,11 +398,32 @@ swap of more than 10 000 blocks is a warning (a change that size in one tick is 
 visible hitch, rpg-runtime.md §4, not measured), more than 100 000 an error (ten times that,
 and megabytes of templates: that is terrain shape or a whole area, which isn't reactive).
 
-**Not done.** Blocks of a switch inside another switch, and a reactive build inside a switch,
-change only with the outermost switch, showing the look the initial state gives them (a
-warning). Reads that aren't true/false (an `int` state, a `real` like `gloom` itself) don't
+**Nested** (`Switches::dims`). Blocks in a switch inside another, and reactive builds inside a
+switch, change on their own: the outermost switch's unit has **dimensions**, every switch
+between it and such blocks (in tree order) and every reactive build inside it. The unit's
+variant is a mixed-radix number: its own case is the lowest digit (cases + 1 values), then each
+dimension's value (a switch's case, cases + 1; a build's variant, `2^reads`) times the product of
+the sizes before it. Realize draws every combination (`Realize::draw_combination`: a nested
+switch draws the chosen case's children in its reserved room, a nested build the chosen box);
+combinations that look alike (a nested switch whose case isn't shown) share one result, so
+templates are written only per distinct look. At runtime each dimension keeps its own `#want`
+(a nested switch's update, which also moves its entities; a nested build's `<build>.update`,
+watching its reads), and every update of the unit or a dimension calls `<outer>.bupdate`, which
+adds the digits into `#<outer>.bwant` (one `execute if score ... matches k` line per value) and
+places it if it differs from `#blocks`. The dimensions' `#want`s are set to their initial values
+first on load, so the first `bupdate` sees the initial variant and places nothing. **Cap:** a
+unit is drawn in at most 64 variants (`MAX_UNIT_VARIANTS`); dimensions are taken in tree order
+while the product fits, and the rest change only with the outer switch (a warning: "too many
+combinations"). Tests: `reactive_tests::nested_ifs_and_builds_in_an_if_change_on_their_own`
+(each of the three changing alone, the variant numbers, the templates placed),
+`each_combination_of_nested_ifs_and_builds_gives_that_states_world` (from the all-false world,
+placing another initial state's variant gives that world block for block),
+`a_unit_past_the_variant_cap_keeps_what_fits_and_warns`.
+
+**Not done.** Reads that aren't true/false (an `int` state, a `real` like `gloom` itself) don't
 make variants: only the true/false state under them does (`gloom={if cleansed {0.0} else
-{1.0}}` reads `cleansed`). Entities in reactive builds don't exist (builds place blocks).
+{1.0}}` reads `cleansed`); a declared range on an `int` state is under discussion (BACKLOG).
+Entities in reactive builds don't exist (builds place blocks).
 **Needs a client:** whether a chunk can be visible to a player before its markers are loaded
 (entity sections load separately); then the chunk shows its old blocks for up to a second.
 

@@ -544,8 +544,8 @@ impl Realizer<'_> {
         let (switches, builds) = (self.switches, self.builds);
         let (n, initial) = match unit {
             Unit::Switch(i) => {
-                let sw = &switches.list[i];
-                (sw.cases.len() + 1, sw.initial.unwrap_or(sw.cases.len()))
+                let (n, _, init) = switches.unit_shape(i);
+                (n, init)
             }
             Unit::Build(_) => match builds.variants.get(&up.path) {
                 Some(v) => (v.boxes.len(), v.initial),
@@ -572,13 +572,27 @@ impl Realizer<'_> {
             self.variant = true;
             match unit {
                 Unit::Switch(i) => {
-                    // Case `v`'s children (none for "no case holds").
-                    if let Some(kids) = switches.list[i].placed.get(v) {
-                        for kid in kids {
-                            for q in kid.walk() {
-                                self.ground_work(q);
-                                self.leaf(q);
+                    // Variant `v`: the outer case is its lowest digit, then each dimension's
+                    // value (a nested switch's case, a nested build's variant).
+                    let (_, weights, _) = switches.unit_shape(i);
+                    let radix = switches.list[i].cases.len() + 1;
+                    let mut cases: BTreeMap<Path, usize> = BTreeMap::new();
+                    let mut looks: BTreeMap<Path, usize> = BTreeMap::new();
+                    for (d, w) in &weights {
+                        let digit = (v / w) % switches.radix(*d);
+                        match *d {
+                            crate::switches::Dim::Switch(j) => {
+                                cases.insert(switches.list[j].inst.path.clone(), digit);
                             }
+                            crate::switches::Dim::Build(b) => {
+                                looks.insert(switches.nested_builds[b].build.path.clone(), digit);
+                            }
+                        }
+                    }
+                    // Case `v % radix`'s children (none for "no case holds").
+                    if let Some(kids) = switches.list[i].placed.get(v % radix) {
+                        for kid in kids {
+                            self.draw_combination(kid, &cases, &looks);
                         }
                     }
                 }
@@ -623,6 +637,41 @@ impl Realizer<'_> {
             initial,
             DrawnCells { base, variants },
         ));
+    }
+
+    /// One variant of a unit's subtree: a nested switch in `cases` draws that case (its
+    /// placed children in its reserved room), a reactive build in `looks` that variant;
+    /// everything else as layout placed it.
+    fn draw_combination(
+        &mut self,
+        q: &Placed<'_>,
+        cases: &BTreeMap<Path, usize>,
+        looks: &BTreeMap<Path, usize>,
+    ) {
+        let switches = self.switches;
+        let builds = self.builds;
+        if q.inst.kind == crate::expand::Kind::Switch
+            && q.path == q.inst.path
+            && let Some(&k) = cases.get(&q.path)
+            && let Some(sw) = switches.list.iter().find(|s| s.inst.path == q.path)
+        {
+            self.ground_work(q);
+            self.leaf(q);
+            if let Some(kids) = sw.placed.get(k) {
+                for kid in kids {
+                    self.draw_combination(kid, cases, looks);
+                }
+            }
+            return;
+        }
+        self.ground_work(q);
+        match (looks.get(&q.path), builds.variants.get(&q.path)) {
+            (Some(&v), Some(vs)) if q.thing == Thing::Built => self.built_box(q, &vs.boxes[v]),
+            _ => self.leaf(q),
+        }
+        for c in &q.children {
+            self.draw_combination(c, cases, looks);
+        }
     }
 
     /// The swaps of every unit, once everything is drawn: a position something drawn later
