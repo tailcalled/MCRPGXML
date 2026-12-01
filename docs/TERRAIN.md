@@ -201,6 +201,9 @@ v8 (the terrain leftovers of v6 and v7):
 - Checked and dropped from the backlog: "the road still runs at a hill's top along its whole
   stretch" (v6's open question 3) no longer holds since v7; beside `examples/slope`'s hill the
   road is on the land (road vs land max 0, earthwork 0).
+- Renders: `out/terrain-v8/` (`before/` and `after/`: `lamplighter/look0_*` Gull's Tooth's
+  bridge, `look1_*` and `look2_*` the Underdelve's mouths; `landforms/look0_*` the tall
+  stack's stepped bridge; `after/underground_turn*` the probe map `underground_turn.rml`).
 
 Underground (the first local 3D pass): an `<area underground>` runs its road through a **tunnel
 inside a mountain**, with carved rooms for what stands along it and side passages to the areas
