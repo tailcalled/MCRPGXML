@@ -742,6 +742,29 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
     let nbt = crate::nbt::Tag::Compound(crate::version::chunk::entity_nbt(v)).to_snbt();
     assert!(nbt.contains("profession:\"minecraft:toolsmith\""), "{nbt}");
 
+    // The gate its handler opens with `box.set` (the smoke test's `{pos:probe_gate}`): both
+    // posts, where the world has them, become air.
+    let (_, lo, hi) = c
+        .report
+        .ids
+        .iter()
+        .find(|(id, _, _)| id == "probe_gate")
+        .expect("the gate");
+    let posts = [*lo, lo.offset(0, 1, 0)];
+    assert_eq!(*hi, posts[1]);
+    for p in posts {
+        let b = c.world.block_state(c.world.get_block(p)).to_string();
+        assert!(b.starts_with("minecraft:oak_fence"), "{p:?}: {b}");
+    }
+    s.call("reactive_probe:reactive_probe/open_gate", None);
+    for p in posts {
+        assert_eq!(
+            s.blocks.get(&(p.x, p.y, p.z)).map(String::as_str),
+            Some("minecraft:air"),
+            "{p:?}"
+        );
+    }
+
     // Re-applied and decided values (the second area): `raise`, then the dropper dies.
     for e in c.world.chunks().flat_map(|(_, ch)| ch.entities().iter()) {
         if e.tags.iter().any(|t| t.contains(".area-2.")) {

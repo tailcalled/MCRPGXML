@@ -1735,6 +1735,20 @@ impl<'a> Checker<'a> {
                 self.rest_as_value(n, id.span);
                 return Ty::Error;
             }
+            // The build's own box, in the component's runtime code (`box.set` in a handler;
+            // docs/SCRIPT.md, "`box` at runtime"). Inside `build` it is the param (a local).
+            let build_box = comp.fns.get("build").and_then(|f| {
+                f.sig
+                    .params
+                    .iter()
+                    .find(|p| p.name == n && self.env.show(&p.ty) == "Box")
+                    .map(|p| p.ty.clone())
+            });
+            if let Some(t) = build_box {
+                self.record(file, node, NameRef::BuildBox(c));
+                self.static_reads(sc, id, "the build's box");
+                return t;
+            }
         }
         match self.lookup_decl(file, n, |d| !matches!(d, DeclRef::Enum(_))) {
             Ok(Some(d)) => {
@@ -2680,6 +2694,14 @@ impl<'a> Checker<'a> {
                     .note(format!("it takes {}", self.show_sig(&name, &sig))),
                 );
             }
+        }
+        // `box.set`/`fill`/`clear` on the build's box in runtime code: the component keeps
+        // its own blocks up to date (docs/SCRIPT.md, "`box` at runtime").
+        if let (FnRef::Native(_), ExprKind::Member(base, _)) = (&f, &callee.kind)
+            && matches!(name.as_str(), "Box.set" | "Box.fill" | "Box.clear")
+            && let Some(NameRef::BuildBox(c)) = self.tab(sc.file).names.get(&base.id).cloned()
+        {
+            self.tab(sc.file).box_writers.insert(c);
         }
         self.tab(sc.file).calls.insert(
             e.id,

@@ -29,7 +29,9 @@
 //! ([`crate::build`]) gives true/false and enum state the value of the variant being drawn
 //! and nothing else, so any other runtime value the build uses stays runtime and is an error
 //! where it is used (`runtime_read_in_build`), as are `chance(...)` and `a~b` with runtime
-//! arguments (docs/SCRIPT.md, "Reactive blocks", "What a build may read").
+//! arguments (docs/SCRIPT.md, "Reactive blocks", "What a build may read"). For a component
+//! whose runtime code writes its box, the build stage gives every runtime value its initial
+//! value instead.
 //!
 //! Every loop has a hard cap ([`MAX_LOOP`] iterations per loop, [`MAX_STEPS`] statements per
 //! run, [`MAX_CALL_DEPTH`] nested calls), and the box is bounded ([`BOX_LIMIT`]).
@@ -1403,7 +1405,7 @@ pub fn shaped(block: &str, facing: Option<&str>, form: Option<&str>) -> Result<S
 }
 
 /// `block` holding water, if it can (`waterlogged=true`); else as it is.
-fn waterlogged(block: &str) -> String {
+pub fn waterlogged(block: &str) -> String {
     let Ok(state) = crate::world::BlockState::parse(block) else {
         return block.to_string();
     };
@@ -1424,10 +1426,10 @@ fn waterlogged(block: &str) -> String {
 /// `int`, a value computed from them; user, 2026-12-01: no int variants, no derived
 /// conditions): an error, since its blocks would silently stay in the initial state.
 ///
-/// Once `box` exists at runtime (docs/BACKLOG.md, "`box` at runtime"), this error is
-/// suppressed for a component with a handler that calls `box.set` (directly or through
-/// functions it calls): that handler keeps the blocks up to date. Not implemented yet, so
-/// the error is unconditional for now.
+/// Not met for a component whose runtime code writes its box (`box.set` in a handler;
+/// [`crate::check::Checked::writes_box_at_runtime`]): the build stage gives its build every
+/// runtime value's initial value, and the handler keeps the blocks up to date
+/// (docs/SCRIPT.md, "`box` at runtime").
 fn runtime_read_in_build(text: &str, span: Span, r: &value::Residual) -> Diagnostic {
     let mut reads: Vec<String> = r.reads().iter().map(|x| x.to_string()).collect();
     reads.dedup();

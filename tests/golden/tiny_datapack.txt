@@ -332,7 +332,7 @@ return 1
 # Runs tiny_hollow:sys/reactive/retry in `d` ticks (from sys/timer/delay).
 $schedule function tiny_hollow:sys/reactive/retry $(d)t replace
 === data/tiny_hollow/function/sys/reactive/retry.mcfunction
-# Every 20 ticks while armed: changes waiting for their chunks to load (reactive `{% if %}`s and builds, re-applied values, locks).
+# Every 20 ticks while armed: changes waiting for their chunks to load (reactive `{% if %}`s and builds, re-applied values, locks, `box` writes).
 execute if score #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/garden/area/if.blocks
 execute if score #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state matches 1 run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.blocks
 return 1

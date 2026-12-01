@@ -19,7 +19,10 @@
 //! - **anything else** (an `int` or `real` state, a value computed from one, even a true/false
 //!   one like `lit={level > 0.5}`) is an error where the build uses it
 //!   ([`crate::expand::interp`]): its blocks would stay in the initial state. No int variants
-//!   and no derived conditions (recursion and state make them unsound).
+//!   and no derived conditions (recursion and state make them unsound). Except in a component
+//!   whose runtime code writes its box (`box.set` in a handler; docs/SCRIPT.md, "`box` at
+//!   runtime"): its build reads every runtime value at its initial value, and the handler
+//!   keeps the blocks up to date.
 //! - `chance(...)` and `a~b` with a runtime argument are errors in a build.
 //!
 //! **The draw check.** Every variant starts from the bags the initial run started from, so a
@@ -41,6 +44,7 @@ use crate::expand::value::{Read, Value};
 use crate::expand::{Instance, Kind, Path};
 use crate::reactive::Initial;
 use crate::syntax::diag::Diagnostic;
+use crate::world::{BlockPos, Turn};
 
 /// The most variants (combinations of the runtime true/false and enum values it reads) one
 /// build is drawn in: 4 true/false reads, or an enum of up to 16 values.
@@ -104,6 +108,18 @@ fn variant_value(initial: &Initial, r: &Read) -> Option<Value> {
     }
 }
 
+/// What a build reads for a runtime value outside its variants: nothing (an error where it
+/// is used), or, for a component whose runtime code updates its blocks with `box.set`
+/// (`writes`), the value's initial one: the build draws the initial look and the handler
+/// does the rest (docs/SCRIPT.md, "What a build may read").
+fn read_value(initial: &Initial, r: &Read, writes: bool) -> Option<Value> {
+    if writes {
+        initial.lookup(r)
+    } else {
+        variant_value(initial, r)
+    }
+}
+
 /// Runs attachments' builds during layout, against their building's shell (its marks),
 /// drawing on from the build stage's bags. A `dry` run (to collect its claims before the
 /// shell has windows) leaves the bags as they were.
@@ -146,6 +162,68 @@ impl Builds {
             .copied()
             .or_else(|| self.boxes.get(path)?.bounds())
     }
+
+    /// Where the build at `path` stands in the world, as layout placed it (`min`, `turn`):
+    /// how its local box maps to world blocks, for realize and for `box.set` at runtime.
+    pub fn frame(&self, path: &Path, min: BlockPos, turn: Turn) -> Option<BuildFrame> {
+        let (lo, hi) = self.extent(path)?;
+        Some(BuildFrame {
+            min,
+            turn,
+            lo,
+            w: hi.0 - lo.0 + 1,
+            d: hi.2 - lo.2 + 1,
+        })
+    }
+}
+
+/// A placed build's frame: its reserved extent (every reactive variant's bounds), the min
+/// corner layout gave it and its turn. Realize draws a build's blocks through it, and `box.set`
+/// in runtime code compiles through the same mapping (docs/SCRIPT.md, "`box` at runtime").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BuildFrame {
+    pub min: BlockPos,
+    pub turn: Turn,
+    /// The extent's min corner in the local box.
+    pub lo: BoxPos,
+    /// The extent's size along local x and z (before turning).
+    pub w: i32,
+    pub d: i32,
+}
+
+impl BuildFrame {
+    /// The world block of local position `p`. Exact for every local position, inside the
+    /// extent or not (the mapping is a turn and a shift).
+    pub fn at(&self, (x, y, z): BoxPos) -> BlockPos {
+        let (cx, cz) = self.turn.cell(x - self.lo.0, z - self.lo.2, self.w, self.d);
+        self.min.offset(cx, y - self.lo.1, cz)
+    }
+
+    /// The mapping as affine coefficients: world x = `kx + ax * x + bx * z`, world z =
+    /// `kz + az * x + bz * z`, world y = `ky + y` (each of `ax`/`bx` and `az`/`bz` has exactly
+    /// one of 1 or -1). For coordinates computed at runtime.
+    pub fn affine(&self) -> Affine {
+        let o = self.at((0, 0, 0));
+        let ex = self.at((1, 0, 0));
+        let ez = self.at((0, 0, 1));
+        Affine {
+            k: [o.x, o.y, o.z],
+            ax: ex.x - o.x,
+            bx: ez.x - o.x,
+            az: ex.z - o.z,
+            bz: ez.z - o.z,
+        }
+    }
+}
+
+/// [`BuildFrame::affine`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Affine {
+    pub k: [i32; 3],
+    pub ax: i32,
+    pub bx: i32,
+    pub az: i32,
+    pub bz: i32,
 }
 
 /// Runs the build of every `build` component under `root` (in every case of a reactive
@@ -158,10 +236,14 @@ impl Builds {
 pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) -> Builds {
     let mut builder = Builder::with_bags(checked, bags);
     let mut out = Builds::default();
-    let lookup = |r: &Read| variant_value(initial, r);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
-        if let Kind::Component { build: true, .. } = n.kind {
+        if let Kind::Component {
+            build: true, comp, ..
+        } = n.kind
+        {
+            let writes = checked.writes_box_at_runtime(comp);
+            let lookup = |r: &Read| read_value(initial, r, writes);
             let reads = variant_reads(checked, n, initial);
             // Only a reactive build runs again, so only it needs the bags kept and its draws
             // noted.
@@ -181,6 +263,7 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
                     initial,
                     n,
                     reads,
+                    writes,
                     &bx,
                     &before,
                     &drawn,
@@ -250,6 +333,7 @@ fn run_variants(
     initial: &Initial,
     inst: &Instance,
     mut reads: Vec<(Read, Vec<Value>)>,
+    writes: bool,
     first: &BuildBox,
     before: &Bags,
     drawn: &[Draw],
@@ -303,7 +387,7 @@ fn run_variants(
                 .iter()
                 .position(|x| x == r)
                 .map(|i| vals[i].clone())
-                .or_else(|| variant_value(initial, r))
+                .or_else(|| read_value(initial, r, writes))
         };
         builder.restore(before.clone());
         builder.record_draws();
@@ -436,6 +520,46 @@ fn draw_divergence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frames_affine_form_matches_its_mapping() {
+        // A 3 x 2 extent from (-1, 0, -1), at (10, 64, 20): the turns by hand for the
+        // extent's (lo) corner and the local origin, then every cell through `affine`.
+        let frame = |turn| BuildFrame {
+            min: BlockPos::new(10, 64, 20),
+            turn,
+            lo: (-1, 0, -1),
+            w: 3,
+            d: 2,
+        };
+        let want = [
+            (Turn::NONE, (10, 20), (11, 21)),
+            (Turn::CW, (11, 20), (10, 21)),
+            (Turn::HALF, (12, 21), (11, 20)),
+            (Turn::CCW, (10, 22), (11, 21)),
+        ];
+        for (turn, lo, origin) in want {
+            let f = frame(turn);
+            let p = f.at((-1, 0, -1));
+            assert_eq!((p.x, p.z), lo, "{turn:?}");
+            let o = f.at((0, 0, 0));
+            assert_eq!((o.x, o.y, o.z), (origin.0, 64, origin.1), "{turn:?}");
+            let a = f.affine();
+            for x in -3..5 {
+                for z in -3..5 {
+                    for y in [-2, 0, 3] {
+                        let w = f.at((x, y, z));
+                        let got = (
+                            a.k[0] + a.ax * x + a.bx * z,
+                            a.k[1] + y,
+                            a.k[2] + a.az * x + a.bz * z,
+                        );
+                        assert_eq!(got, (w.x, w.y, w.z), "{turn:?} at {x},{y},{z}");
+                    }
+                }
+            }
+        }
+    }
 
     /// Checks and expands a one-file program whose map is `tiny` and runs its builds.
     pub(crate) fn builds_of(src: &str, seed: u64) -> (Builds, Instance) {

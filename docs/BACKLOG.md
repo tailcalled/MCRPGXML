@@ -12,11 +12,10 @@ it came from. Remove items when they're done (the commit message says so).
   to add an optimization pass over the script IR (`src/script/ir.rs`) so statically known cases
   compile to direct calls without separate code paths (user: maybe; might also make the
   simulator more realistic). Design before implementing.
-- **`box` at runtime** (decided, user 2026-12-01): a build component's runtime code (handlers,
-  functions) can use the same `box` as its `build` (no separate `self`): `box.set(x, y, z, block)`
-  in a handler compiles to `setblock` in the element's own frame, through its placed position and
-  turn (and the version layer). A reactive attribute on something that can't react yet gets a
-  hint to update it with `box.set` from a handler. The escape hatch for unbounded runtime inputs.
+- Done (2026-12-01): **`box` at runtime** (docs/SCRIPT.md, "`box` at runtime"). Left: an
+  attachment's box at runtime (no frame: attachments are placed at a building's marks by
+  layout, outside `Builds`), blocks chosen at runtime (a macro per block or state), and the
+  other helpers (`wall`, `door`, `sign`...) at runtime, if a map needs them.
 - `cutscene`, fades (`party.fade_out/in`): not compiled yet (a warning).
 - **Particle shapes into std** (decided, user 2026-12-01: "a library feature unless it's a
   Minecraft built-in"; the `particle` command only has a spread box). Done so far: `sin`/`cos`
@@ -182,8 +181,8 @@ it came from. Remove items when they're done (the commit message says so).
     handler. Done (2026-12-01; docs/SCRIPT.md "Reactive blocks", "What a build may read"): a
     build using a runtime value it can't vary on (a number, a bool derived from one) is an
     error, as are `chance`/`a~b` with runtime arguments in a build; enum reads make one variant
-    per value; the draw check. Left: once `box` exists at runtime, suppress the error for a
-    component whose handler calls `box.set` (`expand::interp::runtime_read_in_build`).
+    per value; the draw check; the error suppressed for a component whose runtime code writes
+    its box (`Checked::writes_box_at_runtime`).
   - **Attachments in a reactive state**: an attachment's build is rerun by layout against its
     building's shell in the initial state only (`build::attachment_builder`), so a true/false or
     enum read there keeps its initial value without a warning. Needs a decision whether

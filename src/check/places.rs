@@ -295,11 +295,11 @@ fn fixed_words(f: Fixed) -> (&'static str, &'static str) {
         ),
         Fixed::Block => (
             "the map is built",
-            "put an `{% if %}` around the block (it is swapped when the condition changes), or read the state in a `build`",
+            "put an `{% if %}` around the block (it is swapped when the condition changes), read the state in a `build`, or change the blocks from a handler with `box.set` in a `build` component",
         ),
         Fixed::Native => (
             "the map is built",
-            "decide it when the map is compiled (a param)",
+            "decide it when the map is compiled (a param), or, for blocks that follow a number, write them from a handler with `box.set` in a `build` component",
         ),
     }
 }
@@ -536,5 +536,15 @@ mod tests {
         );
         let d = fixed(Fixed::Trade, "`<trade>`", at, "the state `lit`");
         assert!(d.message.starts_with("`<trade>` can't change once the villager's offers are made; this value depends on runtime state"));
+        // Blocks and native settings point at `box.set` from a handler (docs/SCRIPT.md, "`box`
+        // at runtime").
+        for f in [Fixed::Block, Fixed::Native] {
+            let d = fixed(f, "`<chest>`'s `loot`", at, "the state `n`");
+            assert!(
+                d.notes.iter().any(|n| n.contains("`box.set`")),
+                "{:?}",
+                d.notes
+            );
+        }
     }
 }

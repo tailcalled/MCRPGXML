@@ -593,7 +593,8 @@ fn compile_on(
         .bags
         .clone()
         .unwrap_or_else(|| crate::expand::Bags::new(checked, seed));
-    let script = crate::script::compile(checked, &root, &layout, &switches, &ns, opts, bags);
+    let script =
+        crate::script::compile(checked, &root, &layout, &switches, &builds, &ns, opts, bags);
     diags.extend(script.diagnostics.iter().cloned());
     let r = realize::realize_with(
         &layout,

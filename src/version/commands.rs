@@ -253,6 +253,69 @@ pub fn if_loaded(at: crate::world::BlockPos) -> String {
     format!("{IN_OVERWORLD} if loaded {} {} {}", at.x, at.y, at.z)
 }
 
+/// The `execute` condition "the block at `x y z` is in a loaded chunk", in the overworld,
+/// the coordinates as written (numbers, or macro arguments `$(x)`): [`if_loaded`] for
+/// coordinates known only at runtime.
+pub fn if_loaded_at(x: &str, y: &str, z: &str) -> String {
+    format!("{IN_OVERWORLD} if loaded {x} {y} {z}")
+}
+
+/// Sets one block, with block updates (neighbours react as to a player's change), the
+/// coordinates as written [WIKI `setblock <pos> <block> [replace]`; SERVER: the reactive
+/// probe's gate, docs/SCRIPT.md "Testing"].
+pub fn setblock_at(x: &str, y: &str, z: &str, block: &str) -> String {
+    format!("setblock {x} {y} {z} {block}")
+}
+
+/// Fills a box (corners inclusive, in any order) with one block, with block updates
+/// [WIKI `fill <from> <to> <block>`]. The game refuses more than [`FILL_LIMIT`] blocks.
+pub fn fill_at(from: [&str; 3], to: [&str; 3], block: &str) -> String {
+    format!(
+        "fill {} {} {} {} {} {} {block}",
+        from[0], from[1], from[2], to[0], to[1], to[2]
+    )
+}
+
+/// The most blocks one `fill` changes: the game rule `max_block_modifications`, default 32768
+/// [WIKI Game_rule; docs/research/rpg-runtime.md].
+pub const FILL_LIMIT: i64 = 32768;
+
+/// `data modify storage <s> <path> set value <snbt>`.
+pub fn storage_set(storage: &str, path: &str, snbt: &str) -> String {
+    format!("data modify storage {storage} {path} set value {snbt}")
+}
+
+/// `data modify storage <s> <path> append value <snbt>` (onto a list).
+pub fn storage_append(storage: &str, path: &str, snbt: &str) -> String {
+    format!("data modify storage {storage} {path} append value {snbt}")
+}
+
+/// `data modify storage <s> <path> set from storage <s> <from>`.
+pub fn storage_copy(storage: &str, path: &str, from: &str) -> String {
+    format!("data modify storage {storage} {path} set from storage {storage} {from}")
+}
+
+/// `data modify storage <s> <path> append from storage <s> <from>` (onto a list).
+pub fn storage_append_from(storage: &str, path: &str, from: &str) -> String {
+    format!("data modify storage {storage} {path} append from storage {storage} {from}")
+}
+
+/// `data remove storage <s> <path>`.
+pub fn storage_remove(storage: &str, path: &str) -> String {
+    format!("data remove storage {storage} {path}")
+}
+
+/// The `execute` condition "storage `<s>` has something at `path`" (`q[0]`: a list isn't
+/// empty).
+pub fn if_storage(storage: &str, path: &str) -> String {
+    format!("if data storage {storage} {path}")
+}
+
+/// [`if_storage`] negated.
+pub fn unless_storage(storage: &str, path: &str) -> String {
+    format!("unless data storage {storage} {path}")
+}
+
 /// Removes the executing entity.
 pub fn kill_self() -> String {
     "kill @s".into()

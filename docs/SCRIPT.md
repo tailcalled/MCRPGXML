@@ -46,6 +46,7 @@ leads back to its source element, and the same sources always give the same name
 | Entity functions | `<element>.on.<event>` (dispatch), `.watch`, `.died`, `.summon`, `.born`, `.init`, `.drop<n>`, `.enter`, `.leave`; `<spawner>.check`, `.fill`, `.one`, `.leash`; `<switch in a spawned element>.spawned`, `.gone<k>`; `sys/stand`; boss bars `<ns>:<element path>` | |
 | Timers | `sys/ent/watch`, `sys/ent/tick<n>`, `sys/ent/init`, `sys/ent/follow`, `sys/regions`, `sys/spawners`, `sys/spawned`, `sys/reactive/retry` (a long one split into buckets `<timer>/<i>`); each with `<timer>.at` (macro), the retry with `.arm`; `sys/timer/delay`; `#sys.tnow/.tphase/.tperiod` in `<ns>.var`, storage `<ns>:timers` | `sys/spawners/0` |
 | Locks | `<container>.lock`, `.lockset`, `.locked` (a reactive `locked`); `#<container>.lock`, `.lpending` in `<ns>.state` | |
+| `box` at runtime | storage `<ns>:box` (`q` the queue, `d` being drained, `w` the write); `sys/box/drain`, `/next`, `/set`, `/fill` (macros); `#sys.box_ok` in `<ns>.var` | |
 
 Path segments are made valid resource paths: lowercase, `#n` (n-th sibling) and `=` (a
 `{% for %}` level) become `-`, anything else outside `[a-z0-9_-]` becomes `_`. `.` is never
@@ -439,9 +440,11 @@ a few known values:
   recursion and state make them unsound), a function without an initial value. The error names
   what it reads and says "use an enum for a few states, or update the blocks with `box.set` from
   a handler" (no int variants: user). A runtime number the build gets but never uses is fine.
-  Once `box` exists at runtime (BACKLOG, "`box` at runtime"), the error is to be suppressed
-  for a component with a handler that calls `box.set` (`expand::interp::runtime_read_in_build`
-  marks the place); until then it is unconditional.
+  **Not for a component whose runtime code writes its box** (`box.set`, `box.fill` or
+  `box.clear` in a handler, function or `when` block; `Checked::writes_box_at_runtime`): its
+  build reads every runtime value at its initial value, draws that look, and the handler keeps
+  the blocks up to date ("`box` at runtime" below). A value with no initial value (a function
+  call) is still the error.
 - **`chance(...)` and `a~b` with a runtime argument** are errors in a build (in markup they are
   a compile-time draw compared at runtime, "Reactive sources"; a build's blocks can't follow
   that).
@@ -465,6 +468,72 @@ build is run again by layout against its building's shell in the initial state o
 runtime reads are errors as above); BACKLOG, "Reactive blocks".
 **Needs a client:** whether a chunk can be visible to a player before its markers are loaded
 (entity sections load separately); then the chunk shows its old blocks for up to a second.
+
+## `box` at runtime
+
+(User, 2026-12-01; LANGUAGE.md decision log, "`box` at runtime".) A build component's
+handlers, functions and `when` blocks use the **same `box`** as its `build` (the name of the
+build's `Box` param; the checker resolves it in the component's runtime code as
+`NameRef::BuildBox`): `box.set(x, y, z, block, facing:, waterlogged:)`, `box.fill(x0, y0, z0,
+x1, y1, z1, block)` and `box.clear(x, y, z)` (air) write the element's blocks while the game
+runs. The escape hatch for what reactive builds can't do: a number of blocks that follows a
+runtime number (a bridge growing by `n`), a gate opened by a handler.
+
+```
+component bridge(length: int = 1) -> Prop {
+    fn build(box: Box) { for i in 0..length { box.set(0, 0, i, "oak_planks"); } }
+    pub fn extend(by: int) {
+        let i = 0;
+        while i < by { box.set(0, 0, length + i, "oak_planks"); i += 1; }
+    }
+}
+```
+
+- **The frame** (`build::BuildFrame`, the mapping realize draws the build with): a local
+  position goes through the build's reserved extent, the corner layout placed it at and its
+  turn (a turn and a shift, so any local position maps, inside the extent or not). Block states
+  turn with it (`version::block_states::rotate`), as in the initial world; `facing` and
+  `waterlogged` work as in `build` (`expand::interp::shaped`, `waterlogged`). Builds placed in
+  a case of a reactive `{% if %}` use the case's placement (a write lands whether the case is
+  shown or not: the blocks are the map's).
+- **Runtime arguments.** Coordinates known when compiled are written into the command;
+  coordinates computed at runtime (state, params, loop counters, arithmetic) are computed into
+  scores (the frame's shift and sign per axis) and passed to a macro. The **block, `facing` and
+  `waterlogged` must be known when the map is compiled** (an error otherwise: "choose between
+  blocks with `if`"); the block is written into the command (block states with runtime values
+  would need a macro per property and a check that the state exists). A `fill` known when
+  compiled is checked against the game's limit (`max_block_modifications`, 32768 blocks;
+  `version::commands::FILL_LIMIT`); one computed at runtime that goes over it fails in game.
+- **Not at runtime** (an error): the other helpers (`wall`, `roof`, `door`, `window`, `sign`,
+  `footing`, `pave`, `mark`, `at`): they read the palette, weather, follow the ground or feed
+  layout, all compile-time work. No weathering at runtime: `box.fill` writes exactly the block.
+  A box handed to a function (`f(box)`) isn't followed (a warning, the call left out). An
+  attachment's box (placed at a building's mark) has no frame yet: an error.
+- **The writes** (`script::boxes`, `script::stmt::box_stmt`). Each write is a compound
+  `{x, y, z, b}` (a fill also `x2, y2, z2`) in world coordinates, appended to the queue `q` in
+  storage `<ns>:box` (known values directly with `append value`; computed ones through `w`,
+  `execute store result storage ... w.x int 1`, then `append from`), and then
+  `sys/box/drain` runs: it moves the queue to `d` and `sys/box/next` takes each write in order
+  and runs `sys/box/set` or `sys/box/fill` (macros) with it. Each writes if its chunk is loaded
+  (`execute if loaded`; a fill checks the chunks of its four corners) and otherwise puts the
+  write back on the queue. A queue left non-empty arms the reactive retry
+  (`sys/reactive/retry`, every 20 ticks), which drains it again; the load function re-arms it
+  if the server stopped with writes waiting. **Order is kept**: writes to one block wait in the
+  same chunk, so a later write never lands before an earlier one. `setblock` and `fill` run
+  with block updates (not `strict`): neighbours react as to a player's change (fences
+  disconnect from an opened gate, water flows into a gap).
+- **Ownership**: `box` writes change map-owned blocks only, which reactivity may always change
+  ("Where reactive `{% if %}` works").
+- **Reactive builds and `box` writes** together: a reactive build's swap (its templates) and
+  a handler's writes are independent; the last one to run stands where they overlap.
+
+Cost: nothing per tick; a write costs its coordinate arithmetic and about ten commands (the
+queue and the macro); a waiting write, one `if loaded` per second until its chunk loads.
+Tests: `script::box_tests` (a handler extending a bridge by a runtime number, turned builds
+writing the cells and turned states realize drew, a write waiting for its chunk and keeping its
+order, the build-read error suppressed only with a writer, the errors) and the reactive probe's
+gate (`reactive_tests::reactive_probe_runs_like_the_smoke_test_expects`, and the smoke test's
+`{pos:probe_gate}`).
 
 ## Where reactive `{% if %}` works
 
@@ -1760,6 +1829,13 @@ on its floor.
   runtime-placed entities standing (`sys/stand` after a reactive summon, a teleport, a birth).
   `sink_tests::locked_containers_open_with_unlock_and_follow_the_state`: the lock in the chest's
   NBT, `unlock()`/`lock()` (waiting for an unloaded chunk) and a reactive `locked`.
+- `src/script/box_tests.rs`: `box` at runtime ("`box` at runtime"): a bridge extended by a
+  runtime number of blocks at its own marks, four turned kiosks writing exactly the cells and
+  turned states realize drew, writes waiting for an unloaded chunk and landing in order once it
+  loads, the build-read error suppressed only for a component that writes its box, and the
+  errors (a block chosen at runtime, another helper, a `fill` over the game's limit). The
+  interpreter models storage compounds and lists, and the blocks `setblock`/`fill` write
+  (`Sim::blocks`).
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
   so it has no frame runtime; the probe below covers that on the server.
@@ -1945,7 +2021,10 @@ on its floor.
       --expect 'if entity @e[type=minecraft:chicken,name="Lucky 0"]' \
       --expect 'if entity @e[type=minecraft:chicken,name="Lucky 5"]' \
       --expect 'if score #reactive_probe/map/yard/if#4.blocks reactive_probe.state matches 0' \
-      --expect '{swaplook:yard/if#4:0}'
+      --expect '{swaplook:yard/if#4:0}' \
+      --call reactive_probe:reactive_probe/open_gate \
+      --expect 'if block {pos:probe_gate} minecraft:air' \
+      --expect 'unless data storage reactive_probe:box q[0]'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
   # the map's two records. Then the second area: a player stand-in takes the chest's apple and
   # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
@@ -1960,7 +2039,8 @@ the yard, so the lonely rabbit shows (`party.inside`; a player walking in needs 
 smoke server has none, so this checks the region functions load and the initial state); three
 toggles make the pure `lamps()` 3, bringing the goat; `luck` raises `level` to 1, bringing all
 six chickens of `chance(level)`. The nested `{% if alarm %}<sea_lantern/>{% if lit %}<shroomlight/>{% endif %}{% endif %}`
-shows both blocks at the end (variant 0, look 0: "Reactive blocks", "Nested"). The smoke server keeps every chunk loaded;
+shows both blocks at the end (variant 0, look 0: "Reactive blocks", "Nested"). `open_gate` opens the gate with
+`box.set` from its handler ("`box` at runtime"): its post becomes air and nothing waits. The smoke server keeps every chunk loaded;
   # `script::sink_tests` runs each sink in the interpreter with its target's chunk unloaded,
   # then loaded, and checks the retry writes it.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,

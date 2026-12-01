@@ -101,6 +101,14 @@ impl Checked {
     pub fn table(&self, file: FileId) -> &FileTables {
         &self.tables[file.0 as usize]
     }
+
+    /// Whether component `c`'s runtime code (a handler, a function, a `when` block) calls
+    /// `box.set`, `box.fill` or `box.clear` on its build's box: it keeps its blocks up to date
+    /// itself, so its `build` may read runtime numbers at their initial value (docs/SCRIPT.md,
+    /// "What a build may read").
+    pub fn writes_box_at_runtime(&self, c: CompId) -> bool {
+        self.tables.iter().any(|t| t.box_writers.contains(&c))
+    }
 }
 
 /// What the checker decided, for one file, keyed by the AST's `NodeId`s.
@@ -135,6 +143,10 @@ pub struct FileTables {
     /// (`gloom`, `palette.wall`): in its markup, members and handlers. A usable item's id
     /// includes their values (docs/SCRIPT.md, "Using items").
     pub prop_reads: BTreeMap<CompId, BTreeSet<PropId>>,
+    /// Components (declared in this file) whose runtime code calls `box.set`, `box.fill` or
+    /// `box.clear` on their build's box: they update their own blocks
+    /// ([`Checked::writes_box_at_runtime`]).
+    pub box_writers: BTreeSet<CompId>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -216,6 +228,9 @@ pub enum NameRef {
     /// A component type named before one of its `pub static` members: `quest_journal` in
     /// `quest_journal.open()` (LANGUAGE.md §5, "Static members").
     Type(CompId),
+    /// The `box` of a component's `fn build(box: Box)`, named in its runtime code (a handler
+    /// calling `box.set`; docs/SCRIPT.md, "`box` at runtime").
+    BuildBox(CompId),
 }
 
 #[derive(Clone, PartialEq, Debug)]

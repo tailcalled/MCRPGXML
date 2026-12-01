@@ -855,15 +855,11 @@ impl Realizer<'_> {
     /// A build's blocks (one variant of them), placed and turned as layout put the build.
     fn built_box(&mut self, p: &Placed<'_>, bx: &crate::expand::interp::BuildBox) {
         // The reserved extent (all reactive variants) is the footprint layout placed.
-        let Some((lo, hi)) = self.builds.extent(&p.path) else {
+        let Some(frame) = self.builds.frame(&p.path, p.min, p.turn) else {
             return;
         };
-        let (w0, d0) = (hi.0 - lo.0 + 1, hi.2 - lo.2 + 1);
         let turn = p.turn;
-        let at = |(x, y, z): (i32, i32, i32)| {
-            let (cx, cz) = turn.cell(x - lo.0, z - lo.2, w0, d0);
-            p.min.offset(cx, y - lo.1, cz)
-        };
+        let at = |pos: (i32, i32, i32)| frame.at(pos);
         let mut top: Option<(BlockPos, BlockState)> = None;
         let clear = self.clear.get(&p.path).cloned().unwrap_or_default();
         for (&pos, b) in &bx.blocks {

@@ -44,7 +44,7 @@ pub const RETRY: &str = "sys/reactive/retry";
 /// What the retry timer's function says it does.
 pub fn retry_what() -> String {
     format!(
-        "Every {RETRY_TICKS} ticks while armed: changes waiting for their chunks to load (reactive `{{% if %}}`s and builds, re-applied values, locks)."
+        "Every {RETRY_TICKS} ticks while armed: changes waiting for their chunks to load (reactive `{{% if %}}`s and builds, re-applied values, locks, `box` writes)."
     )
 }
 
