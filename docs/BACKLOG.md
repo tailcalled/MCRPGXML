@@ -193,6 +193,11 @@ it came from. Remove items when they're done (the commit message says so).
     draw the right case from the start.
   - Needs a client: a real player entering the probe's yard (the smoke server has no player).
 
+- **Room ids** (decided, user 2026-12-01): every `<room>` (an element instance known when the map
+  is compiled) gets a number; a player's current room is a score kept by the region enter/leave
+  events, so `by.room == hall` (and a player's room as a value) compiles to a score comparison.
+  Non-player entities' rooms stay an error until needed. `party.inside(x)` (applied) is confirmed.
+
 ## Reactive blocks
 - Done (2026-11-29): per-chunk diff templates (docs/SCRIPT.md "Reactive blocks"). Left:
   - blocks of a reactive `{% if %}` nested in another, and reactive builds inside an `{% if %}`,

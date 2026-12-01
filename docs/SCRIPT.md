@@ -405,6 +405,14 @@ make variants: only the true/false state under them does (`gloom={if cleansed {0
 
 ## Where reactive `{% if %}` works
 
+**Ownership** (user, 2026-12-01): reactivity applies to what the map still owns, never to what a
+player has been given. The map's: blocks, signs, placed entities' names and settings, a mob's
+worn gear (until it drops), items still in a container. A player's: anything in their
+inventory, an item they dropped, a mob's drop once it lies on the ground; reactivity never
+touches these (taking X out of a chest makes it the player's, and a later flip never removes
+it). Only a deliberate script action (`take`) takes something from a player. New sinks follow
+this rule.
+
 **The rule** (user, 2026-11-30; LANGUAGE.md decision log, "reactivity"): `{% %}` and values are
 evaluated when the map is compiled. If an `{% if %}` condition, or any value, depends on runtime
 state (state, a `let`, `party`...; LANGUAGE.md §9), the place it writes to must be able to
