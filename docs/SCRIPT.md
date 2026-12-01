@@ -297,8 +297,8 @@ key, resume points in source order); nothing depends on wall-clock time.
 An `{% if %}` whose condition reads runtime state (LANGUAGE.md §9) becomes a `Switch` with every
 case (docs/EXPANSION.md); layout reserves room for its largest case and draws the initial one
 (docs/LAYOUT.md, "Reactive footprints"). `crate::switches` places every other case in the same
-room (`layout::switch_cases`: measured and packed exactly as the initial case, turned with the
-switch; for the initial case it gives the layout's own positions, which a test checks), and lists
+room (`layout::switch_cases`: the cases the main layout measured, with building attachments,
+turned and settled with the switch; the initial case is the layout's own children), and lists
 the entities in each. `src/script/reactive.rs` makes them come and go:
 
 - Each switch with entities has `#<switch path>.shown` (the case whose entities are in the

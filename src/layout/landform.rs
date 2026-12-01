@@ -203,6 +203,7 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
                 loose: false,
                 at_owner: None,
                 defaults: Vec::new(),
+                cases: Vec::new(),
             },
         });
     }

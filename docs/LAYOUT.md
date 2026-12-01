@@ -363,17 +363,25 @@ markup and `build`, the main case marks are for.
 Layout measures every variant and reserves the largest (user decision):
 
 - a reactive `{% if %}` is one item: every case is measured (packed in rows), and the item's
-  footprint is the largest width, depth and height among them. It holds the initial case (the
-  only one realize draws). It counts as a loose prop when every case holds only loose props;
+  footprint is the largest width, depth and height among them. It holds the initial case as
+  its children (what the initial world draws) and every other case in `Item::cases`
+  (`Placed::cases` once placed). It counts as a loose prop when every case holds only loose props;
 - a reactive `build` takes the union of its variants' boxes (above).
 
 So the tiny garden's cobweb sits in a 1 × 1 reserved spot, and an `{% if %}` whose `else` is a
 3 × 3 grid reserves 3 × 3 even while it shows one lantern. Other reactive attributes don't
 change sizes in v0 (vanilla blocks are always 1 × 1; a reactive `size` or `layout` isn't
-handled). Layout keeps only the initial case's positions; `layout::switch_cases` places any
-case in the reserved space the same way (packed, turned with the switch), which the runtime uses
-to summon a case's entities (`crate::switches`, docs/SCRIPT.md "Reactive entities"). Blocks of
-other cases aren't drawn yet.
+handled). Every case is measured once, by the main layout: buildings get their attachments
+(`Measurer::late`), children face their spots, and the context (stilts, underground, a turned
+stretch of road) is the switch's own. The hidden cases are turned and placed with the switch,
+and settle with it: a switch that moves as one piece takes them along, buildings in them settle
+on the ground (`building::settle`), and in a switch that splits (its one child is an area or a
+group of sites) each rigid piece of a hidden case stands on the ground at its corner.
+`layout::switch_cases` hands every case's placed children to `crate::switches` (docs/SCRIPT.md
+"Reactive entities", "Reactive blocks"), so a swap template draws a case exactly as the initial
+world would (tested: `switch_tests`). Not done for hidden cases: the terrain doesn't dig around
+their buildings (`terrain::dig`) or give them sites of their own when the switch splits, and a
+village's access paving in one isn't joined to the road.
 
 **The ground** is behind `layout::ground::Ground` (`stand_y`, `surface_y`, `natural_y`,
 `water_y`, `site`, `paint`). Layout is 2D: everything is placed at one stand level, then the

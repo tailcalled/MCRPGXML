@@ -2322,6 +2322,7 @@ fn assemble<'t>(inst: &'t Instance, plan: Plan, floors: Vec<Kid<'t>>) -> Item<'t
         loose: false,
         at_owner: None,
         defaults: Vec::new(),
+        cases: Vec::new(),
     };
     let mut kids = vec![Kid {
         dx: 0,
@@ -3210,7 +3211,9 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
         }
         return;
     }
-    for c in &mut p.children {
+    // The cases of a reactive `{% if %}` that the initial world doesn't show stand on the
+    // ground too (their swap templates draw them there).
+    for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
         settle(c, ground);
     }
 }
@@ -3244,7 +3247,7 @@ fn drop_windows(plan: &mut Plan, gone: &[Window]) {
 
 fn shift(p: &mut Placed<'_>, dy: i32) {
     p.min = BlockPos::new(p.min.x, p.min.y + dy, p.min.z);
-    for c in &mut p.children {
+    for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
         shift(c, dy);
     }
 }

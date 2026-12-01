@@ -575,7 +575,7 @@ fn compile_on(
     };
     debug_assert!(layout.root.thing == Thing::Area);
     let ns = realize::namespace(&name);
-    let switches = crate::switches::Switches::new(&layout, &builds, &initial, seed);
+    let switches = crate::switches::Switches::new(&layout, &builds, &initial);
     diags.extend(switches.diagnostics.iter().cloned());
     // `{% pick %}`s in runtime text draw on from the builds' bags.
     let bags = builds

@@ -162,6 +162,11 @@ pub struct Item<'t> {
     /// such a group: their placement attributes are its defaults (`<group
     /// at="behind">{children}</group>`: docs/LAYOUT.md, question 6).
     pub defaults: Vec<&'t Instance>,
+    /// For a reactive `{% if %}` (a `Switch`): every case's children, measured with the rest
+    /// of the map (attachments, facing and all) and packed in rows in the same frame as
+    /// `kids`, one entry per case in order. The initial case's entry is empty: its children
+    /// are `kids`. Empty for anything else.
+    pub cases: Vec<Vec<Kid<'t>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -182,6 +187,7 @@ impl<'t> Item<'t> {
             turn: Turn::NONE,
             at_owner: None,
             defaults: Vec::new(),
+            cases: Vec::new(),
             thing,
             size,
             y0,
@@ -209,6 +215,7 @@ impl<'t> Item<'t> {
             loose: false,
             at_owner: None,
             defaults: Vec::new(),
+            cases: Vec::new(),
         }
     }
 
@@ -233,18 +240,12 @@ impl<'t> Item<'t> {
             return;
         }
         let (w, d) = (self.size.w, self.size.d);
-        self.kids = std::mem::take(&mut self.kids)
-            .into_iter()
-            .map(|k| {
-                let (dx, dz, _, _) = t.rect(k.dx, k.dz, k.item.size.w, k.item.size.d, w, d);
-                Kid {
-                    dx,
-                    dy: k.dy,
-                    dz,
-                    item: k.item.turned(t),
-                }
-            })
-            .collect();
+        // Every case of a reactive `{% if %}` turns with the room it was packed in.
+        for k in self.kids.iter_mut().chain(self.cases.iter_mut().flatten()) {
+            let (dx, dz, _, _) = t.rect(k.dx, k.dz, k.item.size.w, k.item.size.d, w, d);
+            (k.dx, k.dz) = (dx, dz);
+            k.item.turn_by(t);
+        }
         // A side path's road turns with it.
         for c in &mut self.road {
             *c = t.cell(c.0, c.1, w, d);
@@ -255,7 +256,7 @@ impl<'t> Item<'t> {
 }
 
 /// A node with its world position.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Placed<'t> {
     pub inst: &'t Instance,
     pub path: Path,
@@ -272,6 +273,10 @@ pub struct Placed<'t> {
     /// Placed at a mark of this `build` prop (see [`Item::at_owner`]).
     pub at_owner: Option<Path>,
     pub children: Vec<Placed<'t>>,
+    /// For a reactive `{% if %}`: every case's children placed in its room ([`Item::cases`]:
+    /// the initial case's entry is empty, its children are `children`). Not part of the
+    /// initial world: [`Placed::walk`] doesn't go into them; [`switch_cases`] reads them.
+    pub cases: Vec<Vec<Placed<'t>>>,
 }
 
 impl<'t> Placed<'t> {
@@ -870,6 +875,7 @@ impl<'c> Measurer<'c> {
                     loose: false,
                     at_owner: None,
                     defaults: Vec::new(),
+                    cases: Vec::new(),
                 }]
             }
         }
@@ -904,15 +910,19 @@ impl<'c> Measurer<'c> {
 
     /// A reactive `{% if %}`: every case is measured (packed in rows), and the item reserves
     /// the largest width, depth and height of them all, so whichever case the state picks
-    /// later fits. It holds the initial case (the only one realize draws for now).
+    /// later fits. It holds the initial case as its children and every other case in
+    /// [`Item::cases`], measured here with the rest of the map, so each case looks the same
+    /// whether the initial world or a swap template draws it.
     fn switch<'t>(&mut self, sw: &'t Instance) -> Vec<Item<'t>> {
         let initial = self.initial().case(sw);
         let mut init_kids: Vec<Kid<'t>> = Vec::new();
+        let mut cases: Vec<Vec<Kid<'t>>> = Vec::new();
         let (mut w, mut d, mut lo, mut hi) = (0, 0, i32::MAX, i32::MIN);
         let (mut any, mut loose, mut stand_in) = (false, true, false);
         for case in &sw.children {
             let items = self.children_items(case);
             if items.is_empty() {
+                cases.push(Vec::new());
                 continue;
             }
             any = true;
@@ -923,6 +933,9 @@ impl<'c> Measurer<'c> {
             (w, d, lo, hi) = (w.max(s.w), d.max(s.d), lo.min(y0), hi.max(y0 + s.h));
             if initial.is_some_and(|c| std::ptr::eq(c, case)) {
                 init_kids = kids;
+                cases.push(Vec::new());
+            } else {
+                cases.push(kids);
             }
         }
         if !any {
@@ -938,6 +951,7 @@ impl<'c> Measurer<'c> {
         item.loose = loose;
         item.stand_in = stand_in;
         item.road_z = road_z;
+        item.cases = cases;
         vec![item]
     }
 
@@ -1393,49 +1407,41 @@ fn place<'t>(item: Item<'t>, x: i32, stand_y: i32, z: i32) -> Placed<'t> {
             .into_iter()
             .map(|k| place(k.item, x + k.dx, stand_y + k.dy, z + k.dz))
             .collect(),
+        cases: item
+            .cases
+            .into_iter()
+            .map(|kids| {
+                kids.into_iter()
+                    .map(|k| place(k.item, x + k.dx, stand_y + k.dy, z + k.dz))
+                    .collect()
+            })
+            .collect(),
     }
 }
 
 /// Every case of a reactive `{% if %}` placed where layout reserved room for it: `placed` is
 /// the `Switch` node in a laid-out tree, and the result has one entry per case of
-/// `placed.inst`, in order, with its children placed in the world as [`Measurer::switch`]
-/// lays out the initial one (packed in rows inside the reserved footprint, turned with it).
-/// For the initial case this gives the same positions as the layout itself (tested), so the
-/// reactive runtime (`crate::switches`) can summon any case's entities where they belong.
-/// `seed` is the layout's seed (draws are keyed by tree path, so measuring again draws alike).
+/// `placed.inst`, in order, with its children placed in the world. The cases are the ones
+/// the main layout measured ([`Measurer::switch`]: attachments built, children faced,
+/// packed in rows in the reserved footprint, turned with it) and settled on the ground with
+/// the rest of the map, so a case looks the same in a swap template as in the initial world.
+/// The initial case is the layout's own children.
 pub fn switch_cases<'t>(
     placed: &Placed<'t>,
-    builds: &Builds,
     initial: &Initial,
-    seed: u64,
 ) -> Vec<(&'t Instance, Vec<Placed<'t>>)> {
     let sw = placed.inst;
-    let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
-    let mut cases = Vec::new();
-    let (mut w, mut d, mut lo, mut hi) = (0, 0, i32::MAX, i32::MIN);
-    for case in &sw.children {
-        let items = m.children_items(case);
-        if !items.is_empty() {
-            let kids = pack::pack(items);
-            let (s, y0) = pack::bounds_of(&kids);
-            (w, d, lo, hi) = (w.max(s.w), d.max(s.d), lo.min(y0), hi.max(y0 + s.h));
-            cases.push((case, kids));
-        } else {
-            cases.push((case, Vec::new()));
-        }
-    }
-    if lo == i32::MAX {
-        return cases.into_iter().map(|(c, _)| (c, Vec::new())).collect();
-    }
-    cases
-        .into_iter()
-        .map(|(case, kids)| {
-            let mut item = Item::container(sw, Thing::Container, kids);
-            item.size = Size3 { w, h: hi - lo, d };
-            item.y0 = lo;
-            let item = item.turned(placed.turn);
-            let p = place(item, placed.min.x, placed.min.y - lo, placed.min.z);
-            (case, p.children)
+    let shown = initial.case(sw);
+    sw.children
+        .iter()
+        .enumerate()
+        .map(|(k, case)| {
+            let kids = if shown.is_some_and(|c| std::ptr::eq(c, case)) {
+                placed.children.clone()
+            } else {
+                placed.cases.get(k).cloned().unwrap_or_default()
+            };
+            (case, kids)
         })
         .collect()
 }

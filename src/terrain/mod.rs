@@ -258,6 +258,7 @@ impl Terrain {
             .collect();
         let mut k = 0;
         apply(&mut layout.root, &resolved, &mut k, &self.paved);
+        settle_hidden_cases(self, &mut layout.root, &self.paved, base);
         // Buildings meet the real ground themselves (the median of the ground under their
         // walls, a plinth stepping down the slope); the terrain then cuts the high side back
         // to their floors (`dig`).
@@ -269,7 +270,7 @@ impl Terrain {
             for q in &mut p.road {
                 q.y = t.stand_y(q.x, q.z);
             }
-            for c in &mut p.children {
+            for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
                 roads(c, t);
             }
         }
@@ -346,19 +347,48 @@ fn apply(p: &mut Placed<'_>, shifts: &[i32], k: &mut usize, paved: &BTreeSet<Pat
     }
 }
 
+/// Moves a subtree up or down, the hidden cases of reactive `{% if %}`s in it included.
 fn shift(p: &mut Placed<'_>, dy: i32) {
     p.min.y += dy;
     for q in &mut p.road {
         q.y += dy;
     }
-    for c in &mut p.children {
+    for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
         shift(c, dy);
+    }
+}
+
+/// The hidden cases of a reactive `{% if %}` that splits (its one child splits: an area, a
+/// group of sites) aren't terrain units, so [`apply`] doesn't move them: each of their rigid
+/// pieces stands on the ground under its corner, as a unit without a site does. (A switch
+/// that moves as one piece takes its cases along in [`shift`].)
+fn settle_hidden_cases(t: &Terrain, p: &mut Placed<'_>, paved: &BTreeSet<Path>, base: i32) {
+    if p.thing.is_leaf() || !splits(p, paved) {
+        return;
+    }
+    for c in &mut p.children {
+        settle_hidden_cases(t, c, paved, base);
+    }
+    for c in p.cases.iter_mut().flatten() {
+        settle_free(t, c, paved, base);
+    }
+}
+
+/// [`apply`] for pieces without a site: each rigid piece moves to the ground at its corner.
+fn settle_free(t: &Terrain, p: &mut Placed<'_>, paved: &BTreeSet<Path>, base: i32) {
+    if !p.thing.is_leaf() && splits(p, paved) {
+        for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
+            settle_free(t, c, paved, base);
+        }
+    } else if rigid(p) {
+        let s = t.stand_y(p.min.x, p.min.z) - base;
+        shift(p, s);
     }
 }
 
 /// Containers span their children again after the children moved.
 fn fit_containers(p: &mut Placed<'_>) {
-    for c in &mut p.children {
+    for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
         fit_containers(c);
     }
     if p.thing.is_leaf() || p.children.is_empty() {
