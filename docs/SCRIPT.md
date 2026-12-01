@@ -1389,7 +1389,7 @@ looks.
 ## Built-ins
 
 Supported: `party.say(text)` (chat to everyone), `player.tell(text)` (chat to that player),
-`player.actionbar(text)`, `party.title(title, subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spread:, ring:, disc:, wave:)` at an
+`player.actionbar(text)`, `party.title(title, subtitle:)`, `sound(at, id, volume:, pitch:)` and `particles(at, id, count:, spread:, ring:, disc:, wave:, offset:)` at an
 element's position (constant volume, pitch, count, spread and shape; particles that need options are a
 warning; shapes below), `party.checkpoint(at)`, `command("...")` (a constant raw command), `chance(p)`,
 reading another component's `pub state` and `pub let` (`#q.started`, `#q.two.active`: the state's
@@ -1415,6 +1415,17 @@ steps run as the server). The wayshrine's `kindle()` (`examples/lamplighter/lib/
 is `particles(lamp, "end_rod", count: 700, spread: 2.0, ring: 24, wave: 16t)`. [SERVER: the
 lamplighter's smoke run schedules `kindle`, so every step's commands load and run; how it
 looks needs a client.]
+
+**Offsets and angles.** `offset: vec(x, y, z)` moves a particle spot by that many blocks (x
+east, y up, z south; a `Vec` must be known when the map is compiled: a `vec(...)` of known
+numbers, a `let` of one, or a param). `sin(degrees)` and `cos(degrees)` are compile-time
+built-ins (in markup, `build` and runtime code alike); in runtime code the angle must be known
+when the map is compiled (`sin` of a state is unsupported, a warning). Degrees, not turns:
+reals are hundredths, so a hundredth of a turn (3.6 degrees) would be too coarse; the result is
+in hundredths too (`cos(60.0)` is 0.5, `24.0 * cos(22.5)` is 22.08), from the layout's fixed
+polynomial (`layout::frame::sin_cos`), so it is the same on every machine. Tests:
+`expand::tests::sines_and_cosines_in_degrees`,
+`script::tests::particle_offsets_and_sines_are_folded_when_compiled`.
 
 **`party.random()`** is a `Player`: one online player, chosen where it is used. A call on it
 runs as that player: one command as `execute as @r run ...`; several (text with runtime cases)

@@ -39,6 +39,7 @@ native type Box;        // a component's own build box (fn build(box: Box))
 native type Shell;      // a building's shell, to an attachment (fn build(box: Box, shell: Shell))
 native type Mark;       // one of a shell's marks (a window, a wall, the ridge...)
 native type Effect;     // a mob effect instance: effect("speed", level: 1)
+native type Vec;        // an offset in blocks, known when the map is compiled: vec(0.0, 2.0, -1.5)
 native type Sim;        // the test simulator (tests only)
 native type SimPlayer;  // a simulated player (tests only)
 
@@ -273,11 +274,18 @@ native fn wall_of(block: Block) -> Block;
 // A dyed block in another colour: `dyed("red_bed", Color.blue)` is a blue bed,
 // `dyed("candle", c)` a candle of colour `c` (states are kept).
 native fn dyed(block: Block, color: Color) -> Block;
+// The sine and cosine of an angle in degrees, in hundredths like every `real` (`cos(60.0)` is
+// 0.5). The same on every machine (a fixed polynomial, not the platform's maths library).
+native fn sin(degrees: real) -> real;
+native fn cos(degrees: real) -> real;
+// An offset in blocks (x east, y up, z south), known when the map is compiled:
+// `particles(lamp, "glow", offset: vec(0.0, 2.0, 0.0))`.
+native fn vec(x: real, y: real, z: real) -> Vec;
 native fn sound(at: Element, id: Sound, volume: real = 1.0, pitch: real = 1.0);
 // `count` particles round `at`, `spread` blocks each way; or a horizontal `ring` or filled
 // `disc` of that radius; `wave` grows the ring or disc from nothing to full size over its time
-// (it plays on: the call doesn't wait). docs/SCRIPT.md, "Particles".
-native fn particles(at: Element, id: Particle, count: int = 1, spread: real = 0.0, ring: real? = none, disc: real? = none, wave: duration? = none);
+// (it plays on: the call doesn't wait); `offset` moves the spot. docs/SCRIPT.md, "Particles".
+native fn particles(at: Element, id: Particle, count: int = 1, spread: real = 0.0, ring: real? = none, disc: real? = none, wave: duration? = none, offset: Vec? = none);
 native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
                  hidden: bool = false) -> Effect;
 native fn spawn_near(at: Element, what: Entity);

@@ -11,8 +11,9 @@ use super::{Env, FileTables, NameRef};
 use crate::syntax::ast::{self, Block, Expr, ExprKind, Item, Member, StmtKind, StrPart};
 
 /// Built-ins a compile-time function may call.
-pub const COMPILE_TIME_NATIVES: [&str; 9] = [
-    "chance", "effect", "List.len", "stairs", "slab", "wall_of", "dyed", "error", "warning",
+pub const COMPILE_TIME_NATIVES: [&str; 12] = [
+    "chance", "effect", "List.len", "stairs", "slab", "wall_of", "dyed", "error", "warning", "sin",
+    "cos", "vec",
 ];
 
 /// The rule over the checked tables, memoised in `memo`.

@@ -133,7 +133,7 @@ Each `Instance` has:
 - **Reactivity.** A value is *runtime* when it reads component state, a field of a named
   element (`#lens.started`, `#q.s.done`, a ref's `.health`), a runtime built-in (`party`,
   `player`, `here`), or calls anything but the compile-time functions (`chance`, `effect`,
-  `List.len`) and the component's own compile-time functions. A user function called from
+  `List.len`, `sin`, `cos`, `vec`) and the component's own compile-time functions. A user function called from
   markup (without a receiver: the component's own) runs at compile time, in the interpreter
   `build` uses (`interp.rs`), when it and every function it calls read and write no state, use
   no runtime built-ins or runtime-only statements, call no other native functions, make no

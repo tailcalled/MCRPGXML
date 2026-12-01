@@ -18,6 +18,21 @@ it came from. Remove items when they're done (the commit message says so).
   turn (and the version layer). A reactive attribute on something that can't react yet gets a
   hint to update it with `box.set` from a handler. The escape hatch for unbounded runtime inputs.
 - `cutscene`, fades (`party.fade_out/in`): not compiled yet (a warning).
+- **Particle shapes into std** (decided, user 2026-12-01: "a library feature unless it's a
+  Minecraft built-in"; the `particle` command only has a spread box). Done so far: `sin`/`cos`
+  (degrees) and `vec` with `particles(..., offset:)`. **Blocked on a language decision**: RML has
+  no way yet to write `ring`/`disc`/`wave` as library code. (1) There are no free functions: a
+  `fn` is a member of a component (a `static fn` needs a placed instance), so `std/effects.rml`
+  has nowhere to put `fn ring(at, id, radius, ...)`. (2) A runtime function's number params are
+  scores and a runtime `for i in 0..n` is a scoreboard loop, while each particle command needs its
+  position as a constant. Options: (a) top-level `fn`s plus specialising a call on its
+  compile-time-known arguments (as units already are on element arguments) and unrolling a `for`
+  over a known range; (b) an effect *component* placed in markup (`<ring ref="wave"
+  particle="end_rod" radius={24}/>` under the shrine, a `<record>` root so it takes no space),
+  whose compile-time `let` computes its points and whose `pub fn play()` loops over them, with a
+  runtime `for` over a compile-time list unrolled (today only element lists are); `kindle()`
+  then runs `fork wave.play();`. Until decided, `ring:`/`disc:`/`wave:` stay in the engine
+  (`src/script/particles.rs`).
 
 - **Looted containers** (`<block loot>` warns at each use and the param audit allows it until
   then, `check::not_yet::NOT_YET`): `loot="marsh_trinkets"` needs a design first: loot the map
