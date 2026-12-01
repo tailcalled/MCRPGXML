@@ -242,6 +242,13 @@ impl Sink {
         !matches!(self, Sink::Fixed(_))
     }
 
+    /// Whether a runtime value here follows the state (replaced or re-applied when what it
+    /// reads changes), so what it reads must announce its changes (docs/SCRIPT.md, "Reactive
+    /// sources").
+    pub fn is_watched(self) -> bool {
+        matches!(self, Sink::Whole | Sink::Reapply(_))
+    }
+
     /// Whether a runtime whole number can be shown here as it is (a macro writes it): an
     /// entity's name, its equipment, a sign, a container's items. Elsewhere a live place only
     /// chooses between values known when compiled.

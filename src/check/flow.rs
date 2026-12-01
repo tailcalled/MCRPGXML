@@ -286,7 +286,7 @@ impl<'a> Checker<'a> {
         })
     }
 
-    fn comp_members(&self, c: CompId) -> Option<(FileId, &'a [Member])> {
+    pub(super) fn comp_members(&self, c: CompId) -> Option<(FileId, &'a [Member])> {
         let comp = self.env.comp(c);
         match self
             .prog

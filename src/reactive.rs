@@ -34,6 +34,9 @@ pub struct Initial {
     refs: BTreeMap<(Path, String), Vec<Path>>,
     /// Each node's owner (the instance whose markup wrote it).
     owners: BTreeMap<Path, Path>,
+    /// Entity elements, with their written `health` when it is a constant: a reactive value
+    /// reading `x.alive` starts true, `x.health` that health.
+    entities: BTreeMap<Path, Option<i32>>,
     /// Values taken as given (one combination of [`Decisions`]): a runtime value or `{% if %}`
     /// condition equal to one of these is that `bool`, whatever the state says; a runtime
     /// number shown is its macro placeholder ([`Decisions::numbers`]).
@@ -58,6 +61,23 @@ impl Initial {
                     .push(n.path.clone());
             }
             init.owners.insert(n.path.clone(), n.owner.clone());
+            if matches!(
+                &n.kind,
+                Kind::Vanilla {
+                    registry: crate::syntax::ast::Registry::Entity,
+                    ..
+                }
+            ) {
+                let health =
+                    n.attrs
+                        .iter()
+                        .find(|a| a.name == "health")
+                        .and_then(|a| match a.value {
+                            Value::Int(h) => Some(h),
+                            _ => None,
+                        });
+                init.entities.insert(n.path.clone(), health);
+            }
         }
         init
     }
@@ -104,10 +124,22 @@ impl Initial {
             // Another component's `pub state` (`#biscuit.started`): its initial value.
             Read::Field { of, field } => {
                 let p = self.target(of)?;
+                // An entity at the start: alive, with the health it is written with.
+                if let Some(health) = self.entities.get(&p) {
+                    return match field.as_str() {
+                        "alive" => Some(Value::Bool(true)),
+                        "health" => health.map(Value::Int),
+                        _ => None,
+                    };
+                }
                 self.lookup(&Read::State {
                     owner: p.to_string(),
                     name: field.clone(),
                 })
+            }
+            // Nobody is inside anything when the world starts (`party.inside(x).size()`).
+            Read::Call(c) if c.starts_with("party.inside(") && c.ends_with(").size()") => {
+                Some(Value::Int(0))
             }
             Read::Builtin(_) | Read::Call(_) => None,
         }
@@ -198,10 +230,18 @@ fn force(r: &Residual, forced: &[(Residual, Value)]) -> Value {
             Residual::Styled(st, a) => Residual::Styled(st.clone(), bx(a)),
             Residual::Hovered(a, b) => Residual::Hovered(bx(a), bx(b)),
             Residual::Clicked(k, a, b) => Residual::Clicked(k.clone(), bx(a), bx(b)),
-            Residual::Call { func, recv, args } => Residual::Call {
+            Residual::Call {
+                func,
+                recv,
+                args,
+                owner,
+                params,
+            } => Residual::Call {
                 func: func.clone(),
                 recv: recv.as_ref().map(|x| bx(x)),
                 args: args.iter().map(|x| go(x, forced)).collect(),
+                owner: owner.clone(),
+                params: params.clone(),
             },
         }
     }

@@ -117,6 +117,13 @@ impl<'a> Checker<'a> {
                         {
                             self.error(super::places::fixed(f, &what, cond.span, &reads));
                         }
+                        if self
+                            .text_place
+                            .as_ref()
+                            .is_some_and(|(s, _)| s.is_watched())
+                        {
+                            self.watched_value(sc, cond);
+                        }
                         self.check_text_content(sc, body);
                     }
                     if let Some(b) = &i.else_body {

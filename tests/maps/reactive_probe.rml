@@ -68,6 +68,17 @@ component reactive_probe() {
                 {% if alarm %}<drop share="one"><emerald/></drop>{% else %}<drop share="one"><bread/></drop>{% endif %}
             </pillager>
         </area>
+        // Reactive sources (docs/SCRIPT.md, "Reactive sources"): an entity's `alive` (the
+        // health poll), who is in a place (the region poll), a pure function of the state, and
+        // `chance(level)` (each chicken's draw made when the map is compiled, compared with the
+        // runtime `level`).
+        <area ref="yard" length={24}>
+            <husk ref="target" name="Target" ai={false}/>
+            {% if target.alive %}<glowstone/>{% else %}<sheep name="Mourner" ai={false}/>{% endif %}
+            {% if party.inside(yard).size() == 0 %}<rabbit name="Lonely" ai={false}/>{% endif %}
+            {% if lamps() >= 3 %}<goat name="Lamp Goat" ai={false}/>{% endif %}
+            {% for i in 0..6 %}{% if chance(level) %}<chicken name="Lucky {i}" ai={false}/>{% endif %}{% endfor %}
+        </area>
     </map>
 
     state lit: bool = false;
@@ -82,6 +93,18 @@ component reactive_probe() {
     state drops: int = 0;
     state tally: int = 1;
     state frozen: bool = false;
+    state level: real = 0.0;
+    state mourned: int = 0;
+
+    // A pure function: what it reads (`toggles`) is what a value calling it watches.
+    fn lamps() -> int { return toggles; }
+
+    // `when` on an entity's field.
+    when !target.alive { mourned += 1; }
+
+    pub fn luck() {
+        level = 1.0;
+    }
 
     // `when` blocks: once the lever was toggled three times (and not again on the fourth), and
     // when the quest starts (quest progress is watched like state).

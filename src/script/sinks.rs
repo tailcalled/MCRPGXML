@@ -353,8 +353,8 @@ fn slot_item<'i>(init: &Initial, n: &'i Instance, s: &str) -> Option<&'i Instanc
 }
 
 impl<'a> Compiler<'a> {
-    /// Lowers the decisions `d` of a place (`what`, for messages): `None` (with a warning or
-    /// an error) when the runtime can't compute them, a single look when there are none.
+    /// Lowers the decisions `d` of a place (`what`, for messages): `None` (with an error) when
+    /// the runtime can't compute them, a single look when there are none.
     pub(super) fn looks(&mut self, d: Decisions, span: Span, what: &str) -> Option<Looks> {
         if d.is_empty() {
             return Some(Looks::one());
@@ -366,13 +366,7 @@ impl<'a> Compiler<'a> {
             return None;
         }
         let mut conds = Vec::new();
-        let unwatched = |c: &mut Compiler<'a>, u: super::Unsup| {
-            c.warn(
-                span,
-                format!("{what} reads {}, which the runtime can't watch yet", u.what),
-                Some("it keeps the look the initial state gives it".into()),
-            );
-        };
+        let unwatched = |c: &mut Compiler<'a>, u: super::Unsup| c.unwatchable(span, &u);
         for dec in &d.list {
             let mut cs = Vec::new();
             for c in &dec.conds {
@@ -409,7 +403,10 @@ impl<'a> Compiler<'a> {
     /// Commands computing the look the state gives now into `into`.
     pub(super) fn emit_look(&self, f: &mut Function, looks: &Looks, into: &Holder) {
         f.cmd(cmd::score_set(&into.name, &into.obj, 0));
-        let mut em = Emitter::new(&self.names);
+        let mut em = Emitter::new(&self.names).calling(
+            into.name.trim_start_matches('#'),
+            looks.conds.iter().flatten(),
+        );
         let radices = looks.decisions.radices();
         for (i, (conds, radix)) in looks.conds.iter().zip(radices).enumerate() {
             let d = self.names.sys(&format!("look{i}"));
@@ -521,7 +518,8 @@ impl<'a> Compiler<'a> {
                 .chain(&t.looks.numbers)
                 .cloned()
                 .collect();
-            self.watch(&update, reads.iter());
+            let reads: Vec<&Ir> = reads.iter().collect();
+            self.watch(&update, &reads, t.span);
             if !t.anchors.is_empty() || matches!(t.kind, Written::Sign(_)) {
                 let pending = self.t_hold(&t, "rpending");
                 let apply = self.t_fn(&t, "rapply");
@@ -883,7 +881,10 @@ impl<'a> Compiler<'a> {
                 "Re-applied ({loc}): the look the state gives; written when it changes."
             ));
             self.emit_look(&mut f, &t.looks, &want);
-            let mut em = Emitter::new(&self.names);
+            let mut em = Emitter::new(&self.names).calling(
+                &format!("{}.n", want.name.trim_start_matches('#')),
+                t.looks.numbers.iter(),
+            );
             let mut same = vec![cmd::compare(
                 &want.name,
                 &want.obj,

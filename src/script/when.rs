@@ -20,7 +20,9 @@
 //! ([`poll_guard`]): a step's `active && party.has(x)` costs one condition a second while
 //! the step isn't active.
 //!
-//! A value the runtime can't watch (an entity's field) is a warning: the block never runs.
+//! The value is watched through its sources (docs/SCRIPT.md, "Reactive sources": state,
+//! inventories, entity fields, regions, pure functions); one the runtime can't observe is an
+//! error.
 
 use super::ir::{Emitter, Ir, Num};
 use super::names::{self, Holder};
@@ -172,21 +174,16 @@ impl<'a> Compiler<'a> {
             Ok(c) if c.as_const() == Some(0) => return,
             Ok(c) => c,
             Err(u) => {
-                self.warn(
-                    u.span,
-                    format!(
-                        "a `when` reading {} can't be watched at runtime yet",
-                        u.what
-                    ),
-                    Some("this block never runs in the compiled map".into()),
-                );
+                self.unwatchable(w.cond.span, &u);
                 return;
             }
         };
         let base = format!("{}/{seg}", names::fn_path(inst));
         let check = self.names.id(&format!("{base}.check"));
         let rise = self.names.id(&format!("{base}.rise"));
-        self.watch(&check, std::iter::once(&cond));
+        if !self.watch(&check, &[&cond], w.cond.span) {
+            return;
+        }
         self.when_list.push(When {
             key: UnitKey {
                 inst: inst.clone(),
@@ -229,7 +226,7 @@ impl<'a> Compiler<'a> {
                     f.cmd(cmd::return_run(&cmd::call(&rise.to_string())));
                 }
                 None => {
-                    let mut em = Emitter::new(&names);
+                    let mut em = Emitter::new(&names).calling(&w.check.path, [&w.cond]);
                     let c = em.cond(&mut f, &w.cond);
                     f.cmd(cmd::when(
                         &c,

@@ -23,9 +23,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::events::Receiver;
-use super::ir::{Inv, Ir, Num};
+use super::ir::{Inv, Ir, Num, Seen};
 use super::lower::{Local, Lx};
 use super::names::{self, Holder};
+use super::sources::Source;
 use super::{Compiler, HandlerInfo, Unsup};
 use crate::datapack::{Function, ResourceId};
 use crate::expand::{HandlerBinding, Instance, Kind, Path, Value};
@@ -94,8 +95,15 @@ pub struct EntState {
     pub init: BTreeSet<Path>,
     /// Elements with boss bars: (bar id, colour).
     pub bossbars: BTreeMap<Path, (String, String)>,
-    /// Elements with `enter`/`leave` bindings.
+    /// Elements whose boxes the region poll checks: those with `enter`/`leave` bindings, and
+    /// those a reactive value reads (`party.inside(x)`).
     pub regions: Vec<Path>,
+    /// Reactive values reading an element's health: called by the entity poll when it changes
+    /// (docs/SCRIPT.md, "Reactive sources").
+    pub health_watchers: BTreeMap<Path, BTreeSet<ResourceId>>,
+    /// Reactive values reading which players are in an element's box: called on enter and
+    /// leave.
+    pub region_watchers: BTreeMap<Path, BTreeSet<ResourceId>>,
 }
 
 impl<'a> Compiler<'a> {
@@ -373,9 +381,17 @@ impl<'a> Compiler<'a> {
 
     /// `x.health`: its health now, rounded down (0 when it isn't there).
     pub fn health_ir(&self, r: &EntRef) -> Ir {
+        let seen = match r {
+            // The entity poll reads it every few ticks and announces a change.
+            EntRef::One(p) => Seen::By(Source::Health(p.clone())),
+            EntRef::Many(..) | EntRef::Id(_) => {
+                Seen::Not("the health of one of an element's many entities".into())
+            }
+        };
         Ir::Inv(Box::new(Inv::Query {
             context: self.ent_context(r),
             command: cmd::health(),
+            seen,
         }))
     }
 
@@ -388,11 +404,14 @@ impl<'a> Compiler<'a> {
                 let h = self.names.progress(p, "dead");
                 super::ir::not(Ir::Score(h, Num::Bool))
             }
-            EntRef::Many(..) | EntRef::Id(_) => Ir::Inv(Box::new(Inv::Test(format!(
-                "{} unless entity @s[tag={}]",
-                self.ent_context(r),
-                self.names.frame_tag("dead")
-            )))),
+            EntRef::Many(..) | EntRef::Id(_) => Ir::Inv(Box::new(Inv::Test {
+                conds: format!(
+                    "{} unless entity @s[tag={}]",
+                    self.ent_context(r),
+                    self.names.frame_tag("dead")
+                ),
+                seen: Seen::Not("whether one of an element's many entities is alive".into()),
+            })),
         }
     }
 
@@ -792,6 +811,22 @@ impl<'a> Compiler<'a> {
                 now.obj
             ));
         }
+        if let Some(ws) = self.ents.health_watchers.get(p).cloned() {
+            // Reactive values reading its health (docs/SCRIPT.md, "Reactive sources"): when it
+            // differs from the last poll's, or is seen for the first time.
+            let changed = self.names.id(&format!("{elem}.health"));
+            let mut g = Function::new();
+            g.comment(&format!(
+                "<{p}>'s health changed: what reads it is computed again."
+            ));
+            Self::call_watchers(&mut g, &ws);
+            g.cmd(cmd::return_value(1));
+            self.emit_fn(changed.clone(), g);
+            f.cmd(cmd::when(
+                &cmd::not_compare("@s", &hp, "=", &now.name, &now.obj),
+                &cmd::call(&changed.to_string()),
+            ));
+        }
         f.cmd(cmd::when(
             &cmd::unset("@s", &hp),
             &cmd::score_op("@s", &hp, "=", &now.name, &now.obj),
@@ -920,6 +955,10 @@ impl<'a> Compiler<'a> {
         if !self.is_template(p) {
             let h = self.names.progress(p, "dead");
             f.cmd(cmd::score_set(&h.name, &h.obj, 1));
+            // Reactive values reading `.alive` (docs/SCRIPT.md, "Reactive sources").
+            if let Some(ws) = self.watchers.get(&h) {
+                Self::call_watchers(&mut f, ws);
+            }
         }
         if let Some((bar, _)) = self.ents.bossbars.get(p) {
             f.cmd(cmd::bossbar_set(bar, "visible", "false"));
@@ -1298,14 +1337,14 @@ impl<'a> Compiler<'a> {
         }
         let mut f = Function::new();
         f.comment(&format!(
-            "Every {REGION_TICKS} ticks: players entering or leaving elements with `enter`/`leave`."
+            "Every {REGION_TICKS} ticks: players entering or leaving elements with `enter`/`leave` (or that reactive values read)."
         ));
         for p in self.ents.regions.clone() {
             let Some((min, s)) = self.tree.region_box(&p) else {
                 continue;
             };
             let elem = names::fn_path(&p);
-            let inside = format!("{}.in.{}", self.names.ns, elem.replace('/', "."));
+            let inside = self.inside_tag(&p);
             let lo = [min.x, min.y, min.z];
             let size = [s.w, s.h, s.d];
             let names = self.names.clone();
@@ -1318,6 +1357,10 @@ impl<'a> Compiler<'a> {
                 } else {
                     cmd::tag_remove("@s", &inside)
                 });
+                // Reactive values reading who is inside (`party.inside(x)`), then handlers.
+                if let Some(ws) = c.ents.region_watchers.get(&p) {
+                    Self::call_watchers(&mut g, ws);
+                }
                 if let Some(d) = c.ents.dispatch.get(&(p.clone(), what.to_string())) {
                     g.cmd(cmd::call(&d.to_string()));
                 }
@@ -1365,6 +1408,37 @@ impl Compiler<'_> {
                 cmd::holds_item(&cmd::item_predicate(item))
             ),
         };
-        Ir::Inv(Box::new(Inv::Test(test)))
+        Ir::Inv(Box::new(Inv::Test {
+            conds: test,
+            seen: Seen::Not("`party.any(near: ...)` (players moving)".into()),
+        }))
+    }
+
+    /// The tag on players inside element `p`'s box (`sys/regions`).
+    pub fn inside_tag(&self, p: &Path) -> String {
+        format!(
+            "{}.in.{}",
+            self.names.ns,
+            names::fn_path(p).replace('/', ".")
+        )
+    }
+
+    /// `party.inside(x)`: the players in `x`'s box, as a selector; the region poll checks the
+    /// box from now on.
+    pub fn inside_selector(&mut self, p: &Path) -> String {
+        if !self.ents.regions.contains(p) {
+            self.ents.regions.push(p.clone());
+        }
+        format!("@a[tag={}]", self.inside_tag(p))
+    }
+
+    /// Calls each of `watchers` (reactive values reading something that just changed).
+    pub(super) fn call_watchers<'w>(
+        f: &mut Function,
+        watchers: impl IntoIterator<Item = &'w ResourceId>,
+    ) {
+        for w in watchers {
+            f.cmd(cmd::call(&w.to_string()));
+        }
     }
 }

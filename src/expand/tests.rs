@@ -705,6 +705,50 @@ fn runtime_if_becomes_a_switch_with_every_branch() {
 }
 
 #[test]
+fn chance_and_ranges_with_runtime_arguments_draw_once_and_compare_at_runtime() {
+    // Each element keeps a draw `u` made now (hundredths); the runtime compares the level
+    // with it, or places the value between runtime bounds (docs/SCRIPT.md, "Reactive sources").
+    let decls = "component lit_up() { <group>{% if chance(level) %}<barrel/>{% endif %}</group> state level: real = 0.3; }";
+    let body = "{% for i in 0..4 %}<lit_up/>{% endfor %}<chest><emerald count={1~n}/></chest>";
+    let src = map_with(decls, body).replace(
+        "state on_: bool = false;",
+        "state on_: bool = false;\nstate n: int = 5;",
+    );
+    let root = expand(&src);
+    let mut us = Vec::new();
+    for k in ["i=0/lit_up", "i=1/lit_up", "i=2/lit_up", "i=3/lit_up"] {
+        let sw = node(&root, &format!("m/map/area/{k}/group/if"));
+        let Kind::Case {
+            cond: Some(Value::Runtime(r)),
+        } = &sw.children[0].kind
+        else {
+            panic!("a reactive case");
+        };
+        let shown = r.to_string();
+        let u = shown
+            .strip_prefix("level > ")
+            .unwrap_or_else(|| panic!("{shown}"))
+            .to_string();
+        us.push(u);
+        // Monotone in the level: a level above the draw shows it, one below doesn't.
+        let at = |lv: i32| move |_: &Read| Some(Value::Real(Fixed(lv)));
+        assert_eq!(r.eval(&at(100)), Some(Value::Bool(true)));
+        assert_eq!(r.eval(&at(0)), Some(Value::Bool(false)));
+    }
+    // Reference values (seed 0): one independent draw per element.
+    assert_eq!(us, ["0.62", "0.01", "0.71", "0.68"]);
+    let count = attr(node(&root, "m/map/area/chest/emerald"), "count");
+    let Value::Runtime(r) = count else {
+        panic!("a runtime count: {count}");
+    };
+    assert_eq!(r.to_string(), "1 + ((((n - 1) + 1) * 51) / 100)");
+    let n = |v: i32| move |_: &Read| Some(Value::Int(v));
+    assert_eq!(r.eval(&n(1)), Some(Value::Int(1)));
+    assert_eq!(r.eval(&n(5)), Some(Value::Int(3)));
+    assert_eq!(r.eval(&n(100)), Some(Value::Int(52)));
+}
+
+#[test]
 fn reactivity_flows_through_inherited_properties() {
     let decls = r#"
 inherit property gloom: real = 0.0;

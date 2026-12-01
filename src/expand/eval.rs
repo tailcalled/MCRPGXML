@@ -390,11 +390,7 @@ impl<'a> Expander<'a> {
         };
         let Some((mut lo, mut hi, unit)) = bounds else {
             if va.is_runtime() || vb.is_runtime() {
-                return runtime(Residual::Binary(
-                    BinOp::Random,
-                    Box::new(va.residual()),
-                    Box::new(vb.residual()),
-                ));
+                return self.runtime_range(e, va, vb);
             }
             return self.unknown(e.span);
         };
@@ -416,6 +412,36 @@ impl<'a> Expander<'a> {
         };
         self.pick(e.span, &v);
         Val::V(v)
+    }
+
+    /// `a~b` with a bound read at runtime: the draw is made now (`u` in `0..1`, once for this
+    /// element, in hundredths) and the runtime computes `a + u*(b-a)`: an `int` range takes
+    /// `a + (b-a+1)*u/100` (each value about equally often), a `real` one `a + (b-a)*u`. The
+    /// value moves with its bounds, monotonely, and never flickers (docs/SCRIPT.md, "Reactive
+    /// sources"). Other kinds (durations) stay a runtime draw the runtime can't make.
+    fn runtime_range(&mut self, e: &'a Expr, va: Value, vb: Value) -> Val<'a> {
+        let ty = self.ck.table(e.span.file).expr_types.get(&e.id).cloned();
+        let (a, b) = (va.residual(), vb.residual());
+        let bin = |op, x: Residual, y: Residual| Residual::Binary(op, Box::new(x), Box::new(y));
+        let span = || bin(BinOp::Sub, b.clone(), a.clone());
+        match ty {
+            Some(crate::check::types::Ty::Int) => {
+                let u = self.bags.unit(e.span.file, e.id);
+                let width = bin(BinOp::Add, span(), Residual::Const(Value::Int(1)));
+                let off = bin(
+                    BinOp::Div,
+                    bin(BinOp::Mul, width, Residual::Const(Value::Int(u))),
+                    Residual::Const(Value::Int(100)),
+                );
+                runtime(bin(BinOp::Add, a.clone(), off))
+            }
+            Some(crate::check::types::Ty::Real) => {
+                let u = self.bags.unit(e.span.file, e.id);
+                let off = bin(BinOp::Mul, span(), Residual::Const(Value::Real(Fixed(u))));
+                runtime(bin(BinOp::Add, a.clone(), off))
+            }
+            _ => runtime(bin(BinOp::Random, a, b)),
+        }
     }
 
     /// A string literal: an enum value, a registry id or an event name where the checker
@@ -879,6 +905,19 @@ impl<'a> Expander<'a> {
                         self.pick(e.span, &v);
                         return Val::V(v);
                     }
+                    // A probability read at runtime (`chance(level)`): the draw is made now,
+                    // once for this element (`u` in hundredths, from the same stream a known
+                    // `p` would use), and the runtime compares (`p > u`): it doesn't flicker,
+                    // and as `p` rises the same elements come and stay (docs/SCRIPT.md,
+                    // "Reactive sources").
+                    if let Some((_, pv @ Value::Runtime(_))) = vals.first() {
+                        let u = self.bags.unit(e.span.file, e.id);
+                        return runtime(Residual::Binary(
+                            BinOp::Gt,
+                            Box::new(pv.residual()),
+                            Box::new(Residual::Const(Value::Real(Fixed(u)))),
+                        ));
+                    }
                 }
                 // Block forms: `stairs(palette.roof)`, `slab(palette.floor, top: true)`,
                 // `wall_of(palette.stone)`: another block of the same material.
@@ -972,10 +1011,13 @@ impl<'a> Expander<'a> {
             return Val::V(v);
         }
         // Everything else runs at runtime: reading inventories, quests, a component's script.
+        let owner = matches!(info.target, FnRef::User(..)).then(|| cx.env.frame.path.to_string());
         runtime(Residual::Call {
             func,
             recv: recv_val.map(|v| Box::new(v.residual())),
             args: vals.into_iter().map(|(_, v)| v.residual()).collect(),
+            owner,
+            params: info.args.clone(),
         })
     }
 

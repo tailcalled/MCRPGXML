@@ -9,7 +9,8 @@
 //! (text state, lists, entity fields, `party.near`...) is an [`Unsup`], which makes the
 //! statement using it a warning.
 
-use super::ir::{self, CallIr, Inv, Ir, Num, Who};
+use super::ir::{self, CallIr, Inv, Ir, Num, Seen, Who};
+use super::sources::Source;
 use super::text::Piece;
 use super::{Compiler, MemberRef, Slot, UnitKey, Unsup};
 use crate::check::types::{CompId, FnRef, Ty};
@@ -106,6 +107,8 @@ pub enum RVal {
     Const(Value),
     /// Players near a place (`party.near(boss, 24)`): its radius.
     Near(super::entities::Place, u32),
+    /// The players inside an element's box (`party.inside(hall)`).
+    Inside(Path),
     /// Spots to choose one of at runtime (`room.random_edge()`).
     Spots(Vec<[f64; 3]>),
     /// Any entity or none (an `Entity?` param): its id's score, 0 for none.
@@ -571,10 +574,14 @@ impl<'a> Compiler<'a> {
     /// `player` is a player, an optional number is set; `none` never is, anything else always.
     pub fn rval_present(&self, v: &RVal) -> Ir {
         match v {
-            RVal::AnyEnt(h) => Ir::Inv(Box::new(Inv::Test(
-                self.ent_context(&super::entities::EntRef::Id(h.clone())),
-            ))),
-            RVal::Player => Ir::Inv(Box::new(Inv::Test(cmd::self_is_player()))),
+            RVal::AnyEnt(h) => Ir::Inv(Box::new(Inv::Test {
+                conds: self.ent_context(&super::entities::EntRef::Id(h.clone())),
+                seen: Seen::Not("whether an entity is there".into()),
+            })),
+            RVal::Player => Ir::Inv(Box::new(Inv::Test {
+                conds: cmd::self_is_player(),
+                seen: Seen::Not("whether a player is there".into()),
+            })),
             RVal::OptNum(p, _) => p.clone(),
             RVal::Const(Value::None) => Ir::bool(false),
             _ => Ir::bool(true),
@@ -1272,17 +1279,37 @@ impl<'a> Compiler<'a> {
                         let ExprKind::Member(base, _) = &callee.kind else {
                             return Err(Unsup::new(e.span, "`size` without a party"));
                         };
-                        let (context, sel) = match self.lower(lx, base)? {
-                            RVal::Party => (String::new(), "@a".to_string()),
-                            RVal::Near(place, r) => {
-                                (self.place_context(&place), cmd::players_within(r))
-                            }
+                        let (context, sel, seen) = match self.lower(lx, base)? {
+                            RVal::Party => (
+                                String::new(),
+                                "@a".to_string(),
+                                Seen::Not("`party.size()` (players joining and leaving)".into()),
+                            ),
+                            RVal::Near(place, r) => (
+                                self.place_context(&place),
+                                cmd::players_within(r),
+                                Seen::Not("`party.near(...)` (players moving)".into()),
+                            ),
+                            RVal::Inside(p) => (
+                                String::new(),
+                                self.inside_selector(&p),
+                                Seen::By(Source::Region(p)),
+                            ),
                             _ => return Err(Unsup::new(base.span, "`size` of this")),
                         };
                         Ok(RVal::Num(Ir::Inv(Box::new(Inv::Query {
                             context,
                             command: cmd::count_entities(&sel),
+                            seen,
                         }))))
+                    }
+                    // The players in an element's box (the region poll tags them).
+                    "Party.inside" => {
+                        let at = args
+                            .first()
+                            .ok_or_else(|| Unsup::new(e.span, "`party.inside` without a place"))?;
+                        let p = self.elem_of(lx, &at.value)?;
+                        self.inside_elem(&p, at.value.span)
                     }
                     // One online player, chosen at runtime (LANGUAGE.md §11).
                     "Party.random" => match &callee.kind {
@@ -1600,6 +1627,8 @@ impl<'a> Compiler<'a> {
                 func,
                 recv: Some(recv),
                 args,
+                owner: None,
+                ..
             } if is_item_fn(func) => {
                 let who = match &**recv {
                     Residual::Builtin(b) if b == "party" => Who::Party,
@@ -1614,13 +1643,207 @@ impl<'a> Compiler<'a> {
                     .map(RVal::Num)
                     .ok_or_else(|| Unsup::new(span, format!("`{r}` in an attribute")))
             }
+            // `party.inside(x)`, and its `size()`.
+            Residual::Call {
+                func,
+                recv: Some(recv),
+                args,
+                ..
+            } if func == "Party.inside"
+                && matches!(&**recv, Residual::Builtin(b) if b == "party") =>
+            {
+                match args.first() {
+                    Some(Residual::Const(Value::Ref(t))) => {
+                        let p = self
+                            .tree
+                            .target(t)
+                            .ok_or_else(|| Unsup::new(span, format!("`{t}` (not placed)")))?;
+                        self.inside_elem(&p, span)
+                    }
+                    _ => Err(Unsup::new(span, format!("`{r}`"))),
+                }
+            }
+            Residual::Call {
+                func,
+                recv: Some(recv),
+                ..
+            } if func == "Party.size" => match self.residual(recv, span)? {
+                RVal::Inside(p) => Ok(RVal::Num(Ir::Inv(Box::new(Inv::Query {
+                    context: String::new(),
+                    command: cmd::count_entities(&self.inside_selector(&p)),
+                    seen: Seen::By(Source::Region(p)),
+                })))),
+                _ => Err(Unsup::new(span, format!("`{r}`"))),
+            },
+            // A component's own function (or one of another placed component): called as is.
+            Residual::Call {
+                func,
+                recv,
+                args,
+                owner: Some(owner),
+                params,
+            } => self.residual_user_call(func, recv.as_deref(), args, owner, params, span),
             Residual::Call { .. } => Err(Unsup::new(span, format!("`{r}`"))),
         }
+    }
+
+    /// The players inside element `p`'s box (`party.inside(p)`).
+    pub fn inside_elem(&mut self, p: &Path, span: Span) -> Result<RVal, Unsup> {
+        if self.tree.region_box(p).is_none() {
+            return Err(Unsup::new(
+                span,
+                "`party.inside` of an element that takes no place in the world",
+            ));
+        }
+        self.inside_selector(p);
+        Ok(RVal::Inside(p.clone()))
+    }
+
+    /// A user function called in a value expansion computed (`{% if lit_count() > 2 %}`):
+    /// the function of the instance at `owner` (or of the component `recv` names), with the
+    /// arguments by param index.
+    fn residual_user_call(
+        &mut self,
+        func: &str,
+        recv: Option<&Residual>,
+        args: &[Residual],
+        owner: &str,
+        params: &[usize],
+        span: Span,
+    ) -> Result<RVal, Unsup> {
+        let inst = match recv {
+            None => Path(owner.split('/').map(String::from).collect()),
+            Some(Residual::Const(Value::Ref(t))) => self
+                .tree
+                .target(t)
+                .ok_or_else(|| Unsup::new(span, format!("`{t}` (not placed)")))?,
+            Some(_) => return Err(Unsup::new(span, format!("calling `{func}` on this"))),
+        };
+        let member = MemberRef::Fn(func.to_string());
+        let decl = self.decl(&inst, &member).ok_or_else(|| {
+            Unsup::new(span, format!("`{func}()` (not a function of this element)"))
+        })?;
+        let mut by_param: Vec<Option<&Residual>> = vec![None; decl.params.len()];
+        for (a, &i) in args.iter().zip(params) {
+            if let Some(slot) = by_param.get_mut(i) {
+                *slot = Some(a);
+            }
+        }
+        let mut elems = Vec::new();
+        for (p, a) in decl.params.iter().zip(&by_param) {
+            if let Ty::Elem(_) = self.ty(decl.file, &p.ty) {
+                match a {
+                    Some(Residual::Const(Value::Ref(t))) => elems.push(
+                        self.tree
+                            .target(t)
+                            .ok_or_else(|| Unsup::new(span, format!("`{t}` (not placed)")))?,
+                    ),
+                    _ => {
+                        return Err(Unsup::new(
+                            span,
+                            format!("`{func}()` without its element param `{}`", p.name.name),
+                        ));
+                    }
+                }
+            }
+        }
+        let key = self.canon(UnitKey {
+            inst,
+            member,
+            elems,
+        });
+        let unit = self
+            .unit(&key)
+            .ok_or_else(|| Unsup::new(span, format!("`{func}()`")))?;
+        if unit.is_async {
+            return Err(Unsup::new(
+                span,
+                format!("the result of `{func}()`, which waits"),
+            ));
+        }
+        let Some(num) = unit.ret else {
+            return Err(Unsup::new(
+                span,
+                format!("`{func}()`, which returns nothing"),
+            ));
+        };
+        let mut bound = Vec::new();
+        for (i, (pname, slot)) in unit.params.iter().enumerate() {
+            let super::Slot::Var(h, n) = slot else {
+                if matches!(slot, super::Slot::Elem) {
+                    continue;
+                }
+                return Err(Unsup::new(
+                    span,
+                    format!("`{func}()`'s param `{pname}` in a value"),
+                ));
+            };
+            let v = match by_param.get(i).copied().flatten() {
+                Some(a) => match self.residual(a, span)? {
+                    RVal::Num(ir) => ir,
+                    _ => return Err(Unsup::new(span, format!("`{func}()`'s argument `{pname}`"))),
+                },
+                None => {
+                    let default = decl
+                        .params
+                        .get(i)
+                        .and_then(|p| p.default.as_ref())
+                        .ok_or_else(|| {
+                            Unsup::new(span, format!("`{func}()` without its param `{pname}`"))
+                        })?;
+                    let lx = Lx {
+                        inst: &key.inst,
+                        file: decl.file,
+                        scope: &[],
+                        unit: None,
+                    };
+                    self.num(&lx, default)?
+                }
+            };
+            bound.push((h.clone(), ir::coerce(v, *n)));
+        }
+        Ok(RVal::Num(Ir::Call(
+            Box::new(CallIr {
+                function: unit.id.clone(),
+                args: bound,
+                ret: self.names.var(&unit.path, "ret"),
+            }),
+            num,
+        )))
     }
 
     /// A public member of the component instance at `p`, read from outside: its `pub
     /// state` or `pub let` `field`.
     pub fn member_of_elem(&mut self, p: &Path, field: &str, span: Span) -> Result<RVal, Unsup> {
+        // An entity's fields (`boss.alive`, `boss.health`): docs/SCRIPT.md, "Reactive sources".
+        if let Some(e) = self.entity_of(p) {
+            let shown = || {
+                self.tree
+                    .node(p)
+                    .map_or_else(|| p.to_string(), |n| format!("<{}>", n.tag))
+            };
+            if self.is_template(&e) {
+                return Err(Unsup::new(
+                    span,
+                    format!("`.{field}` of {} (one of a spawner's many mobs)", shown()),
+                ));
+            }
+            let r = super::entities::EntRef::One(e);
+            match field {
+                "alive" => return Ok(RVal::Num(self.alive_ir(&r))),
+                "health" => return Ok(RVal::Num(self.health_ir(&r))),
+                "room" => {
+                    return Err(Unsup::new(
+                        span,
+                        format!(
+                            "`.room` of {} (where it is now: only players' rooms are followed, through `party.inside(room)`)",
+                            shown()
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
         let comp = self
             .comp_of(p)
             .ok_or_else(|| Unsup::new(span, format!("`.{field}` of this element")))?;

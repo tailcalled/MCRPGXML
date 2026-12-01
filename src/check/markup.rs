@@ -779,6 +779,7 @@ impl<'a> Checker<'a> {
                 let outer = self.entity_if.clone();
                 for (cond, body) in &i.branches {
                     self.check_expr(sc, cond, Some(&Ty::Bool));
+                    self.follows_state(sc, cond);
                     if let Some(reads) = self.reactive_if_here(sc, cond) {
                         self.entity_if = Some((cond.span, reads));
                     }
@@ -903,6 +904,12 @@ impl<'a> Checker<'a> {
             let before = self.diags.len();
             self.check_attr(sc, el, a, &info, sig, placeholder, &mut given);
             self.text_place = outer;
+            // A value that follows the state: what it reads must announce its changes.
+            if let (Some(sk), AttrValue::Expr(e)) = (sink, &a.value)
+                && sk.is_watched()
+            {
+                self.watched_value(sc, e);
+            }
             // Any other value reading runtime state directly, in a place written once (once).
             if let (Some(Sink::Fixed(f)), AttrValue::Expr(e)) = (sink, &a.value)
                 && self.diags[before..].iter().all(|d| !d.is_error())
