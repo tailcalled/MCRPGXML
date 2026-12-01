@@ -1,0 +1,109 @@
+# Audit: parallel implementations (2026-12-01)
+
+Read-only audit by an agent of where the compiler implements the same thing more than once.
+Found by reading code (not built or run); file:line as of 2026-12-01 (paths under `src/` unless
+`std/`/`docs/`). **Awaiting the user's sign-off** before any unification work.
+
+Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS** cosmetic.
+
+| # | Group | Tag | Recommendation | Size |
+|---|---|---|---|---|
+| 1 | Footings of builds vs footings of attachments | BUG | Unify | S |
+| 2 | Attachment builds run 3 times; reactive builds get variants, attachments don't | BUG (partly known) | Partly unify | M |
+| 3 | What a reactive value may read: builds vs sinks vs switches | BUG (visible) | Unify the model | M–L |
+| 4 | Places walk in the checker vs expansion (two `elem_of`) | BUG (likely) | Partly unify | S–M |
+| 5 | Road slab/stairs and block mix: `terrain/paint.rs` vs `version::families` vs `structure::paving` | BUG (small) | Unify | S |
+| 6 | Palette defaults in 3 copies | RISK (silent drift) | Unify | S |
+| 7 | "Can't observe" lists: checker vs script lowering | RISK (wording differs) | Partly unify | S–M |
+| 8 | `reactive::Initial` built 3 times; its id/ref index duplicates `script::Tree`'s | RISK (one possible gap) | Partly unify | S |
+| 9 | Chunk-loaded "pending + retry" pattern, 5 copies, 2 ways of registering | RISK | Unify | S |
+| 10 | Road systems (three, not two) | RISK, known | Unify (road graph) | L |
+| 11 | Ground-contact walkers and two `shift`s | RISK | Unify the walkers, keep the contact kinds | M |
+| 12 | Local→world transform hand-written 17 times | RISK | Unify (a `Frame` helper) | S–M |
+| 13 | Variant counting (mixed radix) in 3 places, caps 16/16/64 | RISK | Unify with #3 | S |
+| 14 | Styled text: NBT writer vs command writer | RISK | Partly unify | S |
+| 15 | Sign line wrapping (2 algorithms); sign block entity written twice | RISK/COS | Unify | S |
+| 16 | Road layout: map stretches vs area legs vs side paths vs village streets | RISK | Keep; unify with the road graph | L |
+| 17 | Block-family knowledge spread over Rust, std and string checks | RISK | Partly unify | S–M |
+| 18 | Two tree generators (std `tree` vs terrain trees) | COS/RISK | Keep; share the wood forms | S |
+| 19 | `Paving` / `Item` struct literals repeated | COS | Constructors | S |
+| 20 | Randomness entry points | COS | Keep (bags vs path keys is a CLAUDE.md rule) | XS |
+| 21 | Direction types: Turn / Heading / Dir / Side / Facing | COS | Keep; 2 small helpers | XS |
+| 22 | Entity stand lift: compile time vs runtime | none (tested pair) | Keep | – |
+| 23 | Watch mechanisms | none (unified; the retry #9 is the outlier) | Keep | – |
+| 24 | Text writers (chat, books, item names, signs) | mostly fine | See #14, #15 | – |
+
+## Bugs or divergence today
+
+1. **Footings.** Builds draw `box.footing` from `ground.surface_y + 1` (under any water) and overwrite
+   (`realize.rs:899-909`; TERRAIN.md "through water to its bed"). Attachments use `local_ground` =
+   `stand_y - stand` (`structure/shell.rs:260-266`, `realize.rs:963-975`): on water `stand_y` is
+   water+1 (`terrain/mod.rs:500-505`), so an attachment's footing stops at the surface, one higher on a
+   half-step slab, and skips solid blocks instead of overwriting. A porch or jetty with footings on a
+   stilt building in a marsh would float. Fix: one `fill_footing(top, ground)` using `surface_y`.
+2. **Attachment builds run three times.** `build::run` (`build.rs:158-205`) runs every build component,
+   attachments included, with no shell, and computes `Variants` nobody uses (`switches.rs:307` only looks
+   at `Thing::Built`). Layout runs it again twice (dry run for claims + real, `layout/building.rs:2213-2222`),
+   initial state only. Effects: wasted bag draws; errors probably reported twice (unverified); reactive
+   reads in attachments frozen silently. Fix: skip attachments in `build::run`; then the open decision
+   (variants or an error).
+3. **Reactive reads differ by mechanism.** Builds: bool + enum, numbers an error, cap 16
+   (`build.rs:98-106, 207-238`). Re-applied/decided values: bool + whole numbers (macros); an **enum** is
+   "not yet" (`reactive.rs:435-496`, `expand/places.rs:150`), cap 16. Switches: any condition, cap 64. So
+   `look={mood}` varies a build but an enum in an entity's name or a sign is an error. Fix: one decision
+   model ("one of N outcomes": bool, enum, `{% if %}` cases) shared by builds, sinks and switches, one cap
+   policy (touches `build.rs`, `reactive.rs`, `switches.rs`, `script/sinks.rs`, `script/reactive.rs`).
+4. **Two places walks.** `check/markup.rs:933-1110` and `expand/places.rs:80-188` drive the same `Ctx`
+   with the walk written twice, and two different `elem_of`s: the checker classifies by declared kind
+   (`check/markup.rs:1117`), expansion by the first non-text child (`expand/places.rs:34-66`), so a
+   component rooted in a `{% if %}` gets different sinks in the two. Fix: one `elem_of(kind, has_slot)`
+   and one `Ctx::enter(elem, is_use)`.
+5. **Road slab/stairs.** `terrain/paint.rs:195-225` re-implements `version/families.rs:92-117` with weaker
+   rules (a `quartz_block` or log path gets `mud_brick_slab`); `structure/paving.rs:56-61` is a third
+   material table. Fix: call `families::slab_of` with the hand table as fallback; mixes into palettes
+   (BACKLOG `palette.path_mix`).
+
+## Maintenance risk
+
+6. Palette defaults: `check/prelude.rml:107-115` (the real ones), `structure/mod.rs:307-317` (`ROLES`),
+   `terrain/features.rs:629-643` (inline); no test ties them. Read from the prelude, or test they match.
+7. "Can't observe": `check/sources.rs:93-102` (+292-390) vs `Seen::Not(...)` strings in
+   `script/lower.rs`, `script/entities.rs`, `script/sources.rs:125-180`; the doc promises the same words,
+   they differ. One table keyed by native name.
+8. `Initial` built at `expand/places.rs:23`, `compile.rs:543`, `script/mod.rs:466` (harmless; pass one).
+   `Initial::new` and `script::Tree` each build ids/refs and `target()`; `Tree` indexes `script_items`,
+   `Initial` doesn't, so a script-spawned element's state probably looks up as `None` (false). One index.
+9. Retry: copies in `script/doors.rs:184-220`, `script/locks.rs:119-200`, `script/sinks.rs:868-931`,
+   `1405-1440`, `script/reactive.rs:341-463`; the retry job registered two ways
+   (`reactive.rs:611` vs `locks.rs:191`, `doors.rs:211`), working only because of call order in
+   `script/mod.rs:527, 546-547`. A `when_loaded(...)` helper and `add_retry_lines(...)`.
+10. Three road systems: the main road (`terrain/paint.rs`); access roads (`Paving { access }`, laid by the
+    terrain on real ground `terrain/shape.rs:906-1001`, `realize.rs:477`, but by `structure::paving::draw`
+    on flat test ground); streets and side paths (`structure/paving.rs:52`). Unify with the road graph.
+11. Ground contact: keep the kinds (`Contact::{Level, Building, Paved, Footed}`, foot-only levelling,
+    `settle`, `dig_in`, `box.pave`); the traversal is five recursions (`terrain/mod.rs:262-475`),
+    `apply` matches `units()` by index, two `shift`s (`terrain/mod.rs:427` moves `p.road`,
+    `layout/building.rs:3807` doesn't). One walker keyed by path, one `shift`.
+12. `p.min + turn.cell(...)` by hand 17 times (realize, terrain, layout, script/tree, doors). A
+    `Frame { min, turn, size, lo }` with `world(x, y, z)`, also for the runtime `box`.
+13. Mixed-radix variant counting in `build.rs:84-95`, `reactive.rs:355-417`, `switches.rs:213-252`. With #3.
+14. Styled text: `version/chunk.rs:120-175` (NBT) vs `version/commands.rs:974-1031` (command) list the same
+    keys twice; `link_component` is hand-written JSON. Make the command form `rich_text(r).to_snbt()` if
+    26.3 accepts SNBT components.
+15. Sign wrapping: `realize::wrap` (15 chars, markers) vs `shell::wrap_sign` (pixel width); sign block
+    entity written twice in realize. Markers use `wrap_sign`; one `put_sign`.
+16. Road layout (`route.rs` map stretches, area legs, side paths; `cluster.rs` streets): keep until the road graph.
+17. Block families: `version/families.rs`, `looks.rs` (renderer, fine), `terrain/paint.rs:214`,
+    `structure/shell.rs:181, 566` (`contains("_log")`), std `log_of`/`leaves_of` (`std/places.rml:325-346`,
+    copies of `families::wood_form`; std `enum Wood` lacks pale_oak, bamboo, crimson, warped). A native
+    `wood_form(wood, form)` in the prelude; drop the std copies.
+18. Trees: keep both generators; share wood forms (#17).
+
+## Cosmetic
+
+19. `Item::paving(...)` constructor for 5 repeated literals. 20. Randomness: keep (CLAUDE.md rule 5);
+`terrain/noise.rs` re-implements `rng.rs` hashing. 21. Directions: add `Dir::turned(Turn)`.
+22. Stand lift: tested pair, keep. 23. Watch mechanisms: unified. 24. Text writers: see 14, 15.
+
+**Suggested order (agent):** #1, #5, #6 (small, real); then #9, #2 (the `build::run` skip) and #4; then #3
+with #13 as one design item. #10, #11, #16 with the road graph.
