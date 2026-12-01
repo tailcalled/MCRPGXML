@@ -242,7 +242,7 @@ pub(super) fn cluster<'t>(
             net.insert(*target);
             continue;
         }
-        if let Some(path) = cheapest(side, &taken, &street_set, &net, |c| c == *target) {
+        if let Some(path) = cheapest(side, &taken, &street_set, &net, |_| 0, |c| c == *target) {
             // Two blocks wide: each step with a neighbour beside it.
             for (k, &c) in path.iter().enumerate() {
                 let next = path
@@ -307,11 +307,26 @@ pub(super) fn cluster<'t>(
     let fz = (z0 - 1).max(0);
     let mut entrance: Option<((i32, i32), (i32, i32))> = None; // the crossing, and the step out
     if !net.is_empty() {
-        let front_band = z0 + 2;
-        let main = cheapest(side, &taken, &street_set, &net, |c| {
-            !is_in(c.0, c.1) && c.1 <= front_band && c.0 > x0 + 2 && c.0 < x1 - 2
-        });
-        if let Some(mut path) = main {
+        let path =
+            entrance_street(side, &taken, &street_set, &net, &inside, (x0, x1, fz)).or_else(|| {
+                // No way with clearance (a tight village): straight to the front, anywhere.
+                let front_band = z0 + 2;
+                cheapest(
+                    side,
+                    &taken,
+                    &street_set,
+                    &net,
+                    |_| 0,
+                    |c| !is_in(c.0, c.1) && c.1 <= front_band && c.0 > x0 + 2 && c.0 < x1 - 2,
+                )
+            });
+        if let Some(mut path) = path {
+            // The crossing: the first cell outside the hull.
+            let out = path
+                .iter()
+                .position(|c| !is_in(c.0, c.1))
+                .unwrap_or(path.len() - 1);
+            path.truncate(out + 1);
             let n = path.len();
             let step = if n >= 2 {
                 (path[n - 1].0 - path[n - 2].0, path[n - 1].1 - path[n - 2].1)
@@ -443,6 +458,79 @@ pub(super) fn cluster<'t>(
     item
 }
 
+/// Clearance of the entrance street from the enclosure, in thirds of a block from the hull's
+/// outside to the street's middle: its side cells keep [`MARGIN`] blocks from the ring (the
+/// least a building gets), so the street doesn't run along the palisade.
+const STREET_CLEAR: i32 = 3 * (MARGIN + 2) + 3;
+/// Longest straight run out through the margin to the crossing.
+const CROSSING: i32 = 3 * MARGIN + 6;
+
+/// The entrance street: from the network to a cell well inside the hull (its side cells as far
+/// from the enclosure as buildings are) from which a straight run towards the front (-z), every
+/// cell three wide and free, leaves the hull within [`CROSSING`] cells and goes on to the front
+/// edge `fz` without passing close by the hull again; then that run, out to the first cell
+/// outside (the crossing). Near the hull's edge the search pays heavily, so it goes round
+/// through the village rather than along its fence; the enclosure is crossed square on.
+/// `None` if no such street exists.
+fn entrance_street(
+    side: i32,
+    taken: &[bool],
+    streets: &BTreeSet<(i32, i32)>,
+    net: &BTreeSet<(i32, i32)>,
+    inside: &[bool],
+    (x0, x1, fz): (i32, i32, i32),
+) -> Option<Vec<(i32, i32)>> {
+    let at = |x: i32, z: i32| (z * side + x) as usize;
+    let is_in = |x: i32, z: i32| in_grid(side, x, z) && inside[at(x, z)];
+    let outside: Vec<bool> = inside.iter().map(|&i| !i).collect();
+    let edge = chamfer(side, &outside);
+    let clear = |x: i32, z: i32| in_grid(side, x, z) && edge[at(x, z)] >= STREET_CLEAR;
+    let wide_free =
+        |x: i32, z: i32| (x - 1..=x + 1).all(|xx| in_grid(side, xx, z) && !taken[at(xx, z)]);
+    let near_hull = chamfer(side, inside);
+    // The run out from `(x, z)`: its cells up to and including the first outside the hull,
+    // which must come within [`CROSSING`] cells; and on to the front edge `fz`, free and
+    // clear of the hull (no running along the enclosure outside either).
+    let run = |x: i32, z: i32| -> Option<Vec<(i32, i32)>> {
+        let mut out = Vec::new();
+        let mut crossed: Option<i32> = None;
+        for k in 1..=side {
+            let c = (x, z - k);
+            if c.1 < fz {
+                break;
+            }
+            match crossed {
+                None => {
+                    if k > CROSSING || !wide_free(c.0, c.1) {
+                        return None;
+                    }
+                    out.push(c);
+                    if !is_in(c.0, c.1) {
+                        crossed = Some(k);
+                    }
+                }
+                Some(k0) => {
+                    if !in_grid(side, c.0, c.1)
+                        || taken[at(c.0, c.1)]
+                        || (k > k0 + STREET_CLEAR / 3 && near_hull[at(c.0, c.1)] < STREET_CLEAR - 3)
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        crossed.map(|_| out)
+    };
+    let goal = |(x, z): (i32, i32)| {
+        clear(x, z) && x > x0 + 2 && x < x1 - 2 && wide_free(x, z) && run(x, z).is_some()
+    };
+    let near_edge = |(x, z): (i32, i32)| if is_in(x, z) && !clear(x, z) { 40 } else { 0 };
+    let mut path = cheapest(side, taken, streets, net, near_edge, goal)?;
+    let &(x, z) = path.last()?;
+    path.extend(run(x, z)?);
+    Some(path)
+}
+
 /// The distance (in thirds of a block: 3 along an axis, 4 diagonally) from every cell to the
 /// nearest occupied one.
 fn chamfer(side: i32, occ: &[bool]) -> Vec<i32> {
@@ -571,14 +659,15 @@ fn turn_dir(d: Dir, t: Turn) -> Dir {
     (0..t.n()).fold(d, |d, _| d.cw())
 }
 
-/// The cheapest street from the network `from` to a cell where `goal` holds: a step costs 1,
-/// a turn 3, a cell beside a building 2 more, an existing street little. `None` if there is
-/// no way (bounded by the grid).
+/// The cheapest street from the network `from` to a cell where `goal` holds: a step costs 4
+/// (1 along an existing street), a turn 6 more, a cell beside a building 4 more, and `extra`
+/// on top. `None` if there is no way (bounded by the grid).
 fn cheapest(
     side: i32,
     taken: &[bool],
     streets: &BTreeSet<(i32, i32)>,
     from: &BTreeSet<(i32, i32)>,
+    extra: impl Fn((i32, i32)) -> u32,
     goal: impl Fn((i32, i32)) -> bool,
 ) -> Option<Vec<(i32, i32)>> {
     let idx = |x: i32, z: i32, d: usize| ((z * side + x) as usize) * 4 + d;
@@ -631,6 +720,7 @@ fn cheapest(
             if near_wall(nx, nz) {
                 cost += 4;
             }
+            cost += extra((nx, nz));
             let j = idx(nx, nz, nd);
             let nc = c + cost;
             if nc < dist[j] {

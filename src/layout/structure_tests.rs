@@ -299,6 +299,24 @@ fn every_village_building_is_reachable_from_its_streets() {
                     _ => None,
                 })
                 .expect("streets");
+            // No street runs along the enclosure: a street cell beside the ring (within a
+            // block) is only at the entrance, where the street crosses it (user, 2026-12-01).
+            let ring: BTreeSet<(i32, i32)> = paving.ring.iter().copied().collect();
+            let beside = |&(x, z): &(i32, i32)| {
+                (-1..=1).any(|a| (-1..=1).any(|b| ring.contains(&(x + a, z + b))))
+            };
+            let along: Vec<&(i32, i32)> = paving.streets.iter().filter(|c| beside(c)).collect();
+            if let Some(&&first) = along.first() {
+                let spread = along
+                    .iter()
+                    .map(|&&(x, z)| (x - first.0).abs().max((z - first.1).abs()))
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    spread <= 6,
+                    "seed {seed}: streets run beside the palisade away from the entrance: {along:?}"
+                );
+            }
             // Street cells in the world.
             let (w0, d0) = paving.size;
             let streets: BTreeSet<(i32, i32)> = paving
