@@ -23,6 +23,15 @@
 //! The value is watched through its sources (docs/SCRIPT.md, "Reactive sources": state,
 //! inventories, entity fields, regions, pure functions); one the runtime can't observe is an
 //! error.
+//!
+//! **`when value changes { ... }`** runs its block each time the value changes at all. The
+//! check computes the value and compares it with the remembered one (the value itself, a
+//! score: a number, true/false as 0/1, an enum's variant index); if they differ it remembers
+//! the new one and starts the block (no `.rise`). On the first load the remembered value is
+//! the value's **initial** one (what the initial world shows, [`crate::reactive::Initial`]),
+//! then the check runs: the block runs on load only if the value already differs from it. A
+//! value with no initial value (a function call, a `for` member's) starts from what it is at
+//! the first load, so it doesn't run then.
 
 use super::ir::{Emitter, Ir, Num};
 use super::names::{self, Holder};
@@ -41,6 +50,9 @@ pub struct When {
     pub check: ResourceId,
     pub rise: ResourceId,
     pub cond: Ir,
+    /// `when value changes`: the block runs on every change; `Some(init)` is the value's
+    /// initial value when it has one (else the value at the first load counts as it).
+    pub changes: Option<Option<i32>>,
     pub span: Span,
 }
 
@@ -130,8 +142,23 @@ impl<'a> Compiler<'a> {
                         continue;
                     };
                     plain += 1;
-                    let cond = self.value_ir(&v, Num::Bool, w.cond.span);
-                    self.add_when(&at, i, &seg, Vec::new(), cond, w);
+                    if w.changes.is_some() {
+                        let span = w.cond.span;
+                        let cond = match self.value_rval(&v, span) {
+                            Ok(super::lower::RVal::Num(ir)) => Ok(ir),
+                            Ok(_) => Err(super::Unsup::new(span, format!("the value `{v}`"))),
+                            Err(u) => Err(u),
+                        };
+                        // Its initial value, as the initial world shows it.
+                        let init = cond.as_ref().ok().and_then(|ir| {
+                            let iv = v.residual().eval(&|r| self.initial.lookup(r))?;
+                            self.value_ir(&iv, ir.num(), span).ok()?.as_const()
+                        });
+                        self.add_when(&at, i, &seg, Vec::new(), cond, w, Some(init));
+                    } else {
+                        let cond = self.value_ir(&v, Num::Bool, w.cond.span);
+                        self.add_when(&at, i, &seg, Vec::new(), cond, w, None);
+                    }
                     continue;
                 };
                 // `for s in children { when ... }`: one block per element.
@@ -151,15 +178,19 @@ impl<'a> Compiler<'a> {
                         scope: &scope,
                         unit: None,
                     };
-                    let cond = self
-                        .num(&lx, &w.cond)
-                        .map(|c| super::ir::coerce(c, Num::Bool));
-                    self.add_when(&inst, i, &format!("{seg}.e{}", k + 1), vec![e], cond, w);
+                    let cond = self.num(&lx, &w.cond);
+                    let (cond, changes) = match w.changes {
+                        Some(_) => (cond, Some(None)),
+                        None => (cond.map(|c| super::ir::coerce(c, Num::Bool)), None),
+                    };
+                    let seg = format!("{seg}.e{}", k + 1);
+                    self.add_when(&inst, i, &seg, vec![e], cond, w, changes);
                 }
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_when(
         &mut self,
         inst: &Path,
@@ -168,10 +199,13 @@ impl<'a> Compiler<'a> {
         elems: Vec<Path>,
         cond: Result<Ir, super::Unsup>,
         w: &ast::WhenDecl,
+        changes: Option<Option<i32>>,
     ) {
         let cond = match cond {
             // Never true (`s is step && ...` for an element that isn't a step): no block.
-            Ok(c) if c.as_const() == Some(0) => return,
+            Ok(c) if c.as_const() == Some(0) && changes.is_none() => return,
+            // A `changes` value known when compiled never changes.
+            Ok(c) if c.as_const().is_some() && changes.is_some() => return,
             Ok(c) => c,
             Err(u) => {
                 self.unwatchable(w.cond.span, &u);
@@ -194,6 +228,7 @@ impl<'a> Compiler<'a> {
             check,
             rise,
             cond,
+            changes,
             span: w.kw,
         });
     }
@@ -209,10 +244,34 @@ impl<'a> Compiler<'a> {
         let mut load = Function::new();
         load.comment("`when` blocks (docs/SCRIPT.md): the last value of each (first load only), then each check once.");
         for w in &whens {
-            load.cmd(cmd::score_init(&w.last.name, &w.last.obj, 0));
+            match w.changes {
+                None => {
+                    load.cmd(cmd::score_init(&w.last.name, &w.last.obj, 0));
+                }
+                Some(Some(init)) => {
+                    load.cmd(cmd::score_init(&w.last.name, &w.last.obj, init));
+                }
+                // No initial value: what it is at the first load.
+                Some(None) => {
+                    let mut em = Emitter::new(&names).calling(&w.check.path, [&w.cond]);
+                    let v = em.eval(&mut load, &w.cond);
+                    let line = match v {
+                        super::ir::Opnd::Const(c) => cmd::score_set(&w.last.name, &w.last.obj, c),
+                        super::ir::Opnd::Score(t) => {
+                            cmd::score_op(&w.last.name, &w.last.obj, "=", &t.name, &t.obj)
+                        }
+                    };
+                    load.cmd(cmd::when(&cmd::unset(&w.last.name, &w.last.obj), &line));
+                }
+            }
         }
         for w in &whens {
             let loc = self.loc(w.span);
+            if w.changes.is_some() {
+                self.changes_check(&names, w, &loc);
+                load.cmd(cmd::call(&w.check.to_string()));
+                continue;
+            }
             let rise = w.rise.clone();
 
             // check
@@ -255,5 +314,32 @@ impl<'a> Compiler<'a> {
             load.cmd(cmd::call(&w.check.to_string()));
         }
         self.load.extend(&load);
+    }
+
+    /// The check of a `when value changes`: computes the value, and if it differs from the
+    /// remembered one, remembers it and starts the block.
+    fn changes_check(&mut self, names: &names::Names, w: &When, loc: &str) {
+        let mut f = Function::new();
+        f.comment(&format!(
+            "`when ... changes` ({loc}): called when what it reads changes; runs the block when the value differs from the last one."
+        ));
+        let mut em = Emitter::new(names).calling(&w.check.path, [&w.cond]);
+        let now = match em.eval(&mut f, &w.cond) {
+            super::ir::Opnd::Score(h) => h,
+            super::ir::Opnd::Const(c) => {
+                let t = em.temp();
+                f.cmd(cmd::score_set(&t.name, &t.obj, c));
+                t
+            }
+        };
+        let (l, o) = (&w.last.name, &w.last.obj);
+        f.cmd(cmd::when(
+            &cmd::compare(l, o, "=", &now.name, &now.obj),
+            &cmd::return_value(0),
+        ));
+        f.cmd(cmd::score_op(l, o, "=", &now.name, &now.obj));
+        self.start_unit(names, &mut f, &w.key, &[], false);
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(w.check.clone(), f);
     }
 }

@@ -677,19 +677,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn members(&self, comp: CompId) -> Option<&'a [Member]> {
-        let c = self.ck.env.comp(comp);
-        let item = c.item?;
-        match self
-            .ck
-            .program
-            .files
-            .get(c.file.0 as usize)?
-            .items
-            .get(item)?
-        {
-            Item::Component(ac) => Some(&ac.members),
-            _ => None,
-        }
+        self.ck.members(comp)
     }
 
     /// The source of a member.

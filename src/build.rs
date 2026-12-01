@@ -19,10 +19,11 @@
 //! - **anything else** (an `int` or `real` state, a value computed from one, even a true/false
 //!   one like `lit={level > 0.5}`) is an error where the build uses it
 //!   ([`crate::expand::interp`]): its blocks would stay in the initial state. No int variants
-//!   and no derived conditions (recursion and state make them unsound). Except in a component
-//!   whose runtime code writes its box (`box.set` in a handler; docs/SCRIPT.md, "`box` at
-//!   runtime"): its build reads every runtime value at its initial value, and the handler
-//!   keeps the blocks up to date.
+//!   and no derived conditions (recursion and state make them unsound). Except a read the
+//!   component keeps up to date itself: one watched by a `when <value> changes` block that
+//!   writes its box (`box.set`..., directly or through functions; docs/SCRIPT.md, "`box` at
+//!   runtime"). The build reads it at its initial value, and the block keeps the blocks up to
+//!   date.
 //! - `chance(...)` and `a~b` with a runtime argument are errors in a build.
 //!
 //! **The draw check.** Every variant starts from the bags the initial run started from, so a
@@ -34,7 +35,7 @@
 //!
 //! Builds inside every case of a reactive `{% if %}` run too, so layout can measure each case.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::Checked;
 use crate::expand::Bags;
@@ -109,11 +110,12 @@ fn variant_value(initial: &Initial, r: &Read) -> Option<Value> {
 }
 
 /// What a build reads for a runtime value outside its variants: nothing (an error where it
-/// is used), or, for a component whose runtime code updates its blocks with `box.set`
-/// (`writes`), the value's initial one: the build draws the initial look and the handler
-/// does the rest (docs/SCRIPT.md, "What a build may read").
-fn read_value(initial: &Initial, r: &Read, writes: bool) -> Option<Value> {
-    if writes {
+/// is used), or, for a read the component keeps up to date itself (`kept`: a `when <value>
+/// changes` block watching it writes the box, [`Checked::box_kept_reads`]), the value's
+/// initial one: the build draws the initial look and the block does the rest (docs/SCRIPT.md,
+/// "What a build may read").
+fn read_value(initial: &Initial, r: &Read, kept: &BTreeSet<Read>) -> Option<Value> {
+    if kept.contains(r) {
         initial.lookup(r)
     } else {
         variant_value(initial, r)
@@ -242,8 +244,8 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
             build: true, comp, ..
         } = n.kind
         {
-            let writes = checked.writes_box_at_runtime(comp);
-            let lookup = |r: &Read| read_value(initial, r, writes);
+            let kept = checked.box_kept_reads(comp, &n.whens);
+            let lookup = |r: &Read| read_value(initial, r, &kept);
             let reads = variant_reads(checked, n, initial);
             // Only a reactive build runs again, so only it needs the bags kept and its draws
             // noted.
@@ -263,7 +265,7 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
                     initial,
                     n,
                     reads,
-                    writes,
+                    &kept,
                     &bx,
                     &before,
                     &drawn,
@@ -333,7 +335,7 @@ fn run_variants(
     initial: &Initial,
     inst: &Instance,
     mut reads: Vec<(Read, Vec<Value>)>,
-    writes: bool,
+    box_kept: &BTreeSet<Read>,
     first: &BuildBox,
     before: &Bags,
     drawn: &[Draw],
@@ -387,7 +389,7 @@ fn run_variants(
                 .iter()
                 .position(|x| x == r)
                 .map(|i| vals[i].clone())
-                .or_else(|| read_value(initial, r, writes))
+                .or_else(|| read_value(initial, r, box_kept))
         };
         builder.restore(before.clone());
         builder.record_draws();
@@ -789,7 +791,7 @@ mod reactive_read_tests {
         assert!(e[0].message.contains("state `glow`"), "{}", e[0].message);
         assert!(
             e[0].notes.iter().any(|n| n.contains(
-                "use an enum for a few states, or update the blocks with `box.set` from a handler"
+                "use an enum for a few states, or keep the blocks up to date with `box.set` in a `when <value> changes` block"
             )),
             "{:?}",
             e[0]

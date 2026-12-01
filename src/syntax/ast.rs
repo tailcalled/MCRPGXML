@@ -389,13 +389,16 @@ pub struct OnDecl {
 }
 
 /// `when value { body }`: runs `body` each time `value` (usually reading runtime state, like
-/// a reactive param) turns true (LANGUAGE.md §9).
+/// a reactive param) turns true (LANGUAGE.md §9). `when value changes { body }` runs it each
+/// time `value` changes at all.
 #[derive(Clone, PartialEq, Debug)]
 pub struct WhenDecl {
     pub id: NodeId,
     /// `static when`: belongs to the component type, compiled once (the `static` keyword).
     pub static_kw: Option<Span>,
     pub cond: Expr,
+    /// `changes` after the value: the block runs on every change, not on turning true.
+    pub changes: Option<Span>,
     pub body: Block,
     /// The `when` keyword.
     pub kw: Span,

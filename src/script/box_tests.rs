@@ -1,8 +1,8 @@
 //! `box` at runtime (docs/SCRIPT.md, "`box` at runtime"), run in the test interpreter
 //! ([`super::sim`]): a handler extending a bridge by a runtime number of blocks, turned builds
 //! writing the cells (and turned states) realize drew them with, a write waiting for its chunk,
-//! the build-read error suppressed only for a component whose runtime code writes its box,
-//! and the errors for what can't be written at runtime.
+//! the build-read error suppressed only for a read a `when ... changes` block writing the box
+//! watches, and the errors for what can't be written at runtime.
 
 use super::sim::Sim;
 use crate::check::check_str;
@@ -74,21 +74,22 @@ fn key(p: BlockPos) -> (i32, i32, i32) {
 }
 
 /// A bridge as long as a runtime number (`span`, 2 at first), drawn at its initial length;
-/// `go` extends it by `more` (3) blocks from its handler, then caps the end with stone.
+/// `go` adds `more` (3) to `span` and the bridge's `when length changes` lays the planks past
+/// what is built; `cap` puts stone on the third cell.
 const BRIDGE: &str = "component bridge(length: int = 1) -> Prop {
+    state built: int = length;
     fn build(box: Box) {
         for i in 0..length { box.set(0, 0, i, \"oak_planks\"); }
         box.mark(\"p0\", 0, 0, 0); box.mark(\"p1\", 0, 0, 1); box.mark(\"p2\", 0, 0, 2);
         box.mark(\"p3\", 0, 0, 3); box.mark(\"p4\", 0, 0, 4); box.mark(\"p5\", 0, 0, 5);
     }
-    pub fn extend(by: int) {
-        let i = 0;
-        while i < by {
-            box.set(0, 0, length + i, \"oak_planks\");
-            i += 1;
+    when length changes {
+        while built < length {
+            box.set(0, 0, built, \"oak_planks\");
+            built += 1;
         }
     }
-    pub fn cap() { box.set(0, 0, length, \"stone\"); }
+    pub fn cap() { box.set(0, 0, 2, \"stone\"); }
 }
 component m() {
     <map title=\"M\">
@@ -99,7 +100,7 @@ component m() {
     </map>
     state span: int = 2;
     state more: int = 3;
-    fn go() { b.extend(more); }
+    fn go() { span += more; }
     pub fn cap() { b.cap(); }
 }
 ";
@@ -108,7 +109,8 @@ component m() {
 fn a_handler_extends_a_bridge_by_a_runtime_number_of_blocks() {
     let c = build(BRIDGE);
     let p: Vec<BlockPos> = (0..6).map(|i| mark(&c, "/b", &format!("p{i}"))).collect();
-    // The build drew the initial length (2): its runtime `length` read at its initial value.
+    // The build drew the initial length (2): its runtime `length` read at its initial value
+    // (the `when length changes` block keeps the blocks up to date).
     assert_eq!(world_block(&c, p[0]), "minecraft:oak_planks");
     assert_eq!(world_block(&c, p[1]), "minecraft:oak_planks");
     assert_ne!(world_block(&c, p[2]), "minecraft:oak_planks");
@@ -205,7 +207,7 @@ fn a_write_whose_chunk_isnt_loaded_waits_and_keeps_its_order() {
     s.unloaded_chunks.clear();
     s.run_ticks(25);
     assert_eq!(queue(&s), 0);
-    // The cap came after the first plank, so it stands at the bridge's old end.
+    // The cap came after the first plank, so it stands where that plank went.
     assert_eq!(
         s.blocks.get(&key(p[2])).map(String::as_str),
         Some("minecraft:stone")
@@ -221,32 +223,74 @@ fn a_write_whose_chunk_isnt_loaded_waits_and_keeps_its_order() {
 }
 
 #[test]
-fn the_build_read_error_is_suppressed_only_when_runtime_code_writes_the_box() {
-    // Without a handler writing the box, a build reading a runtime number is an error.
-    let without = BRIDGE
-        .replace("box.set(0, 0, length + i, \"oak_planks\");", "")
-        .replace(
-            "pub fn cap() { box.set(0, 0, length, \"stone\"); }",
-            "pub fn cap() { }",
+fn the_build_read_error_is_suppressed_only_by_a_when_changes_on_that_value_writing_the_box() {
+    let body = "while built < length {
+            box.set(0, 0, built, \"oak_planks\");
+            built += 1;
+        }";
+    let read_error = |src: &str| {
+        let errs = build_errors(src);
+        assert!(
+            errs.iter().any(|e| e.contains("`build` reads `0..length`")),
+            "{errs:?}"
         );
-    let errs = build_errors(&without);
-    assert!(
-        errs.iter().any(|e| e.contains("`build` reads `0..length`")),
-        "{errs:?}"
+    };
+    // Without a box write in the `when length changes`, a build reading a runtime number is
+    // an error, even though `cap` (a function no `when` calls) writes the box.
+    read_error(&BRIDGE.replace(body, "built = length;"));
+    // A `when` turning true (not `changes`) doesn't count.
+    read_error(&BRIDGE.replace("when length changes {", "when length > 3 {"));
+    // A `when ... changes` watching another value doesn't count: the build reads `length`
+    // (the state `span`), the block watches `other` (the state `more`).
+    read_error(
+        &BRIDGE
+            .replace(
+                "component bridge(length: int = 1)",
+                "component bridge(length: int = 1, other: int = 0)",
+            )
+            .replace("when length changes {", "when other changes {")
+            .replace("length={span}", "length={span} other={more}"),
     );
-    // With one, the build draws the initial value (above) and there is no error.
+    // With it, the build draws the initial value (above) and there is no error.
     let c = build(BRIDGE);
     assert!(c.diagnostics.iter().all(|d| !d.is_error()));
-    // A `fill` alone counts too.
-    let fill = without.replace(
-        "pub fn extend(by: int) {",
-        "pub fn extend(by: int) { box.fill(0, 0, length, 0, 0, length + by, \"oak_planks\");",
+    // A `fill` in a function the block calls counts too.
+    // (The bridge's `cap`, not the map's.)
+    let fill = BRIDGE.replace(body, "fill_to(length);").replacen(
+        "pub fn cap()",
+        "fn fill_to(n: int) { box.fill(0, 0, built, 0, 0, n - 1, \"oak_planks\"); built = n; }
+    pub fn cap()",
+        1,
     );
     let c = build(&fill);
     let mut s = loaded(&c);
     s.call("m:m/go", None);
     let p: Vec<BlockPos> = (0..6).map(|i| mark(&c, "/b", &format!("p{i}"))).collect();
-    for q in &p[2..6] {
+    for q in &p[2..5] {
+        assert_eq!(
+            s.blocks.get(&key(*q)).map(String::as_str),
+            Some("minecraft:oak_planks")
+        );
+    }
+    assert_eq!(s.blocks.get(&key(p[5])), None);
+}
+
+#[test]
+fn a_param_passed_through_a_wrapper_is_watched_in_the_component_that_builds() {
+    // `walkway` passes its own `n` on; the bridge's `when length changes` still watches the
+    // map's `span`, and the wrapper needs no `when` of its own.
+    let src = BRIDGE
+        .replace("<bridge ref=\"b\" length={span}/>", "<walkway n={span}/>")
+        .replace("pub fn cap() { b.cap(); }", "")
+        + "component walkway(n: int = 1) -> Prop { <bridge length={n}/> }\n";
+    let c = build(&src);
+    let p: Vec<BlockPos> = (0..6)
+        .map(|i| mark(&c, "/bridge", &format!("p{i}")))
+        .collect();
+    assert_ne!(world_block(&c, p[2]), "minecraft:oak_planks");
+    let mut s = loaded(&c);
+    s.call("m:m/go", None);
+    for q in &p[2..5] {
         assert_eq!(
             s.blocks.get(&key(*q)).map(String::as_str),
             Some("minecraft:oak_planks")

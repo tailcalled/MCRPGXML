@@ -106,12 +106,79 @@ impl Checked {
         &self.tables[file.0 as usize]
     }
 
-    /// Whether component `c`'s runtime code (a handler, a function, a `when` block) calls
-    /// `box.set`, `box.fill` or `box.clear` on its build's box: it keeps its blocks up to date
-    /// itself, so its `build` may read runtime numbers at their initial value (docs/SCRIPT.md,
-    /// "What a build may read").
-    pub fn writes_box_at_runtime(&self, c: CompId) -> bool {
-        self.tables.iter().any(|t| t.box_writers.contains(&c))
+    /// The members of user component `c` (none for a native or vanilla component).
+    pub fn members(&self, c: CompId) -> Option<&[crate::syntax::ast::Member]> {
+        let comp = self.env.comp(c);
+        match self
+            .program
+            .files
+            .get(comp.file.0 as usize)?
+            .items
+            .get(comp.item?)?
+        {
+            crate::syntax::ast::Item::Component(ac) => Some(&ac.members),
+            _ => None,
+        }
+    }
+
+    /// The runtime reads instance `inst` (of component `c`) keeps up to date itself: those of
+    /// each value watched by a (non-static) `when value changes` block of `c` that writes the
+    /// build's box ([`Checked::when_writes_box`]). Its `build` may read them at their initial
+    /// value (docs/SCRIPT.md, "What a build may read"). `whens`: the values expansion computed
+    /// for the instance's plain `when` members, in order (`Instance::whens`).
+    pub fn box_kept_reads(
+        &self,
+        c: CompId,
+        whens: &[crate::expand::Value],
+    ) -> BTreeSet<crate::expand::value::Read> {
+        let mut out = BTreeSet::new();
+        let Some(members) = self.members(c) else {
+            return out;
+        };
+        let mut plain = 0;
+        for (i, (w, each)) in crate::syntax::ast::whens(members).into_iter().enumerate() {
+            if each.is_some() {
+                continue;
+            }
+            let v = whens.get(plain);
+            plain += 1;
+            if w.changes.is_none() || w.static_kw.is_some() || !self.when_writes_box(c, i) {
+                continue;
+            }
+            if let Some(v) = v.filter(|v| v.is_runtime()) {
+                out.extend(v.residual().reads());
+            }
+        }
+        out
+    }
+
+    /// Whether `when` block number `n` of component `c` (in member order, as `ast::whens`
+    /// numbers them) writes the build's box (`box.set`, `box.fill` or `box.clear`), directly
+    /// or through the functions it calls: then its `build` may read what the block watches
+    /// (if it is a `when ... changes`) at its initial value (docs/SCRIPT.md, "What a build may
+    /// read").
+    pub fn when_writes_box(&self, c: CompId, n: usize) -> bool {
+        let mut seen: BTreeSet<(CompId, Body)> = BTreeSet::new();
+        let mut todo = vec![(c, Body::When(n))];
+        // Every member is visited at most once: bounded by the number of members.
+        while let Some(b) = todo.pop() {
+            if !seen.insert(b.clone()) {
+                continue;
+            }
+            if b.0 == c && self.tables.iter().any(|t| t.box_writes.contains(&b)) {
+                return true;
+            }
+            for t in &self.tables {
+                let first = (b.clone(), (CompId(0), Body::Fn(String::new())));
+                for (from, to) in t.member_calls.range(first..) {
+                    if *from != b {
+                        break;
+                    }
+                    todo.push(to.clone());
+                }
+            }
+        }
+        false
     }
 }
 
@@ -147,10 +214,19 @@ pub struct FileTables {
     /// (`gloom`, `palette.wall`): in its markup, members and handlers. A usable item's id
     /// includes their values (docs/SCRIPT.md, "Using items").
     pub prop_reads: BTreeMap<CompId, BTreeSet<PropId>>,
-    /// Components (declared in this file) whose runtime code calls `box.set`, `box.fill` or
-    /// `box.clear` on their build's box: they update their own blocks
-    /// ([`Checked::writes_box_at_runtime`]).
-    pub box_writers: BTreeSet<CompId>,
+    /// Members (of components declared in this file) that call `box.set`, `box.fill` or
+    /// `box.clear` on their build's box ([`Checked::when_writes_box`]).
+    pub box_writes: BTreeSet<(CompId, Body)>,
+    /// Calls from a member's body (a function, a `when` block) to a component's function.
+    pub member_calls: BTreeSet<((CompId, Body), (CompId, Body))>,
+}
+
+/// A member with a body, of some component: a function (by name) or a `when` block (by its
+/// number among the component's `when`s, `ast::whens`).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Body {
+    Fn(String),
+    When(usize),
 }
 
 #[derive(Clone, PartialEq, Debug)]

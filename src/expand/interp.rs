@@ -1426,10 +1426,10 @@ pub fn waterlogged(block: &str) -> String {
 /// `int`, a value computed from them; user, 2026-12-01: no int variants, no derived
 /// conditions): an error, since its blocks would silently stay in the initial state.
 ///
-/// Not met for a component whose runtime code writes its box (`box.set` in a handler;
-/// [`crate::check::Checked::writes_box_at_runtime`]): the build stage gives its build every
-/// runtime value's initial value, and the handler keeps the blocks up to date
-/// (docs/SCRIPT.md, "`box` at runtime").
+/// Not met for a read the component keeps up to date itself (a `when <value> changes` block
+/// watching it writes the box; [`crate::check::Checked::box_kept_reads`]): the build stage
+/// gives the build its initial value, and the block keeps the blocks up to date
+/// (docs/SCRIPT.md, "What a build may read").
 fn runtime_read_in_build(text: &str, span: Span, r: &value::Residual) -> Diagnostic {
     let mut reads: Vec<String> = r.reads().iter().map(|x| x.to_string()).collect();
     reads.dedup();
@@ -1443,7 +1443,7 @@ fn runtime_read_in_build(text: &str, span: Span, r: &value::Residual) -> Diagnos
         format!("`build` reads `{text}`, which depends on {what} and changes at runtime"),
     )
     .note("a build is drawn in every state of the true/false and enum state it reads, but not of numbers or values computed from them")
-    .note("use an enum for a few states, or update the blocks with `box.set` from a handler")
+    .note("use an enum for a few states, or keep the blocks up to date with `box.set` in a `when <value> changes` block")
 }
 
 pub fn resolve_initial(v: &Value, initial: &dyn Fn(&Read) -> Option<Value>) -> Value {

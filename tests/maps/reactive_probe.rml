@@ -30,6 +30,26 @@ component probe_gate() -> Prop {
     }
 }
 
+// A column as tall as a runtime number (docs/SCRIPT.md, "What a build may read"): the build
+// draws it at its initial height, and its `when height changes` block writes the box, adding
+// or removing blocks at the top, so the build may read `height` (a number).
+component probe_column(height: int = 1) -> Prop {
+    state shown: int = height;
+    fn build(box: Box) {
+        for y in 0..height { box.set(0, y, 0, "gold_block"); }
+    }
+    when height changes {
+        while shown < height {
+            box.set(0, shown, 0, "gold_block");
+            shown += 1;
+        }
+        while shown > height {
+            shown -= 1;
+            box.clear(0, shown, 0);
+        }
+    }
+}
+
 component reactive_probe() {
     <map title="Reactive Probe">
         <quest id="lost" title="Lost"><step ref="find">"Find the cat."</step></quest>
@@ -37,6 +57,7 @@ component reactive_probe() {
             <lever on:use={toggle}/>
             <probe_note/>
             <probe_gate ref="gate" id="probe_gate"/>
+            <probe_column id="probe_column" height={toggles + 1}/>
             // Starting the quest swaps the wolf for the cat (and the cat's click box).
             {% if #lost.started %}
             <cat name="Probe Cat" ai={false} invulnerable on:talk={pet}/>

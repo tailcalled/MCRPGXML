@@ -51,6 +51,9 @@ pub(super) struct Scope {
     /// Inside a `static` member (LANGUAGE.md §5): how it is written (`static on join`) and
     /// where its `static` is. It can't read an instance's params, state or refs.
     pub in_static: Option<(String, Span)>,
+    /// The member whose body this is (a function, a `when` block), for what it calls and
+    /// whether it writes the build's box ([`super::Checked::when_writes_box`]).
+    pub body: Option<super::Body>,
 }
 
 impl Scope {
@@ -65,6 +68,7 @@ impl Scope {
             types: vec![BTreeMap::new()],
             player_none: None,
             in_static: None,
+            body: None,
         }
     }
 
@@ -321,6 +325,9 @@ impl<'a> Checker<'a> {
             Some(Item::Component(comp)) => {
                 let player_none = self.player_entries(c);
                 let mut sc = Scope::new(Some(c), file, false);
+                // `when` blocks are numbered in member order, those in `for` members too
+                // (`ast::whens`).
+                let mut when_no = 0;
                 for (i, p) in comp.params.iter().enumerate() {
                     if let Some(d) = &p.default {
                         let ty = self
@@ -364,6 +371,7 @@ impl<'a> Checker<'a> {
                             };
                             let mut fsc = Scope::new(Some(c), file, false);
                             fsc.in_static = static_ctx(m, &format!("static fn {}", f.name.name));
+                            fsc.body = Some(super::Body::Fn(f.name.name.clone()));
                             fsc.player_none = player_none.get(&f.name.name).cloned();
                             fsc.ret = Some(sig.ret.clone());
                             for p in &sig.params {
@@ -404,7 +412,9 @@ impl<'a> Checker<'a> {
                             fsc.in_static = static_ctx(m, "static when");
                             fsc.player_none = Some(flow::WHEN_NO_PLAYER.to_string());
                             fsc.ret = Some(Ty::Unit);
-                            self.check_cond(&mut fsc, &w.cond);
+                            fsc.body = Some(super::Body::When(when_no));
+                            when_no += 1;
+                            self.check_when_value(&mut fsc, w);
                             self.reactive.push((file, &w.cond));
                             self.check_block(&mut fsc, &w.body);
                         }
@@ -444,8 +454,10 @@ impl<'a> Checker<'a> {
                                 let mut fsc = Scope::new(Some(c), file, false);
                                 fsc.player_none = Some(flow::WHEN_NO_PLAYER.to_string());
                                 fsc.ret = Some(Ty::Unit);
+                                fsc.body = Some(super::Body::When(when_no));
+                                when_no += 1;
                                 fsc.define(&fw.var.name, elem.clone(), false);
-                                self.check_cond(&mut fsc, &w.cond);
+                                self.check_when_value(&mut fsc, w);
                                 self.reactive.push((file, &w.cond));
                                 self.check_block(&mut fsc, &w.body);
                             }
@@ -496,6 +508,26 @@ impl<'a> Checker<'a> {
     /// A condition (`if`, `while`, `wait until`, `&&`/`||` operands, `choose` options): a
     /// `bool`, or a `bool?` read (`if by.alive`, `if player?.holds(x)`) where none counts as
     /// false.
+    /// A `when` value: true/false, or for `when value changes` anything kept in a score (a
+    /// number, true/false, an enum).
+    fn check_when_value(&mut self, sc: &mut Scope, w: &'a ast::WhenDecl) {
+        if w.changes.is_none() {
+            return self.check_cond(sc, &w.cond);
+        }
+        let t = self.synth(sc, &w.cond, None);
+        if !(t.is_lenient() || matches!(t, Ty::Int | Ty::Real | Ty::Bool | Ty::Enum(_))) {
+            let shown = self.env.show(&t);
+            self.error(
+                Diagnostic::error(
+                    w.cond.span,
+                    format!("`when ... changes` watches a number, a true/false or an enum value, found `{shown}`"),
+                )
+                .note("the runtime keeps the last value in a score and compares: `when level changes { ... }` with `level: int`"),
+            );
+        }
+        self.tab(sc.file).expr_types.insert(w.cond.id, t);
+    }
+
     fn check_cond(&mut self, sc: &mut Scope, c: &'a Expr) {
         let t = self.synth(sc, c, Some(&Ty::Bool));
         let guarded = self.tables[sc.file.0 as usize].guarded.contains(&c.id);
@@ -2700,8 +2732,16 @@ impl<'a> Checker<'a> {
         if let (FnRef::Native(_), ExprKind::Member(base, _)) = (&f, &callee.kind)
             && matches!(name.as_str(), "Box.set" | "Box.fill" | "Box.clear")
             && let Some(NameRef::BuildBox(c)) = self.tab(sc.file).names.get(&base.id).cloned()
+            && sc.owner == Some(c)
+            && let Some(body) = sc.body.clone()
         {
-            self.tab(sc.file).box_writers.insert(c);
+            self.tab(sc.file).box_writes.insert((c, body));
+        }
+        // Calls between members, for what a `when` block reaches.
+        if let (FnRef::User(to, n), Some(c), Some(body)) = (&f, sc.owner, sc.body.clone()) {
+            self.tab(sc.file)
+                .member_calls
+                .insert(((c, body), (*to, super::Body::Fn(n.clone()))));
         }
         self.tab(sc.file).calls.insert(
             e.id,

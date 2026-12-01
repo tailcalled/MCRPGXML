@@ -211,3 +211,147 @@ fn a_when_the_runtime_cant_observe_is_an_error() {
         ]
     );
 }
+
+// ----- `when value changes` ---------------------------------------------------------------
+
+#[test]
+fn a_when_changes_runs_on_each_change_and_only_then() {
+    let c = build(&map(
+        "state n: int = 0;
+    state other: int = 0;
+    state ran: int = 0;
+    state seen: int = -1;
+    fn go() { n += 1; }
+    pub fn same() { n = n; }
+    pub fn unrelated() { other += 1; }
+    // Read twice: one assignment is still one change.
+    when n * 2 + n changes { ran += 1; seen = n; }",
+        "",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    assert_eq!(
+        st(&s, "ran"),
+        Some(0),
+        "not on load: the value is its initial one"
+    );
+    pull(&c, &mut s);
+    assert_eq!((st(&s, "ran"), st(&s, "seen")), (Some(1), Some(1)));
+    pull(&c, &mut s);
+    assert_eq!(
+        (st(&s, "ran"), st(&s, "seen")),
+        (Some(2), Some(2)),
+        "each change"
+    );
+    s.call("m:m/same", None);
+    assert_eq!(st(&s, "ran"), Some(2), "assigned, but the same value");
+    s.call("m:m/unrelated", None);
+    assert_eq!(st(&s, "ran"), Some(2), "something it doesn't read");
+    // `/reload` remembers the last value.
+    s.call("m:load", None);
+    assert_eq!(st(&s, "ran"), Some(2));
+}
+
+#[test]
+fn a_when_changes_runs_on_load_if_the_value_differs_from_its_initial_one() {
+    let c = build(&map(
+        "state n: int = 0;
+    state ran: int = 0;
+    fn go() { }
+    when n changes { ran += 1; }",
+        "",
+    ));
+    // A world whose `n` is already 4 before the pack first loads (its last value unset).
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.set("#m.n", "m.state", 4);
+    s.call("m:load", None);
+    assert_eq!(st(&s, "ran"), Some(1));
+    s.call("m:load", None);
+    assert_eq!(st(&s, "ran"), Some(1));
+}
+
+#[test]
+fn a_when_changes_watches_true_false_enum_and_real_values() {
+    let c = build(&format!(
+        "enum Mood {{ calm, grim, glad }}\n{}",
+        map(
+            "state lit: bool = false;
+    state mood: Mood = Mood.calm;
+    state level: real = 0.5;
+    state a: int = 0;
+    state b: int = 0;
+    state d: int = 0;
+    fn go() { lit = !lit; }
+    pub fn grim() { mood = Mood.grim; }
+    pub fn raise() { level += 0.25; }
+    when lit changes { a += 1; }
+    when mood changes { b += 1; }
+    when level changes { d += 1; }",
+            "",
+        )
+    ));
+    let mut s = loaded(&c);
+    pull(&c, &mut s);
+    pull(&c, &mut s);
+    assert_eq!(st(&s, "a"), Some(2), "turning true and turning false");
+    s.call("m:m/grim", None);
+    s.call("m:m/grim", None);
+    assert_eq!(st(&s, "b"), Some(1));
+    s.call("m:m/raise", None);
+    assert_eq!(st(&s, "d"), Some(1));
+}
+
+#[test]
+fn a_static_when_changes_runs_once_for_the_type() {
+    let c = build(
+        &(map("fn go() { counter.bump(); }", "<counter/><counter/>")
+            + "component counter() {
+    <block:stone/>
+    static state total: int = 0;
+    static state changed: int = 0;
+    pub static fn bump() { total += 1; }
+    static when total changes { changed += 1; }
+}
+"),
+    );
+    let mut s = loaded(&c);
+    pull(&c, &mut s);
+    pull(&c, &mut s);
+    assert_eq!(
+        s.score("#static/counter.changed", "m.state"),
+        Some(2),
+        "once per change, not once per instance"
+    );
+}
+
+#[test]
+fn a_when_changes_on_something_unobservable_or_not_a_score_is_an_error() {
+    let errs = |members: &str| -> Vec<String> {
+        check_str(&map(members, ""))
+            .program
+            .diagnostics
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| d.message.clone())
+            .collect()
+    };
+    let e = errs(
+        "fn go() { }
+    when party.size() changes { }",
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(
+        e[0].starts_with("this value depends on `party.size()`")
+            && e[0].ends_with("whose changes the runtime can't observe"),
+        "{e:?}"
+    );
+    assert_eq!(
+        errs(
+            "fn go() { }
+    let t: text = \"a\";
+    when t changes { }"
+        ),
+        ["`when ... changes` watches a number, a true/false or an enum value, found `text`"]
+    );
+}

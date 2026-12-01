@@ -551,6 +551,11 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   that holds on the first load counts as turning true then; `/reload` doesn't run a block again.
   `player` is optional inside (a timer may be what noticed). Policies (`exclusive`...) don't
   apply to `when` blocks.
+- **`when value changes { ... }`** runs its block each time `value` changes at all (a number,
+  true/false or an enum), watched the same way. It doesn't run on load unless the value already
+  differs from its initial value then. `on event(...)` stays for events from elements: `when` is
+  for watching values. A build component keeps its blocks following a runtime number this way:
+  `when height changes { box.set(...); }` (docs/SCRIPT.md, "What a build may read").
 - **Reactive sources**: a value that follows the state (a reactive `{% if %}` or attribute, a
   `when` value) is computed again when what it reads changes, so it may read only what
   announces its changes: state, inventories (`party.has`, `party.count`), an entity's `alive`
@@ -571,7 +576,8 @@ Imperative and event-driven, C-family syntax, explicit semicolons. One language,
   state becomes scoreboards, entities become tags and selectors, and text becomes JSON text components.
   `wait 2s;`, `wait until cond;` and loops with waits compile to scheduled state machines. A
   build component's handlers may write its blocks with the same `box` (`box.set`, `box.fill`,
-  `box.clear`; docs/SCRIPT.md, "`box` at runtime").
+  `box.clear`; docs/SCRIPT.md, "`box` at runtime"); to keep them following a number its build
+  reads, from a `when <value> changes` block.
 - A function using neither compile-time-only features (the other `box` helpers, lists) nor runtime-only ones
   (`player`, `wait`, entities) works in both, with the same results (`real` is fixed-point in both).
 
@@ -1244,6 +1250,7 @@ docs/STRUCTURES.md "The `Box` building helpers"):
   stay compile-time only (an error at runtime).
 - A component whose runtime code writes its box this way gets no "`build` reads ..." error for
   runtime numbers: its `build` draws them at their initial value and the handler does the rest.
+  (Tightened below: only for the values a `when ... changes` block writing the box watches.)
 - `box.set` changes map-owned blocks (the ownership rule allows it); a write whose chunk isn't
   loaded waits and is retried, in order, like the other pending writes.
 - A reactive value on something that can't follow the state (a block's settings, a native
@@ -1255,3 +1262,24 @@ field of a native element (an entity's `health`, `alive`, `name`, equipment slot
 sink), how its changes are observed (its source kind, or why not), and what it starts as. The
 sinks, the sources and the initial world all read that table; "can't observe" errors are worded
 from it, identically in the checker and the script compiler. No change to what is allowed.
+
+2026-12-01, `when value changes` and the stricter `box` rule (user; **applied**, docs/SCRIPT.md
+"`when` blocks", "What a build may read"; docs/GRAMMAR.md):
+- **`when <value> changes { ... }`** (a member, like `when <value> { ... }`): runs each time the
+  watched value changes, through the same sources (state, inventories, entity fields, regions,
+  pure functions, `chance(level)` splits). `static when ... changes` works like `static when`;
+  `player` is optional inside; an unobservable value is the usual error. The value must be kept
+  in a score: a number, true/false or an enum. `changes` is a word only in that place.
+- **On load** (decided here): the remembered value starts at the value's initial one (what the
+  initial world shows), so the block runs on the first load only if the value already differs
+  from it; a value with no initial value (a function call, a `when` in a `for` member) starts
+  from what it is at the first load. `/reload` keeps the remembered value.
+- `on event(...)` stays for events from elements: `when` is for watching values (`on
+  change(level)` would make the parentheses a subject rather than a payload).
+- **Stricter suppression**: a `build` that reads a runtime value it can't vary on is an error
+  **unless the component has a `when <that value> changes` block that writes its box**
+  (`box.set`/`fill`/`clear`, directly or through functions it calls). "That value" is matched by
+  source: each runtime read of the build (a param bound to the state `span` reads `span`) must be
+  read by such a block's value. A handler or function writing the box no longer suppresses it.
+  A param passed through is watched by name in the component that builds: `when length changes`
+  on its own param, which is reactive when its argument is.

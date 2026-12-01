@@ -765,6 +765,28 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
         );
     }
 
+    // The column its `when height changes` keeps as tall as `toggles + 1` (the smoke test's
+    // `positioned {pos:probe_column}`): drawn one block tall, three toggles later four.
+    let (_, lo, _) = c
+        .report
+        .ids
+        .iter()
+        .find(|(id, _, _)| id == "probe_column")
+        .expect("the column");
+    let block = |p: crate::world::BlockPos| c.world.block_state(c.world.get_block(p)).to_string();
+    assert_eq!(block(*lo), "minecraft:gold_block");
+    assert_ne!(block(lo.offset(0, 1, 0)), "minecraft:gold_block");
+    for y in 1..4 {
+        let p = lo.offset(0, y, 0);
+        assert_eq!(
+            s.blocks.get(&(p.x, p.y, p.z)).map(String::as_str),
+            Some("minecraft:gold_block"),
+            "{y}"
+        );
+    }
+    let top = lo.offset(0, 4, 0);
+    assert_eq!(s.blocks.get(&(top.x, top.y, top.z)), None);
+
     // Re-applied and decided values (the second area): `raise`, then the dropper dies.
     for e in c.world.chunks().flat_map(|(_, ch)| ch.entities().iter()) {
         if e.tags.iter().any(|t| t.contains(".area-2.")) {

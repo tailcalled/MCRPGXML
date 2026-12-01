@@ -1003,6 +1003,42 @@ fn public_state_let_members_and_for_members() {
 }
 
 #[test]
+fn when_changes_members() {
+    let f = parse_ok(
+        "component c(level: int = 0) {
+    <record/>
+    when level changes { }
+    static when level * 2 + 1 changes { }
+    when ready { }
+    when changes { }
+    when changes changes { }
+    for s in children { when s.level changes { } }
+}",
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    let ws = whens(&c.members);
+    let got: Vec<(String, bool, bool)> = ws
+        .iter()
+        .map(|(w, _)| (w.cond.sexpr(), w.changes.is_some(), w.static_kw.is_some()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("level".to_string(), true, false),
+            ("(+ (* level 2) 1)".to_string(), true, true),
+            ("ready".to_string(), false, false),
+            // `changes` is a word only after the value: here it is the value.
+            ("changes".to_string(), false, false),
+            ("changes".to_string(), true, false),
+            ("(. s level)".to_string(), true, false),
+        ]
+    );
+    assert!(!errors("component c() { <record/> when x changes ; }").is_empty());
+}
+
+#[test]
 fn is_tests_a_type_at_the_level_of_comparisons() {
     assert_eq!(expr("s is step && s.ready"), "(&& (is s step) (. s ready))");
     assert_eq!(expr("!(x is Item)"), "(! (is x Item))");
