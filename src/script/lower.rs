@@ -13,6 +13,7 @@ use super::ir::{self, CallIr, Inv, Ir, Num, Seen, Who};
 use super::sources::Source;
 use super::text::Piece;
 use super::{Compiler, MemberRef, Slot, UnitKey, Unsup};
+use crate::check::fields::Unseen;
 use crate::check::types::{CompId, FnRef, Ty};
 use crate::check::{CallInfo, Conversion, NameRef};
 use crate::datapack::ResourceId;
@@ -579,11 +580,11 @@ impl<'a> Compiler<'a> {
         match v {
             RVal::AnyEnt(h) => Ir::Inv(Box::new(Inv::Test {
                 conds: self.ent_context(&super::entities::EntRef::Id(h.clone())),
-                seen: Seen::Not("whether an entity is there".into()),
+                seen: Seen::Not(Unseen::EntityThere),
             })),
             RVal::Player => Ir::Inv(Box::new(Inv::Test {
                 conds: cmd::self_is_player(),
-                seen: Seen::Not("whether a player is there".into()),
+                seen: Seen::Not(Unseen::PlayerThere),
             })),
             RVal::OptNum(p, _) => p.clone(),
             RVal::Const(Value::None) => Ir::bool(false),
@@ -964,7 +965,7 @@ impl<'a> Compiler<'a> {
                 self.ents.all_rooms = true;
                 let some = Ir::Inv(Box::new(Inv::Test {
                     conds: format!("{ctx} {}", self.room_matches("1..")),
-                    seen: Seen::Not("whether a player is in any room".into()),
+                    seen: Seen::Not(Unseen::InAnyRoom),
                 }));
                 Ok(RVal::Num(if op == BinOp::Eq {
                     ir::not(some)
@@ -980,7 +981,7 @@ impl<'a> Compiler<'a> {
                     Ir::Inv(Box::new(Inv::Query {
                         context: ctx,
                         command: format!("scoreboard players get @s {obj}"),
-                        seen: Seen::Not("two players' rooms".into()),
+                        seen: Seen::Not(Unseen::TwoRooms),
                     }))
                 };
                 // Both in the same room, and in one (not both in none).
@@ -988,7 +989,7 @@ impl<'a> Compiler<'a> {
                     ir::binary(BinOp::Eq, q(a.clone()), q(b)).map_err(|m| Unsup::new(span, m))?;
                 let inside = Ir::Inv(Box::new(Inv::Test {
                     conds: format!("{a} {}", self.room_matches("1..")),
-                    seen: Seen::Not("two players' rooms".into()),
+                    seen: Seen::Not(Unseen::TwoRooms),
                 }));
                 let t = Ir::And(Box::new(same), Box::new(inside));
                 Ok(RVal::Num(if op == BinOp::Ne { ir::not(t) } else { t }))
@@ -1389,12 +1390,12 @@ impl<'a> Compiler<'a> {
                             RVal::Party => (
                                 String::new(),
                                 "@a".to_string(),
-                                Seen::Not("`party.size()` (players joining and leaving)".into()),
+                                Seen::Not(Unseen::PartySize),
                             ),
                             RVal::Near(place, r) => (
                                 self.place_context(&place),
                                 cmd::players_within(r),
-                                Seen::Not("`party.near(...)` (players moving)".into()),
+                                Seen::Not(Unseen::PartyNear),
                             ),
                             RVal::Inside(p) => (
                                 String::new(),
@@ -1745,9 +1746,13 @@ impl<'a> Compiler<'a> {
                     Some(Residual::Const(v)) => self.item_match(v, span)?,
                     _ => return Err(Unsup::new(span, format!("`{r}`"))),
                 };
-                item_check(func, who, &item)
-                    .map(RVal::Num)
-                    .ok_or_else(|| Unsup::new(span, format!("`{r}` in an attribute")))
+                item_check(func, who, &item).map(RVal::Num).ok_or_else(|| {
+                    // `take`: an action, which a value can't follow (the field table).
+                    match crate::check::fields::unseen_native(func) {
+                        Some(u) => Unsup::unseen(span, u),
+                        None => Unsup::new(span, format!("`{r}` in an attribute")),
+                    }
+                })
             }
             // `party.inside(x)`, and its `size()`.
             Residual::Call {
@@ -1773,14 +1778,22 @@ impl<'a> Compiler<'a> {
                 func,
                 recv: Some(recv),
                 ..
-            } if func == "Party.size" => match self.residual(recv, span)? {
-                RVal::Inside(p) => Ok(RVal::Num(Ir::Inv(Box::new(Inv::Query {
-                    context: String::new(),
-                    command: cmd::count_entities(&self.inside_selector(&p)),
-                    seen: Seen::By(Source::Region(p)),
-                })))),
-                _ => Err(Unsup::new(span, format!("`{r}`"))),
-            },
+            } if func == "Party.size" => {
+                // Everyone online: the field table's reason (docs/SCRIPT.md, "Fields"); those
+                // `near` a place: the `near`'s, from lowering it.
+                if matches!(&**recv, Residual::Builtin(b) if b == "party") {
+                    return Err(Unsup::unseen(span, Unseen::PartySize));
+                }
+                match self.residual(recv, span)? {
+                    RVal::Inside(p) => Ok(RVal::Num(Ir::Inv(Box::new(Inv::Query {
+                        context: String::new(),
+                        command: cmd::count_entities(&self.inside_selector(&p)),
+                        seen: Seen::By(Source::Region(p)),
+                    })))),
+                    RVal::Near(..) => Err(Unsup::unseen(span, Unseen::PartyNear)),
+                    _ => Err(Unsup::new(span, format!("`{r}`"))),
+                }
+            }
             // A component's own function (or one of another placed component): called as is.
             Residual::Call {
                 func,
@@ -1789,7 +1802,12 @@ impl<'a> Compiler<'a> {
                 owner: Some(owner),
                 params,
             } => self.residual_user_call(func, recv.as_deref(), args, owner, params, span),
-            Residual::Call { .. } => Err(Unsup::new(span, format!("`{r}`"))),
+            // A built-in the field table says can't be observed (`party.any(...)`), or one this
+            // can't lower.
+            Residual::Call { func, .. } => Err(match crate::check::fields::unseen_native(func) {
+                Some(u) => Unsup::unseen(span, u),
+                None => Unsup::new(span, format!("`{r}`")),
+            }),
         }
     }
 
@@ -1929,24 +1947,26 @@ impl<'a> Compiler<'a> {
                     .map_or_else(|| p.to_string(), |n| format!("<{}>", n.tag))
             };
             if self.is_template(&e) {
-                return Err(Unsup::new(
-                    span,
-                    format!("`.{field}` of {} (one of a spawner's many mobs)", shown()),
-                ));
+                // `alive` and `health` of one of many can't be observed (the field table);
+                // anything else of it isn't a field at all.
+                return Err(
+                    match crate::check::fields::field(crate::check::fields::Owner::Entity, field)
+                        .filter(|f| f.native.is_some())
+                    {
+                        Some(f) if f.name == "room" => Unsup::unseen(span, Unseen::EntityRoom),
+                        Some(f) => Unsup::unseen(span, Unseen::OneOfMany(f.name)),
+                        None => Unsup::new(
+                            span,
+                            format!("`.{field}` of {} (one of a spawner's many mobs)", shown()),
+                        ),
+                    },
+                );
             }
             let r = super::entities::EntRef::One(e);
             match field {
                 "alive" => return Ok(RVal::Num(self.alive_ir(&r))),
                 "health" => return Ok(RVal::Num(self.health_ir(&r))),
-                "room" => {
-                    return Err(Unsup::new(
-                        span,
-                        format!(
-                            "`.room` of {} (where it is now: only players' rooms are followed, through `party.inside(room)`)",
-                            shown()
-                        ),
-                    ));
-                }
+                "room" => return Err(Unsup::unseen(span, Unseen::EntityRoom)),
                 _ => {}
             }
         }

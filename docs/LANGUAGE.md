@@ -1230,3 +1230,11 @@ runtime", CHECKER.md "Content model"):
 - **The draw check**: in a reactive build that uses randomness, every variant must take the
   same draws as the initial look, per call site (count and order); otherwise an error at the
   first diverging call: "draws differ between looks; move the reactive part into a handler".
+
+2026-12-01, the field model (user asked for it; **applied**, docs/SCRIPT.md "Fields"): each
+field of a native element (an entity's `health`, `alive`, `name`, equipment slots; a block's
+`locked` and contents; a building's `sign`; who is inside a place) and each built-in read
+(`party.any`, `player.holds`...) is declared once (`check::fields`): how markup writes it (its
+sink), how its changes are observed (its source kind, or why not), and what it starts as. The
+sinks, the sources and the initial world all read that table; "can't observe" errors are worded
+from it, identically in the checker and the script compiler. No change to what is allowed.

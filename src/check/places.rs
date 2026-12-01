@@ -5,7 +5,8 @@
 //! `{% %}` and attribute values are evaluated when the map is compiled. One that depends on
 //! runtime state (a reactive `{% if %}`, `name="Lamp {count}"`) is allowed only where the
 //! place it writes to can change at runtime; elsewhere it is a compile error. Every place a
-//! value is written declares its [`Sink`]:
+//! value is written declares its [`Sink`] (an element's own fields, an entity's `health` or a
+//! block's `locked`, in the field table, [`super::fields`]):
 //!
 //! - [`Sink::Whole`]: the whole thing is replaced: blocks (swapped), entities (removed and
 //!   summoned), a whole container, pickup or spawner.
@@ -27,6 +28,7 @@
 //! same words ([`fixed`], [`not_yet`]). The runtime side of re-applied and decided values is in
 //! `crate::script::sinks`.
 
+use super::fields::{self, Owner};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 
@@ -148,29 +150,17 @@ pub fn native(name: &str, slot: bool) -> &'static str {
     }
 }
 
-/// Entity settings that are re-applied (`data merge`), besides the name.
-pub const ENTITY_DATA: [&str; 4] = ["silent", "baby", "sitting", "variant"];
-
-/// Entity settings re-applied each with its own command (docs/SCRIPT.md, "Entity settings").
-pub const ENTITY_SETTINGS: [&str; 7] = [
-    "ai",
-    "invulnerable",
-    "health",
-    "scale",
-    "knockback_resistance",
-    "speed",
-    "effects",
-];
-
 impl Ctx {
     /// The sink of `child`'s presence here: what a reactive `{% if %}` around it does.
     pub fn presence(self, child: Elem<'_>) -> Sink {
         match self {
             Ctx::Entity => match child {
                 Elem::Item { slot: true } | Elem::Native("slot_group") => {
-                    Sink::Reapply(Reapply::Equipment)
+                    fields::slot_sink(Owner::Entity).unwrap_or(Sink::Fixed(Fixed::EntityPart))
                 }
-                Elem::Native("drop") => Sink::Decided(Moment::Death),
+                Elem::Native("drop") => {
+                    fields::children_sink(Owner::Entity).unwrap_or(Sink::Fixed(Fixed::EntityPart))
+                }
                 Elem::Native("trade") => Sink::Fixed(Fixed::Trade),
                 _ => Sink::Fixed(Fixed::EntityPart),
             },
@@ -185,7 +175,9 @@ impl Ctx {
             Ctx::World => Sink::Whole,
             Ctx::Entity => Sink::Fixed(Fixed::EntityPart),
             Ctx::Equipment => Sink::Reapply(Reapply::Equipment),
-            Ctx::Container => Sink::Reapply(Reapply::Container),
+            Ctx::Container => {
+                fields::children_sink(Owner::Block).unwrap_or(Sink::Fixed(Fixed::Block))
+            }
             Ctx::Drop => Sink::Decided(Moment::Death),
             Ctx::Pickup => Sink::Decided(Moment::Click),
             Ctx::Spawner => Sink::Decided(Moment::Spawn),
@@ -214,19 +206,21 @@ impl Ctx {
     }
 
     /// The sink of attribute `attr` of `e` sitting here; `None` where the attribute isn't a
-    /// place (a user component's params: their values flow on to where they are used).
+    /// place (a user component's params: their values flow on to where they are used). An
+    /// entity's, a block's or a building's are declared in the field table
+    /// ([`super::fields`]); the rest are written once.
     pub fn attr(self, e: Elem<'_>, attr: &str) -> Option<Sink> {
         Some(match e {
-            Elem::Entity if attr == "name" => Sink::Reapply(Reapply::EntityName),
-            Elem::Entity if ENTITY_DATA.contains(&attr) => Sink::Reapply(Reapply::EntityData),
-            Elem::Entity if ENTITY_SETTINGS.contains(&attr) => {
-                Sink::Reapply(Reapply::EntitySetting)
+            Elem::Entity => {
+                fields::attr_sink(Owner::Entity, attr).unwrap_or(Sink::Fixed(Fixed::EntityAttr))
             }
-            Elem::Entity => Sink::Fixed(Fixed::EntityAttr),
             Elem::Item { .. } => self.inner(e).content(),
-            Elem::Block if attr == "locked" => Sink::Reapply(Reapply::Lock),
-            Elem::Block => Sink::Fixed(Fixed::Block),
-            Elem::Native("building") if attr == "sign" => Sink::Reapply(Reapply::Sign),
+            Elem::Block => {
+                fields::attr_sink(Owner::Block, attr).unwrap_or(Sink::Fixed(Fixed::Block))
+            }
+            Elem::Native("building") => {
+                fields::attr_sink(Owner::Building, attr).unwrap_or(Sink::Fixed(Fixed::Native))
+            }
             Elem::Native(_) => Sink::Fixed(Fixed::Native),
             Elem::Other => return None,
         })
@@ -279,27 +273,30 @@ impl Sink {
 }
 
 /// When a fixed place is written, and what to do instead.
-fn fixed_words(f: Fixed) -> (&'static str, &'static str) {
+fn fixed_words(f: Fixed) -> (&'static str, String) {
     match f {
         Fixed::Item => (
             "its stack is made",
-            "a stack in an inventory never changes; decide it when the map is compiled (a param), or make one item per case and choose which to give from a script: `if lit { player.give(<lamp lit/>); } else { player.give(<lamp/>); }` (in a container or an entity's equipment an item can follow the state: they are rewritten)",
+            "a stack in an inventory never changes; decide it when the map is compiled (a param), or make one item per case and choose which to give from a script: `if lit { player.give(<lamp lit/>); } else { player.give(<lamp/>); }` (in a container or an entity's equipment an item can follow the state: they are rewritten)".into(),
         ),
         Fixed::Trade => (
             "the villager's offers are made",
-            "put the `{% if %}` around the whole entity: it is replaced when the condition changes",
+            "put the `{% if %}` around the whole entity: it is replaced when the condition changes".into(),
         ),
         Fixed::EntityAttr | Fixed::EntityPart => (
             "the entity is made",
-            "an entity's `name`, `silent`, `baby`, `sitting`, `variant`, `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects`, its equipment and its drops follow the state; put the `{% if %}` around the whole entity (it is replaced when the condition changes), or decide it when the map is compiled",
+            format!(
+                "an entity's {}, its equipment and its drops follow the state; put the `{{% if %}}` around the whole entity (it is replaced when the condition changes), or decide it when the map is compiled",
+                fields::reapplied_attrs_words(Owner::Entity)
+            ),
         ),
         Fixed::Block => (
             "the map is built",
-            "put an `{% if %}` around the block (it is swapped when the condition changes), or read the state in a `build`",
+            "put an `{% if %}` around the block (it is swapped when the condition changes), or read the state in a `build`".into(),
         ),
         Fixed::Native => (
             "the map is built",
-            "decide it when the map is compiled (a param)",
+            "decide it when the map is compiled (a param)".into(),
         ),
     }
 }
@@ -313,7 +310,7 @@ pub fn fixed(f: Fixed, what: &str, at: Span, reads: &str) -> Diagnostic {
         format!("{what} can't change once {once}; this value depends on runtime state: {reads}"),
     )
     .note("`{% %}` and values are decided when the map is compiled; one that reads runtime state is allowed only where the place can change at runtime")
-    .note(instead.to_string())
+    .note(instead)
 }
 
 /// A value showing `read` (a real, or a word read from state) in a place that follows the

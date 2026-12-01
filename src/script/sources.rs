@@ -33,6 +33,7 @@ use super::lower::{Local, Lx, RVal};
 use super::names::Holder;
 use super::text::Piece;
 use super::{Compiler, Slot, UnitKey};
+use crate::check::fields::Unseen;
 use crate::datapack::ResourceId;
 use crate::expand::Path;
 use crate::syntax::ast::{self, ExprKind, StmtKind};
@@ -65,8 +66,11 @@ pub struct Blocked {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Why {
-    /// It depends on something whose changes the runtime can't observe (in words, with notes).
-    Unobserved { what: String, notes: Vec<String> },
+    /// It depends on a read the field table says can't be observed.
+    Unseen(Unseen),
+    /// It depends on something whose changes the runtime can't observe (in words: a call the
+    /// compiler can't follow, a value it can't lower).
+    Unobserved { what: String },
     /// It calls a function that isn't pure: the function and the offending statement.
     Impure {
         func: String,
@@ -78,30 +82,32 @@ impl Blocked {
     pub fn new(span: Span, what: impl Into<String>) -> Blocked {
         Blocked {
             span,
-            why: Why::Unobserved {
-                what: what.into(),
-                notes: Vec::new(),
-            },
+            why: Why::Unobserved { what: what.into() },
         }
     }
 
-    fn note(mut self, n: impl Into<String>) -> Blocked {
-        if let Why::Unobserved { notes, .. } = &mut self.why {
-            notes.push(n.into());
+    /// A read the field table says can't be observed.
+    pub fn unseen(span: Span, u: Unseen) -> Blocked {
+        Blocked {
+            span,
+            why: Why::Unseen(u),
         }
-        self
     }
 
-    /// The error (the checker's wording: `crate::check::unobservable`, `crate::check::impure`).
+    /// What lowering a value found it can't follow.
+    pub fn from_unsup(span: Span, u: &super::Unsup) -> Blocked {
+        match u.unseen {
+            Some(x) => Blocked::unseen(span, x),
+            None => Blocked::new(span, u.what.clone()),
+        }
+    }
+
+    /// The error (the checker's wording: `crate::check::unobservable_read`,
+    /// `crate::check::impure`).
     pub fn diagnostic(&self) -> Diagnostic {
         match &self.why {
-            Why::Unobserved { what, notes } => {
-                let mut d = crate::check::unobservable(self.span, what);
-                for n in notes {
-                    d = d.note(n.clone());
-                }
-                d
-            }
+            Why::Unseen(u) => crate::check::unobservable_read(self.span, *u, None),
+            Why::Unobserved { what } => crate::check::unobservable(self.span, what),
             Why::Impure { func, finding } => crate::check::impure(self.span, func, finding),
         }
     }
@@ -130,8 +136,7 @@ impl<'a> Compiler<'a> {
             }
             Ir::Score(..) | Ir::Const(..) => {}
             Ir::Random(..) | Ir::Chance(_) => {
-                return Err(Blocked::new(span, "a draw at random each time it is computed")
-                    .note("in markup and `when` values, `chance(p)` and `a~b` draw once when the map is compiled (each element keeps its draw); a draw each time can't be followed"));
+                return Err(Blocked::unseen(span, Unseen::DrawEachTime));
             }
             Ir::Widen(a) | Ir::Neg(a) | Ir::Not(a) => self.collect(a, span, out)?,
             Ir::Arith(_, a, b, _) | Ir::Cmp(_, a, b) | Ir::And(a, b) | Ir::Or(a, b) => {
@@ -160,20 +165,13 @@ impl<'a> Compiler<'a> {
                 Inv::Count(..) => {
                     out.insert(Source::Items);
                 }
-                Inv::Holds(_) => {
-                    return Err(Blocked::new(span, "what a player holds").note(
-                        "switching the selected hotbar slot changes it without any event the runtime sees; check it in a handler (`on:use`, `on:talk`)",
-                    ));
-                }
-                Inv::Take { .. } => {
-                    return Err(Blocked::new(span, "taking items")
-                        .note("a reactive value only reads; take items in a handler"));
-                }
+                Inv::Holds(_) => return Err(Blocked::unseen(span, Unseen::Holds)),
+                Inv::Take { .. } => return Err(Blocked::unseen(span, Unseen::Take)),
                 Inv::Test { seen, .. } | Inv::Query { seen, .. } => match seen {
                     Seen::By(s) => {
                         out.insert(s.clone());
                     }
-                    Seen::Not(what) => return Err(Blocked::new(span, what.clone())),
+                    Seen::Not(u) => return Err(Blocked::unseen(span, *u)),
                 },
             },
         }
@@ -340,7 +338,7 @@ impl<'a> Compiler<'a> {
         };
         let v = self
             .lower(&lx, e)
-            .map_err(|u| Blocked::new(e.span, u.what))?;
+            .map_err(|u| Blocked::from_unsup(e.span, &u))?;
         let mut irs: Vec<Ir> = Vec::new();
         match &v {
             RVal::Num(ir) => irs.push(ir.clone()),
@@ -401,8 +399,7 @@ impl<'a> Compiler<'a> {
 
     /// A reactive value whose reads can't be lowered: the error (it can't follow them).
     pub(super) fn unwatchable(&mut self, span: Span, u: &super::Unsup) {
-        self.diags
-            .push(Blocked::new(span, u.what.clone()).diagnostic());
+        self.diags.push(Blocked::from_unsup(span, u).diagnostic());
     }
 
     /// Lowered reactive conditions or numbers: watched by `update` through their sources, or

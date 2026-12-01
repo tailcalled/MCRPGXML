@@ -305,6 +305,9 @@ pub struct Decl<'a> {
 pub struct Unsup {
     pub span: Span,
     pub what: String,
+    /// It is a read whose changes the runtime can't observe (the field table's reason): a
+    /// reactive value reading it says so in the checker's words.
+    pub unseen: Option<crate::check::fields::Unseen>,
 }
 
 impl Unsup {
@@ -312,6 +315,16 @@ impl Unsup {
         Unsup {
             span,
             what: what.into(),
+            unseen: None,
+        }
+    }
+
+    /// A read the runtime can't observe (`what`: in words, for runtime code that can't lower it).
+    pub fn unseen(span: Span, u: crate::check::fields::Unseen) -> Unsup {
+        Unsup {
+            span,
+            what: u.what(),
+            unseen: Some(u),
         }
     }
 }

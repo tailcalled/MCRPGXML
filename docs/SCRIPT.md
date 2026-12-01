@@ -726,11 +726,14 @@ checks the world says how it is seen, `ir::Seen`):
   often), `a + (b-a)*u` for reals. A draw each time a value is computed (a `chance` lowered from
   a `for` member's `when` source) can't be watched: an error.
 - **Anything unobservable** is an **error** with one wording: "this value depends on `<x>`,
-  whose changes the runtime can't observe", noting what can be watched. Examples:
-  `party.any(near: ...)` and `party.near(...)` (players moving), `party.size()` (players joining
-  and leaving), `player.holds(x)` (switching the selected hotbar slot fires no event),
-  `party.random()`, `room.random_edge()`, `party.take(x)` (it changes the inventories). The
-  checker reports reads written directly in the value (`check::sources`, after every table is
+  whose changes the runtime can't observe", noting what can be watched. `<x>` and its reason
+  come from the field table ("Fields" below, `fields::Unseen`), never from the source text, so
+  the checker and the script compiler say exactly the same (a test compares them); the span
+  points at the read. Examples: `party.any(near: ...)` and `party.near(...)` (players moving),
+  `party.size()` (players joining and leaving), `player.holds(...)` (switching the selected
+  hotbar slot; noted: it fires no event), `party.random()`, `random_edge()`, `take(...)` (it
+  changes the inventories), `.room` of an entity element, `.health` of one of an element's
+  many entities. The checker reports reads written directly in the value (`check::sources`, after every table is
   filled: `{% if %}` conditions in markup that becomes blocks, entities, equipment or a
   container's contents; re-applied attributes and text; `when` values); the script compiler
   reports the same, in the same words, for a value that reaches its place through a param, and
@@ -738,10 +741,10 @@ checks the world says how it is seen, `ir::Seen`):
   initial look.) A value decided at a moment (a drop at the death, a pickup at the click, a
   spawner slot) or read in runtime code isn't watched and may read anything.
 
-**Initial values.** The initial world shows each reactive value as the state starts: an
-element's entity is alive with the `health` it is written with, nobody is inside anything; a
-function call has no initial value (its case counts as false), and the load function's update
-puts the right case in place at once.
+**Initial values.** The initial world shows each reactive value as the state starts: a field
+starts as the field table says (an element's entity is alive with the `health` it is written
+with, nobody is inside anything); a function call has no initial value (its case counts as
+false), and the load function's update puts the right case in place at once.
 
 **Cost.** Nothing new per tick: no new tick or poll function. A watched `health` adds one score
 comparison per poll of that entity (and the element to the health poll if nothing watched it
@@ -750,6 +753,85 @@ ticks, as an `enter` handler does); a change calls the watchers it has. The lamp
 datapack is unchanged by this (only the region poll's comment line); the reactive probe's
 yard adds one region (2 lines in `sys/regions`) and one watched entity (1 line in
 `sys/ent/watch`).
+
+## Fields
+
+(2026-12-01; `check::fields`.) Sinks say how a place is written, sources how a read is
+observed; a **field** of an element is often both (an entity's `health` is re-applied from
+markup and read by `boss.health`), so each field is declared **once**, in one table
+(`fields::FIELDS`), keyed by the kind of thing it belongs to (`Owner`: an entity, a block, a
+`<building>`, a place with a box, the party, a player) and its name, with three typed parts:
+
+- **write** (`fields::Write`): an attribute (`Attr(sink)`), a child with `slot=` (`Slot(sink)`:
+  equipment), the children (`Children(sink)`: a container's contents, an entity's drops), or
+  `Runtime` (markup never writes it: `alive`, who is inside). The sink is one of
+  `places::Sink` ("Where reactive `{% if %}` works").
+- **observe** (`fields::Observe`): `By(kind)` (the kind of `sources::Source` that announces
+  changes: `Score`, `Items`, `Health`, `Region`), `Not(reason)` (readable in runtime code, but
+  a value that follows the state can't watch it: `fields::Unseen`, with the one wording), or
+  `Unreadable` (there is no `x.name`). A readable field names the prelude declaration it is
+  read through (`Entity.health`, `Party.any`).
+- **start** (`fields::Start`): what the initial world shows: `Written` (the constant markup
+  writes), a `Bool` or `Int`, or `Unknown` (counts as false).
+
+Who takes which part:
+
+| Part | Used by |
+|---|---|
+| write | `places::Ctx::attr` (an entity's, a block's, a building's attributes; anything not declared is written once), `Ctx::presence` (equipment, drops), `Ctx::content` (a container); so the checker and expansion (`expand::places`) both; the script compiler's re-applied entity fields, in table order (`sinks::entity_targets`), and the "follow the state" list in the fixed-entity error |
+| observe | the checker (`check::sources`: a native read or member the table says can't be observed) and the script compiler (`ir::Seen::Not(Unseen)` in lowered checks of the world; `Unsup::unseen` for a built-in it can't lower), both worded by `check::unobservable_read` |
+| start | `reactive::Initial::lookup` (`x.alive`, `x.health`, `party.inside(x).size()`) |
+
+| Owner | Field | Write | Observe | Start |
+|---|---|---|---|---|
+| entity | `name` | attribute, re-apply (name) | unreadable | |
+| entity | `silent`, `baby`, `sitting`, `variant` | attribute, re-apply (data) | unreadable | |
+| entity | `ai`, `invulnerable`, `scale`, `knockback_resistance`, `speed`, `effects` | attribute, re-apply (setting) | unreadable | |
+| entity | `health` | attribute, re-apply (setting) | `Health` (entity poll) | as written |
+| entity | `head`, `chest`, `legs`, `feet`, `mainhand`, `offhand` | slot, re-apply (equipment) | unreadable | |
+| entity | `dormant`, `burns_in_daylight`, `tick`, `profession`, `bossbar` | attribute, fixed | unreadable | |
+| entity | `children` (drops; trades are fixed) | children, decided at the death | unreadable | |
+| entity | `alive` | runtime | `Score` (`#<element>.dead`) | true |
+| entity | `room` | runtime | not: where it is now | |
+| block | `locked` | attribute, re-apply (lock) | unreadable | |
+| block | `loot` | attribute, fixed | unreadable | |
+| block | `children` (contents) | children, re-apply (container) | unreadable | |
+| building | `sign` | attribute, re-apply (sign) | unreadable | |
+| place | `inside` (`party.inside(x)`) | runtime | `Region` | 0 inside |
+| place | `random_edge` | runtime | not: a spot chosen each time | |
+| party | `has`, `count` | runtime | `Items` | |
+| party | `any`, `near`, `size`, `random`, `take` | runtime | not (each its reason) | |
+| player | `has`, `count` | runtime | `Items` | |
+| player | `holds`, `take` | runtime | not | |
+| player | `room` | runtime | `Region` (of the room compared) | |
+
+Tests (`fields::tests`): every field is declared once and read through at most one prelude
+name; every param of the prelude's `entity` and `block` is declared and nothing else is; every
+read is in the prelude; `places` gives each declared write its sink and the script compiler's
+equipment slots are realize's; every observed field is named in the note every "can't observe"
+error carries. `script::source_tests` checks the checker and the script compiler give the same
+message and notes for each unobservable read.
+
+Reads that aren't a field of anything (whether an entity known only at runtime is there,
+whether a player is in any room, two players' rooms, a draw at random each time, a field of one
+of an element's many entities) have an `Unseen` too, worded the same way.
+
+**Writable but unobservable, and the reverse** (found when the two lists were joined): an
+entity's `name`, data, other settings and equipment, a container's contents, a lock and a sign
+follow the state but no value can read them (none is readable at all, so nothing is
+inconsistent yet; a read would need a source kind first). `health` is written as the *maximum*
+health (and heals to it) but read as the *current* health, so `health={if alarm {40} else
+{20}}` and `{% if boss.health < 10 %}` talk about different things; the initial value of a read
+is the written maximum, which is right at the start. `alive`, `room`, who is inside, and
+inventories are read but never written by markup (the runtime keeps them). A block's `locked`
+is also written by scripts (`lock()`/`unlock()`): last writer wins, as for entities.
+
+**Toward one decision model** (audit item 3, not done): a decision is "one of N outcomes" of a
+read. The table already says, per field, whether a read announces its changes and what it
+starts as; adding the field's *type* (bool, enum with its values, int) to `Observe::By` would
+let builds, sinks and switches ask one place how many outcomes a read has (a bool 2, an enum its
+values, an int "not a decision: a number shown, or an error") and what the initial outcome is,
+instead of each counting its own way.
 
 ## Room ids
 

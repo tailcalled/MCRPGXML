@@ -171,6 +171,11 @@ it came from. Remove items when they're done (the commit message says so).
     load function corrects it at once). Running it at compile time with the initial state would
     draw the right case from the start.
   - Needs a client: a real player entering the probe's yard (the smoke server has no player).
+  - Done (2026-12-01; docs/SCRIPT.md "Fields"): one field table for sinks, sources and initial
+    values; one "can't observe" wording. Open (design): `health` is written as the maximum but
+    read as the current health; reading a re-applied field (`x.name`, `chest.locked`) would need
+    a source kind first; a component whose root is an entity (`<guard ref="g"/>`, `g.health`)
+    has no initial value for its fields (`Initial` keys fields by vanilla element).
 
 
 ## Reactive blocks
