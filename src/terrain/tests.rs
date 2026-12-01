@@ -1708,13 +1708,14 @@ component tmap() {
 
 /// Levels one site (a small prop: 6 x 6) on a sloping synthetic heightfield.
 fn level_on_slope(seed: u64) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
-    level_on_slope_sized(seed, (26, 21), (31, 26))
+    level_on_slope_sized(seed, (26, 21), (31, 26), None)
 }
 
 fn level_on_slope_sized(
     seed: u64,
     min: (i32, i32),
     max: (i32, i32),
+    stands: Option<Vec<(i32, i32)>>,
 ) -> (Grid<f32>, Grid<f32>, SiteGround, SiteIn) {
     let (w, d) = (60usize, 50usize);
     let mut h = Grid::new(0, 0, w, d, 0.0f32);
@@ -1734,7 +1735,7 @@ fn level_on_slope_sized(
         single: false,
         room: None,
         contact: Contact::Level,
-        stands: None,
+        stands,
     };
     let mut occ = h.like(false);
     let (plan, road, channel) = (h.like(NO_WATER), h.like(0u8), h.like(NO_WATER));
@@ -1755,7 +1756,7 @@ fn level_on_slope_sized(
 /// ground under it is only eased toward its level, so it still follows the slope.
 #[test]
 fn a_wide_stand_in_is_eased_not_levelled() {
-    let (before, after, sg, site) = level_on_slope_sized(5, (20, 18), (35, 29));
+    let (before, after, sg, site) = level_on_slope_sized(5, (20, 18), (35, 29), None);
     let flat = (sg.floor_y - 1) as f32;
     let (mut level, mut n, mut moved) = (0, 0, 0.0f32);
     for z in site.min.1..=site.max.1 {
@@ -1770,6 +1771,40 @@ fn a_wide_stand_in_is_eased_not_levelled() {
     assert!(level * 2 < n, "{level} of {n} columns levelled flat");
     // Eased: at its far ends the ground came part of the way toward the level.
     assert!(moved > 1.0, "the ground wasn't eased at all");
+}
+
+/// Terrain v8: a prop whose foot is known (a portal: a row of stones on the ground, its
+/// forecourt paving) is levelled round what it stands on the ground, not over its whole
+/// footprint: by its foot the ground is level, but the far side of its footprint still
+/// follows the slope (v6 levelled every small prop's footprint flat).
+#[test]
+fn a_prop_is_levelled_under_its_foot_not_its_footprint() {
+    let (min, max) = ((26, 21), (31, 26));
+    let row: Vec<(i32, i32)> = (min.0..=max.0).map(|x| (x, min.1)).collect();
+    let (before, after, sg, _) = level_on_slope_sized(11, min, max, Some(row.clone()));
+    let flat = (sg.floor_y - 1) as f32;
+    for &(x, z) in &row {
+        assert!(
+            (after.at(x, z) - flat).abs() < 0.5,
+            "({x}, {z}) under its foot"
+        );
+    }
+    // Across the footprint from its foot the ground keeps some of its slope along x.
+    let far: Vec<f32> = (min.0..=max.0).map(|x| after.at(x, max.1)).collect();
+    let spread =
+        far.iter().copied().fold(f32::MIN, f32::max) - far.iter().copied().fold(f32::MAX, f32::min);
+    assert!(spread >= 1.0, "the far row was levelled flat: {far:?}");
+    // ...and changed less than it would have under the old rule.
+    let (_, whole, _, _) = level_on_slope_sized(11, min, max, None);
+    let moved = |g: &Grid<f32>| -> f32 {
+        (min.0..=max.0)
+            .map(|x| (g.at(x, max.1) - before.at(x, max.1)).abs())
+            .sum()
+    };
+    assert!(
+        moved(&after) < moved(&whole),
+        "the footprint was levelled as before"
+    );
 }
 
 #[test]
