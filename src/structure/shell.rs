@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::brush::{self, RoofShape, stairs, stairs_top};
-use super::plan::{Foundation, Plan, Shape, StairKind, WallLook, WindowLook};
+use super::plan::{Foundation, Plan, Rect, Shape, StairKind, WallLook, WindowLook};
 use super::{Blocks, Dir, Pos, Style, spot_rng, with_axis};
 use crate::rng::Rng;
 use crate::version::families;
@@ -123,36 +123,99 @@ fn draw_roof(
     }
 }
 
-/// Moves the front wall of floor `j` and every floor above a block out (a jetty): each block of
-/// the front row from `j`'s slab to the top plate goes one north. The slab's beam stays on the
-/// wall below too (the jetty stands on it); behind the new front the floors and the top plate
-/// run on, the side walls and inner walls reach it, and the rooms gain the strip. Under each
-/// post of the new front, and at the corners, a bracket: an upside-down stair against the wall
-/// below (not over a window or a door).
+/// Moves the outside walls of floor `j` and every floor above a block out on each of the plan's
+/// jetty sides (a jetty), one side after another, so each corner moves out on both of its
+/// sides: each block of the wall's row from `j`'s slab to the top plate goes one out. The
+/// slab's beam stays on the wall below too (the jetty stands on it); behind the new wall the
+/// floors and the top plate run on, the other walls and inner walls reach it, and the rooms
+/// gain the strip. Under each post of the new walls, and at the corners of the walls below, a
+/// bracket: an upside-down stair against the wall below (not over a window or a door).
 fn jetty(b: &mut Blocks, plan: &Plan, style: &Style, j: usize, top: i32) {
+    let sides: Vec<Dir> = Dir::ALL
+        .into_iter()
+        .filter(|d| plan.jetty_sides().contains(d))
+        .collect();
+    let mut ext = plan.body;
+    for &d in &sides {
+        jetty_side(b, plan, style, j, top, d, ext);
+        ext = ext.grow_side(d, 1);
+    }
+    let ylo = plan.floor_y(j) - 1;
     let body = plan.body;
-    let z0 = body.z0;
+    for &d in &sides {
+        let row = edge(body, d);
+        let (ox, oz) = d.step();
+        let bracket = stairs_top(&style.floor_stairs, d.opposite());
+        for (k, &(x, z)) in row.iter().enumerate() {
+            let end = k == 0 || k + 1 == row.len();
+            let (nx, nz) = (x + ox, z + oz);
+            let post = b.get((nx, ylo + 1, nz)).is_some_and(|bl| {
+                bl.contains("_log") || bl.contains("_wood") || bl.contains("stem")
+            });
+            let wall_below = b.get((x, ylo - 1, z)).is_some_and(|bl| {
+                !bl.contains("glass")
+                    && !bl.contains("pane")
+                    && !bl.contains("door")
+                    && !bl.contains("stairs")
+                    && bl != "air"
+            });
+            if (end || post) && wall_below && b.get((nx, ylo - 1, nz)).is_none() {
+                b.set((nx, ylo - 1, nz), bracket.clone());
+            }
+        }
+    }
+}
+
+/// The cells of `r`'s edge on side `d`, in order along it.
+fn edge(r: Rect, d: Dir) -> Vec<(i32, i32)> {
+    match d {
+        Dir::North => (r.x0..=r.x1).map(|x| (x, r.z0)).collect(),
+        Dir::South => (r.x0..=r.x1).map(|x| (x, r.z1)).collect(),
+        Dir::West => (r.z0..=r.z1).map(|z| (r.x0, z)).collect(),
+        Dir::East => (r.z0..=r.z1).map(|z| (r.x1, z)).collect(),
+    }
+}
+
+/// One side of [`jetty`]: the wall on side `d` of the outline `ext` (the body, grown by the
+/// sides already moved) moves a block out.
+fn jetty_side(b: &mut Blocks, plan: &Plan, style: &Style, j: usize, top: i32, d: Dir, ext: Rect) {
     let ylo = plan.floor_y(j) - 1;
     let n = plan.floors.len();
     let slabs: BTreeSet<i32> = (j + 1..n).map(|i| plan.floor_y(i) - 1).collect();
     // The floor a height belongs to.
     let floor_at = |y: i32| (j..n).rev().find(|&i| plan.floor_y(i) - 1 <= y);
     let movable = |bl: &str| !bl.contains("door");
-    for x in body.x0..=body.x1 {
-        let end = x == body.x0 || x == body.x1;
+    // Blocks that hang on the wall from inside (a ladder, a wall torch): the wall stays.
+    let hangs = |bl: &str| {
+        [
+            "ladder",
+            "wall_torch",
+            "wall_sign",
+            "wall_banner",
+            "button",
+            "lever",
+        ]
+        .iter()
+        .any(|k| bl.contains(k))
+    };
+    let (ox, oz) = d.step();
+    let row = edge(ext, d);
+    for (k, &(x, z)) in row.iter().enumerate() {
+        let end = k == 0 || k + 1 == row.len();
         for y in ylo..=top {
-            let from = (x, y, z0);
+            let from = (x, y, z);
             let Some(bl) = b.get(from).map(str::to_string) else {
                 continue;
             };
-            b.set((x, y, z0 - 1), bl.clone());
+            b.set((x + ox, y, z + oz), bl.clone());
             if y == ylo {
                 continue;
             }
-            let behind = b.get((x, y, z0 + 1)).map(str::to_string);
+            let inward = (x - ox, z - oz);
+            let behind = b.get((inward.0, y, inward.1)).map(str::to_string);
             let inner_wall = floor_at(y)
                 .and_then(|i| plan.floors.get(i))
-                .is_some_and(|fp| fp.walls.contains(&(x, z0 + 1)));
+                .is_some_and(|fp| fp.walls.contains(&inward));
             let fill = if slabs.contains(&y) && !end {
                 style.floor.clone()
             } else if end || inner_wall {
@@ -160,30 +223,19 @@ fn jetty(b: &mut Blocks, plan: &Plan, style: &Style, j: usize, top: i32) {
                     Some(bl) if movable(&bl) && !bl.contains("glass") && !bl.contains("pane") => bl,
                     _ => style.wall.clone(),
                 }
+            } else if behind.as_deref().is_some_and(hangs) {
+                style.wall.clone()
             } else if y == top {
-                if plan.attic.is_some() {
-                    style.floor.clone()
-                } else {
-                    "air".to_string()
+                match behind {
+                    _ if plan.attic.is_some() => style.floor.clone(),
+                    // A tie beam across the top plate reaches the new wall.
+                    Some(bl) if bl.contains("_log") || bl.contains("_wood") => bl,
+                    _ => "air".to_string(),
                 }
             } else {
                 "air".to_string()
             };
             b.set(from, fill);
-        }
-    }
-    // Brackets under the posts and the corners.
-    let bracket = stairs_top(&style.floor_stairs, Dir::South);
-    for x in body.x0..=body.x1 {
-        let end = x == body.x0 || x == body.x1;
-        let post = b
-            .get((x, ylo + 1, z0 - 1))
-            .is_some_and(|bl| bl.contains("_log") || bl.contains("_wood") || bl.contains("stem"));
-        let wall_behind = b.get((x, ylo - 1, z0)).is_some_and(|bl| {
-            !bl.contains("glass") && !bl.contains("pane") && !bl.contains("door") && bl != "air"
-        });
-        if (end || post) && wall_behind && b.get((x, ylo - 1, z0 - 1)).is_none() {
-            b.set((x, ylo - 1, z0 - 1), bracket.clone());
         }
     }
 }
@@ -692,16 +744,12 @@ fn draw_body(
     let heights: BTreeMap<(i32, i32), i32> = spans.iter().map(|(&c, &(_, t))| (c, t)).collect();
     // Gable walls up to the underside of the roof (never into it: a steep roof's courses are
     // two deep), and the attic cleared under it. Over a jetty the outline under the roof is
-    // the jettied one: its front a block out.
+    // the jettied one: a block out on each jettied side.
     let (mut roof_cells, mut roof_outer) = (cells.clone(), outer.clone());
     if plan.jetty_from().is_some_and(|j| j > cellars && j < n) {
-        for x in body.x0..=body.x1 {
-            roof_cells.push((x, body.z0 - 1));
-            roof_outer.insert((x, body.z0 - 1));
-            if x != body.x0 && x != body.x1 {
-                roof_outer.remove(&(x, body.z0));
-            }
-        }
+        let jr = plan.jettied();
+        roof_cells = jr.cells().collect();
+        roof_outer = Dir::ALL.into_iter().flat_map(|d| edge(jr, d)).collect();
     }
     for &(x, z) in &roof_cells {
         let Some(&(h, _)) = spans.get(&(x, z)) else {

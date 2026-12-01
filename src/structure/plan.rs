@@ -272,9 +272,10 @@ pub struct FloorPlan {
     pub doors: Vec<Door>,
     /// Walls left open (posts and a rail): a lamp room.
     pub open_sides: bool,
-    /// The floor oversails the front wall below by a block (a jetty; so does every floor
-    /// above it): its front wall stands on the ends of the floor beams.
-    pub jetty: bool,
+    /// The sides whose outside wall oversails the wall below by a block (a jetty; so does
+    /// every floor above it, on the same sides): the wall stands on the ends of the floor
+    /// beams. Empty: no jetty.
+    pub jetty: Vec<Dir>,
 }
 
 /// A sign's text: its lines, each styled text.
@@ -399,7 +400,7 @@ impl Plan {
     }
 
     /// The roof's eaves: the body grown by the overhang (not on a wing's shared side), and a
-    /// block more at the front over a jetty.
+    /// block more on each jettied side.
     pub fn eaves(&self) -> Rect {
         let ov = if self.roof.overhangs() {
             self.overhang.max(0)
@@ -410,16 +411,30 @@ impl Plan {
         if let Some(s) = self.shared {
             r = r.grow_side(s, -ov);
         }
-        if self.jetty_from().is_some() {
-            r = r.grow_side(Dir::North, 1);
+        for &d in self.jetty_sides() {
+            r = r.grow_side(d, 1);
         }
         r
     }
 
-    /// The first floor that oversails the front wall below (a jetty), if any: it and every
-    /// floor above stand a block out at the front.
+    /// The first floor that oversails the walls below (a jetty), if any: it and every floor
+    /// above stand a block out on [`Self::jetty_sides`].
     pub fn jetty_from(&self) -> Option<usize> {
-        self.floors.iter().position(|f| f.jetty)
+        self.floors.iter().position(|f| !f.jetty.is_empty())
+    }
+
+    /// The sides a jetty oversails (empty: none).
+    pub fn jetty_sides(&self) -> &[Dir] {
+        self.jetty_from()
+            .map(|j| self.floors[j].jetty.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// The outline of the jettied floors: the body a block out on every jettied side.
+    pub fn jettied(&self) -> Rect {
+        self.jetty_sides()
+            .iter()
+            .fold(self.body, |r, &d| r.grow_side(d, 1))
     }
 
     /// Whether the ridge runs along x (gable roofs: along the longer side, or away from the

@@ -229,6 +229,9 @@ A component may also state it when its root is a vanilla name that is both a blo
   `{% if #biscuit.started %}<cat .../>{% endif %}` makes the cat appear when the quest starts.
   That replaces a separate `when` attribute.
 - `ref="name"` names an element for this component's script. `id="name"` names it for other components, in this file and files that import it (§7). `#id.name` is the element with `ref="name"` the author wrote inside `#id`'s markup (`#biscuit.find`, §7).
+  An element given as a value in markup (`post={<lamppost id="x"/>}`) is the same thing as a
+  slot child (`<lamppost slot="post" id="x"/>`) and may have an `id`, but not a `ref` (a `ref` is
+  a name in the writer's markup); an element made by code (`spawn_near(boss, <x/>)`) has neither.
 
 ## 5. Declarations
 

@@ -54,6 +54,9 @@ pub(super) struct Scope {
     /// The member whose body this is (a function, a `when` block), for what it calls and
     /// whether it writes the build's box ([`super::Checked::when_writes_box`]).
     pub body: Option<super::Body>,
+    /// Checking a component's markup (its attributes and `{value}`s), where an element value is
+    /// placed with the element it is given to, so it may carry an `#id`.
+    pub in_markup: bool,
 }
 
 impl Scope {
@@ -69,6 +72,7 @@ impl Scope {
             player_none: None,
             in_static: None,
             body: None,
+            in_markup: false,
         }
     }
 
@@ -2768,7 +2772,7 @@ impl<'a> Checker<'a> {
             return Ty::Text;
         }
         let errors_before = self.diags.iter().filter(|d| d.is_error()).count();
-        let t = self.resolve_element(owner, sc.file, el, hint, true);
+        let t = self.resolve_element(owner, sc.file, el, hint, Some(sc.in_markup));
         let mismatch = hint.is_some_and(|h| !fits(&t, h));
         self.check_element(sc, el);
         if mismatch && self.diags.iter().filter(|d| d.is_error()).count() > errors_before {

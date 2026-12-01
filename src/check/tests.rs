@@ -2299,3 +2299,163 @@ component m() {
         &["`when ... changes` watches a number, a true/false or an enum value, found `text`"],
     );
 }
+
+/// Components for the element-value tests: `holder` places its `post` once, `twice` twice,
+/// `fwd` forwards it to `twice`.
+const POSTS: &str = r#"component lamppost() -> Prop { <bell/> }
+component holder(post: Prop) { <group>{post}</group> }
+component twice(post: Prop) { <group>{post}{post}</group> }
+component fwd(post: Prop) { <twice post={post}/> }
+component quest_post() -> Prop { <quest id="road" title="The Road"/> }
+import "std/quests.rml";"#;
+
+fn with_posts(body: &str) -> String {
+    format!("{POSTS}\ncomponent m() {{ <map title=\"m\"><area>{body}</area></map> }}")
+}
+
+#[test]
+fn an_element_value_may_have_an_id_like_a_slot_child() {
+    let c = no_errors(&with_posts(
+        r#"<holder post={<lamppost id="lamp"/>}/><holder><lamppost slot="post" id="lamp2"/></holder>"#,
+    ));
+    let ids: Vec<String> = c.tables[0]
+        .attrs
+        .values()
+        .filter_map(|a| match a {
+            AttrTarget::Id(n) => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(ids.contains(&"lamp".to_string()), "{ids:?}");
+    assert!(ids.contains(&"lamp2".to_string()), "{ids:?}");
+    // Scripts reach it.
+    no_errors(
+        &with_posts(r#"<holder post={<lamppost id="lamp"/>}/>"#)
+            .replace("</map> }", "</map> fn f() { #lamp.lock(); } }"),
+    );
+}
+
+#[test]
+fn an_element_value_has_no_ref_and_code_makes_no_ids() {
+    one_error(
+        &with_posts(r#"<holder post={<lamppost ref="lamp"/>}/>"#),
+        &[
+            "an element written as a value can't have `ref`",
+            "slot=\"post\"",
+        ],
+    );
+    one_error(
+        &with_posts(r#"<holder post={<quest_post/>}/>"#).replace(
+            "</map> }",
+            "</map> fn f() { spawn_near(#road, <zombie id=\"z\"/>); } }",
+        ),
+        &["an element made by code can't have `id`"],
+    );
+}
+
+#[test]
+fn an_id_given_to_a_param_placed_twice_is_placed_twice() {
+    // As a value, as a slot child, and forwarded to a component placing it twice.
+    for body in [
+        r#"<twice post={<lamppost id="lamp"/>}/>"#,
+        r#"<twice><lamppost slot="post" id="lamp"/></twice>"#,
+        r#"<fwd post={<lamppost id="lamp"/>}/>"#,
+    ] {
+        one_error(
+            &with_posts(body),
+            &[
+                "`id=\"lamp\"` is on an element that is placed more than once",
+                "places its `post` more than once",
+            ],
+        );
+    }
+    one_error(
+        &with_posts(r#"{% for i in 0..2 %}<lamppost id="lamp"/>{% endfor %}"#),
+        &["placed more than once", "inside this loop"],
+    );
+    // A component with an id, reached only through an element value placed twice.
+    one_error(
+        &with_posts(r#"<twice post={<quest_post/>}/>"#),
+        &["`id=\"road\"` is inside component `quest_post`, which is placed more than once"],
+    );
+}
+
+/// Components placing their `children` (or a forwarded attribute) in different ways.
+const KIDS: &str = r#"
+component kids(children: [Prop] = []) { <group>{children}{children}</group> }
+component loop_kids(children: [Prop] = []) { <group>{% for i in 0..2 %}{children}{% endfor %}</group> }
+component either(on_: bool = false, children: [Prop] = []) { <group>{% if on_ %}{children}{% else %}<group>{children}</group>{% endif %}</group> }
+component spread(..rest) { <group><twice {..rest}/></group> }"#;
+
+fn with_kids(body: &str) -> String {
+    with_posts(body).replace("component m()", &format!("{KIDS}\ncomponent m()"))
+}
+
+#[test]
+fn the_placement_count_follows_each_param_to_its_uses() {
+    for (body, why) in [
+        (
+            r#"<kids><lamppost id="lamp"/></kids>"#,
+            "places its children more than once",
+        ),
+        (
+            r#"<loop_kids><lamppost id="lamp"/></loop_kids>"#,
+            "places its children more than once",
+        ),
+        (
+            r#"<spread post={<lamppost id="lamp"/>}/>"#,
+            "places its `post` more than once",
+        ),
+        (
+            r#"<twice post={<lamppost id="lamp"/>}/>"#,
+            "places its `post` more than once",
+        ),
+    ] {
+        one_error(
+            &with_kids(body),
+            &[
+                "`id=\"lamp\"` is on an element that is placed more than once",
+                why,
+            ],
+        );
+    }
+    // An `{% if %}`/`{% else %}` pair placing them once per branch: once.
+    no_errors(&with_kids(r#"<either><lamppost id="lamp"/></either>"#));
+    // At most one `<spawn/>`, counted the same way.
+    one_error(
+        &with_kids(r#"<kids><spawn/></kids>"#),
+        &["more than one `<spawn/>`"],
+    );
+    no_errors(&with_kids(r#"<either><spawn/></either>"#));
+    // A component in a slot placed twice is placed more than once.
+    one_error(
+        &with_kids(r#"<loop_kids><quest_post/></loop_kids>"#),
+        &["`id=\"road\"` is inside component `quest_post`, which is placed more than once"],
+    );
+}
+
+#[test]
+fn the_placement_graph_follows_element_values() {
+    // Its id is placed (no false "names nothing").
+    no_errors(
+        &with_posts(r#"<holder post={<quest_post/>}/>"#)
+            .replace("</map> }", "</map> fn f() { #road.hint(\"x\"); } }"),
+    );
+    // Its own id uses are checked.
+    let src = with_posts(r#"<holder post={<user/>}/>"#).replace(
+        "component m()",
+        "component other() { <quest id=\"other\" title=\"o\"/> }\ncomponent user() -> Prop { <bell/> fn f() { #other.hint(\"x\"); } }\ncomponent m()",
+    );
+    one_error(
+        &src,
+        &["`<user>` uses `#other`, which the map `<m>` doesn't place"],
+    );
+    // Recursion through a value is a cycle.
+    one_error(
+        &with_posts(r#"<road/>"#).replace(
+            "component m()",
+            "component road() -> Prop { <holder post={<road/>}/> }\ncomponent m()",
+        ),
+        &["`<road>` places itself"],
+    );
+}

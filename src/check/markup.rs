@@ -516,9 +516,9 @@ impl<'a> Checker<'a> {
             let expected = self.env.comp(c).declared_kind.clone();
             let file = self.env.comp(c).file;
             if let Some(Ty::Elem(_)) = &expected {
-                self.resolve_node(c, file, root, expected.as_ref(), None);
+                self.resolve_node(c, file, root, expected.as_ref(), None, None);
             } else {
-                self.resolve_node(c, file, root, None, None);
+                self.resolve_node(c, file, root, None, None, None);
             }
             if let Node::If(i) = root {
                 for (_, body) in &i.branches {
@@ -561,6 +561,7 @@ impl<'a> Checker<'a> {
         node: &'a Node,
         expected: Option<&Ty>,
         parent: Option<&ParentSlots>,
+        value: Option<bool>,
     ) {
         match node {
             // Styled text: checked as text, not resolved as an element (`super::text`).
@@ -570,44 +571,51 @@ impl<'a> Checker<'a> {
                     Some(p) => p.expect_for(self, el),
                     None => expected.cloned(),
                 };
-                self.resolve_element(owner, file, el, exp.as_ref(), false);
+                self.resolve_element(owner, file, el, exp.as_ref(), value);
             }
             Node::For(f) => {
                 for n in &f.body {
-                    self.resolve_node(owner, file, n, expected, parent);
+                    self.resolve_node(owner, file, n, expected, parent, value);
                 }
             }
             Node::If(i) => {
                 for (_, body) in &i.branches {
                     for n in body {
-                        self.resolve_node(owner, file, n, expected, parent);
+                        self.resolve_node(owner, file, n, expected, parent, value);
                     }
                 }
                 for n in i.else_body.iter().flatten() {
-                    self.resolve_node(owner, file, n, expected, parent);
+                    self.resolve_node(owner, file, n, expected, parent, value);
                 }
             }
             Node::Pick(p) => {
                 for b in &p.branches {
                     for n in &b.body {
-                        self.resolve_node(owner, file, n, expected, parent);
+                        self.resolve_node(owner, file, n, expected, parent, value);
                     }
                 }
             }
+            // An element value in markup (`{<x id="a"/>}`): its ids are declared now, so uses
+            // anywhere find them; the value itself is resolved when its expression is checked.
+            Node::Expr(e) if value.is_none() => self.declare_value_ids(owner, file, e),
             Node::Text(_) | Node::Expr(_) => {}
         }
     }
 
-    /// Resolves one element (and its subtree) and checks it fits `expected`. `value`: an
-    /// element written as an expression value, where `ref` and `id` aren't allowed.
+    /// Resolves one element (and its subtree) and checks it fits `expected`. `value_ctx`:
+    /// `None` for an element of markup; `Some(id_ok)` for an element written as an expression
+    /// value (or inside one), which can't have a `ref`, and has an `id` only where it is placed
+    /// with what it is given to (`id_ok`: in markup, `post={<lamppost id="x"/>}`), not where
+    /// code makes it at run time (`spawn_near(boss, <x/>)`).
     pub(super) fn resolve_element(
         &mut self,
         owner: CompId,
         file: FileId,
         el: &'a ast::Element,
         expected: Option<&Ty>,
-        value: bool,
+        value_ctx: Option<bool>,
     ) -> Ty {
+        let value = value_ctx.is_some();
         let r = ElementRef { file, node: el.id };
         self.elements.insert(r, el);
         let target = self.resolve_tag(file, &el.name, expected, true, Some(el));
@@ -674,28 +682,25 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             };
-            if value {
-                self.error(
-                    Diagnostic::error(a.span, format!("an element written as a value can't have `{name}`"))
-                        .note("refs and ids name elements in markup; an element value (`spawn_near(boss, <x/>)`) is made at run time"),
-                );
-                continue;
+            match (value_ctx, name) {
+                (Some(_), "ref") => {
+                    self.error(
+                        Diagnostic::error(a.span, "an element written as a value can't have `ref`")
+                            .note("a `ref` names an element of the markup it is written in; give the element an `id` instead, or write it as a slot child (`<lamppost slot=\"post\" ref=\"lamp\"/>`)"),
+                    );
+                    continue;
+                }
+                (Some(false), _) => {
+                    self.error(
+                        Diagnostic::error(a.span, "an element made by code can't have `id`")
+                            .note("an `#id` names one placed element; an element value in code (`spawn_near(boss, <x/>)`) is made at run time, maybe many times"),
+                    );
+                    continue;
+                }
+                _ => {}
             }
             if name == "id" {
-                self.tab(file)
-                    .attrs
-                    .insert(a.id, AttrTarget::Id(text.clone()));
-                if let Some((_, prev)) = self.ids.get(&text) {
-                    let prev = *prev;
-                    self.error(
-                        Diagnostic::error(a.span, format!("duplicate id `#{text}`"))
-                            .label(prev, "first declared here")
-                            .note("`#id` names are global: each must be unique in the whole map"),
-                    );
-                } else {
-                    self.ids.insert(text.clone(), (r, a.span));
-                    self.env.comps[owner.0 as usize].ids.push((text, a.span));
-                }
+                self.declare_id(owner, file, r, &text, a);
             } else {
                 self.check_script_name(&text, a.span, "ref");
                 self.tab(file)
@@ -737,9 +742,97 @@ impl<'a> Checker<'a> {
             tag: el.name.text(),
         };
         for child in &el.children {
-            self.resolve_node(owner, file, child, None, Some(&parent));
+            self.resolve_node(owner, file, child, None, Some(&parent), value_ctx);
+        }
+        // Element values in markup attributes (`post={<lamppost id="x"/>}`): declare their ids
+        // now (see `declare_value_ids`).
+        if value_ctx.is_none() {
+            for a in &el.attrs {
+                if let AttrValue::Expr(e) = &a.value {
+                    self.declare_value_ids(owner, file, e);
+                }
+            }
         }
         ty
+    }
+
+    /// Declares `#id` `text` on element `r` (attribute `a`). Element values in markup are
+    /// declared while resolving the markup around them and again when their expression is
+    /// checked: the second time finds itself and only records the attribute.
+    fn declare_id(
+        &mut self,
+        owner: CompId,
+        file: FileId,
+        r: ElementRef,
+        text: &str,
+        a: &ast::Attr,
+    ) {
+        self.tab(file)
+            .attrs
+            .insert(a.id, AttrTarget::Id(text.to_string()));
+        match self.ids.get(text) {
+            Some((prev_r, _)) if *prev_r == r => {}
+            Some((_, prev)) => {
+                let prev = *prev;
+                self.error(
+                    Diagnostic::error(a.span, format!("duplicate id `#{text}`"))
+                        .label(prev, "first declared here")
+                        .note("`#id` names are global: each must be unique in the whole map"),
+                );
+            }
+            None => {
+                self.ids.insert(text.to_string(), (r, a.span));
+                self.env.comps[owner.0 as usize]
+                    .ids
+                    .push((text.to_string(), a.span));
+            }
+        }
+    }
+
+    /// Declares the `#id`s of the element values in a markup expression (and inside them),
+    /// before any expression is checked, so a use earlier in the file finds them. Malformed
+    /// ids are reported when the value is resolved.
+    fn declare_value_ids(&mut self, owner: CompId, file: FileId, e: &'a ast::Expr) {
+        let mut els: Vec<&'a ast::Element> = Vec::new();
+        element_values(e, &mut els);
+        while let Some(el) = els.pop() {
+            if super::text::is_text_element(el) {
+                continue;
+            }
+            let r = ElementRef { file, node: el.id };
+            self.elements.insert(r, el);
+            for a in &el.attrs {
+                if a.name.prefix.is_none()
+                    && a.name.text() == "id"
+                    && let Some(text) = plain_attr(a)
+                {
+                    self.declare_id(owner, file, r, &text, a);
+                }
+                if let AttrValue::Expr(x) = &a.value {
+                    element_values(x, &mut els);
+                }
+            }
+            let mut nodes: Vec<&'a Node> = el.children.iter().collect();
+            while let Some(n) = nodes.pop() {
+                match n {
+                    Node::Element(c) => els.push(c),
+                    Node::Expr(x) => element_values(x, &mut els),
+                    Node::For(f) => nodes.extend(&f.body),
+                    Node::If(i) => {
+                        for (_, b) in &i.branches {
+                            nodes.extend(b);
+                        }
+                        nodes.extend(i.else_body.iter().flatten());
+                    }
+                    Node::Pick(p) => {
+                        for b in &p.branches {
+                            nodes.extend(&b.body);
+                        }
+                    }
+                    Node::Text(_) => {}
+                }
+            }
+        }
     }
 
     /// The kinds allowed for an expected type, for "allowed here" notes.
@@ -780,6 +873,7 @@ impl<'a> Checker<'a> {
             };
             let file = self.env.comp(c).file;
             let mut sc = Scope::new(Some(c), file, self.env.comp(c).origin == Origin::Test);
+            sc.in_markup = true;
             self.check_node(&mut sc, root, None);
         }
     }
@@ -1787,4 +1881,56 @@ fn e_holds_elements(expected: Option<&Ty>) -> bool {
             .iter()
             .any(|t| matches!(t.slot_elem(), Ty::Elem(_)))
     })
+}
+
+/// Calls `f` on `e` and every expression inside it, not looking into element values (`f` sees
+/// the `Element` expression itself; its attributes and children are its own markup).
+pub(super) fn visit_expr<'a>(e: &'a ast::Expr, f: &mut impl FnMut(&'a ast::Expr)) {
+    use ast::ExprKind::*;
+    f(e);
+    match &e.kind {
+        Str(s) => {
+            for p in &s.parts {
+                if let ast::StrPart::Expr(x) = p {
+                    visit_expr(x, f);
+                }
+            }
+        }
+        List(xs) | Choice(xs) => {
+            for x in xs {
+                visit_expr(x, f);
+            }
+        }
+        Paren(x) | Opt(x) | Member(x, _) | Is(x, _) | Unary(_, x) => visit_expr(x, f),
+        Call(c, args) => {
+            visit_expr(c, f);
+            for a in args {
+                visit_expr(&a.value, f);
+            }
+        }
+        If(c, a, b) => {
+            visit_expr(c, f);
+            visit_expr(a, f);
+            visit_expr(b, f);
+        }
+        Range { lo, hi, .. } => {
+            visit_expr(lo, f);
+            visit_expr(hi, f);
+        }
+        Binary(_, a, b) => {
+            visit_expr(a, f);
+            visit_expr(b, f);
+        }
+        Element(_) | Int(_) | Real(_) | Duration(_) | Size(..) | Bool(_) | None | Name(_)
+        | Id(_) | Error => {}
+    }
+}
+
+/// The element values written in `e` (outermost only), in source order.
+pub(super) fn element_values<'a>(e: &'a ast::Expr, out: &mut Vec<&'a ast::Element>) {
+    visit_expr(e, &mut |x| {
+        if let ast::ExprKind::Element(el) = &x.kind {
+            out.push(el);
+        }
+    });
 }

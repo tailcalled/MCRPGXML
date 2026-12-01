@@ -138,7 +138,7 @@ odd block of its family mixed in, see "The shell") and `windows` (`plain`; `arch
 evenly spaced; `slit`: few and narrow). `<roof>`: `kind` (`gable`, `steep`, `hip`, `shed`,
 `flat` with a parapet, `cone` (a spire on a square body), `open`), `overhang` (0 to 2).
 `<floor>`: `below`, `open_sides` (posts and a rail instead of walls), `jetty` (it and every floor
-above oversail the front wall below by a block, below), `stairs` (how the floor
+above oversail the walls below by a block, on every side no wing stands against, below), `stairs` (how the floor
 below climbs up to it; `none`: not at all). `<room>`: `weight` (its
 share of the floor), `door` (`street`/`front`, `yard`/`back`, `left`, `right`: an outside door on
 that wall).
@@ -396,9 +396,10 @@ stairs come up; the windows layout chose; with `lintel` (an inherited property, 
 default; user: a differently coloured block over every door nearly always looked bad), a
 lintel over each outside door that reads as part of the wall: a frame beam across the door and
 a block either side, or the dressed stone in a stone wall; stairs (flights with landings, a
-spiral round a newel) or ladders, into the attic too; a jetty (`shell::jetty`: the front wall of the jettied floors moved a block out, on the slab's
-beam, side and inner walls run on to it, an upside-down stair bracket under each post and
-corner); the roof with its eaves (a block further at the front over a jetty), gable walls up
+spiral round a newel) or ladders, into the attic too; a jetty (`shell::jetty`: each outside wall of the jettied floors moved a block out, one side
+after another so the corners move out both ways, on the slab's beam, the other walls, inner
+walls and tie beams run on to it, an upside-down stair bracket under each post and under both
+corners of each wall below); the roof with its eaves (a block further on each jettied side), gable walls up
 to its underside (never into it: a steep roof's or spire's courses are two blocks deep, and
 walls filling up to the top block showed through the chapels' roofs as a stripe), a small gable window, tie beams across
 an empty attic (or the attic's floor and its rooms' walls); the sign by the door, steps down to
@@ -516,9 +517,12 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
 - A wall spiral needs most of each floor's ring of wall: a round tower of radius 5 or 6 whose
   floors are split in two climbs round a newel instead (the lighthouse's floors are one room
   each). Its flights have many landings where the wall curves (steps only on straight runs).
-- A jetty oversails only the front, by one block, from its floor to the top (no stepped
-  jetties, no side jetties); on a front-gabled roof the gable triangle stays over the old
-  front line, a block behind the jettied wall, under the roof.
+- A jetty oversails by one block, from its floor to the top (no stepped jetties), on every
+  side of the main body no wing stands against (user, 2026-12-01: free-standing houses
+  almost always jetty all round). A wing never jetties, and the main body doesn't jetty on a
+  wing's side (the shared wall); a corner wing takes only the side wall it stands against,
+  so the front still jetties past it, the wing winning where they meet. There is no way to
+  jetty one side only.
 - `slit` and `arched` windows are drawn by the shell; shutters, a porch or a hanging sign are
   still to be written as attachments.
 - Steps at doors run straight out into the apron; on very steep fronts the last step may stop
@@ -542,6 +546,6 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
    (user, 2026-12-01) and implemented: an unknown tag within the typo distance of a known
    component is an error only if everything written on it fits that component; otherwise a
    placeholder warning that keeps the "did you mean" note (CHECKER.md, "Leniency").
-3. **Jetty sides**: `<floor jetty>` oversails the front only (decided in structures v6, the
-   open question 3 of v5). Should a corner house jetty two sides (front and the side street),
-   or should `jetty` take sides (`jetty="front"|"all"`)?
+3. **Jetty sides**: decided (user, 2026-12-01): `<floor jetty>` oversails every outside wall
+   of a free-standing building; with wings, every side of the main body but theirs. Sides to
+   choose (`jetty="front"`) wait for a need.

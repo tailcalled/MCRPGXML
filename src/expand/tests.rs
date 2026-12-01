@@ -1344,3 +1344,13 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
     ));
     assert!(errs.is_empty(), "{errs:?}");
 }
+
+#[test]
+fn an_element_value_keeps_its_id_where_it_is_placed() {
+    let root = expand(&map_with(
+        "component lamppost() -> Prop { <bell/> }\ncomponent holder(post: Prop) { <group>{post}</group> }",
+        r#"<holder post={<lamppost id="lamp"/>}/>"#,
+    ));
+    let n = node(&root, "m/map/area/holder/group/lamp");
+    assert_eq!(n.id.as_deref(), Some("lamp"));
+}

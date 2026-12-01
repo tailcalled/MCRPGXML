@@ -1368,3 +1368,110 @@ fn corner_towers_and_wings_into_a_room() {
         });
     }
 }
+
+/// `<floor jetty>` (user, 2026-12-01): a free-standing building oversails every outside wall
+/// by a block from the jettied floor up, with brackets under the corners of the walls below;
+/// one with a wing jetties every side but the wing's.
+#[test]
+fn a_jetty_oversails_every_free_wall_with_brackets() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <building size={10x8} walls=\"timber\" ref=\"free\">\
+        <floor><room door=\"street\"/></floor><floor jetty><room/></floor><roof/></building>\
+        <building size={10x8} ref=\"winged\">\
+        <floor><room door=\"street\"/></floor><floor jetty><room/></floor><roof/>\
+        <wing side=\"right\" size={6x6}><floor><room/></floor></wing></building>\
+        </area></map> }";
+    for seed in [0, 5] {
+        let checked = check_with_std(&format!("{STD}{src}"));
+        let exp = crate::expand::expand_map(&checked, seed);
+        let root = exp.root.expect("a map");
+        let initial = Initial::new(&root);
+        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
+        let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).unwrap();
+        let found = shells(&l);
+        assert_eq!(found.len(), 2);
+        for (p, plan) in found {
+            let path = p.path.to_string();
+            let j = plan.jetty_from().expect("a jettied floor");
+            assert_eq!(j, plan.cellars + 1);
+            let mut sides = plan.jetty_sides().to_vec();
+            sides.sort();
+            let want: Vec<Dir> = if path.contains("/free/") {
+                Dir::ALL.to_vec()
+            } else {
+                vec![Dir::North, Dir::South, Dir::West]
+            };
+            let mut want = want;
+            want.sort();
+            assert_eq!(sides, want, "{path}");
+            let style = crate::structure::style_of(p.inst, &|v| initial.value(v));
+            let key = crate::rng::Rng::new(seed).fork_path(p.path.segments());
+            let d = crate::structure::shell::draw(plan, &style, &|_, _| -1, &key);
+            let b = &d.blocks;
+            let body = plan.body;
+            let jr = plan.jettied();
+            let solid = |x: i32, y: i32, z: i32| b.get((x, y, z)).is_some_and(|bl| bl != "air");
+            let y_low = plan.floor_y(plan.cellars) + 1;
+            let y_up = plan.floor_y(j) + 1;
+            let ylo = plan.floor_y(j) - 1;
+            for &side in &sides {
+                let (ox, oz) = side.step();
+                // Every cell of the jettied wall stands a block out from the wall below, with
+                // nothing beyond it.
+                let (lo, hi, at, body_edge) = match side {
+                    Dir::North => (jr.x0, jr.x1, jr.z0, body.z0),
+                    Dir::South => (jr.x0, jr.x1, jr.z1, body.z1),
+                    Dir::West => (jr.z0, jr.z1, jr.x0, body.x0),
+                    Dir::East => (jr.z0, jr.z1, jr.x1, body.x1),
+                };
+                assert_eq!(at, body_edge + ox + oz, "{path} {side:?}");
+                let cell = |t: i32, out: i32| match side {
+                    Dir::North | Dir::South => (t, at + out),
+                    _ => (at + out, t),
+                };
+                for t in lo..=hi {
+                    let (x, z) = cell(t, 0);
+                    assert!(
+                        solid(x, y_up, z),
+                        "{path} {side:?}: no wall at ({x}, {y_up}, {z})"
+                    );
+                    let (x, z) = cell(t, ox + oz);
+                    assert!(
+                        !solid(x, y_up, z),
+                        "{path} {side:?}: something beyond the wall at ({x}, {y_up}, {z})"
+                    );
+                }
+                // Below the jetty the wall is the body's: under the jettied wall is open.
+                let (x, z) = cell((lo + hi) / 2, 0);
+                assert!(
+                    !solid(x, y_low, z),
+                    "{path} {side:?}: the ground floor oversails too"
+                );
+                // Brackets under both corners of the wall below, facing it.
+                let corners = match side {
+                    Dir::North => [(body.x0, body.z0), (body.x1, body.z0)],
+                    Dir::South => [(body.x0, body.z1), (body.x1, body.z1)],
+                    Dir::West => [(body.x0, body.z0), (body.x0, body.z1)],
+                    Dir::East => [(body.x1, body.z0), (body.x1, body.z1)],
+                };
+                let facing = format!("facing={}", side.opposite().name());
+                for (cx, cz) in corners {
+                    let at = (cx + ox, ylo - 1, cz + oz);
+                    let bl = b.get(at).unwrap_or("nothing");
+                    assert!(
+                        bl.contains("stairs") && bl.contains(&facing) && bl.contains("half=top"),
+                        "{path} {side:?}: no bracket at {at:?}: {bl}"
+                    );
+                }
+            }
+            // The eaves cover the jettied outline.
+            let eaves = plan.eaves();
+            assert!(
+                eaves.x0 <= jr.x0 && eaves.z0 <= jr.z0 && eaves.x1 >= jr.x1 && eaves.z1 >= jr.z1,
+                "{path}: eaves {eaves:?}, jetty {jr:?}"
+            );
+        }
+        walk_all(&l, &initial, seed);
+    }
+}

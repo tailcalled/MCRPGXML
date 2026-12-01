@@ -169,7 +169,8 @@ native component stilts(height: int = 3, children: [Building]) -> Building;
 native component group(size: Size? = none, children: [Element] = []) -> Element;
 // One story of a building, split into its rooms; `below`: a cellar, under the ground floor
 // (several stack downwards); `open_sides`: posts and a rail instead of walls (a lamp room);
-// `jetty`: it (and every floor above) oversails the front wall below by a block;
+// `jetty`: it (and every floor above) oversails the walls below by a block, on every side no
+// wing stands against;
 // `stairs="none"`: no stairs up to it from the floor below.
 native component floor(below: bool = false, open_sides: bool = false, jetty: bool = false,
                        stairs: Stairs = Stairs.auto, children: [Room | Prop] = []) -> Floor;
