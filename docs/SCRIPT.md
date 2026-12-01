@@ -410,7 +410,10 @@ templates are written only per distinct look. At runtime each dimension keeps it
 (a nested switch's update, which also moves its entities; a nested build's `<build>.update`,
 watching its reads), and every update of the unit or a dimension calls `<outer>.bupdate`, which
 adds the digits into `#<outer>.bwant` (one `execute if score ... matches k` line per value) and
-places it if it differs from `#blocks`. The dimensions' `#want`s are set to their initial values
+places it if it differs from `#blocks`. When several variants share a look (any unit where
+that happens, e.g. a nested switch whose case isn't shown), `<unit>.blocks` first maps
+`#blocks` to its look in `#<unit>.look`, and markers and pieces go by the look, so a change
+between variants that look alike sweeps the markers but places no template. The dimensions' `#want`s are set to their initial values
 first on load, so the first `bupdate` sees the initial variant and places nothing. **Cap:** a
 unit is drawn in at most 64 variants (`MAX_UNIT_VARIANTS`); dimensions are taken in tree order
 while the product fits, and the rest change only with the outer switch (a warning: "too many
@@ -1893,7 +1896,9 @@ on its floor.
       --expect 'if function reactive_probe:reactive_probe/map/yard.enter' \
       --expect 'if entity @e[type=minecraft:goat,name="Lamp Goat"]' \
       --expect 'if entity @e[type=minecraft:chicken,name="Lucky 0"]' \
-      --expect 'if entity @e[type=minecraft:chicken,name="Lucky 5"]'
+      --expect 'if entity @e[type=minecraft:chicken,name="Lucky 5"]' \
+      --expect 'if score #reactive_probe/map/yard/if#4.blocks reactive_probe.state matches 0' \
+      --expect '{swaplook:yard/if#4:0}'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
   # the map's two records. Then the second area: a player stand-in takes the chest's apple and
   # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
@@ -1907,7 +1912,8 @@ swaps its glowstone for a sheep and runs `when !target.alive` (the health poll);
 the yard, so the lonely rabbit shows (`party.inside`; a player walking in needs a client, the
 smoke server has none, so this checks the region functions load and the initial state); three
 toggles make the pure `lamps()` 3, bringing the goat; `luck` raises `level` to 1, bringing all
-six chickens of `chance(level)`. The smoke server keeps every chunk loaded;
+six chickens of `chance(level)`. The nested `{% if alarm %}<sea_lantern/>{% if lit %}<shroomlight/>{% endif %}{% endif %}`
+shows both blocks at the end (variant 0, look 0: "Reactive blocks", "Nested"). The smoke server keeps every chunk loaded;
   # `script::sink_tests` runs each sink in the interpreter with its target's chunk unloaded,
   # then loaded, and checks the retry writes it.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,

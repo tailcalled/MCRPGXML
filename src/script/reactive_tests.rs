@@ -813,6 +813,34 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
         s.score("#reactive_probe.mourned", "reactive_probe.state"),
         Some(1)
     );
+    // The yard's nested `{% if alarm %}...{% if lit %}`: while the alarm was off the lamp's
+    // toggles changed its variant but not its look (three places only, above). Raised with
+    // the lamp lit: variant 0 (both cases), look 0, both blocks.
+    let nested = c
+        .swaps
+        .iter()
+        .find(|w| w.path.to_string().ends_with("yard/if#4"))
+        .expect("the nested unit");
+    assert_eq!((nested.variants, nested.results.len()), (4, 3));
+    assert_eq!(nested.result_of[0], 0);
+    assert_eq!(
+        s.score(
+            "#reactive_probe/map/yard/if#4.blocks",
+            "reactive_probe.state"
+        ),
+        Some(0)
+    );
+    assert_eq!(
+        s.score("#reactive_probe/map/yard/if#4.look", "reactive_probe.state"),
+        Some(0)
+    );
+    let raised: Vec<&String> = s
+        .log
+        .iter()
+        .filter(|l| l.contains("place template"))
+        .collect();
+    let want = templates_of(&c, "/yard/if#4", 0);
+    assert!(raised.iter().any(|l| l.contains(&want[0])), "{raised:?}");
 }
 
 #[test]

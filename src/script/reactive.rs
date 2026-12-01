@@ -756,6 +756,24 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
         let pieces = s.pieces();
         let obj = &b.blocks.obj;
         let chunk_id = names.id(&format!("{unit}.chunk"));
+        // Several variants looking alike (a nested `{% if %}` whose case isn't shown): markers
+        // and pieces go by the look (`#look`, the result) instead of the variant, so a change
+        // between such variants places nothing.
+        let mut seen = std::collections::BTreeSet::new();
+        let shared = !s.result_of.iter().all(|r| seen.insert(*r));
+        let (key, marker_init, choices): (names::Holder, usize, Vec<(usize, usize)>) = if shared {
+            (
+                names.progress(&s.path, "look"),
+                s.result_of[s.initial],
+                (0..s.results.len()).map(|r| (r, r)).collect(),
+            )
+        } else {
+            (
+                b.blocks.clone(),
+                s.initial,
+                (0..s.variants).map(|v| (v, s.result_of[v])).collect(),
+            )
+        };
 
         let mut f = Function::new();
         f.comment(&format!(
@@ -763,6 +781,15 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
             s.positions.len(),
             pieces.len()
         ));
+        if shared {
+            f.comment("The look of the variant in #blocks.");
+            for (v, r) in s.result_of.iter().enumerate() {
+                f.cmd(cmd::when(
+                    &cmd::matches(&b.blocks.name, obj, &v.to_string()),
+                    &cmd::score_set(&key.name, obj, *r as i32),
+                ));
+            }
+        }
         f.cmd(cmd::score_set(&b.left.name, obj, pieces.len() as i32));
         f.cmd(cmd::when(
             &cmd::as_each(&format!("@e[type=minecraft:marker,tag={tag}]")),
@@ -790,9 +817,9 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
         f.comment("As a marker of a chunk this unit changes (a marker seen for the first time shows the initial variant).");
         f.cmd(cmd::when(
             &cmd::unset("@s", obj),
-            &cmd::score_set("@s", obj, s.initial as i32),
+            &cmd::score_set("@s", obj, marker_init as i32),
         ));
-        let same = cmd::compare("@s", obj, "=", &b.blocks.name, obj);
+        let same = cmd::compare("@s", obj, "=", &key.name, obj);
         f.cmd(cmd::when(&same, &cmd::score_add(&b.left.name, obj, -1)));
         f.cmd(cmd::when(&same, &cmd::return_value(1)));
         for piece in &pieces {
@@ -832,11 +859,10 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
                 f.comment("Every chunk the template reaches is loaded.");
             }
             let mut looks_done = Vec::new();
-            for v in 0..s.variants {
-                let r = s.result_of[v];
+            for &(v, r) in &choices {
                 let id = template_id(names, s, r, piece);
                 let place = st::place_template(&id.to_string(), piece.min);
-                let is_v = cmd::matches(&b.blocks.name, obj, &v.to_string());
+                let is_v = cmd::matches(&key.name, obj, &v.to_string());
                 // Dry blocks the template's waterlogging may fill: set again, exactly.
                 let dry: Vec<usize> = piece
                     .cells
@@ -866,7 +892,7 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
                 }
                 out.push((look_id, g));
             }
-            f.cmd(cmd::score_op("@s", obj, "=", &b.blocks.name, obj));
+            f.cmd(cmd::score_op("@s", obj, "=", &key.name, obj));
             f.cmd(cmd::score_add(&b.left.name, obj, -1));
             f.cmd(cmd::return_value(1));
             let id = if loaded.is_empty() {
