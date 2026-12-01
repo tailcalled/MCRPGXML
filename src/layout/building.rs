@@ -101,6 +101,8 @@ struct FloorSrc<'t> {
     floor: Option<&'t Instance>,
     rooms: Vec<RoomSrc<'t>>,
     open_sides: bool,
+    /// `jetty`: the floor oversails the front wall below by a block.
+    jetty: bool,
     /// `stairs` written on the floor: how the floor below climbs up to it (`none`: not at all).
     stairs: Option<String>,
     attach: Vec<AttachSrc<'t>>,
@@ -342,6 +344,7 @@ fn body_of<'t>(
                     floor: Some(c),
                     rooms,
                     open_sides: attr_bool(m, c, "open_sides").unwrap_or(false),
+                    jetty: attr_bool(m, c, "jetty").unwrap_or(false),
                     stairs: m.attrs.text(c, "stairs").filter(|s| s != "auto"),
                     attach: fattach,
                 };
@@ -451,6 +454,7 @@ fn body_of<'t>(
             floor: None,
             rooms: Vec::new(),
             open_sides: false,
+            jetty: false,
             stairs: None,
             attach: Vec::new(),
         });
@@ -642,6 +646,9 @@ struct Laid<'s, 't> {
     /// A round tower's spiral newel, chosen with its floors' rooms so its ring stays in one
     /// room on every floor ([`split_floors`]).
     newel: Option<Rect>,
+    /// A wall spiral's flights, floor to floor, chosen with the floors' rooms
+    /// ([`wall_spiral`]).
+    wall: Option<Vec<Stair>>,
 }
 
 /// One attempt at laying the building out with each body `sizes[i]` (walls included). All
@@ -670,6 +677,13 @@ fn lay_out<'t>(
     );
     if let Err(why) = split_floors(m, &mut laid, ladders, rng) {
         return Err(Box::new((shell_only(inst, laid.plan), Some(*why), 0)));
+    }
+    // A jetty, unless a wing stands in front.
+    if !wings
+        .iter()
+        .any(|w| wing_side(&laid, w) == Dir::North && w.toward.is_none())
+    {
+        mark_jetty(&mut laid);
     }
     bodies.push(laid);
     // 2. The wings, against the main body.
@@ -759,9 +773,12 @@ fn lay_out<'t>(
                 .any(|(r, e)| r.contains(x, z) || e.contains(x, z))
         };
         let mut marks = marks(&b.plan, &covered);
+        jetty_marks(&b.plan, &mut marks);
         let claims = attach(m, b, &marks, true);
         b.plan.windows = windows(&b.plan, &covered, &claims);
-        marks.extend(window_marks(&b.plan));
+        let mut at_windows = window_marks(&b.plan);
+        jetty_marks(&b.plan, &mut at_windows);
+        marks.extend(at_windows);
         attach(m, b, &marks, false);
     }
     // 6. Furniture in every room.
@@ -902,6 +919,7 @@ fn new_body<'s, 't>(
         reserved: vec![BTreeSet::new(); levels],
         keeps: vec![BTreeSet::new(); levels],
         newel: None,
+        wall: None,
     }
 }
 
@@ -914,12 +932,18 @@ fn split_floors(
 ) -> Result<(), Box<Diagnostic>> {
     let body = b.plan.body;
     let inner = Rect::new(body.x0 + 1, body.z0 + 1, body.x1 - 1, body.z1 - 1);
+    // A spiral up the wall: its flights first, then every floor's rooms cut round them.
+    let n = b.src.floors.len();
+    let wall = !ladders && n >= 2 && (0..n - 1).all(|i| wants_wall(&b.plan, own_stairs(b.src, i)));
+    if wall && wall_spiral(b, inner, rng) {
+        return Ok(());
+    }
     // A round tower climbed by a spiral whose floors have several rooms: its rooms are cut
     // round the newel's ring, so the spiral winds up through one room on every floor. The
     // middle first, then cells near it (not against the front, where the door comes in).
     let split_spiral = !ladders
         && b.plan.shape == Shape::Round
-        && matches!(b.src.spec.stairs.as_str(), "spiral" | "auto")
+        && matches!(b.src.spec.stairs.as_str(), "spiral" | "auto" | "wall")
         && b.src.floors.iter().any(|f| f.rooms.len() > 1);
     if split_spiral {
         let mid = b.plan.newel();
@@ -949,7 +973,8 @@ fn split_floors(
             for (i, f) in b.src.floors.iter().enumerate() {
                 let mut r = rng.fork(&format!("split{i}"));
                 let mut shift = 0;
-                match split_level(&b.plan, inner, &f.rooms, Some(around), &mut shift, &mut r) {
+                let avoid: BTreeSet<(i32, i32)> = around.cells().collect();
+                match split_level(&b.plan, inner, &f.rooms, &avoid, &mut shift, &mut r) {
                     Ok(mut fp) => {
                         let Some(room) = in_one_room(&b.plan, &fp, around) else {
                             break;
@@ -975,7 +1000,7 @@ fn split_floors(
     }
     for (i, f) in b.src.floors.iter().enumerate() {
         let mut r = rng.fork(&format!("split{i}"));
-        let fp = split_level(&b.plan, inner, &f.rooms, None, &mut 0, &mut r).map_err(|e| {
+        let fp = split_level(&b.plan, inner, &f.rooms, &BTreeSet::new(), &mut 0, &mut r).map_err(|e| {
             Diagnostic::error(
                 f.floor.map_or(b.src.inst.span, |fl| fl.span),
                 e.unwrap_or_else(|| format!(
@@ -1002,7 +1027,7 @@ fn split_level(
     plan: &Plan,
     inner: Rect,
     rooms: &[RoomSrc<'_>],
-    avoid: Option<Rect>,
+    avoid: &BTreeSet<(i32, i32)>,
     shift: &mut i32,
     r: &mut Rng,
 ) -> Result<FloorPlan, Option<String>> {
@@ -1023,6 +1048,7 @@ fn split_level(
         walls: walls.iter().flat_map(|w| w.cells.iter().copied()).collect(),
         doors: Vec::new(),
         open_sides: false,
+        jetty: false,
     };
     for w in &walls {
         let mid = w.cells.len() as i32 / 2;
@@ -1032,18 +1058,17 @@ fn split_level(
             .enumerate()
             .filter(|&(_, &(x, z))| {
                 let (dx, dz) = w.across.step();
-                let open = |x: i32, z: i32| {
-                    room_in(plan, &fp, x, z).is_some() && !avoid.is_some_and(|a| a.contains(x, z))
-                };
+                let open =
+                    |x: i32, z: i32| room_in(plan, &fp, x, z).is_some() && !avoid.contains(&(x, z));
                 open(x + dx, z + dz) && open(x - dx, z - dz)
             })
             .map(|(k, &c)| {
                 // Not right beside a spiral's ring either, where its railing would be.
                 let (dx, dz) = w.across.step();
-                let near = avoid.is_some_and(|a| {
-                    let a = a.grow(1);
-                    a.contains(c.0 + dx, c.1 + dz) || a.contains(c.0 - dx, c.1 - dz)
-                });
+                let near_cell = |x: i32, z: i32| {
+                    (-1..=1).any(|a| (-1..=1).any(|b| avoid.contains(&(x + a, z + b))))
+                };
+                let near = near_cell(c.0 + dx, c.1 + dz) || near_cell(c.0 - dx, c.1 - dz);
                 (
                     (k as i32 - mid).abs() as i64 * 1000
                         + r.below(900) as i64
@@ -1320,8 +1345,16 @@ fn outside_doors(
                 .iter()
                 .enumerate()
                 .filter(|(_, rc)| {
-                    outer_door_cell(&b.plan, fp, rc, Dir::North, covered, &mut rng.fork("probe"))
-                        .is_some()
+                    outer_door_cell(
+                        &b.plan,
+                        fp,
+                        rc,
+                        Dir::North,
+                        covered,
+                        &b.reserved[i],
+                        &mut rng.fork("probe"),
+                    )
+                    .is_some()
                 })
                 .max_by_key(|(k, rc)| (rc.w() * rc.d(), -(*k as i32)))
                 .map(|(k, _)| k);
@@ -1332,7 +1365,15 @@ fn outside_doors(
         for (k, side) in want {
             let mut dr = rng.fork(&format!("door{i}.{k}"));
             let fp = &b.plan.floors[i];
-            match outer_door_cell(&b.plan, fp, &fp.rooms[k], side, covered, &mut dr) {
+            match outer_door_cell(
+                &b.plan,
+                fp,
+                &fp.rooms[k],
+                side,
+                covered,
+                &b.reserved[i],
+                &mut dr,
+            ) {
                 Some((x, z)) => b.plan.floors[i].doors.push(Door {
                     x,
                     z,
@@ -1397,7 +1438,7 @@ fn stairs_and_attic(
             ));
         };
         let mut r = rng.fork("attic");
-        let fp = split_level(&b.plan, rect, &b.src.roof.rooms, None, &mut 0, &mut r).map_err(|e| {
+        let fp = split_level(&b.plan, rect, &b.src.roof.rooms, &BTreeSet::new(), &mut 0, &mut r).map_err(|e| {
             Diagnostic::error(
                 span,
                 e.unwrap_or_else(|| {
@@ -1426,18 +1467,13 @@ fn stairs_and_attic(
         }
     }
     let levels = n + usize::from(b.plan.attic.is_some());
-    // `stairs` on the floor above level `i`, else the body's.
-    let own_of = |i: usize| {
-        b.src
-            .floors
-            .get(i + 1)
-            .and_then(|f| f.stairs.as_deref())
-            .unwrap_or(b.src.spec.stairs.as_str())
-    };
+    let own_of = |i: usize| own_stairs(b.src, i);
+    // The wall spiral's flights (chosen with the floors' rooms) climb every floor.
+    let walled = |i: usize| b.wall.as_ref().is_some_and(|w| i < w.len());
     // A round tower's spirals all wind round one newel: in the middle where its ring is in
     // one room on every floor, else as near the middle as it is.
     let spiral_levels: Vec<usize> = (0..levels.saturating_sub(1))
-        .filter(|&i| !ladders && matches!(own_of(i), "spiral" | "auto"))
+        .filter(|&i| !ladders && !walled(i) && matches!(own_of(i), "spiral" | "auto" | "wall"))
         .collect();
     let newel = if b.plan.shape == Shape::Round && !spiral_levels.is_empty() {
         b.newel.or_else(|| {
@@ -1464,7 +1500,8 @@ fn stairs_and_attic(
         // A round tower winds a spiral round a newel, where one fits; else a flight along
         // its walls (or a ladder).
         let spiral = match newel {
-            Some(newel) if matches!(kind, "spiral" | "auto") => {
+            _ if walled(i) => b.wall.as_ref().map(|w| w[i].clone()),
+            Some(newel) if matches!(kind, "spiral" | "auto" | "wall") => {
                 let prev = b
                     .plan
                     .stairs
@@ -1528,16 +1565,72 @@ fn stairs_and_attic(
             }
         }
     }
-    // A railing round each spiral's well on the floor above, its cells kept free.
+    // A railing round each spiral's well on the floor above (and along a wall spiral's open
+    // side), its cells kept free.
     for k in 0..b.plan.stairs.len() {
-        let rail = rails(&b.plan, k, &b.keeps);
-        let up = b.plan.stairs[k].from + 1;
+        let (rail, posts) = if b.plan.stairs[k].kind == StairKind::Wall {
+            wall_rails(&b.plan, k, &b.keeps)
+        } else {
+            (rails(&b.plan, k, &b.keeps), Vec::new())
+        };
+        let from = b.plan.stairs[k].from;
         for &c in &rail {
-            b.reserved[up].insert(c);
+            b.reserved[from + 1].insert(c);
+        }
+        for &(x, _, z) in &posts {
+            b.reserved[from].insert((x, z));
         }
         b.plan.stairs[k].rail = rail;
+        b.plan.stairs[k].posts = posts;
     }
     Ok(())
+}
+
+/// `<floor jetty>`: that floor and every one above oversail the front wall by a block. Not
+/// the ground floor nor a cellar (nothing to oversail), nor a round body.
+fn mark_jetty(b: &mut Laid<'_, '_>) {
+    if b.plan.shape != Shape::Rect {
+        return;
+    }
+    let ground = b.src.cellars;
+    let mut on = false;
+    for (i, (fp, f)) in b.plan.floors.iter_mut().zip(&b.src.floors).enumerate() {
+        on |= f.jetty && i > ground;
+        fp.jetty = on;
+    }
+}
+
+/// Marks on a jettied floor's front wall move out with the wall (a window's sill).
+fn jetty_marks(plan: &Plan, marks: &mut [Mark]) {
+    for mk in marks.iter_mut() {
+        let jettied = mk
+            .floor
+            .is_some_and(|f| plan.floors.get(f).is_some_and(|fp| fp.jetty));
+        if jettied && mk.dir == Dir::North && mk.origin.2 < plan.body.z0 {
+            mk.origin.2 -= 1;
+        }
+    }
+}
+
+/// `stairs` on the floor above level `i`, else the body's.
+fn own_stairs<'a>(src: &'a BodySrc<'_>, i: usize) -> &'a str {
+    src.floors
+        .get(i + 1)
+        .and_then(|f| f.stairs.as_deref())
+        .unwrap_or(src.spec.stairs.as_str())
+}
+
+/// Round towers this wide (radius 5) and wider climb by a spiral up the wall when their
+/// `stairs` is `auto`; narrower ones wind round a newel (a wall spiral's railing would leave
+/// them no room).
+pub const WALL_SPIRAL_WIDTH: i32 = 11;
+
+/// Whether a way up written `kind` is a spiral up the wall in this body.
+fn wants_wall(plan: &Plan, kind: &str) -> bool {
+    kind == "wall"
+        || (kind == "auto"
+            && plan.shape == Shape::Round
+            && plan.body.w().min(plan.body.d()) >= WALL_SPIRAL_WIDTH)
 }
 
 /// The floor each room of level `i` needs for its furniture (the attic is level
@@ -1578,7 +1671,8 @@ fn windows(plan: &Plan, covered: &dyn Fn(i32, i32) -> bool, claims: &[Claim]) ->
             }
         }
     }
-    for st in &plan.stairs {
+    // (A wall spiral climbs past its windows, as in a lighthouse.)
+    for st in plan.stairs.iter().filter(|s| s.kind != StairKind::Wall) {
         for &(x, z) in st.steps.iter().chain([&st.approach, &st.landing]) {
             for d in Dir::ALL {
                 let (dx, dz) = d.step();
@@ -2355,18 +2449,21 @@ fn room_in(plan: &Plan, fp: &FloorPlan, x: i32, z: i32) -> Option<usize> {
 
 /// A cell of the outer wall on `side` of the room, for an outside door: near the room's
 /// middle, with the room's floor just inside it, not leading into another body.
+#[allow(clippy::too_many_arguments)]
 fn outer_door_cell(
     plan: &Plan,
     fp: &FloorPlan,
     room: &Rect,
     side: Dir,
     covered: &dyn Fn(i32, i32) -> bool,
+    taken: &BTreeSet<(i32, i32)>,
     r: &mut Rng,
 ) -> Option<(i32, i32)> {
     let (dx, dz) = side.step();
     let mut cands: Vec<(i64, (i32, i32))> = Vec::new();
     for (x, z) in room.cells() {
-        if !plan.is_inside(x, z) {
+        // (Not onto a wall spiral's steps.)
+        if !plan.is_inside(x, z) || taken.contains(&(x, z)) {
             continue;
         }
         let (wx, wz) = (x + dx, z + dz);
@@ -2405,7 +2502,7 @@ struct Cut {
 fn split(
     r: Rect,
     reqs: &[(i32, i32)],
-    avoid: Option<Rect>,
+    avoid: &BTreeSet<(i32, i32)>,
     shift: &mut i32,
     rng: &mut Rng,
 ) -> Option<(Vec<Rect>, Vec<Cut>)> {
@@ -2430,11 +2527,11 @@ fn split(
     ))
 }
 
-/// What [`split_rec`] carries down: the rooms' requests, the rectangle no cut may cross,
-/// and what it has cut so far.
+/// What [`split_rec`] carries down: the rooms' requests, the cells no cut may cross, and
+/// what it has cut so far.
 struct SplitCx<'a, 'r> {
     reqs: &'a [(i32, i32)],
-    avoid: Option<Rect>,
+    avoid: &'a BTreeSet<(i32, i32)>,
     /// How far, all told, cuts were moved off `avoid`.
     shift: &'a mut i32,
     rng: &'a mut Rng,
@@ -2481,7 +2578,21 @@ fn split_rec(r: Rect, idx: &[usize], cx: &mut SplitCx<'_, '_>, depth: usize) -> 
         }
         return split_rec_axis(r, &order, k, left, total, !cut_x, cx, depth);
     }
-    split_rec_axis(r, &order, k, left, total, cut_x, cx, depth)
+    // Across the longer side; where no cut that way misses `avoid`, the other way.
+    let (cuts, shift) = (cx.cuts.len(), *cx.shift);
+    if split_rec_axis(r, &order, k, left, total, cut_x, cx, depth).is_some() {
+        return Some(());
+    }
+    if cx.avoid.is_empty() {
+        return None;
+    }
+    cx.cuts.truncate(cuts);
+    *cx.shift = shift;
+    let alt = if cut_x { r.d() } else { r.w() };
+    if alt - 1 - MIN_ROOM < MIN_ROOM {
+        return None;
+    }
+    split_rec_axis(r, &order, k, left, total, !cut_x, cx, depth)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2506,13 +2617,11 @@ fn split_rec_axis(
     let a = a.clamp(lo, hi);
     // Off `avoid`: the nearest cut that misses it, if the rectangle reaches it at all.
     let crosses = |a: i32| {
-        cx.avoid.is_some_and(|v| {
-            if cut_x {
-                (v.x0..=v.x1).contains(&(r.x0 + a)) && v.z0 <= r.z1 && r.z0 <= v.z1
-            } else {
-                (v.z0..=v.z1).contains(&(r.z0 + a)) && v.x0 <= r.x1 && r.x0 <= v.x1
-            }
-        })
+        if cut_x {
+            (r.z0..=r.z1).any(|z| cx.avoid.contains(&(r.x0 + a, z)))
+        } else {
+            (r.x0..=r.x1).any(|x| cx.avoid.contains(&(x, r.z0 + a)))
+        }
     };
     let want = a;
     let a = (0..=len)
@@ -2670,6 +2779,7 @@ fn stairs(
                         wall: Dir::North,
                         newel: None,
                         rail: Vec::new(),
+                        posts: Vec::new(),
                     };
                     let holes: BTreeSet<(i32, i32)> = st.holes(plan.story).into_iter().collect();
                     let last = steps[steps.len() - 1];
@@ -2757,6 +2867,7 @@ fn stairs(
                                 wall,
                                 newel: None,
                                 rail: Vec::new(),
+                                posts: Vec::new(),
                             },
                         ));
                     }
@@ -2787,35 +2898,21 @@ fn spiral_stairs(
     in_one_room(plan, lower, around)?;
     in_one_room(plan, upper, around)?;
     let n = ring.len() as i64;
-    let at = |k: i64| ring[k.rem_euclid(n) as usize];
     let pos = |c: (i32, i32)| ring.iter().position(|&q| q == c).map(|p| p as i64);
     // Walks round from `start` (the approach) `dir`-wise until the steps climb a story, with
     // a landing straight ahead of the last.
-    let walk = |start: i64, dir: i64| -> Option<Stair> {
-        let mut st = Stair {
-            from: i,
-            kind: StairKind::Spiral,
-            approach: at(start),
-            steps: Vec::new(),
-            landing: at(start),
-            wall: Dir::North,
-            newel: Some(newel),
-            rail: Vec::new(),
-        };
-        for k in 1..=4 * n {
-            st.steps.push(at(start + dir * k));
-            st.landing = at(start + dir * (k + 1));
-            let rises = st.rises();
-            let (h, d) = *rises.last()?;
-            if h == plan.story && d.is_some() {
-                return rises[0].1.is_some().then_some(st);
-            }
-            if h > plan.story {
-                return None;
-            }
-        }
-        None
+    let proto = Stair {
+        from: i,
+        kind: StairKind::Spiral,
+        approach: ring[0],
+        steps: Vec::new(),
+        landing: ring[0],
+        wall: Dir::North,
+        newel: Some(newel),
+        rail: Vec::new(),
+        posts: Vec::new(),
     };
+    let walk = |start: i64, dir: i64| wind(&ring, plan.story, &proto, start, dir);
     if let Some(p) = prev {
         // On from the landing below, the same way round.
         let land = pos(p.landing)?;
@@ -3132,6 +3229,478 @@ fn rails_of(plan: &Plan, k: usize, keeps: &[BTreeSet<(i32, i32)>]) -> (Vec<(i32,
         }
     }
     (inside.into_iter().chain(outside).collect(), open)
+}
+
+/// Winds a flight round `ring` from cell `start` (the approach) `dir`-wise until its steps
+/// climb `story` blocks: `proto` with those steps and the landing straight ahead of the last.
+/// The first cell must be a step (straight on from the approach). The ring is a loop; the
+/// flight may go round it more than once (a newel's ring is short).
+fn wind(ring: &[(i32, i32)], story: i32, proto: &Stair, start: i64, dir: i64) -> Option<Stair> {
+    let n = ring.len() as i64;
+    if n == 0 {
+        return None;
+    }
+    let at = |k: i64| ring[k.rem_euclid(n) as usize];
+    let mut st = proto.clone();
+    st.approach = at(start);
+    st.steps.clear();
+    st.landing = at(start);
+    for k in 1..=4 * n {
+        st.steps.push(at(start + dir * k));
+        st.landing = at(start + dir * (k + 1));
+        let rises = st.rises();
+        let (h, d) = *rises.last()?;
+        if h == story && d.is_some() {
+            return rises[0].1.is_some().then_some(st);
+        }
+        if h > story {
+            return None;
+        }
+    }
+    None
+}
+
+/// The way an outside door asked for by a room's `door` faces (`None`: no outside door).
+fn door_side(door: Option<&str>) -> Option<Dir> {
+    match door? {
+        "street" | "front" => Some(Dir::North),
+        "yard" | "back" => Some(Dir::South),
+        "side" | "left" => Some(Dir::West),
+        "right" => Some(Dir::East),
+        _ => None,
+    }
+}
+
+/// The cells beside a ring cell on the room's side (inside the walls, not on the ring).
+fn off_ring(plan: &Plan, ring: &[(i32, i32)], c: (i32, i32)) -> Vec<(i32, i32)> {
+    Dir::ALL
+        .iter()
+        .map(|d| {
+            let (dx, dz) = d.step();
+            (c.0 + dx, c.1 + dz)
+        })
+        .filter(|&q| plan.is_inside(q.0, q.1) && !ring.contains(&q))
+        .collect()
+}
+
+/// The ring cells walked from `from` to `to` going `dir`-wise (both included; at most a
+/// quarter of the ring, else just the two).
+fn ring_between(
+    ring: &[(i32, i32)],
+    from: (i32, i32),
+    to: (i32, i32),
+    dir: i64,
+) -> Vec<(i32, i32)> {
+    let n = ring.len() as i64;
+    let Some(p) = ring.iter().position(|&q| q == from) else {
+        return vec![from, to];
+    };
+    let mut out = vec![from];
+    for k in 1..=n / 4 {
+        let c = ring[(p as i64 + dir * k).rem_euclid(n) as usize];
+        out.push(c);
+        if c == to {
+            return out;
+        }
+    }
+    vec![from, to]
+}
+
+/// The direction a flight winds round `ring` (+1 or -1 in its order).
+fn ring_dir(ring: &[(i32, i32)], st: &Stair) -> i64 {
+    let n = ring.len() as i64;
+    let pos = |c: (i32, i32)| ring.iter().position(|&q| q == c).map(|p| p as i64);
+    match (st.steps.last().and_then(|&c| pos(c)), pos(st.landing)) {
+        (Some(a), Some(b)) if (a + 1).rem_euclid(n) == b => 1,
+        _ => -1,
+    }
+}
+
+/// A wall spiral's `flights` flights, floor to floor: the first from ring cell `start`, each
+/// next going on round from the landing below (or a cell or three past it, where the ring
+/// turns just there and no step could start). `None` where the flights don't clear each
+/// other ([`wall_clear`]).
+fn wall_chain(
+    plan: &Plan,
+    ring: &[(i32, i32)],
+    flights: usize,
+    start: i64,
+    dir: i64,
+) -> Option<Vec<Stair>> {
+    let pos = |c: (i32, i32)| ring.iter().position(|&q| q == c).map(|p| p as i64);
+    let mut out: Vec<Stair> = Vec::new();
+    let mut at = start;
+    for f in 0..flights {
+        let proto = Stair {
+            from: f,
+            kind: StairKind::Wall,
+            approach: ring[0],
+            steps: Vec::new(),
+            landing: ring[0],
+            wall: Dir::North,
+            newel: None,
+            rail: Vec::new(),
+            posts: Vec::new(),
+        };
+        let skips = if f == 0 { 1 } else { 4 };
+        let st = (0..skips).find_map(|k| wind(ring, plan.story, &proto, at + dir * k, dir))?;
+        // Up the wall, never round over itself within one flight.
+        let cells: BTreeSet<&(i32, i32)> = st.steps.iter().collect();
+        if cells.len() != st.steps.len() || cells.contains(&st.approach) {
+            return None;
+        }
+        at = pos(st.landing)?;
+        out.push(st);
+    }
+    wall_clear(plan, &out).then_some(out)
+}
+
+/// Whether a wall spiral's flights clear each other: wherever one passes over another (a
+/// lap higher) or under a floor, everyone standing on a step, a landing or the floor at
+/// either end has two free blocks over them, three where the next cell steps up; and no
+/// flight starts in the hole the one below came up through.
+fn wall_clear(plan: &Plan, flights: &[Stair]) -> bool {
+    let mut blocks: BTreeMap<(i32, i32), Vec<i32>> = BTreeMap::new();
+    let mut stands: Vec<((i32, i32), i32, i32)> = Vec::new();
+    let mut holes: Vec<BTreeSet<(i32, i32)>> = Vec::new();
+    let mut cells: BTreeSet<(i32, i32)> = BTreeSet::new();
+    for st in flights {
+        let y0 = plan.level_y(st.from);
+        let rises = st.rises();
+        stands.push((st.approach, y0, 3));
+        for (k, (&c, &(h, _))) in st.steps.iter().zip(&rises).enumerate() {
+            blocks.entry(c).or_default().push(y0 + h - 1);
+            let up_next = rises.get(k + 1).is_some_and(|r| r.1.is_some());
+            stands.push((c, y0 + h, if up_next { 3 } else { 2 }));
+        }
+        stands.push((st.landing, plan.level_y(st.from + 1), 2));
+        holes.push(st.holes(plan.story).into_iter().collect());
+        cells.insert(st.approach);
+        cells.insert(st.landing);
+        cells.extend(st.steps.iter().copied());
+    }
+    // The floors' slabs over the stairs, but for each one's hole.
+    for (l, hs) in holes.iter().enumerate() {
+        let y = plan.level_y(l + 1) - 1;
+        for c in cells.iter().filter(|c| !hs.contains(c)) {
+            blocks.entry(*c).or_default().push(y);
+        }
+    }
+    for f in 1..flights.len() {
+        let st = &flights[f];
+        if std::iter::once(&st.approach)
+            .chain(&st.steps)
+            .any(|c| holes[f - 1].contains(c))
+        {
+            return false;
+        }
+    }
+    stands.iter().all(|&(c, y, need)| {
+        blocks
+            .get(&c)
+            .is_none_or(|bs| bs.iter().all(|&b| b < y || b >= y + need))
+    })
+}
+
+/// The cells of level `l` a wall spiral uses: the flight up from it (its approach, steps
+/// and the room-side cells its railing stands on), and the top of the flight up to it (the
+/// hole in the floor, the railing round it, the last step and the landing, and the cells
+/// along the wall to where the next flight starts). They must all be in one room.
+fn wall_zone(plan: &Plan, ring: &[(i32, i32)], chain: &[Stair], l: usize) -> BTreeSet<(i32, i32)> {
+    let mut z = BTreeSet::new();
+    if let Some(st) = chain.get(l) {
+        z.insert(st.approach);
+        for (&c, &(h, _)) in st.steps.iter().zip(&st.rises()) {
+            z.insert(c);
+            if h >= 2 {
+                z.extend(off_ring(plan, ring, c));
+            }
+        }
+    }
+    if let Some(st) = l.checked_sub(1).and_then(|k| chain.get(k)) {
+        for c in st.holes(plan.story) {
+            z.insert(c);
+            z.extend(off_ring(plan, ring, c));
+        }
+        z.extend(st.steps.last().copied());
+        z.insert(st.landing);
+        if let Some(next) = chain.get(l) {
+            z.extend(ring_between(
+                ring,
+                st.landing,
+                next.approach,
+                ring_dir(ring, st),
+            ));
+        }
+    }
+    z
+}
+
+/// A spiral up the inside of the outer wall (a lighthouse's): its flights, floor to floor,
+/// and every floor's rooms cut round them, so on each floor the flight coming up and the one
+/// going on are in one room with the floor's other rooms off it. Of every start round the
+/// wall and both ways round, the one whose flights clear each other, keep out of the middle
+/// of the walls where the outside doors go, and move the floors' cuts least (in the rooms
+/// with the least furniture), with seeded jitter. Sets the floors and `b.wall`; false when
+/// no start works (the tower then climbs as before: round a newel, or by flights).
+fn wall_spiral(b: &mut Laid<'_, '_>, inner: Rect, rng: &Rng) -> bool {
+    let plan = &b.plan;
+    let ring = wall_ring(plan, &inner);
+    let n = ring.len();
+    let floors = b.src.floors.len();
+    if n < 8 || floors < 2 {
+        return false;
+    }
+    // Where the outside doors will go (the middle of their wall): no stairs there.
+    let ground = b.src.cellars;
+    let (mx2, mz2) = (plan.body.x0 + plan.body.x1, plan.body.z0 + plan.body.z1);
+    let doorway: Vec<BTreeSet<(i32, i32)>> = b
+        .src
+        .floors
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let opens_out = i > ground
+                && f.attach
+                    .iter()
+                    .any(|a| matches!(a.at.as_deref(), Some("floor_edge" | "door")));
+            let mut sides: Vec<Dir> = Vec::new();
+            if i == ground || opens_out {
+                sides.extend(
+                    f.rooms
+                        .iter()
+                        .filter_map(|rm| door_side(rm.door.as_deref())),
+                );
+                if i == ground || sides.is_empty() {
+                    sides.push(Dir::North);
+                }
+            }
+            ring.iter()
+                .copied()
+                .filter(|&c| {
+                    sides.iter().any(|d| {
+                        let (dx, dz) = d.step();
+                        let off = if dx == 0 {
+                            (2 * c.0 - mx2).abs()
+                        } else {
+                            (2 * c.1 - mz2).abs()
+                        };
+                        plan.is_outer_wall(c.0 + dx, c.1 + dz) && off <= 2
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    let mut r = rng.fork("wall");
+    type Best = (i64, Vec<Stair>, Vec<FloorPlan>, Vec<BTreeSet<(i32, i32)>>);
+    let mut best: Option<Best> = None;
+    for start in 0..n as i64 {
+        for dir in [1i64, -1] {
+            let jitter = r.below(1000) as i64;
+            let Some(chain) = wall_chain(plan, &ring, floors - 1, start, dir) else {
+                continue;
+            };
+            let zones: Vec<BTreeSet<(i32, i32)>> = (0..floors)
+                .map(|l| wall_zone(plan, &ring, &chain, l))
+                .collect();
+            if zones.iter().zip(&doorway).any(|(z, d)| !z.is_disjoint(d)) {
+                continue;
+            }
+            let mut fps = Vec::new();
+            let mut cost = 0i64;
+            for (i, f) in b.src.floors.iter().enumerate() {
+                let mut rr = rng.fork(&format!("split{i}"));
+                let mut shift = 0;
+                let Ok(mut fp) = split_level(plan, inner, &f.rooms, &zones[i], &mut shift, &mut rr)
+                else {
+                    break;
+                };
+                let mut rooms = zones[i].iter().map(|&(x, z)| room_in(plan, &fp, x, z));
+                let first = rooms.next().flatten();
+                let Some(room) = first.filter(|_| rooms.all(|q| q == first)) else {
+                    break;
+                };
+                fp.open_sides = f.open_sides;
+                let need = room_needs(b.src, i).get(room).copied().unwrap_or(0);
+                cost += i64::from(4 * shift + need);
+                fps.push(fp);
+            }
+            if fps.len() != floors {
+                continue;
+            }
+            let score = cost * 1000 + jitter;
+            if best.as_ref().is_none_or(|bs| score < bs.0) {
+                best = Some((score, chain, fps, zones));
+            }
+        }
+    }
+    let Some((_, chain, fps, zones)) = best else {
+        return false;
+    };
+    b.plan.floors = fps;
+    for (i, z) in zones.into_iter().enumerate() {
+        b.reserved[i].extend(z);
+    }
+    b.wall = Some(chain);
+    true
+}
+
+/// A fence block beside a wall spiral's step: `(x, dy, z)`, `dy` above its floor.
+type Post = (i32, i32, i32);
+
+/// A wall spiral's railings: along its open side, beside every step and landing two or more
+/// blocks above its floor, two fence blocks (level with the step and the one above, so a
+/// step's pair meets the next one's and the rail climbs with the flight; none in the floor
+/// above); and on the floor above, round the hole it comes up through, wherever a cell
+/// people stand on is beside a cell of the hole open two or more blocks down: in the open
+/// cell itself where the climber below has headroom under it, else on the floor beside it
+/// (not on the way from the landing to the next flight, nor a door's inside); fences there
+/// that would cut the landing off from the floor's doors are left out.
+fn wall_rails(
+    plan: &Plan,
+    k: usize,
+    keeps: &[BTreeSet<(i32, i32)>],
+) -> (Vec<(i32, i32)>, Vec<Post>) {
+    let st = &plan.stairs[k];
+    let story = plan.story;
+    let lvl = st.from + 1;
+    let (Some(low), Some(fp)) = (plan.level(st.from), plan.level(lvl)) else {
+        return (Vec::new(), Vec::new());
+    };
+    let body = plan.body;
+    let ring = wall_ring(
+        plan,
+        &Rect::new(body.x0 + 1, body.z0 + 1, body.x1 - 1, body.z1 - 1),
+    );
+    let rises = st.rises();
+    // Along the open side.
+    let mut posts: BTreeSet<(i32, i32, i32)> = BTreeSet::new();
+    for (&c, &(h, _)) in st.steps.iter().zip(&rises) {
+        if h < 2 {
+            continue;
+        }
+        for q in off_ring(plan, &ring, c) {
+            if room_in(plan, low, q.0, q.1).is_none() {
+                continue;
+            }
+            for dy in [h - 1, h] {
+                if dy >= 1 && dy < story - 1 && !(dy < 2 && keeps[st.from].contains(&q)) {
+                    posts.insert((q.0, dy, q.1));
+                }
+            }
+        }
+    }
+    // Round the hole on the floor above.
+    let holes: BTreeSet<(i32, i32)> = st.holes(story).into_iter().collect();
+    let need = |j: usize| {
+        if rises.get(j + 1).is_some_and(|q| q.1.is_some()) {
+            3
+        } else {
+            2
+        }
+    };
+    let at_cell = |c: (i32, i32)| {
+        st.steps
+            .iter()
+            .enumerate()
+            .filter(move |&(_, &q)| q == c)
+            .map(|(j, _)| j)
+    };
+    let pit = |c: (i32, i32)| {
+        holes.contains(&c)
+            && at_cell(c)
+                .map(|j| rises[j].0 - story)
+                .max()
+                .unwrap_or(-story)
+                <= -2
+    };
+    let fence_in = |c: (i32, i32)| {
+        holes.contains(&c) && c != st.approach && at_cell(c).all(|j| rises[j].0 + need(j) <= story)
+    };
+    // The way on from the landing: to the next flight up, and up it.
+    let mut walkway: BTreeSet<(i32, i32)> = BTreeSet::from([st.landing]);
+    for up in plan.stairs.iter().filter(|s| s.from == lvl) {
+        walkway.insert(up.approach);
+        walkway.extend(up.steps.iter().copied());
+        if up.kind == StairKind::Wall {
+            walkway.extend(ring_between(
+                &ring,
+                st.landing,
+                up.approach,
+                ring_dir(&ring, st),
+            ));
+        }
+    }
+    let stand = |c: (i32, i32)| room_in(plan, fp, c.0, c.1).is_some() && !holes.contains(&c);
+    let may_fence =
+        |c: (i32, i32)| !walkway.contains(&c) && !keeps[lvl].contains(&c) && !holes.contains(&c);
+    let mut inside: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let mut outside: BTreeSet<(i32, i32)> = BTreeSet::new();
+    for &c in &holes {
+        if !pit(c) {
+            continue;
+        }
+        for d in Dir::ALL {
+            let (dx, dz) = d.step();
+            let q = (c.0 + dx, c.1 + dz);
+            if !stand(q) || inside.contains(&q) || outside.contains(&q) {
+                continue;
+            }
+            if fence_in(c) {
+                inside.insert(c);
+                break;
+            }
+            if may_fence(q) {
+                outside.insert(q);
+            }
+        }
+    }
+    // Close the rail's corners, where two fences meet diagonally.
+    let pairs: Vec<((i32, i32), (i32, i32))> = outside
+        .iter()
+        .flat_map(|&a| outside.iter().map(move |&b| (a, b)))
+        .filter(|&(a, b)| a < b && (a.0 - b.0).abs() == 1 && (a.1 - b.1).abs() == 1)
+        .collect();
+    for (a, b) in pairs {
+        for q in [(a.0, b.1), (b.0, a.1)] {
+            if stand(q) && may_fence(q) {
+                outside.insert(q);
+            }
+        }
+    }
+    // Fences on the floor must not cut the landing off from the floor's doors.
+    if !outside.is_empty() {
+        let doors: BTreeSet<(i32, i32)> = fp.doors.iter().map(|d| (d.x, d.z)).collect();
+        let reach = |fenced: bool| {
+            let walk = |c: (i32, i32)| {
+                !(inside.contains(&c) || fenced && outside.contains(&c))
+                    && (stand(c) || doors.contains(&c))
+            };
+            let mut seen: BTreeSet<(i32, i32)> = BTreeSet::from([st.landing]);
+            let mut queue = vec![st.landing];
+            while let Some(c) = queue.pop() {
+                for d in Dir::ALL {
+                    let (dx, dz) = d.step();
+                    let q = (c.0 + dx, c.1 + dz);
+                    if walk(q) && seen.insert(q) {
+                        queue.push(q);
+                    }
+                }
+            }
+            seen
+        };
+        let (before, after) = (reach(false), reach(true));
+        if keeps[lvl]
+            .iter()
+            .any(|c| before.contains(c) && !after.contains(c))
+        {
+            outside.clear();
+        }
+    }
+    (
+        inside.into_iter().chain(outside).collect(),
+        posts.into_iter().collect(),
+    )
 }
 
 /// Puts every building's floor at the median of the ground under its walls (terrain v6: it

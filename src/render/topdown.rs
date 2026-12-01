@@ -423,10 +423,11 @@ mod tests {
     #[test]
     fn unknown_blocks_are_counted() {
         let (mut w, b) = floor(10);
-        let odd = w.block_str("cinnabar").unwrap();
+        // (Every 26.3 block is in the generated table: a made-up one.)
+        let odd = w.block_str("frobnite").unwrap();
         w.set_block(b.min.offset(0, 1, 0), odd).unwrap();
         let r = top_down(&w, &plain(1, None), &[]).unwrap();
-        assert_eq!(r.unknown.get("minecraft:cinnabar"), Some(&1));
+        assert_eq!(r.unknown.get("minecraft:frobnite"), Some(&1));
     }
 
     #[test]

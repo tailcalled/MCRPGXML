@@ -77,9 +77,10 @@ component gulls_tooth() {
     }
 }
 
-// The lighthouse: a round tower. Floors are generated in a loop; the stairs spiral up through all of them.
+// The lighthouse: a round tower. Floors are generated in a loop; the stair winds up the
+// inside of the outer wall (`stairs="wall"`), past each floor's room.
 component lighthouse(floors: int = 4~5) {
-    <tower shape="round" radius={5} stairs="spiral" style={[lighthouse_white, ruined]}>
+    <tower shape="round" radius={5} stairs="wall" style={[lighthouse_white, ruined]}>
         <floor>
             <room>
                 // An item lying in the world is a <pickup>; a room holds props and entities.
@@ -94,17 +95,7 @@ component lighthouse(floors: int = 4~5) {
 
         {% for i in 2..=floors %}
             <floor>
-                // `{% pick %}` keeps one of its branches, seeded per floor, so every floor
-                // differs. Storerooms are twice as likely as each of the others.
-                {% pick weight 2 %}
-                    <storeroom/>
-                {% or %}
-                    <bedroom/>
-                {% or %}
-                    <study/>
-                {% endpick %}
-                // A floor holds rooms; the landing around the stairs is the second room.
-                <room>
+                <keepers_room>
                     <murk_shade count={i / 2}/>
                     {% if i == floors %}
                         // Only the top floor below the lamp room has the clapper.
@@ -112,7 +103,7 @@ component lighthouse(floors: int = 4~5) {
                             <pickup share="one"><bell_clapper/></pickup>
                         </pedestal>
                     {% endif %}
-                </room>
+                </keepers_room>
             </floor>
         {% endfor %}
 
@@ -145,6 +136,19 @@ component lighthouse(floors: int = 4~5) {
         lamp_room.unlock_doors();
         emit warden_fallen;
     }
+}
+
+// One floor of the lighthouse keeper's rooms: a storeroom, a bedroom or a study, drawn per
+// floor (storerooms twice as likely as each of the others). Whatever is written inside goes
+// in the room.
+component keepers_room(kind: int = 0~3, children: [Prop | Entity] = []) {
+    {% if kind == 0 %}
+        <bedroom>{children}</bedroom>
+    {% elif kind == 1 %}
+        <study>{children}</study>
+    {% else %}
+        <storeroom>{children}</storeroom>
+    {% endif %}
 }
 
 component great_beacon() {

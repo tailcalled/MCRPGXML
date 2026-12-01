@@ -144,6 +144,16 @@ enum Command {
         #[arg(long)]
         cut: Option<i32>,
     },
+    /// Regenerate the renderer's colour table (data/26.3/block_colors.txt) from the block
+    /// textures in the local client jar, read in place (nothing is downloaded or copied).
+    GenColors {
+        /// The client jar (default: ~/.minecraft/versions/26.3/26.3.jar).
+        #[arg(long)]
+        jar: Option<PathBuf>,
+        /// Where to write the table.
+        #[arg(long, default_value = "data/26.3/block_colors.txt")]
+        out: PathBuf,
+    },
 }
 
 /// Writes the files diagnostics carry (a picture of a self-intersecting route) into the
@@ -332,6 +342,47 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::GenColors { jar, out } => {
+            let jar = jar.unwrap_or_else(|| {
+                let home = std::env::var_os("HOME").unwrap_or_default();
+                PathBuf::from(home).join(rml::version::texture_colors::CLIENT_JAR)
+            });
+            let bytes = match std::fs::read(&jar) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!(
+                        "gen-colors: {}: {e} (the user's client jar, installed by the launcher)",
+                        jar.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            let blocks = rml::version::registries::RegistryKind::Block.ids();
+            match rml::version::texture_colors::generate(&bytes, blocks) {
+                Ok(text) => match std::fs::write(&out, &text) {
+                    Ok(()) => {
+                        let rows = text
+                            .lines()
+                            .filter(|l| !l.starts_with('#') && !l.is_empty())
+                            .count();
+                        eprintln!(
+                            "wrote {} ({rows} blocks of {})",
+                            out.display(),
+                            blocks.len()
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("gen-colors: {}: {e}", out.display());
+                        ExitCode::FAILURE
+                    }
+                },
+                Err(e) => {
+                    eprintln!("gen-colors: {}: {e}", jar.display());
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Render {
             file,
             demo,

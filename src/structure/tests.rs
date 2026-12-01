@@ -236,6 +236,7 @@ fn cottage() -> Plan {
                 },
             ],
             open_sides: false,
+            jetty: false,
         }],
         cellars: 0,
         stairs: Vec::new(),

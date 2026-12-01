@@ -144,6 +144,11 @@ pub enum StairKind {
     /// newel and the one before (nothing under it), and the next floor's spiral going on
     /// from its landing.
     Spiral,
+    /// A spiral up the inside of the outer wall (a lighthouse's): steps and landings along
+    /// the wall, each floor's flight going on round from the landing below, the middle of
+    /// every floor left to its rooms. The steps rest on the wall; their open side is railed
+    /// (`Stair::posts`).
+    Wall,
 }
 
 /// The way up from floor `from` to the one above (`from + 1`; for the top floor, the attic).
@@ -168,6 +173,10 @@ pub struct Stair {
     /// stand level, so nobody walks off its floor into the open well (layout decides them,
     /// `layout::building::rails`).
     pub rail: Vec<(i32, i32)>,
+    /// A wall spiral's railing along its open side: fence blocks `(x, dy, z)`, `dy` above
+    /// floor `from`'s stand level, beside every step and landing two or more blocks above the
+    /// floor (layout decides them, `layout::building::wall_posts`).
+    pub posts: Vec<(i32, i32, i32)>,
 }
 
 impl Stair {
@@ -211,7 +220,7 @@ impl Stair {
     pub fn holes(&self, story: i32) -> Vec<(i32, i32)> {
         match self.kind {
             StairKind::Ladder => self.steps.clone(),
-            StairKind::Flight | StairKind::Spiral => {
+            StairKind::Flight | StairKind::Spiral | StairKind::Wall => {
                 let rises = self.rises();
                 let mut out = Vec::new();
                 // The approach (surface 0) steps up onto the first step.
@@ -263,6 +272,9 @@ pub struct FloorPlan {
     pub doors: Vec<Door>,
     /// Walls left open (posts and a rail): a lamp room.
     pub open_sides: bool,
+    /// The floor oversails the front wall below by a block (a jetty; so does every floor
+    /// above it): its front wall stands on the ends of the floor beams.
+    pub jetty: bool,
 }
 
 /// A sign's text: its lines, each styled text.
@@ -386,7 +398,8 @@ impl Plan {
         }
     }
 
-    /// The roof's eaves: the body grown by the overhang (not on a wing's shared side).
+    /// The roof's eaves: the body grown by the overhang (not on a wing's shared side), and a
+    /// block more at the front over a jetty.
     pub fn eaves(&self) -> Rect {
         let ov = if self.roof.overhangs() {
             self.overhang.max(0)
@@ -397,7 +410,16 @@ impl Plan {
         if let Some(s) = self.shared {
             r = r.grow_side(s, -ov);
         }
+        if self.jetty_from().is_some() {
+            r = r.grow_side(Dir::North, 1);
+        }
         r
+    }
+
+    /// The first floor that oversails the front wall below (a jetty), if any: it and every
+    /// floor above stand a block out at the front.
+    pub fn jetty_from(&self) -> Option<usize> {
+        self.floors.iter().position(|f| f.jetty)
     }
 
     /// Whether the ridge runs along x (gable roofs: along the longer side, or away from the
@@ -448,6 +470,9 @@ impl Plan {
             }
             for r in &mut s.rail {
                 *r = c(*r);
+            }
+            for p in &mut s.posts {
+                (p.0, p.2) = (p.0 + dx, p.2 + dz);
             }
             if let Some(n) = &mut s.newel {
                 *n = n.shift(dx, dz);

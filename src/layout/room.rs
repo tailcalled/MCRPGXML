@@ -144,6 +144,12 @@ pub(super) fn place<'t>(
     for &(x, z) in &space.blocked {
         grid.mark(x, z, 1, 1, true);
     }
+    // What bounds the room before anything is placed (walls, a round room's curve, stairs).
+    let bounds = Grid {
+        w: grid.w,
+        d: grid.d,
+        taken: grid.taken.clone(),
+    };
     // Keep cells are reserved: nothing stands on them.
     let keep = space.keep.clone();
     let mut order: Vec<(Want, usize)> = items
@@ -269,51 +275,112 @@ pub(super) fn place<'t>(
             }
         }
         let mut done = false;
-        // Clear of the beams overhead if it can be; if not, the build's beams give way to it
-        // (realize leaves out a build's blocks overhead inside what is anchored in it).
-        let tries = cands.iter().take(MAX_TRIES);
-        for (strict, &(x, z, t)) in tries
-            .clone()
-            .map(|c| (true, c))
-            .chain(tries.map(|c| (false, c)))
-        {
-            if done {
+        for pass in 0..2 {
+            if pass == 1 {
+                // The room's straight sides had no place (a round room, or one whose walls
+                // stairs take): against whatever bounds it instead.
+                if done || !matches!(want, Want::Wall | Want::Corner) {
+                    break;
+                }
+                cands = contour(
+                    &bounds,
+                    want == Want::Corner,
+                    |auto| {
+                        let t = turn_for(m, auto);
+                        (t, t.size(item.size.w, item.size.d))
+                    },
+                    &mut r,
+                );
+            }
+            // Clear of the beams overhead if it can be; if not, the build's beams give way to it
+            // (realize leaves out a build's blocks overhead inside what is anchored in it).
+            let tries = cands.iter().take(MAX_TRIES);
+            for (strict, &(x, z, t)) in tries
+                .clone()
+                .map(|c| (true, c))
+                .chain(tries.map(|c| (false, c)))
+            {
+                if done {
+                    break;
+                }
+                let (w, d) = t.size(item.size.w, item.size.d);
+                let top = item.y0 + item.size.h;
+                let under_beam = strict
+                    && space.overhead.iter().any(|&(ox, oy, oz)| {
+                        oy < top && ox >= x && ox < x + w && oz >= z && oz < z + d
+                    });
+                if under_beam
+                    || !grid.fits(x, z, w, d)
+                    || keep
+                        .iter()
+                        .any(|&(kx, kz)| kx >= x && kx < x + w && kz >= z && kz < z + d)
+                {
+                    continue;
+                }
+                grid.mark(x, z, w, d, true);
+                if !grid.keeps_connected(&keep) {
+                    grid.mark(x, z, w, d, false);
+                    continue;
+                }
+                placed_at[i] = Some(kids.len());
+                kids.push(Kid {
+                    dx: x,
+                    dy: 0,
+                    dz: z,
+                    item: item.clone().turned(t),
+                });
+                done = true;
                 break;
             }
-            let (w, d) = t.size(item.size.w, item.size.d);
-            let top = item.y0 + item.size.h;
-            let under_beam = strict
-                && space.overhead.iter().any(|&(ox, oy, oz)| {
-                    oy < top && ox >= x && ox < x + w && oz >= z && oz < z + d
-                });
-            if under_beam
-                || !grid.fits(x, z, w, d)
-                || keep
-                    .iter()
-                    .any(|&(kx, kz)| kx >= x && kx < x + w && kz >= z && kz < z + d)
-            {
-                continue;
-            }
-            grid.mark(x, z, w, d, true);
-            if !grid.keeps_connected(&keep) {
-                grid.mark(x, z, w, d, false);
-                continue;
-            }
-            placed_at[i] = Some(kids.len());
-            kids.push(Kid {
-                dx: x,
-                dy: 0,
-                dz: z,
-                item: item.clone().turned(t),
-            });
-            done = true;
-            break;
         }
         if !done {
             misfits.push(item);
         }
     }
     (kids, misfits)
+}
+
+/// Places against whatever bounds a room (`bounds`: taken before anything was placed), for
+/// things `at="wall"`/`"corner"` when the room's straight sides have no place: a footprint
+/// whose back is blocked all along (the turn from `turn(auto)`: the way it would face against
+/// that side), for a corner with one end blocked too; corners first, in a seeded order.
+fn contour(
+    bounds: &Grid,
+    corner: bool,
+    mut turn: impl FnMut(Turn) -> (Turn, (i32, i32)),
+    r: &mut crate::rng::Rng,
+) -> Vec<(i32, i32, Turn)> {
+    let blocked = |x: i32, z: i32| !bounds.free(x, z);
+    let mut all: Vec<(u8, u64, i32, i32, Turn)> = Vec::new();
+    for auto in [Turn::NONE, Turn::CW, Turn::CCW, Turn::HALF] {
+        let (t, (w, d)) = turn(auto);
+        for z in 0..=bounds.d - d {
+            for x in 0..=bounds.w - w {
+                if !bounds.fits(x, z, w, d) {
+                    continue;
+                }
+                // The side behind it (its front faces into the room) and its two ends.
+                let row = |zz: i32| (x..x + w).all(|xx| blocked(xx, zz));
+                let col = |xx: i32| (z..z + d).all(|zz| blocked(xx, zz));
+                let (back, ends) = match t.n() {
+                    0 => (row(z + d), [col(x - 1), col(x + w)]),
+                    2 => (row(z - 1), [col(x - 1), col(x + w)]),
+                    1 => (col(x - 1), [row(z - 1), row(z + d)]),
+                    _ => (col(x + w), [row(z - 1), row(z + d)]),
+                };
+                if !back {
+                    continue;
+                }
+                let in_corner = ends.iter().any(|&e| e);
+                if corner && !in_corner {
+                    continue;
+                }
+                all.push((u8::from(!in_corner), r.next_u64(), x, z, t));
+            }
+        }
+    }
+    all.sort();
+    all.into_iter().map(|(_, _, x, z, t)| (x, z, t)).collect()
 }
 
 /// The front of something turned by `t`, as a unit step (x, z).

@@ -289,20 +289,22 @@ component gallery(at: text = "floor_edge", width: int = 2) -> Prop {
 
 // ===================== Buildings =====================
 
-// A town house: a living room and a kitchen below, two bedrooms above. What's written inside
-// goes in the living room; `kitchen` and `bedroom` (the first one) are slots.
+// A town house: a living room and a kitchen below, two bedrooms above (often on a `jetty`
+// over the street, timber-framed). What's written inside goes in the living room; `kitchen`
+// and `bedroom` (the first one) are slots.
 component house(roof: Roof = "gable" | "gable" | "hip", sign: text? = none, size: Size? = none,
-                chimney: bool = chance(0.7), children: [Prop | Entity] = [],
-                kitchen: [Prop | Entity] = [], bedroom: [Prop | Entity] = []) {
-    <building sign={sign} size={size}>
+                chimney: bool = chance(0.7), jetty: bool = chance(0.4),
+                children: [Prop | Entity] = [], kitchen: [Prop | Entity] = [],
+                bedroom: [Prop | Entity] = []) {
+    <building sign={sign} size={size} walls={if jetty { "timber" } else { "auto" }}>
         <floor>
             <living_room door="street" weight={2}>{children}</living_room>
             <kitchen door="yard">{kitchen}</kitchen>
         </floor>
-        <floor>
+        <floor jetty={jetty}>
             <bedroom>{bedroom}</bedroom>
             <bedroom/>
-            {% if chance(0.3) %}<balcony/>{% endif %}
+            {% if !jetty && chance(0.3) %}<balcony/>{% endif %}
         </floor>
         <roof kind={roof}/>
         <window_sill/>
@@ -411,10 +413,12 @@ component tavern(name: text = "The Inn", residents: int = 2, size: Size = 14x10 
     </building>
 }
 
-// A tower: round (or square), its floors one room each unless you give them, climbed by a
-// spiral stair round a newel post in its middle (round; where a floor's rooms split the
-// middle, or on a square tower, a stair winding round the walls).
-component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "spiral",
+// A tower: round (or square), its floors one room each unless you give them. A round one
+// climbs by a spiral: round a newel post in its middle when it is small (radius 4 and less),
+// up the inside of its outer wall when it is bigger (`stairs="spiral"` or `"wall"` picks one;
+// a floor whose rooms the wall spiral can't pass gets the newel); a square one by a stair
+// winding round the walls.
+component tower(shape: Outline = "round", radius: int = 4, stairs: Stairs = "auto",
                 roof: Roof = "cone", floors: int = 3, children: [Floor | Prop] = []) {
     <building shape={shape} radius={radius} stairs={stairs} story={5}>
         {% if children.len() == 0 %}
