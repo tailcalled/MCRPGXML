@@ -4,6 +4,16 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **`health` → `max_health`** (decided, user 2026-12-01; found by the field model): written,
+  `health` sets the maximum and heals to it, while read, `boss.health` is the current health.
+  Rename the written attribute to `max_health` (matching `set_max_health`); when it changes at
+  runtime, scale the current health proportionally if feasible (4/8 becomes 8/16) instead of
+  healing to full. No markup attribute for current health (scripts damage and heal).
+- **Equipment as attribute vs slot child must behave the same** (user, 2026-12-01: they are
+  syntax sugar for each other): `head={<iron_helmet/>}` is treated as written-once while
+  `<iron_helmet slot="head"/>` is re-applied, and realize may ignore the attribute form. Make both
+  forms one thing (same sink, same realize path), and check every other slot-typed param for the
+  same split.
 - **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick
   one element out of a compile-time-known set at runtime (`by.room`, a non-player's room, "the
   chest this player opened", "the shrine lit last"): every referable element type gets ids (as
@@ -38,6 +48,8 @@ it came from. Remove items when they're done (the commit message says so).
   defines (a loot table per name) or a vanilla table id.
 
 ## Checker + script compiler
+- **Placement count: a component written in both branches of an `{% if %}`** counts as two
+  placements; align it with params' busiest-branch rule (decided, user 2026-12-01).
 - Compile-time inspection of a child element (its tag, its placement attributes) so a library
   can check its children itself: the `share` rule for std's `<reward>` is still the checker's
   (CHECKER.md, "`share` is required").
