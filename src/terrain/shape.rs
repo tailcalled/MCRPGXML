@@ -592,11 +592,20 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let k_pool = noise::sub(seed, "pools");
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Wetland) {
         let spread = if lf.wraps_area { WETLAND_SPREAD } else { 0.0 };
-        for_near(&base, lf, 16 + spread as i32, |i, x, z| {
-            let sd = rect_sd(lf, x, z) - spread;
-            let a = 1.0 - smoothstep(0.0, 16.0, sd);
-            over(&mut tgt, &mut wgt, i, lf.top as f32, a);
-        });
+        // Its edge eases over a width that grows with how far the land beyond stands above
+        // (or below) it (`ease_width`), so the far terrain rises from it, never a wall.
+        let level = lf.top as f32;
+        for_near(
+            &base,
+            lf,
+            16 + spread as i32 + EASE_MAX as i32,
+            |i, x, z| {
+                let sd = rect_sd(lf, x, z) - spread;
+                let width = ease_width(16.0, tgt.v[i] - level);
+                let a = 1.0 - smoothstep(0.0, width, sd);
+                over(&mut tgt, &mut wgt, i, level, a);
+            },
+        );
     }
     for i in (0..w * d).filter(|&i| !under_at(i)) {
         let a = 1.0 - smoothstep(3.0, 14.0, dr.v[i]);
@@ -1252,6 +1261,18 @@ fn underground_levels(
         }
     }
     out
+}
+
+/// A blend toward a level eases over at least this many blocks per block of height it
+/// changes, so the land between keeps a slope you could walk (about 1 in 2 at its steepest),
+/// never a bank or a wall...
+const EASE_PER_BLOCK: f32 = 3.0;
+/// ...and over at most this many blocks.
+const EASE_MAX: f32 = 60.0;
+
+/// The width to blend a change of `diff` blocks over (at least `min`).
+fn ease_width(min: f32, diff: f32) -> f32 {
+    (EASE_PER_BLOCK * diff.abs()).clamp(min, EASE_MAX.max(min))
 }
 
 /// Pieces on an underground road closer than this (blocks) share one level.
@@ -2001,24 +2022,33 @@ fn wetland(
     } else {
         (0.0, 4.0)
     };
-    for_near(base, lf, 8 + spread as i32 + wob as i32, |i, x, z| {
-        let sd = rect_sd(lf, x, z) - spread + wobble(lf, x, z, wob);
-        let f = 1.0 - smoothstep(-4.0, 6.0, sd);
-        if f <= 0.0 {
-            return;
-        }
-        let n = noise::fbm(k_pool, x as f32, z as f32, 11.0, 3);
-        // Toward the edge of the playable land the marsh dries out: the ground rises a little
-        // above the water, soft and wooded, and no pool reaches into the treeline (where its
-        // water would be a way out, or a cliff to stop one).
-        let dry = smoothstep(-9.0, -3.0, strip.v[i] - band_start.v[i]);
-        let ground = lerp(level - 0.2 + 2.2 * n, level + 1.3 + 1.2 * n.abs(), dry);
-        h.v[i] = lerp(h.v[i], ground, f);
-        if sd <= 2.0 && dry < 0.5 {
-            plan.v[i] = plan.v[i].max(lf.top);
-            plan_kind.v[i] = WaterKind::Marsh;
-        }
-    });
+    for_near(
+        base,
+        lf,
+        8 + spread as i32 + wob as i32 + EASE_MAX as i32,
+        |i, x, z| {
+            let sd = rect_sd(lf, x, z) - spread + wobble(lf, x, z, wob);
+            let n = noise::fbm(k_pool, x as f32, z as f32, 11.0, 3);
+            // Toward the edge of the playable land the marsh dries out: the ground rises a little
+            // above the water, soft and wooded, and no pool reaches into the treeline (where its
+            // water would be a way out, or a cliff to stop one).
+            let dry = smoothstep(-9.0, -3.0, strip.v[i] - band_start.v[i]);
+            let ground = lerp(level - 0.2 + 2.2 * n, level + 1.3 + 1.2 * n.abs(), dry);
+            // Its edge eases into the land beyond over a width that grows with the climb: the
+            // hills past the seam may stand 20 above the marsh (a foot slope, not a bank; it was
+            // 10 blocks whatever the climb, a straight bare stone bank along the marsh's side).
+            let width = ease_width(10.0, h.v[i] - ground);
+            let f = 1.0 - smoothstep(-4.0, width - 4.0, sd);
+            if f <= 0.0 {
+                return;
+            }
+            h.v[i] = lerp(h.v[i], ground, f);
+            if sd <= 2.0 && dry < 0.5 {
+                plan.v[i] = plan.v[i].max(lf.top);
+                plan_kind.v[i] = WaterKind::Marsh;
+            }
+        },
+    );
 }
 
 /// A basin beside the road: a bowl whose water sits two blocks below the road.

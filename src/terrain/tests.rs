@@ -2744,3 +2744,119 @@ fn report(o: &Out) {
     }
     eprintln!("paths and streets: steps (size: count) {steps:?}");
 }
+
+/// How the land rises from the near land into the far terrain (the seam and the foot of the
+/// mountains, hills or sea floor past it): for every dry column from 6 blocks inside the seam
+/// to 12 past it where mountains stand (they steepen toward their crests beyond their foot,
+/// as v6 meant) or 40 past it otherwise, the rise over the next `SEAM_RUN` blocks outward (away from the playable
+/// strip). Returns the steep columns (rising or falling more than `SEAM_RISE` over the run)
+/// grouped into connected stretches, largest first, and the number of columns measured.
+fn seam_walls(o: &Out) -> (Vec<Vec<(i32, i32)>>, usize) {
+    const SEAM_RUN: f32 = 6.0;
+    const SEAM_RISE: i32 = 8;
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    let dry = |x: i32, z: i32| s.water.get(x, z) == Some(shape::NO_WATER);
+    let mut steep = g.like(false);
+    let mut measured = 0;
+    for i in 0..g.v.len() {
+        let (x, z) = g.xz(i);
+        let e = s.strip.v[i] - s.band_start.v[i];
+        // Mountains steepen toward their crests past their foot; forest hills and the sea
+        // floor never do.
+        let reach = if s.edges.v[i][features::Edge::Cliffs.index()] > 0.2 {
+            12.0
+        } else {
+            40.0
+        };
+        if !(-6.0..=reach).contains(&e)
+            || !dry(x, z)
+            || s.road.v[i] != 0
+            || s.occupied.v[i]
+            || s.mountain.v[i]
+        {
+            continue;
+        }
+        let sd = |x: i32, z: i32| s.strip.get(x, z);
+        let (Some(a), Some(b), Some(c), Some(d)) =
+            (sd(x + 1, z), sd(x - 1, z), sd(x, z + 1), sd(x, z - 1))
+        else {
+            continue;
+        };
+        let (gx, gz) = (a - b, c - d);
+        let len = (gx * gx + gz * gz).sqrt();
+        if len < 0.5 {
+            continue; // a ridge or a corner of the distance field: no clear outward
+        }
+        let q = (
+            x + (gx / len * SEAM_RUN).round() as i32,
+            z + (gz / len * SEAM_RUN).round() as i32,
+        );
+        let Some(hq) = g.get(q.0, q.1) else { continue };
+        if !dry(q.0, q.1) {
+            continue;
+        }
+        measured += 1;
+        if (hq - g.v[i]).abs() > SEAM_RISE {
+            steep.v[i] = true;
+        }
+    }
+    // Connected stretches of steep columns.
+    let mut seen = g.like(false);
+    let mut runs = Vec::new();
+    for i in 0..g.v.len() {
+        if !steep.v[i] || seen.v[i] {
+            continue;
+        }
+        let mut run = Vec::new();
+        let mut stack = vec![i];
+        seen.v[i] = true;
+        while let Some(j) = stack.pop() {
+            run.push(g.xz(j));
+            for k in g.neighbours(j) {
+                if steep.v[k] && !seen.v[k] {
+                    seen.v[k] = true;
+                    stack.push(k);
+                }
+            }
+        }
+        runs.push(run);
+    }
+    runs.sort_by_key(|r| std::cmp::Reverse(r.len()));
+    (runs, measured)
+}
+
+/// The near land rises into the far terrain in a slope, never a wall (the user's play-test
+/// of v7: north of the road in the Mirefen, the marsh's spread levelled the land 30 blocks
+/// past the seam and the forest hills stood 20 above it, a straight bare stone bank 120
+/// blocks long). No stretch of more than 20 columns climbs more than 8 blocks in 6, from the
+/// seam to the foot of the mountains or 40 blocks into forest hills and the sea floor, on the
+/// lamplighter and the landforms at two seeds each.
+#[test]
+fn the_far_terrain_rises_from_the_seam_without_walls() {
+    for map in ["examples/lamplighter/map.rml", "examples/landforms/map.rml"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(map);
+        let checked = crate::check::check_path(&path);
+        for seed in [0, 42] {
+            let o = run_checked(&checked, seed).unwrap();
+            let (runs, measured) = seam_walls(&o);
+            assert!(
+                measured > 10_000,
+                "{map} seed {seed}: only {measured} columns measured"
+            );
+            let worst = runs.first().map_or(0, |r| r.len());
+            eprintln!(
+                "{map} seed {seed}: the longest steep stretch past the seam: {worst} columns"
+            );
+            if let Some(r) = runs.first() {
+                assert!(
+                    r.len() <= 20,
+                    "{map} seed {seed}: a wall past the seam, {} columns climbing more than 8 in 6, from {:?} to {:?}",
+                    r.len(),
+                    r.iter().min().unwrap(),
+                    r.iter().max().unwrap()
+                );
+            }
+        }
+    }
+}
