@@ -4,6 +4,10 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **`lock_doors()`/`unlock_doors()`** (user, 2026-12-01): a room with a doorway that has no door
+  is a compile error for `lock_doors()` (never place a door the author didn't ask for). Needs the
+  door blocks after realize (a post-realize step). In the Lamplighter, reconsider using it at all:
+  in multiplayer players can be locked out, and the lighthouse's lamp room is entered by stairs.
 - `lock_doors()`/`unlock_doors()` (rooms, floors, buildings): the door cells are in the plan
   (`Plan::floors[].doors`), but the block there (a wooden door's facing, hinge and halves, or an
   open doorway) is decided by realize after the scripts compile, so the lock needs a
@@ -23,6 +27,14 @@ it came from. Remove items when they're done (the commit message says so).
   (CHECKER.md, "`share` is required").
 
 ## Structures
+- **Lighthouse stairs** (user, 2026-12-01): the newel spiral works but passes right by every room;
+  a lighthouse's stair should wind up along the inside of the outer wall, rooms off it (a wall
+  spiral). Keep the newel spiral for small towers; choose by size or let a tower say which.
+- **`hall` vs `hill` near-miss rule accepted** (user, 2026-12-01; STRUCTURES.md open question 2):
+  an unknown tag close in spelling to a known component is an error only if everything written
+  on it fits that component; otherwise a placeholder warning that still says "did you mean".
+- **A true jetty** (nice to have, user): an overhanging upper storey as a shell look
+  (`<floor jetty>`, STRUCTURES.md open question 3).
 - From structures v5: the climb side of a spiral is open to the room below (a drop of up to a
   story); radius-4 towers with two rooms a floor still climb by ladders; dormers are one size
   and only on gable/steep slopes (not hips); a true jetty needs a shell look (STRUCTURES.md
@@ -34,6 +46,9 @@ it came from. Remove items when they're done (the commit message says so).
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
+- **Village streets keep a gap from the palisade** (user, 2026-12-01): Emberwick's new entrance
+  street runs right along the palisade; streets should keep the same clearance from an enclosure
+  as buildings do (or a reason why not).
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
   `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.
