@@ -37,6 +37,9 @@ fit in space already reserved (overlaps are errors, as for `at=` marks). Sizes c
 changed later), and late placement adds to the *expanded* tree, not the source tree (the source
 markup is just syntax for attribute values: element literals are values). So nothing that runs
 later can alter what expansion read; there is no cycle. Positions and sizes are never properties.
+And third (user): **late-placed elements are ignored by the measurement and layout of their
+siblings and parents.** They exist only after those have run and must fit in space already
+reserved, so their arrival can't invalidate any size or position computed before them.
 
 ## 3. Element-valued attributes (Claude's idea; follows from elements as expressions)
 
