@@ -426,6 +426,50 @@ fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
 }
 
 #[test]
+fn foundations_and_stilts_reach_through_water_to_the_bed() {
+    // The stand level 3 below the floor (the water's surface + 1), the bed 6 below.
+    let s = Style::default();
+    let plinth = Plan {
+        foundation: Foundation::Plinth,
+        ..cottage()
+    };
+    let d = shell::draw_over(&plinth, &s, &|_, _| -3, &|_, _| -6, &key());
+    all_real(&d.blocks);
+    for y in -6..=-2 {
+        assert!(d.blocks.solid((5, y, 6)), "the foundation at {y}");
+    }
+    assert_eq!(d.blocks.get((5, -7, 6)), None, "not under the bed");
+    // The stone under the front steps too (the door at (3, 3) faces north).
+    assert!(d.blocks.solid((3, -6, 2)), "a step's support");
+    let stilts = Plan {
+        foundation: Foundation::Stilts,
+        ..cottage()
+    };
+    let d = shell::draw_over(&stilts, &s, &|_, _| -3, &|_, _| -6, &key());
+    all_real(&d.blocks);
+    for y in -6..=-2 {
+        assert!(
+            d.blocks.get((1, y, 3)).is_some_and(|b| b.contains("_log")),
+            "a corner post at {y}"
+        );
+    }
+    assert_eq!(d.blocks.get((1, -7, 3)), None, "not under the bed");
+    assert!(
+        d.blocks.get((3, -6, 2)).is_some_and(|b| b.contains("_log")),
+        "the landing's post"
+    );
+    // On dry ground (`draw`) nothing changes: the bed is the block under the stand level.
+    let d = shell::draw(&stilts, &s, &|_, _| -3, &key());
+    assert!(d.blocks.get((1, -4, 3)).is_some_and(|b| b.contains("_log")));
+    assert_eq!(d.blocks.get((1, -5, 3)), None);
+    // A bed far below stops at the deepest a footing goes.
+    let d = shell::draw_over(&plinth, &s, &|_, _| -3, &|_, _| -500, &key());
+    let deepest = crate::layout::ground::FOOTING_DEPTH;
+    assert!(d.blocks.solid((5, -4 - deepest, 6)));
+    assert_eq!(d.blocks.get((5, -5 - deepest, 6)), None);
+}
+
+#[test]
 fn attachment_footings_reach_through_water_to_the_bed() {
     // The ground stands 3 below the floor (water's surface + 1) and its top solid block, the
     // bed, is 6 below: the footing reaches the bed, as a build's `box.footing` does

@@ -179,7 +179,7 @@ build's draws. Tests likely to break: the four `attachment_builder` call sites, 
 | 0 | **Done** (2026-12-02). Fix `warned` on building retries; `LateBuild` a trait with save/restore; restore bags per attempt | S | none |
 | 1 | **Done** (2026-12-02). Skip attachments in `build::run`; warn for an attachment outside a building; fix the stale comment | S | none |
 | 2 | **Done** (2026-12-02). Shared `build_job`: kept reads, variants, draw check, claims check, diagnostics | S–M | 0 |
-| 3 | Attachment footings overwrite | XS | the footings commit merged |
+| 3 | **Done** (2026-12-02). Attachment footings overwrite; building foundations and stilts reach the bed too | XS | the footings commit merged |
 | 4 | Full `BuildBox` + `path` in `Attached`; shift, `drop_windows`, footprint, height; `Drawn`, marks, spans; `box.pave` | S–M | 2; after the concurrent shell/realize commit |
 | 5 | Runtime frame for attachments (with kept reads) | S | 4 |
 | 6 | Shell looks: `Plan.looks`, `shell::draw(look)`, realize variant source, switches arm, caps | M | 2, 4 |

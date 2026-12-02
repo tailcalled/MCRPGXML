@@ -147,6 +147,9 @@ that wall).
 frame posts where the ground under the building varies by more than 5 blocks. Other foundations
 are wrappers: `<stilts height={3}><building>...</building></stilts>` stands the building on
 posts `height` above the highest ground under it, with a ladder down from the door.
+Foundations, stilts, the landing's post and the stone under the front steps reach the ground's
+top solid block: through water, to its bed, like a footing (at most `FOOTING_DEPTH` blocks; on
+real terrain a building's site is usually levelled, so water inside the footprint is rare).
 
 ### Wings
 
@@ -406,7 +409,8 @@ enclosure follow the ground column by column.
 ## The shell (`structure/shell.rs`)
 
 Drawn at realize from the building's `Plan` (one per body, the wings in the same frame), then
-turned and placed like a `build`. Per body, in order: foundation (or stilts) to the ground;
+turned and placed like a `build`. Per body, in order: foundation (or stilts) to the ground
+(through water to its bed);
 walls with frame posts at the corners, frame beams at every floor line and a top plate, infill
 walls by the `walls` look; cellars of stone; interior walls and doors; slabs with holes where
 stairs come up; the windows layout chose; with `lintel` (an inherited property, off by
@@ -488,7 +492,8 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
   and wall joins, roof heights (gable ridge, hip, cone), styles deriving forms, weathering by
   `wear`/`moss` (and deterministic), the shell on uneven ground (doors, foundation to the
   ground, steps, cleared interior, a roof over everything, the sign), attachments only where the
-  shell left nothing (and footings to the ground, through water to its bed), stilts; lintels only where `lintel` asks,
+  shell left nothing (and footings to the ground, through water to its bed), stilts;
+  foundations, stilts and step supports through water to the bed; lintels only where `lintel` asks,
   of the frame or the dressed stone; every block written is a real 26.3 block with valid states.
 - `layout/structure_tests.rs` (with the standard library): rooms inside the walls and apart,
   inner walls between them, every room joined by doors, an entrance on the ground floor,
