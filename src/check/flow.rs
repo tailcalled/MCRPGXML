@@ -148,10 +148,10 @@ impl<'a> Checker<'a> {
                 v.extend(self.type_facts(file, b));
                 v
             }
-            ExprKind::Is(x, t) => {
-                let ty = self.tables[file.0 as usize].types.get(&t.id).cloned();
+            ExprKind::Is(x, _) => {
+                let ty = self.tables[file.0 as usize].narrowed.get(&c.id).cloned();
                 match (self.narrowable(file, x), ty) {
-                    (Some(n), Some(ty @ super::types::Ty::Elem(_))) => vec![(n, ty)],
+                    (Some(n), Some(ty)) if !ty.is_lenient() => vec![(n, ty)],
                     _ => Vec::new(),
                 }
             }

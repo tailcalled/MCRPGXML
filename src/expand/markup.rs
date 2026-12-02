@@ -211,7 +211,6 @@ impl<'a> Expander<'a> {
 
     pub fn map_root(&mut self) -> Option<Instance> {
         let root_file = FileId(0);
-        let map_kind = self.ck.env.kind_id("Map");
         let maps: Vec<CompId> = (0..self.ck.env.comps.len())
             .map(|i| CompId(i as u32))
             .filter(|c| {
@@ -219,7 +218,7 @@ impl<'a> Expander<'a> {
                 comp.file == root_file
                     && comp.item.is_some()
                     && !self.ck.env.tests.contains(c)
-                    && matches!(&comp.kind, Ty::Elem(e) if Some(e.kind) == map_kind)
+                    && self.ck.env.is_kind(&comp.kind, "Map")
             })
             .collect();
         let path = self.ck.program.sources.get(root_file).path.clone();

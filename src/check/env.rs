@@ -222,6 +222,8 @@ pub struct FileScope {
 #[derive(Clone, Debug, Default)]
 pub struct Env {
     pub kinds: Vec<String>,
+    /// Each kind's parent and ancestors (`native kind Area: Region;`).
+    pub kind_tree: KindTree,
     pub opaque: Vec<String>,
     pub comps: Vec<Comp>,
     pub enums: Vec<EnumInfo>,
@@ -253,6 +255,44 @@ impl Env {
 
     pub fn kind_named(&self, name: &str) -> Ty {
         self.kind_id(name).map(Ty::kind).unwrap_or(Ty::Error)
+    }
+
+    /// Whether a value of type `actual` may go where `expected` is wanted ([`KindTree::fits`]).
+    pub fn fits(&self, actual: &Ty, expected: &Ty) -> bool {
+        self.kind_tree.fits(actual, expected)
+    }
+
+    /// The common type of two branches ([`KindTree::join`]).
+    pub fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        self.kind_tree.join(a, b)
+    }
+
+    /// Whether `t` is an element of kind `name` or one of its subkinds (every alternative of
+    /// a union is). Not for placeholders: they are no kind in particular.
+    pub fn is_kind(&self, t: &Ty, name: &str) -> bool {
+        let Some(k) = self.kind_id(name) else {
+            return false;
+        };
+        let alts = t.alternatives();
+        !alts.is_empty()
+            && alts
+                .iter()
+                .all(|a| matches!(a, Ty::Elem(e) if self.kind_tree.is_sub(e.kind, k)))
+    }
+
+    /// A kind's name with its subkinds, for messages: "`Region` (`Area`, `Landform`)".
+    pub fn show_kind_family(&self, k: KindId) -> String {
+        let subs = self.kind_tree.subkinds(k);
+        let name = format!("`{}`", self.kinds[k.0 as usize]);
+        if subs.is_empty() {
+            name
+        } else {
+            let v: Vec<String> = subs
+                .iter()
+                .map(|s| format!("`{}`", self.kinds[s.0 as usize]))
+                .collect();
+            format!("{name} ({})", v.join(", "))
+        }
     }
 
     pub fn native_fn(&self, name: &str) -> Option<NativeFnId> {
@@ -298,7 +338,25 @@ impl Env {
                 Ty::Union(_) => format!("({})?", self.show(t)),
                 t => format!("{}?", self.show(t)),
             },
+            Ty::Union(ts) if ts.is_empty() => "nothing (an empty group)".into(),
             Ty::Union(ts) => {
+                // One user component's element (a group-rooted `<hall>`): its kinds, then it.
+                if let Some(Ty::Elem(first)) = ts.first()
+                    && let Some(c) = first.comp
+                    && self.comp(c).origin == Origin::User
+                    && ts
+                        .iter()
+                        .all(|t| matches!(t, Ty::Elem(e) if e.comp == first.comp))
+                {
+                    let v: Vec<String> = ts
+                        .iter()
+                        .filter_map(|t| match t {
+                            Ty::Elem(e) => Some(self.kinds[e.kind.0 as usize].clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    return format!("({}) (<{}>)", v.join(" | "), self.comp(c).name);
+                }
                 let v: Vec<String> = ts.iter().map(|t| self.show(t)).collect();
                 v.join(" | ")
             }
@@ -333,15 +391,40 @@ impl Env {
     pub fn receivers(&self, t: &Ty) -> Vec<String> {
         match t {
             Ty::Elem(e) => {
-                let mut v = vec![self.kinds[e.kind.0 as usize].clone()];
+                let mut v: Vec<String> = self
+                    .kind_tree
+                    .chain(e.kind)
+                    .iter()
+                    .map(|k| self.kinds[k.0 as usize].clone())
+                    .collect();
                 if e.kind != KindId::ELEMENT {
                     v.push(self.kinds[0].clone());
                 }
                 v
             }
-            // A union of element types (`Prop | Record`): what every element has.
+            // A union of element types (`Area | Landform`): what all of them have, from their
+            // common ancestors (`Region`) up to `Element`.
             Ty::Union(ts) if ts.iter().all(|t| matches!(t, Ty::Elem(_))) => {
-                vec![self.kinds[0].clone()]
+                let chains: Vec<Vec<KindId>> = ts
+                    .iter()
+                    .filter_map(|t| match t {
+                        Ty::Elem(e) => Some(self.kind_tree.chain(e.kind)),
+                        _ => None,
+                    })
+                    .collect();
+                let mut v: Vec<String> = chains
+                    .first()
+                    .map(|first| {
+                        first
+                            .iter()
+                            .filter(|k| chains.iter().all(|c| c.contains(k)))
+                            .filter(|k| **k != KindId::ELEMENT)
+                            .map(|k| self.kinds[k.0 as usize].clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                v.push(self.kinds[0].clone());
+                v
             }
             Ty::Opaque(i) => vec![self.opaque[*i as usize].clone()],
             Ty::Size => vec!["Size".into()],
@@ -361,6 +444,83 @@ pub fn id_type_name(r: RegistryKind) -> &'static str {
         RegistryKind::Effect => "EffectType",
         RegistryKind::Biome => "Biome",
     }
+}
+
+/// The element kinds a prelude declares, `Element` first, each under the parent it declares
+/// (`native kind Area: Region;`), and the problems: a parent must be a kind declared earlier,
+/// which also rules out cycles.
+pub(super) fn collect_kinds(file: &ast::File) -> (Vec<String>, KindTree, Vec<Diagnostic>) {
+    let mut diags = Vec::new();
+    let mut kinds: Vec<String> = vec!["Element".into()];
+    let mut tree = KindTree::default();
+    tree.push(None);
+    let decls = file.items.iter().filter_map(|i| match i {
+        Item::Native(n) if n.what == NativeKind::ElementKind => Some(n),
+        _ => None,
+    });
+    for n in decls {
+        let name = n.name.text();
+        if name == "Element" {
+            continue;
+        }
+        if kinds.contains(&name) {
+            diags.push(Diagnostic::error(
+                n.name.span,
+                format!("kind `{name}` is declared twice"),
+            ));
+            continue;
+        }
+        if kinds.len() >= KindTree::MAX {
+            diags.push(Diagnostic::error(
+                n.name.span,
+                format!("at most {} element kinds", KindTree::MAX),
+            ));
+            continue;
+        }
+        let parent = n.ty.as_ref().and_then(|t| {
+            let pname = match &t.kind {
+                ast::TypeKind::Named(d) if d.parts.len() == 1 => d.text(),
+                _ => {
+                    diags.push(
+                        Diagnostic::error(t.span, "a kind's parent is one kind name")
+                            .note("e.g. `native kind Area: Region;`"),
+                    );
+                    return None;
+                }
+            };
+            if let Some(i) = kinds.iter().position(|k| *k == pname) {
+                return Some(KindId(i as u16));
+            }
+            let d = if pname == name {
+                Diagnostic::error(t.span, format!("kind `{name}` can't be its own parent"))
+                    .note("kind parents form a tree: each kind names one kind declared before it")
+            } else if decls_named(file, &pname) {
+                Diagnostic::error(
+                    t.span,
+                    format!("parent kind `{pname}` is declared after `{name}`"),
+                )
+                .note("declare a parent kind before its subkinds (this also rules out cycles)")
+            } else {
+                let mut d = Diagnostic::error(t.span, format!("unknown parent kind `{pname}`"));
+                if let Some(s) = suggest::did_you_mean(&pname, kinds.iter().map(String::as_str)) {
+                    d = d.note(s);
+                }
+                d.note(format!("kinds so far: {}", suggest::list(&kinds, 20)))
+            };
+            diags.push(d);
+            None
+        });
+        kinds.push(name);
+        tree.push(parent);
+    }
+    (kinds, tree, diags)
+}
+
+/// Whether `file` declares a kind `name` (anywhere in it).
+fn decls_named(file: &ast::File, name: &str) -> bool {
+    file.items.iter().any(|i| {
+        matches!(i, Item::Native(n) if n.what == NativeKind::ElementKind && n.name.text() == name)
+    })
 }
 
 /// The built-in type names (besides kinds and opaque types from the prelude).
@@ -407,17 +567,18 @@ impl<'a> Checker<'a> {
         let nfiles = self.prog.files.len();
         self.env.scopes = vec![FileScope::default(); nfiles];
         // Kinds and opaque types first: every other signature mentions them.
-        for item in &self.file(self.prelude).items {
-            if let Item::Native(n) = item {
-                match n.what {
-                    NativeKind::ElementKind => self.env.kinds.push(n.name.text()),
-                    NativeKind::Type => self.env.opaque.push(n.name.text()),
-                    _ => {}
-                }
-            }
+        let (kinds, tree, diags) = collect_kinds(self.file(self.prelude));
+        self.env.kinds = kinds;
+        self.env.kind_tree = tree;
+        for d in diags {
+            self.error(d);
         }
-        if self.env.kinds.first().map(String::as_str) != Some("Element") {
-            self.env.kinds.insert(0, "Element".into());
+        for item in &self.file(self.prelude).items {
+            if let Item::Native(n) = item
+                && n.what == NativeKind::Type
+            {
+                self.env.opaque.push(n.name.text());
+            }
         }
         // Enums next (types refer to them), then scopes, then everything else.
         for f in 0..nfiles {

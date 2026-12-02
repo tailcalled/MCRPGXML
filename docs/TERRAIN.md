@@ -219,9 +219,13 @@ solve.rs, noise.rs, water.rs, cave.rs) ─► settle the layout ─► realize p
 
 **Landforms** are native elements of kind `Landform` (`src/check/prelude.rml`). A landform is a
 **container**: what it holds stands on its top, and its shape blends out into the land beyond its
-footprint. The checker treats the kind as transparent (`check/markup.rs`, `is_landform`): a
-landform goes wherever what it holds may go, so `<sea_stack><lighthouse/></sea_stack>` sits in
-an area and `<marsh><area>...</area></marsh>` sits in the map. Heights are blocks above the
+footprint. `Landform` is a subkind of `Region`, like `Area` (docs/CHECKER.md, "Kinds"): a
+landform goes where a region may, whatever it holds, so `<sea_stack><lighthouse/></sea_stack>`
+sits in an area and `<marsh><area>...</area></marsh>` sits in the map, but no landform goes in a
+room. A component rooted in one (std's `islet`) is a `Landform` too, so a slot that should take
+one says `Region` (the lamplighter's `wisp_trail` holds a `<sunken_cache>` on an islet). The
+prelude is the one list of landforms; `terrain::features::NATIVES` maps each to its form (a test
+keeps them in step). Heights are blocks above the
 sea's surface (y 62), except a hill's `rise` and a mountain's `height`, which are measured from
 the land around it (v6; a mountain's `height` is counted as from ordinary land, 3 above the
 sea, so `height={30}` stands 27 above the land round it).

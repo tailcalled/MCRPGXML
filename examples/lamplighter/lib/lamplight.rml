@@ -423,7 +423,7 @@ component wrecked_cart(children: [Prop | Entity] = []) -> Prop {
 // A trail of will-o'-wisps leading off the road into the marsh: a winding path of mud, at
 // least `length` long, wisps hanging over the reeds beside it, and what's inside at its end.
 // (An area inside an area is a side path: docs/LAYOUT.md, "Side paths".)
-component wisp_trail(length: int = 25, wisps: int = 4~6, children: [Prop | Entity] = []) {
+component wisp_trail(length: int = 25, wisps: int = 4~6, children: [Prop | Entity | Region] = []) {
     <area length={length} style={marsh_trail}>
         {% for i in 0..wisps %}
             <wisp/>

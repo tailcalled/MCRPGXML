@@ -795,7 +795,7 @@ impl<'a> Checker<'a> {
 
     fn check_speaker(&mut self, t: &Ty, span: Span) {
         let entity = self.env.kind_named("Entity");
-        if !fits(t, &entity) {
+        if !self.env.fits(t, &entity) {
             let shown = self.env.show(t);
             self.error(
                 Diagnostic::error(span, format!("a speaker must be an entity, found `{shown}`"))
@@ -974,7 +974,7 @@ impl<'a> Checker<'a> {
         what: &str,
         arg: bool,
     ) -> bool {
-        if fits(found, expected) {
+        if self.env.fits(found, expected) {
             return true;
         }
         let mut d = Diagnostic::error(
@@ -986,7 +986,7 @@ impl<'a> Checker<'a> {
             ),
         );
         match (found, expected) {
-            (Ty::Opt(inner), e) if fits(inner, e) => {
+            (Ty::Opt(inner), e) if self.env.fits(inner, e) => {
                 for n in self.optional_notes(span, arg) {
                     d = d.note(n);
                 }
@@ -1001,8 +1001,7 @@ impl<'a> Checker<'a> {
                     suggest::list(&en.variants, 20)
                 ));
             }
-            (Ty::Elem(el), Ty::Id(RegistryKind::Item))
-                if Some(el.kind) == self.env.kind_id("Item") =>
+            (t @ Ty::Elem(_), Ty::Id(RegistryKind::Item)) if self.env.is_kind(t, "Item") =>
             {
                 d = d.note("items are matched by identity, so `has`, `count`, `holds` and `take` take an item type: its bare name (`glowcap`), not an element (`<glowcap/>`), whose params would be ignored")
             }
@@ -1064,8 +1063,9 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// `x is T`: `x` an element, `T` a record type or an element kind it may be.
-    fn is_expr(&mut self, sc: &mut Scope, x: &'a Expr, t: &'a ast::Type) -> Ty {
+    /// `x is T`: `x` an element, `T` a record type or an element kind it may be. `e_id`: the
+    /// `is` expression's id, under which the narrowed type is recorded.
+    fn is_expr(&mut self, sc: &mut Scope, e_id: ast::NodeId, x: &'a Expr, t: &'a ast::Type) -> Ty {
         let xt = self.synth_rec(sc, x, None);
         let tt = match self.component_type(t, sc.file) {
             Some(ty) => {
@@ -1098,7 +1098,9 @@ impl<'a> Checker<'a> {
             ));
             return Ty::Error;
         }
-        if !fits(&tt, &xt) {
+        // Valid when the types overlap, either way round: a `Region` may be an `Area`, and
+        // an `lamp` (a `Prop`) is always a `Prop`, which is worth saying.
+        let Some(narrowed) = self.meet(&xt, &tt) else {
             let (xs, ts) = (self.env.show(&xt), self.env.show(&tt));
             self.error(
                 Diagnostic::error(
@@ -1108,8 +1110,38 @@ impl<'a> Checker<'a> {
                 .note("`x is T` tests one of the types `x` may have"),
             );
             return Ty::Error;
+        };
+        if self.env.fits(&xt, &tt) {
+            let (xs, ts) = (self.env.show(&xt), self.env.show(&tt));
+            self.diags.push(
+                Diagnostic::warning(
+                    x.span.to(t.span),
+                    format!("`{shown}` is a `{xs}`, so it is always a `{ts}`"),
+                )
+                .note("this test is always true; leave it out"),
+            );
         }
+        self.tab(sc.file).narrowed.insert(e_id, narrowed);
         Ty::Bool
+    }
+
+    /// What `x is T` leaves `x` as when it holds: each alternative of `x`'s type that is a
+    /// `T`, or `T` where it is narrower than that alternative (`Region` is `Area` after `is
+    /// Area`; `Area` stays `Area` after `is Region`). `None`: no alternative can be a `T`.
+    fn meet(&self, xt: &Ty, tt: &Ty) -> Option<Ty> {
+        let mut out: Vec<Ty> = Vec::new();
+        for a in xt.alternatives() {
+            if self.env.fits(a, tt) {
+                out.push(a.clone());
+                continue;
+            }
+            for b in tt.alternatives() {
+                if self.env.fits(b, a) {
+                    out.push(b.clone());
+                }
+            }
+        }
+        self.env.kind_tree.union_of(&out)
     }
 
     fn synth(&mut self, sc: &mut Scope, e: &'a Expr, hint: Option<&Ty>) -> Ty {
@@ -1169,7 +1201,7 @@ impl<'a> Checker<'a> {
                 let mut t = Ty::Unknown;
                 for x in xs {
                     let xt = self.synth_rec(sc, x, None);
-                    match join(&t, &xt) {
+                    match self.env.join(&t, &xt) {
                         Some(j) => t = j,
                         None => {
                             let (a, b) = (self.env.show(&t), self.env.show(&xt));
@@ -1200,7 +1232,7 @@ impl<'a> Checker<'a> {
                 self.join_or_report(&ta, &tb, e.span, "the branches of this `if`")
             }
             ExprKind::Element(el) => self.element_value(sc, el, hint),
-            ExprKind::Is(x, t) => self.is_expr(sc, x, t),
+            ExprKind::Is(x, t) => self.is_expr(sc, e.id, x, t),
             ExprKind::Range { lo, hi, .. } => {
                 self.check_expr(sc, lo, Some(&Ty::Int));
                 self.check_expr(sc, hi, Some(&Ty::Int));
@@ -1324,7 +1356,7 @@ impl<'a> Checker<'a> {
     }
 
     fn join_or_report(&mut self, a: &Ty, b: &Ty, span: Span, what: &str) -> Ty {
-        match join(a, b) {
+        match self.env.join(a, b) {
             Some(t) => t,
             None => {
                 let (x, y) = (self.env.show(a), self.env.show(b));
@@ -1399,7 +1431,7 @@ impl<'a> Checker<'a> {
                         .insert(a.id, Conversion::IntToReal);
                     return Ty::Real;
                 }
-                if !inner.is_lenient() && !fits(&tb, &Ty::opt(inner.clone())) {
+                if !inner.is_lenient() && !self.env.fits(&tb, &Ty::opt(inner.clone())) {
                     let (x, y) = (self.env.show(&inner), self.env.show(&tb));
                     self.error(
                         Diagnostic::error(
@@ -1429,7 +1461,7 @@ impl<'a> Checker<'a> {
                     let tb = self.synth_rec(sc, b, Some(&ta));
                     (ta, tb)
                 };
-                if !(fits(&ta, &tb) || fits(&tb, &ta)) {
+                if !(self.env.fits(&ta, &tb) || self.env.fits(&tb, &ta)) {
                     let (x, y) = (self.env.show(&ta), self.env.show(&tb));
                     self.error(Diagnostic::error(
                         e.span,
@@ -2484,7 +2516,7 @@ impl<'a> Checker<'a> {
         }
         let mut cands: Vec<String> = Vec::new();
         let mut user_comp = None;
-        if let Ty::Elem(et) = bt {
+        if let Some(et) = one_element(bt) {
             // Its public members first (`pub fn`, `pub state`, `pub let`; a test reaches
             // every member), then the refs the author wrote inside its markup, which a
             // public member hides silently (user, 2026-11-30), then its private members,
@@ -2882,7 +2914,7 @@ impl<'a> Checker<'a> {
         }
         let errors_before = self.diags.iter().filter(|d| d.is_error()).count();
         let t = self.resolve_element(owner, sc.file, el, hint, Some(sc.in_markup));
-        let mismatch = hint.is_some_and(|h| !fits(&t, h));
+        let mismatch = hint.is_some_and(|h| !self.env.fits(&t, h));
         self.check_element(sc, el);
         if mismatch && self.diags.iter().filter(|d| d.is_error()).count() > errors_before {
             return Ty::Error; // already reported by resolve_element
@@ -2919,4 +2951,25 @@ fn expects_item(t: &Ty) -> bool {
 /// The `in_static` of a scope for member `m`: how it is written and where its `static` is.
 fn static_ctx(m: &Member, what: &str) -> Option<(String, Span)> {
     m.static_kw().map(|kw| (what.to_string(), kw))
+}
+
+/// The element a value is, when it is one: an element type, or a union of them that are all
+/// one component's element (a group-rooted `<hall>`: `Area | Prop | Entity`), whose members
+/// it has.
+fn one_element(t: &Ty) -> Option<ElemTy> {
+    match t {
+        Ty::Elem(e) => Some(e.clone()),
+        Ty::Union(ts) => {
+            let first = match ts.first()? {
+                Ty::Elem(e) => e.clone(),
+                _ => return None,
+            };
+            let same = first.comp.is_some()
+                && ts
+                    .iter()
+                    .all(|t| matches!(t, Ty::Elem(e) if e.comp == first.comp && e.el == first.el));
+            same.then_some(first)
+        }
+        _ => None,
+    }
 }
