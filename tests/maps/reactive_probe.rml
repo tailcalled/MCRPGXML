@@ -50,6 +50,25 @@ component probe_column(height: int = 1) -> Prop {
     }
 }
 
+// A building's reactive attachment (docs/STRUCTURES.md, "Attachments"): a chimney on the
+// ridge whose campfire is lit with `lit`, its own reactive unit (keyed by its path), and whose
+// `when lit changes` block writes through its mark at runtime (`box.at(shell.mark(...))`): a
+// gold block over the stack while it burns.
+component probe_chimney(lit: bool = false) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        let b = box.at(shell.mark("ridge"));
+        for y in -2..2 { b.set(0, y, 0, "cobblestone"); }
+        b.set(0, 2, 0, if lit { "campfire[lit=true]" } else { "campfire[lit=false]" });
+    }
+    when lit changes {
+        if lit {
+            box.at(shell.mark("ridge")).set(0, 3, 0, "gold_block");
+        } else {
+            box.at(shell.mark("ridge")).clear(0, 3, 0);
+        }
+    }
+}
+
 component reactive_probe() {
     <map title="Reactive Probe">
         <quest id="lost" title="Lost"><step ref="find">"Find the cat."</step></quest>
@@ -58,6 +77,7 @@ component reactive_probe() {
             <probe_note/>
             <probe_gate ref="gate" id="probe_gate"/>
             <probe_column id="probe_column" height={toggles + 1}/>
+            <building><probe_chimney lit={lit}/><floor><room/></floor><roof/></building>
             // Starting the quest swaps the wolf for the cat (and the cat's click box).
             {% if #lost.started %}
             <cat name="Probe Cat" ai={false} invulnerable on:talk={pet}/>

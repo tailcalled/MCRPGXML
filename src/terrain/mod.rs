@@ -105,13 +105,7 @@ pub fn build(
     let paved: BTreeSet<Path> = builds
         .boxes
         .iter()
-        .filter(|(_, bx)| {
-            !bx.paves.is_empty()
-                && bx
-                    .blocks
-                    .keys()
-                    .all(|p| p.1 == -1 && bx.paves.contains(&(p.0, p.2)))
-        })
+        .filter(|(_, bx)| !bx.paves.is_empty() && bx.blocks.keys().all(|p| bx.paves.contains(p)))
         .map(|(p, _)| p.clone())
         .collect();
     // Builds that meet the ground themselves: every column they stand on has a
@@ -194,7 +188,7 @@ fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
                     continue;
                 };
                 for (&(x, y, z), b) in &bx.blocks {
-                    let foot = y == 0 || (y == -1 && !bx.paves.contains(&(x, z)));
+                    let foot = y == 0 || (y == -1 && !bx.paves.contains(&(x, y, z)));
                     let id = b.block.split('[').next().unwrap_or(&b.block);
                     let air = matches!(
                         id.trim_start_matches("minecraft:"),

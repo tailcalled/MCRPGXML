@@ -1785,6 +1785,19 @@ impl<'a> Checker<'a> {
                 self.static_reads(sc, id, "the build's box");
                 return t;
             }
+            // An attachment's shell, for naming a mark of `box.at(...)` at runtime.
+            let build_shell = comp.fns.get("build").and_then(|f| {
+                f.sig
+                    .params
+                    .iter()
+                    .find(|p| p.name == n && self.env.show(&p.ty) == "Shell")
+                    .map(|p| p.ty.clone())
+            });
+            if let Some(t) = build_shell {
+                self.record(file, node, NameRef::BuildShell(c));
+                self.static_reads(sc, id, "the build's shell");
+                return t;
+            }
         }
         match self.lookup_decl(file, n, |d| !matches!(d, DeclRef::Enum(_))) {
             Ok(Some(d)) => {
@@ -2733,9 +2746,17 @@ impl<'a> Checker<'a> {
         }
         // `box.set`/`fill`/`clear` on the build's box in runtime code: the component keeps
         // its own blocks up to date (docs/SCRIPT.md, "`box` at runtime").
+        // So does one through `box.at(mark)` (an attachment's box at one of its marks).
+        let own_box = |base: &Expr| match &base.kind {
+            ExprKind::Call(at, _) => match &at.kind {
+                ExprKind::Member(b, m) if m.name == "at" => b.id,
+                _ => base.id,
+            },
+            _ => base.id,
+        };
         if let (FnRef::Native(_), ExprKind::Member(base, _)) = (&f, &callee.kind)
             && matches!(name.as_str(), "Box.set" | "Box.fill" | "Box.clear")
-            && let Some(NameRef::BuildBox(c)) = self.tab(sc.file).names.get(&base.id).cloned()
+            && let Some(NameRef::BuildBox(c)) = self.tab(sc.file).names.get(&own_box(base)).cloned()
             && sc.owner == Some(c)
             && let Some(body) = sc.body.clone()
         {

@@ -3,7 +3,8 @@
 //!
 //! Each body (the main one, then each wing) is drawn in order (each step its own rng fork,
 //! keyed by the building's path, so tuning one never reshuffles another):
-//! 1. **ground contact**: a stone foundation down to the ground under every column, so it
+//! 1. **ground contact**: a stone foundation down to the ground (through water, to its bed)
+//!    under every column, so it
 //!    steps down a slope and shows as a plinth on the low side; on steep or wet ground (or
 //!    in `<stilts>`) frame posts instead. The floor level itself was chosen by layout
 //!    (`layout::building::settle`) to disturb the ground least.
@@ -28,7 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::brush::{self, RoofShape, stairs, stairs_top};
-use super::plan::{Foundation, Plan, Rect, Shape, StairKind, WallLook, WindowLook};
+use super::plan::{Attached, Foundation, Plan, Rect, Shape, StairKind, WallLook, WindowLook};
 use super::{Blocks, Dir, Pos, Style, spot_rng, with_axis};
 use crate::rng::Rng;
 use crate::version::families;
@@ -47,6 +48,10 @@ pub struct Drawn {
     /// The cells the roof covers (its blocks, from its underside up): over the walls, an
     /// attachment may take them (a chimney passing through the roof).
     pub roof: BTreeSet<Pos>,
+    /// Each attachment (in drawing order: per body, as in the plan) and the cells its blocks
+    /// survived in: where the shell left room, an earlier attachment didn't, and no later
+    /// footing went through.
+    pub attached: Vec<(crate::expand::Path, BTreeSet<Pos>)>,
 }
 
 /// Whether the plan stands on stilts over this ground (`ground` gives the stand level of the
@@ -268,8 +273,9 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
 }
 
 /// [`draw`] where the ground's top solid block `surface(x, z)` (relative like `ground`; under
-/// water, the bed) need not be just below the stand level: attachments' footings reach down to
-/// it, as builds' do (`layout::ground::footing_ys`).
+/// water, the bed) need not be just below the stand level: the foundation, stilts, the
+/// steps' supports and attachments' footings reach down to it, as builds' footings do
+/// (`layout::ground::fill_footing`).
 pub fn draw_over(
     plan: &Plan,
     style: &Style,
@@ -277,10 +283,30 @@ pub fn draw_over(
     surface: &dyn Fn(i32, i32) -> i32,
     key: &Rng,
 ) -> Drawn {
+    draw_looks(plan, style, (ground, surface), key, &|_| None)
+}
+
+/// [`draw_over`] with each attachment in the look `look` picks for it (an index into its
+/// looks, [`Attached::look`]; `None` the initial one): realize draws a reactive attachment's
+/// every look this way, the others in their initial one.
+#[allow(clippy::type_complexity)]
+pub fn draw_looks(
+    plan: &Plan,
+    style: &Style,
+    (ground, surface): (&dyn Fn(i32, i32) -> i32, &dyn Fn(i32, i32) -> i32),
+    key: &Rng,
+    look: &dyn Fn(&Attached) -> Option<usize>,
+) -> Drawn {
     let stilts = on_stilts(plan, ground);
-    let mut out = draw_body(plan, style, ground, key, stilts);
+    let mut out = draw_body(plan, style, (ground, surface), key, stilts);
     for (i, wing) in plan.wings.iter().enumerate() {
-        let w = draw_body(wing, style, ground, &key.fork(&format!("wing{i}")), stilts);
+        let w = draw_body(
+            wing,
+            style,
+            (ground, surface),
+            &key.fork(&format!("wing{i}")),
+            stilts,
+        );
         let top = wing.wall_top();
         for (p, b) in w.blocks.map {
             let (x, y, z) = p;
@@ -309,37 +335,66 @@ pub fn draw_over(
     // (a ridge chimney); never through the walls, nor the eaves.
     let bodies = plan.bodies();
     let in_any = |x: i32, z: i32| bodies.iter().any(|b| b.in_body(x, z));
+    // Which attachment wrote each cell last (an index into `out.attached`).
+    let mut owner: BTreeMap<Pos, usize> = BTreeMap::new();
     for body in &bodies {
         for a in &body.attached {
-            for (p, block) in &a.blocks {
+            let i = out.attached.len();
+            out.attached.push((a.path.clone(), BTreeSet::new()));
+            let bx = a.look(look(a));
+            for (p, b) in &bx.blocks {
+                // `box.pave` follows the ground: realize lays it.
+                if bx.paves.contains(p) {
+                    continue;
+                }
                 let free = match out.blocks.get(*p) {
                     None => true,
+                    // The first attachment wins.
+                    Some(_) if owner.contains_key(p) => false,
                     Some(_) if out.roof.contains(p) && in_any(p.0, p.2) => true,
                     Some(b) => families::base(b) == "air" && !in_any(p.0, p.2),
                 };
                 if free {
-                    out.blocks.set(*p, block.clone());
+                    out.blocks.set(*p, b.block.clone());
+                    owner.insert(*p, i);
                 }
             }
-            for &((x, z), top, ref block) in &a.footings {
+            for (&(x, z), (top, block)) in &bx.footings {
                 // Unlike the rest of an attachment, a footing punches through the shell's
                 // blocks, as a build's footing does (the last write wins).
-                crate::layout::ground::fill_footing(top, surface(x, z), |y| {
+                crate::layout::ground::fill_footing(*top, surface(x, z), |y| {
                     out.blocks.set((x, y, z), block.clone());
+                    owner.insert((x, y, z), i);
                 });
             }
-            out.signs.extend(a.signs.iter().cloned());
+            out.signs
+                .extend(bx.signs.iter().map(|(p, l)| (*p, l.clone())));
         }
+    }
+    for (p, i) in owner {
+        out.attached[i].1.insert(p);
     }
     out.blocks.finish();
     out
 }
 
-/// One body: the main building or a wing.
+/// The lowest block of a column standing on the ground at local column `(x, z)`: the
+/// ground's top solid block (under water, the bed: a foundation, a stilt or a step's support
+/// reaches it, as a build's footing does), at most [`FOOTING_DEPTH`] below the block under
+/// the stand level `g`.
+///
+/// [`FOOTING_DEPTH`]: crate::layout::ground::FOOTING_DEPTH
+fn foot(g: i32, surface: i32) -> i32 {
+    surface.clamp(g - 1 - crate::layout::ground::FOOTING_DEPTH, g - 1)
+}
+
+/// One body: the main building or a wing. `ground` gives the stand level at a column,
+/// `surface` the ground's top solid block (see [`draw_over`]).
+#[allow(clippy::type_complexity)]
 fn draw_body(
     plan: &Plan,
     style: &Style,
-    ground: &dyn Fn(i32, i32) -> i32,
+    (ground, surface): (&dyn Fn(i32, i32) -> i32, &dyn Fn(i32, i32) -> i32),
     key: &Rng,
     stilts: bool,
 ) -> Drawn {
@@ -430,15 +485,16 @@ fn draw_body(
     let fkey = key.fork("foundation");
     for &(x, z) in &cells {
         let g = ground(x, z);
+        let low = foot(g, surface(x, z));
         let wall = outer.contains(&(x, z));
         if stilts {
             if wall && posts.contains(&(x, z)) {
-                for y in (g - 1)..=-2 {
+                for y in low..=-2 {
                     b.set((x, y, z), frame_up.clone());
                 }
             }
         } else {
-            for y in (g - 1)..=-2 {
+            for y in low..=-2 {
                 let e = if y >= g - 1 { 1.0 } else { 0.6 };
                 let bl = weathered(&style.stone, (x, y, z), e, false, &fkey, "f")
                     .unwrap_or_else(|| style.stone.clone());
@@ -850,7 +906,7 @@ fn draw_body(
                 continue;
             }
             let gl = ground(lx, lz).min(ground(ax, az));
-            for y in (gl - 1)..=-2 {
+            for y in foot(gl, surface(lx, lz))..=-2 {
                 b.set((lx, y, lz), frame_up.clone());
             }
             b.set((lx, -1, lz), style.floor.clone());
@@ -881,7 +937,7 @@ fn draw_body(
                 (x, level - 1, z),
                 stairs(&style.stone_stairs, d.dir.opposite()),
             );
-            for y in (g - 1)..level - 1 {
+            for y in foot(g, surface(x, z))..level - 1 {
                 b.set((x, y, z), style.stone.clone());
             }
         }

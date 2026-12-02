@@ -147,6 +147,9 @@ that wall).
 frame posts where the ground under the building varies by more than 5 blocks. Other foundations
 are wrappers: `<stilts height={3}><building>...</building></stilts>` stands the building on
 posts `height` above the highest ground under it, with a ladder down from the door.
+Foundations, stilts, the landing's post and the stone under the front steps reach the ground's
+top solid block: through water, to its bed, like a footing (at most `FOOTING_DEPTH` blocks; on
+real terrain a building's site is usually levelled, so water inside the footprint is rare).
 
 ### Wings
 
@@ -212,8 +215,17 @@ component window_sill(at: text = "window", odds: real = 0.5) -> Prop {
   of runtime state the attachment reads (an error otherwise).
 - **Runtime state**: an attachment's build is the same build job as any build's
   (`build::build_job`; docs/SCRIPT.md, "Reactive blocks"): kept `when ... changes` reads, the
-  variants of true/false and enum reads, the draw check. The variants aren't drawn yet, so an
-  attachment whose look depends on runtime state is an error for now.
+  variants of true/false and enum reads, the draw check. An attachment whose look depends on
+  runtime state (`<chimney lit={burning}/>`) is a reactive unit of its own, keyed by its path:
+  realize draws the shell again in each of its looks (up to 16), with the shell winning, the
+  roof exception and one shared `finish()` as always, and its swap covers the cells that
+  differ: its own and the joins (fences, panes, stairs) whose shape depends on it. Inside a
+  reactive `{% if %}` it is a dimension of that unit instead. **Known limitation:** each unit
+  sees the other attachments in their initial looks, and a cell is the first changing unit's
+  only (drawing order), so where two reactive attachments touch, a join between them follows
+  the first one only (user, 2026-12-02: no obviously right answer; keep it simple). Its
+  runtime `box` is the building's frame, and `box.at(shell.mark("name"))` works at runtime
+  with a name known when the map is compiled (docs/SCRIPT.md, "`box` at runtime").
 - A block written `at` a mark (`<lantern at="door"/>`) goes at one mark of that name.
 
 The chimney's fallback reads `if shell.marks(at).len() > 0 { shell.mark(at) } else {
@@ -254,6 +266,21 @@ to its bed, in an attachment as in any build (one rule, `layout::ground::fill_fo
 the rest of an attachment, its footing punches through the shell's own blocks, as a build's
 footing overwrites whatever is there (the last write wins; user, 2026-12-02: revisit only if it
 turns out to be a problem).
+
+The plan keeps each attachment's whole output (`plan::Attached`: its path and its `BuildBox`),
+so everything a build can make works in an attachment too:
+- `box.pave(x, z, block)` follows the ground, as in any build: realize lays the block on the
+  ground's own top block in that column (not on water, and not where the shell drew its
+  foundation or steps), wherever the ground is.
+- `box.mark(name, x, y, z)` marks reach realize's marks (the build report, `{pos:...}`-style
+  lookups by `<attachment path>:<name>`). Layout can't place things `at=` an attachment's mark
+  yet: the attachments are built in the middle of their building's layout (after the floors,
+  rooms and their furniture, before the windows), so a room's markup is placed before they
+  exist, and markup beside the building would have to read the laid-out shell's frame. Markup
+  `at=` a name only an attachment marks gets a warning and is placed as if it had no `at`.
+- Each attachment gets its own `Drawn` record (its topmost block that survived the shell and
+  the attachments before it), and a block that isn't a real block is an error at the call that
+  placed it.
 
 ### Functions for blocks
 
@@ -409,7 +436,8 @@ enclosure follow the ground column by column.
 ## The shell (`structure/shell.rs`)
 
 Drawn at realize from the building's `Plan` (one per body, the wings in the same frame), then
-turned and placed like a `build`. Per body, in order: foundation (or stilts) to the ground;
+turned and placed like a `build`. Per body, in order: foundation (or stilts) to the ground
+(through water to its bed);
 walls with frame posts at the corners, frame beams at every floor line and a top plate, infill
 walls by the `walls` look; cellars of stone; interior walls and doors; slabs with holes where
 stairs come up; the windows layout chose; with `lintel` (an inherited property, off by
@@ -491,7 +519,8 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
   and wall joins, roof heights (gable ridge, hip, cone), styles deriving forms, weathering by
   `wear`/`moss` (and deterministic), the shell on uneven ground (doors, foundation to the
   ground, steps, cleared interior, a roof over everything, the sign), attachments only where the
-  shell left nothing (and footings to the ground, through water to its bed), stilts; lintels only where `lintel` asks,
+  shell left nothing (and footings to the ground, through water to its bed), stilts;
+  foundations, stilts and step supports through water to the bed; lintels only where `lintel` asks,
   of the frame or the dressed stone; every block written is a real 26.3 block with valid states.
 - `layout/structure_tests.rs` (with the standard library): rooms inside the walls and apart,
   inner walls between them, every room joined by doors, an entrance on the ground floor,

@@ -9,6 +9,30 @@ fn key() -> Rng {
     Rng::new(1).fork("test")
 }
 
+/// An attachment of `block`s at `cells`, with footings (`(x, z)`, top y) of it.
+fn attached(cells: &[(i32, i32, i32)], footings: &[((i32, i32), i32)], block: &str) -> Attached {
+    let mut bx = crate::expand::interp::BuildBox::default();
+    let span = crate::syntax::source::Span::new(crate::syntax::source::FileId(0), 0, 0);
+    for &p in cells {
+        bx.blocks.insert(
+            p,
+            crate::expand::interp::BoxBlock {
+                block: block.into(),
+                span,
+            },
+        );
+    }
+    for &(c, top) in footings {
+        bx.footings.insert(c, (top, block.into()));
+    }
+    Attached {
+        path: crate::expand::Path::default().child("attachment"),
+        bx,
+        shell: Default::default(),
+        looks: None,
+    }
+}
+
 /// Every block in `b` is a real 26.3 block with valid state syntax.
 fn all_real(b: &Blocks) {
     for (p, s) in &b.map {
@@ -381,14 +405,11 @@ fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
     // column outside it with a footing down to the ground.
     let plan = Plan {
         size: (14, 12),
-        attached: vec![Attached {
-            blocks: vec![
-                ((9, 0, 6), "gold_block".into()),
-                ((10, 1, 6), "gold_block".into()),
-            ],
-            footings: vec![((10, 6), 1, "gold_block".into())],
-            signs: Vec::new(),
-        }],
+        attached: vec![attached(
+            &[(9, 0, 6), (10, 1, 6)],
+            &[((10, 6), 1)],
+            "gold_block",
+        )],
         ..cottage()
     };
     let d = shell::draw(&plan, &s, &|_, _| -3, &key());
@@ -426,20 +447,61 @@ fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
 }
 
 #[test]
+fn foundations_and_stilts_reach_through_water_to_the_bed() {
+    // The stand level 3 below the floor (the water's surface + 1), the bed 6 below.
+    let s = Style::default();
+    let plinth = Plan {
+        foundation: Foundation::Plinth,
+        ..cottage()
+    };
+    let d = shell::draw_over(&plinth, &s, &|_, _| -3, &|_, _| -6, &key());
+    all_real(&d.blocks);
+    for y in -6..=-2 {
+        assert!(d.blocks.solid((5, y, 6)), "the foundation at {y}");
+    }
+    assert_eq!(d.blocks.get((5, -7, 6)), None, "not under the bed");
+    // The stone under the front steps too (the door at (3, 3) faces north).
+    assert!(d.blocks.solid((3, -6, 2)), "a step's support");
+    let stilts = Plan {
+        foundation: Foundation::Stilts,
+        ..cottage()
+    };
+    let d = shell::draw_over(&stilts, &s, &|_, _| -3, &|_, _| -6, &key());
+    all_real(&d.blocks);
+    for y in -6..=-2 {
+        assert!(
+            d.blocks.get((1, y, 3)).is_some_and(|b| b.contains("_log")),
+            "a corner post at {y}"
+        );
+    }
+    assert_eq!(d.blocks.get((1, -7, 3)), None, "not under the bed");
+    assert!(
+        d.blocks.get((3, -6, 2)).is_some_and(|b| b.contains("_log")),
+        "the landing's post"
+    );
+    // On dry ground (`draw`) nothing changes: the bed is the block under the stand level.
+    let d = shell::draw(&stilts, &s, &|_, _| -3, &key());
+    assert!(d.blocks.get((1, -4, 3)).is_some_and(|b| b.contains("_log")));
+    assert_eq!(d.blocks.get((1, -5, 3)), None);
+    // A bed far below stops at the deepest a footing goes.
+    let d = shell::draw_over(&plinth, &s, &|_, _| -3, &|_, _| -500, &key());
+    let deepest = crate::layout::ground::FOOTING_DEPTH;
+    assert!(d.blocks.solid((5, -4 - deepest, 6)));
+    assert_eq!(d.blocks.get((5, -5 - deepest, 6)), None);
+}
+
+#[test]
 fn attachment_footings_reach_through_water_to_the_bed() {
     // The ground stands 3 below the floor (water's surface + 1) and its top solid block, the
     // bed, is 6 below: the footing reaches the bed, as a build's `box.footing` does
     // (audit #1), punching through the shell's own blocks (the wall at x 9) as a build's does.
     let plan = Plan {
         size: (14, 12),
-        attached: vec![Attached {
-            blocks: vec![((10, 1, 6), "gold_block".into())],
-            footings: vec![
-                ((10, 6), 1, "gold_block".into()),
-                ((9, 6), 1, "gold_block".into()),
-            ],
-            signs: Vec::new(),
-        }],
+        attached: vec![attached(
+            &[(10, 1, 6)],
+            &[((10, 6), 1), ((9, 6), 1)],
+            "gold_block",
+        )],
         ..cottage()
     };
     let s = Style::default();

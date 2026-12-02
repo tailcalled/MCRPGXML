@@ -337,3 +337,98 @@ fn what_runtime_code_cant_write_is_an_error() {
     // A computed coordinate is fine.
     build(&src("box.set(0, n, 0, \"air\");"));
 }
+
+/// An attachment (a build taking the shell) at a building's door: `redo` writes, at runtime,
+/// the blocks its build drew, through `box.at(shell.mark("door"))` and its own box (the
+/// building's frame); `when n changes` keeps a lantern post as tall as `n` (a kept read: drawn
+/// at its initial value). Two buildings, turned two ways.
+const PORCH: &str = "component porch(n: int = 0) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        let b = box.at(shell.mark(\"door\"));
+        b.set(2, 0, 0, \"oak_log[axis=x]\");
+        b.set(2, 1, 0, \"oak_stairs[facing=north,half=bottom,shape=straight]\");
+        for i in 0..n { b.set(-2, i, 0, \"oak_fence\"); }
+        b.mark(\"log\", 2, 0, 0);
+        b.mark(\"p0\", -2, 0, 0); b.mark(\"p1\", -2, 1, 0); b.mark(\"p2\", -2, 2, 0);
+    }
+    when n changes { box.at(shell.mark(\"door\")).set(-2, n - 1, 0, \"gold_block\"); }
+    pub fn redo() {
+        box.at(shell.mark(\"door\")).set(2, 0, 0, \"oak_log[axis=x]\");
+        box.at(shell.mark(\"door\")).set(2, 1, 0, \"oak_stairs[facing=north,half=bottom,shape=straight]\");
+        box.at(shell.mark(\"no_such_mark\")).set(0, 0, 0, \"stone\");
+        box.at(none).set(0, 0, 0, \"stone\");
+    }
+}
+component m() {
+    <map title=\"M\"><area length={40}>
+        <lever on:use={go}/>
+        <building side=\"left\"><porch ref=\"a\" n={posts}/><floor><room door=\"street\"/></floor><roof/></building>
+        <building side=\"right\"><porch ref=\"b\" n={posts}/><floor><room door=\"street\"/></floor><roof/></building>
+    </area></map>
+    state posts: int = 1;
+    fn go() { posts += 1; }
+    pub fn redo() { a.redo(); b.redo(); }
+}
+";
+
+#[test]
+fn an_attachment_writes_through_its_marks_at_runtime() {
+    let c = build(PORCH);
+    assert!(c.diagnostics.is_empty(), "{:?}", c.diagnostics);
+    let mut s = loaded(&c);
+    // `redo` writes exactly the blocks (and turned states) realize drew, in each building;
+    // a mark the building lacks, and `none`, write nothing.
+    let mut stairs = std::collections::BTreeSet::new();
+    s.call("m:m/redo", None);
+    assert_eq!(s.blocks.len(), 4, "{:?}", s.blocks);
+    for (&(x, y, z), b) in &s.blocks {
+        assert_eq!(
+            &world_block(&c, BlockPos::new(x, y, z)),
+            b,
+            "at {x} {y} {z}"
+        );
+        if b.contains("stairs") {
+            stairs.insert(b.clone());
+        }
+    }
+    let marked: Vec<BlockPos> = c
+        .report
+        .marks
+        .iter()
+        .filter(|(k, _)| k.ends_with(":log"))
+        .map(|(_, p)| *p)
+        .collect();
+    assert_eq!(marked.len(), 2);
+    assert_eq!(stairs.len(), 2, "the buildings face two ways: {stairs:?}");
+    for p in &marked {
+        assert!(s.blocks.contains_key(&key(*p)), "the log at its mark");
+    }
+    // `n` was drawn at its initial value (1); each change lays gold at the new top.
+    s.blocks.clear();
+    for suffix in ["/a", "/b"] {
+        assert!(world_block(&c, mark(&c, suffix, "p0")).starts_with("minecraft:oak_fence"));
+        assert_eq!(world_block(&c, mark(&c, suffix, "p1")), "minecraft:air");
+    }
+    s.call("m:m/go", None);
+    let want: std::collections::BTreeMap<_, _> = ["/a", "/b"]
+        .iter()
+        .map(|sfx| (key(mark(&c, sfx, "p1")), "minecraft:gold_block".to_string()))
+        .collect();
+    assert_eq!(s.blocks, want);
+}
+
+#[test]
+fn a_mark_chosen_at_runtime_is_an_error() {
+    let src = PORCH.replacen(
+        "pub fn redo() {",
+        "pub fn pick(name: text) { box.at(shell.mark(name)).set(0, 0, 0, \"stone\"); }\n    pub fn redo() {",
+        1,
+    ).replace("pub fn redo() { a.redo(); b.redo(); }", "pub fn redo() { a.redo(); b.redo(); a.pick(\"door\"); }");
+    let errors = build_errors(&src);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("`box.at` takes `shell.mark(name)` with a name known")),
+        "{errors:?}"
+    );
+}

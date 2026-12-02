@@ -1101,6 +1101,11 @@ impl<'a> Compiler<'a> {
                 func: "Box".into(),
                 args: Vec::new(),
             })),
+            // An attachment's shell: only to name a mark in `box.at(...)` (`stmt::box_stmt`).
+            Some(NameRef::BuildShell(_)) => Err(Unsup::new(
+                e.span,
+                "the shell at runtime, other than in `box.at(shell.mark(...))`",
+            )),
             Some(NameRef::ItemComponent(c)) => Ok(RVal::Const(Value::ItemComponent(
                 self.ck.env.comp(*c).name.clone(),
             ))),

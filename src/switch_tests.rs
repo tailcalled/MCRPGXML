@@ -108,7 +108,10 @@ where
 fn assert_attached(plan: &Plan, what: &str) {
     assert_eq!(plan.attached.len(), 3, "{what}: sills, chimney, woodshed");
     for (i, a) in plan.attached.iter().enumerate() {
-        assert!(!a.blocks.is_empty(), "{what}: attachment {i} has no blocks");
+        assert!(
+            !a.bx.blocks.is_empty(),
+            "{what}: attachment {i} has no blocks"
+        );
     }
 }
 

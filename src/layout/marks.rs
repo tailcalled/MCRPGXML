@@ -39,6 +39,7 @@ pub(super) fn split<'t>(
 ) -> (Vec<Item<'t>>, Vec<(String, Item<'t>)>) {
     let mut rest = Vec::with_capacity(items.len());
     let mut at = Vec::new();
+    let attached = attachment_marks(m, &items);
     for item in items {
         let Some(name) = m.placement(&item, "at") else {
             rest.push(item);
@@ -76,6 +77,21 @@ pub(super) fn split<'t>(
                 );
             }
             rest.push(item);
+        } else if let Some((_, owner)) = attached.iter().find(|(n, _)| *n == name) {
+            // A building's attachments are built in the middle of its layout, after its
+            // rooms: their marks exist only once the building is laid out (and nothing here
+            // places a thing in a laid-out building's frame yet).
+            m.warn_once(
+                Diagnostic::warning(
+                    item.inst.span,
+                    format!(
+                        "`at=\"{name}\"` names a mark of the attachment {owner}: things can't be placed at an attachment's marks yet; this is placed as if it had no `at`"
+                    ),
+                )
+                .note("attachments are built during their building's layout, after its rooms are furnished")
+                .note("mark the spot in a `build` prop beside the building instead"),
+            );
+            rest.push(item);
         } else {
             match placeholder {
                 Some(p) => {
@@ -95,6 +111,40 @@ pub(super) fn split<'t>(
         }
     }
     (rest, at)
+}
+
+/// The marks (`box.mark`) of the attachments of the buildings among `items` (and in them)
+/// that no `build` prop there marks too: name and the attachment's path.
+fn attachment_marks(m: &Measurer<'_>, items: &[Item<'_>]) -> Vec<(String, Path)> {
+    fn walk(
+        m: &Measurer<'_>,
+        item: &Item<'_>,
+        built: &mut Vec<String>,
+        out: &mut Vec<(String, Path)>,
+    ) {
+        match &item.thing {
+            Thing::Shell(plan) => {
+                for a in plan.bodies().into_iter().flat_map(|b| &b.attached) {
+                    out.extend(a.bx.marks.keys().map(|n| (n.clone(), a.path.clone())));
+                }
+            }
+            Thing::Built => {
+                if let Some(bx) = m.builds.boxes.get(&item.path) {
+                    built.extend(bx.marks.keys().cloned());
+                }
+            }
+            _ => {}
+        }
+        for k in &item.kids {
+            walk(m, &k.item, built, out);
+        }
+    }
+    let (mut built, mut out) = (Vec::new(), Vec::new());
+    for i in items {
+        walk(m, i, &mut built, &mut out);
+    }
+    out.retain(|(n, _)| !built.contains(n));
+    out
 }
 
 /// The marks of the builds among `kids`, as point spots (for `facing`).

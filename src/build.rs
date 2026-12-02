@@ -144,7 +144,7 @@ pub struct AttachmentBuilder<'a> {
     builder: Builder<'a>,
     checked: &'a Checked,
     initial: &'a Initial,
-    /// Every reactive attachment's variants, by its path (not drawn yet: an error for now).
+    /// Every reactive attachment's variants (of its kept run), by its path.
     variants: BTreeMap<Path, Variants>,
 }
 
@@ -170,7 +170,7 @@ pub struct AttachState {
 impl crate::layout::AttachBuild for AttachmentBuilder<'_> {
     fn run(&mut self, inst: &Instance, shell: &Rc<ShellCx>, dry: bool) -> BuildJob {
         let before = dry.then(|| self.builder.snapshot());
-        let mut job = build_job(
+        let job = build_job(
             &mut self.builder,
             self.checked,
             self.initial,
@@ -180,8 +180,8 @@ impl crate::layout::AttachBuild for AttachmentBuilder<'_> {
         match before {
             Some(b) => self.builder.restore(b),
             None => {
-                if let Some(v) = job.variants.take() {
-                    self.variants.insert(inst.path.clone(), v);
+                if let Some(v) = &job.variants {
+                    self.variants.insert(inst.path.clone(), v.clone());
                 }
             }
         }
@@ -288,9 +288,8 @@ pub struct BuildJob {
 /// ([`run_variants`]). Only a reactive build changes the bags other than by its initial run's
 /// draws (it puts them back after its variants).
 ///
-/// An attachment's variants are computed (claims that differ between them are an error: the
-/// shell plans its windows once), but not drawn yet: an attachment whose look depends on the
-/// state is an error for now.
+/// An attachment's claims must be the same in every variant (an error otherwise: the shell
+/// plans its windows once); its variants become its looks (`plan::Attached::looks`).
 pub fn build_job(
     builder: &mut Builder<'_>,
     checked: &Checked,
@@ -329,23 +328,6 @@ pub fn build_job(
             &mut diags,
         );
         builder.restore(after);
-        // Only a look that differs would be frozen (a property the build doesn't use, like
-        // an area's `gloom`, gives the same box in every state).
-        if shell.is_some() && variants.boxes.iter().any(|v| *v != bx) {
-            let names: Vec<String> = variants.reads.iter().map(Read::to_string).collect();
-            diags.push(
-                Diagnostic::error(
-                    inst.span,
-                    format!(
-                        "`<{}>` looks different when {} changes at runtime, but reactive looks in attachments aren't supported yet",
-                        inst.tag,
-                        names.join(" or ")
-                    ),
-                )
-                .note("an attachment is drawn once, with its building's shell, in the initial state")
-                .note("give it a value that doesn't change at runtime, or put the reactive part in a prop outside the building"),
-            );
-        }
         if shell.is_some() && variants.boxes.iter().any(|v| v.claims != bx.claims) {
             diags.push(
                 Diagnostic::error(

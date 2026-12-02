@@ -11,6 +11,7 @@
 
 use super::Dir;
 use super::brush::RoofShape;
+use crate::expand::interp::BuildBox;
 
 /// A rectangle of cells, inclusive.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -281,14 +282,48 @@ pub struct FloorPlan {
 /// A sign's text: its lines, each styled text.
 pub type SignLines = Vec<Vec<crate::syntax::rich::Rich>>;
 
-/// An attachment's blocks placed at one mark (docs/STRUCTURES.md, "Attachments"), already in
-/// the building's frame. The shell draws them after itself, only where it left nothing.
-#[derive(Clone, PartialEq, Debug, Default)]
+/// One attachment of a building (docs/STRUCTURES.md, "Attachments"): what its `build` made,
+/// already in the building's frame. The shell draws it after itself, only where it left
+/// nothing.
+#[derive(Clone, PartialEq, Debug)]
 pub struct Attached {
-    pub blocks: Vec<((i32, i32, i32), String)>,
-    /// Columns down to the ground: `(x, z)`, top y, block.
-    pub footings: Vec<((i32, i32), i32, String)>,
-    pub signs: Vec<((i32, i32, i32), SignLines)>,
+    /// The attachment's element: its marks, its `Drawn` record and its runtime `box` go by it.
+    pub path: crate::expand::Path,
+    /// Its whole output in the initial state: blocks (with their source spans), footings,
+    /// signs, `box.pave` columns and `box.mark`s (its claims were used before the windows).
+    pub bx: BuildBox,
+    /// The marks it was built against (and the key of `shell.mark`'s pick): runtime code
+    /// naming `box.at(shell.mark(...))` finds the same mark.
+    pub shell: std::rc::Rc<crate::expand::interp::ShellCx>,
+    /// A reactive attachment's every look (docs/SCRIPT.md, "Reactive blocks"): its box in
+    /// each combination of the runtime true/false and enum values it reads, the initial one
+    /// equal to `bx`. `None` when it looks the same in every state.
+    pub looks: Option<crate::build::Variants>,
+}
+
+impl Attached {
+    /// Its blocks (initial look) in the building's frame.
+    pub fn blocks(&self) -> impl Iterator<Item = (&(i32, i32, i32), &String)> {
+        self.bx.blocks.iter().map(|(p, b)| (p, &b.block))
+    }
+
+    /// Every box it has (the initial one and every look), to move or edit them all.
+    pub fn boxes_mut(&mut self) -> impl Iterator<Item = &mut BuildBox> {
+        std::iter::once(&mut self.bx).chain(self.looks.iter_mut().flat_map(|v| &mut v.boxes))
+    }
+
+    /// Every box it has, as [`Attached::boxes_mut`].
+    pub fn boxes(&self) -> impl Iterator<Item = &BuildBox> {
+        std::iter::once(&self.bx).chain(self.looks.iter().flat_map(|v| &v.boxes))
+    }
+
+    /// Its box in look `v` (the initial one for `None` or a look it doesn't have).
+    pub fn look(&self, v: Option<usize>) -> &BuildBox {
+        match (v, &self.looks) {
+            (Some(v), Some(vs)) if v < vs.boxes.len() => &vs.boxes[v],
+            _ => &self.bx,
+        }
+    }
 }
 
 /// The building's plan (or one wing's).
@@ -498,14 +533,11 @@ impl Plan {
             w.z += dz;
         }
         for a in &mut self.attached {
-            for (p, _) in &mut a.blocks {
-                *p = (p.0 + dx, p.1, p.2 + dz);
+            for bx in a.boxes_mut() {
+                bx.shift(dx, dz);
             }
-            for (p, _, _) in &mut a.footings {
-                *p = c(*p);
-            }
-            for (p, _) in &mut a.signs {
-                *p = (p.0 + dx, p.1, p.2 + dz);
+            for mk in &mut std::rc::Rc::make_mut(&mut a.shell).marks {
+                mk.origin = (mk.origin.0 + dx, mk.origin.1, mk.origin.2 + dz);
             }
         }
         for w in &mut self.wings {

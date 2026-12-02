@@ -747,6 +747,8 @@ impl<'g, 'a> Gen<'g, 'a> {
                     }
                 }
                 let recv = match &callee.kind {
+                    // A box (`box`, `box.at(mark)`): `box_stmt` reads it from the source.
+                    ExprKind::Member(..) if name.starts_with("Box.") => None,
                     ExprKind::Member(base, _) => match self.c.lower(&lx!(self), base) {
                         Ok(v) => Some(v),
                         Err(u) => {

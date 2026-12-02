@@ -84,10 +84,10 @@ pub struct BuildBox {
     /// `box.footing`: columns filled from `(x, y, z)` down to the ground at realize, by
     /// `(x, z)`: the top y and the block.
     pub footings: BTreeMap<(i32, i32), (i32, String)>,
-    /// `box.pave`: columns whose ground block is replaced at realize, wherever the ground is
-    /// there (paving follows the ground instead of making a platform). Also in `blocks` at
-    /// y -1, so the build's extent covers them.
-    pub paves: BTreeSet<(i32, i32)>,
+    /// `box.pave`: the blocks (in `blocks`, so the build's extent covers them: y -1 of the box
+    /// they were paved in) that replace the ground's top block in their column at realize,
+    /// wherever the ground is there (paving follows the ground instead of making a platform).
+    pub paves: BTreeSet<BoxPos>,
     /// An attachment's `shell.claim`s: stretches of wall the shell keeps free of windows.
     pub claims: Vec<Claim>,
 }
@@ -181,6 +181,32 @@ impl BuildBox {
                 (hi.0.max(x), hi.1.max(y), hi.2.max(z)),
             )
         }))
+    }
+
+    /// Moves everything in the box by `(dx, dz)` (a building's plan moving in its frame).
+    pub fn shift(&mut self, dx: i32, dz: i32) {
+        let c = |(x, y, z): BoxPos| (x + dx, y, z + dz);
+        self.blocks = std::mem::take(&mut self.blocks)
+            .into_iter()
+            .map(|(p, b)| (c(p), b))
+            .collect();
+        for p in self.marks.values_mut() {
+            *p = c(*p);
+        }
+        self.signs = std::mem::take(&mut self.signs)
+            .into_iter()
+            .map(|(p, s)| (c(p), s))
+            .collect();
+        self.footings = std::mem::take(&mut self.footings)
+            .into_iter()
+            .map(|((x, z), f)| ((x + dx, z + dz), f))
+            .collect();
+        self.paves = std::mem::take(&mut self.paves).into_iter().map(c).collect();
+        for cl in &mut self.claims {
+            for (x, z) in &mut cl.cells {
+                (*x, *z) = (*x + dx, *z + dz);
+            }
+        }
     }
 }
 
@@ -1291,8 +1317,9 @@ impl<'a> Expander<'a> {
                 let Some(block) = arg(2).and_then(|a| self.block_value(run, a)) else {
                     return Flow::Abort;
                 };
-                b.set((ints[0], -1, ints[1]), block);
-                run.out.paves.insert((ints[0], ints[1]));
+                let p = (ints[0], -1, ints[1]);
+                b.set(p, block);
+                run.out.paves.insert(place.pos(p));
             }
             _ => {
                 b.set((ints[0], ints[1], ints[2]), style.glass.clone());

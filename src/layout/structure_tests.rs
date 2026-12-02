@@ -669,7 +669,7 @@ fn no_wall_shows_through_roofs(plan: &Plan, key: &crate::rng::Rng, what: &str) {
     let attached: BTreeSet<(i32, i32)> = bodies
         .iter()
         .flat_map(|body| body.attached.iter())
-        .flat_map(|a| a.blocks.iter().map(|((x, _, z), _)| (*x, *z)))
+        .flat_map(|a| a.blocks().map(|((x, _, z), _)| (*x, *z)))
         .collect();
     // (Vines hang on a tower's face over the roof beside it.)
     let hangs = |bl: &str| bl.contains("vine") || bl.contains("lichen");
@@ -1132,12 +1132,11 @@ fn a_woodshed_is_flush_faces_the_front_and_claims_its_wall() {
             for (_, plan) in shells(l) {
                 let shed = &plan.attached[1];
                 let b = plan.body;
-                let west = shed.blocks.iter().any(|((x, _, _), _)| *x < b.x0);
+                let west = shed.blocks().any(|((x, _, _), _)| *x < b.x0);
                 sides.insert(west);
                 let next_to_wall = if west { b.x0 - 1 } else { b.x1 + 1 };
                 let row: BTreeMap<i32, &str> = shed
-                    .blocks
-                    .iter()
+                    .blocks()
                     .filter(|((x, y, _), _)| *x == next_to_wall && *y == 1)
                     .map(|((_, _, z), bl)| (*z, bl.as_str()))
                     .collect();
@@ -1171,8 +1170,7 @@ fn attachments_stand_at_every_mark() {
         // A sill under every window (odds 1), a chimney, a woodshed: one attachment each.
         assert_eq!(plan.attached.len(), 3);
         let sills = plan.attached[0]
-            .blocks
-            .iter()
+            .blocks()
             .filter(|(_, b)| b.contains("half=top"))
             .count();
         assert!(!plan.windows.is_empty());
@@ -1183,7 +1181,7 @@ fn attachments_stand_at_every_mark() {
             assert!(
                 plan.attached
                     .iter()
-                    .any(|a| a.blocks.iter().any(|(p, _)| *p == at)),
+                    .any(|a| a.blocks().any(|(p, _)| *p == at)),
                 "a sill outside the window at {at:?}"
             );
         }
@@ -1191,8 +1189,7 @@ fn attachments_stand_at_every_mark() {
         let top = roof.values().max().copied().unwrap();
         assert!(
             plan.attached.iter().any(|a| a
-                .blocks
-                .iter()
+                .blocks()
                 .any(|((_, y, _), b)| *y > top && b.contains("cobble"))),
             "a chimney above the roof"
         );
@@ -1207,7 +1204,7 @@ fn attachments_stand_at_every_mark() {
         let (cx, cz) = plan
             .attached
             .iter()
-            .flat_map(|a| a.blocks.iter())
+            .flat_map(|a| a.blocks())
             .find(|((_, y, _), b)| *y > top && b.contains("cobble"))
             .map(|((x, _, z), _)| (*x, *z))
             .unwrap();
@@ -1223,12 +1220,12 @@ fn attachments_stand_at_every_mark() {
             );
         }
         assert!(
-            plan.attached.iter().any(|a| !a.footings.is_empty()),
+            plan.attached.iter().any(|a| !a.bx.footings.is_empty()),
             "a woodshed on footings"
         );
         // Everything inside the footprint.
         for a in &plan.attached {
-            for ((x, _, z), _) in &a.blocks {
+            for ((x, _, z), _) in a.blocks() {
                 assert!((0..plan.size.0).contains(x) && (0..plan.size.1).contains(z));
             }
         }
@@ -1244,11 +1241,14 @@ fn attachments_stand_at_every_mark() {
         let stack = tavern
             .attached
             .iter()
-            .find(|a| a.blocks.iter().any(|((_, y, _), _)| *y > top))
+            .find(|a| a.blocks().any(|((_, y, _), _)| *y > top))
             .expect("a chimney over the ridge");
-        assert!(!stack.footings.is_empty(), "the stack stands on the ground");
-        assert!(stack.blocks.iter().any(|((_, y, _), _)| *y == 0));
-        for ((x, _, z), _) in &stack.blocks {
+        assert!(
+            !stack.bx.footings.is_empty(),
+            "the stack stands on the ground"
+        );
+        assert!(stack.blocks().any(|((_, y, _), _)| *y == 0));
+        for ((x, _, z), _) in stack.blocks() {
             assert!(!tavern.in_body(*x, *z), "the stack is outside the walls");
             if tavern.ridge_x() {
                 assert!(*x < b.x0 || *x > b.x1, "against a gable end");
@@ -1282,7 +1282,7 @@ fn a_balcony_gets_a_door_onto_it() {
         assert!(
             plan.attached
                 .iter()
-                .any(|a| a.blocks.iter().any(|(q, _)| *q == at)),
+                .any(|a| a.blocks().any(|(q, _)| *q == at)),
             "a balcony floor at {at:?}"
         );
         let style = crate::structure::style_of(p.inst, &|v| v.clone());
@@ -1601,12 +1601,10 @@ fn one_attachment(comp: &str, att: &str, state: &str) -> String {
     )
 }
 
-/// An attachment that reads runtime true/false state runs in every look (its variants kept by
-/// its path), but isn't drawn in them yet: an error, not a silently frozen look. One that
-/// only carries the state (an inherited property it doesn't use) looks the same in every
-/// state: fine.
+/// An attachment that reads runtime true/false state runs in every look: its variants are kept
+/// by its path and become its looks in the plan (no error: realize draws them).
 #[test]
-fn a_reactive_attachment_is_measured_in_every_look_but_is_an_error_for_now() {
+fn a_reactive_attachment_is_measured_in_every_look() {
     let (diags, variants) = attach_layout(&one_attachment(
         "component lamp_post(lit: bool = false) -> Prop { fn build(box: Box, shell: Shell) { \
          let b = box.at(shell.mark(\"door\")); \
@@ -1615,13 +1613,7 @@ fn a_reactive_attachment_is_measured_in_every_look_but_is_an_error_for_now() {
         "state burning: bool = false;",
     ));
     let errors = error_messages(&diags);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].contains("`<lamp_post>` looks different when state `burning`")
-            && errors[0].contains("reactive looks in attachments aren't supported yet"),
-        "{}",
-        errors[0]
-    );
+    assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(variants.len(), 1, "{variants:?}");
     let (path, v) = variants.iter().next().unwrap();
     assert!(path.to_string().ends_with("/lamp_post"), "{path}");
@@ -1701,7 +1693,7 @@ fn an_attachment_reads_a_kept_value_at_its_initial_value() {
     let fences = plan
         .attached
         .iter()
-        .flat_map(|a| &a.blocks)
+        .flat_map(|a| a.blocks())
         .filter(|(_, b)| b.starts_with("oak_fence"))
         .count();
     assert_eq!(fences, 2);
@@ -1722,4 +1714,86 @@ fn an_attachment_carrying_unused_state_is_fine() {
     assert!(errors.is_empty(), "{errors:?}");
     // It was measured in both states all the same.
     assert_eq!(variants.values().map(|v| v.boxes.len()).sum::<usize>(), 2);
+}
+
+/// An attachment's whole output reaches the world (attachments step 4): its marks (in the
+/// report, at the block it marked), its `Drawn` record (its top block), its `box.pave` on the
+/// ground's own top block, and markup placed `at=` its mark warns (placed as if without).
+#[test]
+fn an_attachments_marks_paves_and_drawn_record_reach_the_world() {
+    let comp = "component porch() -> Prop { fn build(box: Box, shell: Shell) { \
+         let b = box.at(shell.mark(\"door\")); \
+         b.set(2, 0, 0, \"oak_fence\"); b.set(2, 1, 0, \"lantern\"); \
+         b.pave(2, 0, \"gravel\"); b.mark(\"post\", 2, 0, 0); } }";
+    let src = format!(
+        "{comp}\ncomponent m() {{ <map title=\"t\"><area>\
+         <building><porch/><floor><room door=\"street\"/></floor><roof/></building>\
+         <chest at=\"post\"/></area></map> }}"
+    );
+    let checked = check_with_std(&format!("{STD}{src}"));
+    let c = crate::compile::compile_with(&checked, 1, &FlatGround).expect("builds");
+    let w = &c.world;
+    let at = |p: BlockPos| w.block_state(w.get_block(p)).to_string();
+    let (_, post) = c
+        .report
+        .marks
+        .iter()
+        .find(|(n, _)| n.ends_with("/porch:post"))
+        .unwrap_or_else(|| panic!("the porch's mark: {:?}", c.report.marks));
+    assert!(
+        at(*post).starts_with("minecraft:oak_fence"),
+        "the mark is the fence"
+    );
+    let lantern = post.offset(0, 1, 0);
+    assert!(at(lantern).starts_with("minecraft:lantern"));
+    let drawn = c
+        .report
+        .drawn
+        .iter()
+        .find(|d| d.path.to_string().ends_with("/porch"))
+        .expect("a Drawn record for the porch");
+    assert_eq!(drawn.kind, crate::realize::DrawnKind::Built);
+    assert_eq!(drawn.pos, lantern, "its top block");
+    assert!(drawn.id.ends_with("lantern"));
+    // The pave replaces the ground's top block under the fence (flat ground: y 64).
+    let surface = crate::layout::ground::FLAT_SURFACE_Y;
+    assert_eq!(
+        at(BlockPos::new(post.x, surface, post.z)),
+        "minecraft:gravel"
+    );
+    let warned: Vec<&str> = c
+        .diagnostics
+        .iter()
+        .filter(|d| !d.is_error())
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        warned
+            .iter()
+            .any(|m| m.contains("names a mark of the attachment")),
+        "{warned:?}"
+    );
+}
+
+/// A block an attachment's build places that isn't a real block is an error at the call that
+/// placed it, not at the building.
+#[test]
+fn an_attachments_bad_block_is_reported_where_it_was_placed() {
+    let comp = "component porch() -> Prop { fn build(box: Box, shell: Shell) { \
+         let b = box.at(shell.mark(\"door\")); \
+         b.set(2, 0, 0, \"oak_fence\"); b.set(2, 1, 0, \"lantern[hanging=true\"); } }";
+    let src = format!(
+        "{comp}\ncomponent m() {{ <map title=\"t\"><area>\
+         <building><porch/><floor><room door=\"street\"/></floor><roof/></building>\
+         </area></map> }}"
+    );
+    let checked = check_with_std(&format!("{STD}{src}"));
+    let Err(diags) = crate::compile::compile_with(&checked, 1, &FlatGround) else {
+        panic!("a bad block state is an error");
+    };
+    let errors: Vec<&Diagnostic> = diags.iter().filter(|d| d.is_error()).collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let sp = errors[0].span.expect("a span");
+    let text = &checked.program.sources.get(sp.file).text[sp.start as usize..sp.end as usize];
+    assert!(text.contains("lantern[hanging=true"), "{text:?}");
 }

@@ -300,7 +300,9 @@ out among the parent's children (a sibling: `<hut/><villager at="porch"/>`). The
 footprint is centred on the mark, at the mark's height, after the build is turned, and it faces
 the way the build faces. It may stand inside the build's footprint (the overlap check allows
 it); two things at one mark are an error. In an area, a child at a mark is kept inside the
-area's footprint.
+area's footprint. A building's attachments' marks aren't spots yet (they are built in the
+middle of the building's layout, after its rooms): `at=` a name only an attachment marks is a
+warning, and the element is placed as if it had no `at` (docs/STRUCTURES.md, "Attachments").
 
 **Built-in spots** are offered by the parent's layout itself. They are declared per layout in
 `layout/spots.rs`, which every message about spots reads:
@@ -371,7 +373,9 @@ Layout measures every variant and reserves the largest (user decision):
   footprint is the largest width, depth and height among them. It holds the initial case as
   its children (what the initial world draws) and every other case in `Item::cases`
   (`Placed::cases` once placed). It counts as a loose prop when every case holds only loose props;
-- a reactive `build` takes the union of its variants' boxes (above).
+- a reactive `build` takes the union of its variants' boxes (above);
+- a building's reactive attachment grows the building's footprint and height to hold every look
+  (`Attached::boxes`), and `drop_windows` edits every look.
 
 So the tiny garden's cobweb sits in a 1 × 1 reserved spot, and an `{% if %}` whose `else` is a
 3 × 3 grid reserves 3 × 3 even while it shows one lantern. Other reactive attributes don't
