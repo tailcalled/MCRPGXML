@@ -382,7 +382,7 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
-        let initial = d.initial(&self.initial);
+        let initial = d.initial(self.initial);
         Some(Looks {
             decisions: d,
             conds,
@@ -531,13 +531,13 @@ impl<'a> Compiler<'a> {
         // The re-applied fields the field table declares, in its order (docs/SCRIPT.md, "Fields").
         for f in crate::check::fields::reapplied(crate::check::fields::Owner::Entity) {
             let d = match f.write {
-                crate::check::fields::Write::Slot(_) => slot_decisions(n, f.name, &self.initial),
+                crate::check::fields::Write::Slot(_) => slot_decisions(n, f.name, self.initial),
                 _ => n
                     .attr(f.name)
                     .filter(|a| a.role == Role::Param)
                     .and_then(|a| {
                         let mut d = Decisions::default();
-                        d.value(&a.value, &self.initial).is_ok().then_some(d)
+                        d.value(&a.value, self.initial).is_ok().then_some(d)
                     }),
             };
             if let Some(d) = d
@@ -767,7 +767,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn container_target(&mut self, n: &'a Instance) {
-        let Some(plan) = container_plan(&self.initial, n) else {
+        let Some(plan) = container_plan(self.initial, n) else {
             return;
         };
         let Some((min, _)) = self.tree.own_box(&n.path) else {
@@ -812,7 +812,7 @@ impl<'a> Compiler<'a> {
             return;
         }
         let mut d = Decisions::default();
-        if d.value(&a.value, &self.initial).is_err() || d.is_empty() {
+        if d.value(&a.value, self.initial).is_err() || d.is_empty() {
             return;
         }
         let span = a.span.unwrap_or(n.span);
@@ -1338,7 +1338,7 @@ impl<'a> Compiler<'a> {
     /// and in them): one per combination.
     pub(super) fn drop_looks(&mut self, n: &Instance) -> Option<Looks> {
         let mut d = Decisions::default();
-        d.collect(n, &self.initial, &drop_part, &item_param).ok()?;
+        d.collect(n, self.initial, &drop_part, &item_param).ok()?;
         if !d.numbers.is_empty() {
             // An error already (a drop chooses; it shows no runtime number).
             return None;
@@ -1349,7 +1349,7 @@ impl<'a> Compiler<'a> {
     /// The looks of a pickup's items.
     pub(super) fn pickup_looks(&mut self, n: &Instance) -> Option<Looks> {
         let mut d = Decisions::default();
-        d.collect(n, &self.initial, &|_| true, &item_param).ok()?;
+        d.collect(n, self.initial, &|_| true, &item_param).ok()?;
         if !d.numbers.is_empty() {
             return None;
         }
@@ -1363,7 +1363,7 @@ impl<'a> Compiler<'a> {
         n: &'a Instance,
     ) -> Option<(Looks, Vec<Vec<Option<&'a Instance>>>)> {
         let mut d = Decisions::default();
-        d.collect(n, &self.initial, &|c| !is_entity(c), &|_, _| false)
+        d.collect(n, self.initial, &|c| !is_entity(c), &|_, _| false)
             .ok()?;
         let looks = self.looks(d, n.span, "a `<spawner>`'s slots")?;
         let per_look: Vec<Vec<&'a Instance>> = (0..looks.count)

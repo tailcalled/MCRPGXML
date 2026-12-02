@@ -73,6 +73,10 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
 8. `Initial` built at `expand/places.rs:23`, `compile.rs:543`, `script/mod.rs:466` (harmless; pass one).
    `Initial::new` and `script::Tree` each build ids/refs and `target()`; `Tree` indexes `script_items`,
    `Initial` doesn't, so a script-spawned element's state probably looks up as `None` (false). One index.
+   **Done (2026-12-02):** one `Initial`, built by expansion (`Expansion::initial`) and passed to the sink
+   check, build, layout and `script::compile`; one `reactive::Index` (ids, refs, owners, `target()`) that
+   `script::tree::Tree` borrows. It covers `<inst>/give` and `<inst>/spawn` elements: a spawned
+   `<husk name="Shade {hp}"/>` was a "not yet" error before (`entity_tests::a_spawned_elements_state_starts_as_declared`).
 9. Retry: copies in `script/doors.rs:184-220`, `script/locks.rs:119-200`, `script/sinks.rs:868-931`,
    `1405-1440`, `script/reactive.rs:341-463`; the retry job registered two ways
    (`reactive.rs:611` vs `locks.rs:191`, `doors.rs:211`), working only because of call order in

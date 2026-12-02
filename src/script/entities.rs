@@ -1217,7 +1217,7 @@ impl<'a> Compiler<'a> {
         let fresh = self.names.frame_tag("fresh");
         let mut diags = Vec::new();
         let Some(mut e) = crate::realize::make_entity(
-            &self.initial,
+            self.initial,
             n,
             BlockPos::new(0, 0, 0),
             crate::world::Turn::NONE,

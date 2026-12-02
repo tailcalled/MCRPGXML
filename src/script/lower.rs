@@ -197,7 +197,7 @@ impl<'a> Compiler<'a> {
                 },
                 _ => Err(not()),
             },
-            ExprKind::Id(i) => self.tree.ids.get(&i.name).cloned().ok_or_else(not),
+            ExprKind::Id(i) => self.tree.id(&i.name).ok_or_else(not),
             ExprKind::Member(base, m) => match self.name_ref(lx.file, e) {
                 Some(NameRef::Inner(..)) => {
                     let q = self.elem_of(lx, base)?;
@@ -1527,7 +1527,7 @@ impl<'a> Compiler<'a> {
             if bad {
                 return Ok(None);
             }
-            return crate::items::stack(&self.initial, built)
+            return crate::items::stack(self.initial, built)
                 .map(Some)
                 .ok_or_else(|| Unsup::new(item.span, "giving this"));
         }

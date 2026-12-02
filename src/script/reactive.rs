@@ -665,7 +665,7 @@ impl<'a> Compiler<'a> {
         for (p, e) in entities {
             let mut diags = Vec::new();
             let Some(mut ent) = crate::realize::make_entity(
-                &self.initial,
+                self.initial,
                 e.inst,
                 e.min,
                 e.turn,

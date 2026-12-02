@@ -165,7 +165,7 @@ impl Compiler<'_> {
                 continue;
             }
             let use_id =
-                crate::items::uses_per_instance(n).then(|| crate::items::use_id(&self.initial, n));
+                crate::items::uses_per_instance(n).then(|| crate::items::use_id(self.initial, n));
             if seen.insert((name.clone(), use_id.clone())) {
                 out.push(UsableItem {
                     name: name.clone(),
@@ -256,7 +256,7 @@ impl Compiler<'_> {
                     &adv.to_string(),
                 ),
             );
-            if let Some(stack) = crate::items::stack(&self.initial, inst) {
+            if let Some(stack) = crate::items::stack(self.initial, inst) {
                 let full = cmd::item_argument(&stack);
                 let spent = cmd::spent_predicate(name, use_id.as_deref());
                 for slot in ["weapon.mainhand", "weapon.offhand"] {
@@ -286,7 +286,7 @@ impl Compiler<'_> {
             std::iter::once(*n)
                 .chain(n.script_items.iter().map(|(_, i)| i))
                 .flat_map(|i| i.walk())
-                .any(|i| crate::items::stack(&self.initial, i).is_some_and(|s| s.bound))
+                .any(|i| crate::items::stack(self.initial, i).is_some_and(|s| s.bound))
         })
     }
 

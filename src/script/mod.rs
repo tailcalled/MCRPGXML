@@ -206,6 +206,7 @@ impl Script {
 pub fn compile<'a>(
     checked: &'a Checked,
     root: &'a Instance,
+    initial: &'a crate::reactive::Initial,
     layout: &Layout<'_>,
     switches: &'a crate::switches::Switches<'a>,
     builds: &crate::build::Builds,
@@ -213,7 +214,7 @@ pub fn compile<'a>(
     opts: &crate::compile::Options,
     bags: crate::expand::Bags,
 ) -> Script {
-    let mut c = Compiler::new(checked, root, layout, switches, builds, ns, bags);
+    let mut c = Compiler::new(checked, root, initial, layout, switches, builds, ns, bags);
     c.choices = opts.choices;
     if opts.debug {
         let title = match layout.root.inst.attr("title").map(|a| &a.value) {
@@ -359,7 +360,7 @@ pub struct Compiler<'a> {
     /// `{% if %}`s).
     pub watchers: BTreeMap<Holder, BTreeSet<ResourceId>>,
     /// The initial world (reward stacks are read from it).
-    pub initial: crate::reactive::Initial,
+    pub initial: &'a crate::reactive::Initial,
     /// Checkpoint positions (index + 1 is the `#checkpoint` value).
     pub checkpoints: Vec<[i32; 3]>,
     pub load: Function,
@@ -441,16 +442,18 @@ pub struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         ck: &'a Checked,
         root: &'a Instance,
+        initial: &'a crate::reactive::Initial,
         layout: &Layout<'_>,
         switches: &'a crate::switches::Switches<'a>,
         builds: &crate::build::Builds,
         ns: &str,
         bags: crate::expand::Bags,
     ) -> Compiler<'a> {
-        let mut tree = tree::Tree::new(root, layout);
+        let mut tree = tree::Tree::new(root, &initial.index, layout);
         tree.add_frames(&layout.root, builds);
         for (p, b) in &switches.boxes {
             tree.boxes.entry(p.clone()).or_insert(*b);
@@ -485,7 +488,7 @@ impl<'a> Compiler<'a> {
             watchers: BTreeMap::new(),
             fn_deps: BTreeMap::new(),
             checkpoints: Vec::new(),
-            initial: crate::reactive::Initial::new(root),
+            initial,
             load: Function::new(),
             tick: Function::new(),
             place: Function::new(),

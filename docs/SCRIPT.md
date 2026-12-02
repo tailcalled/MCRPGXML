@@ -828,7 +828,13 @@ checks the world says how it is seen, `ir::Seen`):
 **Initial values.** The initial world shows each reactive value as the state starts: a field
 starts as the field table says (an element's entity is alive with the `health` it is written
 with, nobody is inside anything); a function call has no initial value (its case counts as
-false), and the load function's update puts the right case in place at once.
+false), and the load function's update puts the right case in place at once. Elements scripts
+give or spawn (`player.give(<x/>)`, `spawn_near(at, <x/>)`, built under `<instance>/give` and
+`<instance>/spawn`) start the same way: their state has its declared initial value (so a spawned
+`<husk name="Shade {hp}"/>` shows a whole number, as in the world). One `reactive::Initial`
+(built once, by expansion) serves the sink check, the build and layout stages and the script
+compiler, and its `#id`/`ref` index (`reactive::Index`) is the one `script::tree::Tree` resolves
+names with.
 
 **Cost.** Nothing new per tick: no new tick or poll function. A watched `health` adds one score
 comparison per poll of that entity (and the element to the health poll if nothing watched it

@@ -19,10 +19,9 @@ use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
 
 /// Errors for every runtime value under `root` written where it can't follow the state.
-pub fn check(root: &Instance) -> Vec<Diagnostic> {
-    let init = Initial::new(root);
+pub fn check(root: &Instance, init: &Initial) -> Vec<Diagnostic> {
     let mut w = Walk {
-        init: &init,
+        init,
         out: Vec::new(),
     };
     w.node(root, Ctx::World, "map", None);
