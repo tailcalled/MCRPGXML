@@ -1224,7 +1224,10 @@ impl<'a> Compiler<'a> {
         r
     }
 
-    /// Whether the element at `p` is a `t` (`s is step`): its component, or its kind.
+    /// Whether the element at `p` is a `t` (`s is step`, `x is Region`): its component, or
+    /// its kind or a subkind of it. A component's kind is its root's (a group-rooted one's
+    /// the union of what its group holds, every alternative of which must be a `t`); one
+    /// rooted in a placeholder is no kind in particular, only an `Element`.
     pub fn is_a(&self, p: &Path, t: Option<&Ty>) -> bool {
         let Some(Ty::Elem(et)) = t else {
             return false;
@@ -1244,7 +1247,8 @@ impl<'a> Compiler<'a> {
             Some(Kind::Native(n)) => env.native_comp(n).map(|c| env.comp(c).kind.clone()),
             _ => None,
         };
-        matches!(kind, Some(Ty::Elem(k)) if k.kind == et.kind)
+        let want = Ty::kind(et.kind);
+        matches!(kind, Some(k) if !k.is_lenient() && env.fits(&k, &want))
     }
 
     fn lower_call(

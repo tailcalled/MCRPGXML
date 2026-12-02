@@ -23,12 +23,34 @@ where this file and the design disagree, the design wins and this file lists the
   fits the slot (block = `Prop`, item = `Item`, entity = `Entity`). `item:`/`block:`/`entity:`
   force a registry. A component's declared kind (`-> Item`, `-> Prop`) is its root's expected
   type, so it decides too. Several registries fitting and nothing deciding (a component root
-  without `-> Kind`) is an error suggesting the prefixed forms; attributes never decide. `<group>` is transparent: its children are
-  checked against what the group's parent expects. Landforms (native elements of kind
-  `Landform`: `<sea_stack>`, `<marsh>`..., docs/TERRAIN.md) are transparent for kinds only: a
-  landform (and a component whose root is one, like `hill`) goes wherever what it holds may go,
-  while its own params and children (`[Area | Site | Building | Prop | Entity]`) are checked as
-  usual.
+  without `-> Kind`) is an error suggesting the prefixed forms; attributes never decide.
+- **Kinds** (user, 2026-12-02): the prelude declares the element kinds; a kind may name **one
+  parent kind** declared before it (`native kind Area: Region;`, `native kind Landform:
+  Region;`), and fits wherever it or an ancestor is expected (`KindTree`, a bit set of
+  ancestors per kind, so `fits` and `join` stay cheap). Every kind fits `Element`. An unknown
+  parent, one declared later (which also rules out cycles) or the kind itself is an error.
+  Member lookup walks the ancestors (`Area`, then `Region`, then `Element`); "allowed here"
+  notes name a kind's subkinds ("`Region` (`Area`, `Landform`)"). `-> Kind` may name an
+  ancestor of the root's kind (`-> Region` over a `<hill>`). `Env::is_kind(t, name)` is the
+  one subkind-aware "is `t` of kind `name`" test (every alternative of a union must be).
+- **Landforms** (native elements of kind `Landform`: `<hill>`, `<sea_stack>`, `<marsh>`...,
+  docs/TERRAIN.md) are regions: a landform, and a component whose root is one, is a
+  `Landform` whatever it holds, and goes where a `Region` may: the map (`[Region | Turn]`), an
+  area and another landform (`[Region | Building | Prop | Entity]`). So a `<hill>` in a room
+  is an error. The prelude is the one list of landforms; `terrain::features::NATIVES` maps
+  each to its shape, and a test keeps the two in step.
+- **`<group>`** is transparent: its children are checked against what the group's parent
+  expects, one by one. Its **type is the union of its children's types**
+  (`Checker::group_type`), the same whether it spills into its parent or lays out a box:
+  through `{% if %}`, `{% for %}`, `{% pick %}` and nested groups; a `{name}` child naming a
+  param of the component (`{children}`) adds that param's element types; any other expression
+  child is unknown (`Unknown`, which fits anywhere); text adds nothing. A group-rooted
+  component (`square` in std: `Prop | Entity`; the lamplighter's `hall`: `Area | Prop |
+  Entity`) has that union (kinds only) as its kind, so it goes only where all of it may; its
+  element type is the union with `comp` set on every alternative, which keeps its `pub fn`s
+  reachable (shown `(Area | Prop | Entity) (<hall>)`). **An empty group holds nothing**: its
+  type is the union of no types (`Ty::nothing()`, shown "nothing (an empty group)"), which
+  fits anywhere; a component rooted in one needs no `-> Kind`.
 - **Content model**: children go to `children` or to the param named by `slot=`, and must fit
   its type; text children only where `children: text`; required params must be given (as an
   attribute or a slot child); a component's kind is its root's kind, or `-> Kind`. A slot is
@@ -45,7 +67,8 @@ where this file and the design disagree, the design wins and this file lists the
   `{% pick %}` branches are checked like the children around them.
 - **Records** (`<record>`, kind `Record`, LANGUAGE.md §5): a record, or a component whose root
   is one, fits any slot that holds elements (it takes no space), in markup only (not as a
-  value), **except a slot that names record types**: `children: [step | reward]` takes only
+  value; for a union, alternative by alternative: a group of a prop and a record goes where a
+  prop does), **except a slot that names record types**: `children: [step | reward]` takes only
   those (any other child is the usual "can't go here" error at its tag, "allowed here: the
   records `<step>`, `<reward>`"). A record type is a **type**: its name in a type
   (`[step]`, `task?`) is `Elem { kind: Record, comp: Some(step) }`, shown as `step`. Record
@@ -72,12 +95,23 @@ where this file and the design disagree, the design wins and this file lists the
   component's public members and the refs written inside.
 - **`x is T`**: `x` must be an element (or a union of element types), `T` a record type, a
   component (`x is lamppost`, `x is lib.lamppost`: `check::expr::component_type`, the
-  component's kind with `comp` set; only here is a component name a type) or an element kind
-  that `x` may be (else "`x` is a `[...]`, so it is never a `T`"); the result is a
-  `bool`. Like `x != none` narrows optionals, `x is T` narrows `x` (a local or param) to `T`
-  in the `then` branch of an `if`, inside a markup `{% if x is T %}`, and on the right of `&&`
-  (`Scope::types`, alongside the presence facts), so `s is step && s.ready` finds `ready` on
-  `step`.
+  component's kind with `comp` set; only here is a component name a type) or an element kind.
+  The test is valid when the two types **overlap, either way round** (a `Region` may be an
+  `Area`; else "`x` is a `[...]`, so it is never a `T`"), and a warning when it is always true
+  (`x` is a `lamp`, so always a `Prop`); the result is a `bool`. Like `x != none` narrows
+  optionals, `x is T` narrows `x` (a local or param) in the `then` branch of an `if`, inside a
+  markup `{% if x is T %}`, and on the right of `&&` (`Scope::types`, alongside the presence
+  facts), so `s is step && s.ready` finds `ready` on `step`. It narrows to the **narrower**
+  type (`FileTables::narrowed`): each alternative of `x`'s type that is a `T`, or `T` where it
+  is the narrower (a `Region` becomes an `Area` after `is Area`; an `Entity` stays an `Entity`
+  after `is Element`). At run time (`script::lower`'s `is_a`) a kind test accepts subkinds,
+  and a group-rooted component is what its group holds (every alternative must be a `T`); a
+  component rooted in a placeholder is only an `Element`.
+- **`join`** (the type of `if`/`else` branches, `|` alternatives, list items): one component's
+  elements keep the component (`if c { #a } else { #b }` over two lighthouses keeps their
+  `pub fn`s); elements of different components of one kind give the kind; different kinds give
+  their union (`Prop | Entity`), or the wider one when one fits the other (`Area` and `Region`
+  give `Region`). A union of element types has the members of their common ancestors.
 - **Another element's params and tag** (late placement stage 2; docs/EXPANSION.md,
   "Compile-time reads of elements"): on an element typed as a user component (after `x is T`,
   or a slot of that component), `x.param` is the param, typed as declared
@@ -247,7 +281,12 @@ where this file and the design disagree, the design wins and this file lists the
   `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`, `join(first: bool)` (an `on join`
   member: the player joins, the first time or again); the others none. An `on hurt` member
   takes an element param, then the same values. A mismatch says what the event sends
-  ("then any of `death`'s values from the start, in order: (by: Entity?)").
+  ("then any of `death`'s values from the start, in order: (by: Entity?)"). A member's element
+  param must fit **every element the event can come from** (`Checker::builtin_firers`): each
+  element of the component's markup with an `on:talk` binding (where the event fires before
+  it bubbles out), each `<pickup>` for `pickup`, and what placed components pass on with
+  `bubble talk;` (`on talk(p: Prop)` over a `<zombie on:talk={f}/>` is an error: "the element
+  that fired it (here a `Entity`)"). When nothing can fire it, any element type is accepted.
 - **`share`** is a param of the container (user, 2026-11-30): `<drop share=...>` (required, no
   default), `<pickup share=...>` (`each` by default) and std's `<reward share=...>` (required);
   a missing one is the ordinary missing-param error. `share` written on an item is an error

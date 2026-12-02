@@ -9,8 +9,8 @@
 //! entities over items, silently: nothing better is known yet.
 //!
 //! Children go to the `children` param, or to the param named by `slot=`, and must fit its
-//! type. `<group>` is transparent: its children are checked against what its
-//! parent expects, and it takes that type itself.
+//! type. `<group>` is transparent: its children are checked against what its parent expects,
+//! and its type is the union of its children's types ([`Checker::group_type`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,14 +79,15 @@ pub(super) fn native_layouts(tag: &str) -> Option<(&'static [&'static str], &'st
             &[],
             "its children aren't arranged by a layout; wrap them in a `<group layout=\"...\">`",
         ),
-        "hill" | "mountain" | "sea_stack" | "lake" | "marsh" | "shore" | "ridge" | "river"
-        | "shallows" => (
-            &[],
-            "a landform's children are packed on its top; wrap them in a `<group layout=\"...\">` to arrange them",
-        ),
         _ => return None,
     })
 }
+
+/// The layouts of a landform (a native of kind `Landform`, [`Checker::is_landform`]): none.
+const LANDFORM_LAYOUTS: (&[&str], &str) = (
+    &[],
+    "a landform's children are packed on its top; wrap them in a `<group layout=\"...\">` to arrange them",
+);
 
 /// Layouts only their own elements implement: `layout="building"` on a `<group>` (or a
 /// component) would be ignored, so it is an error naming where it belongs.
@@ -155,13 +156,15 @@ impl<'a> Checker<'a> {
         }
         let k = match self.resolve_tag(file, &root.name, None, false, Some(root)) {
             TagTarget::Component(d) => self.kind_of(d, visiting),
-            TagTarget::Native(n) => {
-                if self.is_transparent(n) || self.is_landform(n) {
-                    Ty::Unknown
-                } else {
-                    self.env.comp(n).kind.clone()
+            // A group-rooted component (`square`) is whatever its group holds, without the
+            // children's own components (it is an element of this one).
+            TagTarget::Native(n) if self.is_transparent(n) => {
+                match self.group_type(c, file, root, &Ty::Unknown, visiting) {
+                    Some(t) => strip_elements(&t),
+                    None => Ty::nothing(),
                 }
             }
+            TagTarget::Native(n) => self.env.comp(n).kind.clone(),
             TagTarget::Vanilla { registry, .. } => self.env.kind_named(registry_kind(registry).1),
             TagTarget::Placeholder(_) | TagTarget::Error => Ty::Unknown,
         };
@@ -174,17 +177,101 @@ impl<'a> Checker<'a> {
         comp.origin == Origin::Native && comp.name == "group"
     }
 
-    /// A native terrain feature (kind `Landform`): it takes the kind of what it holds, so
-    /// `<pillar><lighthouse/></pillar>` goes wherever a lighthouse may, and a component whose
-    /// root is a landform (`hill`, `marsh`) goes wherever its contents may. Its own params and
-    /// children are checked as usual.
+    /// A native terrain feature (`<hill>`, `<marsh>`): a native element of kind `Landform`.
+    /// The one list of them is the prelude's; `terrain::features::NATIVES` maps each to its
+    /// shape (a test keeps the two in step).
     pub(super) fn is_landform(&self, c: CompId) -> bool {
         let comp = self.env.comp(c);
-        comp.origin == Origin::Native
-            && match (self.env.kind_id("Landform"), &comp.kind) {
-                (Some(k), Ty::Elem(e)) => e.kind == k,
-                _ => false,
+        comp.origin == Origin::Native && self.env.is_kind(&comp.kind, "Landform")
+    }
+
+    /// The type of a `<group>`: the union of its children's types (through `{% for %}`,
+    /// `{% if %}` and `{% pick %}`, and nested groups), the same whether it spills into its
+    /// parent or lays out a box. `expected`: what the group's parent expects of its children
+    /// (it decides between registries, as when the children are resolved). A `{name}` child
+    /// naming a param of `owner` (`{children}`) holds that param's elements; another
+    /// expression child is unknown (`Unknown`, which fits anywhere), and text adds nothing.
+    /// `None`: no children at all.
+    pub(super) fn group_type(
+        &mut self,
+        owner: CompId,
+        file: FileId,
+        el: &ast::Element,
+        expected: &Ty,
+        visiting: &mut BTreeSet<CompId>,
+    ) -> Option<Ty> {
+        let mut types: Vec<Ty> = Vec::new();
+        let mut nodes: Vec<&ast::Node> = el.children.iter().rev().collect();
+        while let Some(n) = nodes.pop() {
+            match n {
+                Node::Element(e) if super::text::is_text_element(e) => {}
+                Node::Element(e) => {
+                    if let Some(t) = self.child_type(owner, file, e, expected, visiting) {
+                        types.push(t);
+                    }
+                }
+                Node::For(f) => nodes.extend(f.body.iter().rev()),
+                Node::If(i) => {
+                    let mut all: Vec<&ast::Node> = Vec::new();
+                    for (_, b) in &i.branches {
+                        all.extend(b);
+                    }
+                    all.extend(i.else_body.iter().flatten());
+                    nodes.extend(all.into_iter().rev());
+                }
+                Node::Pick(p) => {
+                    let all: Vec<&ast::Node> = p.branches.iter().flat_map(|b| &b.body).collect();
+                    nodes.extend(all.into_iter().rev());
+                }
+                Node::Expr(x) => match &x.kind {
+                    ast::ExprKind::Name(id) => {
+                        if let Some(p) = self.env.comp(owner).param(&id.name) {
+                            let t = p.ty.slot_elem();
+                            if t.is_lenient()
+                                || t.alternatives().iter().any(|a| matches!(a, Ty::Elem(_)))
+                            {
+                                types.push(t);
+                            }
+                        } else {
+                            types.push(Ty::Unknown);
+                        }
+                    }
+                    ast::ExprKind::Element(e) => {
+                        if let Some(t) = self.child_type(owner, file, e, expected, visiting) {
+                            types.push(t);
+                        }
+                    }
+                    _ => types.push(Ty::Unknown),
+                },
+                Node::Text(_) => {}
             }
+        }
+        self.env.kind_tree.union_of(&types)
+    }
+
+    /// The type of one element inside a group, for [`Self::group_type`] (`None`: an empty
+    /// nested group).
+    fn child_type(
+        &mut self,
+        owner: CompId,
+        file: FileId,
+        e: &ast::Element,
+        expected: &Ty,
+        visiting: &mut BTreeSet<CompId>,
+    ) -> Option<Ty> {
+        let target = self.resolve_tag(file, &e.name, Some(expected), false, Some(e));
+        Some(match target {
+            TagTarget::Component(d) => with_comp(&self.kind_of(d, visiting), d),
+            TagTarget::Native(n) if self.is_transparent(n) => {
+                return self.group_type(owner, file, e, expected, visiting);
+            }
+            TagTarget::Native(n) => with_comp(&self.env.comp(n).kind, n),
+            TagTarget::Vanilla { registry, sig, .. } => {
+                with_comp(&self.env.kind_named(registry_kind(registry).1), sig)
+            }
+            TagTarget::Placeholder(_) => Ty::Unknown,
+            TagTarget::Error => Ty::Error,
+        })
     }
 
     // ===================== tag resolution =====================
@@ -303,7 +390,7 @@ impl<'a> Checker<'a> {
                 Some(e) => present
                     .iter()
                     .copied()
-                    .filter(|r| fits(&self.env.kind_named(registry_kind(*r).1), e))
+                    .filter(|r| self.env.fits(&self.env.kind_named(registry_kind(*r).1), e))
                     .collect(),
             };
             let chosen = match (expected, fitting.len()) {
@@ -457,24 +544,19 @@ impl<'a> Checker<'a> {
             .collect()
     }
 
-    /// The type an element with this target has. Transparent elements take `expected`.
-    fn target_type(&self, t: &TagTarget, expected: Option<&Ty>, el: ElementRef) -> Ty {
-        let elem = |k: &Ty, comp: Option<CompId>| match k {
-            Ty::Elem(e) => Ty::Elem(ElemTy {
+    /// The type an element with this target has. A `<group>`'s is its children's
+    /// ([`Self::group_type`]); this gives `Unknown` for it until they are resolved.
+    fn target_type(&self, t: &TagTarget, el: ElementRef) -> Ty {
+        let elem = |k: &Ty, comp: Option<CompId>| {
+            map_elements(k, |e| ElemTy {
                 kind: e.kind,
                 comp,
                 el: Some(el),
-            }),
-            other => other.clone(),
+            })
         };
         match t {
             TagTarget::Component(c) => elem(&self.env.comp(*c).kind, Some(*c)),
-            TagTarget::Native(n) if self.is_transparent(*n) || self.is_landform(*n) => {
-                match expected {
-                    Some(e) => e.slot_elem(),
-                    None => Ty::Unknown,
-                }
-            }
+            TagTarget::Native(n) if self.is_transparent(*n) => Ty::Unknown,
             TagTarget::Native(n) => elem(&self.env.comp(*n).kind, Some(*n)),
             TagTarget::Vanilla { registry, sig, .. } => {
                 elem(&self.env.kind_named(registry_kind(*registry).1), Some(*sig))
@@ -619,7 +701,8 @@ impl<'a> Checker<'a> {
         let r = ElementRef { file, node: el.id };
         self.elements.insert(r, el);
         let target = self.resolve_tag(file, &el.name, expected, true, Some(el));
-        let ty = self.target_type(&target, expected, r);
+        let group = matches!(target, TagTarget::Native(n) if self.is_transparent(n));
+        let mut ty = self.target_type(&target, r);
         self.tab(file).elements.insert(
             el.id,
             ElementInfo {
@@ -636,10 +719,14 @@ impl<'a> Checker<'a> {
                 matches!(t.slot_elem(), Ty::Elem(x) if x.comp.is_some() && self.is_record_kind(&Ty::Elem(x.clone())))
             })
         });
-        let anywhere = !value && !typed && self.is_record_kind(&ty) && e_holds_elements(expected);
+        let anywhere = !value && !typed && e_holds_elements(expected);
+        // A group's children are checked one by one against what its parent expects.
         if let Some(e) = expected
-            && !fits(&ty, e)
-            && !anywhere
+            && !group
+            && !ty
+                .alternatives()
+                .iter()
+                .all(|t| self.env.fits(t, e) || (anywhere && self.is_record_kind(t)))
         {
             let found = self.describe_element(el, &target, &ty);
             let mut d = Diagnostic::error(
@@ -744,6 +831,20 @@ impl<'a> Checker<'a> {
         for child in &el.children {
             self.resolve_node(owner, file, child, None, Some(&parent), value_ctx);
         }
+        // A group is the union of its children (an empty one holds nothing).
+        if group {
+            let exp = expected.cloned().unwrap_or(Ty::Unknown);
+            ty = match self.group_type(owner, file, el, &exp, &mut BTreeSet::new()) {
+                Some(t) => map_elements(&t, |e| ElemTy {
+                    el: None,
+                    ..e.clone()
+                }),
+                None => Ty::nothing(),
+            };
+            if let Some(info) = self.tab(file).elements.get_mut(&el.id) {
+                info.ty = ty.clone();
+            }
+        }
         // Element values in markup attributes (`post={<lamppost id="x"/>}`): declare their ids
         // now (see `declare_value_ids`).
         if value_ctx.is_none() {
@@ -843,6 +944,8 @@ impl<'a> Checker<'a> {
                 Ty::Elem(x) if x.comp.is_some() && self.is_record_kind(a) => {
                     (&mut records, format!("`<{}>`", self.env.show(a)))
                 }
+                // A kind with subkinds names them: "`Region` (`Area`, `Landform`)".
+                Ty::Elem(x) if x.comp.is_none() => (&mut kinds, self.env.show_kind_family(x.kind)),
                 Ty::Elem(_) => (&mut kinds, format!("`{}`", self.env.show(a))),
                 Ty::Text => (&mut other, "quoted text".to_string()),
                 t => (&mut other, format!("`{}`", self.env.show(t))),
@@ -983,7 +1086,7 @@ impl<'a> Checker<'a> {
             );
             return;
         };
-        let ok = fits(t, &ch.ty) || fits(t, &ch.ty.slot_elem());
+        let ok = self.env.fits(t, &ch.ty) || self.env.fits(t, &ch.ty.slot_elem());
         if !ok {
             self.error(
                 Diagnostic::error(
@@ -1534,7 +1637,9 @@ impl<'a> Checker<'a> {
                     && let Some(v) = plain_attr(a)
                 {
                     let tag = self.env.comp(*n).name.clone();
-                    if let Some((allowed, why)) = native_layouts(&tag)
+                    let layouts = native_layouts(&tag)
+                        .or_else(|| self.is_landform(*n).then_some(LANDFORM_LAYOUTS));
+                    if let Some((allowed, why)) = layouts
                         && !allowed.contains(&v.as_str())
                     {
                         let list = allowed
@@ -1602,7 +1707,7 @@ impl<'a> Checker<'a> {
             // are its mobs, one each.
             if name == "count"
                 && comp.origin != Origin::User
-                && matches!(&comp.kind, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Entity"))
+                && self.env.is_kind(&comp.kind, "Entity")
             {
                 self.error(
                     Diagnostic::error(
@@ -1730,12 +1835,12 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn is_item_kind(&self, t: &Ty) -> bool {
-        matches!(t, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Item"))
+        self.env.is_kind(t, "Item")
     }
 
     /// A record (`<record>`, or a component rooted in one): accepted anywhere in markup.
     pub(super) fn is_record_kind(&self, t: &Ty) -> bool {
-        matches!(t, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Record"))
+        self.env.is_kind(t, "Record")
     }
 
     /// Checks an attribute's value against `expected`: a string adapts like a string literal,
@@ -1750,7 +1855,7 @@ impl<'a> Checker<'a> {
                 self.check_expr(sc, e, Some(expected));
             }
             AttrValue::Flag => {
-                if !fits(&Ty::Bool, expected) {
+                if !self.env.fits(&Ty::Bool, expected) {
                     self.error(
                         Diagnostic::error(
                             a.span,
@@ -1856,6 +1961,50 @@ impl ParentSlots {
             Some(p) => Some(p.ty.slot_elem()),
             None => Some(Ty::Unknown), // reported by check_element
         }
+    }
+}
+
+/// `t` (an element type or a union of them) with each element type mapped by `f`.
+pub(super) fn map_elements(t: &Ty, f: impl Fn(&ElemTy) -> ElemTy + Copy) -> Ty {
+    match t {
+        Ty::Elem(e) => Ty::Elem(f(e)),
+        Ty::Union(ts) => Ty::Union(ts.iter().map(|t| map_elements(t, f)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// An element type (or union) as the element of component `c`.
+fn with_comp(t: &Ty, c: CompId) -> Ty {
+    map_elements(t, |e| ElemTy {
+        kind: e.kind,
+        comp: Some(c),
+        el: None,
+    })
+}
+
+/// Just the kinds of an element type (or union): no component, no element. Alternatives
+/// that become the same kind are kept once.
+fn strip_elements(t: &Ty) -> Ty {
+    let plain = map_elements(t, |e| ElemTy {
+        kind: e.kind,
+        comp: None,
+        el: None,
+    });
+    match &plain {
+        Ty::Union(ts) => {
+            let mut v: Vec<Ty> = Vec::new();
+            for t in ts {
+                if !v.contains(t) {
+                    v.push(t.clone());
+                }
+            }
+            if v.len() == 1 {
+                v.pop().expect("one")
+            } else {
+                Ty::Union(v)
+            }
+        }
+        _ => plain,
     }
 }
 

@@ -5,11 +5,15 @@
 // placeholder (a warning, accepting anything) until the standard library defines it.
 
 // ===================== Element kinds =====================
-// Every kind fits `Element`. A component's kind is its root element's kind.
+// Every kind fits `Element`. A component's kind is its root element's kind (a `<group>`'s is
+// the union of its children's). A kind may name one parent kind, declared before it: it fits
+// wherever the parent is expected.
 native kind Element;
 native kind Map;
-native kind Area;
-native kind Site;
+// A piece of land: an area, or a landform (which may hold an area). The map and areas hold
+// regions.
+native kind Region;
+native kind Area: Region;
 native kind Building;
 native kind Floor;
 native kind Room;
@@ -24,9 +28,9 @@ native kind Page;
 // is a `<record>` defines a record type named after itself (`quest.all`, `children: [step]`).
 // std/quests.rml's `<quest>`, `<step>` and `<reward>` are records.
 native kind Record;
-// A terrain feature. It takes the kind of what it holds: `<pillar><lighthouse/></pillar>`
-// goes wherever the lighthouse may (the checker treats it as transparent for kinds).
-native kind Landform;
+// A terrain feature (`<hill>`, `<marsh>`): a region. It goes where a `Region` may (in the map
+// and in areas), whatever it holds; a component rooted in one is a `Landform` too.
+native kind Landform: Region;
 // A bend in a route (`<turn>`): between the areas of a map, or between the things along an
 // area's road. It takes no space of its own.
 native kind Turn;
@@ -122,11 +126,11 @@ inherit property palette.path: Block = "dirt_path";
 // ===================== Native elements =====================
 // `difficulty`: the world's (level.dat) and the server's (server.properties).
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
-                     children: [Area | Turn] = []) -> Map;
+                     children: [Region | Turn] = []) -> Map;
 // `underground`: the road runs through a tunnel inside a mountain, and what stands along it
 // gets carved space (docs/TERRAIN.md, "Underground").
 native component area(walls: Enclosure = Enclosure.open, underground: bool = false,
-                      children: [Area | Site | Building | Prop | Entity | Turn] = []) -> Area;
+                      children: [Region | Building | Prop | Entity | Turn] = []) -> Area;
 // The route turns here: everything after it heads the new way (docs/LAYOUT.md, "Turns").
 // `dir` and `angle` (degrees, any angle: the road runs diagonally, buildings beside it stay on
 // the block grid); or `align`, which turns until the road lines up with the block grid (to
@@ -167,8 +171,9 @@ native component roof(kind: Roof = Roof.gable, overhang: int = 1,
 // A building standing on posts `height` blocks above the highest ground under it (wet or
 // rough ground); a ladder from the door down.
 native component stilts(height: int = 3, children: [Building]) -> Building;
-// <group> is transparent: its children are checked against what the parent
-// expects, and it takes the parent's kind. (Handled by the checker; this gives the params.)
+// <group> is transparent: its children are checked against what its parent expects, and its
+// type is the union of its children's types (an empty group holds nothing, so it fits
+// anywhere). (Handled by the checker; this gives the params.)
 // `size` with `layout="room"`: a fixed space (a cart's bed); what doesn't fit is an error.
 native component group(size: Size? = none, children: [Element] = []) -> Element;
 // One story of a building, split into its rooms; `below`: a cellar, under the ground floor
@@ -208,22 +213,22 @@ native component page(children: text) -> Page;
 //     <marsh><area>...</area></marsh>            a whole area of marsh, pools and reeds
 //     <shore sea="right"><area>...</area></shore> an area along the coast, the sea on its right
 // A broad, rounded hill whose top is `rise` blocks above the ordinary land.
-native component hill(rise: int = 10, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component hill(rise: int = 10, size: Size? = none, children: [Region | Building | Prop | Entity] = []) -> Landform;
 // A mountain: a summit `height` blocks above the sea, with long steep slopes.
-native component mountain(height: int = 40, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component mountain(height: int = 40, size: Size? = none, children: [Region | Building | Prop | Entity] = []) -> Landform;
 // A sea stack: a broken rock column standing out in the water, `height` above the sea. By
 // the sea, water separates it from the road and a bridge (palette.floor, palette.post)
 // crosses to it.
-native component sea_stack(height: int = 20, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component sea_stack(height: int = 20, size: Size? = none, children: [Region | Building | Prop | Entity] = []) -> Landform;
 // A lake beside the road, its water two blocks below the road (`water={false}`: a dry dell).
 native component lake(depth: int = 3, water: bool = true, size: Size? = none,
-                      children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+                      children: [Region | Building | Prop | Entity] = []) -> Landform;
 // Marsh: low wet ground at the water's `level` above the sea, full of pools. Around an area
 // (or childless) it fills the area.
-native component marsh(level: int = 1, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component marsh(level: int = 1, children: [Region | Building | Prop | Entity] = []) -> Landform;
 // A coast: the sea on one side of the road (`sea`), behind a wavering shoreline. Childless:
 // along the area.
-native component shore(sea: Side = Side.right, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component shore(sea: Side = Side.right, children: [Region | Building | Prop | Entity] = []) -> Landform;
 // A long crest on one side of its area (`toward`), beyond its lanes.
 native component ridge(height: int = 30, toward: Side = Side.left) -> Landform;
 // A river across the road: it winds down a valley from the scenery on one side to the other,
@@ -233,7 +238,7 @@ native component river(width: int = 5, depth: int = 2) -> Landform;
 // Written on the road (`side="center"`, its children along it), the road crosses on what it
 // holds: a causeway (`std/landforms.rml`).
 native component shallows(depth: int = 1, size: Size? = none,
-                          children: [Site | Building | Prop | Entity] = []) -> Landform;
+                          children: [Region | Building | Prop | Entity] = []) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 // An item's `count` is its stack size; its `chance` (below 1) makes it there only sometimes,

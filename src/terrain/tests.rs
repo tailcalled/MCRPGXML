@@ -2676,7 +2676,7 @@ fn a_village_stands_on_the_ground_building_by_building() {
     // A cluster (as the standard `<village>` is) is split into its pieces for grounding: each finds
     // its own level, so the land under a village isn't levelled into one flat table.
     let src = r#"
-component village(children: [Area | Site | Building | Prop | Entity] = []) {
+component village(children: [Area | Building | Prop | Entity] = []) {
     <area layout="cluster">{children}</area>
 }
 component tmap() {

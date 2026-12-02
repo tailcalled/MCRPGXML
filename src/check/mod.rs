@@ -40,6 +40,8 @@ pub mod types;
 mod unread;
 
 #[cfg(test)]
+mod kind_tests;
+#[cfg(test)]
 mod layout_table_tests;
 #[cfg(test)]
 mod source_tests;
@@ -232,6 +234,9 @@ pub struct FileTables {
     pub handlers: BTreeMap<NodeId, Handler>,
     /// Resolved type annotations (`ast::Type` ids).
     pub types: BTreeMap<NodeId, Ty>,
+    /// What `x is T` (by the `is` expression's id) narrows `x` to where it holds: the
+    /// alternatives of `x`'s type that are `T`s, or `T` where it is the narrower.
+    pub narrowed: BTreeMap<NodeId, Ty>,
     /// Member accesses and calls that may not run because something before them is none
     /// (docs/CHECKER.md, "Optional values"): a member of an `x?` (`by?.effect(...)`), a read
     /// of an optional (`by.health`), a call with an `x?` argument (`heal(by?, 4)`), and every

@@ -83,7 +83,7 @@ component underdelve() {
     // The hall's water runs out (the third valve; a debug build can call it directly).
     pub fn drain() {
         if drained { return; }
-        great_hall.shake(3s);
+        // great_hall.shake(3s);  (no `shake` API yet: a member of a component is checked)
         sound(great_hall, "block.water.ambient", volume: 2.0);
         wait 3s;
         drained = true;     // reactive: the hall's water is swapped out for the drained version

@@ -89,7 +89,7 @@ the type out when it is obvious from the value (as in Rust).
 | Minecraft ids: `Block`, `ItemType`, `EntityType`, `Sound`, `Particle` | String literals checked against the 26.3 registries: `"soul_lantern"`, `"lantern[hanging=true]"`. An `ItemType` is written as a bare name instead, the same for vanilla items and item components: `p.count(emerald)`, `player.holds(oswins_lantern)`. |
 | enums | `enum Ending { beacon, bell }`; written `Ending.bell`, or as a string literal `"bell"` where the type is known |
 | `[T]`, `T?`, `A \| B` | Lists, optionals (`none`), unions |
-| Element kinds | `Map`, `Area`, `Site`, `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Record`, ... |
+| Element kinds | `Map`, `Region` (`Area`, `Landform`), `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Record`, ... |
 | Record types | a component rooted in `<record>` is a type named after it (§5): `children: [step \| reward]`, `x is step` |
 
 **Optional values** (`T?`): a value that may be none (`by` in a `hurt` handler, a param
@@ -141,11 +141,12 @@ is fine (one chat command per value), a runtime number is a checker error (too m
 (`custom_name`, italic) is the game's business; maps never need it.
 
 **`x is T`** tests what an element is: its record type or component (`s is step`,
-`x is lamppost`), or its kind (`x is Item`). Like `x != none`, it narrows: after `if s is step`
-(and on the right of `&&`, and inside `{% if x is T %}`) `s` is a `step`, so `s.ready` is
-allowed, and in compile-time code its params (`x.height`, §4 "Looping over children"). In
-runtime code over elements known when the map is compiled (`for s in children`), it is decided
-then.
+`x is lamppost`), or its kind (`x is Item`; a kind includes its subkinds: an area `is Region`).
+`T` must be something `x` may be (a test that is always true is a warning). Like `x != none`,
+it narrows: after `if s is step` (and on the right of `&&`, and inside `{% if x is T %}`) `s`
+is a `step`, so `s.ready` is allowed, and in compile-time code its params (`x.height`, §4
+"Looping over children"); it never widens (`x` stays a `lamp` after `x is Prop`). In runtime
+code over elements known when the map is compiled (`for s in children`), it is decided then.
 
 **String literals adapt to the expected type**: where an enum, block, entity type, sound or
 particle is expected, a string literal is checked as one. Items are the exception: where an
@@ -159,6 +160,12 @@ arguments, assignments and mixed arithmetic (`0.3 + 1` is a `real`). A `real` ne
 **Element kinds are the content model.** `<floor>` has `children: [Room]`. A component's kind is
 the kind of its outermost element, so `component workshop() { <room>...</room> }` is a `Room` and
 fits anywhere a room does. A component without markup (only `build`) states its kind: `-> Prop`.
+A kind may have one parent kind and fits wherever its parent does: `Area` and `Landform` are
+both `Region`s, which is what the map and areas hold (`<hill><area/></hill>` in a map, a
+`<lake>` beside the road); a landform is a `Landform` whatever it holds, so it never goes in a
+room. A `<group>`'s type is the union of its children's (`<group><barrel/><zombie/></group>` is
+`Prop | Entity`), so a component rooted in one goes where all of it may; an empty group holds
+nothing and fits anywhere.
 A component may also state it when its root is a vanilla name that is both a block and an item:
 `component oswins_lantern() -> Item { <lantern .../> }` (the same as writing `<item:lantern>`).
 
@@ -1120,7 +1127,8 @@ natural curves and a self-intersection check after layout (an error naming both 
 size, the turn to change, and a top-down picture). A native `<spawn/>` is the players' start and
 facing, at most one (checker error), else the start of the road. An area's two sides are as wide
 as their own things. `layout=` on a native element is an error unless its layout code implements
-it (`<map>`: `route`). A component rooted in a `<group>` is as transparent as the group.
+it (`<map>`: `route`). A component rooted in a `<group>` is as transparent as the group (for
+layout; for types it is the union of what the group holds).
 Implementer's choices, for review: an underground area doesn't turn yet; `length` on an area
 with turns is its whole road's (the last stretch makes it up); `<spawn/>` without `side` is
 placed like a loose prop.

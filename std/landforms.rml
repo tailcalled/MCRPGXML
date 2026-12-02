@@ -6,7 +6,7 @@
 // A little island of firm ground a block or two above the water (in a marsh, a lake); what's
 // inside stands on it.
 component islet(size: Size = 5x5 | 6x5 | 5x6, rise: int = 2,
-                children: [Site | Building | Prop | Entity] = []) {
+                children: [Building | Prop | Entity] = []) {
     <hill rise={rise} size={size}>{children}</hill>
 }
 
@@ -19,7 +19,7 @@ component pool(size: Size = 10x8 | 12x8 | 9x9, depth: int = 3,
 
 // A beach: a dry hollow just above the water line, open to the sea beside it; what's inside
 // lies on the sand (a wreck, a bell).
-component beach(size: Size = 20x10 | 24x12, children: [Site | Building | Prop | Entity] = []) {
+component beach(size: Size = 20x10 | 24x12, children: [Building | Prop | Entity] = []) {
     <lake size={size} depth={1} water={false}>{children}</lake>
 }
 

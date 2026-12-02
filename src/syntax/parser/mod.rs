@@ -636,7 +636,13 @@ impl<'t, 'd> Parser<'t, 'd> {
                 self.expect(Punct::Colon, "and a type")?;
                 ty = Some(self.ty()?);
             }
-            NativeKind::ElementKind | NativeKind::Type => {}
+            // `native kind Area: Region;`: one parent kind.
+            NativeKind::ElementKind => {
+                if self.eat(Punct::Colon) {
+                    ty = Some(self.ty()?);
+                }
+            }
+            NativeKind::Type => {}
         }
         let end = self.expect(Punct::Semi, "after the native declaration")?;
         Ok(NativeDecl {

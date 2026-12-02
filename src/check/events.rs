@@ -137,27 +137,109 @@ impl<'a> Checker<'a> {
         out
     }
 
+    /// The elements a built-in event can come from when it arrives at `c`'s members (`on
+    /// talk`): each element of its markup with an `on:talk` binding (the event fires there and
+    /// bubbles out), each `<pickup>` for `pickup` (it fires without one), and what components
+    /// placed in it pass on with `bubble talk;`.
+    fn builtin_firers(
+        &self,
+        c: CompId,
+        bound: &BTreeMap<CompId, BTreeMap<String, Vec<Ty>>>,
+        memo: &mut BTreeMap<CompId, BTreeMap<String, Vec<Ty>>>,
+        visiting: &mut BTreeSet<CompId>,
+    ) -> BTreeMap<String, Vec<Ty>> {
+        if let Some(m) = memo.get(&c) {
+            return m.clone();
+        }
+        if !visiting.insert(c) {
+            return BTreeMap::new();
+        }
+        let mut out = bound.get(&c).cloned().unwrap_or_default();
+        let mut placed: BTreeSet<CompId> = BTreeSet::new();
+        for t in &self.tables {
+            for i in t.elements.values().filter(|i| i.owner == c) {
+                match i.target {
+                    TagTarget::Component(d) => {
+                        placed.insert(d);
+                    }
+                    TagTarget::Native(n) if self.env.comp(n).name == "pickup" => {
+                        out.entry("pickup".into()).or_default().push(i.ty.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for d in placed {
+            let bubbles: Vec<String> = self
+                .env
+                .comp(d)
+                .bubbles
+                .iter()
+                .map(|(b, _)| b.clone())
+                .collect();
+            if bubbles.iter().all(|b| !is_builtin_event(b)) {
+                continue;
+            }
+            let inside = self.builtin_firers(d, bound, memo, visiting);
+            for b in bubbles {
+                if let Some(ts) = inside.get(&b) {
+                    out.entry(b).or_default().extend(ts.iter().cloned());
+                }
+            }
+        }
+        visiting.remove(&c);
+        memo.insert(c, out.clone());
+        out
+    }
+
     pub(super) fn check_events(&mut self) {
         let mut memo = BTreeMap::new();
         let comps = self.user_comps();
+        // Built-in events bound in markup (`on:talk`), by the component whose markup it is.
+        let mut bound: BTreeMap<CompId, BTreeMap<String, Vec<Ty>>> = BTreeMap::new();
+        for h in &self.pending_handlers {
+            if is_builtin_event(&h.event) {
+                bound
+                    .entry(h.element.owner)
+                    .or_default()
+                    .entry(h.event.clone())
+                    .or_default()
+                    .push(h.element.ty.clone());
+            }
+        }
+        let mut firer_memo = BTreeMap::new();
         for &c in &comps {
             let arr = self.arriving(c, &mut memo, &mut BTreeSet::new());
+            let firers = self.builtin_firers(c, &bound, &mut firer_memo, &mut BTreeSet::new());
             let comp = self.env.comp(c).clone();
             for on in &comp.ons {
                 if is_builtin_event(&on.event) {
                     let values = self.builtin_tys(&on.event);
-                    let elem_first = |q: &ParamSig| matches!(q.ty, Ty::Elem(_));
-                    if !Self::takes(&on.params, Some(&elem_first), &values) {
+                    // The element param: every element the event can come from must fit it
+                    // (when none can, the handler never runs; any element type is accepted).
+                    let from = firers.get(&on.event).cloned().unwrap_or_default();
+                    let elem_first = |q: &ParamSig| {
+                        !matches!(q.ty, Ty::Opt(_))
+                            && q.ty.alternatives().iter().all(|a| matches!(a, Ty::Elem(_)))
+                            && from.iter().all(|t| self.env.fits(t, &q.ty))
+                    };
+                    if !Self::takes(&self.env, &on.params, Some(&elem_first), &values) {
+                        let element = match self.env.kind_tree.union_of(&from) {
+                            Some(t) => format!(
+                                "the element that fired it (here a `{}`)",
+                                self.env.show(&super::markup::map_elements(&t, |e| ElemTy {
+                                    el: None,
+                                    ..e.clone()
+                                }))
+                            ),
+                            None => "the element that fired it".to_string(),
+                        };
                         self.error(
                             Diagnostic::error(
                                 on.span,
                                 format!("`on {}` doesn't take these params", on.event),
                             )
-                            .note(self.allowed_note(
-                                &on.event,
-                                "the element that fired it",
-                                &values,
-                            )),
+                            .note(self.allowed_note(&on.event, &element, &values)),
                         );
                     }
                     continue;
@@ -170,7 +252,7 @@ impl<'a> Checker<'a> {
                             if !seen.insert((span.file.0, span.start, span.end)) {
                                 continue;
                             }
-                            if !Self::params_fit(&on.params, args) {
+                            if !Self::params_fit(&self.env, &on.params, args) {
                                 let got = self.show_types(args);
                                 let want = self.show_params(&on.params);
                                 self.error(
@@ -260,18 +342,25 @@ impl<'a> Checker<'a> {
 
     /// Params taking an event's values: any prefix of them, in order (a handler may ignore
     /// the values it doesn't need).
-    fn params_fit(params: &[ParamSig], args: &[Ty]) -> bool {
-        params.len() <= args.len() && params.iter().zip(args).all(|(p, a)| fits(a, &p.ty))
+    fn params_fit(env: &super::env::Env, params: &[ParamSig], args: &[Ty]) -> bool {
+        params.len() <= args.len() && params.iter().zip(args).all(|(p, a)| env.fits(a, &p.ty))
     }
 
     /// Handler params for an event: optionally the element first (a param `el` accepts),
     /// then a prefix of the event's values.
-    fn takes(params: &[ParamSig], el: Option<&dyn Fn(&ParamSig) -> bool>, values: &[Ty]) -> bool {
-        if Self::params_fit(params, values) {
+    fn takes(
+        env: &super::env::Env,
+        params: &[ParamSig],
+        el: Option<&dyn Fn(&ParamSig) -> bool>,
+        values: &[Ty],
+    ) -> bool {
+        if Self::params_fit(env, params, values) {
             return true;
         }
         match (params.first(), el) {
-            (Some(q), Some(is_element)) => is_element(q) && Self::params_fit(&params[1..], values),
+            (Some(q), Some(is_element)) => {
+                is_element(q) && Self::params_fit(env, &params[1..], values)
+            }
             _ => false,
         }
     }
@@ -376,12 +465,14 @@ impl<'a> Checker<'a> {
         };
         let p = &sig.params;
         // The element param is never optional (`by: Entity?` is a value of `hurt`).
-        let elem_first = |q: &ParamSig| !matches!(q.ty, Ty::Opt(_)) && fits(&el_ty, &q.ty);
+        let elem_first = |q: &ParamSig| !matches!(q.ty, Ty::Opt(_)) && self.env.fits(&el_ty, &q.ty);
         let el = Some(&elem_first as &dyn Fn(&ParamSig) -> bool);
         let builtin = self.builtin_tys(&h.event);
         let ok = match &custom {
-            None => Self::takes(p, el, &builtin),
-            Some(sends) => sends.iter().all(|(args, _)| Self::takes(p, el, args)),
+            None => Self::takes(&self.env, p, el, &builtin),
+            Some(sends) => sends
+                .iter()
+                .all(|(args, _)| Self::takes(&self.env, p, el, args)),
         };
         if ok {
             return;
@@ -427,14 +518,12 @@ impl<'a> Checker<'a> {
     /// A component that sets an `id` inside itself may be placed only once per world (the map,
     /// or one test's world).
     pub(super) fn check_placements(&mut self) {
-        let map_kind = self.env.kind_id("Map");
         let roots: Vec<CompId> = self
             .user_comps()
             .into_iter()
             .filter(|c| {
                 let comp = self.env.comp(*c);
-                comp.origin == Origin::Test
-                    || matches!(&comp.kind, Ty::Elem(e) if Some(e.kind) == map_kind)
+                comp.origin == Origin::Test || self.env.is_kind(&comp.kind, "Map")
             })
             .collect();
         let mut reported: BTreeSet<CompId> = BTreeSet::new();

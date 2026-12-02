@@ -786,14 +786,13 @@ impl<'a> Compiler<'a> {
     /// Every record (an instance of a component rooted in `<record>`) with its type, in
     /// tree order: for the build report.
     fn records(&self) -> Vec<(String, Path)> {
-        let record = self.ck.env.kind_id("Record");
         self.tree
             .root
             .walk()
             .into_iter()
             .filter_map(|n| match &n.kind {
                 Kind::Component { comp, name, .. }
-                    if matches!(&self.ck.env.comp(*comp).kind, Ty::Elem(e) if Some(e.kind) == record) =>
+                    if self.ck.env.is_kind(&self.ck.env.comp(*comp).kind, "Record") =>
                 {
                     Some((name.clone(), n.path.clone()))
                 }

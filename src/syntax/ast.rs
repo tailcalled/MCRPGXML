@@ -152,7 +152,8 @@ pub struct NativeDecl {
     pub name: DottedName,
     /// For components, vanilla signatures and functions.
     pub params: Vec<Param>,
-    /// The kind (`-> Room`), the return type (`-> bool`), or the value type (`: Party`).
+    /// The kind (`-> Room`), the return type (`-> bool`), the value type (`: Party`), or a
+    /// kind's parent kind (`native kind Area: Region;`).
     pub ty: Option<Type>,
     pub span: Span,
 }

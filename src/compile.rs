@@ -722,7 +722,8 @@ pub fn write(compiled: &Compiled, out: &std::path::Path) -> Result<(), Box<dyn s
 pub(crate) fn area_label(path: &str) -> String {
     let segs: Vec<&str> = path.split('/').collect();
     // Landforms around an area (`mirefen/marsh/area`) aren't its name.
-    const WRAPPERS: [&str; 5] = ["hill", "mountain", "marsh", "shore", "sea_stack"];
+    let wrapper =
+        |seg: &str| crate::terrain::features::form(seg.split('#').next().unwrap_or("")).is_some();
     let mut segs = segs.as_slice();
     if let [rest @ .., last] = segs
         && last.starts_with("area")
@@ -730,7 +731,7 @@ pub(crate) fn area_label(path: &str) -> String {
     {
         segs = rest;
         while let [rest @ .., last] = segs
-            && WRAPPERS.contains(&last.split('#').next().unwrap_or(""))
+            && wrapper(last)
             && !rest.is_empty()
         {
             segs = rest;

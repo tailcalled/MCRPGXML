@@ -1534,3 +1534,33 @@ fn particle_shape_errors() {
         assert!(errs.contains(want), "{call}: {errs}");
     }
 }
+
+/// `is` at run time: a kind tests its subkinds too (a hill is a `Region`), and a group-rooted
+/// component is what its group holds (a `<yard>` of props is a `Prop`; before, its kind was
+/// unknown and the test was false).
+#[test]
+fn runtime_is_knows_subkinds_and_group_rooted_components() {
+    let src = r#"component yard() { <group><barrel/></group> }
+component m() {
+    <map title="T">
+        <area><lever on:use={go}/><hill id="h" size={7x7} rise={3}/><yard id="y"/></area>
+    </map>
+    state a: int = 0; state b: int = 0; state c: int = 0; state d: int = 0;
+    fn go() {
+        let h: Element = #h;
+        if h is Region { a = 1; }
+        if h is Landform { b = 1; }
+        let y: Element = #y;
+        if y is Prop { c = 1; }
+        if y is Region { d = 1; }
+    }
+}
+"#;
+    let c = build(src);
+    let mut s = loaded(&c);
+    use_lever(&c, &mut s);
+    assert_eq!(
+        [st(&s, "a"), st(&s, "b"), st(&s, "c"), st(&s, "d")],
+        [Some(1), Some(1), Some(1), Some(0)]
+    );
+}

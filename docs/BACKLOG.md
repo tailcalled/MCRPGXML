@@ -280,3 +280,10 @@ it came from. Remove items when they're done (the commit message says so).
 - **A trader beyond Emberwick** (user, 2026-12-01): every trader is in Emberwick, so emeralds
   found later can only be spent by walking back; add one further along (e.g. at the Underdelve's
   exit or in Gull's Tooth).
+- **The Great Hall's shake** (2026-12-02): `underdelve.rml`'s `drain()` called
+  `great_hall.shake(3s)`, which no API defines; it passed only while the group-rooted `<hall>`
+  had no kind (members of a placeholder are placeholders). With `<group>` typed as the union of
+  its children it is a member of a user component, which is always checked, so the line is
+  commented out (it was left out of the compiled map anyway). Needs a decision: a camera-shake
+  built-in (`Element.shake(d)`, e.g. a short `screen_shake`-like effect from particles and
+  sound), or drop the line.

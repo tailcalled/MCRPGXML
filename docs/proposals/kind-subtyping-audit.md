@@ -4,6 +4,8 @@ Read-only audit (an agent) for the user's decision on: kinds declaring one paren
 (`Area: Region`, `Landform: Region`), landforms no longer transparent, `<group>`'s type the union of
 its children's types, and removing the unused `Site` kind. Line numbers are on master 2026-12-02.
 
+**Status: implemented 2026-12-02** (docs/CHECKER.md, "Kinds", "Landforms", "`<group>`").
+
 **Verdict: moderate.** The code is cheap (~150–250 lines, ~15 files, mostly 1–5-line edits); the cost is
 in meaning: non-transparent landforms break one example and change which slots accept a landform.
 

@@ -159,9 +159,11 @@ impl Is<'_> {
     }
 
     /// A user component of kind `kind`: an item or entity component counts as its root (an
-    /// item component in a chest is an item), anything else isn't a place of its own.
+    /// item component in a chest is an item), anything else isn't a place of its own. A
+    /// group-rooted component is an item (entity) component when everything its group holds
+    /// is.
     pub fn component(env: &Env, kind: &Ty) -> Is<'static> {
-        let is = |name: &str| matches!(kind, Ty::Elem(e) if Some(e.kind) == env.kind_id(name));
+        let is = |name: &str| env.is_kind(kind, name);
         if is("Item") {
             Is::Item
         } else if is("Entity") {
