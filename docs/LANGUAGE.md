@@ -1266,6 +1266,10 @@ sink), how its changes are observed (its source kind, or why not), and what it s
 sinks, the sources and the initial world all read that table; "can't observe" errors are worded
 from it, identically in the checker and the script compiler. No change to what is allowed.
 
+2026-12-02, **enums in re-applied values** (user): an enum shown in an entity's name, a sign or
+another re-applied value follows the state, one look per variant (docs/SCRIPT.md, "Enums
+shown"); before, a "not yet" error.
+
 2026-12-01, **`health` → `max_health`** (user; found by the field model): markup writes the
 maximum (`max_health={40}`, matching `set_max_health`), scripts read the health now
 (`boss.health`), which starts at the written maximum. No markup attribute for the current

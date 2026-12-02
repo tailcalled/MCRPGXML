@@ -1306,7 +1306,7 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
         (
             r#"<named label="Guard {r}"/>"#,
             &[
-                "not yet: `<villager>`'s `name` can follow runtime state by choosing between values known when the map is compiled or by showing a whole number, and this shows state `r` of m",
+                "not yet: `<villager>`'s `name` can follow runtime state by choosing between values known when the map is compiled or by showing a whole number or an enum, and this shows state `r` of m",
             ],
         ),
         (

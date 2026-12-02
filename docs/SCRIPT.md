@@ -631,15 +631,25 @@ allowed when every branch yields at most one element for that slot; docs/CHECKER
 model".)
 
 **What a re-applied or decided value may be.** It follows the state by choosing between values
-known when compiled: reactive `{% if %}`s, `if` choices, a runtime `bool` (`silent={!awake}`).
-Each such choice is a *decision* (`reactive::Decisions`); every combination of their outcomes is
+known when compiled: reactive `{% if %}`s, `if` choices, a runtime `bool` (`silent={!awake}`),
+an enum shown as it is (`name="Guard ({mood})"`, below). Each such choice is a *decision* (`reactive::Decisions`); every combination of their outcomes is
 one *look*, computed at compile time by running the same code as the initial world
 (`realize::make_entity`, `items::stack`, the sign's lines) with the choices taken as given
 (`Initial::forced`). At most 16 looks per place (an error beyond). A place that is re-applied
 with a whole value may also **show a runtime whole number** (below, "Numbers"): an entity's
 name, its equipment, a sign, a container's items (`name="Guard {hp}"`, `count={n}`). Anywhere
 else a runtime number (`max_health={hp}`, a drop's `count={n}`), and anywhere a runtime real or
-word, is a "not yet" error (`places::no_numbers`, `places::not_yet`).
+text read from state, is a "not yet" error (`places::no_numbers`, `places::not_yet`).
+
+**Enums shown** (user, 2026-12-02). An enum value shown in a re-applied value (an entity's name,
+a sign, an item's name in equipment or a container) is a decision of its own with one outcome per
+variant, by the re-apply logic's own means (`reactive::Decision::shown`): its conditions are
+`mood == Mood.calm`, `mood == Mood.wary`... (all but the last variant; none holding is the
+last), and each look takes the read as that variant (`Initial::forced`), so the text of each
+look is made at compile time like any other. Build looks and switches are separate mechanisms
+and unchanged. The variants come from the checker (`Initial::set_enums`, in `compile`); the sink
+check in expansion, which has none, accepts an enum shown. An enum counts toward the 16 looks
+(its variant count).
 
 ### Re-applied values at runtime
 
@@ -2152,6 +2162,8 @@ on its floor.
       --expect 'unless entity @e[type=minecraft:vindicator,name="Guard"]' \
       --expect 'if entity @e[type=minecraft:villager,name="Mira"]' \
       --expect 'if entity @e[type=minecraft:villager,name="Tally 7"]' \
+      --expect 'if entity @e[type=minecraft:villager,name="Mood: angry"]' \
+      --expect 'unless entity @e[type=minecraft:villager,name="Mood: calm"]' \
       --expect 'if data block {sign} front_text{messages:["Closed 7"]}' \
       --expect 'if data block {chest} Items[{id:"minecraft:iron_ingot",count:2,Slot:0b}]' \
       --expect 'unless items block {chest} container.* minecraft:bread' \
@@ -2190,7 +2202,7 @@ on its floor.
   # the map's two records. Then the second area: a player stand-in takes the chest's apple and
   # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
   # guard's name, `silent` and main hand (a `slot=` child in an `{% if %}`), reveals Mira's
-  # name, shows the tally (a number) in a name, the sign and the chest's emerald count, and the
+  # name, shows the tally (a number) in a name and the mood (an enum) in another, the sign and the chest's emerald count, and the
   # arrows in the sleeper's off hand; the chest's bread goes and the iron goes into its slot,
   # the apple stays taken and the dirt stays; the sleeper's maximum health (a quarter of its
   # health left stays a quarter: 5 of 20 becomes 10 of 40), size and glowing follow the

@@ -50,6 +50,9 @@ component probe_column(height: int = 1) -> Prop {
     }
 }
 
+// An enum shown in a re-applied value (a name): one look per variant.
+enum Mood { calm, wary, angry }
+
 component reactive_probe() {
     <map title="Reactive Probe">
         <quest id="lost" title="Lost"><step ref="find">"Find the cat."</step></quest>
@@ -80,7 +83,7 @@ component reactive_probe() {
         // Values that follow the state without replacing what holds them
         // (docs/SCRIPT.md, "Where reactive `{% if %}` works"): raising the alarm re-applies a
         // guard's name, data and equipment, reveals a stranger's name, rewrites a sign (with
-        // a number) and a chest's elements one by one, and the sleeper's settings each on its
+        // a number), a name showing an enum, a chest's elements one by one, and the sleeper's settings each on its
         // own; a drop is chosen when its mob dies.
         <area length={24}>
             <vindicator name={if alarm { "Alert Guard" } else { "Guard" }} ai={false}
@@ -90,6 +93,7 @@ component reactive_probe() {
             <villager name={<text>{% if revealed %}"Mira"{% else %}"Stranger"{% endif %}</text>}
                       ai={false} invulnerable/>
             <villager name="Tally {tally}" ai={false} invulnerable/>
+            <villager name="Mood: {mood}" ai={false} invulnerable/>
             <building sign={<text>{% if alarm %}"Closed {tally}"{% else %}"Open"{% endif %}</text>}>
                 <floor><room/></floor>
             </building>
@@ -130,6 +134,7 @@ component reactive_probe() {
     state revealed: bool = false;
     state drops: int = 0;
     state tally: int = 1;
+    state mood: Mood = Mood.calm;
     state frozen: bool = false;
     state level: real = 0.0;
     state mourned: int = 0;
@@ -169,6 +174,7 @@ component reactive_probe() {
         alarm = true;
         revealed = true;
         tally = 7;
+        mood = Mood.angry;
     }
 
     // A script wakes the sleeper and gives it an effect; raising the alarm later changes its

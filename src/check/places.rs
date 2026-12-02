@@ -372,14 +372,14 @@ pub fn fixed(f: Fixed, what: &str, at: Span, reads: &str) -> Diagnostic {
     .note(instead)
 }
 
-/// A value showing `read` (a real, or a word read from state) in a place that follows the
-/// state by choosing between values known when compiled, or by showing a whole number.
+/// A value showing `read` (a real, or text read from state) in a place that follows the
+/// state by choosing between values known when compiled, or by showing a whole number or an enum.
 pub fn not_yet(what: &str, at: Span, read: &str) -> Diagnostic {
     Diagnostic::error(
         at,
-        format!("not yet: {what} can follow runtime state by choosing between values known when the map is compiled or by showing a whole number, and this shows {read}"),
+        format!("not yet: {what} can follow runtime state by choosing between values known when the map is compiled or by showing a whole number or an enum, and this shows {read}"),
     )
-    .note("choose with `{% if %}` or `if` (`name={if lit {\"Lit\"} else {\"Dark\"}}`), pass a `bool`, or show an `int` (`name=\"Guard {hp}\"`); show other values in chat or on the action bar")
+    .note("choose with `{% if %}` or `if` (`name={if lit {\"Lit\"} else {\"Dark\"}}`), pass a `bool`, or show an `int` or an enum (`name=\"Guard {hp}\"`); show other values in chat or on the action bar")
 }
 
 /// A runtime whole number `read` shown in a place that follows the state only by choosing

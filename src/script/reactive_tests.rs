@@ -822,6 +822,11 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
         .tagged("reactive_probe.e.reactive_probe.map.area-2.villager-2")
         .unwrap();
     assert!(s.kinds[tally].1.contains("CustomName:\"Tally 7\""));
+    // An enum shown in a name: the look of its variant now.
+    let mood = s
+        .tagged("reactive_probe.e.reactive_probe.map.area-2.villager-3")
+        .unwrap();
+    assert!(s.kinds[mood].1.contains("CustomName:\"Mood: angry\""));
     assert!(
         s.log
             .iter()

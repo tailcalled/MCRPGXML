@@ -540,7 +540,15 @@ fn compile_on(
     if errors(&diags) {
         return Err(diags);
     }
-    let initial = exp.initial;
+    let mut initial = exp.initial;
+    // An enum shown in a re-applied value has one look per variant.
+    initial.set_enums(
+        checked
+            .env
+            .enums
+            .iter()
+            .map(|e| (e.name.as_str(), e.variants.as_slice())),
+    );
     let builds = crate::build::run(checked, exp.bags, &root, &initial);
     diags.extend(builds.diagnostics.iter().cloned());
     if errors(&diags) {

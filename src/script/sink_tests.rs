@@ -543,6 +543,60 @@ fn a_buildings_sign_follows_the_state() {
 }
 
 #[test]
+fn an_enum_shown_in_a_name_and_a_sign_follows_the_state() {
+    // One look per variant (user, 2026-12-02): the re-apply logic's own branches.
+    let c = build(
+        &format!(
+            "enum Mood {{ calm, wary, angry }}\n{}",
+            map(r#"<villager ref="v" ai={false} invulnerable name="Guard ({mood})"/>
+               <building sign="Mood: {mood}"><floor><room/></floor></building>"#)
+        )
+        .replace(
+            "pub fn raise()",
+            "state mood: Mood = Mood.calm;\n    pub fn wary() { mood = Mood.wary; }\n    pub fn anger() { mood = Mood.angry; }\n    pub fn calm_mood() { mood = Mood.calm; }\n    pub fn raise()",
+        ),
+    );
+    let e = entities(&c)
+        .into_iter()
+        .find(|e| e.id.ends_with("villager"))
+        .expect("the guard");
+    assert_eq!(e.name_plain().as_deref(), Some("Guard (calm)"));
+    let mut s = loaded(&c);
+    let v = ent(&s, "v");
+    let sign = |s: &Sim| {
+        s.log
+            .iter()
+            .rev()
+            .find(|l| l.contains("data merge block"))
+            .cloned()
+            .unwrap_or_default()
+    };
+    s.call("m:m/wary", None);
+    assert!(
+        s.kinds[v].1.contains("CustomName:\"Guard (wary)\""),
+        "{}",
+        s.kinds[v].1
+    );
+    assert!(sign(&s).contains("\"Mood: wary\""), "{}", sign(&s));
+    s.call("m:m/anger", None);
+    let at = s.kinds[v].1.rfind("CustomName:").unwrap();
+    assert!(
+        s.kinds[v].1[at..].starts_with("CustomName:\"Guard (angry)\""),
+        "{}",
+        s.kinds[v].1
+    );
+    assert!(sign(&s).contains("\"Mood: angry\""), "{}", sign(&s));
+    // And back to the first variant (the "none" outcome of the decision is the last).
+    s.call("m:m/calm_mood", None);
+    let at = s.kinds[v].1.rfind("CustomName:").unwrap();
+    assert!(
+        s.kinds[v].1[at..].starts_with("CustomName:\"Guard (calm)\""),
+        "{}",
+        s.kinds[v].1
+    );
+}
+
+#[test]
 fn drops_pickups_and_spawner_slots_are_decided_when_they_happen() {
     let c = build(&map(
         r#"<pillager ref="p" name="P" ai={false} on:death={died}>
