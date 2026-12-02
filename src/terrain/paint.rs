@@ -191,9 +191,14 @@ pub fn slope(surface: &Grid<i32>, i: usize) -> i32 {
         .unwrap_or(0)
 }
 
-/// A slab for a road block (`cobblestone` → `cobblestone_slab`), or mud brick.
+/// A slab for a road block: the block's own (`version::families`: `cobblestone` ->
+/// `cobblestone_slab`, `quartz_block` -> `quartz_slab`, `oak_log` -> `oak_slab`), else a
+/// look-alike for ground blocks that have none (gravel, dirt, sand), else mud brick.
 fn road_slab(block: &str) -> String {
-    let id = block.split('[').next().unwrap_or(block);
+    let id = families::base(block);
+    if let Some(s) = families::slab_of(id) {
+        return s;
+    }
     let alike = match id {
         "gravel" | "andesite" => "andesite_slab",
         "dirt_path" | "dirt" | "coarse_dirt" | "grass_block" | "rooted_dirt" | "mud" => {
@@ -210,9 +215,18 @@ fn road_slab(block: &str) -> String {
 }
 
 /// The `kind` (`slab`, `stairs`) of a full block (`spruce_planks` -> `spruce_slab`,
-/// `stone_bricks` -> `stone_brick_stairs`), if the game has one.
+/// `stone_bricks` -> `stone_brick_stairs`), if the game has one: `version::families`' rule,
+/// then a plain guess at the name (`bricks` -> `brick_slab`).
 fn shaped_like(block: &str, kind: &str) -> Option<String> {
-    let id = block.split('[').next().unwrap_or(block);
+    let id = families::base(block);
+    let known = match kind {
+        "slab" => families::slab_of(id),
+        "stairs" => families::stairs_of(id),
+        _ => None,
+    };
+    if known.is_some() {
+        return known;
+    }
     let candidates = [
         format!("{id}_{kind}"),
         format!("{}_{kind}", id.trim_end_matches('s')),
@@ -1221,7 +1235,40 @@ pub fn biomes(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
 
 #[cfg(test)]
 mod tests {
-    use super::road_half;
+    use super::{road_half, road_slab, shaped_like};
+
+    /// A road's slab is its block's own where the game has one (`version::families`), a
+    /// look-alike for ground blocks, mud brick otherwise (audit #5).
+    #[test]
+    fn road_slabs_and_steps_match_their_block() {
+        assert_eq!(road_slab("quartz_block"), "quartz_slab");
+        assert_eq!(road_slab("oak_log"), "oak_slab");
+        assert_eq!(road_slab("stripped_spruce_log[axis=x]"), "spruce_slab");
+        assert_eq!(road_slab("minecraft:cobblestone"), "cobblestone_slab");
+        assert_eq!(road_slab("stone_bricks"), "stone_brick_slab");
+        assert_eq!(road_slab("bricks"), "brick_slab");
+        assert_eq!(road_slab("gravel"), "andesite_slab");
+        assert_eq!(road_slab("dirt_path"), "mud_brick_slab");
+        assert_eq!(road_slab("sand"), "sandstone_slab");
+        assert_eq!(road_slab("packed_mud"), "mud_brick_slab");
+        assert_eq!(
+            shaped_like("oak_planks", "stairs").as_deref(),
+            Some("oak_stairs")
+        );
+        assert_eq!(
+            shaped_like("quartz_block", "stairs").as_deref(),
+            Some("quartz_stairs")
+        );
+        assert_eq!(
+            shaped_like("dark_oak_log", "slab").as_deref(),
+            Some("dark_oak_slab")
+        );
+        assert_eq!(
+            shaped_like("bricks", "stairs").as_deref(),
+            Some("brick_stairs")
+        );
+        assert_eq!(shaped_like("dirt", "stairs"), None);
+    }
 
     /// The connecting road between two areas: each area's block for its half, switching at
     /// the middle (dithered only within `ROAD_DITHER` of it); inside an area, its own.

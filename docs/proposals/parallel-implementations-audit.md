@@ -68,6 +68,12 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
    rules (a `quartz_block` or log path gets `mud_brick_slab`); `structure/paving.rs:56-61` is a third
    material table. Fix: call `families::slab_of` with the hand table as fallback; mixes into palettes
    (BACKLOG `palette.path_mix`).
+   **Done (2026-12-02):** `road_slab` and the bridge steps' `shaped_like` ask `families::slab_of` /
+   `stairs_of` first; the look-alike table (gravel, dirt, sand) and the name guess (`bricks` ->
+   `brick_slab`, which `families` doesn't know) are fallbacks. A quartz path gets `quartz_slab`, a
+   log path its wood's slab (test `road_slabs_and_steps_match_their_block`). Every example and probe
+   builds byte-identical (their road blocks gave the same slab before). The paving mix
+   (`structure/paving.rs`) stays for `palette.path_mix`.
 
 ## Maintenance risk
 
