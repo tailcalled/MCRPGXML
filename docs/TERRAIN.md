@@ -361,7 +361,9 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
     three layers of subsoil and a surface chosen from fields: rock where the land is steep (a
     smoothed 5×5 gradient with a noisy threshold, so slopes don't stripe), sand or gravel near
     water (mud in a marsh), stone then snow high up, else the biome's soil with patches (coarse
-    dirt, podzol, moss). Water, the road (`palette.path`, slabs on half steps), bridge decks.
+    dirt, podzol, moss). Water, the road (`palette.path`, slabs on half steps: the block's own
+    slab from `version::families`, else a look-alike for gravel, dirt and sand), bridge decks
+    (their steps the deck's own slabs and stairs).
     Plants in drifts and patches, trees in groves (by biome, keeping off the road and site
     footprints but growing right up to them), lily pads on marsh water, vines in swamps.
     **Biomes** per 4×4 column cell from the areas, blended along the route: the border between
