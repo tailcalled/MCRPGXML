@@ -591,7 +591,7 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
 
 /// Undoes a failed layout attempt: its diagnostics (forgotten as given, so the next attempt
 /// reports them again) and its attachments' draws.
-fn retry(m: &mut Measurer<'_>, saved: super::Checkpoint, bags: &Option<crate::expand::Bags>) {
+fn retry(m: &mut Measurer<'_>, saved: super::Checkpoint, bags: &Option<crate::build::AttachState>) {
     m.rewind(saved);
     if let (Some(a), Some(b)) = (m.attach.as_mut(), bags) {
         a.restore(b.clone());
@@ -2237,12 +2237,16 @@ fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool)
             }
             _ => match m.attach.as_mut() {
                 Some(build) => {
-                    let (bx, diags) = build.run(a.inst, &shell, dry);
-                    if !dry {
-                        for d in diags {
+                    let job = build.run(a.inst, &shell, dry);
+                    // Without windows a dry run may warn about what it misses; its errors
+                    // stand (claims that differ between states are found there).
+                    for d in job.diags {
+                        if !dry || d.is_error() {
                             m.warn_once(d);
                         }
                     }
+                    let mut bx = job.bx;
+                    bx.claims = job.claims;
                     bx
                 }
                 None => BuildBox::default(),

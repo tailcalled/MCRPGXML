@@ -472,10 +472,17 @@ a few known values:
   the blocks (`let roll = chance(0.5); if roll { box.set(..., if lit {...} else {...}) }`)
   passes. Tests: `build::reactive_read_tests`.
 
-**Not done.** Entities in reactive builds don't exist (builds place blocks). An attachment's
-build is run again by layout against its building's shell in the initial state only
-(`build::attachment_builder`): a true/false or enum read keeps its initial value there (other
-runtime reads are errors as above); BACKLOG, "Reactive blocks".
+**Attachments** run as the same build job (`build::build_job`), by layout against their
+building's shell (`build::attachment_builder`): kept reads, variants and the draw check work as
+above, and claims that differ between variants are an error (the shell plans its windows once).
+The variants are computed and kept by the attachment's path but **not drawn yet**: an attachment
+whose look differs between states is an error for now ("reactive looks in attachments aren't
+supported yet"); one that only carries the state (an inherited property it doesn't use) is
+fine. A kept read in an attachment still meets the missing runtime frame (below).
+docs/proposals/attachments-vs-builds.md, steps 4-6.
+
+**Not done.** Entities in reactive builds don't exist (builds place blocks); BACKLOG,
+"Reactive blocks".
 **Needs a client:** whether a chunk can be visible to a player before its markers are loaded
 (entity sections load separately); then the chunk shows its old blocks for up to a second.
 

@@ -472,11 +472,12 @@ pub trait AttachBuild {
         inst: &Instance,
         shell: &std::rc::Rc<crate::expand::interp::ShellCx>,
         dry: bool,
-    ) -> (crate::expand::interp::BuildBox, Vec<Diagnostic>);
-    /// The shuffle bags as they are now, to undo a building's failed layout attempt.
-    fn save(&self) -> crate::expand::Bags;
-    /// Puts back bags from [`AttachBuild::save`].
-    fn restore(&mut self, bags: crate::expand::Bags);
+    ) -> crate::build::BuildJob;
+    /// The shuffle bags (and what else runs change) as they are now, to undo a building's
+    /// failed layout attempt.
+    fn save(&self) -> crate::build::AttachState;
+    /// Back to a state from [`AttachBuild::save`].
+    fn restore(&mut self, s: crate::build::AttachState);
 }
 
 /// What a layout attempt may leave behind that a retry must undo ([`Measurer::checkpoint`]).

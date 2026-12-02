@@ -41,7 +41,7 @@ use std::rc::Rc;
 use crate::check::Checked;
 use crate::expand::Bags;
 use crate::expand::bags::{Draw, DrawFrom};
-use crate::expand::interp::{BoxPos, BuildBox, Builder, ShellCx};
+use crate::expand::interp::{BoxPos, BuildBox, Builder, Claim, ShellCx};
 use crate::expand::value::{Read, Value};
 use crate::expand::{Instance, Kind, Path};
 use crate::reactive::Initial;
@@ -133,44 +133,69 @@ pub fn attachment_builder<'a>(
     let bags = builds.bags.clone().unwrap_or_else(|| Bags::new(checked, 0));
     AttachmentBuilder {
         builder: Builder::with_bags(checked, bags),
+        checked,
         initial,
+        variants: BTreeMap::new(),
     }
 }
 
-/// Layout's builder of attachments ([`crate::layout::AttachBuild`]). A `dry` run (to collect
-/// its claims before the shell has windows) leaves the bags as they were; layout puts them
-/// back when it throws a building's attempt away.
+/// Layout's builder of attachments ([`crate::layout::AttachBuild`]): each runs as a
+/// [`build_job`] against its building's shell. A `dry` run (to collect its claims before the
+/// shell has windows) leaves the bags as they were; layout puts them back (and forgets the
+/// variants) when it throws a building's attempt away.
 pub struct AttachmentBuilder<'a> {
     builder: Builder<'a>,
+    checked: &'a Checked,
     initial: &'a Initial,
+    /// Every reactive attachment's variants, by its path (not drawn yet: an error for now).
+    variants: BTreeMap<Path, Variants>,
+}
+
+impl AttachmentBuilder<'_> {
+    /// Every reactive attachment's variants (of its kept run), by the attachment's path.
+    pub fn variants(&self) -> &BTreeMap<Path, Variants> {
+        &self.variants
+    }
+}
+
+/// What [`crate::layout::AttachBuild::save`] keeps: the bags, and the variants found so far.
+#[derive(Clone, Debug)]
+pub struct AttachState {
+    bags: Bags,
+    variants: BTreeMap<Path, Variants>,
 }
 
 impl crate::layout::AttachBuild for AttachmentBuilder<'_> {
-    fn run(
-        &mut self,
-        inst: &Instance,
-        shell: &Rc<ShellCx>,
-        dry: bool,
-    ) -> (BuildBox, Vec<Diagnostic>) {
+    fn run(&mut self, inst: &Instance, shell: &Rc<ShellCx>, dry: bool) -> BuildJob {
         let before = dry.then(|| self.builder.snapshot());
-        let initial = self.initial;
-        let out = self.builder.run_in(
+        let mut job = build_job(
+            &mut self.builder,
+            self.checked,
+            self.initial,
             inst,
-            &|r: &Read| variant_value(initial, r),
             Some(shell.clone()),
         );
-        if let Some(b) = before {
-            self.builder.restore(b);
+        match before {
+            Some(b) => self.builder.restore(b),
+            None => {
+                if let Some(v) = job.variants.take() {
+                    self.variants.insert(inst.path.clone(), v);
+                }
+            }
         }
-        out
+        job
     }
 
-    fn save(&self) -> Bags {
-        self.builder.snapshot()
+    fn save(&self) -> AttachState {
+        AttachState {
+            bags: self.builder.snapshot(),
+            variants: self.variants.clone(),
+        }
     }
 
-    fn restore(&mut self, bags: Bags) {
-        self.builder.restore(bags);
+    fn restore(&mut self, s: AttachState) {
+        self.builder.restore(s.bags);
+        self.variants = s.variants;
     }
 }
 
@@ -268,51 +293,126 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
         if let Kind::Component {
             build: true,
             attachment: false,
-            comp,
             ..
         } = n.kind
         {
-            let kept = checked.box_kept_reads(comp, &n.whens);
-            let lookup = |r: &Read| read_value(initial, r, &kept);
-            let reads = variant_reads(checked, n, initial);
-            // Only a reactive build runs again, so only it needs the bags kept and its draws
-            // noted.
-            let before = (!reads.is_empty()).then(|| builder.snapshot());
-            if before.is_some() {
-                builder.record_draws();
+            let job = build_job(&mut builder, checked, initial, n, None);
+            out.diagnostics.extend(job.diags);
+            if let Some(ext) = job.reserved {
+                out.reserved.insert(n.path.clone(), ext);
             }
-            let (bx, diags) = builder.run(n, &lookup);
-            let first_errors = diags.iter().any(Diagnostic::is_error);
-            out.diagnostics.extend(diags);
-            if let Some(before) = before {
-                let drawn = builder.take_draws();
-                let after = builder.snapshot();
-                let (ext, variants) = run_variants(
-                    &mut builder,
-                    checked,
-                    initial,
-                    n,
-                    reads,
-                    &kept,
-                    &bx,
-                    &before,
-                    &drawn,
-                    !first_errors,
-                    &mut out.diagnostics,
-                );
-                builder.restore(after);
-                if let Some(ext) = ext {
-                    out.reserved.insert(n.path.clone(), ext);
-                }
+            if let Some(variants) = job.variants {
                 out.variants.insert(n.path.clone(), variants);
             }
-            out.boxes.insert(n.path.clone(), bx);
+            out.boxes.insert(n.path.clone(), job.bx);
         }
         // Reverse, so builds run (and report) in tree order.
         stack.extend(n.children.iter().rev());
     }
     out.bags = Some(builder.snapshot());
     out
+}
+
+/// One build's output ([`build_job`]).
+#[derive(Debug, Default)]
+pub struct BuildJob {
+    /// The initial state's box (without its claims: [`BuildJob::claims`]).
+    pub bx: BuildBox,
+    /// For a reactive build: its box in every combination of its runtime true/false and enum
+    /// reads.
+    pub variants: Option<Variants>,
+    /// For a reactive build: the union of every variant's bounds, when it is larger than the
+    /// initial box's.
+    pub reserved: Option<(BoxPos, BoxPos)>,
+    /// An attachment's claims on its building's walls (`shell.claim`), the same in every look.
+    pub claims: Vec<Claim>,
+    pub diags: Vec<Diagnostic>,
+}
+
+/// Runs one build, for the build stage ([`run`], `shell` `None`) and for layout's attachments
+/// (against their building's `shell`, [`attachment_builder`]): in the initial state, reading
+/// the runtime values the component keeps up to date itself at their initial value
+/// ([`read_value`]); then, for a reactive build, in every variant, with the draw check
+/// ([`run_variants`]). Only a reactive build changes the bags other than by its initial run's
+/// draws (it puts them back after its variants).
+///
+/// An attachment's variants are computed (claims that differ between them are an error: the
+/// shell plans its windows once), but not drawn yet: an attachment whose look depends on the
+/// state is an error for now.
+pub fn build_job(
+    builder: &mut Builder<'_>,
+    checked: &Checked,
+    initial: &Initial,
+    inst: &Instance,
+    shell: Option<Rc<ShellCx>>,
+) -> BuildJob {
+    let kept = match inst.kind {
+        Kind::Component { comp, .. } => checked.box_kept_reads(comp, &inst.whens),
+        _ => BTreeSet::new(),
+    };
+    let lookup = |r: &Read| read_value(initial, r, &kept);
+    let reads = variant_reads(checked, inst, initial);
+    // Only a reactive build runs again, so only it needs the bags kept and its draws noted.
+    let before = (!reads.is_empty()).then(|| builder.snapshot());
+    if before.is_some() {
+        builder.record_draws();
+    }
+    let (mut bx, mut diags) = builder.run_in(inst, &lookup, shell.clone());
+    let first_errors = diags.iter().any(Diagnostic::is_error);
+    let mut job = BuildJob::default();
+    if let Some(before) = before {
+        let drawn = builder.take_draws();
+        let after = builder.snapshot();
+        let (ext, variants) = run_variants(
+            builder,
+            checked,
+            initial,
+            inst,
+            reads,
+            &kept,
+            &bx,
+            (&before, &drawn),
+            !first_errors,
+            shell.as_ref(),
+            &mut diags,
+        );
+        builder.restore(after);
+        // Only a look that differs would be frozen (a property the build doesn't use, like
+        // an area's `gloom`, gives the same box in every state).
+        if shell.is_some() && variants.boxes.iter().any(|v| *v != bx) {
+            let names: Vec<String> = variants.reads.iter().map(Read::to_string).collect();
+            diags.push(
+                Diagnostic::error(
+                    inst.span,
+                    format!(
+                        "`<{}>` looks different when {} changes at runtime, but reactive looks in attachments aren't supported yet",
+                        inst.tag,
+                        names.join(" or ")
+                    ),
+                )
+                .note("an attachment is drawn once, with its building's shell, in the initial state")
+                .note("give it a value that doesn't change at runtime, or put the reactive part in a prop outside the building"),
+            );
+        }
+        if shell.is_some() && variants.boxes.iter().any(|v| v.claims != bx.claims) {
+            diags.push(
+                Diagnostic::error(
+                    inst.span,
+                    format!(
+                        "`<{}>` claims different stretches of wall in different states (`shell.claim`)",
+                        inst.tag
+                    ),
+                )
+                .note("the shell plans its windows once, so an attachment's claims must be the same in every state: claim before anything that depends on the state"),
+            );
+        }
+        job.reserved = ext;
+        job.variants = Some(variants);
+    }
+    job.claims = std::mem::take(&mut bx.claims);
+    job.bx = bx;
+    job.diags = diags;
+    job
 }
 
 /// The runtime true/false and enum reads in a build's params and properties, with the values
@@ -354,7 +454,8 @@ fn variant_reads(checked: &Checked, inst: &Instance, initial: &Initial) -> Vec<(
 /// initial box's, and every variant's box. Each variant starts from `before`, the bags the
 /// initial run started from, so it makes the same random draws (the caller restores the bags
 /// afterwards). Errors a variant meets that the initial run didn't (a runtime number used only
-/// in another state) are reported once; then, when `check_draws`, the draws of every variant
+/// in another state) are reported once (`diags` holds the initial run's); then, when
+/// `check_draws`, the draws of every variant
 /// are compared with the initial run's (`drawn`): see the module docs, "The draw check".
 #[allow(clippy::too_many_arguments)]
 fn run_variants(
@@ -365,9 +466,9 @@ fn run_variants(
     mut reads: Vec<(Read, Vec<Value>)>,
     box_kept: &BTreeSet<Read>,
     first: &BuildBox,
-    before: &Bags,
-    drawn: &[Draw],
+    (before, drawn): (&Bags, &[Draw]),
     check_draws: bool,
+    shell: Option<&Rc<ShellCx>>,
     diags: &mut Vec<Diagnostic>,
 ) -> (Option<(BoxPos, BoxPos)>, Variants) {
     // Take reads in order while the combinations fit; the rest keep their initial value.
@@ -421,7 +522,7 @@ fn run_variants(
         };
         builder.restore(before.clone());
         builder.record_draws();
-        let (bx, ds) = builder.run(inst, &set);
+        let (bx, ds) = builder.run_in(inst, &set, shell.cloned());
         let mine = builder.take_draws();
         for d in ds.into_iter().filter(Diagnostic::is_error) {
             let seen = diags

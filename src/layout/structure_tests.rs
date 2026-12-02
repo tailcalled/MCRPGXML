@@ -1544,3 +1544,159 @@ fn attachments_run_only_in_their_building() {
         assert!(!plan.attached.is_empty());
     });
 }
+
+/// Lays out `src` (with the standard library) on flat ground with its attachments built: the
+/// layout's diagnostics and the attachments' variants (by path).
+fn attach_layout(src: &str) -> (Vec<Diagnostic>, BTreeMap<Path, crate::build::Variants>) {
+    let checked = check_with_std(&format!("{STD}{src}"));
+    let exp = crate::expand::expand_map(&checked, 0);
+    let root = exp.root.expect("a map");
+    let initial = Initial::new(&root);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
+    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, &FlatGround, 0, &mut attach).unwrap();
+    let diags = l.diagnostics.clone();
+    drop(l);
+    (diags, attach.variants().clone())
+}
+
+fn error_messages(diags: &[Diagnostic]) -> Vec<&str> {
+    diags
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.message.as_str())
+        .collect()
+}
+
+/// A building whose one attachment is `att` (its component given in `comp`), with `state`.
+fn one_attachment(comp: &str, att: &str, state: &str) -> String {
+    format!(
+        "{comp}\ncomponent m() {{ <map title=\"t\"><area>\
+         <building>{att}<floor><room door=\"street\"/></floor><roof/></building>\
+         </area></map> {state} }}"
+    )
+}
+
+/// An attachment that reads runtime true/false state runs in every look (its variants kept by
+/// its path), but isn't drawn in them yet: an error, not a silently frozen look. One that
+/// only carries the state (an inherited property it doesn't use) looks the same in every
+/// state: fine.
+#[test]
+fn a_reactive_attachment_is_measured_in_every_look_but_is_an_error_for_now() {
+    let (diags, variants) = attach_layout(&one_attachment(
+        "component lamp_post(lit: bool = false) -> Prop { fn build(box: Box, shell: Shell) { \
+         let b = box.at(shell.mark(\"door\")); \
+         b.set(1, 0, 0, if lit { \"glowstone\" } else { \"stone\" }); } }",
+        "<lamp_post lit={burning}/>",
+        "state burning: bool = false;",
+    ));
+    let errors = error_messages(&diags);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("`<lamp_post>` looks different when state `burning`")
+            && errors[0].contains("reactive looks in attachments aren't supported yet"),
+        "{}",
+        errors[0]
+    );
+    assert_eq!(variants.len(), 1, "{variants:?}");
+    let (path, v) = variants.iter().next().unwrap();
+    assert!(path.to_string().ends_with("/lamp_post"), "{path}");
+    assert_eq!(v.boxes.len(), 2);
+    assert_eq!(v.initial, 0);
+    let block = |k: usize| -> Vec<&str> {
+        v.boxes[k]
+            .blocks
+            .values()
+            .map(|b| b.block.as_str())
+            .collect()
+    };
+    assert_eq!(block(0), ["stone"]);
+    assert_eq!(block(1), ["glowstone"]);
+}
+
+/// Claims that differ between an attachment's looks are an error (the windows are planned
+/// once).
+#[test]
+fn an_attachments_claims_must_not_depend_on_the_state() {
+    let (diags, _) = attach_layout(&one_attachment(
+        "component awning(wide: bool = false) -> Prop { fn build(box: Box, shell: Shell) { \
+         let d = shell.mark(\"door\"); \
+         if wide { shell.claim(d, -2, 2); } else { shell.claim(d, 0, 0); } } }",
+        "<awning wide={open}/>",
+        "state open: bool = false;",
+    ));
+    let errors = error_messages(&diags);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("`<awning>` claims different stretches of wall")),
+        "{errors:?}"
+    );
+}
+
+/// The draw check runs for attachments as for builds: a draw only in one look is an error.
+#[test]
+fn an_attachment_that_draws_differently_in_a_look_fails_the_draw_check() {
+    let (diags, _) = attach_layout(&one_attachment(
+        "component lamp_post(lit: bool = false) -> Prop { fn build(box: Box, shell: Shell) { \
+         let b = box.at(shell.mark(\"door\")); \
+         if lit && chance(0.5) { b.set(1, 0, 0, \"glowstone\"); } } }",
+        "<lamp_post lit={burning}/>",
+        "state burning: bool = false;",
+    ));
+    let errors = error_messages(&diags);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("draws differ between looks of this reactive build")),
+        "{errors:?}"
+    );
+}
+
+/// A runtime number an attachment keeps up to date itself (a `when <value> changes` block that
+/// writes its box) is read at its initial value, as in a build: no "`build` reads" error.
+#[test]
+fn an_attachment_reads_a_kept_value_at_its_initial_value() {
+    let comp = "component sign_post(n: int = 0) -> Prop { \
+         fn build(box: Box, shell: Shell) { \
+         let b = box.at(shell.mark(\"door\")); \
+         for i in 0..n { b.set(1, i, 0, \"oak_fence\"); } } \
+         when n changes { box.set(0, 0, 0, \"stone\"); } }";
+    let src = one_attachment(comp, "<sign_post n={count}/>", "state count: int = 2;");
+    let checked = check_with_std(&format!("{STD}{src}"));
+    let exp = crate::expand::expand_map(&checked, 0);
+    let root = exp.root.expect("a map");
+    let initial = Initial::new(&root);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, &FlatGround, 0, &mut attach).unwrap();
+    let errors = error_messages(&l.diagnostics);
+    assert!(errors.is_empty(), "{errors:?}");
+    // Two fence posts: `n` at its initial value.
+    let (_, plan) = shells(&l)[0];
+    let fences = plan
+        .attached
+        .iter()
+        .flat_map(|a| &a.blocks)
+        .filter(|(_, b)| b.starts_with("oak_fence"))
+        .count();
+    assert_eq!(fences, 2);
+}
+
+/// An attachment that only carries runtime state (an inherited property it doesn't use) looks
+/// the same in every state: no error.
+#[test]
+fn an_attachment_carrying_unused_state_is_fine() {
+    let src = "inherit property murk: real = 0.0;\n\
+         component lamp_post() -> Prop { fn build(box: Box, shell: Shell) { \
+         box.at(shell.mark(\"door\")).set(1, 0, 0, \"stone\"); } }\n\
+         component m() { <map title=\"t\"><area murk={if burning { 1.0 } else { 0.0 }}>\
+         <building><lamp_post/><floor><room door=\"street\"/></floor><roof/></building>\
+         </area></map> state burning: bool = false; }";
+    let (diags, variants) = attach_layout(src);
+    let errors = error_messages(&diags);
+    assert!(errors.is_empty(), "{errors:?}");
+    // It was measured in both states all the same.
+    assert_eq!(variants.values().map(|v| v.boxes.len()).sum::<usize>(), 2);
+}

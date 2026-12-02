@@ -208,7 +208,12 @@ component window_sill(at: text = "window", odds: real = 0.5) -> Prop {
   with them, for its blocks. A build should claim before it looks at windows. When a building
   retries its layout (it grows, or a fixed size switches to ladders), the failed attempt's
   draws and diagnostics are put back too: only the kept attempt's count, so how often a
-  building retries doesn't reshuffle its attachments.
+  building retries doesn't reshuffle its attachments. Claims must be the same in every state
+  of runtime state the attachment reads (an error otherwise).
+- **Runtime state**: an attachment's build is the same build job as any build's
+  (`build::build_job`; docs/SCRIPT.md, "Reactive blocks"): kept `when ... changes` reads, the
+  variants of true/false and enum reads, the draw check. The variants aren't drawn yet, so an
+  attachment whose look depends on runtime state is an error for now.
 - A block written `at` a mark (`<lantern at="door"/>`) goes at one mark of that name.
 
 The chimney's fallback reads `if shell.marks(at).len() > 0 { shell.mark(at) } else {
