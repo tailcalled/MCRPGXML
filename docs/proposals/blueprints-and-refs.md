@@ -16,12 +16,15 @@ reading creep in.
 | | Blueprint (`T`) | Instance (`ref T`) |
 |---|---|---|
 | Comes from | element literals, markup params (`children`, slots), element-valued properties and record fields | `ref="x"`, `#id`, `T.all`, `take(T)`, `x.children`, the result of `place` (all inferred) |
-| Can be | placed (`{x}`), passed on, iterated in templating (`{% for x in children %}`, one blueprint per element after the writer's templating), given to `place` | read (state, `pub` members), called (`pub fn`), tested (`x is T`), iterated (`for s in steps.children`) |
-| Can't be | read: no `x.tag`, `x.param`, `x is T`; no members | placed (nothing in the tree moves) |
+| Can be | placed (`{x}`), passed on, iterated in templating (`{% for x in children %}`, one blueprint per element after the writer's templating), given to `place` | read (state, `pub` members), called (`pub fn`), tested (`x is ref T`), iterated (`for s in steps.children`) |
+| Can't be | read: no `x.tag`, `x.param`; no members (only the static `x is T`) | placed (nothing in the tree moves) |
 | Written as a type | `post: lamppost`, `children: [Prop]` | `fn light(l: ref lamp)`, a record field `target: ref chest`, `[ref step]` |
 
-- **`x is T`** tests an instance, so `T` there means `ref T` without writing `ref`. A blueprint can't be
-  tested.
+- **`is` follows the same spelling** (user, 2026-12-02): `x is ref lamp` tests an instance;
+  `x is lamp` tests a blueprint. `is` today works only on elements (and unions of element types), not on
+  ints or enums. A blueprint test is static and cheap: it looks only at the element's tag, resolved to
+  its component and kind as written, with no expansion, no draws, no params. (Reading a blueprint's
+  params stays out; that is the can of worms.)
 - **Event params** are instances: `on hit(by: ref Entity)`.
 - **No params on either side:** an instance is read through its own `pub` members and state, never its
   params (user).
@@ -38,8 +41,8 @@ reading creep in.
   ```
   (or the ref on the component's root, e.g. a quest's `<record>`). The error for `for s in children` in
   runtime code or a build says so.
-- **Compile-time blueprint reading** (`x.tag`, `x.param`, `x is T` on blueprints, stage 2's shallow
-  prototype): not needed. The terrain reads a road style through its per-area *instance* (late-placement
+- **Compile-time blueprint reading** (`x.tag`, `x.param`, stage 2's shallow prototype; `x is T` stays,
+  as a static tag test): not needed. The terrain reads a road style through its per-area *instance* (late-placement
   revision 4, D4); measuring a dressing's prototype for the strip is internal to the compiler.
 - With reading gone, the stage 2 question "should `{children}` reuse the draws of a loop over the same
   children" disappears (iterating in templating only places, wraps or passes on).
