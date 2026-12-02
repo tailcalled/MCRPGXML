@@ -128,6 +128,27 @@ this area's road need 11 blocks of length, but `length` is 6: 5 missing"), excep
 misfit involves a placeholder, whose size is only a stand-in: then it's a warning and the area
 grows. A final check reports any overlap of two leaves as a layout bug.
 
+**Spare length** (`route::spread`, user 2026-12-02): an area whose `length` is more than the
+things along its road need doesn't pack them at its start. Things abreast of each other (on
+opposite sides, overlapping along the road) move as one group; those at `road_entry` and
+`road_exit` keep to the ends.
+
+- **With weights**: children with a `weight` (the placement attribute rooms use to share a
+  floor) take all the spare length, each group in proportion to its largest weight. A
+  stretchable thing grows along the road to fill its share: a landform (a hill, a marsh, a
+  causeway's shallows), a placeholder's room, a plain container or a component around one
+  (its children keep to the middle). Anything else (a building, a `build` prop, a side path)
+  stands in the middle of its share, so `weight` on it gives it room either side.
+- **Without weights** the spare length becomes even gaps before, between and after the groups
+  (flexbox's `space-evenly`).
+- **The map's last area** drops the gap after its last group, so its road ends at its last
+  thing (plus the usual 2 blocks) and the map ends there (`Measurer::ends_route`: the map
+  marks its last child that holds an `<area>`, and the outermost area in it takes the mark).
+  Things at `road_exit` are its last thing when it has them.
+- Underground it is the same: the tunnel runs on between what stands on the road (the
+  Underdelve puts `weight` on its last shrine, so the natural cave runs long either side of it).
+- An area without `length` has no spare length (room grown for loose props is left as it is).
+
 ### Landforms: skirts and access roads (terrain v7)
 
 A `<hill>` or `<mountain>` with things on it packs them on its top (plus 2 blocks of margin,
@@ -192,8 +213,11 @@ its road starts at, and an area tells the map the heading it leaves at.
 area without turns, running east in its own local frame (x along the road, z to its right), with
 its own random key (the first leg's is the area's, so an area without turns lays out as it always
 did). Unsided containers keep alternating sides across legs; things `at="road_entry"` go in the
-first leg and `at="road_exit"` in the last. `length` is the whole road's: the last leg grows to
-make it up, and a road that needs more is the usual error. A `Canvas` then puts each leg down at
+first leg and `at="road_exit"` in the last. `length` is the whole road's: the spare length is
+shared out among the legs (by the weights of their things, else by how many things each has,
+plus one), each leg spreads its share as above, and the curves are measured again from the
+re-laid legs (so the road may come out a block or two off `length`); a road that needs more is
+the usual error. A `Canvas` then puts each leg down at
 its heading:
 
 - **On the grid** (east, south, west, north) everything maps exactly: positions by integer

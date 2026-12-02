@@ -354,9 +354,10 @@ fn things_stand_on_the_ground_and_on_landform_tops() {
         .iter()
         .find(|(p, _, _)| p.contains("hill") && p.ends_with("chest"))
         .expect("the plateau's chest");
-    // (Its top swells a little toward the middle.)
+    // (Its top swells a little toward the middle, and it rises from the land round it, which
+    // may stand a block above the plain.)
     assert!(
-        (SEA_LEVEL + 12 + 1..=SEA_LEVEL + 12 + 3).contains(&chest.2.y),
+        (SEA_LEVEL + 12 + 1..=SEA_LEVEL + 12 + 4).contains(&chest.2.y),
         "the hill's chest stands at {}",
         chest.2.y
     );
@@ -985,7 +986,18 @@ fn underground_holds(o: &Out) {
     }
     for &(k_in, k_out) in &caves.stretches_k {
         // Enclosed: from the middle of the road inside, the only ways out are at the mouths.
-        let (mx, mz, _) = s.route[(k_in + k_out) / 2];
+        // (The nearest point to the middle with nothing standing on it: inside what stands
+        // there, the lowest place to stand is up on the mountain.)
+        let mid = (k_in + k_out) / 2;
+        let (mx, mz, _) = (0..=(k_out - k_in))
+            .flat_map(|d| [mid + d, mid.saturating_sub(d)])
+            .filter(|&k| (k_in..=k_out).contains(&k))
+            .map(|k| s.route[k])
+            .find(|&(x, z, _)| {
+                let y = o.terrain.stand_y(x, z);
+                (y..y + 2).all(|y| !walk::solid(&id_at(&o.world, BlockPos::new(x, y, z))))
+            })
+            .expect("a free point on the road inside");
         let exits = walk::cave_exits(&o.terrain, &o.world, (mx, mz));
         assert!(!exits.is_empty(), "the way out through the mouths");
         for &(x, y, z) in &exits {

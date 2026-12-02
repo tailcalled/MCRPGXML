@@ -81,9 +81,11 @@ pub const STACK_HEIGHT: i32 = 20;
 
 /// The water between a sea stack `height` above the sea and the road's headland (terrain
 /// v8): its bridge climbs from the road (about [`LAND`]) to the stack's top a block per row at
-/// most, so a tall stack stands further out.
+/// most, so a tall stack stands further out: the climb (its height less the land's 3) plus a
+/// row, since its rounded rim stands a little inside its footprint (v8 reserved its height less
+/// 5 and relied on steps cut into the rim, which a narrow stack has no room for).
 pub fn stack_gap(height: i32) -> i32 {
-    STACK_GAP.max(height - 5)
+    STACK_GAP.max(height - 2)
 }
 /// How far a wetland around a whole area spreads beyond the area's footprint.
 const WETLAND_SPREAD: f32 = 22.0;

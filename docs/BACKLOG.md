@@ -81,12 +81,6 @@ it came from. Remove items when they're done (the commit message says so).
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
-- **Spare length along a route** (decided, user 2026-12-02; found in Gull's Tooth, whose road runs far
-  past the lighthouse): an area with more `length` than its children need no longer packs them at
-  the start. Children with a `weight` grow along the road in proportion (as rooms share a floor);
-  without weights the spare length is spread as even gaps between children (flexbox's
-  `space-evenly`). The same idea may later apply sideways (weighted children growing into spare
-  width). The last area's road ends at its last element, so the map ends there.
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
   `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.

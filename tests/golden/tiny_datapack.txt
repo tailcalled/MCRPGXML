@@ -193,8 +193,8 @@ return 1
 execute unless score @s tiny_hollow.pid matches 1.. run function tiny_hollow:sys/bound/pid
 scoreboard players operation #sys.bound_pid tiny_hollow.var = @s tiny_hollow.pid
 execute if items entity @s enderchest.* *[minecraft:custom_data~{rml:{bound:1b}}] run function tiny_hollow:sys/bound/ender
-execute positioned 2 66 3 if entity @s[distance=..10] if items block ~ ~ ~ container.* *[minecraft:custom_data~{rml:{bound:1b}}] run function tiny_hollow:sys/bound/box
 execute positioned 4 66 3 if entity @s[distance=..10] if items block ~ ~ ~ container.* *[minecraft:custom_data~{rml:{bound:1b}}] run function tiny_hollow:sys/bound/box
+execute positioned 11 66 3 if entity @s[distance=..10] if items block ~ ~ ~ container.* *[minecraft:custom_data~{rml:{bound:1b}}] run function tiny_hollow:sys/bound/box
 # Still carrying a bound item on the cursor: look again next tick.
 execute if items entity @s player.cursor *[minecraft:custom_data~{rml:{bound:1b}}] run return run schedule function tiny_hollow:sys/bound/again 1t replace
 tag @s remove tiny_hollow.inv
@@ -668,9 +668,9 @@ execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state m
 execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches ..0 run scoreboard players set #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state 0
 return 1
 === data/tiny_hollow/function/tiny_hollow/map/garden/area/lamp_post.c0_0.mcfunction
-# Reactive blocks of tiny_hollow/map/garden/area/lamp_post in chunk c0_0 (1 blocks at 7 70 11).
-execute if score #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state matches 0 run place template tiny_hollow:swap/tiny_hollow/map/garden/area/lamp_post/0.c0_0 7 70 11 none none 1 0 strict
-execute if score #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state matches 1 run place template tiny_hollow:swap/tiny_hollow/map/garden/area/lamp_post/1.c0_0 7 70 11 none none 1 0 strict
+# Reactive blocks of tiny_hollow/map/garden/area/lamp_post in chunk c0_0 (1 blocks at 1 70 2).
+execute if score #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state matches 0 run place template tiny_hollow:swap/tiny_hollow/map/garden/area/lamp_post/0.c0_0 1 70 2 none none 1 0 strict
+execute if score #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state matches 1 run place template tiny_hollow:swap/tiny_hollow/map/garden/area/lamp_post/1.c0_0 1 70 2 none none 1 0 strict
 scoreboard players operation @s tiny_hollow.state = #tiny_hollow/map/garden/area/lamp_post.blocks tiny_hollow.state
 scoreboard players remove #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state 1
 return 1

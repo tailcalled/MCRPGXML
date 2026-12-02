@@ -162,7 +162,7 @@ v8 (the terrain leftovers of v6 and v7):
   row that climbs (a stepped bridge, `palette.floor`'s stairs facing the stack); where even a
   stair per row isn't enough, up to 4 steps are cut into the stack's rim (short of anything
   standing on top), the rock either side as their walls. A taller stack stands further out
-  (`shape::stack_gap`: its height less 5, at least 8; the route layout reserves it), so its
+  (`shape::stack_gap`: its height less 2, at least 8; the route layout reserves it), so its
   bridge has the rows. The arch under the open span is rampant: each half drops as far below
   the deck as its own end allows. Measured (`terrain_report`, seed 0; road vs land along each
   area): the landforms' shore max 15 → 0 (earthwork 6930 → 423 blocks), its mountain area
@@ -675,7 +675,7 @@ forest and cliff edges, an all-forest map (no barriers), and the lamplighter map
 
 ## Sea stacks
 
-A `pillar` beside the road stands out from its lane across water as wide as its height less 5,
+A `pillar` beside the road stands out from its lane across water as wide as its height less 2,
 at least 8 (`shape::stack_gap`, reserved by the route layout; v8: always 8). Its plan is a
 blob between a circle and a square, broken by noise at two scales into
 bays, buttresses and spurs; its faces drop 1.5 to 11.5 blocks per block (here sheer, there a

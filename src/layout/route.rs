@@ -20,6 +20,8 @@
 //!
 //! Without `length`, the area grows until everything fits; with it, the width grows instead,
 //! and things along the road that need more length are an error saying how much is missing.
+//! A `length` longer than they need is spread out ([`spread`]): weighted things grow into it,
+//! else it becomes even gaps; the map's last area ends its road at its last thing.
 //!
 //! **Facing**: everything is written facing forward (front at -z) and turned to face the road:
 //! the left side (north) a half turn, the right side (south) not at all, `center` and
@@ -147,6 +149,7 @@ pub(super) fn area<'t>(
     inst: &'t Instance,
     kids: Vec<Item<'t>>,
     heading: Heading,
+    ends_route: bool,
 ) -> Item<'t> {
     let fixed_len = m.attrs.int(inst, "length").filter(|n| *n > 0);
     let mut legs: Vec<Vec<Item<'t>>> = vec![Vec::new()];
@@ -166,6 +169,7 @@ pub(super) fn area<'t>(
             key: String::new(),
             alternate: 0,
             skew: 0.0,
+            ends_route,
         };
         return leg(m, inst, legs.pop().expect("a leg"), &mut spec);
     }
@@ -210,6 +214,7 @@ pub(super) fn area<'t>(
             },
             alternate,
             skew: headings[i].skew(),
+            ends_route: ends_route && i + 1 == n,
         };
         let it = leg(m, inst, kids, &mut spec);
         m.frame = before;
@@ -217,24 +222,27 @@ pub(super) fn area<'t>(
     };
     let mut items: Vec<Item<'t>> = Vec::with_capacity(n);
     let mut alternate = 0;
-    let mut last = (Vec::new(), 0, 0);
+    let saved = m.checkpoint();
+    let all = legs.clone();
     for (i, kids) in legs.into_iter().enumerate() {
-        if i + 1 == n {
-            last = (kids.clone(), alternate, m.diags.len());
-        }
         let (item, a) = lay(m, i, kids, None, alternate);
         alternate = a;
         items.push(item);
     }
-    let radii: Vec<f64> = (0..n - 1)
-        .map(|i| {
-            let left = deltas[i] < 0.0;
-            let a = side_depth(&items[i], left, true);
-            let b = side_depth(&items[i + 1], left, false);
-            arc_radius(deltas[i], a, b)
-        })
-        .collect();
-    // `length` is the whole road's: the last leg makes up what is left.
+    let radii_of = |items: &[Item<'_>]| -> Vec<f64> {
+        (0..n - 1)
+            .map(|i| {
+                let left = deltas[i] < 0.0;
+                let a = side_depth(&items[i], left, true);
+                let b = side_depth(&items[i + 1], left, false);
+                arc_radius(deltas[i], a, b)
+            })
+            .collect()
+    };
+    let mut radii = radii_of(&items);
+    // `length` is the whole road's: the spare length is shared out among the legs (by the
+    // weights of their things, else by how many gaps each has between things), and each leg
+    // spreads its share along its road.
     if let Some(want) = fixed_len {
         let arcs: f64 = radii
             .iter()
@@ -243,11 +251,35 @@ pub(super) fn area<'t>(
             .sum();
         let have = items.iter().map(|i| i.size.w).sum::<i32>() + arcs.round() as i32;
         if have < want {
-            m.diags.truncate(last.2);
-            let prev = items.pop().expect("a leg");
-            let grown = prev.size.w + want - have;
-            let (item, _) = lay(m, n - 1, last.0, Some(grown), last.1);
-            items.push(item);
+            let weights: Vec<i64> = all
+                .iter()
+                .map(|kids| {
+                    kids.iter()
+                        .filter_map(|k| m.placement_int(k, "weight"))
+                        .filter(|w| *w > 0)
+                        .map(i64::from)
+                        .sum()
+                })
+                .collect();
+            let shares: Vec<i64> = if weights.iter().any(|w| *w > 0) {
+                weights
+            } else {
+                all.iter()
+                    .map(|kids| kids.iter().filter(|k| !k.loose).count() as i64 + 1)
+                    .collect()
+            };
+            let grown = split(want - have, &shares);
+            m.rewind(saved);
+            let natural: Vec<i32> = items.iter().map(|i| i.size.w).collect();
+            items.clear();
+            alternate = 0;
+            for (i, kids) in all.into_iter().enumerate() {
+                let (item, a) = lay(m, i, kids, Some(natural[i] + grown[i]), alternate);
+                alternate = a;
+                items.push(item);
+            }
+            // Things may stand nearer a turn now: its curve keeps clear of them.
+            radii = radii_of(&items);
         } else if have > want {
             let stand_in = items.iter().any(|i| i.stand_in);
             let report = if stand_in {
@@ -324,6 +356,117 @@ struct LegSpec {
     /// How far off the block grid the leg runs (degrees): its things are padded to the room
     /// their turned shapes need (`canvas::padded`).
     skew: f64,
+    /// The map's last stretch of road: it ends at its last thing (no spare length after it).
+    ends_route: bool,
+}
+
+/// `total` shared out in proportion to `shares` (whole blocks, summing to `total`).
+fn split(total: i32, shares: &[i64]) -> Vec<i32> {
+    let sum: i64 = shares.iter().sum();
+    if sum <= 0 {
+        return vec![0; shares.len()];
+    }
+    let mut acc = 0i64;
+    let mut prev = 0i32;
+    shares
+        .iter()
+        .map(|s| {
+            acc += s;
+            let upto = ((i64::from(total) * acc + sum / 2) / sum) as i32;
+            let part = upto - prev;
+            prev = upto;
+            part
+        })
+        .collect()
+}
+
+/// Shares out `spare` blocks of an area's length among the things along its road between
+/// `range.0` and `range.1` (those at `road_entry` and `road_exit` keep to the ends).
+///
+/// Things abreast of each other (on opposite sides, overlapping along the road) move as one
+/// *group*. With weights (`weight`, as rooms share a floor), each group's stretch of road
+/// grows in proportion to its largest weight: a stretchable thing (a landform, a
+/// placeholder's room, a plain container) grows to fill it, anything else stands in its
+/// middle. Without weights the spare length becomes even gaps before, between and after the
+/// groups (flexbox's `space-evenly`); `ends` (the map's last stretch) drops the gap after
+/// the last, so the road ends there.
+fn spread(
+    m: &Measurer<'_>,
+    along: &mut [(Side, Item<'_>)],
+    lane_x: &mut [i32],
+    range: (usize, usize),
+    spare: i32,
+    ends: bool,
+) {
+    let (from, to) = range;
+    if from >= to || spare <= 0 {
+        return;
+    }
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut end_x = i32::MIN;
+    for i in from..to {
+        let x = lane_x[i];
+        match groups.last_mut() {
+            Some(g) if x < end_x => g.1 = i + 1,
+            _ => groups.push((i, i + 1)),
+        }
+        end_x = end_x.max(x + along[i].1.size.w);
+    }
+    let weight = |item: &Item<'_>| m.placement_int(item, "weight").filter(|w| *w > 0);
+    let group_w: Vec<i64> = groups
+        .iter()
+        .map(|&(a, b)| {
+            (a..b)
+                .filter_map(|i| weight(&along[i].1))
+                .max()
+                .map_or(0, i64::from)
+        })
+        .collect();
+    let mut offset = 0;
+    if group_w.iter().any(|w| *w > 0) {
+        let grow = split(spare, &group_w);
+        for (g, &(a, b)) in groups.iter().enumerate() {
+            for i in a..b {
+                lane_x[i] += offset;
+                let stretched = weight(&along[i].1).is_some() && stretch(&mut along[i].1, grow[g]);
+                if !stretched {
+                    lane_x[i] += grow[g] / 2;
+                }
+            }
+            offset += grow[g];
+        }
+        // Things after the groups (at `road_exit`) are placed from the area's end.
+        return;
+    }
+    let gaps = groups.len() as i64 + i64::from(!ends);
+    let parts = split(spare, &vec![1; gaps as usize]);
+    for (g, &(a, b)) in groups.iter().enumerate() {
+        offset += parts[g];
+        for x in &mut lane_x[a..b] {
+            *x += offset;
+        }
+    }
+}
+
+/// Grows a thing `dw` blocks along the road, if its footprint isn't fixed by what it is: a
+/// container (a landform, a group, a component around one) or a placeholder's room. A
+/// wrapper as wide as its only child grows it too; other children keep to the middle.
+fn stretch(item: &mut Item<'_>, dw: i32) -> bool {
+    let stretchy = matches!(item.thing, Thing::Container | Thing::Reserved { .. })
+        && item.cases.is_empty()
+        && item.road.is_empty();
+    if !stretchy || dw <= 0 {
+        return stretchy;
+    }
+    let old = item.size.w;
+    item.size.w += dw;
+    let wrapper = matches!(item.kids.as_slice(), [k] if k.dx == 0 && k.item.size.w == old);
+    if !(wrapper && stretch(&mut item.kids[0].item, dw)) {
+        for k in &mut item.kids {
+            k.dx += dw / 2;
+        }
+    }
+    true
 }
 
 /// One stretch of an area's road, laid out running east (x along the road).
@@ -414,7 +557,8 @@ fn leg<'t>(
 
     spec.alternate = alternate;
     let n_exit = exit.len();
-    let along: Vec<(Side, Item<'t>)> = entry.into_iter().chain(along).chain(exit).collect();
+    let n_entry = entry.len();
+    let mut along: Vec<(Side, Item<'t>)> = entry.into_iter().chain(along).chain(exit).collect();
     let first_exit = along.len() - n_exit;
 
     // Width: the deepest side lane decides.
@@ -507,6 +651,18 @@ fn leg<'t>(
             needed.max((2 * area + usable - 1) / usable).max(MIN_LEN)
         }
     };
+    // A `length` longer than the things along the road need: weighted things grow into it,
+    // or it is spread as even gaps between them.
+    if fixed_len.is_some() && len > needed {
+        spread(
+            m,
+            &mut along,
+            &mut lane_x,
+            (n_entry, first_exit),
+            len - needed,
+            spec.ends_route && n_exit == 0,
+        );
+    }
     // Anchors and scatter, growing the area until they fit (capped).
     let mut free_items: Vec<(Option<String>, Item<'t>)> = anchored
         .into_iter()
@@ -1305,20 +1461,20 @@ fn route_entries<'t>(
     m: &mut Measurer<'_>,
     inst: &'t Instance,
     heading: &mut Heading,
+    last: Option<&Instance>,
     out: &mut Vec<Entry<'t>>,
 ) {
     for c in &inst.children {
-        if let crate::expand::Kind::Native(n) = &c.kind
-            && n == "group"
-            && m.attrs.text(c, "layout").is_none_or(|l| l == "contents")
-        {
-            route_entries(m, c, heading, out);
+        if is_contents_group(m, c) {
+            route_entries(m, c, heading, last, out);
             continue;
         }
         m.route_heading = *heading;
         m.exit_heading = None;
         m.turn_ok = true;
+        m.ends_route = last.is_some_and(|l| std::ptr::eq(l, c));
         let items = m.items(c);
+        m.ends_route = false;
         m.turn_ok = false;
         m.route_heading = Heading::EAST;
         for it in items {
@@ -1342,7 +1498,8 @@ fn route_entries<'t>(
 pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
     let mut heading = Heading::EAST;
     let mut entries = Vec::new();
-    route_entries(m, inst, &mut heading, &mut entries);
+    let last = last_area_child(m, inst);
+    route_entries(m, inst, &mut heading, last, &mut entries);
     // Turns before the first area: the road starts that way.
     let mut start_heading = Heading::EAST;
     for e in &entries {
@@ -1457,6 +1614,31 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
         super::crossing::check(m, &item, &marks);
     }
     item
+}
+
+/// A `<group>` whose children join its parent's layout.
+fn is_contents_group(m: &Measurer<'_>, c: &Instance) -> bool {
+    matches!(&c.kind, crate::expand::Kind::Native(n) if n == "group")
+        && m.attrs.text(c, "layout").is_none_or(|l| l == "contents")
+}
+
+/// The map's last child (through `contents` groups) that holds an `<area>`: its road is the
+/// last stretch of the map's, and ends at its last thing.
+fn last_area_child<'t>(m: &Measurer<'_>, inst: &'t Instance) -> Option<&'t Instance> {
+    fn holds_area(inst: &Instance, depth: usize) -> bool {
+        depth < 64
+            && (matches!(&inst.kind, crate::expand::Kind::Native(n) if n == "area")
+                || inst.children.iter().any(|c| holds_area(c, depth + 1)))
+    }
+    inst.children.iter().rev().find_map(|c| {
+        if is_contents_group(m, c) {
+            last_area_child(m, c)
+        } else if holds_area(c, 0) {
+            Some(c)
+        } else {
+            None
+        }
+    })
 }
 
 /// The turns inside an area (through wrappers): road index and span.
