@@ -189,8 +189,7 @@ component plaque(children: text) -> Prop {
 
 // ===================== Growing things and plots =====================
 
-// The woods trees come in.
-enum Wood { oak, birch, spruce, dark_oak, jungle, acacia, cherry, mangrove }
+// (Trees come in the prelude's `Wood`s; `log_of`/`leaves_of` give their blocks.)
 // How a tree grows: a round crown, a tall narrow one, or old and gnarled (bent, with bare
 // branches).
 enum TreeShape { round, tall, gnarled }
@@ -320,28 +319,6 @@ component tree(species: Wood = "oak", shape: TreeShape = "round", leaves: real =
                 }
             }
         }
-    }
-
-    fn log_of(w: Wood) -> Block {
-        if w == Wood.birch { return "birch_log"; }
-        if w == Wood.spruce { return "spruce_log"; }
-        if w == Wood.dark_oak { return "dark_oak_log"; }
-        if w == Wood.jungle { return "jungle_log"; }
-        if w == Wood.acacia { return "acacia_log"; }
-        if w == Wood.cherry { return "cherry_log"; }
-        if w == Wood.mangrove { return "mangrove_log"; }
-        return "oak_log";
-    }
-
-    fn leaves_of(w: Wood) -> Block {
-        if w == Wood.birch { return "birch_leaves[persistent=true]"; }
-        if w == Wood.spruce { return "spruce_leaves[persistent=true]"; }
-        if w == Wood.dark_oak { return "dark_oak_leaves[persistent=true]"; }
-        if w == Wood.jungle { return "jungle_leaves[persistent=true]"; }
-        if w == Wood.acacia { return "acacia_leaves[persistent=true]"; }
-        if w == Wood.cherry { return "cherry_leaves[persistent=true]"; }
-        if w == Wood.mangrove { return "mangrove_leaves[persistent=true]"; }
-        return "oak_leaves[persistent=true]";
     }
 }
 

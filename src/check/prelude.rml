@@ -63,6 +63,10 @@ enum Enclosure { open, palisade, fence, wall }
 // The sixteen dye colours (beds, candles, wool, carpets, glass).
 enum Color { white, orange, magenta, light_blue, yellow, lime, pink, gray, light_gray, cyan,
              purple, blue, brown, green, red, black }
+// The woods (`log_of`, `leaves_of`; std's trees). Crimson and warped are the nether's stems,
+// bamboo grows as blocks.
+enum Wood { oak, birch, spruce, dark_oak, jungle, acacia, cherry, mangrove, pale_oak, bamboo,
+            crimson, warped }
 // What a building's outer walls are: `auto` picks plain, stone_base or timber per building.
 enum Walls { auto, plain, timber, stone, stone_base }
 enum Windows { plain, arched, slit }
@@ -272,6 +276,11 @@ native fn chance(p: real) -> bool;
 native fn stairs(block: Block, top: bool = false) -> Block;
 native fn slab(block: Block, top: bool = false) -> Block;
 native fn wall_of(block: Block) -> Block;
+// A wood's trunk and its leaves: `log_of(Wood.birch)` is `birch_log`, `leaves_of(Wood.birch)`
+// `birch_leaves[persistent=true]` (they never decay). Crimson and warped give their stems and
+// wart blocks, bamboo its block (and oak leaves: it has none).
+native fn log_of(wood: Wood) -> Block;
+native fn leaves_of(wood: Wood) -> Block;
 // A dyed block in another colour: `dyed("red_bed", Color.blue)` is a blue bed,
 // `dyed("candle", c)` a candle of colour `c` (states are kept).
 native fn dyed(block: Block, color: Color) -> Block;

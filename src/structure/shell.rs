@@ -149,9 +149,7 @@ fn jetty(b: &mut Blocks, plan: &Plan, style: &Style, j: usize, top: i32) {
         for (k, &(x, z)) in row.iter().enumerate() {
             let end = k == 0 || k + 1 == row.len();
             let (nx, nz) = (x + ox, z + oz);
-            let post = b.get((nx, ylo + 1, nz)).is_some_and(|bl| {
-                bl.contains("_log") || bl.contains("_wood") || bl.contains("stem")
-            });
+            let post = b.get((nx, ylo + 1, nz)).is_some_and(families::is_log);
             let wall_below = b.get((x, ylo - 1, z)).is_some_and(|bl| {
                 !bl.contains("glass")
                     && !bl.contains("pane")
@@ -229,7 +227,7 @@ fn jetty_side(b: &mut Blocks, plan: &Plan, style: &Style, j: usize, top: i32, d:
                 match behind {
                     _ if plan.attic.is_some() => style.floor.clone(),
                     // A tie beam across the top plate reaches the new wall.
-                    Some(bl) if bl.contains("_log") || bl.contains("_wood") => bl,
+                    Some(bl) if families::is_log(&bl) => bl,
                     _ => "air".to_string(),
                 }
             } else {
@@ -628,7 +626,7 @@ fn draw_body(
                     let (sx, sz) = side.step();
                     let q = (w.x + sx, head, w.z + sz);
                     if b.get(q)
-                        .is_some_and(|bl| !bl.contains("_log") && !bl.contains("door"))
+                        .is_some_and(|bl| !families::is_log(bl) && !bl.contains("door"))
                         && outer.contains(&(q.0, q.2))
                     {
                         let st = families::stairs_of(&style.stone)

@@ -505,6 +505,24 @@ mod tests {
     }
 
     #[test]
+    fn log_of_and_leaves_of_give_a_woods_blocks() {
+        let src = "component t() -> Prop { fn build(box: Box) { \
+                   box.set(0, 0, 0, log_of(Wood.crimson)); \
+                   box.set(0, 1, 0, leaves_of(Wood.pale_oak)); } }\n\
+                   component m() { <map title=\"t\"><area><t/></area></map> }";
+        let (b, _) = builds_of(src, 0);
+        assert!(b.diagnostics.is_empty(), "{:?}", b.diagnostics);
+        let bx = b.boxes.values().next().unwrap();
+        assert_eq!(
+            blocks(bx),
+            [
+                ((0, 0, 0), "crimson_stem"),
+                ((0, 1, 0), "pale_oak_leaves[persistent=true]")
+            ]
+        );
+    }
+
+    #[test]
     fn set_loops_and_lets_place_blocks() {
         let (bx, d) = one_box(
             "let top = h + 1; for y in 0..h { box.set(0, y, 0, \"oak_log\"); } \

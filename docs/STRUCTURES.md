@@ -80,7 +80,7 @@ for optional extras.
 `plaza(size, surface, shape: PlazaShape, children)` (paved; their children are anchored on
 them), `well`, `bench`, `signpost` and `milestone` (text children on a sign), `notice_board` with
 `notice`s, `gate(locked, width)`, `fence_line`, `plaque`; growing things and plots: `tree(species:
-Wood, shape: TreeShape, leaves)` (a `gnarled` one is low and broad and differs per tree: a short
+Wood, shape: TreeShape, leaves)` (any of the prelude's twelve woods) (a `gnarled` one is low and broad and differs per tree: a short
 leaning trunk with roots at its foot, three to five branches spread round it, reaching out and
 twisting, rising (low ones sometimes dipping) and forking, and what is left of its crown in
 clumps at their tips), `thicket(size)` (bushes round a clearing where its children
@@ -251,7 +251,10 @@ turns out to be a problem).
 the same material, valid wherever a block is: `box.set(0, 0, 0, stairs(palette.floor), facing:
 "west")`. A material without that form gives the oak one (a cobblestone wall). `dyed(block,
 color: Color)` gives a dyed block in another colour (`dyed("red_bed", c)`, `dyed("candle", c)`).
-These replace v1's `form:` argument of `box.set`.
+`log_of(wood: Wood)` and `leaves_of(wood: Wood)` give a wood's trunk and its (persistent) leaves:
+`log_of(Wood.birch)` is `birch_log`, `log_of(Wood.crimson)` `crimson_stem`, `leaves_of(Wood.warped)`
+`warped_wart_block`; bamboo has a block for a trunk and oak leaves. The prelude's `enum Wood` names
+every wood the game has (`version::families::WOODS`). These replace v1's `form:` argument of `box.set`.
 
 ## The layouts
 

@@ -137,6 +137,13 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
     `structure/shell.rs:181, 566` (`contains("_log")`), std `log_of`/`leaves_of` (`std/places.rml:325-346`,
     copies of `families::wood_form`; std `enum Wood` lacks pale_oak, bamboo, crimson, warped). A native
     `wood_form(wood, form)` in the prelude; drop the std copies.
+    **Done (2026-12-02):** natives `log_of(wood: Wood)` and `leaves_of(wood: Wood)` in the prelude
+    next to `stairs`/`slab`/`wall_of` (`families::wood_forms`), with `enum Wood` moved into the
+    prelude and grown to every wood `families::WOODS` has (pale_oak, bamboo, crimson, warped added;
+    a test ties the two lists). std's `log_of`/`leaves_of` and its `enum Wood` are gone (std's
+    `tree` keeps its call sites). `structure/shell.rs`'s `contains("_log")` / `"_wood"` / `"stem"`
+    tests are `families::is_log` (a wooden pillar: log, stem, wood, hyphae, bamboo block; no longer
+    a mushroom stem). Byte-identical output (no example uses the new woods).
 18. Trees: keep both generators; share wood forms (#17).
 
 ## Cosmetic

@@ -163,6 +163,38 @@ pub fn wood_form(id: &str, form: &str) -> Option<String> {
     }
 }
 
+/// A wood's trunk and leaves, as trees use them ([`wood_forms`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WoodForms {
+    /// `birch_log`, `crimson_stem`, `bamboo_block`.
+    pub log: String,
+    /// `birch_leaves[persistent=true]` (placed leaves that never decay), `nether_wart_block`
+    /// and `warped_wart_block` for the nether's stems.
+    pub leaves: String,
+}
+
+/// The trunk and leaves of a wood named as in [`WOODS`] (`birch`); oak's for a name that
+/// isn't a wood, and oak leaves for bamboo (which has none).
+pub fn wood_forms(wood: &str) -> WoodForms {
+    let planks = format!("{wood}_planks");
+    let log = wood_form(&planks, "log").unwrap_or_else(|| "oak_log".into());
+    let leaves = block(format!("{wood}_leaves"))
+        .map(|l| format!("{l}[persistent=true]"))
+        .or_else(|| match wood {
+            "crimson" => block("nether_wart_block".into()),
+            "warped" => block("warped_wart_block".into()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "oak_leaves[persistent=true]".into());
+    WoodForms { log, leaves }
+}
+
+/// Whether a block is a tree's trunk as a pillar: a log, stem, wood or hyphae (stripped or
+/// not), or a bamboo block.
+pub fn is_log(id: &str) -> bool {
+    has_axis(id) && wood_of(id).is_some()
+}
+
 /// The mossy variant (`cobblestone` -> `mossy_cobblestone`, `stone_brick_stairs` ->
 /// `mossy_stone_brick_stairs`).
 pub fn mossy_of(id: &str) -> Option<String> {
@@ -377,6 +409,41 @@ mod tests {
         assert_eq!(full_of("quartz_stairs").as_deref(), Some("quartz_block"));
         assert_eq!(wall_of("cobblestone").as_deref(), Some("cobblestone_wall"));
         assert_eq!(wall_of("stone_bricks").as_deref(), Some("stone_brick_wall"));
+    }
+
+    #[test]
+    fn trunks_and_leaves_of_every_wood() {
+        let f = super::wood_forms("birch");
+        assert_eq!(f.log, "birch_log");
+        assert_eq!(f.leaves, "birch_leaves[persistent=true]");
+        assert_eq!(super::wood_forms("pale_oak").log, "pale_oak_log");
+        assert_eq!(super::wood_forms("crimson").log, "crimson_stem");
+        assert_eq!(super::wood_forms("crimson").leaves, "nether_wart_block");
+        assert_eq!(super::wood_forms("warped").leaves, "warped_wart_block");
+        assert_eq!(super::wood_forms("bamboo").log, "bamboo_block");
+        assert_eq!(
+            super::wood_forms("bamboo").leaves,
+            "oak_leaves[persistent=true]"
+        );
+        for w in WOODS {
+            let f = super::wood_forms(w);
+            assert!(is_log(&f.log), "{w}: {}", f.log);
+            assert!(RegistryKind::Block.contains(base(&f.leaves)), "{w}");
+        }
+        assert!(is_log("stripped_spruce_wood[axis=x]"));
+        assert!(is_log("warped_hyphae"));
+        assert!(!is_log("oak_planks"));
+        assert!(!is_log("quartz_pillar"));
+        assert!(!is_log("oak_log_stairs"));
+        // The prelude's `enum Wood` names exactly these woods.
+        let p = crate::check::PRELUDE;
+        let start = p.find("enum Wood {").expect("in the prelude") + "enum Wood {".len();
+        let body = &p[start..start + p[start..].find('}').expect("closed")];
+        let mut declared: Vec<&str> = body.split(',').map(str::trim).collect();
+        declared.sort_unstable();
+        let mut woods = WOODS;
+        woods.sort_unstable();
+        assert_eq!(declared, woods);
     }
 
     #[test]
