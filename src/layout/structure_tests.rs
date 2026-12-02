@@ -1476,6 +1476,29 @@ fn a_jetty_oversails_every_free_wall_with_brackets() {
     }
 }
 
+/// A house of a fixed size (it can't grow when its furniture doesn't fit) splits its two
+/// upper bedrooms so each is wide enough for its bed, whatever the seed: the weight split's
+/// jitter once left one 2 blocks wide, too narrow for a bed with its nightstand
+/// (`tests/maps/jetty_probe.rml`, seed 1: its houses, at the same tree paths, are copied
+/// here). The split itself is tested in `building::split_tests`.
+#[test]
+fn fixed_size_houses_fit_their_bedrooms_on_every_seed() {
+    let src = "component jetty_probe() { <map title=\"Jetty probe\"><area length={60}>\
+        <house jetty={true} chimney={false} roof=\"gable\" size={10x8}/>\
+        <house jetty={true} chimney={true} roof=\"hip\" size={10x8}/>\
+        </area></map> }";
+    for seed in 0..8 {
+        // Fails on any room's misfit.
+        with_layout(src, seed, &FlatGround, |l| {
+            let found = shells(l);
+            assert_eq!(found.len(), 2);
+            for (_, plan) in found {
+                assert_eq!(plan.floors[plan.cellars + 1].rooms.len(), 2);
+            }
+        });
+    }
+}
+
 /// An attachment's error raised in a building's failed layout attempt is still reported when
 /// the kept attempt raises it again (the retry drops the failed attempt's diagnostics, and
 /// must forget that they were given).

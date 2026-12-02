@@ -278,7 +278,10 @@ A `<building>` is measured whole, since its parts depend on each other:
 1. **Footprints**: each body (the building and each wing) is its `size` (or `2 * radius + 1`
    square), else a size that fits its rooms' furniture with room to walk (and a flight of stairs).
 2. **Divide** each floor into its rooms (`floor`): cut across the longer side, sizes in proportion to
-   `weight` (a block of seeded jitter), interior walls one block thick, recursively. Rooms that
+   `weight` (a block of seeded jitter), interior walls one block thick, recursively. Where the
+   floor allows, no cut leaves a room narrower than its bulkiest piece of furniture's short side
+   plus a block (a 2 x 2 bed: 3), so the jitter can't squeeze a bedroom to 2 blocks beside a
+   5-wide one; a floor too small for that is cut by weight anyway. Rooms that
    want the street go towards the front, the yard towards the back. Each cut gets a door where
    it has a room on both sides, so every room of a floor is reachable. Rooms smaller than
    2 x 2 fail the attempt (and an automatic size grows).

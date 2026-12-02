@@ -1039,7 +1039,7 @@ fn split_level(
     shift: &mut i32,
     r: &mut Rng,
 ) -> Result<FloorPlan, Option<String>> {
-    let reqs: Vec<(i32, i32)> = rooms
+    let reqs: Vec<Req> = rooms
         .iter()
         .map(|rm| {
             let pref = match rm.door.as_deref() {
@@ -1047,7 +1047,11 @@ fn split_level(
                 Some("yard" | "back") => 1,
                 _ => 0,
             };
-            (rm.weight, pref)
+            Req {
+                weight: rm.weight,
+                pref,
+                side: room_side(&rm.items),
+            }
         })
         .collect();
     let (rects, walls) = split(inner, &reqs, avoid, shift, r).ok_or(None)?;
@@ -2525,12 +2529,37 @@ struct Cut {
     across: Dir,
 }
 
-/// Splits `r` among rooms `(weight, preference)` (preference -1: front, 1: back): cuts
-/// across the longer side, sizes by weight (with a block of jitter), rooms that want the
-/// street towards the front. `None` if a room would be smaller than [`MIN_ROOM`].
+/// What a room asks of a floor's split.
+#[derive(Clone, Copy, Debug)]
+struct Req {
+    /// Its share of the floor.
+    weight: i32,
+    /// -1: towards the front (the street), 1: towards the back, 0: either.
+    pref: i32,
+    /// The narrowest it should be either way, for its furniture ([`room_side`]).
+    side: i32,
+}
+
+/// The narrowest a room should be (either way) for its furniture: its bulkiest piece's
+/// short side and a block to pass it, at least [`MIN_ROOM`]. A cut keeps to it where the
+/// floor allows (a weight split, and its jitter, would otherwise leave a bedroom 2 blocks
+/// wide beside a 5-wide one).
+fn room_side(items: &[Item<'_>]) -> i32 {
+    items
+        .iter()
+        .map(|i| i.size.w.min(i.size.d) + 1)
+        .max()
+        .unwrap_or(0)
+        .max(MIN_ROOM)
+}
+
+/// Splits `r` among rooms by their [`Req`]s: cuts across the longer side, sizes by weight
+/// (with a block of jitter, kept to each side's rooms' `side` where there is room for it),
+/// rooms that want the street towards the front. `None` if a room would be smaller than
+/// [`MIN_ROOM`].
 fn split(
     r: Rect,
-    reqs: &[(i32, i32)],
+    reqs: &[Req],
     avoid: &BTreeSet<(i32, i32)>,
     shift: &mut i32,
     rng: &mut Rng,
@@ -2559,7 +2588,7 @@ fn split(
 /// What [`split_rec`] carries down: the rooms' requests, the cells no cut may cross, and
 /// what it has cut so far.
 struct SplitCx<'a, 'r> {
-    reqs: &'a [(i32, i32)],
+    reqs: &'a [Req],
     avoid: &'a BTreeSet<(i32, i32)>,
     /// How far, all told, cuts were moved off `avoid`.
     shift: &'a mut i32,
@@ -2581,20 +2610,20 @@ fn split_rec(r: Rect, idx: &[usize], cx: &mut SplitCx<'_, '_>, depth: usize) -> 
     let cut_x = r.w() >= r.d();
     let mut order = idx.to_vec();
     if !cut_x {
-        order.sort_by_key(|&i| reqs[i].1);
+        order.sort_by_key(|&i| reqs[i].pref);
     }
-    let total: i32 = order.iter().map(|&i| reqs[i].0).sum();
+    let total: i32 = order.iter().map(|&i| reqs[i].weight).sum();
     let mut best = (i32::MAX, 1);
     let mut acc = 0;
     for k in 1..order.len() {
-        acc += reqs[order[k - 1]].0;
+        acc += reqs[order[k - 1]].weight;
         let diff = (2 * acc - total).abs();
         if diff < best.0 {
             best = (diff, k);
         }
     }
     let k = best.1;
-    let left: i32 = order[..k].iter().map(|&i| reqs[i].0).sum();
+    let left: i32 = order[..k].iter().map(|&i| reqs[i].weight).sum();
     let len = if cut_x { r.w() } else { r.d() };
     let avail = len - 1;
     let lo = MIN_ROOM;
@@ -2641,9 +2670,13 @@ fn split_rec_axis(
     if hi < lo {
         return None;
     }
+    // Where the floor allows, neither side narrower than its rooms' furniture needs.
+    let side = |rooms: &[usize]| rooms.iter().map(|&i| cx.reqs[i].side).max().unwrap_or(0);
+    let soft = (lo.max(side(&order[..k])), hi.min(avail - side(&order[k..])));
+    let (slo, shi) = if soft.0 <= soft.1 { soft } else { (lo, hi) };
     let mut a = ((f64::from(avail) * f64::from(left)) / f64::from(total.max(1))).round() as i32;
     a += cx.rng.range_i32(-1, 1);
-    let a = a.clamp(lo, hi);
+    let a = a.clamp(slo, shi);
     // Off `avoid`: the nearest cut that misses it, if the rectangle reaches it at all.
     let crosses = |a: i32| {
         if cut_x {
@@ -2653,9 +2686,13 @@ fn split_rec_axis(
         }
     };
     let want = a;
-    let a = (0..=len)
-        .flat_map(|o| [a - o, a + o])
-        .find(|&c| (lo..=hi).contains(&c) && !crosses(c))?;
+    // (Within the furniture's bounds if a cut there misses it, else anywhere it may go.)
+    let near = |lo: i32, hi: i32| {
+        (0..=len)
+            .flat_map(|o| [a - o, a + o])
+            .find(|&c| (lo..=hi).contains(&c) && !crosses(c))
+    };
+    let a = near(slo, shi).or_else(|| near(lo, hi))?;
     *cx.shift += (a - want).abs();
     let (ra, rb, cut) = if cut_x {
         let x = r.x0 + a;
@@ -3850,4 +3887,62 @@ fn shift(p: &mut Placed<'_>, dy: i32) {
 /// The path of a building's shell leaf.
 pub fn shell_path(building: &Path) -> Path {
     building.child("shell")
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    fn bedroom() -> Req {
+        // A bed is 2 x 2: a block to pass it makes 3.
+        Req {
+            weight: 1,
+            pref: 0,
+            side: 3,
+        }
+    }
+
+    fn widths(inner: Rect, reqs: &[Req], seed: u64) -> Vec<i32> {
+        let mut rng = Rng::new(seed);
+        let (rects, cuts) =
+            split(inner, reqs, &BTreeSet::new(), &mut 0, &mut rng).expect("a split");
+        assert_eq!(cuts.len(), reqs.len() - 1);
+        rects.iter().map(|r| r.w().min(r.d())).collect()
+    }
+
+    /// Two equal bedrooms on a 10 x 8 house's upper floor (8 x 6 inside): 7 blocks either
+    /// side of the cut, split 4 + 3 by weight; the jitter used to make it 5 + 2, a bedroom
+    /// too narrow for its bed (jetty_probe, seed 1).
+    #[test]
+    fn a_weight_split_keeps_each_room_wide_enough_for_its_furniture() {
+        let inner = Rect::new(1, 1, 8, 6);
+        let mut seen = BTreeSet::new();
+        for seed in 0..64 {
+            let w = widths(inner, &[bedroom(), bedroom()], seed);
+            assert!(w.iter().all(|&w| w >= 3), "seed {seed}: {w:?}");
+            seen.insert(w);
+        }
+        // The jitter still moves the cut, within what the beds allow.
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            vec![vec![3, 4], vec![4, 3]]
+        );
+    }
+
+    /// Where the floor can't give every room its furniture's width, the split still goes
+    /// ahead at the smallest room (the furniture then reports what doesn't fit).
+    #[test]
+    fn a_floor_too_narrow_for_the_furniture_still_splits() {
+        // 5 x 4: 4 blocks beside the cut, room for two 2-wide rooms but not 3-wide ones.
+        let inner = Rect::new(1, 1, 5, 4);
+        for seed in 0..16 {
+            let w = widths(inner, &[bedroom(), bedroom()], seed);
+            assert_eq!(w, vec![2, 2], "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn an_empty_room_needs_only_the_smallest_room() {
+        assert_eq!(room_side(&[]), MIN_ROOM);
+    }
 }
