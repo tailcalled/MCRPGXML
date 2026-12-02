@@ -19,10 +19,9 @@ pub struct Tree<'t> {
     /// Every node by path (the first one, if a path repeats).
     pub nodes: BTreeMap<Path, &'t Instance>,
     pub parent: BTreeMap<Path, Path>,
-    /// `(owner instance, ref name)` -> the nodes with that ref (one, unless inside a
-    /// reactive `{% if %}` with the same ref in several branches).
-    pub refs: BTreeMap<(Path, String), Vec<Path>>,
-    pub ids: BTreeMap<String, Path>,
+    /// `#id`s and `ref`s: the compiler's one index ([`crate::reactive::Index`]), shared with
+    /// the initial state.
+    pub index: &'t crate::reactive::Index,
     /// Placed nodes: min corner and size.
     pub boxes: BTreeMap<Path, (BlockPos, Size3)>,
     /// Areas (and the map) with their road's centre line (feet level).
@@ -43,13 +42,16 @@ pub struct Tree<'t> {
 }
 
 impl<'t> Tree<'t> {
-    pub fn new(root: &'t Instance, layout: &Layout<'_>) -> Tree<'t> {
+    pub fn new(
+        root: &'t Instance,
+        index: &'t crate::reactive::Index,
+        layout: &Layout<'_>,
+    ) -> Tree<'t> {
         let mut t = Tree {
             root,
             nodes: BTreeMap::new(),
             parent: BTreeMap::new(),
-            refs: BTreeMap::new(),
-            ids: BTreeMap::new(),
+            index,
             boxes: BTreeMap::new(),
             roads: BTreeMap::new(),
             leaves: BTreeMap::new(),
@@ -114,15 +116,6 @@ impl<'t> Tree<'t> {
         if let Some(p) = parent {
             self.parent.insert(n.path.clone(), p.clone());
         }
-        if let Some(r) = &n.ref_name {
-            self.refs
-                .entry((n.owner.clone(), r.clone()))
-                .or_default()
-                .push(n.path.clone());
-        }
-        if let Some(id) = &n.id {
-            self.ids.entry(id.clone()).or_insert(n.path.clone());
-        }
         for c in &n.children {
             self.index(c, Some(&n.path));
         }
@@ -134,33 +127,24 @@ impl<'t> Tree<'t> {
 
     /// The node a value names (`#id`, a `ref`, `#id.ref`).
     pub fn target(&self, t: &Target) -> Option<Path> {
-        match t {
-            Target::Id(id) => self.ids.get(id).cloned(),
-            Target::Ref { owner, name } => {
-                let owner = Path(owner.split('/').map(String::from).collect());
-                self.refs.get(&(owner, name.clone()))?.first().cloned()
-            }
-            Target::Inner { of, name } => self.inner(&self.target(of)?, name),
-        }
+        self.index.target(t)
+    }
+
+    /// The element with `#id`.
+    pub fn id(&self, id: &str) -> Option<Path> {
+        self.index.id(id)
     }
 
     /// The `ref` `name` written in the markup of the instance at `owner`.
     pub fn ref_node(&self, owner: &Path, name: &str) -> Option<Path> {
-        self.refs
-            .get(&(owner.clone(), name.to_string()))?
-            .first()
-            .cloned()
+        self.index.ref_node(owner, name)
     }
 
     /// The element with `ref="name"` that the author of `of` wrote inside its markup
-    /// (`#biscuit.find`): below `of`, written by `of`'s owner.
+    /// (`#biscuit.find`): below `of`, written by `of`'s owner (`of` may be a static path,
+    /// [`Tree::node`]).
     pub fn inner(&self, of: &Path, name: &str) -> Option<Path> {
-        let owner = &self.node(of)?.owner;
-        self.refs
-            .get(&(owner.clone(), name.to_string()))?
-            .iter()
-            .find(|p| p.0.starts_with(&of.0) && p.0.len() > of.0.len())
-            .cloned()
+        self.index.inner(of, &self.node(of)?.owner, name)
     }
 
     /// The nearest ancestor of `p` (not `p` itself) that `pred` accepts.

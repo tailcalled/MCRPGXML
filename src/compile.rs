@@ -540,7 +540,7 @@ fn compile_on(
     if errors(&diags) {
         return Err(diags);
     }
-    let initial = crate::reactive::Initial::new(&root);
+    let initial = exp.initial;
     let builds = crate::build::run(checked, exp.bags, &root, &initial);
     diags.extend(builds.diagnostics.iter().cloned());
     if errors(&diags) {
@@ -593,8 +593,9 @@ fn compile_on(
         .bags
         .clone()
         .unwrap_or_else(|| crate::expand::Bags::new(checked, seed));
-    let script =
-        crate::script::compile(checked, &root, &layout, &switches, &builds, &ns, opts, bags);
+    let script = crate::script::compile(
+        checked, &root, &initial, &layout, &switches, &builds, &ns, opts, bags,
+    );
     diags.extend(script.diagnostics.iter().cloned());
     let r = realize::realize_with(
         &layout,

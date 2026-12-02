@@ -13,8 +13,7 @@
 //! stored into the compound from their scores; known ones are written into it directly.
 
 use super::Compiler;
-use super::reactive::{RETRY, RETRY_TICKS, retry_arm, retry_what};
-use super::timers::Job;
+use super::retry::{self, Part};
 use crate::datapack::{Function, ResourceId};
 use crate::version::commands as cmd;
 
@@ -45,7 +44,7 @@ impl Compiler<'_> {
         }
         let st = self.box_storage();
         let names = self.names.clone();
-        let arm = retry_arm(&names).to_string();
+
         let (drain, next) = (names.id(DRAIN), names.id(NEXT));
         let (set, fill) = (names.id(SET), names.id(FILL));
 
@@ -57,7 +56,7 @@ impl Compiler<'_> {
         f.cmd(format!(
             "execute {} run {}",
             cmd::if_storage(&st, "q[0]"),
-            cmd::call(&arm)
+            retry::arm(&names)
         ));
         f.cmd(cmd::return_value(1));
         self.emit_fn(drain.clone(), f);
@@ -144,22 +143,13 @@ impl Compiler<'_> {
             cmd::if_storage(&st, "q[0]"),
             cmd::call(&drain.to_string())
         );
-        match self.timer_jobs.iter_mut().find(|j| j.path == RETRY) {
-            Some(j) => j.entries[0].push(line),
-            None => self.timer_jobs.push(Job {
-                path: RETRY.into(),
-                period: RETRY_TICKS,
-                what: retry_what(),
-                entries: vec![vec![line]],
-                from_load: false,
-            }),
-        }
+        self.add_retry_lines(Part::Box, [line]);
         self.load
             .comment("`box` writes still waiting for their chunks: start the retry again.");
         self.load.cmd(format!(
             "execute {} run {}",
             cmd::if_storage(&st, "q[0]"),
-            cmd::call(&arm)
+            retry::arm(&names)
         ));
     }
 }

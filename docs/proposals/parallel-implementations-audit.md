@@ -11,12 +11,12 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
 | 1 | Footings of builds vs footings of attachments | BUG | Unify | S |
 | 2 | Attachment builds run 3 times; reactive builds get variants, attachments don't | BUG (partly known) | Partly unify | M |
 | 3 | What a reactive value may read: builds vs sinks vs switches | BUG (visible) | Unify the model | M–L |
-| 4 | Places walk in the checker vs expansion (two `elem_of`) | BUG (likely) | Partly unify | S–M |
+| 4 | Places walk in the checker vs expansion (two `elem_of`) | BUG (likely) | **Done 2026-12-02** (Partly unify) | S–M |
 | 5 | Road slab/stairs and block mix: `terrain/paint.rs` vs `version::families` vs `structure::paving` | BUG (small) | Unify | S |
 | 6 | Palette defaults in 3 copies | RISK (silent drift) | Unify | S |
 | 7 | "Can't observe" lists: checker vs script lowering | RISK (wording differs) | Partly unify | S–M |
-| 8 | `reactive::Initial` built 3 times; its id/ref index duplicates `script::Tree`'s | RISK (one possible gap) | Partly unify | S |
-| 9 | Chunk-loaded "pending + retry" pattern, 5 copies, 2 ways of registering | RISK | Unify | S |
+| 8 | `reactive::Initial` built 3 times; its id/ref index duplicates `script::Tree`'s | RISK (one possible gap) | **Done 2026-12-02** (Partly unify) | S |
+| 9 | Chunk-loaded "pending + retry" pattern, 5 copies, 2 ways of registering | RISK | **Done 2026-12-02** (Unify) | S |
 | 10 | Road systems (three, not two) | RISK, known | Unify (road graph) | L |
 | 11 | Ground-contact walkers and two `shift`s | RISK | Unify the walkers, keep the contact kinds | M |
 | 12 | Local→world transform hand-written 17 times | RISK | Unify (a `Frame` helper) | S–M |
@@ -58,6 +58,10 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
    (`check/markup.rs:1117`), expansion by the first non-text child (`expand/places.rs:34-66`), so a
    component rooted in a `{% if %}` gets different sinks in the two. Fix: one `elem_of(kind, has_slot)`
    and one `Ctx::enter(elem, is_use)`.
+   **Done (2026-12-02):** both walks kept (each its own recursion); they share `places::elem(Is, slot, is_use)`
+   (a use by its component's kind, `Is::component`) and `Ctx::enter`. Test:
+   `expand::tests::a_component_rooted_in_a_reactive_if_is_classified_by_its_kind`. Left (BACKLOG, reactive
+   sinks): such a component worn with `slot=` is still rejected by expansion (its root doesn't see the slot).
 5. **Road slab/stairs.** `terrain/paint.rs:195-225` re-implements `version/families.rs:92-117` with weaker
    rules (a `quartz_block` or log path gets `mud_brick_slab`); `structure/paving.rs:56-61` is a third
    material table. Fix: call `families::slab_of` with the hand table as fallback; mixes into palettes
@@ -73,10 +77,18 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
 8. `Initial` built at `expand/places.rs:23`, `compile.rs:543`, `script/mod.rs:466` (harmless; pass one).
    `Initial::new` and `script::Tree` each build ids/refs and `target()`; `Tree` indexes `script_items`,
    `Initial` doesn't, so a script-spawned element's state probably looks up as `None` (false). One index.
+   **Done (2026-12-02):** one `Initial`, built by expansion (`Expansion::initial`) and passed to the sink
+   check, build, layout and `script::compile`; one `reactive::Index` (ids, refs, owners, `target()`) that
+   `script::tree::Tree` borrows. It covers `<inst>/give` and `<inst>/spawn` elements: a spawned
+   `<husk name="Shade {hp}"/>` was a "not yet" error before (`entity_tests::a_spawned_elements_state_starts_as_declared`).
 9. Retry: copies in `script/doors.rs:184-220`, `script/locks.rs:119-200`, `script/sinks.rs:868-931`,
    `1405-1440`, `script/reactive.rs:341-463`; the retry job registered two ways
    (`reactive.rs:611` vs `locks.rs:191`, `doors.rs:211`), working only because of call order in
    `script/mod.rs:527, 546-547`. A `when_loaded(...)` helper and `add_retry_lines(...)`.
+   **Done (2026-12-02):** `script/retry.rs`: `when_loaded`/`wait`/`retry_line`, used by doors, locks, sinks
+   (entities, containers, signs), reactive switches and block units, and `box` (`arm`); lines go in by
+   `Part` (`add_retry_lines`) and `retry_job` registers the timer once, before `timers()`. Every example's
+   and probe's datapack is identical to before except comment lines (one comment wording unified).
 10. Three road systems: the main road (`terrain/paint.rs`); access roads (`Paving { access }`, laid by the
     terrain on real ground `terrain/shape.rs:906-1001`, `realize.rs:477`, but by `structure::paving::draw`
     on flat test ground); streets and side paths (`structure/paving.rs:52`). Unify with the road graph.

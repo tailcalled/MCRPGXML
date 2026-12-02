@@ -56,6 +56,7 @@ pub mod reactive;
 mod reactive_tests;
 #[cfg(test)]
 mod record_tests;
+pub mod retry;
 #[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
@@ -206,6 +207,7 @@ impl Script {
 pub fn compile<'a>(
     checked: &'a Checked,
     root: &'a Instance,
+    initial: &'a crate::reactive::Initial,
     layout: &Layout<'_>,
     switches: &'a crate::switches::Switches<'a>,
     builds: &crate::build::Builds,
@@ -213,7 +215,7 @@ pub fn compile<'a>(
     opts: &crate::compile::Options,
     bags: crate::expand::Bags,
 ) -> Script {
-    let mut c = Compiler::new(checked, root, layout, switches, builds, ns, bags);
+    let mut c = Compiler::new(checked, root, initial, layout, switches, builds, ns, bags);
     c.choices = opts.choices;
     if opts.debug {
         let title = match layout.root.inst.attr("title").map(|a| &a.value) {
@@ -359,7 +361,7 @@ pub struct Compiler<'a> {
     /// `{% if %}`s).
     pub watchers: BTreeMap<Holder, BTreeSet<ResourceId>>,
     /// The initial world (reward stacks are read from it).
-    pub initial: crate::reactive::Initial,
+    pub initial: &'a crate::reactive::Initial,
     /// Checkpoint positions (index + 1 is the `#checkpoint` value).
     pub checkpoints: Vec<[i32; 3]>,
     pub load: Function,
@@ -421,8 +423,8 @@ pub struct Compiler<'a> {
     pub bags: crate::expand::Bags,
     /// Values re-applied when the state they read changes ([`sinks`]).
     pub sink_targets: Vec<sinks::Target>,
-    /// Lines `sys/reactive/retry` runs for them (each pending target again).
-    pub sink_retry: Vec<String>,
+    /// Lines `sys/reactive/retry` runs, by part ([`retry`]).
+    pub retry_lines: BTreeMap<retry::Part, Vec<String>>,
     /// Whether some runtime code writes a build's box (`box.set`...; [`boxes`]).
     pub box_used: bool,
     /// Periodic jobs, placed and emitted at the end ([`timers`]).
@@ -441,16 +443,18 @@ pub struct Compiler<'a> {
 }
 
 impl<'a> Compiler<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         ck: &'a Checked,
         root: &'a Instance,
+        initial: &'a crate::reactive::Initial,
         layout: &Layout<'_>,
         switches: &'a crate::switches::Switches<'a>,
         builds: &crate::build::Builds,
         ns: &str,
         bags: crate::expand::Bags,
     ) -> Compiler<'a> {
-        let mut tree = tree::Tree::new(root, layout);
+        let mut tree = tree::Tree::new(root, &initial.index, layout);
         tree.add_frames(&layout.root, builds);
         for (p, b) in &switches.boxes {
             tree.boxes.entry(p.clone()).or_insert(*b);
@@ -485,7 +489,7 @@ impl<'a> Compiler<'a> {
             watchers: BTreeMap::new(),
             fn_deps: BTreeMap::new(),
             checkpoints: Vec::new(),
-            initial: crate::reactive::Initial::new(root),
+            initial,
             load: Function::new(),
             tick: Function::new(),
             place: Function::new(),
@@ -517,7 +521,7 @@ impl<'a> Compiler<'a> {
             bound_tag: None,
             bags,
             sink_targets: Vec::new(),
-            sink_retry: Vec::new(),
+            retry_lines: BTreeMap::new(),
             box_used: false,
             timer_jobs: Vec::new(),
             reapplied: BTreeMap::new(),
@@ -569,6 +573,7 @@ impl<'a> Compiler<'a> {
         self.lock_runtime();
         self.box_runtime();
         self.door_runtime();
+        self.retry_job();
         self.timers();
     }
 

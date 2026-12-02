@@ -627,7 +627,7 @@ return 1
 # Reactive blocks: every loaded chunk of tiny_hollow/map/garden/area/if shows the variant in #blocks (1 blocks in 1 chunks).
 scoreboard players set #tiny_hollow/map/garden/area/if.left tiny_hollow.state 1
 execute as @e[type=minecraft:marker,tag=tiny_hollow.swap.tiny_hollow.map.garden.area.if] run function tiny_hollow:tiny_hollow/map/garden/area/if.chunk
-# A chunk not loaded yet: try again later.
+# Not loaded yet: try again later.
 execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches 1.. run scoreboard players set #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state 1
 execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches 1.. run function tiny_hollow:sys/reactive/retry.arm
 execute if score #tiny_hollow/map/garden/area/if.left tiny_hollow.state matches ..0 run scoreboard players set #tiny_hollow/map/garden/area/if.bpending tiny_hollow.state 0
@@ -662,7 +662,7 @@ return 1
 # Reactive blocks: every loaded chunk of tiny_hollow/map/garden/area/lamp_post shows the variant in #blocks (1 blocks in 1 chunks).
 scoreboard players set #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state 1
 execute as @e[type=minecraft:marker,tag=tiny_hollow.swap.tiny_hollow.map.garden.area.lamp_post] run function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.chunk
-# A chunk not loaded yet: try again later.
+# Not loaded yet: try again later.
 execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches 1.. run scoreboard players set #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state 1
 execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches 1.. run function tiny_hollow:sys/reactive/retry.arm
 execute if score #tiny_hollow/map/garden/area/lamp_post.left tiny_hollow.state matches ..0 run scoreboard players set #tiny_hollow/map/garden/area/lamp_post.bpending tiny_hollow.state 0

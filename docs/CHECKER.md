@@ -133,7 +133,12 @@ where this file and the design disagree, the design wins and this file lists the
   list reads runtime state is an error in markup and in `<text>` (in runtime code too: a local
   there may hold anything, so only state, `let`s and built-ins count). Values that arrive
   through a param are judged after expansion (`expand::places`) with the same functions and
-  words; that pass also reports a runtime number in a re-applied or decided place ("not yet":
+  words. Each pass keeps its own walk (source elements vs instances) but they share the
+  classification (`places::elem`, from `places::Is`: a vanilla item/entity/block, a native
+  element, or a component use by its *kind*; whether `slot=` is written; whether it is a use)
+  and the step into an element (`Ctx::enter`), so the two can't judge the same element
+  differently (expansion used to classify a use by its first child, so an item component
+  rooted in a reactive `{% if %}` was "other" there and an item here). That pass also reports a runtime number in a re-applied or decided place ("not yet":
   those follow the state only by choosing between values known when compiled).
 - **Reactive sources** (`check::sources`, SCRIPT.md "Reactive sources"; user, 2026-11-30): a
   value that follows the state must read only what announces its changes. While checking, the

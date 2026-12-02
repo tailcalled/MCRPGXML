@@ -337,6 +337,9 @@ pub struct Expansion {
     /// The shuffle bags after expansion: the build stage draws on from here, so a random
     /// expression keeps one bag across both stages.
     pub bags: Bags,
+    /// The initial state of the tree (and of the elements its scripts give or spawn), built
+    /// once here: the sink check, the build, layout and script stages all read this one.
+    pub initial: crate::reactive::Initial,
 }
 
 impl Expansion {
@@ -346,8 +349,12 @@ impl Expansion {
 
     fn finish(root: Option<Instance>, ex: markup::Expander<'_>) -> Expansion {
         let mut diagnostics = ex.diags;
+        let initial = root
+            .as_ref()
+            .map(crate::reactive::Initial::new)
+            .unwrap_or_default();
         if let Some(r) = &root {
-            diagnostics.extend(places::check(r));
+            diagnostics.extend(places::check(ex.ck, r, &initial));
         }
         let mut placeholders: BTreeMap<String, Vec<Path>> = BTreeMap::new();
         if let Some(r) = &root {
@@ -365,6 +372,7 @@ impl Expansion {
             diagnostics,
             placeholders,
             bags: ex.bags,
+            initial,
         }
     }
 }

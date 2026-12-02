@@ -575,6 +575,40 @@ fn spawn_near_mobs_in_a_reactive_if_go_when_it_turns_false() {
     assert!(alive(&s, "Bunny").is_empty(), "the other case's go too");
 }
 
+/// An element `spawn_near` makes starts with its declared state (audit #8): the initial
+/// values cover the elements scripts spawn, not only the world's.
+#[test]
+fn a_spawned_elements_state_starts_as_declared() {
+    let c = build(
+        &(map(
+            "pub fn more() { spawn_near(z, <shades/>); }",
+            "<zombie ref=\"z\" name=\"Z\" ai={false}/>",
+        ) + "component shades() {
+    <group>
+        {% if angry %}<husk name=\"Angry\"/>{% else %}<zombie name=\"Calm\"/>{% endif %}
+        <husk name={if angry { \"Grim\" } else { \"Mild\" }}/>
+        <husk name=\"Shade {hp}\"/>
+    </group>
+    state angry: bool = true;
+    state hp: int = 3;
+}
+"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    s.call("m:m/more", None);
+    let alive = |s: &Sim, name: &str| {
+        (0..s.entities.len())
+            .filter(|&e| s.entities[e].1 && s.kinds[e].1.contains(&format!("\"{name}\"")))
+            .count()
+    };
+    assert_eq!(alive(&s, "Angry"), 1);
+    assert_eq!(alive(&s, "Calm"), 0);
+    assert_eq!(alive(&s, "Grim"), 1);
+    assert_eq!(alive(&s, "Mild"), 0);
+    assert_eq!(alive(&s, "Shade 3"), 1, "a whole number shown as it is");
+}
+
 #[test]
 fn ai_and_invulnerable_are_only_what_is_written_and_npcs_get_a_lint() {
     let c = build(&map(

@@ -166,6 +166,12 @@ it came from. Remove items when they're done (the commit message says so).
     drop's `chance`, a spawner's `respawn`/`leash`/`radius`, items given by a script (could be
     decided at the `give`, as drops are at the death), an item component's own markup (fixed
     wherever it goes, even in a chest).
+  - **An item component rooted in a reactive `{% if %}`, worn** (`<zombie><blade sharp={lit}
+    slot="mainhand"/></zombie>`, `blade` rooted in `{% if sharp %}`; found 2026-12-02 with audit
+    #4): the checker accepts it (it checks `blade`'s markup on its own), expansion rejects the
+    `{% if %}`'s items as fixed parts of the entity (the use's `slot=` doesn't reach its root).
+    An error, not a miscompile; supporting it means equipment re-applied from a component's
+    root (`script::sinks`) and the use's slot carried into it.
   - **A reactive `ai` on a dormant mob**: a change of its condition while the mob is still
     dormant writes `NoAI` (last writer wins), waking it in effect; a newly made one stays
     dormant. Fine for now; revisit if a map wants "dormant until woken, then follows `ai`".

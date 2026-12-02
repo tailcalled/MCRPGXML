@@ -1241,7 +1241,7 @@ impl<'g, 'a> Gen<'g, 'a> {
                     (self.speaker_name(&p, &id.name), p)
                 }
                 Speaker::Id(id) => {
-                    let p = self.c.tree.ids.get(&id.name).cloned().ok_or_else(|| {
+                    let p = self.c.tree.id(&id.name).ok_or_else(|| {
                         Unsup::new(id.span, format!("the speaker `#{}`", id.name))
                     })?;
                     (self.speaker_name(&p, &id.name), p)
@@ -1634,7 +1634,7 @@ impl<'g, 'a> Gen<'g, 'a> {
                 let stack = match elem {
                     Some(p) => {
                         let node = self.c.tree.node(&p);
-                        let st = node.and_then(|n| crate::items::stack(&self.c.initial, n));
+                        let st = node.and_then(|n| crate::items::stack(self.c.initial, n));
                         Some(st.ok_or_else(|| Unsup::new(item.span, "giving this element"))?)
                     }
                     None => self.c.give_stack(self.key.inst.clone(), item)?,

@@ -1192,7 +1192,7 @@ impl<'a> Checker<'a> {
         let outer = self.text_place.take();
         let outer_if = self.entity_if.take();
         // A component's children go where its markup puts them (judged there).
-        let inner = if is_use { here } else { here.inner(elem) };
+        let inner = here.enter(elem, is_use);
         if matches!(elem, Elem::Native("lore" | "page")) {
             self.text_place = Some((inner.text(), format!("`<{tag}>`")));
         }
@@ -1212,33 +1212,16 @@ impl<'a> Checker<'a> {
             .attrs
             .iter()
             .any(|a| a.name.prefix.is_none() && a.name.text() == "slot");
-        match target {
-            TagTarget::Vanilla { registry, .. } => (
-                match registry {
-                    Registry::Item => Elem::Item { slot },
-                    Registry::Entity => Elem::Entity,
-                    Registry::Block => Elem::Block,
-                },
-                false,
+        let (is, is_use) = match target {
+            TagTarget::Vanilla { registry, .. } => (places::Is::vanilla(*registry), false),
+            TagTarget::Native(c) => (places::Is::Native(&self.env.comp(*c).name), false),
+            TagTarget::Component(c) => (
+                places::Is::component(&self.env, &self.env.comp(*c).kind),
+                true,
             ),
-            TagTarget::Native(c) => (
-                Elem::Native(places::native(&self.env.comp(*c).name, slot)),
-                false,
-            ),
-            TagTarget::Component(c) => {
-                let kind = &self.env.comp(*c).kind;
-                let e = if self.is_item_kind(kind) {
-                    Elem::Item { slot }
-                } else if matches!(kind, Ty::Elem(e) if Some(e.kind) == self.env.kind_id("Entity"))
-                {
-                    Elem::Entity
-                } else {
-                    Elem::Other
-                };
-                (e, true)
-            }
-            TagTarget::Placeholder(_) | TagTarget::Error => (Elem::Other, true),
-        }
+            TagTarget::Placeholder(_) | TagTarget::Error => (places::Is::Other, true),
+        };
+        (places::elem(is, slot, is_use), is_use)
     }
 
     /// `slot=` on elements inside a template block `n` among `parent`'s children (docs/CHECKER.md,

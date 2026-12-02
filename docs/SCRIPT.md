@@ -828,7 +828,13 @@ checks the world says how it is seen, `ir::Seen`):
 **Initial values.** The initial world shows each reactive value as the state starts: a field
 starts as the field table says (an element's entity is alive with the `health` it is written
 with, nobody is inside anything); a function call has no initial value (its case counts as
-false), and the load function's update puts the right case in place at once.
+false), and the load function's update puts the right case in place at once. Elements scripts
+give or spawn (`player.give(<x/>)`, `spawn_near(at, <x/>)`, built under `<instance>/give` and
+`<instance>/spawn`) start the same way: their state has its declared initial value (so a spawned
+`<husk name="Shade {hp}"/>` shows a whole number, as in the world). One `reactive::Initial`
+(built once, by expansion) serves the sink check, the build and layout stages and the script
+compiler, and its `#id`/`ref` index (`reactive::Index`) is the one `script::tree::Tree` resolves
+names with.
 
 **Cost.** Nothing new per tick: no new tick or poll function. A watched `health` adds one score
 comparison per poll of that entity (and the element to the health poll if nothing watched it
@@ -1174,6 +1180,14 @@ the same ticks (user: one general timer causes lag spikes), so:
   arms every timer (four commands each); the retry runs only on demand, armed by
   `sys/reactive/retry.arm` (what a waiting change calls, instead of a plain `schedule`). A
   running timer renews itself `period` ticks later, keeping its phase.
+- **The retry** (`script::retry`). Every runtime write to the world that needs its chunk
+  loaded (a reactive `{% if %}`'s entities, block units, re-applied values and signs, locks,
+  doorways, runtime `box` writes) goes through one pattern, `retry::when_loaded`: if the
+  chunks are loaded, write now; else set its pending score (`#<...>.pending`, `.bpending`,
+  `.rpending`, `.lpending`, `#door<i>.pending`; for `box`, the queue) and arm the retry.
+  Each gives the retry its line (`add_retry_lines`, by part); the timer is registered once,
+  after everything is compiled, its lines in a fixed order (reactive, re-applied, locks,
+  `box`, doors), whatever order those were compiled in.
 
 Not periodic, so not staggered: next-tick follow-ups of a player's action (the inventory poll
 `sys/poll`, bound items, item uses: `1t`) and the frame dispatcher (every tick while frames

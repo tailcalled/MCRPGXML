@@ -40,16 +40,107 @@ fn owner_of(n: &Instance) -> Option<Owner> {
     }
 }
 
-/// The initial state of a whole expanded tree.
+/// The elements values and scripts name: `#id`s and `ref`s, over the expanded tree and the
+/// elements its scripts give or spawn ([`Instance::script_items`], under `<instance>/give` and
+/// `<instance>/spawn`). One index for the whole compiler: [`Initial`] resolves state reads
+/// with it, and `crate::script::tree::Tree` resolves names in scripts.
+#[derive(Clone, Debug, Default)]
+pub struct Index {
+    /// `#id` -> the first element with it (the world's before the scripts').
+    ids: BTreeMap<String, Path>,
+    /// `(owner instance, ref name)` -> the nodes with that ref, in tree order (one, unless
+    /// inside a reactive `{% if %}` with the same ref in several branches).
+    refs: BTreeMap<(Path, String), Vec<Path>>,
+    /// Each node's owner (the instance whose markup wrote it).
+    owners: BTreeMap<Path, Path>,
+}
+
+impl Index {
+    /// The nodes of `root` in the order they are indexed: the tree (depth first), then the
+    /// elements its nodes' scripts give or spawn (each depth first, in the order of the nodes
+    /// they belong to), then theirs, and so on.
+    pub fn nodes(root: &Instance) -> Vec<&Instance> {
+        let mut out = root.walk();
+        let mut next = 0;
+        while next < out.len() {
+            let end = out.len();
+            let items: Vec<&Instance> = out[next..end]
+                .iter()
+                .flat_map(|n| n.script_items.iter().map(|(_, i)| i))
+                .collect();
+            for i in items {
+                out.extend(i.walk());
+            }
+            next = end;
+        }
+        out
+    }
+
+    /// Adds `n` unless a node with its path is there; whether it was added.
+    fn add(&mut self, n: &Instance) -> bool {
+        if self.owners.contains_key(&n.path) {
+            return false;
+        }
+        if let Some(id) = &n.id {
+            self.ids.entry(id.clone()).or_insert(n.path.clone());
+        }
+        if let Some(r) = &n.ref_name {
+            self.refs
+                .entry((n.owner.clone(), r.clone()))
+                .or_default()
+                .push(n.path.clone());
+        }
+        self.owners.insert(n.path.clone(), n.owner.clone());
+        true
+    }
+
+    /// The element with `#id`.
+    pub fn id(&self, id: &str) -> Option<Path> {
+        self.ids.get(id).cloned()
+    }
+
+    /// The node a value names (`#id`, a `ref`, `#id.ref`).
+    pub fn target(&self, t: &Target) -> Option<Path> {
+        match t {
+            Target::Id(id) => self.id(id),
+            Target::Ref { owner, name } => {
+                let owner = Path(owner.split('/').map(String::from).collect());
+                self.ref_node(&owner, name)
+            }
+            Target::Inner { of, name } => {
+                let of = self.target(of)?;
+                self.inner(&of, self.owners.get(&of)?, name)
+            }
+        }
+    }
+
+    /// The `ref` `name` written in the markup of the instance at `owner`.
+    pub fn ref_node(&self, owner: &Path, name: &str) -> Option<Path> {
+        self.refs
+            .get(&(owner.clone(), name.to_string()))?
+            .first()
+            .cloned()
+    }
+
+    /// The element with `ref="name"` that `owner` (the author of `of`) wrote inside `of`'s
+    /// markup (`#biscuit.find`): below `of`.
+    pub fn inner(&self, of: &Path, owner: &Path, name: &str) -> Option<Path> {
+        self.refs
+            .get(&(owner.clone(), name.to_string()))?
+            .iter()
+            .find(|p| p.0.starts_with(&of.0) && p.0.len() > of.0.len())
+            .cloned()
+    }
+}
+
+/// The initial state of a whole expanded tree, the elements its scripts give or spawn
+/// included. Built once per compile (by expansion, [`crate::expand::Expansion::initial`]).
 #[derive(Clone, Debug, Default)]
 pub struct Initial {
     /// `(owner path, state name)` -> initial value.
     states: BTreeMap<(String, String), Value>,
-    /// The elements values name: `#id`s, and `(owner instance, ref)` (in tree order).
-    ids: BTreeMap<String, Path>,
-    refs: BTreeMap<(Path, String), Vec<Path>>,
-    /// Each node's owner (the instance whose markup wrote it).
-    owners: BTreeMap<Path, Path>,
+    /// The elements values name.
+    pub index: Index,
     /// The elements with fields of their own (docs/SCRIPT.md, "Fields"): what each is, and the
     /// constant values written for its readable fields that start as written (an entity's
     /// `health`).
@@ -64,21 +155,14 @@ pub struct Initial {
 impl Initial {
     pub fn new(root: &Instance) -> Initial {
         let mut init = Initial::default();
-        for n in root.walk() {
+        for n in Index::nodes(root) {
+            if !init.index.add(n) {
+                continue;
+            }
             for s in &n.states {
                 init.states
                     .insert((n.path.to_string(), s.name.clone()), s.init.clone());
             }
-            if let Some(id) = &n.id {
-                init.ids.entry(id.clone()).or_insert(n.path.clone());
-            }
-            if let Some(r) = &n.ref_name {
-                init.refs
-                    .entry((n.owner.clone(), r.clone()))
-                    .or_default()
-                    .push(n.path.clone());
-            }
-            init.owners.insert(n.path.clone(), n.owner.clone());
             if let Some(owner) = owner_of(n) {
                 init.fielded.insert(n.path.clone(), owner);
                 for f in FIELDS.iter().filter(|f| f.owner == owner) {
@@ -94,26 +178,6 @@ impl Initial {
             }
         }
         init
-    }
-
-    /// The node a value names.
-    pub fn target(&self, t: &Target) -> Option<Path> {
-        match t {
-            Target::Id(id) => self.ids.get(id).cloned(),
-            Target::Ref { owner, name } => {
-                let owner = Path(owner.split('/').map(String::from).collect());
-                self.refs.get(&(owner, name.clone()))?.first().cloned()
-            }
-            Target::Inner { of, name } => {
-                let of = self.target(of)?;
-                let owner = self.owners.get(&of)?;
-                self.refs
-                    .get(&(owner.clone(), name.clone()))?
-                    .iter()
-                    .find(|p| p.0.starts_with(&of.0) && p.0.len() > of.0.len())
-                    .cloned()
-            }
-        }
     }
 
     /// The initial value of one runtime read, if it has one.
@@ -138,7 +202,7 @@ impl Initial {
             // Another component's `pub state` (`#biscuit.started`): its initial value.
             Read::Field { of, field } => {
                 let field_name = field.as_str();
-                let p = self.target(of)?;
+                let p = self.index.target(of)?;
                 // A field of a native element: what the field table says it starts as (an
                 // entity is alive, with the health it is written with).
                 if let Some(owner) = self.fielded.get(&p) {
@@ -580,7 +644,8 @@ mod tests {
         let mut init = Initial::default();
         init.states
             .insert(("m/q".into(), "started".into()), Value::Bool(true));
-        init.ids
+        init.index
+            .ids
             .insert("q".into(), Path(vec!["m".into(), "q".into()]));
         let f = |field: &str| Read::Field {
             of: Target::Id("q".into()),
