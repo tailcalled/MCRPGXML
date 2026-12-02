@@ -43,6 +43,18 @@ it came from. Remove items when they're done (the commit message says so).
   defines (a loot table per name) or a vanilla table id.
 
 ## Checker + script compiler
+- **Runtime code reaches placed markup through refs, not blueprint params** (decided, user
+  2026-12-02): today runtime `for s in children` silently maps a list param to the instances its
+  markup placed (`script::param_elements`, via `placed_from`). Remove that: a blueprint param can't
+  be used in runtime code (an error saying to ref the element it is placed into). Add
+  `x.children` on references (the placed child instances of that element, plain tree navigation),
+  so `<group ref="steps">{children}</group>` + `for s in steps.children` (or the ref on a quest's
+  root `<record>`). References always point at instances, never blueprints (as `place`'s do).
+  Migrate std quests, probes and docs. After late-placement stage 2 (same area).
+- **Equipment/trade attribute form via expansion** (blocked 2026-12-02, see Runtime "Equipment as
+  attribute vs slot child"): the fix is in `src/expand/markup.rs` (desugar an element-typed param of
+  a native element given as an attribute into that slot's child); a prepared patch and failing tests
+  were left by the runtime agent. After stage 2 merges, with `expand/` in scope.
 - **Self-placement** (decided, user 2026-12-02): only *unconditional* self-placement in markup (not
   under an `{% if %}`, `{% pick %}`, or a `{% for %}` that may run zero times) is a "places itself"
   error; recursion under a condition or through element values (`<road post={<road/>}/>`) is
