@@ -968,14 +968,15 @@ fn join_access_roads<'t>(
             if let Thing::Paving(pv) = &k.item.thing
                 && pv.access
             {
-                let (w0, d0) = pv.size;
+                let frame = crate::world::Frame::new(
+                    crate::world::BlockPos::new(o.0 + k.dx, 0, o.1 + k.dz),
+                    k.item.turn,
+                    pv.size,
+                );
                 let cells = pv
                     .streets
                     .iter()
-                    .map(|&(x, z)| {
-                        let (cx, cz) = k.item.turn.cell(x, z, w0, d0);
-                        (o.0 + k.dx + cx, o.1 + k.dz + cz)
-                    })
+                    .map(|&(x, z)| frame.column(x, z))
                     .collect();
                 out.push((cells, k.item.inst));
                 continue;

@@ -3731,11 +3731,8 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
         let Thing::Shell(plan) = &mut p.children[k].thing else {
             return;
         };
-        let (w0, d0) = plan.size;
-        let at = |x: i32, z: i32| {
-            let (cx, cz) = turn.cell(x, z, w0, d0);
-            (min.x + cx, min.z + cz)
-        };
+        let frame = crate::world::Frame::new(min, turn, plan.size);
+        let at = |x: i32, z: i32| frame.column(x, z);
         let mut hs: Vec<i32> = plan
             .bodies()
             .iter()

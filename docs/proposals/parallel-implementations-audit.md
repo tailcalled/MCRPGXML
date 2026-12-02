@@ -108,6 +108,14 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
     Byte-identical output on every example and probe.
 12. `p.min + turn.cell(...)` by hand 17 times (realize, terrain, layout, script/tree, doors). A
     `Frame { min, turn, size, lo }` with `world(x, y, z)`, also for the runtime `box`.
+    **Done (2026-12-02):** `world::Frame` (was `build::BuildFrame`, now in the world layer with
+    `Affine`): `Frame::new(min, turn, size)` / `of_extent(min, turn, lo, hi)`, `world((x, y, z))`,
+    `column(x, z)`, `state(&BlockState)` (turned), `affine()`. Used by realize (builds, shells,
+    pavings, signs; `local_ground`/`local_surface` take a frame), the terrain (`stand_columns`,
+    `dig`, pavings and their masks), layout (`settle`, marks, landform entrances, access roads,
+    side paths) and the script compiler (`script/tree.rs`, `script/doors.rs`, runtime `box`).
+    Left as is: `cluster::door_target` (it steps through the turned footprint itself) and tests
+    that derive positions independently. Byte-identical output on every example and probe.
 13. Mixed-radix variant counting in `build.rs:84-95`, `reactive.rs:355-417`, `switches.rs:213-252`. With #3.
 14. Styled text: `version/chunk.rs:120-175` (NBT) vs `version/commands.rs:974-1031` (command) list the same
     keys twice; `link_component` is hand-written JSON. Make the command form `rich_text(r).to_snbt()` if

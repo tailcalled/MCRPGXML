@@ -187,12 +187,12 @@ fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
                 }
             }
             Thing::Built => {
-                let (Some(bx), Some((lo, hi))) =
-                    (builds.boxes.get(&q.path), builds.extent(&q.path))
-                else {
+                let (Some(bx), Some(frame)) = (
+                    builds.boxes.get(&q.path),
+                    builds.frame(&q.path, q.min, q.turn),
+                ) else {
                     continue;
                 };
-                let (w0, d0) = (hi.0 - lo.0 + 1, hi.2 - lo.2 + 1);
                 for (&(x, y, z), b) in &bx.blocks {
                     let foot = y == 0 || (y == -1 && !bx.paves.contains(&(x, z)));
                     let id = b.block.split('[').next().unwrap_or(&b.block);
@@ -201,8 +201,7 @@ fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
                         "air" | "cave_air" | "void_air"
                     );
                     if foot && !air {
-                        let (cx, cz) = q.turn.cell(x - lo.0, z - lo.2, w0, d0);
-                        out.insert((q.min.x + cx, q.min.z + cz));
+                        out.insert(frame.column(x, z));
                     }
                 }
             }

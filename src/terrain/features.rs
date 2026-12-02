@@ -352,14 +352,11 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
     let mut access = Vec::new();
     for p in layout.root.walk() {
         if let crate::layout::Thing::Paving(pv) = &p.thing {
-            let (w0, d0) = pv.size;
+            let frame = crate::world::Frame::new(p.min, p.turn, pv.size);
             let cells: Vec<(i32, i32)> = pv
                 .streets
                 .iter()
-                .map(|&(x, z)| {
-                    let (cx, cz) = p.turn.cell(x, z, w0, d0);
-                    (p.min.x + cx, p.min.z + cz)
-                })
+                .map(|&(x, z)| frame.column(x, z))
                 .collect();
             paths.extend(&cells);
             if pv.access {
@@ -450,10 +447,10 @@ fn outline(p: &Placed<'_>, lf: &Landform) -> Option<std::rc::Rc<super::grid::Gri
         for n in c.walk() {
             match &n.thing {
                 crate::layout::Thing::Paving(pv) if !pv.access => {
-                    let (w0, d0) = pv.size;
+                    let frame = crate::world::Frame::new(n.min, n.turn, pv.size);
                     for &(x, z) in pv.streets.iter().chain(&pv.ring) {
-                        let (cx, cz) = n.turn.cell(x, z, w0, d0);
-                        mask.set(n.min.x + cx, n.min.z + cz, true);
+                        let (wx, wz) = frame.column(x, z);
+                        mask.set(wx, wz, true);
                         any = true;
                     }
                 }

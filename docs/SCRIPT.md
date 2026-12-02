@@ -499,7 +499,7 @@ component bridge(length: int = 1) -> Prop {
 }
 ```
 
-- **The frame** (`build::BuildFrame`, the mapping realize draws the build with): a local
+- **The frame** (`world::Frame` from `build::Builds::frame`, the mapping realize draws the build with): a local
   position goes through the build's reserved extent, the corner layout placed it at and its
   turn (a turn and a shift, so any local position maps, inside the extent or not). Block states
   turn with it (`version::block_states::rotate`), as in the initial world; `facing` and

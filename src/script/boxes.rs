@@ -1,7 +1,7 @@
 //! `box` at runtime (docs/SCRIPT.md, "`box` at runtime"): a build component's handlers and
 //! functions write its blocks with the same `box` its `build` uses. `box.set(x, y, z, block)`,
 //! `box.fill(...)` and `box.clear(x, y, z)` go through the element's frame
-//! ([`crate::build::BuildFrame`], the mapping realize draws the build with): world position by
+//! ([`crate::world::Frame`], the mapping realize draws the build with): world position by
 //! its placed corner and turn, block states turned with it.
 //!
 //! Every write is a compound `{x, y, z, b}` (a fill also `x2, y2, z2`) appended to the queue

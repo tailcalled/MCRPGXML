@@ -112,14 +112,19 @@ fn marks_of(m: &Measurer<'_>, kids: &[Kid<'_>]) -> Vec<Mark> {
             && let (Some(bx), Some((lo, hi))) =
                 (m.builds.boxes.get(&item.path), m.builds.extent(&item.path))
         {
-            let (w0, d0) = (hi.0 - lo.0 + 1, hi.2 - lo.2 + 1);
+            let frame = crate::world::Frame::of_extent(
+                crate::world::BlockPos::new(o.0, o.1, o.2),
+                item.turn,
+                lo,
+                hi,
+            );
             for (name, &(x, y, z)) in &bx.marks {
-                let (cx, cz) = item.turn.cell(x - lo.0, z - lo.2, w0, d0);
+                let (wx, wz) = frame.column(x, z);
                 out.push(Mark {
                     name: name.clone(),
-                    x: o.0 + cx,
+                    x: wx,
                     y: o.1 + y,
-                    z: o.2 + cz,
+                    z: wz,
                     owner: item.path.clone(),
                     turn: item.turn,
                 });

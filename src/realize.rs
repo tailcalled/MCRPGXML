@@ -41,8 +41,8 @@ use crate::syntax::diag::Diagnostic;
 use crate::version::block_states::rotate;
 use crate::version::chunk::block_entity_slots;
 use crate::world::{
-    BlockBox, BlockEntity, BlockPos, BlockState, Entity, ItemStack, LevelSettings, Offer, SignSide,
-    VillagerLook, World, WorldError,
+    BlockBox, BlockEntity, BlockPos, BlockState, Entity, Frame, ItemStack, LevelSettings, Offer,
+    SignSide, VillagerLook, World, WorldError,
 };
 
 /// The colours markers cycle through (wool and carpet ids are `<colour>_wool`, `<colour>_carpet`).
@@ -858,14 +858,13 @@ impl Realizer<'_> {
         let Some(frame) = self.builds.frame(&p.path, p.min, p.turn) else {
             return;
         };
-        let turn = p.turn;
-        let at = |pos: (i32, i32, i32)| frame.at(pos);
+        let at = |pos: (i32, i32, i32)| frame.world(pos);
         let mut top: Option<(BlockPos, BlockState)> = None;
         let clear = self.clear.get(&p.path).cloned().unwrap_or_default();
         for (&pos, b) in &bx.blocks {
             match BlockState::parse(&b.block) {
                 Ok(state) => {
-                    let state = rotate(&state, turn);
+                    let state = frame.state(&state);
                     let mut w = at(pos);
                     // `box.pave`: the ground's own top block, wherever the ground is.
                     if pos.1 == -1 && bx.paves.contains(&(pos.0, pos.2)) {
@@ -897,7 +896,7 @@ impl Realizer<'_> {
             let Ok(state) = BlockState::parse(block) else {
                 continue;
             };
-            let state = rotate(&state, turn);
+            let state = frame.state(&state);
             let top = at((x, *y, z));
             // Down to the ground itself (through water, to its bed).
             let surface = self.ground.surface_y(top.x, top.z);
@@ -932,55 +931,38 @@ impl Realizer<'_> {
         }
     }
 
-    /// Blocks drawn in a structure's own frame (`w0` x `d0` unturned, y relative to `stand`),
-    /// turned and placed like `build` output. Returns where each local position went.
-    fn draw_local(
-        &mut self,
-        p: &Placed<'_>,
-        (w0, d0): (i32, i32),
-        stand: i32,
-        blocks: &crate::structure::Blocks,
-    ) {
-        let turn = p.turn;
-        for (&(x, y, z), b) in &blocks.map {
-            let (cx, cz) = turn.cell(x, z, w0, d0);
-            let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
+    /// A structure's own frame: its `size` footprint (unturned) turned and placed as layout
+    /// placed `p`, local y 0 at `stand`.
+    fn local_frame(p: &Placed<'_>, size: (i32, i32), stand: i32) -> Frame {
+        Frame::new(BlockPos::new(p.min.x, stand, p.min.z), p.turn, size)
+    }
+
+    /// Blocks drawn in a structure's own frame, turned and placed like `build` output.
+    fn draw_local(&mut self, p: &Placed<'_>, frame: &Frame, blocks: &crate::structure::Blocks) {
+        for (&pos, b) in &blocks.map {
             match BlockState::parse(b) {
-                Ok(state) => {
-                    let state = rotate(&state, turn);
-                    self.set(p.inst, pos, &state);
-                }
+                Ok(state) => self.set(p.inst, frame.world(pos), &frame.state(&state)),
                 Err(e) => self.diags.push(Diagnostic::error(p.inst.span, e)),
             }
         }
     }
 
-    /// The ground's stand level at a local column of a turned structure, relative to `stand`.
-    fn local_ground(
-        &self,
-        p: &Placed<'_>,
-        (w0, d0): (i32, i32),
-        stand: i32,
-    ) -> impl Fn(i32, i32) -> i32 + '_ {
-        let (turn, min, ground) = (p.turn, p.min, self.ground);
+    /// The ground's stand level at a local column of a structure's frame, relative to its y 0.
+    fn local_ground(&self, frame: Frame) -> impl Fn(i32, i32) -> i32 + '_ {
+        let ground = self.ground;
         move |x, z| {
-            let (cx, cz) = turn.cell(x, z, w0, d0);
-            ground.stand_y(min.x + cx, min.z + cz) - stand
+            let (wx, wz) = frame.column(x, z);
+            ground.stand_y(wx, wz) - frame.min.y
         }
     }
 
-    /// The ground's top solid block (under water, the bed) at a local column of a turned
-    /// structure, relative to `stand`.
-    fn local_surface(
-        &self,
-        p: &Placed<'_>,
-        (w0, d0): (i32, i32),
-        stand: i32,
-    ) -> impl Fn(i32, i32) -> i32 + '_ {
-        let (turn, min, ground) = (p.turn, p.min, self.ground);
+    /// The ground's top solid block (under water, the bed) at a local column of a structure's
+    /// frame, relative to its y 0.
+    fn local_surface(&self, frame: Frame) -> impl Fn(i32, i32) -> i32 + '_ {
+        let ground = self.ground;
         move |x, z| {
-            let (cx, cz) = turn.cell(x, z, w0, d0);
-            ground.surface_y(min.x + cx, min.z + cz) - stand
+            let (wx, wz) = frame.column(x, z);
+            ground.surface_y(wx, wz) - frame.min.y
         }
     }
 
@@ -988,21 +970,20 @@ impl Realizer<'_> {
     fn shell(&mut self, p: &Placed<'_>, plan: &crate::structure::plan::Plan) {
         let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
         let stand = p.min.y + 1;
+        let frame = Self::local_frame(p, plan.size, stand);
         let key = self.rng.fork_path(p.path.segments());
         let drawn = {
-            let g = self.local_ground(p, plan.size, stand);
-            let s = self.local_surface(p, plan.size, stand);
+            let g = self.local_ground(frame);
+            let s = self.local_surface(frame);
             crate::structure::shell::draw_over(plan, &style, &g, &s, &key)
         };
-        self.draw_local(p, plan.size, stand, &drawn.blocks);
-        let (w0, d0) = plan.size;
+        self.draw_local(p, &frame, &drawn.blocks);
         let own_sign = plan
             .sign
             .as_ref()
             .map(|t| crate::structure::shell::sign_lines_rich(t));
-        for ((x, y, z), lines) in &drawn.signs {
-            let (cx, cz) = p.turn.cell(*x, *z, w0, d0);
-            let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
+        for (local, lines) in &drawn.signs {
+            let pos = frame.world(*local);
             if !self.variant && own_sign.as_ref() == Some(lines) {
                 self.signs.entry(p.inst.path.clone()).or_insert(pos);
             }
@@ -1033,13 +1014,13 @@ impl Realizer<'_> {
     /// A cluster's streets and enclosure, on the ground.
     fn paving(&mut self, p: &Placed<'_>, pv: &crate::structure::paving::Paving) {
         let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
-        let stand = p.min.y + 1;
+        let frame = Self::local_frame(p, pv.size, p.min.y + 1);
         let key = self.rng.fork_path(p.path.segments());
         let blocks = {
-            let g = self.local_ground(p, pv.size, stand);
+            let g = self.local_ground(frame);
             crate::structure::paving::draw(pv, &style, &g, &key)
         };
-        self.draw_local(p, pv.size, stand, &blocks);
+        self.draw_local(p, &frame, &blocks);
     }
 
     fn entity(&mut self, p: &Placed<'_>) {

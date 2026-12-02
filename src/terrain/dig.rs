@@ -52,11 +52,8 @@ fn collect(p: &Placed<'_>, out: &mut Vec<Dig>) {
 }
 
 fn of(p: &Placed<'_>, plan: &Plan) -> Dig {
-    let (w0, d0) = plan.size;
-    let at = |x: i32, z: i32| {
-        let (cx, cz) = p.turn.cell(x, z, w0, d0);
-        (p.min.x + cx, p.min.z + cz)
-    };
+    let frame = crate::world::Frame::new(p.min, p.turn, plan.size);
+    let at = |x: i32, z: i32| frame.column(x, z);
     let mut cells = Vec::new();
     let mut doors = Vec::new();
     for b in plan.bodies() {

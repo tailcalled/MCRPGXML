@@ -39,7 +39,7 @@ pub struct Tree<'t> {
     pub statics: BTreeMap<Path, &'t Instance>,
     /// Every placed build (in the initial world or in a case of a reactive `{% if %}`): how
     /// its local box maps to the world, for `box.set` in runtime code (`super::boxes`).
-    pub frames: BTreeMap<Path, crate::build::BuildFrame>,
+    pub frames: BTreeMap<Path, crate::world::Frame>,
 }
 
 impl<'t> Tree<'t> {
@@ -342,10 +342,8 @@ impl<'t> Tree<'t> {
     fn shell_blocked(&self, shell: &(BlockPos, Turn, Rc<Plan>)) -> BTreeSet<(i32, i32)> {
         let (min, turn, plan) = shell;
         let (w, d) = plan.size;
-        let world = |x: i32, z: i32| {
-            let (cx, cz) = turn.cell(x, z, w, d);
-            (min.x + cx, min.z + cz)
-        };
+        let frame = crate::world::Frame::new(*min, *turn, plan.size);
+        let world = |x: i32, z: i32| frame.column(x, z);
         let mut out = BTreeSet::new();
         for x in 0..w {
             for z in 0..d {
@@ -422,9 +420,8 @@ impl<'t> Tree<'t> {
         let (min, turn, plan) = self.shell_of(p)?;
         let door = plan.floors.first()?.doors.iter().find(|d| d.exterior)?;
         let (sx, sz) = door.dir.step();
-        let (w, d) = plan.size;
-        let (cx, cz) = turn.cell(door.x - sx, door.z - sz, w, d);
-        let (x, z) = (min.x + cx, min.z + cz);
+        let frame = crate::world::Frame::new(*min, *turn, plan.size);
+        let (x, z) = frame.column(door.x - sx, door.z - sz);
         // Feet level: the ground-floor room that holds the cell, else the shell's stand level.
         let y = self
             .boxes

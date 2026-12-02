@@ -228,18 +228,22 @@ fn entrance(kids: &[Kid<'_>]) -> Option<(i32, i32)> {
         if let Thing::Paving(pv) = &item.thing
             && !pv.access
         {
-            let (w0, d0) = pv.size;
+            let frame = crate::world::Frame::new(
+                crate::world::BlockPos::new(o.0, 0, o.1),
+                item.turn,
+                pv.size,
+            );
             let cells: Vec<(i32, i32)> = pv
                 .streets
                 .iter()
-                .map(|&(x, z)| item.turn.cell(x, z, w0, d0))
+                .map(|&(x, z)| frame.column(x, z))
                 .collect();
             let Some(front) = cells.iter().map(|c| c.1).min() else {
                 return;
             };
             let mut xs: Vec<i32> = cells.iter().filter(|c| c.1 == front).map(|c| c.0).collect();
             xs.sort_unstable();
-            *out = Some((o.0 + xs[xs.len() / 2], o.1 + front));
+            *out = Some((xs[xs.len() / 2], front));
             return;
         }
         // (A reactive `{% if %}`'s hidden cases too: the terrain is laid once, so a village
