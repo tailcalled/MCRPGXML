@@ -240,8 +240,10 @@ roof's own blocks over the walls (not its eaves): an attachment may take them, s
 chimney starts inside the roof and passes through it instead of standing on the ridge block. `box.footing(x, y, z, block)`
 fills a column from `(x, y, z)` down to the ground (a woodshed's stone base, a post on a
 slope); it works in any `build`. A footing reaches the ground's top solid block, through water
-to its bed, in an attachment as in any build (one rule, `layout::ground::fill_footing`); an
-attachment's footing still gives way to the shell's own blocks.
+to its bed, in an attachment as in any build (one rule, `layout::ground::fill_footing`). Unlike
+the rest of an attachment, its footing punches through the shell's own blocks, as a build's
+footing overwrites whatever is there (the last write wins; user, 2026-12-02: revisit only if it
+turns out to be a problem).
 
 ### Functions for blocks
 

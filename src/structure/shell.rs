@@ -22,8 +22,8 @@
 //! A wing is drawn over the main body where they meet only at the shared wall (and above the
 //! main roof), so neither carves into the other. Then the **attachments** (window sills, a
 //! woodshed, a gallery...: RML components at the shell's marks, built by layout) go wherever
-//! the shell left nothing, and finally stair corner shapes and fence/pane joins
-//! ([`Blocks::finish`]).
+//! the shell left nothing (their footings down to the ground through anything), and finally
+//! stair corner shapes and fence/pane joins ([`Blocks::finish`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -324,18 +324,11 @@ pub fn draw_over(
                 }
             }
             for &((x, z), top, ref block) in &a.footings {
-                // The shell wins over a footing, as over the rest of an attachment.
-                let mut fill = Vec::new();
-                crate::layout::ground::fill_footing(
-                    top,
-                    surface(x, z),
-                    false,
-                    |y| out.blocks.solid((x, y, z)),
-                    |y| fill.push(y),
-                );
-                for y in fill {
+                // Unlike the rest of an attachment, a footing punches through the shell's
+                // blocks, as a build's footing does (the last write wins).
+                crate::layout::ground::fill_footing(top, surface(x, z), |y| {
                     out.blocks.set((x, y, z), block.clone());
-                }
+                });
             }
             out.signs.extend(a.signs.iter().cloned());
         }

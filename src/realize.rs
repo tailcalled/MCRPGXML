@@ -901,13 +901,9 @@ impl Realizer<'_> {
             let top = at((x, *y, z));
             // Down to the ground itself (through water, to its bed).
             let surface = self.ground.surface_y(top.x, top.z);
-            crate::layout::ground::fill_footing(
-                top.y,
-                surface,
-                true,
-                |_| false,
-                |yy| self.set(p.inst, BlockPos::new(top.x, yy, top.z), &state),
-            );
+            crate::layout::ground::fill_footing(top.y, surface, |yy| {
+                self.set(p.inst, BlockPos::new(top.x, yy, top.z), &state)
+            });
         }
         for (name, &pos) in &bx.marks {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
