@@ -89,3 +89,112 @@ inputs; shell-first free-cell drawing and the shared `finish()`; `Contact::Build
 
 **Open decisions:** reactive reads in attachments get variants (step 6) or are an error (step 3 only)?
 Does an attachment's footing overwrite solid blocks like a build's, or keep "the shell wins"?
+
+---
+
+# Feasibility audit: one shared build job (2026-12-02)
+
+**Verdict: feasible, with changes to the plan above.** No blockers. Four findings change it:
+
+1. **The shell is the reactive unit, not each attachment.** Attachments have no `Placed` node of their
+   own; they exist only inside `Thing::Shell(Rc<Plan>)` at `<building>/shell`
+   (`layout/building.rs:2417-2433`), and realize units are keyed by node path (`realize.rs:286-293,
+   380-385`). The shell gets one combined look (the union of its attachments' reads, mixed radix like
+   `build::Variants`; attachments sharing a read collapse into one digit). Redrawing the whole shell per
+   look also settles the `finish()` join risk (joins are recomputed per look).
+2. **`two_pass` doesn't re-run attachments** (it re-places measured items; buildings are measured only
+   through `items()`, `layout/mod.rs:644`). Draws are thrown away only in the building attempt loop
+   (`building.rs:538-585`): bag restoring is one site.
+3. **A diagnostics bug the plan would expose:** the building retry loop truncates `m.diags`
+   (`building.rs:562, 572`) but doesn't restore `m.warned` (unlike `two_pass`, `layout/mod.rs:1021-1035`);
+   attachment diagnostics go through `warn_once`. An error raised in a failed attempt is truncated, then
+   suppressed as "already warned" in the kept attempt: once draw-check and claims errors are fatal they
+   could be lost and the compile succeed. **Fix first.**
+4. **Footings conflict:** the concurrent commit gives attachments `overwrite = false`; the user decided
+   attachments overwrite like builds. Inside `shell::draw`, "solid" means the shell's own blocks, so
+   overwriting replaces the shell's foundation (plinth, stilts, steps): the user's "punch through".
+
+## The shared job
+
+`build_job(builder, checked, initial, inst, shell: Option<Rc<ShellCx>>) -> BuildJob { bx, variants,
+reserved, diags }`: the body of `build::run`'s loop (`build.rs:247-281`) moved unchanged (kept reads,
+`read_value`, `variant_reads`, snapshot, `record_draws`, `run_variants` with `run_in(.., shell)`); with a
+shell it also checks claims across variants. `build::run` skips attachments; `attachment_builder` calls it
+with the shell; a dry run wraps the whole job in snapshot/restore. `LateBuild` (`layout/mod.rs:467-472`)
+becomes a small trait (`run`, `save`, `restore`). Call sites: `compile.rs:549`, `layout_with`, four tests.
+Each attempt builds fresh plans, so owning `BuildBox`/`Variants` per attachment needs no lifetime work.
+
+## Variants across the pipeline
+
+- `Attached` becomes `{ path, bx: BuildBox, variants: Option<Variants> }`; the `Plan` gets `looks`
+  (the union of reads across the building, wings included). `Builds` can't hold them (layout gets `&Builds`).
+- Everything reading `attached` handles variants: `Plan::shift` (`plan.rs:500-509`), `drop_windows`
+  (every variant, `building.rs:3809-3826`), footprint union and shell height (every variant).
+- `shell::draw` takes the chosen look; body unchanged (shell first, free cells, roof exception, one
+  `finish()`); one shell draw per look (≤ 16–64), cheap.
+- Realize: generalise `Unit::Build` to a "variant source" (for shells: `plan.looks`, a new
+  `shell_look(p, plan, v)`); units already close right after the shell leaf; the swap diff works unchanged.
+- Switches: a `Thing::Shell` arm with looks becomes a `ReactiveBuild` (or `Dim::Build` in a switch); the
+  script side is unchanged.
+- Caps: 16 per attachment (existing); per building the union of reads also capped.
+- Claims compared in the dry run: differing claims are an error (or a union).
+
+## Kept reads and the draw check
+
+Kept reads come free with the shared job but are only useful with a runtime frame (ship together). The
+draw check works as for builds. Restore bags per attempt: `save()` before the loop (`building.rs:538`),
+`restore` (and restore `m.warned`) before each retry; the kept attempt keeps its draws. Other components
+are untouched (only attachments draw from the late builder's bags; the script clones its own copy).
+
+## Runtime frame
+
+The building frame is an existing `BuildFrame { min: p.min, turn: p.turn, lo: (0,-1,0), w, d:
+plan.size }` (matches `draw_local`); add it in `Tree::add_frames` (`script/tree.rs:98-107`) for every
+attachment path, walking cases too; then `box_stmt.rs:57-67` just works. The double turn is already baked
+in at build time (`ShellMark::at`, `Place::block`). Runtime `box.at(mark)` stays an error. Use
+`BuildFrame` now (the planned `Frame` will subsume it).
+
+## Full output
+
+Whole `BuildBox` per attachment (S). `Drawn` per attachment (its top surviving block). Spans: validate
+attachment blocks against their own span. `box.pave` in a building makes sense (a path to the door):
+follow the ground via the concurrent commit's local surface callback. `box.mark`: report/realize only,
+with a warning when markup is placed at an attachment's mark (full layout support would need attachments
+to have `Placed` nodes: large).
+
+## Risks
+
+The `warned` bug; every reader of `attached` must learn variants; the dry run now runs variants too (≤ 16
+extra runs per attachment per attempt, acceptable); an attachment outside a building gets a 1×1×1
+placeholder (needs the new warning). **Seeds:** buildings that retried get different attachment draws
+(intended, once); removing the stage run likely moves nothing (std attachments draw inside empty
+`shell.marks` loops), but a user `fn` helper shared by an attachment and an ordinary build would move that
+build's draws. Tests likely to break: the four `attachment_builder` call sites, the `Attached` literal in
+`structure/tests.rs:384`, `.blocks` access in `switch_tests.rs` and `layout/structure_tests.rs`.
+
+## Step plan
+
+| # | Step | Size | Depends on |
+|---|---|---|---|
+| 0 | Fix `warned` on building retries; `LateBuild` a trait with save/restore; restore bags per attempt | S | none |
+| 1 | Skip attachments in `build::run`; warn for an attachment outside a building; fix the stale comment | S | none |
+| 2 | Shared `build_job`: kept reads, variants, draw check, claims check, diagnostics | S–M | 0 |
+| 3 | Attachment footings overwrite | XS | the footings commit merged |
+| 4 | Full `BuildBox` + `path` in `Attached`; shift, `drop_windows`, footprint, height; `Drawn`, marks, spans; `box.pave` | S–M | 2; after the concurrent shell/realize commit |
+| 5 | Runtime frame for attachments (with kept reads) | S | 4 |
+| 6 | Shell looks: `Plan.looks`, `shell::draw(look)`, realize variant source, switches arm, caps | M | 2, 4 |
+
+About M overall (M–L with step 6). If step 6 is deferred, step 2 makes reactive reads in attachments an
+error instead of freezing them.
+
+## Decisions for the user
+
+1. Look cap per building: the union of reads at most 16 per shell (recommended), or 16 per attachment with
+   up to 64 per building?
+2. Claims differing between variants: an error (recommended; windows are fixed) or a union?
+3. `box.pave` in an attachment: follow the ground (recommended) or an error?
+4. `box.mark` in an attachment: report/realize only with a warning for markup placed at it (recommended),
+   or full layout support (large)?
+5. Footings overwriting: terrain only, or also the shell's own blocks? (User, earlier: punch through.)
+6. Step 6 now, or "reactive reads in attachments are an error" first?
+7. Runtime `box.at(mark)` stays an error?
