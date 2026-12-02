@@ -31,7 +31,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::brush::{self, RoofShape, stairs, stairs_top};
 use super::plan::{Attached, Foundation, Plan, Rect, Shape, StairKind, WallLook, WindowLook};
 use super::{Blocks, Dir, Pos, Style, spot_rng, with_axis};
-use crate::expand::interp::BuildBox;
 use crate::rng::Rng;
 use crate::version::families;
 
@@ -284,19 +283,19 @@ pub fn draw_over(
     surface: &dyn Fn(i32, i32) -> i32,
     key: &Rng,
 ) -> Drawn {
-    draw_looks(plan, style, (ground, surface), key, &|a| &a.bx)
+    draw_looks(plan, style, (ground, surface), key, &|_| None)
 }
 
-/// [`draw_over`] with each attachment in the look `look` picks for it (one of its boxes:
-/// realize draws a reactive attachment's every look this way, the others in their initial
-/// one).
+/// [`draw_over`] with each attachment in the look `look` picks for it (an index into its
+/// looks, [`Attached::look`]; `None` the initial one): realize draws a reactive attachment's
+/// every look this way, the others in their initial one.
 #[allow(clippy::type_complexity)]
 pub fn draw_looks(
     plan: &Plan,
     style: &Style,
     (ground, surface): (&dyn Fn(i32, i32) -> i32, &dyn Fn(i32, i32) -> i32),
     key: &Rng,
-    look: &dyn Fn(&Attached) -> &BuildBox,
+    look: &dyn Fn(&Attached) -> Option<usize>,
 ) -> Drawn {
     let stilts = on_stilts(plan, ground);
     let mut out = draw_body(plan, style, (ground, surface), key, stilts);
@@ -342,7 +341,7 @@ pub fn draw_looks(
         for a in &body.attached {
             let i = out.attached.len();
             out.attached.push((a.path.clone(), BTreeSet::new()));
-            let bx = look(a);
+            let bx = a.look(look(a));
             for (p, b) in &bx.blocks {
                 // `box.pave` follows the ground: realize lays it.
                 if bx.paves.contains(p) {

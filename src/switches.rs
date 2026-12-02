@@ -307,27 +307,15 @@ impl<'t> Switches<'t> {
         if p.thing == Thing::Built
             && let Some(v) = cx.builds.variants.get(&p.path)
         {
-            let build = ReactiveBuild {
-                inst: p.inst,
-                path: p.path.clone(),
-                reads: v.reads.clone(),
-                values: v.values.clone(),
-                initial: v.initial,
-            };
-            if within.is_empty() {
-                self.builds.push(build);
-            } else {
-                // Drawn by the outermost switch's unit, in every combination.
-                let outer = within[0].0;
-                let b = self.nested_builds.len();
-                self.nested_builds.push(NestedBuild { build, outer });
-                let ds = cx.dims.entry(outer).or_default();
-                for &(j, _) in &within[1..] {
-                    if !ds.contains(&Dim::Switch(j)) {
-                        ds.push(Dim::Switch(j));
-                    }
+            self.reactive_build(cx, p.inst, &p.path, v, within);
+        }
+        // A building's reactive attachments: each is a unit of its own, keyed by its path
+        // (realize draws its looks with the shell; docs/STRUCTURES.md, "Attachments").
+        if let Thing::Shell(plan) = &p.thing {
+            for a in plan.bodies().into_iter().flat_map(|b| &b.attached) {
+                if let (Some(v), Some(inst)) = (&a.looks, find(p.inst, &a.path)) {
+                    self.reactive_build(cx, inst, &a.path, v, within);
                 }
-                ds.push(Dim::Build(b));
             }
         }
         if !within.is_empty() && p.inst.kind == Kind::Native("spawner".into()) {
@@ -376,6 +364,40 @@ impl<'t> Switches<'t> {
         }
     }
 
+    /// A reactive build (or a building's reactive attachment) at `path`: a unit of its own
+    /// outside every switch, else a dimension of the outermost switch's unit.
+    fn reactive_build(
+        &mut self,
+        cx: &mut Cx<'_>,
+        inst: &'t Instance,
+        path: &Path,
+        v: &crate::build::Variants,
+        within: &[(usize, usize)],
+    ) {
+        let build = ReactiveBuild {
+            inst,
+            path: path.clone(),
+            reads: v.reads.clone(),
+            values: v.values.clone(),
+            initial: v.initial,
+        };
+        if within.is_empty() {
+            self.builds.push(build);
+        } else {
+            // Drawn by the outermost switch's unit, in every combination.
+            let outer = within[0].0;
+            let b = self.nested_builds.len();
+            self.nested_builds.push(NestedBuild { build, outer });
+            let ds = cx.dims.entry(outer).or_default();
+            for &(j, _) in &within[1..] {
+                if !ds.contains(&Dim::Switch(j)) {
+                    ds.push(Dim::Switch(j));
+                }
+            }
+            ds.push(Dim::Build(b));
+        }
+    }
+
     /// Each switch's anchors: one block per chunk among its entities' positions.
     fn anchor(&mut self) {
         for (i, sw) in self.list.iter_mut().enumerate() {
@@ -406,4 +428,15 @@ struct Cx<'c> {
     nested_builds: BTreeMap<(u32, u32), crate::syntax::source::Span>,
     /// The dimensions each outer switch's blocks want, before the cap.
     dims: BTreeMap<usize, Vec<Dim>>,
+}
+
+/// The instance at `path` in the subtree of `n` (an attachment inside its building).
+fn find<'t>(n: &'t Instance, path: &Path) -> Option<&'t Instance> {
+    if n.path == *path {
+        return Some(n);
+    }
+    n.children
+        .iter()
+        .filter(|c| path.0.starts_with(&c.path.0))
+        .find_map(|c| find(c, path))
 }

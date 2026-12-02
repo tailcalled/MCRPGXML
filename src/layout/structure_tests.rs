@@ -1578,12 +1578,10 @@ fn one_attachment(comp: &str, att: &str, state: &str) -> String {
     )
 }
 
-/// An attachment that reads runtime true/false state runs in every look (its variants kept by
-/// its path), but isn't drawn in them yet: an error, not a silently frozen look. One that
-/// only carries the state (an inherited property it doesn't use) looks the same in every
-/// state: fine.
+/// An attachment that reads runtime true/false state runs in every look: its variants are kept
+/// by its path and become its looks in the plan (no error: realize draws them).
 #[test]
-fn a_reactive_attachment_is_measured_in_every_look_but_is_an_error_for_now() {
+fn a_reactive_attachment_is_measured_in_every_look() {
     let (diags, variants) = attach_layout(&one_attachment(
         "component lamp_post(lit: bool = false) -> Prop { fn build(box: Box, shell: Shell) { \
          let b = box.at(shell.mark(\"door\")); \
@@ -1592,13 +1590,7 @@ fn a_reactive_attachment_is_measured_in_every_look_but_is_an_error_for_now() {
         "state burning: bool = false;",
     ));
     let errors = error_messages(&diags);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].contains("`<lamp_post>` looks different when state `burning`")
-            && errors[0].contains("reactive looks in attachments aren't supported yet"),
-        "{}",
-        errors[0]
-    );
+    assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(variants.len(), 1, "{variants:?}");
     let (path, v) = variants.iter().next().unwrap();
     assert!(path.to_string().ends_with("/lamp_post"), "{path}");

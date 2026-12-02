@@ -295,6 +295,10 @@ pub struct Attached {
     /// The marks it was built against (and the key of `shell.mark`'s pick): runtime code
     /// naming `box.at(shell.mark(...))` finds the same mark.
     pub shell: std::rc::Rc<crate::expand::interp::ShellCx>,
+    /// A reactive attachment's every look (docs/SCRIPT.md, "Reactive blocks"): its box in
+    /// each combination of the runtime true/false and enum values it reads, the initial one
+    /// equal to `bx`. `None` when it looks the same in every state.
+    pub looks: Option<crate::build::Variants>,
 }
 
 impl Attached {
@@ -303,14 +307,22 @@ impl Attached {
         self.bx.blocks.iter().map(|(p, b)| (p, &b.block))
     }
 
-    /// Every box it has (one per look), to move or edit them all.
+    /// Every box it has (the initial one and every look), to move or edit them all.
     pub fn boxes_mut(&mut self) -> impl Iterator<Item = &mut BuildBox> {
-        std::iter::once(&mut self.bx)
+        std::iter::once(&mut self.bx).chain(self.looks.iter_mut().flat_map(|v| &mut v.boxes))
     }
 
     /// Every box it has, as [`Attached::boxes_mut`].
     pub fn boxes(&self) -> impl Iterator<Item = &BuildBox> {
-        std::iter::once(&self.bx)
+        std::iter::once(&self.bx).chain(self.looks.iter().flat_map(|v| &v.boxes))
+    }
+
+    /// Its box in look `v` (the initial one for `None` or a look it doesn't have).
+    pub fn look(&self, v: Option<usize>) -> &BuildBox {
+        match (v, &self.looks) {
+            (Some(v), Some(vs)) if v < vs.boxes.len() => &vs.boxes[v],
+            _ => &self.bx,
+        }
     }
 }
 

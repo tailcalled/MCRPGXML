@@ -711,12 +711,41 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
     let places: Vec<&String> = s
         .log
         .iter()
-        .filter(|l| l.contains("place template"))
+        .filter(|l| l.contains("place template") && !l.contains("probe_chimney"))
         .collect();
     assert_eq!(places.len(), 3, "{places:?}");
     assert!(places[2].contains(&glow[0]), "{places:?}");
-    let probe = c.report.swaps[0].probe.as_ref().unwrap();
+    let swap = |end: &str| {
+        c.report
+            .swaps
+            .iter()
+            .find(|w| w.path.ends_with(end))
+            .unwrap_or_else(|| panic!("no swap {end}"))
+    };
+    let probe = swap("/area/if#2").probe.as_ref().unwrap();
     assert_eq!(probe.1[0], "minecraft:glowstone");
+    // The chimney (a building's reactive attachment, a unit of its own): its campfire lit
+    // after three toggles (the smoke test's `{swap:probe_chimney:1}`), and its `when lit
+    // changes` block's gold over it, written through its ridge mark.
+    let lit = templates_of(&c, "/probe_chimney", 1);
+    let chimney: Vec<&String> = s
+        .log
+        .iter()
+        .filter(|l| l.contains("place template") && l.contains("probe_chimney"))
+        .collect();
+    assert_eq!(chimney.len(), 3, "{chimney:?}");
+    assert!(chimney[2].contains(&lit[0]), "{chimney:?}");
+    let (fire, looks) = swap("/probe_chimney").probe.clone().unwrap();
+    assert!(
+        looks[0].contains("campfire") && looks[0].contains("lit=false"),
+        "{looks:?}"
+    );
+    assert!(looks[1].contains("lit=true"), "{looks:?}");
+    let gold = fire.offset(0, 1, 0);
+    assert_eq!(
+        s.blocks.get(&(gold.x, gold.y, gold.z)).map(String::as_str),
+        Some("minecraft:gold_block")
+    );
     let boxes = s.living("minecraft:interaction");
     assert_eq!(boxes.len(), 1, "the cat's click box");
     assert!(boxes[0].contains("reactive_probe.case.reactive_probe.map.area.if\""));
@@ -1525,4 +1554,169 @@ component m() {
             .any(|m| m.starts_with("too many combinations: a build")),
         "{w:?}"
     );
+}
+
+/// A building with a reactive attachment (`<lamp_hook lit={burning}/>`), alone or inside a
+/// reactive `{% if %}` (then a dimension of its unit); `{other}` adds a second one.
+fn hook_map(burning: bool, wrap: bool, other: &str) -> String {
+    let building = format!(
+        "<building><lamp_hook lit={{burning}}/>{other}<floor><room door=\"street\"/></floor><roof/></building>"
+    );
+    let body = if wrap {
+        format!("{{% if open %}}{building}{{% endif %}}")
+    } else {
+        building
+    };
+    format!(
+        "component lamp_hook(lit: bool = false) -> Prop {{
+    fn build(box: Box, shell: Shell) {{
+        let b = box.at(shell.mark(\"door\"));
+        b.set(2, 0, 0, \"oak_fence\"); b.set(2, 1, 0, \"oak_fence\");
+        if lit {{ b.set(2, 2, 0, \"lantern\"); b.set(3, 1, 0, \"oak_fence\"); }}
+        else {{ b.set(2, 2, 0, \"cobweb\"); }}
+    }}
+}}
+component rail(lit: bool = false) -> Prop {{
+    fn build(box: Box, shell: Shell) {{
+        let b = box.at(shell.mark(\"door\"));
+        b.set(4, 1, 0, \"oak_fence\");
+        if lit {{ b.set(4, 2, 0, \"torch\"); }}
+    }}
+}}
+component m() {{
+    <map title=\"M\"><area><lever on:use={{flip}}/>{body}</area></map>
+    state burning: bool = {burning};
+    state open: bool = true;
+    fn flip() {{ burning = !burning; }}
+}}
+"
+    )
+}
+
+/// Applies `from`'s swaps to its world, each showing the variant `to` starts in.
+fn apply_swaps(from: &Compiled, to: &Compiled) -> crate::world::World {
+    let mut world = from.world.clone();
+    for s in &from.swaps {
+        let target = to
+            .swaps
+            .iter()
+            .find(|t| t.path == s.path)
+            .expect("the same unit")
+            .initial;
+        let r = s.result_of[target];
+        for (i, p) in s.positions.iter().enumerate() {
+            let c = &s.results[r][i];
+            let id = world.block(&c.state);
+            world.set_block(*p, id).unwrap();
+            if let Some(be) = &c.entity {
+                world.set_block_entity(*p, be.clone()).unwrap();
+            }
+        }
+    }
+    world
+}
+
+fn flat(src: &str) -> Compiled {
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    crate::compile::compile_flat(&checked, 3).unwrap_or_else(|d| {
+        panic!(
+            "build failed: {}",
+            d.iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>()
+        )
+    })
+}
+
+/// A reactive attachment is a unit of its own, keyed by its path: its swap changes only its
+/// cells and the joins that depend on it (the fence beside its new one), and applying the lit
+/// look's templates to the unlit world gives the lit world block for block.
+#[test]
+fn a_reactive_attachment_swaps_its_own_look() {
+    let unlit = flat(&hook_map(false, false, ""));
+    let lit = flat(&hook_map(true, false, ""));
+    assert_eq!(unlit.swaps.len(), 1, "one unit: the hook");
+    let s = &unlit.swaps[0];
+    assert!(s.path.to_string().ends_with("/lamp_hook"), "{}", s.path);
+    assert_eq!(s.variants, 2);
+    // The top (cobweb or lantern), the new fence and the join it makes with the old one.
+    assert_eq!(s.positions.len(), 3, "{:?}", s.positions);
+    let d = world_diff(&apply_swaps(&unlit, &lit), &lit.world);
+    assert!(
+        d.is_empty(),
+        "{} differences: {:?}",
+        d.len(),
+        &d[..d.len().min(10)]
+    );
+    // And back.
+    let d = world_diff(&apply_swaps(&lit, &unlit), &unlit.world);
+    assert!(
+        d.is_empty(),
+        "{} differences: {:?}",
+        d.len(),
+        &d[..d.len().min(10)]
+    );
+}
+
+/// The flip runs the hook's update (it watches `burning` like a reactive build): its lit
+/// look's templates are placed, then the unlit look's again.
+#[test]
+fn flipping_the_state_places_the_attachments_templates() {
+    let c = flat(&hook_map(false, false, ""));
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    for (_, ch) in c.world.chunks() {
+        for e in ch.entities() {
+            if e.tags.iter().any(|t| t.contains(".swap.")) {
+                s.add_entity(&e.id, &e.tags, "");
+            }
+        }
+    }
+    s.call("m:load", None);
+    placed(&mut s);
+    s.call("m:m/flip", None);
+    s.run_ticks(2);
+    assert_eq!(placed(&mut s), templates_of(&c, "/lamp_hook", 1));
+    s.call("m:m/flip", None);
+    s.run_ticks(2);
+    assert_eq!(placed(&mut s), templates_of(&c, "/lamp_hook", 0));
+}
+
+/// Inside a reactive `{% if %}`, a reactive attachment is a dimension of the switch's unit
+/// (hidden cases too, `Dim::Build`): the combined templates give the lit world.
+#[test]
+fn a_reactive_attachment_in_a_switch_is_a_dimension_of_its_unit() {
+    let unlit = flat(&hook_map(false, true, ""));
+    let lit = flat(&hook_map(true, true, ""));
+    assert_eq!(unlit.swaps.len(), 1, "one unit: the switch");
+    assert_eq!(unlit.swaps[0].variants, 4, "two cases x two looks");
+    let d = world_diff(&apply_swaps(&unlit, &lit), &lit.world);
+    assert!(
+        d.is_empty(),
+        "{} differences: {:?}",
+        d.len(),
+        &d[..d.len().min(10)]
+    );
+}
+
+/// Two reactive attachments whose blocks touch are two units, and no cell is in both: the
+/// first keeps the join between them (a known limitation, docs/STRUCTURES.md).
+#[test]
+fn touching_reactive_attachments_never_share_a_cell() {
+    let c = flat(&hook_map(false, false, "<rail lit={burning}/>"));
+    assert_eq!(c.swaps.len(), 2, "two units");
+    let (a, b) = (&c.swaps[0], &c.swaps[1]);
+    assert!(
+        a.positions.iter().all(|p| !b.positions.contains(p)),
+        "{:?} and {:?}",
+        a.positions,
+        b.positions
+    );
+    assert!(!a.positions.is_empty() && !b.positions.is_empty());
 }

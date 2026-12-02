@@ -182,7 +182,7 @@ build's draws. Tests likely to break: the four `attachment_builder` call sites, 
 | 3 | **Done** (2026-12-02). Attachment footings overwrite; building foundations and stilts reach the bed too | XS | the footings commit merged |
 | 4 | **Done** (2026-12-02). Full `BuildBox` + `path` in `Attached`; shift, `drop_windows`, footprint, height; `Drawn`, marks, spans; `box.pave` | S–M | 2; after the concurrent shell/realize commit |
 | 5 | **Done** (2026-12-02). Runtime frame for attachments (with kept reads); runtime `box.at(shell.mark("name"))` with a known name | S | 4 |
-| 6 | Shell looks: `Plan.looks`, `shell::draw(look)`, realize variant source, switches arm, caps | M | 2, 4 |
+| 6 | **Done** (2026-12-02). Reactive looks: each reactive attachment its own unit (no merged units, no laid-out nodes; user), `shell::draw_looks`, realize at the shell's node, switches arm, cap 16 per attachment | M | 2, 4 |
 
 **As done (steps 0-2):** `layout::AttachBuild` (`run`, `save`, `restore`) replaces `LateBuild`;
 the Measurer's field is `attach`. `Measurer::checkpoint`/`rewind` serve both `two_pass` and the
@@ -214,6 +214,30 @@ included) its building's frame, and `Tree::attach_shells` the `ShellCx` it was b
 runtime code as `NameRef::BuildShell`; `box.at(shell.mark(<known name>))` composes the mark's
 `at`/`turn` with the frame (`script::stmt::box_stmt`), and counts as a box write for kept reads.
 A mark name computed at runtime is an error. Worlds unchanged.
+
+**As done (step 6):** `Attached::looks` (the job's variants, claims stripped, `None` when every
+look equals the initial one) goes through `boxes()`/`boxes_mut()` (shift, `drop_windows`,
+footprint, height). `Switches::visit` turns every attachment with looks of a placed shell into
+a `ReactiveBuild` keyed by its path (`switches::find` gets its instance from the building's),
+outside every switch a unit of `Switches::builds`, inside one a `Dim::Build` (hidden cases
+too). `shell::draw_looks(plan, .., look)` draws each attachment in the look `look` picks (shell
+first, free cells, roof exception, one `finish()`); realize's `shell()` takes the looks a
+switch's combination chose (`Realizer::attach_looks`, set by `finish_unit`) and, for each unit
+outside every switch, redraws the shell in each of its looks (others initial): the cells that
+differ from the initial shell (`realize::attachment_cells`, first unit keeps a cell) are drawn,
+kept and put back (`Realizer::attachment_units`), where a look has nothing the cell before the
+shell comes back. The script side needed nothing new (units by path). The "not yet" error is
+gone. Not merged: touching attachments (user: each its own unit; the join limitation is
+documented). Not done: an attachment's `box.pave` in other looks (initial only).
+
+**Markup `at=` an attachment's mark (finding):** inside the building it can't work with the
+current order: building layout runs floors, rooms and their furniture (where a room's markup is
+placed) before the attachments, which need the marks (doors, floors) those produce and run
+before the windows. Markup beside the building (a sibling in the area) could: by then the
+building is measured, its shell `Item` holds the plan with every attachment's marks in the plan's
+frame, and `layout::marks` could map them like a build's (`Frame::new(offset, turn, plan.size)`,
+y from the shell item's `y0`), with care for settling (which shifts the building) and for the
+mark's turn. About M; for now such markup warns and is placed as if it had no `at`.
 
 About M overall (M–L with step 6). If step 6 is deferred, step 2 makes reactive reads in attachments an
 error instead of freezing them.

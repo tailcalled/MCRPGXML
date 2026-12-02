@@ -215,8 +215,17 @@ component window_sill(at: text = "window", odds: real = 0.5) -> Prop {
   of runtime state the attachment reads (an error otherwise).
 - **Runtime state**: an attachment's build is the same build job as any build's
   (`build::build_job`; docs/SCRIPT.md, "Reactive blocks"): kept `when ... changes` reads, the
-  variants of true/false and enum reads, the draw check. The variants aren't drawn yet, so an
-  attachment whose look depends on runtime state is an error for now.
+  variants of true/false and enum reads, the draw check. An attachment whose look depends on
+  runtime state (`<chimney lit={burning}/>`) is a reactive unit of its own, keyed by its path:
+  realize draws the shell again in each of its looks (up to 16), with the shell winning, the
+  roof exception and one shared `finish()` as always, and its swap covers the cells that
+  differ: its own and the joins (fences, panes, stairs) whose shape depends on it. Inside a
+  reactive `{% if %}` it is a dimension of that unit instead. **Known limitation:** each unit
+  sees the other attachments in their initial looks, and a cell is the first changing unit's
+  only (drawing order), so where two reactive attachments touch, a join between them follows
+  the first one only (user, 2026-12-02: no obviously right answer; keep it simple). Its
+  runtime `box` is the building's frame, and `box.at(shell.mark("name"))` works at runtime
+  with a name known when the map is compiled (docs/SCRIPT.md, "`box` at runtime").
 - A block written `at` a mark (`<lantern at="door"/>`) goes at one mark of that name.
 
 The chimney's fallback reads `if shell.marks(at).len() > 0 { shell.mark(at) } else {

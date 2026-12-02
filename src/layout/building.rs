@@ -2202,6 +2202,7 @@ fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool)
                 .collect(),
             key: b.plan.key,
         });
+        let mut looks = None;
         let mut bx = match &a.inst.kind {
             // A block at one of the marks of its name (picked per building).
             Kind::Vanilla { id, .. } => {
@@ -2247,6 +2248,7 @@ fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool)
                     }
                     let mut bx = job.bx;
                     bx.claims = job.claims;
+                    looks = job.variants;
                     bx
                 }
                 None => BuildBox::default(),
@@ -2257,10 +2259,21 @@ fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool)
             continue;
         }
         bx.claims.clear();
+        // Its looks, if they differ (a property it doesn't use, like an area's `gloom`,
+        // gives the same box in every state).
+        let looks = looks
+            .map(|mut v: crate::build::Variants| {
+                for l in &mut v.boxes {
+                    l.claims.clear();
+                }
+                v
+            })
+            .filter(|v| v.boxes.iter().any(|l| *l != bx));
         b.plan.attached.push(Attached {
             path: a.inst.path.clone(),
             bx,
             shell,
+            looks,
         });
     }
     claims

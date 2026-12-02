@@ -196,6 +196,9 @@ struct Realizer<'c> {
     lifts: BTreeMap<Path, f64>,
     /// Where each building's own sign (`<building sign=...>`) went.
     signs: BTreeMap<Path, BlockPos>,
+    /// While a switch's unit draws one combination: the look of each reactive attachment in
+    /// it (by path), for the shells it draws.
+    attach_looks: BTreeMap<Path, usize>,
 }
 
 /// Draws the laid-out initial world. `name` is the map component's name (the namespace) and
@@ -262,6 +265,7 @@ pub fn realize_with(
         units: Vec::new(),
         lifts: BTreeMap::new(),
         signs: BTreeMap::new(),
+        attach_looks: BTreeMap::new(),
     };
     let (lo, hi) = layout.ground;
     let roads: Vec<Vec<BlockPos>> = layout
@@ -587,11 +591,13 @@ impl Realizer<'_> {
                         }
                     }
                     // Case `v % radix`'s children (none for "no case holds").
+                    self.attach_looks = looks.clone();
                     if let Some(kids) = switches.list[i].placed.get(v % radix) {
                         for kid in kids {
                             self.draw_combination(kid, &cases, &looks);
                         }
                     }
+                    self.attach_looks.clear();
                 }
                 Unit::Build(_) => {
                     if let Some(vs) = builds.variants.get(&up.path) {
@@ -967,31 +973,67 @@ impl Realizer<'_> {
         }
     }
 
-    /// A building's shell (`structure::shell`), over the real ground.
+    /// A building's shell (`structure::shell`), over the real ground, each attachment in its
+    /// look: the one a switch's unit is drawing ([`Realizer::attach_looks`]), else its initial
+    /// one. A reactive attachment outside every switch is a unit of its own
+    /// ([`Realizer::attachment_units`]).
     fn shell(&mut self, p: &Placed<'_>, plan: &crate::structure::plan::Plan) {
+        use crate::structure::plan::Attached;
         let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
         let stand = p.min.y + 1;
         let frame = Self::local_frame(p, plan.size, stand);
         let key = self.rng.fork_path(p.path.segments());
-        let drawn = {
-            let g = self.local_ground(frame);
-            let s = self.local_surface(frame);
-            crate::structure::shell::draw_over(plan, &style, &g, &s, &key)
-        };
-        // An attachment's blocks that aren't real blocks are reported where its build placed
-        // them (then left out), not at the building.
-        let mut bad: BTreeSet<crate::structure::Pos> = BTreeSet::new();
-        let attached: Vec<&crate::structure::plan::Attached> = plan
+        let chosen = self.attach_looks.clone();
+        let pick = |a: &Attached| chosen.get(&a.path).copied();
+        let attached: Vec<&Attached> = plan
             .bodies()
             .into_iter()
             .flat_map(|b| &b.attached)
             .collect();
+        let (drawn, looks) = {
+            let g = self.local_ground(frame);
+            let s = self.local_surface(frame);
+            let drawn = crate::structure::shell::draw_looks(plan, &style, (&g, &s), &key, &pick);
+            // Each reactive attachment that is a unit of its own: the shell drawn again in
+            // each of its other looks, every other attachment in its initial one.
+            let mut looks = Vec::new();
+            if !self.variant && self.rec.is_none() {
+                for a in &attached {
+                    let (Some(vs), Some(j)) = (
+                        &a.looks,
+                        self.switches.builds.iter().position(|b| b.path == a.path),
+                    ) else {
+                        continue;
+                    };
+                    let each: Vec<Option<crate::structure::shell::Drawn>> = (0..vs.boxes.len())
+                        .map(|v| {
+                            (v != vs.initial && vs.boxes[v] != a.bx).then(|| {
+                                crate::structure::shell::draw_looks(
+                                    plan,
+                                    &style,
+                                    (&g, &s),
+                                    &key,
+                                    &|b: &Attached| {
+                                        if b.path == a.path { Some(v) } else { pick(b) }
+                                    },
+                                )
+                            })
+                        })
+                        .collect();
+                    looks.push((j, vs.initial, each));
+                }
+            }
+            (drawn, looks)
+        };
+        // An attachment's blocks that aren't real blocks are reported where its build placed
+        // them (then left out), not at the building.
+        let mut bad: BTreeSet<crate::structure::Pos> = BTreeSet::new();
         for a in &attached {
-            let bx = &a.bx;
+            let bx = a.look(pick(a));
             let mut said = BTreeSet::new();
             for (pos, b) in &bx.blocks {
                 if let Err(e) = BlockState::parse(&b.block) {
-                    if said.insert(b.block.clone()) {
+                    if !self.variant && said.insert(b.block.clone()) {
                         self.diags.push(Diagnostic::error(b.span, e));
                     }
                     bad.insert(*pos);
@@ -1005,14 +1047,23 @@ impl Realizer<'_> {
                 }
             }
         }
+        // Where the attachment units' looks differ from the initial shell, and what was there
+        // before the shell (where a look has nothing, the ground shows).
+        let cells = attachment_cells(&drawn, &looks, &bad);
+        let before: BTreeMap<crate::structure::Pos, Cell> = cells
+            .iter()
+            .flat_map(|per| per.iter().flatten().flatten())
+            .map(|&q| (q, self.cell(frame.world(q))))
+            .collect();
         let mut blocks = drawn.blocks.clone();
         blocks.map.retain(|p, _| !bad.contains(p));
         self.draw_local(p, &frame, &blocks);
         // Each attachment: its `box.pave` on the ground, its marks, its `Drawn` record.
         for (a, (path, cells)) in attached.iter().zip(&drawn.attached) {
             debug_assert_eq!(&a.path, path);
-            for &pos in &a.bx.paves {
-                let Some(b) = a.bx.blocks.get(&pos) else {
+            let bx = a.look(pick(a));
+            for &pos in &bx.paves {
+                let Some(b) = bx.blocks.get(&pos) else {
                     continue;
                 };
                 let Ok(state) = BlockState::parse(&b.block) else {
@@ -1029,7 +1080,7 @@ impl Realizer<'_> {
                 }
                 self.set(p.inst, w, &frame.state(&state));
             }
-            for (name, &pos) in &a.bx.marks {
+            for (name, &pos) in &bx.marks {
                 self.marks
                     .insert((a.path.clone(), name.clone()), frame.world(pos));
             }
@@ -1050,6 +1101,7 @@ impl Realizer<'_> {
                 });
             }
         }
+        self.attachment_units(p, frame, &looks, &cells, &before);
         let own_sign = plan
             .sign
             .as_ref()
@@ -1072,6 +1124,80 @@ impl Realizer<'_> {
             state: format!("building {}x{}", plan.body.w(), plan.body.d()),
             line: None,
         });
+    }
+
+    /// The units of a shell's reactive attachments outside every switch (docs/STRUCTURES.md,
+    /// "Attachments"): for each, in each look that differs, the cells `cells` found, drawn
+    /// into the world, kept, and put back ([`crate::swaps::Drawn`]). `looks` holds each unit's
+    /// index in [`Switches::builds`], its initial look and the shell drawn in each look;
+    /// `before` what was there before the shell.
+    #[allow(clippy::type_complexity)]
+    fn attachment_units(
+        &mut self,
+        p: &Placed<'_>,
+        frame: Frame,
+        looks: &[(usize, usize, Vec<Option<crate::structure::shell::Drawn>>)],
+        cells: &[Vec<Option<BTreeSet<crate::structure::Pos>>>],
+        before: &BTreeMap<crate::structure::Pos, Cell>,
+    ) {
+        for ((j, initial, each), per) in looks.iter().zip(cells) {
+            let all: BTreeSet<crate::structure::Pos> =
+                per.iter().flatten().flatten().copied().collect();
+            if all.is_empty() {
+                continue;
+            }
+            let base: BTreeMap<BlockPos, Cell> = all
+                .iter()
+                .map(|&q| {
+                    let w = frame.world(q);
+                    (w, self.cell(w))
+                })
+                .collect();
+            let mut variants: Vec<Option<BTreeMap<BlockPos, Cell>>> = vec![None; each.len()];
+            for (v, (look, mine)) in each.iter().zip(per).enumerate() {
+                let (Some(look), Some(mine)) = (look, mine) else {
+                    continue;
+                };
+                self.variant = true;
+                for &q in mine {
+                    let w = frame.world(q);
+                    match look.blocks.get(q).map(BlockState::parse) {
+                        Some(Ok(state)) => self.set(p.inst, w, &frame.state(&state)),
+                        Some(Err(_)) => {}
+                        None => {
+                            if let Some(c) = before.get(&q) {
+                                self.put(w, c);
+                            }
+                        }
+                    }
+                }
+                for (local, lines) in &look.signs {
+                    if mine.contains(local) {
+                        self.put_sign(p.inst, frame.world(*local), SignSide::rich_lines(lines));
+                    }
+                }
+                self.variant = false;
+                variants[v] = Some(
+                    mine.iter()
+                        .map(|&q| {
+                            let w = frame.world(q);
+                            (w, self.cell(w))
+                        })
+                        .collect(),
+                );
+                for (w, c) in &base {
+                    self.put(*w, c);
+                }
+            }
+            let b = &self.switches.builds[*j];
+            self.units.push((
+                Unit::Build(*j),
+                b.path.clone(),
+                b.inst.span,
+                *initial,
+                DrawnCells { base, variants },
+            ));
+        }
     }
 
     /// A cluster's streets and enclosure, on the ground.
@@ -1509,6 +1635,45 @@ pub fn sign_lines(name: &str, text: &[String]) -> Vec<String> {
     }
     lines.truncate(SIGN_LINES);
     lines
+}
+
+/// Where each attachment unit's looks differ from the shell as drawn (`drawn`), in the
+/// building's frame: per unit, per look (`None` for the initial look and looks drawn alike).
+/// A cell is one unit's only: the first unit (in drawing order) that changes it keeps it, so
+/// two touching reactive attachments don't fight over a join between them (each sees the
+/// other in its initial look; docs/STRUCTURES.md, "Attachments"). Cells of blocks that aren't
+/// real blocks (`bad`) are left out.
+#[allow(clippy::type_complexity)]
+fn attachment_cells(
+    drawn: &crate::structure::shell::Drawn,
+    looks: &[(usize, usize, Vec<Option<crate::structure::shell::Drawn>>)],
+    bad: &BTreeSet<crate::structure::Pos>,
+) -> Vec<Vec<Option<BTreeSet<crate::structure::Pos>>>> {
+    let mut taken: BTreeSet<crate::structure::Pos> = BTreeSet::new();
+    let mut out = Vec::new();
+    for (_, _, each) in looks {
+        let mut mine: BTreeSet<crate::structure::Pos> = BTreeSet::new();
+        let per: Vec<Option<BTreeSet<crate::structure::Pos>>> = each
+            .iter()
+            .map(|look| {
+                let look = look.as_ref()?;
+                let cells: BTreeSet<crate::structure::Pos> = drawn
+                    .blocks
+                    .map
+                    .keys()
+                    .chain(look.blocks.map.keys())
+                    .filter(|q| drawn.blocks.get(**q) != look.blocks.get(**q))
+                    .filter(|q| !taken.contains(*q) && !bad.contains(*q))
+                    .copied()
+                    .collect();
+                mine.extend(cells.iter().copied());
+                Some(cells)
+            })
+            .collect();
+        taken.extend(mine);
+        out.push(per);
+    }
+    out
 }
 
 #[cfg(test)]

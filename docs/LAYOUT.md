@@ -373,7 +373,9 @@ Layout measures every variant and reserves the largest (user decision):
   footprint is the largest width, depth and height among them. It holds the initial case as
   its children (what the initial world draws) and every other case in `Item::cases`
   (`Placed::cases` once placed). It counts as a loose prop when every case holds only loose props;
-- a reactive `build` takes the union of its variants' boxes (above).
+- a reactive `build` takes the union of its variants' boxes (above);
+- a building's reactive attachment grows the building's footprint and height to hold every look
+  (`Attached::boxes`), and `drop_windows` edits every look.
 
 So the tiny garden's cobweb sits in a 1 × 1 reserved spot, and an `{% if %}` whose `else` is a
 3 × 3 grid reserves 3 × 3 even while it shows one lantern. Other reactive attributes don't

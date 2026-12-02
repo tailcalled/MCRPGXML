@@ -475,10 +475,18 @@ a few known values:
 **Attachments** run as the same build job (`build::build_job`), by layout against their
 building's shell (`build::attachment_builder`): kept reads, variants and the draw check work as
 above, and claims that differ between variants are an error (the shell plans its windows once).
-The variants are computed and kept by the attachment's path but **not drawn yet**: an attachment
-whose look differs between states is an error for now ("reactive looks in attachments aren't
-supported yet"); one that only carries the state (an inherited property it doesn't use) is
-fine. A kept read works as in any build: the attachment's `when ... changes` block writes its
+An attachment whose look differs between states keeps its looks in the plan
+(`plan::Attached::looks`; one that only carries the state, an inherited property it doesn't use,
+has none) and is **a reactive unit of its own**, keyed by its path, like a reactive build
+(`Switches::builds`, or a `Dim::Build` of the switch around its building, hidden cases
+included). It has no laid-out node: realize draws its looks at the shell's node
+(`realize::Realizer::shell`): the shell drawn again in each look, the other attachments in their
+initial ones, and the unit's cells are where that differs from the initial shell: its own
+blocks, its footings, and the joins (fences, panes, stairs) whose shape depends on it. A cell
+is one unit's only: the first attachment (in drawing order) that changes it keeps it (two
+touching reactive attachments: a known limitation, docs/STRUCTURES.md "Attachments"). Up to
+16 looks per attachment (`MAX_BUILD_VARIANTS`; more reads keep their initial value, a warning).
+Its `box.pave`s follow only its initial look. A kept read works as in any build: the attachment's `when ... changes` block writes its
 box at runtime (below, "Attachments"). docs/proposals/attachments-vs-builds.md, steps 4-6.
 
 **Not done.** Entities in reactive builds don't exist (builds place blocks); BACKLOG,
@@ -1908,7 +1916,11 @@ on its floor.
   `give` (types, elements, counts, the runtime-param error), the `share="one"` error, the
   checker error for an element in `take`, the reactive probe and Biscuit in the lamplighter map
   (he appears when Pip asks, and once found lands on a free cell inside Pip's house; Bram and
-  Nell, the Last Wick's keeper, trade; Nell sells the food).
+  Nell, the Last Wick's keeper, trade; Nell sells the food). Reactive attachments: a building's
+  `<lamp_hook lit={burning}/>` swapping only its cells and the join beside them (the lit look's
+  templates applied to the unlit world give the lit world, and back), its update placing each
+  look's templates on a flip, the same inside a reactive `{% if %}` (a dimension of its unit),
+  two touching ones never sharing a cell; the probe's chimney.
   The interpreter models summoned entities (type, tags, data) and `kill @e[tag=...]`.
 - `src/script/static_tests.rs`: `static` members (a static handler running once per join with
   three instances while each instance's own handler runs once each, a static function and
@@ -2189,7 +2201,9 @@ on its floor.
       --expect 'positioned {pos:probe_column} if block ~ ~3 ~ minecraft:gold_block' \
       --expect 'positioned {pos:probe_column} unless block ~ ~4 ~ minecraft:gold_block' \
       --expect 'if score #reactive_probe/map/area/probe_column.shown reactive_probe.state matches 4' \
-      --expect 'unless data storage reactive_probe:box q[0]'
+      --expect 'unless data storage reactive_probe:box q[0]' \
+      --expect 'if block {swap:probe_chimney} {swap:probe_chimney:1}' \
+      --expect 'positioned {swap:probe_chimney} if block ~ ~1 ~ minecraft:gold_block'
   # (`when` blocks: one on the quest starting, one on the third toggle, which runs a `for` over
   # the map's two records. Then the second area: a player stand-in takes the chest's apple and
   # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
@@ -2207,7 +2221,10 @@ six chickens of `chance(level)`. The nested `{% if alarm %}<sea_lantern/>{% if l
 shows both blocks at the end (variant 0, look 0: "Reactive blocks", "Nested"). `open_gate` opens the gate with
 `box.set` from its handler ("`box` at runtime"): its post becomes air and nothing waits. The
 column (`height={toggles + 1}`, a build reading a number) is drawn one block tall; its `when
-height changes` block lays a gold block on each toggle, so after three it is four tall. The smoke server keeps every chunk loaded;
+height changes` block lays a gold block on each toggle, so after three it is four tall. The
+building's chimney (`<probe_chimney lit={lit}/>`, a reactive attachment: its own unit) shows its
+lit campfire after three toggles, and its `when lit changes` block has put a gold block over it
+through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded;
   # `script::sink_tests` runs each sink in the interpreter with its target's chunk unloaded,
   # then loaded, and checks the retry writes it.)
   # Sequential steps, advance(), the quest journal, choose, pickups, books, undrinkable oil,
