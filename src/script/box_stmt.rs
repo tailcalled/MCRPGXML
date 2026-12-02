@@ -3,10 +3,10 @@
 
 use super::ir::Opnd;
 use super::*;
-use crate::build::BuildFrame;
 use crate::expand::interp::{BOX_LIMIT, shaped, waterlogged};
 use crate::syntax::ast::BinOp;
 use crate::syntax::source::Span;
+use crate::world::Frame;
 
 /// Why a block, a `facing` or `waterlogged` must be known when the map is compiled.
 const KNOWN_BLOCK: &str = "the block is written into the command when the map is compiled; choose between blocks with `if`: `if open { box.set(x, 0, 0, \"air\"); } else { box.set(x, 0, 0, \"oak_fence\"); }` (coordinates may be computed at runtime)";
@@ -177,7 +177,7 @@ impl<'a> Gen<'_, 'a> {
         block: Option<&'a Expr>,
         facing: Option<&'a Expr>,
         wet: Option<&'a Expr>,
-        frame: BuildFrame,
+        frame: Frame,
         span: Span,
     ) -> Result<Option<String>, Unsup> {
         let Some(be) = block else {

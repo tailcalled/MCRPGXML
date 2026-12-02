@@ -41,8 +41,8 @@ use crate::syntax::diag::Diagnostic;
 use crate::version::block_states::rotate;
 use crate::version::chunk::block_entity_slots;
 use crate::world::{
-    BlockBox, BlockEntity, BlockPos, BlockState, Entity, ItemStack, LevelSettings, Offer, SignSide,
-    VillagerLook, World, WorldError,
+    BlockBox, BlockEntity, BlockPos, BlockState, Entity, Frame, ItemStack, LevelSettings, Offer,
+    SignSide, VillagerLook, World, WorldError,
 };
 
 /// The colours markers cycle through (wool and carpet ids are `<colour>_wool`, `<colour>_carpet`).
@@ -67,9 +67,6 @@ const COLOURS: [&str; 16] = [
 
 /// The entity params (prelude `vanilla entity`) that are equipment slots.
 pub const EQUIPMENT_SLOTS: [&str; 6] = ["head", "chest", "legs", "feet", "mainhand", "offhand"];
-
-/// Characters per sign line that comfortably fit.
-const SIGN_LINE: usize = 15;
 
 /// The marker colour of a placeholder: fixed per component name, so every `<cottage>` matches.
 pub fn marker_colour(name: &str) -> &'static str {
@@ -741,6 +738,19 @@ impl Realizer<'_> {
         }
     }
 
+    /// The text of the sign at `pos` (placed already): the same on both sides, waxed.
+    fn put_sign(&mut self, inst: &Instance, pos: BlockPos, side: SignSide) {
+        let be = BlockEntity::Sign {
+            front: side.clone(),
+            back: side,
+            waxed: true,
+        };
+        self.touch(pos);
+        if let Err(e) = self.world.set_block_entity(pos, be) {
+            self.world_error(inst, &e);
+        }
+    }
+
     /// Sets a block, attaching an empty block entity where the block needs one.
     fn set(&mut self, inst: &Instance, pos: BlockPos, state: &BlockState) {
         self.touch(pos);
@@ -858,14 +868,13 @@ impl Realizer<'_> {
         let Some(frame) = self.builds.frame(&p.path, p.min, p.turn) else {
             return;
         };
-        let turn = p.turn;
-        let at = |pos: (i32, i32, i32)| frame.at(pos);
+        let at = |pos: (i32, i32, i32)| frame.world(pos);
         let mut top: Option<(BlockPos, BlockState)> = None;
         let clear = self.clear.get(&p.path).cloned().unwrap_or_default();
         for (&pos, b) in &bx.blocks {
             match BlockState::parse(&b.block) {
                 Ok(state) => {
-                    let state = rotate(&state, turn);
+                    let state = frame.state(&state);
                     let mut w = at(pos);
                     // `box.pave`: the ground's own top block, wherever the ground is.
                     if pos.1 == -1 && bx.paves.contains(&(pos.0, pos.2)) {
@@ -897,28 +906,19 @@ impl Realizer<'_> {
             let Ok(state) = BlockState::parse(block) else {
                 continue;
             };
-            let state = rotate(&state, turn);
+            let state = frame.state(&state);
             let top = at((x, *y, z));
             // Down to the ground itself (through water, to its bed).
-            let g = self.ground.surface_y(top.x, top.z) + 1;
-            for yy in (g - 1).max(top.y - 48)..top.y {
-                self.set(p.inst, BlockPos::new(top.x, yy, top.z), &state);
-            }
+            let surface = self.ground.surface_y(top.x, top.z);
+            crate::layout::ground::fill_footing(top.y, surface, |yy| {
+                self.set(p.inst, BlockPos::new(top.x, yy, top.z), &state)
+            });
         }
         for (name, &pos) in &bx.marks {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
         }
         for (&pos, lines) in &bx.signs {
-            let side = SignSide::rich_lines(lines);
-            let be = BlockEntity::Sign {
-                front: side.clone(),
-                back: side,
-                waxed: true,
-            };
-            self.touch(at(pos));
-            if let Err(e) = self.world.set_block_entity(at(pos), be) {
-                self.world_error(p.inst, &e);
-            }
+            self.put_sign(p.inst, at(pos), SignSide::rich_lines(lines));
         }
         if let Some((pos, state)) = top {
             self.drawn.push(Drawn {
@@ -932,40 +932,38 @@ impl Realizer<'_> {
         }
     }
 
-    /// Blocks drawn in a structure's own frame (`w0` x `d0` unturned, y relative to `stand`),
-    /// turned and placed like `build` output. Returns where each local position went.
-    fn draw_local(
-        &mut self,
-        p: &Placed<'_>,
-        (w0, d0): (i32, i32),
-        stand: i32,
-        blocks: &crate::structure::Blocks,
-    ) {
-        let turn = p.turn;
-        for (&(x, y, z), b) in &blocks.map {
-            let (cx, cz) = turn.cell(x, z, w0, d0);
-            let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
+    /// A structure's own frame: its `size` footprint (unturned) turned and placed as layout
+    /// placed `p`, local y 0 at `stand`.
+    fn local_frame(p: &Placed<'_>, size: (i32, i32), stand: i32) -> Frame {
+        Frame::new(BlockPos::new(p.min.x, stand, p.min.z), p.turn, size)
+    }
+
+    /// Blocks drawn in a structure's own frame, turned and placed like `build` output.
+    fn draw_local(&mut self, p: &Placed<'_>, frame: &Frame, blocks: &crate::structure::Blocks) {
+        for (&pos, b) in &blocks.map {
             match BlockState::parse(b) {
-                Ok(state) => {
-                    let state = rotate(&state, turn);
-                    self.set(p.inst, pos, &state);
-                }
+                Ok(state) => self.set(p.inst, frame.world(pos), &frame.state(&state)),
                 Err(e) => self.diags.push(Diagnostic::error(p.inst.span, e)),
             }
         }
     }
 
-    /// The ground's stand level at a local column of a turned structure, relative to `stand`.
-    fn local_ground(
-        &self,
-        p: &Placed<'_>,
-        (w0, d0): (i32, i32),
-        stand: i32,
-    ) -> impl Fn(i32, i32) -> i32 + '_ {
-        let (turn, min, ground) = (p.turn, p.min, self.ground);
+    /// The ground's stand level at a local column of a structure's frame, relative to its y 0.
+    fn local_ground(&self, frame: Frame) -> impl Fn(i32, i32) -> i32 + '_ {
+        let ground = self.ground;
         move |x, z| {
-            let (cx, cz) = turn.cell(x, z, w0, d0);
-            ground.stand_y(min.x + cx, min.z + cz) - stand
+            let (wx, wz) = frame.column(x, z);
+            ground.stand_y(wx, wz) - frame.min.y
+        }
+    }
+
+    /// The ground's top solid block (under water, the bed) at a local column of a structure's
+    /// frame, relative to its y 0.
+    fn local_surface(&self, frame: Frame) -> impl Fn(i32, i32) -> i32 + '_ {
+        let ground = self.ground;
+        move |x, z| {
+            let (wx, wz) = frame.column(x, z);
+            ground.surface_y(wx, wz) - frame.min.y
         }
     }
 
@@ -973,33 +971,24 @@ impl Realizer<'_> {
     fn shell(&mut self, p: &Placed<'_>, plan: &crate::structure::plan::Plan) {
         let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
         let stand = p.min.y + 1;
+        let frame = Self::local_frame(p, plan.size, stand);
         let key = self.rng.fork_path(p.path.segments());
         let drawn = {
-            let g = self.local_ground(p, plan.size, stand);
-            crate::structure::shell::draw(plan, &style, &g, &key)
+            let g = self.local_ground(frame);
+            let s = self.local_surface(frame);
+            crate::structure::shell::draw_over(plan, &style, &g, &s, &key)
         };
-        self.draw_local(p, plan.size, stand, &drawn.blocks);
-        let (w0, d0) = plan.size;
+        self.draw_local(p, &frame, &drawn.blocks);
         let own_sign = plan
             .sign
             .as_ref()
             .map(|t| crate::structure::shell::sign_lines_rich(t));
-        for ((x, y, z), lines) in &drawn.signs {
-            let (cx, cz) = p.turn.cell(*x, *z, w0, d0);
-            let pos = BlockPos::new(p.min.x + cx, stand + y, p.min.z + cz);
+        for (local, lines) in &drawn.signs {
+            let pos = frame.world(*local);
             if !self.variant && own_sign.as_ref() == Some(lines) {
                 self.signs.entry(p.inst.path.clone()).or_insert(pos);
             }
-            let side = SignSide::rich_lines(lines);
-            let be = BlockEntity::Sign {
-                front: side.clone(),
-                back: side,
-                waxed: true,
-            };
-            self.touch(pos);
-            if let Err(e) = self.world.set_block_entity(pos, be) {
-                self.world_error(p.inst, &e);
-            }
+            self.put_sign(p.inst, pos, SignSide::rich_lines(lines));
         }
         let top = drawn.blocks.bounds().map_or(p.min, |(_, hi)| {
             BlockPos::new(p.min.x, stand + hi.1, p.min.z)
@@ -1017,13 +1006,13 @@ impl Realizer<'_> {
     /// A cluster's streets and enclosure, on the ground.
     fn paving(&mut self, p: &Placed<'_>, pv: &crate::structure::paving::Paving) {
         let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
-        let stand = p.min.y + 1;
+        let frame = Self::local_frame(p, pv.size, p.min.y + 1);
         let key = self.rng.fork_path(p.path.segments());
         let blocks = {
-            let g = self.local_ground(p, pv.size, stand);
+            let g = self.local_ground(frame);
             crate::structure::paving::draw(pv, &style, &g, &key)
         };
-        self.draw_local(p, pv.size, stand, &blocks);
+        self.draw_local(p, &frame, &blocks);
     }
 
     fn entity(&mut self, p: &Placed<'_>) {
@@ -1438,48 +1427,17 @@ fn villager_look(
     VillagerLook { kind, profession }
 }
 
-/// A marker's sign: the component name in angle brackets (wrapped), then its text, at most
-/// four lines.
+/// A marker's sign: the component name in angle brackets, then its text, wrapped by the
+/// sign's pixel width as every sign is ([`crate::structure::shell::wrap_sign`]), at most
+/// [`SIGN_LINES`](crate::structure::shell::SIGN_LINES) lines.
 pub fn sign_lines(name: &str, text: &[String]) -> Vec<String> {
-    let mut lines = wrap(&format!("<{name}>"), &['_']);
+    use crate::structure::shell::{SIGN_LINES, wrap_sign};
+    let mut lines = wrap_sign(&format!("<{name}>"));
     for t in text {
-        lines.extend(wrap(t, &[' ']));
+        lines.extend(wrap_sign(t));
     }
-    lines.truncate(4);
+    lines.truncate(SIGN_LINES);
     lines
-}
-
-/// Wraps `s` at about [`SIGN_LINE`] characters, after one of `breaks` where possible.
-fn wrap(s: &str, breaks: &[char]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut line = String::new();
-    let mut word = String::new();
-    for c in s.chars() {
-        word.push(c);
-        if breaks.contains(&c) {
-            push_word(&mut out, &mut line, &mut word);
-        }
-    }
-    push_word(&mut out, &mut line, &mut word);
-    if !line.trim().is_empty() {
-        out.push(line.trim_end().to_string());
-    }
-    out
-}
-
-fn push_word(out: &mut Vec<String>, line: &mut String, word: &mut String) {
-    if line.chars().count() + word.trim_end().chars().count() > SIGN_LINE && !line.is_empty() {
-        out.push(line.trim_end().to_string());
-        line.clear();
-    }
-    line.push_str(word);
-    word.clear();
-    while line.chars().count() > SIGN_LINE {
-        let head: String = line.chars().take(SIGN_LINE).collect();
-        let tail: String = line.chars().skip(SIGN_LINE).collect();
-        out.push(head);
-        *line = tail;
-    }
 }
 
 #[cfg(test)]
@@ -1488,11 +1446,12 @@ mod tests {
 
     #[test]
     fn sign_lines_wrap_names_and_text() {
+        use crate::structure::shell::{SIGN_WIDTH, text_width};
         assert_eq!(sign_lines("well", &[]), ["<well>"]);
-        assert_eq!(
-            sign_lines("drowned_lurkers", &[]),
-            ["<drowned_", "lurkers>"]
-        );
+        // A name wider than a line is cut where the line is full.
+        let long_name = sign_lines("drowned_lurkers_of_the_mere", &[]);
+        assert!(long_name.len() > 1, "{long_name:?}");
+        assert_eq!(long_name.concat(), "<drowned_lurkers_of_the_mere>");
         assert_eq!(
             sign_lines("milestone", &["Mirefen, 2 leagues".into()]),
             ["<milestone>", "Mirefen, 2", "leagues"]
@@ -1502,7 +1461,7 @@ mod tests {
             &["a b c d e f g h i j k l m n o p q r s t u v w x y z aa bb cc dd ee ff".into()],
         );
         assert_eq!(long.len(), 4);
-        assert!(long.iter().all(|l| l.chars().count() <= SIGN_LINE));
+        assert!(long.iter().all(|l| text_width(l) <= SIGN_WIDTH));
     }
 
     #[test]

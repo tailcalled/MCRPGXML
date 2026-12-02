@@ -32,7 +32,7 @@ pub mod water;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::build::Builds;
 use crate::expand::{Kind, Path};
@@ -187,12 +187,12 @@ fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
                 }
             }
             Thing::Built => {
-                let (Some(bx), Some((lo, hi))) =
-                    (builds.boxes.get(&q.path), builds.extent(&q.path))
-                else {
+                let (Some(bx), Some(frame)) = (
+                    builds.boxes.get(&q.path),
+                    builds.frame(&q.path, q.min, q.turn),
+                ) else {
                     continue;
                 };
-                let (w0, d0) = (hi.0 - lo.0 + 1, hi.2 - lo.2 + 1);
                 for (&(x, y, z), b) in &bx.blocks {
                     let foot = y == 0 || (y == -1 && !bx.paves.contains(&(x, z)));
                     let id = b.block.split('[').next().unwrap_or(&b.block);
@@ -201,8 +201,7 @@ fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
                         "air" | "cave_air" | "void_air"
                     );
                     if foot && !air {
-                        let (cx, cz) = q.turn.cell(x - lo.0, z - lo.2, w0, d0);
-                        out.insert((q.min.x + cx, q.min.z + cz));
+                        out.insert(frame.column(x, z));
                     }
                 }
             }
@@ -324,19 +323,24 @@ impl Terrain {
         };
         // Something at a mark of a build moves with it; what stands on paving finds its own
         // ground.
-        let resolved: Vec<i32> = units(&layout.root, &self.paved)
+        let resolved: BTreeMap<Path, i32> = units(&layout.root, &self.paved)
             .iter()
             .zip(&shifts)
             .map(|(u, (_, s))| {
-                u.at_owner
+                let s = u
+                    .at_owner
                     .as_ref()
                     .filter(|o| !self.paved.contains(o))
                     .and_then(&owner_shift)
-                    .unwrap_or(*s)
+                    .unwrap_or(*s);
+                (u.path.clone(), s)
             })
             .collect();
-        let mut k = 0;
-        apply(&mut layout.root, &resolved, &mut k, &self.paved);
+        let moved = apply_shifts(&mut layout.root, &resolved, &self.paved);
+        debug_assert!(
+            moved.len() == resolved.len() && moved.iter().all(|p| resolved.contains_key(p)),
+            "every terrain unit moves once, found by its path"
+        );
         settle_hidden_cases(self, &mut layout.root, &self.paved, base);
         // Buildings meet the real ground themselves (the median of the ground under their
         // walls, a plinth stepping down the slope); the terrain then cuts the high side back
@@ -413,17 +417,33 @@ impl Terrain {
     }
 }
 
-/// Shifts each unit's subtree by its resolved shift (in [`units`] order).
-fn apply(p: &mut Placed<'_>, shifts: &[i32], k: &mut usize, paved: &BTreeSet<Path>) {
-    if !p.thing.is_leaf() && splits(p, paved) {
-        for c in &mut p.children {
-            apply(c, shifts, k, paved);
+/// Shifts each unit's subtree by its resolved shift, found by the unit's path (not by its
+/// place in [`units`]' order, so the two walks can't silently pair the wrong pieces). Returns
+/// the paths of the units it moved, in tree order: each a key of `shifts`, once.
+fn apply_shifts(
+    root: &mut Placed<'_>,
+    shifts: &BTreeMap<Path, i32>,
+    paved: &BTreeSet<Path>,
+) -> Vec<Path> {
+    fn apply(
+        p: &mut Placed<'_>,
+        shifts: &BTreeMap<Path, i32>,
+        paved: &BTreeSet<Path>,
+        moved: &mut Vec<Path>,
+    ) {
+        if !p.thing.is_leaf() && splits(p, paved) {
+            for c in &mut p.children {
+                apply(c, shifts, paved, moved);
+            }
+        } else if rigid(p) {
+            let s = shifts.get(&p.path).copied().unwrap_or(0);
+            moved.push(p.path.clone());
+            shift(p, s);
         }
-    } else if rigid(p) {
-        let s = shifts.get(*k).copied().unwrap_or(0);
-        *k += 1;
-        shift(p, s);
     }
+    let mut moved = Vec::new();
+    apply(root, shifts, paved, &mut moved);
+    moved
 }
 
 /// Moves a subtree up or down, the hidden cases of reactive `{% if %}`s in it included.

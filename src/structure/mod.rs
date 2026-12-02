@@ -70,6 +70,11 @@ impl Dir {
         self.cw().cw()
     }
 
+    /// Turned by `t` (clockwise seen from above, as [`crate::world::Turn`] turns things).
+    pub fn turned(self, t: crate::world::Turn) -> Dir {
+        (0..t.n()).fold(self, |d, _| d.cw())
+    }
+
     /// Clockwise seen from above.
     pub fn cw(self) -> Dir {
         match self {
@@ -303,17 +308,18 @@ pub struct Style {
     pub mix: f64,
 }
 
-/// The palette roles a [`Style`] reads, with the prelude's defaults.
-pub const ROLES: [(&str, &str); 9] = [
-    ("palette.wall", "oak_planks"),
-    ("palette.roof", "oak_stairs"),
-    ("palette.post", "oak_fence"),
-    ("palette.frame", "oak_log"),
-    ("palette.stone", "cobblestone"),
-    ("palette.floor", "oak_planks"),
-    ("palette.trim", "stripped_oak_log"),
-    ("palette.glass", "glass_pane"),
-    ("palette.path", "dirt_path"),
+/// The palette roles a [`Style`] reads. Their defaults are the prelude's
+/// ([`crate::check::prelude_text_default`]).
+pub const ROLES: [&str; 9] = [
+    "palette.wall",
+    "palette.roof",
+    "palette.post",
+    "palette.frame",
+    "palette.stone",
+    "palette.floor",
+    "palette.trim",
+    "palette.glass",
+    "palette.path",
 ];
 
 impl Default for Style {
@@ -327,10 +333,7 @@ impl Style {
     /// doesn't know take the prelude's defaults.
     pub fn from_lookup(look: impl Fn(&str) -> Option<String>, wear: f64, moss: f64) -> Style {
         let role = |name: &str| {
-            let default = ROLES
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map_or("stone", |r| r.1);
+            let default = crate::check::prelude_text_default(name).unwrap_or("stone");
             look(name)
                 .filter(|b| crate::version::registries::RegistryKind::Block.contains(b))
                 .unwrap_or_else(|| default.to_string())

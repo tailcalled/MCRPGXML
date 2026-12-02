@@ -426,6 +426,59 @@ fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
 }
 
 #[test]
+fn attachment_footings_reach_through_water_to_the_bed() {
+    // The ground stands 3 below the floor (water's surface + 1) and its top solid block, the
+    // bed, is 6 below: the footing reaches the bed, as a build's `box.footing` does
+    // (audit #1), punching through the shell's own blocks (the wall at x 9) as a build's does.
+    let plan = Plan {
+        size: (14, 12),
+        attached: vec![Attached {
+            blocks: vec![((10, 1, 6), "gold_block".into())],
+            footings: vec![
+                ((10, 6), 1, "gold_block".into()),
+                ((9, 6), 1, "gold_block".into()),
+            ],
+            signs: Vec::new(),
+        }],
+        ..cottage()
+    };
+    let s = Style::default();
+    let d = shell::draw_over(&plan, &s, &|_, _| -3, &|_, _| -6, &key());
+    for y in -6..=0 {
+        assert_eq!(
+            d.blocks.get((10, y, 6)),
+            Some("gold_block"),
+            "the footing at {y}"
+        );
+    }
+    assert_ne!(
+        d.blocks.get((10, -7, 6)),
+        Some("gold_block"),
+        "not under the bed"
+    );
+    assert_eq!(
+        d.blocks.get((9, 0, 6)),
+        Some("gold_block"),
+        "the footing punches through the shell"
+    );
+    // Dry ground (`draw`): the bed is the block under the stand level.
+    let d = shell::draw(&plan, &s, &|_, _| -3, &key());
+    assert_eq!(d.blocks.get((10, -4, 6)), Some("gold_block"));
+    assert_ne!(d.blocks.get((10, -5, 6)), Some("gold_block"));
+}
+
+#[test]
+fn footings_fill_from_the_surface_down_at_most_their_depth() {
+    use crate::layout::ground::{FOOTING_DEPTH, fill_footing};
+    let mut ys = Vec::new();
+    fill_footing(5, 1, |y| ys.push(y));
+    assert_eq!(ys, [1, 2, 3, 4]);
+    let mut n = 0;
+    fill_footing(100, -100, |_| n += 1);
+    assert_eq!(n, FOOTING_DEPTH);
+}
+
+#[test]
 fn box_set_forms_and_facings() {
     use crate::expand::interp::shaped;
     assert_eq!(
@@ -504,4 +557,23 @@ fn dyed_blocks_change_colour_and_keep_their_state() {
     assert_eq!(dyed("light_gray_wool", "gray"), "gray_wool");
     // Not a dyed block: as it is.
     assert_eq!(dyed("stone", "red"), "stone");
+}
+
+#[test]
+fn a_dir_turns_like_a_turn() {
+    use crate::world::Turn;
+    assert_eq!(Dir::North.turned(Turn::NONE), Dir::North);
+    assert_eq!(Dir::North.turned(Turn::CW), Dir::East);
+    assert_eq!(Dir::East.turned(Turn::HALF), Dir::West);
+    assert_eq!(Dir::North.turned(Turn::CCW), Dir::West);
+    // The same sense as `Turn::cell`: a step in a turned footprint lands where the turned
+    // direction's step does.
+    for t in [Turn::NONE, Turn::CW, Turn::HALF, Turn::CCW] {
+        for d in Dir::ALL {
+            let (sx, sz) = d.step();
+            let (ax, az) = t.cell(5, 5, 11, 11);
+            let (bx, bz) = t.cell(5 + sx, 5 + sz, 11, 11);
+            assert_eq!((bx - ax, bz - az), d.turned(t).step(), "{d:?} {t:?}");
+        }
+    }
 }

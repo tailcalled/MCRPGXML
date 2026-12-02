@@ -22,8 +22,8 @@
 //! A wing is drawn over the main body where they meet only at the shared wall (and above the
 //! main roof), so neither carves into the other. Then the **attachments** (window sills, a
 //! woodshed, a gallery...: RML components at the shell's marks, built by layout) go wherever
-//! the shell left nothing, and finally stair corner shapes and fence/pane joins
-//! ([`Blocks::finish`]).
+//! the shell left nothing (their footings down to the ground through anything), and finally
+//! stair corner shapes and fence/pane joins ([`Blocks::finish`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -149,9 +149,7 @@ fn jetty(b: &mut Blocks, plan: &Plan, style: &Style, j: usize, top: i32) {
         for (k, &(x, z)) in row.iter().enumerate() {
             let end = k == 0 || k + 1 == row.len();
             let (nx, nz) = (x + ox, z + oz);
-            let post = b.get((nx, ylo + 1, nz)).is_some_and(|bl| {
-                bl.contains("_log") || bl.contains("_wood") || bl.contains("stem")
-            });
+            let post = b.get((nx, ylo + 1, nz)).is_some_and(families::is_log);
             let wall_below = b.get((x, ylo - 1, z)).is_some_and(|bl| {
                 !bl.contains("glass")
                     && !bl.contains("pane")
@@ -229,7 +227,7 @@ fn jetty_side(b: &mut Blocks, plan: &Plan, style: &Style, j: usize, top: i32, d:
                 match behind {
                     _ if plan.attic.is_some() => style.floor.clone(),
                     // A tie beam across the top plate reaches the new wall.
-                    Some(bl) if bl.contains("_log") || bl.contains("_wood") => bl,
+                    Some(bl) if families::is_log(&bl) => bl,
                     _ => "air".to_string(),
                 }
             } else {
@@ -263,8 +261,22 @@ pub fn sign_cell(plan: &Plan) -> Option<(i32, i32, Dir)> {
 
 /// Draws the shell of `plan` (and its wings and attachments), in its own frame (y 0 = the
 /// ground floor's stand level). `ground(x, z)` is the ground's stand level at a column of
-/// the footprint, relative to that floor (negative: the ground is lower).
+/// the footprint, relative to that floor (negative: the ground is lower). On dry ground the
+/// ground's top solid block is one below it; see [`draw_over`] for ground under water.
 pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &Rng) -> Drawn {
+    draw_over(plan, style, ground, &|x, z| ground(x, z) - 1, key)
+}
+
+/// [`draw`] where the ground's top solid block `surface(x, z)` (relative like `ground`; under
+/// water, the bed) need not be just below the stand level: attachments' footings reach down to
+/// it, as builds' do (`layout::ground::footing_ys`).
+pub fn draw_over(
+    plan: &Plan,
+    style: &Style,
+    ground: &dyn Fn(i32, i32) -> i32,
+    surface: &dyn Fn(i32, i32) -> i32,
+    key: &Rng,
+) -> Drawn {
     let stilts = on_stilts(plan, ground);
     let mut out = draw_body(plan, style, ground, key, stilts);
     for (i, wing) in plan.wings.iter().enumerate() {
@@ -310,12 +322,11 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
                 }
             }
             for &((x, z), top, ref block) in &a.footings {
-                let g = ground(x, z);
-                for y in (g - 1).max(top - 48)..top {
-                    if !out.blocks.solid((x, y, z)) {
-                        out.blocks.set((x, y, z), block.clone());
-                    }
-                }
+                // Unlike the rest of an attachment, a footing punches through the shell's
+                // blocks, as a build's footing does (the last write wins).
+                crate::layout::ground::fill_footing(top, surface(x, z), |y| {
+                    out.blocks.set((x, y, z), block.clone());
+                });
             }
             out.signs.extend(a.signs.iter().cloned());
         }
@@ -615,7 +626,7 @@ fn draw_body(
                     let (sx, sz) = side.step();
                     let q = (w.x + sx, head, w.z + sz);
                     if b.get(q)
-                        .is_some_and(|bl| !bl.contains("_log") && !bl.contains("door"))
+                        .is_some_and(|bl| !families::is_log(bl) && !bl.contains("door"))
                         && outer.contains(&(q.0, q.2))
                     {
                         let st = families::stairs_of(&style.stone)

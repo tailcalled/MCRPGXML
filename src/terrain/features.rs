@@ -352,14 +352,11 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
     let mut access = Vec::new();
     for p in layout.root.walk() {
         if let crate::layout::Thing::Paving(pv) = &p.thing {
-            let (w0, d0) = pv.size;
+            let frame = crate::world::Frame::new(p.min, p.turn, pv.size);
             let cells: Vec<(i32, i32)> = pv
                 .streets
                 .iter()
-                .map(|&(x, z)| {
-                    let (cx, cz) = p.turn.cell(x, z, w0, d0);
-                    (p.min.x + cx, p.min.z + cz)
-                })
+                .map(|&(x, z)| frame.column(x, z))
                 .collect();
             paths.extend(&cells);
             if pv.access {
@@ -450,10 +447,10 @@ fn outline(p: &Placed<'_>, lf: &Landform) -> Option<std::rc::Rc<super::grid::Gri
         for n in c.walk() {
             match &n.thing {
                 crate::layout::Thing::Paving(pv) if !pv.access => {
-                    let (w0, d0) = pv.size;
+                    let frame = crate::world::Frame::new(n.min, n.turn, pv.size);
                     for &(x, z) in pv.streets.iter().chain(&pv.ring) {
-                        let (cx, cz) = n.turn.cell(x, z, w0, d0);
-                        mask.set(n.min.x + cx, n.min.z + cz, true);
+                        let (wx, wz) = frame.column(x, z);
+                        mask.set(wx, wz, true);
                         any = true;
                     }
                 }
@@ -625,8 +622,16 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>, route: &[(i32, i32)]) -> AreaInf
         Some("sea") => Edge::Sea,
         _ => Edge::Forest,
     };
-    let road_block = text(prop("palette.path")).unwrap_or_else(|| "dirt_path".into());
-    let role = |name: &str, default: &str| text(prop(name)).unwrap_or_else(|| default.into());
+    // The area's palette roles (every expanded element carries them, the prelude's defaults
+    // included; the fallback is for an element that somehow has none).
+    let role = |name: &str| {
+        text(prop(name)).unwrap_or_else(|| {
+            crate::check::prelude_text_default(name)
+                .unwrap_or("")
+                .into()
+        })
+    };
+    let road_block = role("palette.path");
     let m = a.max();
     AreaInfo {
         path: a.path.clone(),
@@ -637,9 +642,9 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>, route: &[(i32, i32)]) -> AreaInf
         roughness,
         edge,
         road_block,
-        deck_block: role("palette.floor", "oak_planks"),
-        rail_block: role("palette.post", "oak_fence"),
-        support_block: role("palette.frame", "oak_log"),
+        deck_block: role("palette.floor"),
+        rail_block: role("palette.post"),
+        support_block: role("palette.frame"),
     }
 }
 

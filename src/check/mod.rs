@@ -68,6 +68,33 @@ use types::*;
 /// Path the prelude is listed under in diagnostics.
 pub const PRELUDE_PATH: &str = "<prelude>";
 
+/// The prelude's text.
+pub const PRELUDE: &str = include_str!("prelude.rml");
+
+/// The default of an `inherit property` the prelude declares with a plain string (`palette.wall`
+/// -> `oak_planks`). Expanded elements carry every property in effect (defaults included), so
+/// this is for code that works without one (a structure's default style, the terrain's area
+/// blocks): the prelude stays the one place the defaults are written.
+pub fn prelude_text_default(name: &str) -> Option<&'static str> {
+    static DEFAULTS: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();
+    DEFAULTS
+        .get_or_init(|| {
+            let (file, _) = crate::syntax::parse_source(FileId(u32::MAX), PRELUDE);
+            file.items
+                .iter()
+                .filter_map(|item| match item {
+                    ast::Item::Property(p) => match &p.default.kind {
+                        ast::ExprKind::Str(s) => Some((p.name.text(), s.as_plain()?)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        })
+        .get(name)
+        .map(String::as_str)
+}
+
 /// The checked program: the parsed files (the prelude is the last one), the declarations, and
 /// per-file tables of every resolution and type.
 #[derive(Debug)]
@@ -341,7 +368,7 @@ pub struct Handler {
 pub fn check(mut program: Program) -> Checked {
     let (prelude_ast, prelude_diags) = {
         let id = FileId(program.sources.len() as u32);
-        let text = include_str!("prelude.rml");
+        let text = PRELUDE;
         let (ast, diags) = crate::syntax::parse_source(id, text);
         program
             .sources

@@ -255,11 +255,15 @@ impl<'t> Canvas<'t> {
         map: &dyn Fn(f64, f64) -> (f64, f64),
         h: Heading,
     ) {
-        let (w0, d0) = pv.size;
+        let frame = crate::world::Frame::new(
+            crate::world::BlockPos::new(k.dx, 0, k.dz),
+            k.item.turn,
+            pv.size,
+        );
         let mut cells: Vec<(i32, i32)> = Vec::new();
         for &(x, z) in &pv.streets {
-            let (cx, cz) = k.item.turn.cell(x, z, w0, d0);
-            let (wx, wz) = map(f64::from(k.dx + cx) + 0.5, f64::from(k.dz + cz) + 0.5);
+            let (lx, lz) = frame.column(x, z);
+            let (wx, wz) = map(f64::from(lx) + 0.5, f64::from(lz) + 0.5);
             let c = (wx.floor() as i32, wz.floor() as i32);
             cells.push(c);
             // Off the grid, a diagonal step leaves a gap at a corner: fill it.
@@ -281,11 +285,8 @@ impl<'t> Canvas<'t> {
         let streets = cells.iter().map(|&(x, z)| (x - x0, z - z0)).collect();
         let mut item = k.item.clone();
         item.thing = Thing::Paving(Rc::new(Paving {
-            size,
-            streets,
             enclosure: pv.enclosure,
-            ring: Vec::new(),
-            access: pv.access,
+            ..Paving::path(size, streets, pv.access)
         }));
         item.size.w = size.0;
         item.size.d = size.1;

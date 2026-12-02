@@ -17,12 +17,10 @@
 //! to its road (`route::join_access_roads`) and the terrain lays as a road with the road's
 //! slope rules.
 
-use std::rc::Rc;
-
 use super::pack::Occupancy;
 use super::{Item, Kid, Measurer, Size3, Thing, pack, route};
 use crate::expand::Instance;
-use crate::structure::paving::{Enclosure, Paving};
+use crate::structure::paving::Paving;
 use crate::terrain::features::{self, Form};
 use crate::world::Turn;
 
@@ -182,29 +180,11 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
             dx: 0,
             dy: 0,
             dz: 0,
-            item: Item {
+            item: Item::paving(
                 inst,
-                path: inst.path.child("access"),
-                thing: Thing::Paving(Rc::new(Paving {
-                    size: (w, d),
-                    streets: cells,
-                    enclosure: Enclosure::None,
-                    ring: Vec::new(),
-                    access: true,
-                })),
-                size: Size3 { w, h: 3, d },
-                y0: -1,
-                kids: Vec::new(),
-                road_z: None,
-                road: Vec::new(),
-                reach: Vec::new(),
-                stand_in: false,
-                turn: Turn::NONE,
-                loose: false,
-                at_owner: None,
-                defaults: Vec::new(),
-                cases: Vec::new(),
-            },
+                inst.path.child("access"),
+                Paving::path((w, d), cells, true),
+            ),
         });
     }
     let mut item = Item::container(inst, Thing::Container, kids);
@@ -228,18 +208,22 @@ fn entrance(kids: &[Kid<'_>]) -> Option<(i32, i32)> {
         if let Thing::Paving(pv) = &item.thing
             && !pv.access
         {
-            let (w0, d0) = pv.size;
+            let frame = crate::world::Frame::new(
+                crate::world::BlockPos::new(o.0, 0, o.1),
+                item.turn,
+                pv.size,
+            );
             let cells: Vec<(i32, i32)> = pv
                 .streets
                 .iter()
-                .map(|&(x, z)| item.turn.cell(x, z, w0, d0))
+                .map(|&(x, z)| frame.column(x, z))
                 .collect();
             let Some(front) = cells.iter().map(|c| c.1).min() else {
                 return;
             };
             let mut xs: Vec<i32> = cells.iter().filter(|c| c.1 == front).map(|c| c.0).collect();
             xs.sort_unstable();
-            *out = Some((o.0 + xs[xs.len() / 2], o.1 + front));
+            *out = Some((xs[xs.len() / 2], front));
             return;
         }
         // (A reactive `{% if %}`'s hidden cases too: the terrain is laid once, so a village

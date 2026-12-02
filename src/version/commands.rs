@@ -891,10 +891,16 @@ impl TextPart {
 /// (`/trigger`) runs without a confirmation screen (research rpg-runtime.md §2; UNVERIFIED in
 /// a client).
 pub fn link_component(text: &str, color: &str, command: &str) -> String {
+    use super::text_style as ts;
+    let run = crate::syntax::rich::Click::Run(command.into());
+    let (action, key, command) = ts::click(&run);
     format!(
-        "{{\"text\":{},\"color\":{},\"click_event\":{{\"action\":\"run_command\",\"command\":{}}}}}",
+        "{{\"text\":{},\"{}\":{},\"{}\":{{\"{}\":\"{action}\",\"{key}\":{}}}}}",
         snbt_quote(text),
+        ts::COLOR,
         snbt_quote(color),
+        ts::CLICK_EVENT,
+        ts::ACTION,
         snbt_quote(command)
     )
 }
@@ -1052,41 +1058,34 @@ pub fn rich_component(r: &[crate::syntax::rich::Rich]) -> String {
     text_component(&parts)
 }
 
-/// The style keys of text markup, each after a comma [JAR `Style$Serializer`: `bold
-/// click_event color hover_event italic strikethrough underlined`; `ClickEvent$OpenUrl`
-/// (`url`), `$CopyToClipboard` (`value`), `$SuggestCommand` and `$RunCommand` (`command`);
-/// `HoverEvent$ShowText` (`value`, a component)].
+/// The style keys of text markup, each after a comma (the keys: [`super::text_style`]).
 fn style_keys(s: &crate::syntax::rich::Style) -> String {
-    use crate::syntax::rich::Click;
+    use super::text_style as ts;
     let mut out = String::new();
     if let Some(c) = s.color {
-        out.push_str(&format!(",\"color\":{}", snbt_quote(c)));
+        out.push_str(&format!(",\"{}\":{}", ts::COLOR, snbt_quote(c)));
     }
-    for (on, key) in [
-        (s.bold, "bold"),
-        (s.italic, "italic"),
-        (s.underlined, "underlined"),
-        (s.strikethrough, "strikethrough"),
-    ] {
+    for (on, key) in ts::flags(s) {
         if on {
             out.push_str(&format!(",\"{key}\":true"));
         }
     }
     if let Some(h) = &s.hover {
         out.push_str(&format!(
-            ",\"hover_event\":{{\"action\":\"show_text\",\"value\":{}}}",
+            ",\"{}\":{{\"{}\":\"{}\",\"{}\":{}}}",
+            ts::HOVER_EVENT,
+            ts::ACTION,
+            ts::SHOW_TEXT,
+            ts::HOVER_VALUE,
             rich_component(h)
         ));
     }
     if let Some(c) = &s.click {
-        let (action, key, v) = match c {
-            Click::Url(v) => ("open_url", "url", v),
-            Click::Copy(v) => ("copy_to_clipboard", "value", v),
-            Click::Suggest(v) => ("suggest_command", "command", v),
-            Click::Run(v) => ("run_command", "command", v),
-        };
+        let (action, key, v) = ts::click(c);
         out.push_str(&format!(
-            ",\"click_event\":{{\"action\":\"{action}\",\"{key}\":{}}}",
+            ",\"{}\":{{\"{}\":\"{action}\",\"{key}\":{}}}",
+            ts::CLICK_EVENT,
+            ts::ACTION,
             snbt_quote(v)
         ));
     }

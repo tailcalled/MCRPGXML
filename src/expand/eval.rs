@@ -989,6 +989,20 @@ impl<'a> Expander<'a> {
                         }
                     }
                 }
+                // `log_of(Wood.birch)`, `leaves_of(Wood.birch)`: a wood's trunk and leaves.
+                "log_of" | "leaves_of" => {
+                    if let Some(Value::Enum { variant, .. }) = vals.first().map(|(_, v)| v) {
+                        let fam = crate::version::families::wood_forms(variant);
+                        return Val::V(Value::Id {
+                            kind: crate::version::registries::RegistryKind::Block,
+                            id: if func == "log_of" {
+                                fam.log
+                            } else {
+                                fam.leaves
+                            },
+                        });
+                    }
+                }
                 // `dyed("red_bed", Color.blue)`: the block in another dye colour.
                 "dyed" => {
                     if let (

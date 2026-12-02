@@ -56,8 +56,8 @@ impl Compiler<'_> {
         let Some((min, turn, plan)) = self.tree.shells.get(shell) else {
             return Vec::new();
         };
-        let (w, d) = plan.size;
         let stand = min.y + 1;
+        let frame = crate::world::Frame::new(*min, *turn, plan.size);
         let mut out = Vec::new();
         let mut plans = vec![plan.as_ref()];
         while let Some(p) = plans.pop() {
@@ -65,9 +65,9 @@ impl Compiler<'_> {
                 let Some(fp) = p.level(i) else { continue };
                 let y = stand + p.level_y(i);
                 for door in &fp.doors {
-                    let (cx, cz) = turn.cell(door.x, door.z, w, d);
+                    let (x, z) = frame.column(door.x, door.z);
                     out.push(Doorway {
-                        lower: BlockPos::new(min.x + cx, y, min.z + cz),
+                        lower: BlockPos::new(x, y, z),
                     });
                 }
             }

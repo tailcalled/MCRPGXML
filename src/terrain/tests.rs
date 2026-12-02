@@ -224,6 +224,46 @@ fn sample() -> Out {
     run(&source(18, 12), 3).unwrap_or_else(|d| panic!("{d:?}"))
 }
 
+#[test]
+fn every_unit_gets_its_own_shift_by_path() {
+    // `settle` resolves a shift per rigid piece ([`units`]) and `apply_shifts` walks the tree
+    // again to move them: the two must pair each piece with its own shift (audit #11). Give
+    // every piece a different shift and check each moved by exactly its own.
+    let checked = check_str(&source(18, 12));
+    let exp = crate::expand::expand_map(&checked, 3);
+    let root = exp.root.expect("map");
+    let initial = Initial::new(&root);
+    let builds: Builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let mut layout =
+        crate::layout::layout(&root, &builds, &initial, &FlatGround, 3).expect("a map");
+    let terrain = build(&layout, &builds, &initial, 3).expect("terrain");
+    let before: Vec<(Path, i32)> = units(&layout.root, &terrain.paved)
+        .iter()
+        .map(|u| (u.path.clone(), u.min.y))
+        .collect();
+    assert!(
+        before.len() > 3,
+        "a map with pieces to move: {}",
+        before.len()
+    );
+    let shifts: BTreeMap<Path, i32> = before
+        .iter()
+        .enumerate()
+        .map(|(i, (p, _))| (p.clone(), i as i32 + 1))
+        .collect();
+    assert_eq!(shifts.len(), before.len(), "pieces have distinct paths");
+    let moved = apply_shifts(&mut layout.root, &shifts, &terrain.paved);
+    assert_eq!(
+        moved,
+        before.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+        "every piece found, none left over"
+    );
+    for (p, y) in &before {
+        let now = layout.root.find(p).expect("still there").min.y;
+        assert_eq!(now - y, shifts[p], "{p}");
+    }
+}
+
 fn id_at(w: &crate::world::World, p: BlockPos) -> String {
     w.block_state(w.get_block(p)).id().to_string()
 }

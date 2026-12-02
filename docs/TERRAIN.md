@@ -361,7 +361,9 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
     three layers of subsoil and a surface chosen from fields: rock where the land is steep (a
     smoothed 5×5 gradient with a noisy threshold, so slopes don't stripe), sand or gravel near
     water (mud in a marsh), stone then snow high up, else the biome's soil with patches (coarse
-    dirt, podzol, moss). Water, the road (`palette.path`, slabs on half steps), bridge decks.
+    dirt, podzol, moss). Water, the road (`palette.path`, slabs on half steps: the block's own
+    slab from `version::families`, else a look-alike for gravel, dirt and sand), bridge decks
+    (their steps the deck's own slabs and stairs).
     Plants in drifts and patches, trees in groves (by biome, keeping off the road and site
     footprints but growing right up to them), lily pads on marsh water, vines in swamps.
     **Biomes** per 4×4 column cell from the areas, blended along the route: the border between
@@ -538,7 +540,8 @@ Each rigid piece (`terrain::units`) meets the ground by its `Contact`:
 - What a structure needs is on the `Ground` trait (`layout/ground.rs`): `stand_y`,
   `surface_y`, `natural_y` (before levelling), `water_y`, and `site(path) -> SiteGround` with
   the chosen `floor_y`, the footprint, the natural ground's `natural_min`/`natural_max` under it
-  and `wet`. `box.footing` fills down to the ground's surface, through water to its bed.
+  and `wet`. `box.footing` fills down to the ground's surface, through water to its bed (builds and
+  buildings' attachments alike: `layout::ground::fill_footing`).
 - Test: `village_keeps_its_ground` (on the lamplighter): no column round Emberwick's village
   is raised more than a block, and under a fifth of them change.
 - Test: `hills_stand_out` (on the lamplighter): Emberwick's hill stands at least its rise less

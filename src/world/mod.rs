@@ -11,6 +11,7 @@
 //! The NBT schemas of the target version live in `crate::version`.
 
 pub mod block;
+pub mod frame;
 pub mod grid;
 pub mod level;
 pub mod region;
@@ -21,6 +22,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub use block::{BlockBox, BlockPos, BlockState, ChunkPos};
+pub use frame::{Affine, Frame};
 pub use grid::{BiomeId, BlockId, World};
 pub use level::{Difficulty, GameMode, GameRuleValue, LevelSettings};
 pub use things::{
