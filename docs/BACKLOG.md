@@ -55,9 +55,10 @@ it came from. Remove items when they're done (the commit message says so).
   under an `{% if %}`, `{% pick %}`, or a `{% for %}` that may run zero times) is a "places itself"
   error; recursion under a condition or through element values (`<road post={<road/>}/>`) is
   allowed and bounded by expansion's depth and instance caps (with a clear error when hit).
-- Compile-time inspection of a child element (its tag, its placement attributes) so a library
+- Compile-time inspection of a child's **placement attributes** (`at`, `side`...) so a library
   can check its children itself: the `share` rule for std's `<reward>` is still the checker's
-  (CHECKER.md, "`share` is required").
+  (CHECKER.md, "`share`"). A child's tag, params and type are readable since late placement
+  stage 2 (EXPANSION.md, "Compile-time reads of elements"); placement attributes aren't params.
 - The placement graph (2026-12-01) follows element values in markup and param multiplicity, but
   not an element value passed into a compile-time function (`post={wrap(<lamppost id="x"/>)}`:
   counted as placed once) nor what `build` scripts place; both wait for late placement

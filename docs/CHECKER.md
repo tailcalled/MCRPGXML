@@ -70,11 +70,28 @@ where this file and the design disagree, the design wins and this file lists the
   silently (user, 2026-11-30); a private one doesn't. What a component builds in its own markup
   is never reachable this way (it stays "inside component ..."). Unknown members list the
   component's public members and the refs written inside.
-- **`x is T`**: `x` must be an element (or a union of element types), `T` a record type or an
-  element kind that `x` may be (else "`x` is a `[...]`, so it is never a `T`"); the result is a
+- **`x is T`**: `x` must be an element (or a union of element types), `T` a record type, a
+  component (`x is lamppost`, `x is lib.lamppost`: `check::expr::component_type`, the
+  component's kind with `comp` set; only here is a component name a type) or an element kind
+  that `x` may be (else "`x` is a `[...]`, so it is never a `T`"); the result is a
   `bool`. Like `x != none` narrows optionals, `x is T` narrows `x` (a local or param) to `T`
-  in the `then` branch of an `if` and on the right of `&&` (`Scope::types`, alongside the
-  presence facts), so `s is step && s.ready` finds `ready` on `step`.
+  in the `then` branch of an `if`, inside a markup `{% if x is T %}`, and on the right of `&&`
+  (`Scope::types`, alongside the presence facts), so `s is step && s.ready` finds `ready` on
+  `step`.
+- **Another element's params and tag** (late placement stage 2; docs/EXPANSION.md,
+  "Compile-time reads of elements"): on an element typed as a user component (after `x is T`,
+  or a slot of that component), `x.param` is the param, typed as declared
+  (`NameRef::ElemParam`), after the public members and before the refs written inside it.
+  `x.tag` is `Element.tag` (`text`, in the prelude), on any element type or union of element
+  types (a union of elements has `Element`'s members; any other member of a union is still an
+  error). Both are known only when the map is compiled: in code that runs in the game (a
+  handler, a `when` block or value, a `for` member's `when`, a `let` member, a test;
+  `Scope::runtime`) they are an error naming that code and where they can be read ("read it in
+  markup, a `build`, a param default or state's initial value, or a function they call").
+  A function reading them can run at compile time (`check::compile_time`, which now also
+  accepts `x is T`); called at runtime, the script compiler rejects it. A param read this way
+  counts as read (the unread-params warning). Expansion reports what only shows with values: a
+  child's runtime param read in a build, a blueprint's state, a read on a runtime element.
 - **`for` members** (`for s in children { when ... }`): the list must be a list of elements
   (a list param of elements, `T.all`); each `when` is checked with the loop variable bound to
   the element type, like a `when` block.
@@ -391,8 +408,8 @@ built-ins.
   component names it: its markup (attribute values, `{children}`, a slot's `{head}`, `{% if %}`
   and `{% for %}`), string interpolations, its members (`build`, handlers, `let`s, state
   initialisers, `when` blocks) or another param's default. Each such name is a
-  `NameRef::Param` in the tables, and params can't be reached from outside a component, so
-  nothing else can read one. `..rest` isn't a param here (a rest never spread is already an
+  `NameRef::Param` in the tables; from outside, compile-time code reads a param through the
+  element (`x.height` after `x is lamppost`: `NameRef::ElemParam`), which counts too. `..rest` isn't a param here (a rest never spread is already an
   error, and what it forwards belongs to the targets); a value handed on to a placeholder
   (`<wishing_well depth={weight}/>`) is a read; an undefined component has no params to lint.
   Tests: `check::unread_tests` (including that all of `std/` is clean).

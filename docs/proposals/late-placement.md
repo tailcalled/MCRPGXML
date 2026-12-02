@@ -99,7 +99,16 @@ Choosing your own footprint never happens late; only adding new children does (a
 **Stage 1 done (2026-12-02):** kept blueprints as a handle in the value (`Value::Markup(Blueprint
 { n, id })`), `{x}` places a kept element, one expander shared by expansion, builds and
 attachments, bags chained builds → attachments → script (docs/EXPANSION.md, "Element values").
-Compile-time child reads, `place` and late expansion are later stages.
+`place` and late expansion are later stages.
+
+**Stage 2 done (2026-12-02):** compile-time child reads (docs/EXPANSION.md, "Compile-time reads
+of elements"). `{% for x in children %}` (any loop over markup) decides the templating where it
+was written, without expanding elements, and iterates one blueprint per element; `x.tag`,
+`x.param` (as written or defaulted) and `x is T` (a component, record type or kind) read a
+blueprint through a shallow prototype against a restored bags snapshot; a build's markup param
+that its markup placed is the placed instances (params as placed; a record's element param is the
+handle). The checker types `x.param` after `x is T`, and makes params and `tag` errors in
+runtime code.
 
 Today an element value becomes `Value::Markup(count)` when an instance is recorded
 (`expand/eval.rs` `val_to_value`): the instance tree is owned data, while a thunk borrows the parsed
