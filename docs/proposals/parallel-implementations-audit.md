@@ -120,6 +120,11 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
 14. Styled text: `version/chunk.rs:120-175` (NBT) vs `version/commands.rs:974-1031` (command) list the same
     keys twice; `link_component` is hand-written JSON. Make the command form `rich_text(r).to_snbt()` if
     26.3 accepts SNBT components.
+    **Partly done (2026-12-02, as the user approved):** the two writers stay separate (a command's
+    text embeds runtime parts: scores, selectors), but the style keys, the flags and the click
+    actions with their argument keys live once in `version::text_style` (`flags`, `click`, the key
+    constants), used by `chunk::styled_run`, `commands::style_keys` and `link_component`.
+    Byte-identical output.
 15. Sign wrapping: `realize::wrap` (15 chars, markers) vs `shell::wrap_sign` (pixel width); sign block
     entity written twice in realize. Markers use `wrap_sign`; one `put_sign`.
 16. Road layout (`route.rs` map stretches, area legs, side paths; `cluster.rs` streets): keep until the road graph.

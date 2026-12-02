@@ -138,39 +138,29 @@ pub fn rich_text(r: &[crate::syntax::rich::Rich]) -> Tag {
 
 /// One run of styled text as an NBT compound.
 fn styled_run(t: &str, st: &crate::syntax::rich::Style) -> Compound {
-    use crate::syntax::rich::Click;
+    use super::text_style as ts;
     let mut c = Compound::new().with("text", t);
     if let Some(col) = st.color {
-        c.insert("color", col);
+        c.insert(ts::COLOR, col);
     }
-    for (on, key) in [
-        (st.bold, "bold"),
-        (st.italic, "italic"),
-        (st.underlined, "underlined"),
-        (st.strikethrough, "strikethrough"),
-    ] {
+    for (on, key) in ts::flags(st) {
         if on {
             c.insert(key, true);
         }
     }
     if let Some(h) = &st.hover {
         c.insert(
-            "hover_event",
+            ts::HOVER_EVENT,
             Compound::new()
-                .with("action", "show_text")
-                .with("value", rich_text(h)),
+                .with(ts::ACTION, ts::SHOW_TEXT)
+                .with(ts::HOVER_VALUE, rich_text(h)),
         );
     }
     if let Some(k) = &st.click {
-        let (action, key, v) = match k {
-            Click::Url(v) => ("open_url", "url", v),
-            Click::Copy(v) => ("copy_to_clipboard", "value", v),
-            Click::Suggest(v) => ("suggest_command", "command", v),
-            Click::Run(v) => ("run_command", "command", v),
-        };
+        let (action, key, v) = ts::click(k);
         c.insert(
-            "click_event",
-            Compound::new().with("action", action).with(key, v.as_str()),
+            ts::CLICK_EVENT,
+            Compound::new().with(ts::ACTION, action).with(key, v),
         );
     }
     c

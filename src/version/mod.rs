@@ -27,6 +27,7 @@ pub mod loot;
 pub mod registries;
 pub mod server;
 pub mod structure;
+pub mod text_style;
 pub mod texture_colors;
 
 /// Human-readable target version.
