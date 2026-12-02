@@ -2527,3 +2527,60 @@ fn the_placement_graph_follows_element_values() {
         &["`<road>` places itself"],
     );
 }
+
+/// The palette roles' defaults are written once, in the prelude (audit #6): code that needs
+/// one asks [`prelude_text_default`]. A non-test line of Rust naming a role together with its
+/// default (`("palette.wall", "oak_planks")`, `role("palette.floor", "oak_planks")`) is a new
+/// hard-coded copy that would drift silently.
+#[test]
+fn palette_defaults_live_only_in_the_prelude() {
+    for role in crate::structure::ROLES {
+        assert!(
+            prelude_text_default(role).is_some(),
+            "`{role}` has no default in the prelude"
+        );
+    }
+    assert_eq!(prelude_text_default("palette.wall"), Some("oak_planks"));
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .expect("src")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    rust_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut copies = Vec::new();
+    for f in files
+        .iter()
+        .filter(|f| !f.to_string_lossy().ends_with("tests.rs"))
+    {
+        let text = std::fs::read_to_string(f).expect("readable");
+        // Only the code before its unit tests.
+        let code = text.split("#[cfg(test)]").next().unwrap_or("");
+        for (i, line) in code.lines().enumerate() {
+            for role in crate::structure::ROLES {
+                let default = prelude_text_default(role).unwrap_or_default();
+                if line.contains(&format!("\"{role}\"")) && line.contains(&format!("\"{default}\""))
+                {
+                    copies.push(format!("{}:{}: {}", f.display(), i + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(
+        copies.is_empty(),
+        "palette defaults copied out of the prelude (use `check::prelude_text_default`):\n{}",
+        copies.join("\n")
+    );
+}

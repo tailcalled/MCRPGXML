@@ -625,8 +625,16 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>, route: &[(i32, i32)]) -> AreaInf
         Some("sea") => Edge::Sea,
         _ => Edge::Forest,
     };
-    let road_block = text(prop("palette.path")).unwrap_or_else(|| "dirt_path".into());
-    let role = |name: &str, default: &str| text(prop(name)).unwrap_or_else(|| default.into());
+    // The area's palette roles (every expanded element carries them, the prelude's defaults
+    // included; the fallback is for an element that somehow has none).
+    let role = |name: &str| {
+        text(prop(name)).unwrap_or_else(|| {
+            crate::check::prelude_text_default(name)
+                .unwrap_or("")
+                .into()
+        })
+    };
+    let road_block = role("palette.path");
     let m = a.max();
     AreaInfo {
         path: a.path.clone(),
@@ -637,9 +645,9 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>, route: &[(i32, i32)]) -> AreaInf
         roughness,
         edge,
         road_block,
-        deck_block: role("palette.floor", "oak_planks"),
-        rail_block: role("palette.post", "oak_fence"),
-        support_block: role("palette.frame", "oak_log"),
+        deck_block: role("palette.floor"),
+        rail_block: role("palette.post"),
+        support_block: role("palette.frame"),
     }
 }
 

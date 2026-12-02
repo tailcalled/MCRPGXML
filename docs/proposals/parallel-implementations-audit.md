@@ -79,6 +79,11 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
 
 6. Palette defaults: `check/prelude.rml:107-115` (the real ones), `structure/mod.rs:307-317` (`ROLES`),
    `terrain/features.rs:629-643` (inline); no test ties them. Read from the prelude, or test they match.
+   **Done (2026-12-02):** `check::prelude_text_default(name)` reads the prelude's `inherit property`
+   string defaults (parsed once); `structure::ROLES` is now just the role names and `Style` and the
+   terrain's area blocks fall back to it (expanded elements already carry every property, defaults
+   included). Test `palette_defaults_live_only_in_the_prelude` fails on any non-test Rust line that
+   names a role together with its default. Byte-identical output.
 7. "Can't observe": `check/sources.rs:93-102` (+292-390) vs `Seen::Not(...)` strings in
    `script/lower.rs`, `script/entities.rs`, `script/sources.rs:125-180`; the doc promises the same words,
    they differ. One table keyed by native name.
