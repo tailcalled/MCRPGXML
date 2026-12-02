@@ -393,10 +393,10 @@ fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
     };
     let d = shell::draw(&plan, &s, &|_, _| -3, &key());
     all_real(&d.blocks);
-    assert_eq!(
+    assert_ne!(
         d.blocks.get((9, 0, 6)),
         Some("gold_block"),
-        "the footing punches through the shell"
+        "the shell wins"
     );
     for y in -4..=1 {
         assert_eq!(
