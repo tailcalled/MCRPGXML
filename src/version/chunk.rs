@@ -696,7 +696,7 @@ fn mob_traits(c: &mut Compound, m: &crate::world::MobTraits) {
                 .with("base", Tag::Double(base)),
         ));
     };
-    if let Some(h) = m.health {
+    if let Some(h) = m.max_health {
         attr("minecraft:max_health", f64::from(h));
     }
     if let Some(s) = m.scale {
@@ -708,7 +708,7 @@ fn mob_traits(c: &mut Compound, m: &crate::world::MobTraits) {
     if !attrs.is_empty() {
         c.insert("attributes", Tag::List(attrs));
     }
-    if let Some(h) = m.health {
+    if let Some(h) = m.max_health {
         c.insert("Health", Tag::Float(h));
     }
     if !m.effects.is_empty() {

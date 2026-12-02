@@ -104,7 +104,7 @@ fn hurt_and_death_say_who_did_it_and_run_as_an_attacking_player() {
         player?.give(emerald);
     }
     fn died(by: Entity?) { if by != none { burnt += 1; } }",
-        "<zombie ref=\"z\" name=\"Z\" health={20} on:hurt={hit} on:death={died}/>
+        "<zombie ref=\"z\" name=\"Z\" max_health={20} on:hurt={hit} on:death={died}/>
          <wolf ref=\"w\" name=\"W\"/>",
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
@@ -167,8 +167,8 @@ fn optional_values_skip_when_none_at_runtime() {
         if by == none { return; }
         safe += 1;
     }",
-        "<zombie ref=\"z\" name=\"Z\" health={20} on:hurt={hit}/>
-         <wolf ref=\"w\" name=\"W\" health={8}/>",
+        "<zombie ref=\"z\" name=\"Z\" max_health={20} on:hurt={hit}/>
+         <wolf ref=\"w\" name=\"W\" max_health={8}/>",
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let mut s = loaded(&c);
@@ -212,7 +212,7 @@ fn hurt_and_death_are_noticed_by_the_health_poll() {
     fn hurt() { hurts += 1; if z.health < 10 { low = true; } }
     fn died() { deaths += 1; }
     pub fn check() { up = z.alive; }",
-        "<zombie ref=\"z\" name=\"Z\" health={20} on:hurt={hurt} on:death={died}/>",
+        "<zombie ref=\"z\" name=\"Z\" max_health={20} on:hurt={hurt} on:death={died}/>",
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let mut s = loaded(&c);
@@ -249,14 +249,14 @@ fn a_dormant_boss_wakes_with_its_bar_and_handlers_run_as_it() {
     let c = build(&map(
         "pub fn start() { boss.wake(); boss: \"Wake.\"; boss.effect(\"speed\", level: 1, duration: 3s); }
     fn hurt() { party.near(boss, 8).effect(\"darkness\", duration: 2s); }",
-        "<wither_skeleton ref=\"boss\" name=\"Boss\" health={50} dormant bossbar=\"red\"
+        "<wither_skeleton ref=\"boss\" name=\"Boss\" max_health={50} dormant bossbar=\"red\"
              scale={1.5} knockback_resistance={0.5} effects={[effect(\"fire_resistance\", hidden: true)]}
              on:hurt={hurt}/>",
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let b = named(&c, "Boss");
     assert!(b.no_ai && b.invulnerable, "dormant: no AI, unhurt");
-    assert_eq!(b.mob.health, Some(50.0));
+    assert_eq!(b.mob.max_health, Some(50.0));
     assert_eq!(b.mob.scale, Some(1.5));
     assert_eq!(b.mob.knockback_resistance, Some(0.5));
     assert_eq!(b.mob.effects.len(), 1);
@@ -360,7 +360,7 @@ fn spawners_fill_respawn_and_name_each_mob_in_its_handlers() {
     fn lost(m: Entity) { gone += 1; particles(m, \"soul\", count: 3); }",
         "<spawner respawn={2s} leash={6}>
             {% for i in 0..2 %}
-                <zombie name={\"Ann\" | \"Bo\" | \"Cy\"} health={10} speed={1.2}
+                <zombie name={\"Ann\" | \"Bo\" | \"Cy\"} max_health={10} speed={1.2}
                         on:spawn={born} on:death={lost}>
                     <drop share=\"one\" chance={0.5}><emerald/></drop>
                 </zombie>
@@ -1347,7 +1347,7 @@ fn set_max_health_scales_a_boss_with_the_party_size() {
         boss.set_max_health(40 + 20 * party.size());
         boss.wake();
     }",
-        "<zombie ref=\"boss\" name=\"B\" health={40} dormant bossbar=\"red\"/>
+        "<zombie ref=\"boss\" name=\"B\" max_health={40} dormant bossbar=\"red\"/>
          <lever on:use={go}/>",
     ));
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));

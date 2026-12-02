@@ -620,7 +620,7 @@ they land), nor are inherited properties.
 | a whole entity, container, pickup or spawner | whole: replaced |
 | an entity's `name` | re-apply: rewritten when it changes and when loaded |
 | an entity's `silent`, `baby`, `sitting`, `variant` | re-apply: rewritten when it changes and when loaded |
-| an entity's `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects` (each on its own) | re-apply: rewritten when it changes and when loaded |
+| an entity's `ai`, `invulnerable`, `max_health`, `scale`, `knockback_resistance`, `speed`, `effects` (each on its own) | re-apply: rewritten when it changes and when loaded |
 | an entity's equipment (`slot=` items, and everything in them) | re-apply: rewritten when it changes and when loaded |
 | a building's `sign` | re-apply: rewritten when it changes and when loaded |
 | a container's contents (and everything in its items) | re-apply: rewritten when it changes and when loaded |
@@ -650,15 +650,25 @@ allowed when every branch yields at most one element for that slot; docs/CHECKER
 model".)
 
 **What a re-applied or decided value may be.** It follows the state by choosing between values
-known when compiled: reactive `{% if %}`s, `if` choices, a runtime `bool` (`silent={!awake}`).
-Each such choice is a *decision* (`reactive::Decisions`); every combination of their outcomes is
+known when compiled: reactive `{% if %}`s, `if` choices, a runtime `bool` (`silent={!awake}`),
+an enum shown as it is (`name="Guard ({mood})"`, below). Each such choice is a *decision* (`reactive::Decisions`); every combination of their outcomes is
 one *look*, computed at compile time by running the same code as the initial world
 (`realize::make_entity`, `items::stack`, the sign's lines) with the choices taken as given
 (`Initial::forced`). At most 16 looks per place (an error beyond). A place that is re-applied
 with a whole value may also **show a runtime whole number** (below, "Numbers"): an entity's
 name, its equipment, a sign, a container's items (`name="Guard {hp}"`, `count={n}`). Anywhere
-else a runtime number (`health={hp}`, a drop's `count={n}`), and anywhere a runtime real or
-word, is a "not yet" error (`places::no_numbers`, `places::not_yet`).
+else a runtime number (`max_health={hp}`, a drop's `count={n}`), and anywhere a runtime real or
+text read from state, is a "not yet" error (`places::no_numbers`, `places::not_yet`).
+
+**Enums shown** (user, 2026-12-02). An enum value shown in a re-applied value (an entity's name,
+a sign, an item's name in equipment or a container) is a decision of its own with one outcome per
+variant, by the re-apply logic's own means (`reactive::Decision::shown`): its conditions are
+`mood == Mood.calm`, `mood == Mood.wary`... (all but the last variant; none holding is the
+last), and each look takes the read as that variant (`Initial::forced`), so the text of each
+look is made at compile time like any other. Build looks and switches are separate mechanisms
+and unchanged. The variants come from the checker (`Initial::set_enums`, in `compile`); the sink
+check in expansion, which has none, accepts an enum shown. An enum counts toward the 16 looks
+(its variant count).
 
 ### Re-applied values at runtime
 
@@ -673,7 +683,7 @@ look if it has none, then runs the update.
 
 - **Entities: each field on its own, last writer wins** (user, 2026-11-30). An entity's
   re-applied fields are its `name`, `silent`, `baby`, `sitting`, `variant`, `ai`,
-  `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects` and each
+  `invulnerable`, `max_health`, `scale`, `knockback_resistance`, `speed`, `effects` and each
   equipment slot. Each field's decisions are its own (an attribute's value; for a slot, the
   reactive `{% if %}`s holding an element for it and those elements' values); fields with the
   same decisions form one target (`<path>.<first field>`), so **a field is written only when
@@ -683,8 +693,8 @@ look if it has none, then runs the update.
   Every field is written with its own command, never a whole list that would clobber what
   something else wrote: `data merge entity @s {Key:...}` for one key (`CustomName`, `Silent`,
   `NoAI`, `Invulnerable`, `Age`...), `attribute @s <attr> base set <v>` (or `base reset` in a
-  look without it) for `health` (then `Health`, healing to the new maximum, as
-  `set_max_health` does), `scale` and `knockback_resistance`, the speed modifier by its own id
+  look without it) for `max_health` (keeping the share of health left: 4 of 8 becomes 8 of 16,
+  below), `scale` and `knockback_resistance`, the speed modifier by its own id
   (`modifier remove`, then `modifier add` unless 1.0), `effect clear @s <id>` then `effect give`
   for each effect whose settings differ between looks (effects that don't differ, and effects
   scripts gave, are left alone), `item replace entity @s <slot>` per slot. `rapply` runs
@@ -695,6 +705,14 @@ look if it has none, then runs the update.
   isn't the initial one (or that shows numbers). A `dormant` mob made later keeps its own
   `ai`/`invulnerable` until `wake()`; `wake()` writes them as the markup gives them now, and the
   speed setup of a reactive `speed` writes the current look too.
+  **A re-applied `max_health` keeps the share of health left** (user, 2026-12-01: 4 of 8
+  becomes 8 of 16, not healed to full; `cmd::max_health_keeping_share`): as the entity, its
+  `Health` (hundredths) and maximum (`attribute ... get 10`, with modifiers) go into scratch
+  scores, the base is set (or reset), the new maximum is read the same way, and `Health` is
+  stored as health * new / old (`store result entity @s Health float 0.01`; tenths keep the
+  product within 32 bits). A living mob keeps at least a hundredth; a dying one isn't written.
+  Its boss bar's maximum follows (`store result bossbar ... max run attribute ... get 100`).
+  A mob made later at full health stays full. `set_max_health(n)` (a script) still heals to full.
 - **Containers: element by element** (user, 2026-11-30; `sinks::container_plan`). Each item
   element in a reactive container whose presence or values change is a small state machine,
   `#<path>.e<i>` (0: absent, else the variant its stacks show): when it appears its stack is put
@@ -852,8 +870,8 @@ checks the world says how it is seen, `ir::Seen`):
   spawner slot) or read in runtime code isn't watched and may read anything.
 
 **Initial values.** The initial world shows each reactive value as the state starts: a field
-starts as the field table says (an element's entity is alive with the `health` it is written
-with, nobody is inside anything); a function call has no initial value (its case counts as
+starts as the field table says (an element's entity is alive with the `max_health` it is written
+with as its health, nobody is inside anything); a function call has no initial value (its case counts as
 false), and the load function's update puts the right case in place at once. Elements scripts
 give or spawn (`player.give(<x/>)`, `spawn_near(at, <x/>)`, built under `<instance>/give` and
 `<instance>/spawn`) start the same way: their state has its declared initial value (so a spawned
@@ -873,8 +891,9 @@ yard adds one region (2 lines in `sys/regions`) and one watched entity (1 line i
 ## Fields
 
 (2026-12-01; `check::fields`.) Sinks say how a place is written, sources how a read is
-observed; a **field** of an element is often both (an entity's `health` is re-applied from
-markup and read by `boss.health`), so each field is declared **once**, in one table
+observed; a **field** of an element may be both (a block's `locked` is re-applied from markup
+and written by scripts; an entity's `health` is read by `boss.health` and starts as the
+`max_health` markup writes), so each field is declared **once**, in one table
 (`fields::FIELDS`), keyed by the kind of thing it belongs to (`Owner`: an entity, a block, a
 `<building>`, a place with a box, the party, a player) and its name, with three typed parts:
 
@@ -903,7 +922,8 @@ Who takes which part:
 | entity | `name` | attribute, re-apply (name) | unreadable | |
 | entity | `silent`, `baby`, `sitting`, `variant` | attribute, re-apply (data) | unreadable | |
 | entity | `ai`, `invulnerable`, `scale`, `knockback_resistance`, `speed`, `effects` | attribute, re-apply (setting) | unreadable | |
-| entity | `health` | attribute, re-apply (setting) | `Health` (entity poll) | as written |
+| entity | `max_health` | attribute, re-apply (setting) | unreadable | |
+| entity | `health` (now) | runtime | `Health` (entity poll) | the `max_health` written |
 | entity | `head`, `chest`, `legs`, `feet`, `mainhand`, `offhand` | slot, re-apply (equipment) | unreadable | |
 | entity | `dormant`, `burns_in_daylight`, `tick`, `profession`, `bossbar` | attribute, fixed | unreadable | |
 | entity | `children` (drops; trades are fixed) | children, decided at the death | unreadable | |
@@ -935,10 +955,9 @@ of an element's many entities) have an `Unseen` too, worded the same way.
 **Writable but unobservable, and the reverse** (found when the two lists were joined): an
 entity's `name`, data, other settings and equipment, a container's contents, a lock and a sign
 follow the state but no value can read them (none is readable at all, so nothing is
-inconsistent yet; a read would need a source kind first). `health` is written as the *maximum*
-health (and heals to it) but read as the *current* health, so `health={if alarm {40} else
-{20}}` and `{% if boss.health < 10 %}` talk about different things; the initial value of a read
-is the written maximum, which is right at the start. `alive`, `room`, who is inside, and
+inconsistent yet; a read would need a source kind first). Markup writes `max_health`, scripts
+read `health` (the health now, which starts as the written maximum; user, 2026-12-01: no markup
+attribute for the current health, scripts damage and heal). `alive`, `room`, who is inside, and
 inventories are read but never written by markup (the runtime keeps them). A block's `locked`
 is also written by scripts (`lock()`/`unlock()`): last writer wins, as for entities.
 
@@ -1082,7 +1101,7 @@ unless `ai={false}`, hurtable unless `invulnerable`). The click box of an entity
 it (`sys/ent/follow`, every 10 ticks).
 
 **Settings** (prelude `vanilla entity`, written into the entity's data; [JAR] save keys in
-`version::chunk::mob_traits`): `health` (the `max_health` attribute and `Health`), `scale`,
+`version::chunk::mob_traits`): `max_health` (the attribute, and `Health` at that maximum), `scale`,
 `knockback_resistance` (attributes), `effects` (`active_effects`; `hidden` hides particles and
 icon; no duration is for ever), `sitting`, `baby`, `variant` (`variant`, e.g. a cat's), `speed`
 (a multiplier of the mob's own speed: an attribute modifier `<ns>:speed` added by `/attribute`
@@ -1689,7 +1708,7 @@ is set, only if unset, to the value's **initial** value (the residual evaluated 
 initial state, `reactive::Initial`), then the check runs: the block runs on the first load
 only if the value already differs from what the initial world shows (a world whose state was
 changed before the pack first loaded). A value with no initial value (a function call, an
-entity's `health` written as a non-constant, a `when` in a `for` member, which expansion
+entity's `max_health` written as a non-constant (its `health`), a `when` in a `for` member, which expansion
 doesn't evaluate) starts from what it is at the first load, so it doesn't run then. `/reload`
 keeps the remembered value. `static when ... changes` is one check for the type, like `static
 when`. `player` is optional in the block.
@@ -2142,6 +2161,7 @@ on its floor.
       --run 'item replace block {chest} container.2 with minecraft:air' \
       --run 'item replace block {chest} container.5 with minecraft:dirt 3' \
       --call reactive_probe:reactive_probe/rouse \
+      --run 'data merge entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {Health:5.0f}' \
       --call reactive_probe:reactive_probe/raise \
       --run 'kill @e[type=minecraft:pillager,name="Dropper"]' \
       --call reactive_probe:reactive_probe/luck \
@@ -2168,6 +2188,8 @@ on its floor.
       --expect 'unless entity @e[type=minecraft:vindicator,name="Guard"]' \
       --expect 'if entity @e[type=minecraft:villager,name="Mira"]' \
       --expect 'if entity @e[type=minecraft:villager,name="Tally 7"]' \
+      --expect 'if entity @e[type=minecraft:villager,name="Mood: angry"]' \
+      --expect 'unless entity @e[type=minecraft:villager,name="Mood: calm"]' \
       --expect 'if data block {sign} front_text{messages:["Closed 7"]}' \
       --expect 'if data block {chest} Items[{id:"minecraft:iron_ingot",count:2,Slot:0b}]' \
       --expect 'unless items block {chest} container.* minecraft:bread' \
@@ -2176,13 +2198,13 @@ on its floor.
       --expect 'if data block {chest} Items[{id:"minecraft:dirt",count:3,Slot:5b}]' \
       --expect 'unless data block {chest} Items[{id:"minecraft:dirt",components:{"minecraft:custom_data":{}}}]' \
       --expect 'unless data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {NoAI:1b}' \
-      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {Health:40.0f}' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {Health:10.0f}' \
       --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] attributes[{id:"minecraft:max_health",base:40.0d}]' \
       --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] attributes[{id:"minecraft:scale",base:1.5d}]' \
       --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] active_effects[{id:"minecraft:glowing"}]' \
       --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] active_effects[{id:"minecraft:speed"}]' \
       --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {equipment:{offhand:{id:"minecraft:arrow",count:7}}}' \
-      --expect 'if function reactive_probe:reactive_probe/map/area-2/sleeper.health.rone' \
+      --expect 'if function reactive_probe:reactive_probe/map/area-2/sleeper.max_health.rone' \
       --expect 'if score #reactive_probe.drops reactive_probe.state matches 1' \
       --expect 'if entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:emerald"}}]' \
       --expect 'unless entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:bread"}}]' \
@@ -2208,9 +2230,10 @@ on its floor.
   # the map's two records. Then the second area: a player stand-in takes the chest's apple and
   # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
   # guard's name, `silent` and main hand (a `slot=` child in an `{% if %}`), reveals Mira's
-  # name, shows the tally (a number) in a name, the sign and the chest's emerald count, and the
+  # name, shows the tally (a number) in a name and the mood (an enum) in another, the sign and the chest's emerald count, and the
   # arrows in the sleeper's off hand; the chest's bread goes and the iron goes into its slot,
-  # the apple stays taken and the dirt stays; the sleeper's health, size and glowing follow the
+  # the apple stays taken and the dirt stays; the sleeper's maximum health (a quarter of its
+  # health left stays a quarter: 5 of 20 becomes 10 of 40), size and glowing follow the
   # alarm while its AI (woken) and the script's speed stay. The dropper, killed after, drops
   # what the alarm chooses at its death. Reactive sources (the yard): killing the target husk
 swaps its glowstone for a sheep and runs `when !target.alive` (the health poll); nobody is in

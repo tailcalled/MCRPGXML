@@ -143,16 +143,29 @@ pub struct Initial {
     pub index: Index,
     /// The elements with fields of their own (docs/SCRIPT.md, "Fields"): what each is, and the
     /// constant values written for its readable fields that start as written (an entity's
-    /// `health`).
+    /// `health`, from its `max_health`).
     fielded: BTreeMap<Path, Owner>,
     written: BTreeMap<(Path, &'static str), Value>,
     /// Values taken as given (one combination of [`Decisions`]): a runtime value or `{% if %}`
     /// condition equal to one of these is that `bool`, whatever the state says; a runtime
     /// number shown is its macro placeholder ([`Decisions::numbers`]).
     forced: Vec<(Residual, Value)>,
+    /// Each enum type's variants, in order (set by the compiler, [`Initial::set_enums`]): an
+    /// enum shown in a re-applied value has one look per variant. Empty, an enum shown
+    /// counts as decided (the sink check passes it; nothing is re-applied).
+    enums: BTreeMap<String, Vec<String>>,
 }
 
 impl Initial {
+    /// The variants of each enum type (`(name, variants)`), for enums shown in re-applied
+    /// values ([`Decisions::value`]).
+    pub fn set_enums<'e>(&mut self, enums: impl IntoIterator<Item = (&'e str, &'e [String])>) {
+        self.enums = enums
+            .into_iter()
+            .map(|(n, v)| (n.to_string(), v.to_vec()))
+            .collect();
+    }
+
     pub fn new(root: &Instance) -> Initial {
         let mut init = Initial::default();
         for n in Index::nodes(root) {
@@ -166,9 +179,13 @@ impl Initial {
             if let Some(owner) = owner_of(n) {
                 init.fielded.insert(n.path.clone(), owner);
                 for f in FIELDS.iter().filter(|f| f.owner == owner) {
-                    if f.start == Start::Written
-                        && f.observe != Observe::Unreadable
-                        && let Some(a) = n.attrs.iter().find(|a| a.name == f.name)
+                    let attr = match f.start {
+                        Start::Written => f.name,
+                        Start::Attr(a) => a,
+                        _ => continue,
+                    };
+                    if f.observe != Observe::Unreadable
+                        && let Some(a) = n.attrs.iter().find(|a| a.name == attr)
                         && !a.value.is_runtime()
                     {
                         init.written
@@ -207,7 +224,9 @@ impl Initial {
                 // entity is alive, with the health it is written with).
                 if let Some(owner) = self.fielded.get(&p) {
                     return match crate::check::fields::field(*owner, field_name).map(|f| f.start) {
-                        Some(Start::Written) => self.written.get(&(p, field_name)).cloned(),
+                        Some(Start::Written | Start::Attr(_)) => {
+                            self.written.get(&(p, field_name)).cloned()
+                        }
                         Some(Start::Bool(b)) => Some(Value::Bool(b)),
                         Some(Start::Int(i)) => Some(Value::Int(i)),
                         Some(Start::Unknown) | None => None,
@@ -364,14 +383,51 @@ fn is_condition(r: &Residual) -> bool {
 /// One choice a value written into the world makes at runtime (docs/SCRIPT.md, "Where
 /// reactive `{% if %}` works"): a reactive `{% if %}` (the first of its conditions that holds;
 /// the last outcome is "none"), or one runtime `bool` (an `if` choice in a text, a `bool`
-/// attribute). Outcome `k < conds.len()` means `conds[k]` holds and none before it does.
+/// attribute), or an enum shown as it is (one outcome per variant). Outcome `k < conds.len()`
+/// means `conds[k]` holds and none before it does.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Decision {
     /// The conditions in order (runtime `bool` values).
     pub conds: Vec<Value>,
+    /// An enum value shown as it is (`name="Guard ({mood})"`; user, 2026-12-02): the read,
+    /// and what it is in each outcome: `conds[k]` is `read == variants[k]`, and the last
+    /// outcome (none holds) is the last variant.
+    pub shown: Option<(Residual, Vec<Value>)>,
 }
 
 impl Decision {
+    /// A choice between runtime conditions.
+    pub fn of(conds: Vec<Value>) -> Decision {
+        Decision { conds, shown: None }
+    }
+
+    /// An enum value `read` shown as it is, of the type with `variants`: one outcome per
+    /// variant, through the re-apply logic's own conditions (`read == T.v`), apart from
+    /// build looks and switches.
+    fn enum_shown(read: &Residual, ty: &str, variants: &[String]) -> Decision {
+        let vals: Vec<Value> = variants
+            .iter()
+            .map(|v| Value::Enum {
+                ty: ty.to_string(),
+                variant: v.clone(),
+            })
+            .collect();
+        let conds = vals[..vals.len() - 1]
+            .iter()
+            .map(|v| {
+                Value::Runtime(Rc::new(Residual::Binary(
+                    crate::syntax::ast::BinOp::Eq,
+                    Box::new(read.clone()),
+                    Box::new(Residual::Const(v.clone())),
+                )))
+            })
+            .collect();
+        Decision {
+            conds,
+            shown: Some((read.clone(), vals)),
+        }
+    }
+
     /// How many outcomes it has: one per condition, and "none".
     pub fn outcomes(&self) -> usize {
         self.conds.len() + 1
@@ -431,7 +487,7 @@ impl Decisions {
 
     /// Adds a decision unless an equal one is there.
     fn push(&mut self, d: Decision) {
-        if !d.conds.is_empty() && !self.list.contains(&d) {
+        if !d.conds.is_empty() && !self.list.iter().any(|x| x.conds == d.conds) {
             self.list.push(d);
         }
     }
@@ -472,6 +528,11 @@ impl Decisions {
                     out.push((r, Value::Bool(j == k)));
                 }
             }
+            if let Some((read, vals)) = &d.shown
+                && !out.iter().any(|(x, _)| x == read)
+            {
+                out.push((read.clone(), vals[k].clone()));
+            }
         }
         for (k, n) in self.numbers.iter().enumerate() {
             let r = n.residual();
@@ -511,7 +572,7 @@ impl Decisions {
                 _ => break,
             }
         }
-        self.push(Decision { conds });
+        self.push(Decision::of(conds));
     }
 
     /// A runtime value written into the world: itself, when it is a `bool` (initially), else
@@ -522,9 +583,7 @@ impl Decisions {
             return Ok(());
         };
         if is_condition(r) || matches!(init.value(v), Value::Bool(_)) {
-            self.push(Decision {
-                conds: vec![v.clone()],
-            });
+            self.push(Decision::of(vec![v.clone()]));
             return Ok(());
         }
         self.choices(r, init)
@@ -535,9 +594,7 @@ impl Decisions {
     fn choices(&mut self, r: &Residual, init: &Initial) -> Result<(), NotDecided> {
         match r {
             Residual::If(c, a, b) => {
-                self.push(Decision {
-                    conds: vec![Value::Runtime(Rc::new((**c).clone()))],
-                });
+                self.push(Decision::of(vec![Value::Runtime(Rc::new((**c).clone()))]));
                 self.choices(a, init)?;
                 self.choices(b, init)
             }
@@ -556,7 +613,15 @@ impl Decisions {
                         return Ok(());
                     }
                     Value::Bool(_) => {
-                        self.push(Decision { conds: vec![v] });
+                        self.push(Decision::of(vec![v]));
+                        return Ok(());
+                    }
+                    // An enum shown as it is: one outcome per variant (with no variants
+                    // known, as in the sink check, it is decided all the same).
+                    Value::Enum { ty, .. } => {
+                        if let Some(vars) = init.enums.get(&ty).filter(|v| !v.is_empty()) {
+                            self.push(Decision::enum_shown(r, &ty, vars));
+                        }
                         return Ok(());
                     }
                     _ => {}
@@ -653,5 +718,43 @@ mod tests {
         };
         assert_eq!(init.lookup(&f("started")), Some(Value::Bool(true)));
         assert_eq!(init.lookup(&f("health")), None);
+    }
+
+    #[test]
+    fn an_enum_shown_has_one_look_per_variant() {
+        let mut init = Initial::default();
+        let mood = |v: &str| Value::Enum {
+            ty: "Mood".into(),
+            variant: v.into(),
+        };
+        init.states
+            .insert(("m".into(), "mood".into()), mood("wary"));
+        // `"Mood: {mood}"`.
+        let shown = Value::Runtime(Rc::new(Residual::Binary(
+            crate::syntax::ast::BinOp::Add,
+            Box::new(Residual::Const(Value::Text("Mood: ".into()))),
+            Box::new(Residual::State {
+                owner: "m".into(),
+                name: "mood".into(),
+            }),
+        )));
+        // Without the variants (the sink check in expansion): decided, no looks.
+        let mut d = Decisions::default();
+        assert_eq!(d.value(&shown, &init), Ok(()));
+        assert_eq!(d.combos(), 1);
+        let vars: Vec<String> = ["calm", "wary", "angry"].map(String::from).to_vec();
+        init.set_enums([("Mood", vars.as_slice())]);
+        let mut d = Decisions::default();
+        assert_eq!(d.value(&shown, &init), Ok(()));
+        assert_eq!(d.combos(), 3);
+        assert_eq!(d.list[0].conds.len(), 2);
+        // Each look shows its variant (the last outcome, none holding, is the last variant),
+        // and the initial look is the state's.
+        let looks: Vec<Value> = (0..3).map(|k| init.forced(&d, k).value(&shown)).collect();
+        assert_eq!(
+            looks,
+            ["Mood: calm", "Mood: wary", "Mood: angry"].map(|t| Value::Text(t.into()))
+        );
+        assert_eq!(d.initial(&init), 1);
     }
 }

@@ -249,7 +249,7 @@ pub struct Entity {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MobTraits {
     /// Maximum (and starting) health.
-    pub health: Option<f32>,
+    pub max_health: Option<f32>,
     /// Size multiplier.
     pub scale: Option<f64>,
     /// 0 (full knockback) to 1 (none).

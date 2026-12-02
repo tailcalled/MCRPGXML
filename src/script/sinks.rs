@@ -709,13 +709,21 @@ impl<'a> Compiler<'a> {
                 "Invulnerable",
                 matches!(attr("invulnerable"), Some(Value::Bool(true))),
             )),
-            "health" => match e.mob.health {
-                Some(h) => {
-                    out.push(cmd::attribute_base_set_self(cmd::MAX_HEALTH, f64::from(h)));
-                    out.push(cmd::set_health_self(h));
-                }
-                None => out.push(cmd::attribute_base_reset_self(cmd::MAX_HEALTH)),
-            },
+            // The maximum changes, the share of health left stays (user, 2026-12-01).
+            "max_health" => {
+                let set = match e.mob.max_health {
+                    Some(h) => cmd::attribute_base_set_self(cmd::MAX_HEALTH, f64::from(h)),
+                    None => cmd::attribute_base_reset_self(cmd::MAX_HEALTH),
+                };
+                let t = ["mh_hp", "mh_was", "mh_now", "mh_left"].map(|x| self.names.sys(x));
+                let bar = self.ents.bossbars.get(&n.path).map(|(id, _)| id.as_str());
+                out.extend(cmd::max_health_keeping_share(
+                    &set,
+                    &t[0].obj,
+                    [&t[0].name, &t[1].name, &t[2].name, &t[3].name],
+                    bar,
+                ));
+            }
             "scale" => out.push(match e.mob.scale {
                 Some(s) => cmd::attribute_base_set_self(cmd::SCALE, s),
                 None => cmd::attribute_base_reset_self(cmd::SCALE),

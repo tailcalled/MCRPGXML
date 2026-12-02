@@ -41,7 +41,7 @@ pub enum Owner {
 /// How markup writes a field.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Write {
-    /// A param written as an attribute (`health={20}`), with the sink of that place.
+    /// A param written as an attribute (`max_health={20}`), with the sink of that place.
     Attr(Sink),
     /// Filled by a child with `slot="..."` (an entity's equipment).
     Slot(Sink),
@@ -80,6 +80,9 @@ pub enum SourceKind {
 pub enum Start {
     /// The value markup writes, when it is known when the map is compiled.
     Written,
+    /// The value markup writes to another attribute (an entity's health starts as the
+    /// `max_health` written).
+    Attr(&'static str),
     Bool(bool),
     Int(i32),
     /// No value: a condition reading it counts as false (the load function's update puts the
@@ -227,14 +230,7 @@ pub const FIELDS: &[Field] = &[
     written(Entity, "variant", Attr(DATA)),
     written(Entity, "ai", Attr(SETTING)),
     written(Entity, "invulnerable", Attr(SETTING)),
-    Field {
-        owner: Entity,
-        name: "health",
-        native: Some("Entity.health"),
-        write: Attr(SETTING),
-        observe: By(SourceKind::Health),
-        start: Start::Written,
-    },
+    written(Entity, "max_health", Attr(SETTING)),
     written(Entity, "scale", Attr(SETTING)),
     written(Entity, "knockback_resistance", Attr(SETTING)),
     written(Entity, "speed", Attr(SETTING)),
@@ -258,6 +254,16 @@ pub const FIELDS: &[Field] = &[
         write: Runtime,
         observe: By(SourceKind::Score),
         start: Start::Bool(true),
+    },
+    // Its health now: scripts damage and heal it, markup writes only the maximum (user,
+    // 2026-12-01), which is also what it starts as.
+    Field {
+        owner: Entity,
+        name: "health",
+        native: Some("Entity.health"),
+        write: Runtime,
+        observe: By(SourceKind::Health),
+        start: Start::Attr("max_health"),
     },
     kept(Entity, "room", "Entity.room", Not(Unseen::EntityRoom)),
     // A block: the prelude's `block`.

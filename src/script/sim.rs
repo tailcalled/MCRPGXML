@@ -51,7 +51,8 @@ pub struct Sim {
     pub enabled: BTreeSet<(String, String)>,
     /// Who last hurt each entity (`execute on attacker`), by entity index; tests set it.
     pub attackers: BTreeMap<usize, Who>,
-    /// Maximum health set at runtime (`set_max_health`), by entity.
+    /// Maximum health, by entity: from its data (`attributes`), or set at runtime
+    /// (`set_max_health`, `attribute ... max_health base set`).
     pub max_health: BTreeMap<usize, f64>,
     /// What the next `random value`s give (each kept within its range); once used up, the low
     /// end of the range.
@@ -221,10 +222,19 @@ impl Sim {
         out
     }
 
-    /// An entity's maximum health: what `set_max_health` stored, else unlimited (the sim
-    /// doesn't model the maximum an entity was written with).
+    /// An entity's maximum health: what its data or a command set, else unlimited (the sim
+    /// doesn't model each type's default).
     fn max_health(&self, e: usize) -> f64 {
         self.max_health.get(&e).copied().unwrap_or(f64::INFINITY)
+    }
+
+    /// An entity's maximum health as `attribute ... get` reads it: what its data or a command
+    /// set, else the health it was made with (made at full health).
+    fn max_health_got(&self, e: usize) -> f64 {
+        self.max_health
+            .get(&e)
+            .copied()
+            .unwrap_or_else(|| health_in(&self.kinds[e].1))
     }
 
     pub fn new(pack: &Datapack) -> Sim {
@@ -357,6 +367,9 @@ impl Sim {
         self.health.push(health_in(own));
         self.vehicles.push(None);
         let v = self.entities.len() - 1;
+        if let Some(m) = max_health_in(own) {
+            self.max_health.insert(v, m);
+        }
         // Each rider: `{id:"<type>",...,Tags:[...]}`.
         for part in riders.split("{id:\"").skip(1) {
             let id = &part[..part.find('"').unwrap_or(0)];
@@ -960,6 +973,32 @@ impl Sim {
                 self.log.push(format!("{who_name}: {line}"));
                 Flow::Next(Some(1))
             }
+            // The maximum health (the game keeps the health within it; `base reset` is 20
+            // here, whatever the type's default).
+            ["attribute", sel, "minecraft:max_health", rest @ ..] => {
+                let who_name = self.name(who);
+                self.log.push(format!("{who_name}: {line}"));
+                let mut got = None;
+                for x in self.selector(sel, who) {
+                    let Who::Entity(e) = x else { continue };
+                    match rest {
+                        ["base", "set", v] => {
+                            self.max_health.insert(e, v.parse().unwrap());
+                        }
+                        ["base", "reset"] => {
+                            self.max_health.insert(e, 20.0);
+                        }
+                        ["get", scale] => {
+                            let k: f64 = scale.parse().unwrap();
+                            got = Some((self.max_health_got(e) * k).floor() as i32);
+                            continue;
+                        }
+                        _ => panic!("sim: {line}"),
+                    }
+                    self.health[e] = self.health[e].min(self.max_health(e));
+                }
+                Flow::Next(got.or(Some(1)))
+            }
             ["bossbar" | "effect" | "attribute" | "data" | "damage", ..] => {
                 let who_name = self.name(who);
                 self.log.push(format!("{who_name}: {line}"));
@@ -1090,7 +1129,7 @@ impl Sim {
         let mut store: Option<(bool, String, String)> = None;
         // `store result entity <sel> <path> <type> <scale>`: the path (an entity's `Health`
         // sets its modelled health; any other path is noted in its data as `path=value`).
-        let mut into_entity: Option<(String, String)> = None;
+        let mut into_entity: Option<(String, String, f64)> = None;
         let mut into_storage: Option<(String, String)> = None;
         let mut into_block: Option<((i32, i32, i32), String)> = None;
         let mut whos: Vec<Who> = vec![who];
@@ -1180,8 +1219,8 @@ impl Sim {
                             let sel = toks.next().unwrap();
                             let path = toks.next().unwrap();
                             toks.next();
-                            toks.next();
-                            into_entity = Some((sel.to_string(), path.to_string()));
+                            let scale: f64 = toks.next().unwrap().parse().unwrap();
+                            into_entity = Some((sel.to_string(), path.to_string(), scale));
                         }
                         Some("storage") => {
                             let st = toks.next().unwrap();
@@ -1285,12 +1324,13 @@ impl Sim {
                                 s.count = v;
                             }
                         }
-                        if let Some((sel, path)) = &into_entity {
+                        if let Some((sel, path, scale)) = &into_entity {
                             let v = r.unwrap_or(0);
                             for t in self.selector(sel, w) {
                                 if let Who::Entity(e) = t {
                                     if path == "Health" {
-                                        self.health[e] = f64::from(v).min(self.max_health(e));
+                                        self.health[e] =
+                                            (f64::from(v) * scale).min(self.max_health(e));
                                     } else {
                                         self.kinds[e].1.push_str(&format!("{path}={v};"));
                                         if path.contains("max_health") {
@@ -1402,6 +1442,15 @@ fn health_in(data: &str) -> f64 {
             rest[..end].parse().ok()
         })
         .unwrap_or(20.0)
+}
+
+/// The base of `minecraft:max_health` in entity data's `attributes`, if written.
+fn max_health_in(data: &str) -> Option<f64> {
+    let key = "id:\"minecraft:max_health\",base:";
+    let i = data.find(key)?;
+    let rest = &data[i + key.len()..];
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))?;
+    rest[..end].parse().ok()
 }
 
 /// The item an item predicate or item argument means: the component name in its

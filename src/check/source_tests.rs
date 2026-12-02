@@ -19,7 +19,7 @@ fn map(members: &str, markup: &str) -> String {
     <map title=\"T\">
         <area ref=\"yard\" length={{24}}>
             <lever on:use={{go}}/>
-            <zombie ref=\"boss\" name=\"Boss\" health={{20}}/>
+            <zombie ref=\"boss\" name=\"Boss\" max_health={{20}}/>
             {markup}
         </area>
     </map>

@@ -101,7 +101,7 @@ component drowned_lurkers(count: int = 2) {
     {% if gloom > 0.5 %}
     <spawner trigger="near" radius={6}>
         {% for i in 0..count %}
-            <drowned name="Fen Drowned" health={20}>
+            <drowned name="Fen Drowned" max_health={20}>
                 // Sometimes the drowned carries a trident (each one draws for itself, when
                 // the map is compiled).
                 {% if chance(0.2) %}<trident slot="mainhand"/>{% endif %}

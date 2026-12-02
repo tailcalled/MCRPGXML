@@ -793,7 +793,7 @@ impl<'a> Compiler<'a> {
             }
             load.cmd(cmd::bossbar_set(&id, "color", &colour));
             if let Some(Value::Int(h)) = n
-                .and_then(|n| n.attr("health"))
+                .and_then(|n| n.attr("max_health"))
                 .map(|a| self.initial.value(&a.value))
             {
                 load.cmd(cmd::bossbar_set(&id, "max", &(h.max(1) * 100).to_string()));

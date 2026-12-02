@@ -250,7 +250,7 @@ native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.
                     // `bound`: it can't be dropped (Q puts it back) and is kept on death.
                     bound: bool = false,
                     children: [Lore | Page] = []) -> Item;
-native vanilla entity(name: text? = none, health: int? = none,
+native vanilla entity(name: text? = none, max_health: int? = none,
                       speed: real? = none, scale: real? = none, silent: bool = false,
                       ai: bool = true, invulnerable: bool = false,
                       baby: bool = false, dormant: bool = false,

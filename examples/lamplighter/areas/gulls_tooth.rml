@@ -191,7 +191,7 @@ component drowned_bell() -> Prop {
 // the number of players online. A skeleton, not a wither skeleton: the wither effect on every
 // hit was too much (play-test).
 component murk_warden() {
-    <skeleton ref="boss" name="The Murk Warden" health={120} scale={1.4} dormant
+    <skeleton ref="boss" name="The Murk Warden" max_health={120} scale={1.4} dormant
               bossbar="white" knockback_resistance={0.3}
               effects={[effect("fire_resistance", hidden: true)]}
               on:hurt={hurt} on:death={died}>

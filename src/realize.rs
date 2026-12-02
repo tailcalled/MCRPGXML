@@ -1479,10 +1479,10 @@ fn mob_traits(
         Some(Value::Int(n)) => Some(f64::from(n)),
         _ => None,
     };
-    if let Some(Value::Int(h)) = attr("health")
+    if let Some(Value::Int(h)) = attr("max_health")
         && h > 0
     {
-        e.mob.health = Some(h as f32);
+        e.mob.max_health = Some(h as f32);
     }
     e.mob.scale = real(attr("scale")).filter(|s| *s > 0.0);
     e.mob.knockback_resistance = real(attr("knockback_resistance")).map(|k| k.clamp(0.0, 1.0));

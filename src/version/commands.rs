@@ -837,6 +837,46 @@ pub fn store_health_self() -> &'static str {
     "store result entity @s Health float 1"
 }
 
+/// Changes the executor's maximum health with `set` (`attribute @s minecraft:max_health base
+/// set|reset ...`) and keeps the share of health it had (4 of 8 becomes 8 of 16), in the
+/// objective `obj` with the scratch holders `t` (health before, maximum before, maximum after,
+/// health after). Health in hundredths, maxima (with modifiers: `attribute ... get`) in
+/// tenths, so the product stays within 32 bits (102400 * 10240). A living mob keeps at least a
+/// hundredth; a dying one (no health) isn't written. `bossbar`: its boss bar's maximum follows
+/// (hundredths, as the health poll sets its value).
+pub fn max_health_keeping_share(
+    set: &str,
+    obj: &str,
+    t: [&str; 4],
+    bossbar: Option<&str>,
+) -> Vec<String> {
+    let [hp, old, new, left] = t;
+    let mut out = vec![
+        format!("execute store result score {hp} {obj} run data get entity @s Health 100"),
+        format!("execute store result score {old} {obj} run attribute @s {MAX_HEALTH} get 10"),
+        set.to_string(),
+        format!("execute store result score {new} {obj} run attribute @s {MAX_HEALTH} get 10"),
+        score_op(left, obj, "=", hp, obj),
+        score_op(left, obj, "*=", new, obj),
+        score_op(left, obj, "/=", old, obj),
+        when(
+            &format!("{} {}", matches(hp, obj, "1.."), matches(left, obj, "..0")),
+            &score_set(left, obj, 1),
+        ),
+        format!(
+            "execute {} store result entity @s Health float 0.01 run scoreboard players get {left} {obj}",
+            matches(hp, obj, "1..")
+        ),
+    ];
+    if let Some(id) = bossbar {
+        out.push(format!(
+            "execute {} run attribute @s {MAX_HEALTH} get 100",
+            store_bossbar(id, "max")
+        ));
+    }
+    out
+}
+
 /// The range of the `max_health` attribute [JAR `Attributes.MAX_HEALTH`: 1..1024].
 pub const MAX_HEALTH_RANGE: (i32, i32) = (1, 1024);
 

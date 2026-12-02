@@ -1474,3 +1474,7 @@ From the reactive sinks (docs/SCRIPT.md, "Re-applied values at runtime"), on the
 - `execute store result block <pos> Items[{components:{...}}].count int 1` sets a filtered
   stack's count; `attribute @s <attr> base set|reset`, `effect clear @s <id>` load and run
   [SERVER: the reactive probe].
+- `attribute @s minecraft:max_health get <scale>` gives the value (with modifiers) times the
+  scale as a command result, and `execute store result entity @s Health float 0.01 run ...`
+  sets a mob's health in hundredths: a re-applied `max_health` keeping the share of health
+  left (5 of 20 became 10 of 40) [SERVER: the reactive probe's Sleeper, 2026-12-02].
