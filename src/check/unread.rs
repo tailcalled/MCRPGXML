@@ -5,9 +5,10 @@
 //! or `{% for %}`), a string interpolation, its members (`fn build`, handlers, `let`s, `when`
 //! blocks, state initialisers) or the default of another param. Every such name resolves to
 //! `NameRef::Param(component, name)` in the checker's tables, so this pass only looks there.
-//! Params are never reachable from outside a component (only its public members are), so
-//! nothing else can read them. A param nobody reads is accepted at every use and changes
-//! nothing: a warning at its declaration, so an author doesn't believe it does something.
+//! From outside, compile-time code reads a param through the element
+//! (`NameRef::ElemParam`: `x.height` after `x is lamppost`), which counts too. A param
+//! nobody reads is accepted at every use and changes nothing: a warning at its declaration,
+//! so an author doesn't believe it does something.
 //!
 //! `..rest` is not a param here: a rest that is never spread is already an error
 //! (`check::rest`), and what it forwards is read by the targets.
@@ -25,7 +26,7 @@ impl Checker<'_> {
             .iter()
             .flat_map(|t| t.names.values())
             .filter_map(|r| match r {
-                NameRef::Param(c, p) => Some((c.0, p.as_str())),
+                NameRef::Param(c, p) | NameRef::ElemParam(c, p) => Some((c.0, p.as_str())),
                 _ => None,
             })
             .collect();

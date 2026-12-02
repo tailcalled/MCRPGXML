@@ -2584,3 +2584,71 @@ fn palette_defaults_live_only_in_the_prelude() {
         copies.join("\n")
     );
 }
+
+// ===================== compile-time reads of elements =====================
+
+const READS: &str = r#"
+component lamppost(h: int = 3) -> Prop { <bell/> }
+component row(children: [Prop] = []) {
+    <area>
+        {% for x in children %}
+            {% if x is lamppost && x.h > 1 %}<group>{x}</group>{% endif %}
+            {% if x.tag == "barrel" %}<chest/>{% endif %}
+        {% endfor %}
+    </area>
+}
+"#;
+
+/// `x is lamppost` names a component (not only a record type), narrows `x` in a markup
+/// `{% if %}`, and `x.h` is the param, typed; `x.tag` is text. The param read through the
+/// element counts as a read of it.
+#[test]
+fn markup_reads_an_element_s_params_after_is() {
+    let c = no_errors(&format!(
+        "{READS}component m() {{ <map title=\"m\"><row><lamppost h={{4}}/><barrel/></row></map> }}"
+    ));
+    let w = warnings(&c);
+    assert!(w.iter().all(|w| !w.contains("never reads it")), "{w:?}");
+    // The types are checked: `tag` is text, not an int.
+    one_error(
+        &format!(
+            "{READS}component z(children: [Prop] = []) {{ <area>{{% for x in children %}}<lamppost h={{x.tag}}/>{{% endfor %}}</area> }}"
+        ),
+        &["`text`", "`int`"],
+    );
+    // A component of another kind is never a `Prop`.
+    one_error(
+        &format!(
+            "{READS}component hall() {{ <room/> }}\ncomponent z(children: [Prop] = []) {{ <area>{{% for x in children %}}{{% if x is hall %}}<bell/>{{% endif %}}{{% endfor %}}</area> }}"
+        ),
+        &["so it is never a"],
+    );
+}
+
+/// Another element's params and tag are known when the map is compiled: reading them in
+/// code that runs in the game is an error saying where they can be read.
+#[test]
+fn an_element_s_params_and_tag_are_not_runtime_reads() {
+    one_error(
+        &format!(
+            "{READS}component z(children: [Prop] = []) {{ <record>{{children}}</record>\n    fn f() {{ }}\n    on join {{ for x in children {{ if x is lamppost && x.h > 1 {{ f(); }} }} }}\n}}"
+        ),
+        &[
+            "`.h` reads a param of `<lamppost>`, which is only known when the map is compiled, but a handler runs in the game",
+            "read it in markup, a `build`",
+        ],
+    );
+    one_error(
+        &format!(
+            "{READS}component z(children: [Prop] = []) {{ <record>{{children}}</record>\n    for x in children {{ when x.tag == \"barrel\" {{ }} }}\n}}"
+        ),
+        &[
+            "`.tag` reads an element's tag",
+            "a `when` block runs in the game",
+        ],
+    );
+    // In a build, it is fine.
+    no_errors(&format!(
+        "{READS}component z(children: [Prop] = []) -> Prop {{ <group>{{children}}</group>\n    fn build(box: Box) {{ for x in children {{ if x is lamppost {{ box.set(0, x.h, 0, \"stone\"); }} }} }}\n}}"
+    ));
+}

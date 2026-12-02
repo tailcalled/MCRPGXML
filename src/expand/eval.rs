@@ -156,7 +156,7 @@ impl<'a> Expander<'a> {
 
     /// Keeps markup in the arena, for a [`Value`] to carry (docs/EXPANSION.md, "Element
     /// values").
-    fn keep(&self, ts: &[Rc<Thunk<'a>>]) -> value::Blueprint {
+    pub(super) fn keep(&self, ts: &[Rc<Thunk<'a>>]) -> value::Blueprint {
         let mut arena = self.blueprints.borrow_mut();
         let id = value::BlueprintId(arena.len() as u32);
         arena.push(ts.to_vec());
@@ -261,18 +261,10 @@ impl<'a> Expander<'a> {
             ExprKind::None => Val::V(Value::None),
             ExprKind::Name(_) => self.name(cx, e),
             ExprKind::Id(i) => Val::V(Value::Ref(Target::Id(i.name.clone()))),
-            // What an element is: known to the script compiler, which unrolls loops over
-            // elements (docs/SCRIPT.md, "Records at runtime"), not while expanding.
-            ExprKind::Is(..) => {
-                self.diags.push(
-                    crate::syntax::diag::Diagnostic::error(
-                        e.span,
-                        "`x is T` is only known at runtime, not while the map is expanded",
-                    )
-                    .note("use it in a handler, a function or a `when` value"),
-                );
-                self.unknown(e.span)
-            }
+            // What an element is: an element value or a child a build iterates, now
+            // ([`super::elements`]); at runtime the script compiler decides it for the
+            // elements it unrolls loops over (docs/SCRIPT.md, "Records at runtime").
+            ExprKind::Is(x, t) => self.is_test(cx, e, x, t),
             ExprKind::List(xs) => {
                 let vals: Vec<Val<'a>> = xs.iter().map(|x| self.eval(cx, x)).collect();
                 // Elements, written here or kept (a property, a build's local): one list of
@@ -790,6 +782,7 @@ impl<'a> Expander<'a> {
             NameRef::Native(n) => runtime(Residual::Builtin(n.clone())),
             NameRef::Id(n) => Val::V(Value::Ref(Target::Id(n.clone()))),
             NameRef::Fn(_)
+            | NameRef::ElemParam(..)
             | NameRef::Enum(_)
             | NameRef::Alias(_)
             | NameRef::Inner(..)
@@ -831,6 +824,9 @@ impl<'a> Expander<'a> {
                 );
                 self.unknown(e.span)
             }
+            // Another element's param or tag, when the map is compiled.
+            Some(NameRef::ElemParam(c, name)) => self.elem_read(cx, e, base, Some((c, &name))),
+            Some(NameRef::Native(n)) if n == "Element.tag" => self.elem_read(cx, e, base, None),
             Some(NameRef::Inner(_, name)) => match self.value(cx, base) {
                 Value::Ref(t) => Val::V(Value::Ref(Target::Inner {
                     of: Box::new(t),
@@ -900,6 +896,20 @@ impl<'a> Expander<'a> {
                     }
                     v @ (Value::Ref(_) | Value::Runtime(_)) => {
                         runtime(Residual::Member(Box::new(v.residual()), m.name.clone()))
+                    }
+                    // An element value, or a child a build loops over: its params and tag are
+                    // known now, its state and `let`s only in the game.
+                    Value::Markup(_) | Value::Element(_) => {
+                        let shown = self.src(e.span);
+                        self.diags.push(
+                            crate::syntax::diag::Diagnostic::error(
+                                e.span,
+                                format!("`{shown}` is known only in the game, but this code runs when the map is compiled"),
+                            )
+                            .note("when compiled, another element's params and `tag` can be read (`x.height`, `x.tag`), and `x is T` tested")
+                            .note("read its state and `let`s in runtime code (a handler, a `when` block)"),
+                        );
+                        self.unknown(e.span)
                     }
                     _ => self.unknown(e.span),
                 }

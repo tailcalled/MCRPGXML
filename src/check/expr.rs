@@ -57,6 +57,9 @@ pub(super) struct Scope {
     /// Checking a component's markup (its attributes and `{value}`s), where an element value is
     /// placed with the element it is given to, so it may carry an `#id`.
     pub in_markup: bool,
+    /// Code that runs in the game (a handler, a `when` block, a `let` member, a test), named
+    /// for errors: `x.param` and `x.tag` are known only when the map is compiled.
+    pub runtime: Option<&'static str>,
 }
 
 impl Scope {
@@ -73,6 +76,7 @@ impl Scope {
             in_static: None,
             body: None,
             in_markup: false,
+            runtime: None,
         }
     }
 
@@ -103,12 +107,12 @@ impl Scope {
     }
 
     /// A region where `names` are present and each of `types` has its type (`s is step`).
-    fn push_narrow_typed(&mut self, names: Vec<String>, types: Vec<(String, Ty)>) {
+    pub(super) fn push_narrow_typed(&mut self, names: Vec<String>, types: Vec<(String, Ty)>) {
         self.narrow.push(names.into_iter().collect());
         self.types.push(types.into_iter().collect());
     }
 
-    fn pop_narrow(&mut self) {
+    pub(super) fn pop_narrow(&mut self) {
         self.narrow.pop();
         self.types.pop();
     }
@@ -404,6 +408,7 @@ impl<'a> Checker<'a> {
                                 .unwrap_or_default();
                             let mut fsc = Scope::new(Some(c), file, false);
                             fsc.in_static = static_ctx(m, &format!("static on {}", o.event.name));
+                            fsc.runtime = Some("a handler");
                             fsc.player_none = flow::event_without_player(&o.event.name);
                             fsc.ret = Some(Ty::Unit);
                             for p in &params {
@@ -414,6 +419,7 @@ impl<'a> Checker<'a> {
                         Member::When(w) => {
                             let mut fsc = Scope::new(Some(c), file, false);
                             fsc.in_static = static_ctx(m, "static when");
+                            fsc.runtime = Some("a `when` block");
                             fsc.player_none = Some(flow::WHEN_NO_PLAYER.to_string());
                             fsc.ret = Some(Ty::Unit);
                             fsc.body = Some(super::Body::When(when_no));
@@ -432,6 +438,7 @@ impl<'a> Checker<'a> {
                                 .unwrap_or(Ty::Error);
                             let mut lsc = Scope::new(Some(c), file, false);
                             lsc.in_static = static_ctx(m, &format!("static let {}", l.name.name));
+                            lsc.runtime = Some("a `let` member");
                             lsc.player_none = Some(flow::LET_NO_PLAYER.to_string());
                             self.check_expr(&mut lsc, &l.value, Some(&ty));
                         }
@@ -459,6 +466,7 @@ impl<'a> Checker<'a> {
                                 fsc.player_none = Some(flow::WHEN_NO_PLAYER.to_string());
                                 fsc.ret = Some(Ty::Unit);
                                 fsc.body = Some(super::Body::When(when_no));
+                                fsc.runtime = Some("a `when` block");
                                 when_no += 1;
                                 fsc.define(&fw.var.name, elem.clone(), false);
                                 self.check_when_value(&mut fsc, w);
@@ -473,6 +481,7 @@ impl<'a> Checker<'a> {
             Some(Item::Test(t)) => {
                 let mut sc = Scope::new(Some(c), file, true);
                 sc.ret = Some(Ty::Unit);
+                sc.runtime = Some("a test");
                 self.check_block(&mut sc, &t.body);
             }
             _ => {}
@@ -1013,10 +1022,58 @@ impl<'a> Checker<'a> {
         false
     }
 
+    /// `T` in `x is T` when it names a component that is no type of its own (not a record
+    /// type): `x is lamppost`, `x is lib.lamppost`. Other types resolve as usual.
+    fn component_type(&mut self, t: &ast::Type, file: FileId) -> Option<Ty> {
+        let ast::TypeKind::Named(name) = &t.kind else {
+            return None;
+        };
+        let c = match name.parts.as_slice() {
+            [n] => {
+                let n = n.name.as_str();
+                if self.env.kind_id(n).is_some()
+                    || self.env.opaque.iter().any(|o| o == n)
+                    || self.record_type(file, n).is_some()
+                {
+                    return None;
+                }
+                match self.lookup_decl(file, n, |d| matches!(d, DeclRef::Comp(_))) {
+                    Ok(Some(DeclRef::Comp(c))) => c,
+                    _ => return None,
+                }
+            }
+            [a, n] => {
+                let (target, _) = *self.env.scopes[file.0 as usize].aliases.get(&a.name)?;
+                match self.lookup_own(target, &n.name, |d| matches!(d, DeclRef::Comp(_))) {
+                    Some(DeclRef::Comp(c)) => c,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        if self.env.tests.contains(&c) {
+            return None;
+        }
+        Some(match &self.env.comp(c).kind {
+            Ty::Elem(e) => Ty::Elem(ElemTy {
+                kind: e.kind,
+                comp: Some(c),
+                el: None,
+            }),
+            t => t.clone(),
+        })
+    }
+
     /// `x is T`: `x` an element, `T` a record type or an element kind it may be.
     fn is_expr(&mut self, sc: &mut Scope, x: &'a Expr, t: &'a ast::Type) -> Ty {
         let xt = self.synth_rec(sc, x, None);
-        let tt = self.resolve_type(t, sc.file);
+        let tt = match self.component_type(t, sc.file) {
+            Some(ty) => {
+                self.tab(sc.file).types.insert(t.id, ty.clone());
+                ty
+            }
+            None => self.resolve_type(t, sc.file),
+        };
         if tt.is_lenient() || xt.is_lenient() {
             return Ty::Bool;
         }
@@ -1682,6 +1739,25 @@ impl<'a> Checker<'a> {
         if self.env.comp(c).file == file {
             self.tab(file).prop_reads.entry(c).or_default().insert(p);
         }
+    }
+
+    /// `x.param` or `x.tag` (`what`): known when the map is compiled, so an error in code
+    /// that runs in the game.
+    fn compile_time_read(&mut self, sc: &Scope, m: &Ident, what: &str) {
+        let Some(ctx) = sc.runtime else {
+            return;
+        };
+        self.error(
+            Diagnostic::error(
+                m.span,
+                format!(
+                    "`.{}` reads {what}, which is only known when the map is compiled, but {ctx} runs in the game",
+                    m.name
+                ),
+            )
+            .note("read it in markup, a `build`, a param default or state's initial value, or a function they call")
+            .note("runtime code reads an element's `pub` members (`pub let`, `pub state`, `pub fn`)"),
+        );
     }
 
     fn record(&mut self, file: FileId, node: Option<ast::NodeId>, r: NameRef) {
@@ -2459,6 +2535,15 @@ impl<'a> Checker<'a> {
                             .note("make it public (`pub state`, `pub let x: T = ...;`) or expose a `pub fn`")
                     });
                 }
+                // A param, as written on the element or its default: read when the map is
+                // compiled (docs/EXPANSION.md, "Compile-time reads of elements").
+                if private.is_none()
+                    && let Some(p) = comp.param(name)
+                {
+                    self.record(file, node, NameRef::ElemParam(c, name.to_string()));
+                    self.compile_time_read(sc, m, &format!("a param of `<{}>`", comp.name));
+                    return p.ty.clone();
+                }
             }
             // An element the author named inside this one's markup: `#biscuit.find`.
             if let Some(r) = et.el
@@ -2512,6 +2597,9 @@ impl<'a> Checker<'a> {
             let full = format!("{recv}.{name}");
             if let Some(l) = self.env.native_let(&full) {
                 let t = l.ty.clone();
+                if full == "Element.tag" {
+                    self.compile_time_read(sc, m, "an element's tag");
+                }
                 self.record(file, node, NameRef::Native(full));
                 return t;
             }
@@ -2541,7 +2629,7 @@ impl<'a> Checker<'a> {
             );
             return Ty::Error;
         }
-        if receivers.is_empty() || user_comp.is_some() {
+        if receivers.is_empty() || user_comp.is_some() || matches!(bt, Ty::Union(_)) {
             cands.sort();
             let mut d = Diagnostic::error(m.span, format!("`{shown}` has no member `{name}`"));
             if !cands.is_empty() {

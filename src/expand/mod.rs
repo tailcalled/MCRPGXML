@@ -25,6 +25,7 @@
 //! scripts. Design notes and open questions: `docs/EXPANSION.md`, `docs/LAYOUT.md`.
 
 pub mod bags;
+mod elements;
 mod eval;
 pub mod explain;
 pub mod interp;
@@ -36,6 +37,9 @@ pub mod value;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod element_tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -312,6 +316,21 @@ impl Instance {
             out.extend(c.walk());
         }
         out
+    }
+
+    /// The elements of this component instance's markup param `param` where its markup
+    /// placed them (`{children}`), in tree order: what runtime code and a `build` iterate
+    /// (`for s in children`). Text, and what sits under a reactive `{% if %}`, are left out.
+    pub fn param_elements(&self, param: &str) -> Vec<&Instance> {
+        self.walk()
+            .into_iter()
+            .filter(|c| {
+                c.placed_from
+                    .as_ref()
+                    .is_some_and(|(i, p)| *i == self.path && p == param)
+                    && !matches!(c.kind, Kind::Text(_) | Kind::Switch | Kind::Case { .. })
+            })
+            .collect()
     }
 
     /// The node at `path` below (or at) this one.

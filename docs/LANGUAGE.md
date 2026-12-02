@@ -140,10 +140,12 @@ is fine (one chat command per value), a runtime number is a checker error (too m
 `item_name`, as vanilla items have), not italic. A name a player gives in an anvil
 (`custom_name`, italic) is the game's business; maps never need it.
 
-**`x is T`** tests what an element is: its record type or component (`s is step`), or its kind
-(`x is Item`). Like `x != none`, it narrows: after `if s is step` (and on the right of `&&`)
-`s` is a `step`, so `s.ready` is allowed. In runtime code over elements known when the map is
-compiled (`for s in children`), it is decided then.
+**`x is T`** tests what an element is: its record type or component (`s is step`,
+`x is lamppost`), or its kind (`x is Item`). Like `x != none`, it narrows: after `if s is step`
+(and on the right of `&&`, and inside `{% if x is T %}`) `s` is a `step`, so `s.ready` is
+allowed, and in compile-time code its params (`x.height`, §4 "Looping over children"). In
+runtime code over elements known when the map is compiled (`for s in children`), it is decided
+then.
 
 **String literals adapt to the expected type**: where an enum, block, entity type, sound or
 particle is expected, a string literal is checked as one. Items are the exception: where an
@@ -228,6 +230,18 @@ A component may also state it when its root is a vanilla name that is both a blo
   `for` runs at compile time. An `if` whose condition reads runtime state is **reactive** (§9):
   `{% if #biscuit.started %}<cat .../>{% endif %}` makes the cat appear when the quest starts.
   That replaces a separate `when` attribute.
+- **Looping over children** (late placement stage 2, 2026-12-02): `{% for x in children %}`
+  runs once per element the children hold, with their own `{% if %}`/`{% for %}`/`{% pick %}`
+  decided where they were written (`<a/>{% for i in 0..3 %}<b n={i}/>{% endfor %}` is four
+  elements; a pick is drawn then, and again if `{children}` also places them). `x` is that
+  element, not placed yet: `{x}` places it, and compile-time code reads it: `x.tag` (its
+  component's name, or the vanilla id), `x is lamppost` (a component, a record type or a kind;
+  it narrows `x`), and after that test `x.height`, a param as written or its default.
+  Children under a reactive `{% if %}` can be placed but not looped over. A `build` looping
+  over a param its markup placed (`{children}`) gets the **placed children** instead, with
+  their params as placed; runtime code (`for s in children` in a handler) loops over the placed
+  children too. Params and `tag` are compile-time only: runtime code reads an element's `pub`
+  members (docs/EXPANSION.md, "Compile-time reads of elements").
 - `ref="name"` names an element for this component's script. `id="name"` names it for other components, in this file and files that import it (§7). `#id.name` is the element with `ref="name"` the author wrote inside `#id`'s markup (`#biscuit.find`, §7).
   An element given as a value in markup (`post={<lamppost id="x"/>}`) is the same thing as a
   slot child (`<lamppost slot="post" id="x"/>`) and may have an `id`, but not a `ref` (a `ref` is

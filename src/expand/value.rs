@@ -135,6 +135,35 @@ impl fmt::Debug for Blueprint {
     }
 }
 
+/// One element as compile-time code reads it (docs/EXPANSION.md, "Compile-time reads of
+/// elements"): a child instance a `build` iterates (`for c in children` over what its markup
+/// placed), or a blueprint's prototype (its attributes evaluated, nothing below it expanded).
+/// `x.tag`, `x.param` and `x is T` read it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ElemView {
+    /// The placed instance's path (a prototype's is `proto`).
+    pub path: super::Path,
+    pub kind: super::Kind,
+    /// Its params (declaration order; defaults included), as the instance holds them.
+    pub params: Vec<(String, Value)>,
+}
+
+impl ElemView {
+    /// What `x.tag` gives: the component's name, the vanilla id, the native element's name.
+    pub fn tag(&self) -> String {
+        match &self.kind {
+            super::Kind::Component { name, .. } => name.clone(),
+            super::Kind::Native(n) | super::Kind::Placeholder(n) => n.clone(),
+            super::Kind::Vanilla { id, .. } => id.clone(),
+            _ => String::new(),
+        }
+    }
+
+    pub fn param(&self, name: &str) -> Option<&Value> {
+        self.params.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+    }
+}
+
 /// A compile-time value.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Value {
@@ -181,6 +210,9 @@ pub enum Value {
     /// Elements not expanded yet (an element value, a `children` or slot param): placed where
     /// markup writes `{name}`. Shown by count; the [`Blueprint`] keeps the markup itself.
     Markup(Blueprint),
+    /// A placed child instance read by a `build` (`for c in children`; [`ElemView`]). Only
+    /// in compile-time code: never in the instance tree.
+    Element(Rc<ElemView>),
     /// Depends on runtime state: built per state value by the reactive stage.
     Runtime(Rc<Residual>),
     /// Not computable: a placeholder (not defined yet) or something expansion doesn't run
@@ -334,6 +366,7 @@ impl fmt::Display for Value {
                 let n = b.n;
                 write!(f, "<{n} element{}>", if n == 1 { "" } else { "s" })
             }
+            Value::Element(v) => write!(f, "<{}> at {}", v.tag(), v.path),
             Value::Runtime(r) => write!(f, "{r}"),
             Value::Unknown(t) => write!(f, "{t}"),
         }

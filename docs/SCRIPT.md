@@ -1750,6 +1750,11 @@ expansion marks each node it placed from a markup param, `Instance::placed_from`
 order. A `&&`/`||` whose left side is known (`s is step` for one element) doesn't lower its
 right side, and an `if` known false doesn't compile its branch, so `if s is step { s.begin(); }`
 compiles only for the steps. Any other `for` over a list is still unsupported (a warning).
+The difference with compile time (docs/EXPANSION.md, "Compile-time reads of elements"):
+`{% for x in children %}` in markup loops over the children **as written** (blueprints, not
+placed yet, their templating decided where written), while runtime code and a `build` loop over
+the **placed** instances (`Instance::param_elements`, the same list). Another element's params
+and `tag` are compile-time only (a checker error here); runtime code reads its `pub` members.
 
 ## Quests
 

@@ -938,9 +938,13 @@ impl<'a> Checker<'a> {
                     if let Some(reads) = self.reactive_if_here(sc, cond) {
                         self.entity_if = Some((cond.span, reads));
                     }
+                    // `{% if x is lamppost %}`: `x` is a `lamppost` inside.
+                    let types = self.type_facts(sc.file, cond);
+                    sc.push_narrow_typed(Vec::new(), types);
                     for n in body {
                         self.check_node(sc, n, parent);
                     }
+                    sc.pop_narrow();
                 }
                 for n in i.else_body.iter().flatten() {
                     self.check_node(sc, n, parent);

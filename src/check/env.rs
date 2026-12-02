@@ -339,6 +339,10 @@ impl Env {
                 }
                 v
             }
+            // A union of element types (`Prop | Record`): what every element has.
+            Ty::Union(ts) if ts.iter().all(|t| matches!(t, Ty::Elem(_))) => {
+                vec![self.kinds[0].clone()]
+            }
             Ty::Opaque(i) => vec![self.opaque[*i as usize].clone()],
             Ty::Size => vec!["Size".into()],
             _ => Vec::new(),

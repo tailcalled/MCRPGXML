@@ -80,7 +80,7 @@ pub(super) struct Expander<'a> {
     pub diags: Vec<Diagnostic>,
     /// Random draws of the expression being evaluated (taken by whoever records the value).
     pub picks: Vec<Pick>,
-    count: usize,
+    pub(super) count: usize,
     depth: usize,
     /// Every property's declared default.
     defaults: Props,
@@ -101,6 +101,11 @@ pub(super) struct Expander<'a> {
     /// as long as the expander (the whole compile), so element values survive in plain
     /// [`Value`]s: properties, attributes, build locals, lists, function results.
     pub(super) blueprints: std::cell::RefCell<Vec<Vec<Rc<Thunk<'a>>>>>,
+    /// Expanding a blueprint's prototype ([`super::elements`]): an element's attributes and a
+    /// component's params only, nothing below them.
+    pub(super) shallow: bool,
+    /// Each blueprint's prototype once read (`x.height`, `x.tag`, `x is T`), by blueprint id.
+    pub(super) protos: BTreeMap<u32, Rc<super::value::ElemView>>,
 }
 
 impl<'a> Expander<'a> {
@@ -121,6 +126,8 @@ impl<'a> Expander<'a> {
             in_build: false,
             static_inits: BTreeMap::new(),
             blueprints: Default::default(),
+            shallow: false,
+            protos: BTreeMap::new(),
         };
         ex.defaults = ex.property_defaults();
         ex
@@ -138,7 +145,7 @@ impl<'a> Expander<'a> {
 
     /// The context of one expression written in `env`'s markup: property names read the
     /// enclosing component instance's properties (`env.frame.props`).
-    fn cx<'c>(&self, env: &'c Env<'a>) -> Cx<'c, 'a> {
+    pub(super) fn cx<'c>(&self, env: &'c Env<'a>) -> Cx<'c, 'a> {
         Cx {
             env,
             props: &env.frame.props,
@@ -455,51 +462,9 @@ impl<'a> Expander<'a> {
         sibs: &mut Siblings,
         out: &mut Vec<Instance>,
     ) {
-        let cx = self.cx(env);
-        let iter = self.value(&cx, &f.iter);
-        self.take_picks();
-        let is_range = matches!(iter, Value::Range { .. });
-        let items: Vec<Value> = match iter {
-            Value::Range { lo, hi, inclusive } => {
-                let hi = if inclusive {
-                    i64::from(hi) + 1
-                } else {
-                    i64::from(hi)
-                };
-                let n = (hi - i64::from(lo)).max(0) as usize;
-                if n > MAX_LOOP {
-                    self.error(
-                        f.iter.span,
-                        format!(
-                            "this `{{% for %}}` would run {n} times; at most {MAX_LOOP} are allowed"
-                        ),
-                    );
-                    return;
-                }
-                (0..n).map(|i| Value::Int(lo + i as i32)).collect()
-            }
-            Value::List(xs) => xs,
-            Value::Runtime(r) => {
-                self.diags.push(
-                    Diagnostic::error(f.iter.span, "`{% for %}` runs at compile time, but this range depends on runtime state")
-                        .note(format!("it reads {}", reads_text(&r)))
-                        .note("make the count a param or a random range (`0..3~5`); to show or hide content at runtime, use `{% if %}`"),
-                );
-                return;
-            }
-            // A placeholder: nothing is known to loop over.
-            _ => return,
-        };
-        if items.len() > MAX_LOOP {
-            self.error(
-                f.iter.span,
-                format!(
-                    "this `{{% for %}}` would run {} times; at most {MAX_LOOP} are allowed",
-                    items.len()
-                ),
-            );
+        let Some((items, is_range)) = self.loop_items(f, env) else {
             return;
-        }
+        };
         // Each iteration is a path level of its own (`i=3`; `i#2=3` for the second loop over
         // `i` among the same siblings), so adding iterations or siblings after the loop never
         // renames what an iteration holds.
@@ -522,6 +487,70 @@ impl<'a> Expander<'a> {
                 self.node(n, &env2, &ipath, props, &mut isibs, out);
             }
         }
+    }
+
+    /// What a `{% for %}` runs over, and whether it is a range: the values of a range or a
+    /// list, or one blueprint per element of markup (`{% for x in children %}`; the templating
+    /// in it decided now, [`Expander::elements`]). `None` after an error, or for a placeholder.
+    pub(super) fn loop_items(
+        &mut self,
+        f: &'a ast::ForNode,
+        env: &Env<'a>,
+    ) -> Option<(Vec<Value>, bool)> {
+        let cx = self.cx(env);
+        let v = self.eval(&cx, &f.iter);
+        self.take_picks();
+        if let Some(ts) = self.markup_of(&v) {
+            let els = self.elements(&ts);
+            let items = els
+                .iter()
+                .map(|t| Value::Markup(self.keep(std::slice::from_ref(t))));
+            return Some((items.collect(), false));
+        }
+        let iter = self.val_to_value(&v);
+        let is_range = matches!(iter, Value::Range { .. });
+        let items: Vec<Value> = match iter {
+            Value::Range { lo, hi, inclusive } => {
+                let hi = if inclusive {
+                    i64::from(hi) + 1
+                } else {
+                    i64::from(hi)
+                };
+                let n = (hi - i64::from(lo)).max(0) as usize;
+                if n > MAX_LOOP {
+                    self.error(
+                        f.iter.span,
+                        format!(
+                            "this `{{% for %}}` would run {n} times; at most {MAX_LOOP} are allowed"
+                        ),
+                    );
+                    return None;
+                }
+                (0..n).map(|i| Value::Int(lo + i as i32)).collect()
+            }
+            Value::List(xs) => xs,
+            Value::Runtime(r) => {
+                self.diags.push(
+                    Diagnostic::error(f.iter.span, "`{% for %}` runs at compile time, but this range depends on runtime state")
+                        .note(format!("it reads {}", reads_text(&r)))
+                        .note("make the count a param or a random range (`0..3~5`); to show or hide content at runtime, use `{% if %}`"),
+                );
+                return None;
+            }
+            // A placeholder: nothing is known to loop over.
+            _ => return None,
+        };
+        if items.len() > MAX_LOOP {
+            self.error(
+                f.iter.span,
+                format!(
+                    "this `{{% for %}}` would run {} times; at most {MAX_LOOP} are allowed",
+                    items.len()
+                ),
+            );
+            return None;
+        }
+        Some((items, is_range))
     }
 
     /// `{% pick %}`: one branch, chosen by weight, keyed by the pick's path. The pick is a path
@@ -641,7 +670,7 @@ impl<'a> Expander<'a> {
 
     // ===================== elements =====================
 
-    fn element(
+    pub(super) fn element(
         &mut self,
         el: &'a ast::Element,
         env: &Env<'a>,
@@ -952,8 +981,10 @@ impl<'a> Expander<'a> {
                 };
                 let mut kids = Vec::new();
                 let mut csibs = Siblings::default();
-                for n in &el.children {
-                    self.node(n, env, &path, &here, &mut csibs, &mut kids);
+                if !self.shallow {
+                    for n in &el.children {
+                        self.node(n, env, &path, &here, &mut csibs, &mut kids);
+                    }
                 }
                 join_text(&mut kids);
                 let mut inst = self.leaf(path, kind, &el.name.text(), el.name.span, env, &here);
@@ -1230,7 +1261,7 @@ impl<'a> Expander<'a> {
             if let Some(s) = g.src {
                 srcs.push((p.name.clone(), s));
             }
-            let show = !(p.name == "children" && g.from == Provenance::Default);
+            let show = self.shallow || !(p.name == "children" && g.from == Provenance::Default);
             if show {
                 param_attrs.push(Attr {
                     name: p.name.clone(),
@@ -1257,6 +1288,9 @@ impl<'a> Expander<'a> {
         }
         param_attrs.append(&mut attrs);
         inst.attrs = param_attrs;
+        if self.shallow {
+            return inst;
+        }
 
         // The instance's scope: its params, and its properties as they are where it was
         // placed (what property names in its markup and state initialisers read).
