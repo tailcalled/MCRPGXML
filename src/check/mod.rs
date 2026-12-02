@@ -435,8 +435,11 @@ pub(crate) struct Checker<'a> {
     tables: Vec<FileTables>,
     diags: Vec<Diagnostic>,
     placeholders: BTreeMap<String, Placeholder>,
-    /// Every `#id`: where it is declared (first declaration wins; later ones are errors).
+    /// Every `#id`: where it is declared first.
     ids: BTreeMap<String, (ElementRef, Span)>,
+    /// Later declarations of an `#id` (an error unless each is in a different branch of an
+    /// `{% if %}`/`{% pick %}`; checked with placements, `events.rs`).
+    dup_ids: Vec<(String, ElementRef, Span)>,
     /// Every element in markup, by reference (filled while resolving markup).
     elements: BTreeMap<ElementRef, &'a ast::Element>,
     /// `on:x={f}` bindings, checked once every `emit` is known.
@@ -478,6 +481,7 @@ impl<'a> Checker<'a> {
             diags: Vec::new(),
             placeholders: BTreeMap::new(),
             ids: BTreeMap::new(),
+            dup_ids: Vec::new(),
             elements: BTreeMap::new(),
             pending_handlers: Vec::new(),
             pending_events: Vec::new(),

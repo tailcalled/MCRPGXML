@@ -48,8 +48,6 @@ it came from. Remove items when they're done (the commit message says so).
   defines (a loot table per name) or a vanilla table id.
 
 ## Checker + script compiler
-- **Placement count: a component written in both branches of an `{% if %}`** counts as two
-  placements; align it with params' busiest-branch rule (decided, user 2026-12-01).
 - Compile-time inspection of a child element (its tag, its placement attributes) so a library
   can check its children itself: the `share` rule for std's `<reward>` is still the checker's
   (CHECKER.md, "`share` is required").

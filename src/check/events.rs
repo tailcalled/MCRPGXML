@@ -440,19 +440,19 @@ impl<'a> Checker<'a> {
         let mut reported: BTreeSet<CompId> = BTreeSet::new();
         let mut cycles: BTreeSet<CompId> = BTreeSet::new();
         let mut cache = ParamCounts::new();
+        let mut memo: BTreeMap<CompId, Tally> = BTreeMap::new();
+        self.check_duplicate_ids(&mut cache);
         self.check_local_ids(&mut cache);
         for r in roots {
-            let mut sites: BTreeMap<CompId, Vec<(Span, bool)>> = BTreeMap::new();
             let mut stack = vec![r];
-            self.walk_placements(r, false, &mut stack, &mut sites, &mut cycles, &mut cache);
-            self.check_world_ids(r, &sites);
-            for (c, s) in sites.clone() {
-                let comp = self.env.comp(c);
-                if comp.ids.is_empty() || reported.contains(&c) {
+            let world = self.tally(r, &mut stack, &mut memo, &mut cycles, &mut cache);
+            self.check_world_ids(r, &world);
+            for (what, count) in &world.0 {
+                let Placed::Comp(c) = *what else {
                     continue;
-                }
-                let many = s.len() > 1 || s.iter().any(|(_, m)| *m);
-                if !many {
+                };
+                let comp = self.env.comp(c);
+                if comp.ids.is_empty() || count.n < 2 || reported.contains(&c) {
                     continue;
                 }
                 reported.insert(c);
@@ -464,10 +464,12 @@ impl<'a> Checker<'a> {
                         "`id=\"{id}\"` is inside component `{name}`, which is placed more than once"
                     ),
                 );
-                for (span, in_loop) in s.iter().take(2) {
+                for site in count.sites.iter().take(2) {
+                    let many = site.local_many
+                        || (site.owner != r && world.count(Placed::Comp(site.owner)) > 1);
                     d = d.label(
-                        *span,
-                        if *in_loop {
+                        site.span,
+                        if many {
                             format!("`<{name}>` placed in a loop here")
                         } else {
                             format!("`<{name}>` placed here")
@@ -476,7 +478,7 @@ impl<'a> Checker<'a> {
                 }
                 self.error(d.note("`#id`s are global, so each names one element; set the id where the component is placed instead (`<x id=\"...\"/>`)"));
             }
-            self.check_one_spawn(r, &sites, &mut cache);
+            self.check_one_spawn(r, &world);
         }
         for c in self.user_comps() {
             for (el, _) in self.native_tags(c, "turn", &mut cache) {
@@ -486,53 +488,26 @@ impl<'a> Checker<'a> {
     }
 
     /// A world has at most one `<spawn/>` (the players' start): counting every placement of
-    /// the components that hold one.
-    fn check_one_spawn(
-        &mut self,
-        root: CompId,
-        sites: &BTreeMap<CompId, Vec<(Span, bool)>>,
-        cache: &mut ParamCounts,
-    ) {
-        let mut found: Vec<(Span, String)> = Vec::new();
-        let world: Vec<CompId> = std::iter::once(root)
-            .chain(sites.keys().copied().filter(|c| *c != root))
-            .collect();
-        for c in world {
-            let placed = if c == root {
-                vec![]
-            } else {
-                sites.get(&c).cloned().unwrap_or_default()
-            };
-            let name = self.env.comp(c).name.clone();
-            for (el, in_loop) in self.native_tags(c, "spawn", cache) {
-                let many = in_loop || placed.len() > 1 || placed.iter().any(|p| p.1);
-                let how = if in_loop {
-                    "in a loop".to_string()
-                } else if many {
-                    format!("in `<{name}>`, which is placed more than once")
-                } else {
-                    String::new()
-                };
-                found.push((el.name.span, how.clone()));
-                if many {
-                    found.push((el.name.span, how));
-                }
-            }
-        }
-        if found.len() <= 1 {
+    /// the components that hold one, the busiest branch of an `{% if %}` or `{% pick %}`.
+    fn check_one_spawn(&mut self, root: CompId, world: &Tally) {
+        let Some(count) = world.0.get(&Placed::Spawn).filter(|c| c.n > 1) else {
             return;
-        }
+        };
+        let primary = count.sites.get(1).unwrap_or(&count.sites[0]).span;
         let mut d = Diagnostic::error(
-            found[1].0,
+            primary,
             "a map has one player spawn, but there is more than one `<spawn/>` here",
         );
-        for (span, how) in found.iter().take(3) {
-            let label = if how.is_empty() {
-                "a `<spawn/>`".to_string()
+        for site in &count.sites {
+            let name = self.env.comp(site.owner).name.clone();
+            let label = if site.local_many {
+                "a `<spawn/>` in a loop".to_string()
+            } else if site.owner != root && world.count(Placed::Comp(site.owner)) > 1 {
+                format!("a `<spawn/>` in `<{name}>`, which is placed more than once")
             } else {
-                format!("a `<spawn/>` {how}")
+                "a `<spawn/>`".to_string()
             };
-            d = d.label(*span, label);
+            d = d.label(site.span, label);
         }
         self.error(d.note(
             "keep one `<spawn/>` where the players should start (without one, they start at the beginning of the road)",
@@ -570,13 +545,13 @@ impl<'a> Checker<'a> {
         let file = self.env.comp(c).file;
         self.markup_seen(c, false, cache)
             .into_iter()
-            .filter(|(el, _)| {
+            .filter(|s| {
                 matches!(
-                    self.tables[file.0 as usize].elements.get(&el.id),
+                    self.tables[file.0 as usize].elements.get(&s.el.id),
                     Some(ElementInfo { target: TagTarget::Native(d), .. }) if self.env.comp(*d).name == name
                 )
             })
-            .map(|(el, many)| (el, many.is_some()))
+            .map(|s| (s.el, s.why.is_some()))
             .collect()
     }
 
@@ -585,9 +560,12 @@ impl<'a> Checker<'a> {
     /// a test's own markup and script, that is an error. A component placed in a test may use ids
     /// the test's world doesn't place (Emberwick's gate watches the main quest): a warning, since
     /// the simulator can't run that code but the test may never reach it.
-    fn check_world_ids(&mut self, root: CompId, sites: &BTreeMap<CompId, Vec<(Span, bool)>>) {
+    fn check_world_ids(&mut self, root: CompId, placed: &Tally) {
         let world: Vec<CompId> = std::iter::once(root)
-            .chain(sites.keys().copied().filter(|c| *c != root))
+            .chain(placed.0.keys().filter_map(|p| match p {
+                Placed::Comp(c) if *c != root => Some(*c),
+                _ => None,
+            }))
             .collect();
         let declared: BTreeSet<String> = world
             .iter()
@@ -629,8 +607,9 @@ impl<'a> Checker<'a> {
                     if is_test {
                         d.severity = crate::syntax::diag::Severity::Warning;
                     }
-                    if let Some((span, _)) = sites.get(&c).and_then(|s| s.first()) {
-                        d = d.label(*span, format!("`<{user}>` placed here"));
+                    if let Some(site) = placed.0.get(&Placed::Comp(c)).and_then(|n| n.sites.first())
+                    {
+                        d = d.label(site.span, format!("`<{user}>` placed here"));
                     }
                     d
                 };
@@ -643,52 +622,137 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Records where `c`'s markup places components (`sites`), and walks into each. Element
-    /// values given to attributes count like children (`post={<lamppost/>}` places a
-    /// lamppost wherever the param is placed), and so does how often the receiving component
-    /// places that param.
-    fn walk_placements(
+    /// What one placement of `c` places, transitively (memoized in `memo`). Element values
+    /// given to attributes count like children (`post={<lamppost/>}` places a lamppost
+    /// wherever the param is placed), and so does how often the receiving component places
+    /// that param; an `{% if %}` or `{% pick %}` counts its busiest branch. `stack`: the
+    /// components being walked, to report one placing itself.
+    fn tally(
         &mut self,
         c: CompId,
-        many: bool,
         stack: &mut Vec<CompId>,
-        sites: &mut BTreeMap<CompId, Vec<(Span, bool)>>,
+        memo: &mut BTreeMap<CompId, Tally>,
         cycles: &mut BTreeSet<CompId>,
         cache: &mut ParamCounts,
-    ) {
+    ) -> Tally {
+        if let Some(t) = memo.get(&c) {
+            return t.clone();
+        }
         let file = self.env.comp(c).file;
-        let seen = self.markup_seen(c, many, cache);
-        for s in seen {
-            let (el, m) = s;
-            let m = m.is_some();
-            let Some(ElementInfo {
-                target: TagTarget::Component(d),
-                ..
-            }) = self.tables[file.0 as usize].elements.get(&el.id).cloned()
-            else {
+        let seen = self.markup_seen(c, false, cache);
+        let mut items: Vec<(&Branches, Tally)> = Vec::new();
+        for s in &seen {
+            let site = Site {
+                span: s.el.name.span,
+                local_many: s.why.is_some(),
+                owner: c,
+            };
+            let times = if s.why.is_some() { 2 } else { 1 };
+            let mut t = Tally::default();
+            match self.tables[file.0 as usize].elements.get(&s.el.id).cloned() {
+                Some(ElementInfo {
+                    target: TagTarget::Component(d),
+                    ..
+                }) => {
+                    if stack.contains(&d) {
+                        if cycles.insert(d) {
+                            let name = self.env.comp(d).name.clone();
+                            self.error(
+                                Diagnostic::error(
+                                    s.el.name.span,
+                                    format!("`<{name}>` places itself (through its own markup)"),
+                                )
+                                .note(
+                                    "a component can't contain itself: expansion would never end",
+                                ),
+                            );
+                        }
+                        continue;
+                    }
+                    let mut one = Tally::one(Placed::Comp(d), site);
+                    stack.push(d);
+                    let inner = self.tally(d, stack, memo, cycles, cache);
+                    stack.pop();
+                    one.add(&inner, 1);
+                    t.add(&one, times);
+                }
+                Some(ElementInfo {
+                    target: TagTarget::Native(n),
+                    ..
+                }) if self.env.comp(n).name == "spawn" => {
+                    t.add(&Tally::one(Placed::Spawn, site), times);
+                }
+                _ => continue,
+            }
+            items.push((&s.path, t));
+        }
+        let t = Tally::fold(&items, 0);
+        memo.insert(c, t.clone());
+        t
+    }
+
+    /// An `#id` declared twice is an error, unless the two are the same tag in different
+    /// branches of one `{% if %}` or `{% pick %}` (only one of them is placed: the busiest-branch
+    /// rule). One in a loop is then reported by [`Self::check_local_ids`].
+    fn check_duplicate_ids(&mut self, cache: &mut ParamCounts) {
+        let dups = std::mem::take(&mut self.dup_ids);
+        let mut paths: BTreeMap<CompId, BTreeMap<ElementRef, Branches>> = BTreeMap::new();
+        for (k, (id, r, span)) in dups.iter().enumerate() {
+            let Some(&(first, first_span)) = self.ids.get(id) else {
                 continue;
             };
-            if stack.contains(&d) {
-                if cycles.insert(d) {
-                    let name = self.env.comp(d).name.clone();
-                    self.error(
-                        Diagnostic::error(
-                            el.name.span,
-                            format!("`<{name}>` places itself (through its own markup)"),
-                        )
-                        .note("a component can't contain itself: expansion would never end"),
-                    );
+            let earlier = std::iter::once((first, first_span)).chain(
+                dups[..k]
+                    .iter()
+                    .filter(|(i, _, _)| i == id)
+                    .map(|(_, r, s)| (*r, *s)),
+            );
+            let mut clash = None;
+            for (e, e_span) in earlier {
+                let info = |r: ElementRef| self.tables[r.file.0 as usize].elements.get(&r.node);
+                let (Some(a), Some(b)) = (info(e).cloned(), info(*r).cloned()) else {
+                    clash = Some((e_span, false));
+                    break;
+                };
+                let apart = a.owner == b.owner && {
+                    let owner = a.owner;
+                    if let std::collections::btree_map::Entry::Vacant(v) = paths.entry(owner) {
+                        let file = self.env.comp(owner).file;
+                        v.insert(
+                            self.markup_seen(owner, false, cache)
+                                .into_iter()
+                                .map(|s| {
+                                    (
+                                        ElementRef {
+                                            file,
+                                            node: s.el.id,
+                                        },
+                                        s.path,
+                                    )
+                                })
+                                .collect(),
+                        );
+                    }
+                    let p = &paths[&owner];
+                    matches!((p.get(&e), p.get(r)), (Some(x), Some(y)) if exclusive(x, y))
+                };
+                if !apart || a.target != b.target {
+                    clash = Some((e_span, apart));
+                    break;
                 }
+            }
+            let Some((prev, apart)) = clash else {
                 continue;
+            };
+            let mut d = Diagnostic::error(*span, format!("duplicate id `#{id}`"))
+                .label(prev, "first declared here")
+                .note("`#id` names are global: each must be unique in the whole map");
+            if apart {
+                d = d.note(
+                    "in different branches of an `{% if %}`, an id may be set on the same tag only",
+                );
             }
-            let entry = sites.entry(d).or_default();
-            entry.push((el.name.span, m));
-            // Two placements are enough to know; don't walk further copies.
-            if entry.len() <= 2 {
-                stack.push(d);
-                self.walk_placements(d, m, stack, sites, cycles, cache);
-                stack.pop();
-            }
+            self.error(d);
         }
     }
 
@@ -699,8 +763,13 @@ impl<'a> Checker<'a> {
     fn check_local_ids(&mut self, cache: &mut ParamCounts) {
         for c in self.user_comps() {
             let file = self.env.comp(c).file;
+            // One report per id (both branches of an `{% if %}` in a loop set it twice).
+            let mut reported: BTreeSet<String> = BTreeSet::new();
             for s in self.markup_seen(c, false, cache) {
-                let (el, Some(why)) = s else {
+                let Seen {
+                    el, why: Some(why), ..
+                } = s
+                else {
                     continue;
                 };
                 for a in &el.attrs {
@@ -709,6 +778,9 @@ impl<'a> Checker<'a> {
                     else {
                         continue;
                     };
+                    if !reported.insert(id.clone()) {
+                        continue;
+                    }
                     let mut d = Diagnostic::error(
                         a.span,
                         format!("`id=\"{id}\"` is on an element that is placed more than once"),
@@ -744,10 +816,10 @@ impl<'a> Checker<'a> {
         let tab = &self.tables[file.0 as usize];
         let outer = many.then_some(Why::Outer);
         // (what, why it repeats, the component whose params the children of the enclosing
-        // element fill).
-        let mut todo: Vec<(Work<'a>, Option<Why>, Option<CompId>)> =
-            vec![(Work::Node(root), outer, None)];
-        while let Some((w, why, slots)) = todo.pop() {
+        // element fill, the branches it is in).
+        let mut todo: Vec<(Work<'a>, Option<Why>, Option<CompId>, Branches)> =
+            vec![(Work::Node(root), outer, None, Vec::new())];
+        while let Some((w, why, slots, path)) = todo.pop() {
             match w {
                 Work::Elem(el) => {
                     let slot = tab
@@ -760,13 +832,18 @@ impl<'a> Checker<'a> {
                         (self.param_count(d, slot, cache) > 1)
                             .then(|| Why::Param(d, slot.to_string()))
                     });
-                    out.push((el, why.clone()));
+                    out.push(Seen {
+                        el,
+                        why: why.clone(),
+                        path: path.clone(),
+                    });
                     let target = tab.elements.get(&el.id).map(|i| &i.target);
                     let comp = match target {
                         Some(TagTarget::Component(d)) => Some(*d),
                         _ => None,
                     };
-                    let mut more: Vec<(Work<'a>, Option<Why>, Option<CompId>)> = Vec::new();
+                    let mut more: Vec<(Work<'a>, Option<Why>, Option<CompId>, Branches)> =
+                        Vec::new();
                     for a in &el.attrs {
                         let ast::AttrValue::Expr(e) = &a.value else {
                             continue;
@@ -787,18 +864,18 @@ impl<'a> Checker<'a> {
                         super::markup::element_values(e, &mut vals);
                         more.extend(
                             vals.into_iter()
-                                .map(|v| (Work::Elem(v), vwhy.clone(), None)),
+                                .map(|v| (Work::Elem(v), vwhy.clone(), None, path.clone())),
                         );
                     }
                     // Children fill a component's params; a group passes its parent's slot
                     // on (already in `why`); other natives place their children once.
                     for ch in &el.children {
-                        more.push((Work::Node(ch), why.clone(), comp));
+                        more.push((Work::Node(ch), why.clone(), comp, path.clone()));
                     }
                     todo.extend(more.into_iter().rev());
                 }
                 Work::Node(n) => match n {
-                    Node::Element(el) => todo.push((Work::Elem(el), why, slots)),
+                    Node::Element(el) => todo.push((Work::Elem(el), why, slots, path)),
                     Node::Expr(e) => {
                         let why = why.or_else(|| {
                             let d = slots?;
@@ -810,7 +887,7 @@ impl<'a> Checker<'a> {
                         todo.extend(
                             vals.into_iter()
                                 .rev()
-                                .map(|v| (Work::Elem(v), why.clone(), None)),
+                                .map(|v| (Work::Elem(v), why.clone(), None, path.clone())),
                         );
                     }
                     Node::For(f) => {
@@ -819,28 +896,36 @@ impl<'a> Checker<'a> {
                             f.body
                                 .iter()
                                 .rev()
-                                .map(|ch| (Work::Node(ch), w.clone(), slots)),
+                                .map(|ch| (Work::Node(ch), w.clone(), slots, path.clone())),
                         );
                     }
+                    // Each branch extends the path with (this node, its index), so placements
+                    // in different branches of one node are known to exclude each other.
                     Node::If(i) => {
-                        let mut more: Vec<&'a Node> = Vec::new();
-                        for (_, b) in &i.branches {
-                            more.extend(b);
+                        let mut more: Vec<(&'a Node, usize)> = Vec::new();
+                        for (k, (_, b)) in i.branches.iter().enumerate() {
+                            more.extend(b.iter().map(|ch| (ch, k)));
                         }
-                        more.extend(i.else_body.iter().flatten());
-                        todo.extend(
-                            more.into_iter()
-                                .rev()
-                                .map(|ch| (Work::Node(ch), why.clone(), slots)),
-                        );
+                        let k = i.branches.len();
+                        more.extend(i.else_body.iter().flatten().map(|ch| (ch, k)));
+                        todo.extend(more.into_iter().rev().map(|(ch, k)| {
+                            let mut p = path.clone();
+                            p.push((i.id, k));
+                            (Work::Node(ch), why.clone(), slots, p)
+                        }));
                     }
-                    Node::Pick(p) => {
-                        let more: Vec<&'a Node> = p.branches.iter().flat_map(|b| &b.body).collect();
-                        todo.extend(
-                            more.into_iter()
-                                .rev()
-                                .map(|ch| (Work::Node(ch), why.clone(), slots)),
-                        );
+                    Node::Pick(pk) => {
+                        let more: Vec<(&'a Node, usize)> = pk
+                            .branches
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(k, b)| b.body.iter().map(move |ch| (ch, k)))
+                            .collect();
+                        todo.extend(more.into_iter().rev().map(|(ch, k)| {
+                            let mut p = path.clone();
+                            p.push((pk.id, k));
+                            (Work::Node(ch), why.clone(), slots, p)
+                        }));
                     }
                     Node::Text(_) => {}
                 },
@@ -1032,8 +1117,130 @@ enum Why {
 }
 
 /// One element a component's markup places ([`Checker::markup_seen`]): an element of the
-/// markup or an element value, and why it may be placed more than once.
-type Seen<'a> = (&'a ast::Element, Option<Why>);
+/// markup or an element value, why it may be placed more than once, and the branches of
+/// `{% if %}`s and `{% pick %}`s it is in.
+struct Seen<'a> {
+    el: &'a ast::Element,
+    why: Option<Why>,
+    path: Branches,
+}
+
+/// Where an element sits among the `{% if %}`s and `{% pick %}`s of its component's markup,
+/// outermost first: (the `if`/`pick` node, the index of the branch; `else` is last).
+type Branches = Vec<(NodeId, usize)>;
+
+/// Whether two elements of one markup are in different branches of one `{% if %}` or
+/// `{% pick %}`, so at most one of them is placed.
+fn exclusive(a: &Branches, b: &Branches) -> bool {
+    a.iter()
+        .zip(b)
+        .find(|(x, y)| x != y)
+        .is_some_and(|(x, y)| x.0 == y.0)
+}
+
+/// What one placement of a component places, transitively ([`Checker::tally`]): how often
+/// each component and `<spawn/>`, saturating at 2, with the first few places it is written.
+/// Sequences add; the branches of an `{% if %}` or `{% pick %}` count their busiest.
+#[derive(Clone, Default)]
+struct Tally(BTreeMap<Placed, Count>);
+
+/// [`Tally::fold`]'s items of one `{% if %}`/`{% pick %}`, by branch.
+type BranchItems<'p> = BTreeMap<usize, Vec<(&'p Branches, Tally)>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Placed {
+    Comp(CompId),
+    Spawn,
+}
+
+#[derive(Clone)]
+struct Count {
+    n: usize,
+    /// Distinct places it is written (at most [`SITES`]), for labels.
+    sites: Vec<Site>,
+}
+
+/// Where a component or `<spawn/>` is written: its tag, whether its own markup may place it
+/// more than once (a loop, a param used twice), and the component whose markup that is.
+#[derive(Clone, Copy, PartialEq)]
+struct Site {
+    span: Span,
+    local_many: bool,
+    owner: CompId,
+}
+
+const SITES: usize = 3;
+
+impl Tally {
+    fn one(what: Placed, site: Site) -> Tally {
+        Tally(BTreeMap::from([(
+            what,
+            Count {
+                n: 1,
+                sites: vec![site],
+            },
+        )]))
+    }
+
+    fn count(&self, what: Placed) -> usize {
+        self.0.get(&what).map_or(0, |c| c.n)
+    }
+
+    /// `self` followed by `times` copies of `other`.
+    fn add(&mut self, other: &Tally, times: usize) {
+        for (k, c) in &other.0 {
+            let e = self.0.entry(*k).or_insert(Count {
+                n: 0,
+                sites: Vec::new(),
+            });
+            e.n = sat(e.n + times * c.n);
+            for s in &c.sites {
+                if e.sites.len() < SITES && !e.sites.contains(s) {
+                    e.sites.push(*s);
+                }
+            }
+        }
+    }
+
+    /// Either `self` or `other` (the busiest of two branches), per entry.
+    fn max(&mut self, other: Tally) {
+        for (k, c) in other.0 {
+            match self.0.get(&k) {
+                Some(mine) if mine.n >= c.n => {}
+                _ => {
+                    self.0.insert(k, c);
+                }
+            }
+        }
+    }
+
+    /// Combines what each element places (`items`, each with its branches) at depth `depth`:
+    /// the ones outside any further branch add up, and each `{% if %}`/`{% pick %}` adds its
+    /// busiest branch.
+    fn fold(items: &[(&Branches, Tally)], depth: usize) -> Tally {
+        let mut out = Tally::default();
+        let mut groups: BTreeMap<NodeId, BranchItems<'_>> = BTreeMap::new();
+        for (path, t) in items {
+            match path.get(depth) {
+                None => out.add(t, 1),
+                Some((node, k)) => groups
+                    .entry(*node)
+                    .or_default()
+                    .entry(*k)
+                    .or_default()
+                    .push((*path, t.clone())),
+            }
+        }
+        for branches in groups.into_values() {
+            let mut busiest = Tally::default();
+            for b in branches.into_values() {
+                busiest.max(Tally::fold(&b, depth + 1));
+            }
+            out.add(&busiest, 1);
+        }
+        out
+    }
+}
 
 enum Work<'a> {
     Node(&'a Node),

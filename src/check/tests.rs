@@ -2434,6 +2434,74 @@ fn the_placement_count_follows_each_param_to_its_uses() {
     );
 }
 
+/// Components written directly in the branches of an `{% if %}` or `{% pick %}` count like
+/// params: the busiest branch.
+const BRANCHY: &str = r#"
+component sp() -> Prop { <group><spawn/></group> }
+component m() { <map title="m"><area>BODY</area></map> }
+import "std/quests.rml";"#;
+
+fn branchy(body: &str) -> String {
+    BRANCHY.replace("BODY", body)
+}
+
+#[test]
+fn a_component_in_both_branches_is_placed_once() {
+    // An id on the same tag in both branches of an `{% if %}`: one placement.
+    no_errors(&branchy(
+        r#"{% if true %}<quest id="a" title="x"/>{% else %}<quest id="a" title="y"/>{% endif %}"#,
+    ));
+    // A component setting an id, in both branches: one placement.
+    no_errors(&with_posts(
+        r#"{% if true %}<quest_post/>{% elif false %}<group/>{% else %}<quest_post/>{% endif %}"#,
+    ));
+    // The same in a loop: placed more than once (one report).
+    one_error(
+        &branchy(
+            r#"{% for i in 0..2 %}{% if true %}<quest id="a" title="x"/>{% else %}<quest id="a" title="y"/>{% endif %}{% endfor %}"#,
+        ),
+        &[
+            "`id=\"a\"` is on an element that is placed more than once",
+            "inside this loop",
+        ],
+    );
+    one_error(
+        &with_posts(
+            r#"{% for i in 0..2 %}{% if true %}<quest_post/>{% else %}<quest_post/>{% endif %}{% endfor %}"#,
+        ),
+        &["`id=\"road\"` is inside component `quest_post`, which is placed more than once"],
+    );
+    // Both branches and once more outside: twice.
+    one_error(
+        &with_posts(r#"{% if true %}<quest_post/>{% else %}<quest_post/>{% endif %}<quest_post/>"#),
+        &["which is placed more than once"],
+    );
+    one_error(
+        &branchy(
+            r#"{% if true %}<quest id="a" title="x"/>{% else %}<quest id="a" title="y"/>{% endif %}<quest id="a" title="z"/>"#,
+        ),
+        &["duplicate id `#a`"],
+    );
+    // A different tag in the other branch is still a duplicate.
+    one_error(
+        &branchy(r#"{% if true %}<quest id="a" title="x"/>{% else %}<group id="a"/>{% endif %}"#),
+        &["duplicate id `#a`", "on the same tag only"],
+    );
+    // A `<spawn/>` in both branches, directly or through a component: one spawn.
+    no_errors(&branchy(
+        r#"{% if true %}<spawn/>{% else %}<sp/>{% endif %}"#,
+    ));
+    one_error(
+        &branchy(r#"{% if true %}<spawn/>{% endif %}<sp/>"#),
+        &["more than one `<spawn/>`"],
+    );
+    // A `{% pick %}` with the component in two branches.
+    no_errors(&with_posts(
+        r#"{% pick %}<quest_post/>{% or weight 2 %}<group/>{% or %}<quest_post/>{% endpick %}"#,
+    ));
+    no_errors(&branchy(r#"{% pick %}<sp/>{% or %}<sp/>{% endpick %}"#));
+}
+
 #[test]
 fn the_placement_graph_follows_element_values() {
     // Its id is placed (no false "names nothing").
