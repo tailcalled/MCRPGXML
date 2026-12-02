@@ -48,6 +48,10 @@ it came from. Remove items when they're done (the commit message says so).
   defines (a loot table per name) or a vanilla table id.
 
 ## Checker + script compiler
+- **Self-placement** (decided, user 2026-12-02): only *unconditional* self-placement in markup (not
+  under an `{% if %}`, `{% pick %}`, or a `{% for %}` that may run zero times) is a "places itself"
+  error; recursion under a condition or through element values (`<road post={<road/>}/>`) is
+  allowed and bounded by expansion's depth and instance caps (with a clear error when hit).
 - **Placement count: a component written in both branches of an `{% if %}`** counts as two
   placements; align it with params' busiest-branch rule (decided, user 2026-12-01).
 - Compile-time inspection of a child element (its tag, its placement attributes) so a library
