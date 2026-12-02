@@ -157,3 +157,28 @@ expansion at the placer's nesting depth; late subtrees get their own lifetime, r
 - `stilts` becomes an inherited property.
 - Self-placement: only unconditional self-placement is an error; the rest is bounded by caps.
 - The `contents`-root click-box and `BOX_<id>` bugs: not worth fixing (user, 2026-12-02).
+
+## Decisions after audit 4 (user, 2026-12-02; `late-placement-audit-4.md`)
+
+- **Kept blueprints** are a handle inside the value (`Value::Markup { n, id }` into an arena of thunks
+  held by the shared expander), not a side table keyed by path (B1). Placing `{x}` for a property
+  holding an element places the element, not text.
+- **`place` returns a reference value** usable inside the hook that placed it: kept in locals, passed
+  into later placements' attributes (a lamppost pointing at its neighbour). Getting it to runtime code
+  waits for a language-completeness pass (compile-time hooks can't write runtime state, and lists
+  have no insertion yet) (B2).
+- **Numbering:** a reserved late path segment; rooms, the static stand-in, `T.all` and the report put
+  originals first; the probe test checks original numbering is unchanged (B3).
+- **`contents`-root components:** hooks and `place` on them are an error; no node is kept; late nodes
+  never need a boxless parent (D1, D2; replaces §5's "keeps a node").
+- **Names:** `overflow` (`error`/`visible`/`clip`) is the layout hook's; late placements that don't fit
+  use a `place` argument, `blocked: drop | override | error` (D3).
+- **Road style:** the per-area road instance the terrain reads is also the road's placer; it draws in
+  world coordinates (D4).
+- **Placement check:** two looks place "the same thing" when their expanded placements are equal
+  (same elements, attributes and positions), not when they came from the same source line (D5).
+- **Measure and layout hooks can't read runtime state** (an error), as `{% for %}` in markup can't (D6).
+- **Late buildings** sit at the median ground height like other buildings, but without the digging and
+  settling: inside the footprint, cells above the floor become air and the plinth fills down below it;
+  outside the footprint the ground is untouched (D7).
+- The BACKLOG item "builds that adapt to their markup" is superseded by §3.
