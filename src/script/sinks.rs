@@ -515,11 +515,8 @@ impl<'a> Compiler<'a> {
             if !t.anchors.is_empty() || matches!(t.kind, Written::Sign(_)) {
                 let pending = self.t_hold(&t, "rpending");
                 let apply = self.t_fn(&t, "rapply");
-                self.sink_retry.push(format!(
-                    "execute {} run {}",
-                    cmd::matches(&pending.name, &pending.obj, "1"),
-                    cmd::call(&apply.to_string())
-                ));
+                let line = super::retry::retry_line(&pending, &apply);
+                self.add_retry_lines(super::retry::Part::Sink, [line]);
             }
         }
     }
@@ -859,7 +856,6 @@ impl<'a> Compiler<'a> {
         for o in objs {
             load.cmd(cmd::objective_add(&o));
         }
-        let retry = super::reactive::retry_arm(&names);
         for t in self.sink_targets.clone() {
             let want = self.t_hold(&t, "rwant");
             let shown = self.t_hold(&t, "rshown");
@@ -918,13 +914,6 @@ impl<'a> Compiler<'a> {
             // What the apply functions copy into storage first: the numbers shown.
             let store = self.store_numbers(&t);
 
-            // Not yet loaded: try again later.
-            let wait = |f: &mut Function| {
-                f.comment("Not loaded yet: try again later.");
-                f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-                f.cmd(cmd::call(&retry.to_string()));
-                f.cmd(cmd::return_value(0));
-            };
             let loaded: Vec<String> = t.anchors.iter().map(|a| cmd::if_loaded(*a)).collect();
             match &t.kind {
                 Written::Entity { cmds, .. } => {
@@ -946,12 +935,14 @@ impl<'a> Compiler<'a> {
                         self.t_call(&t, "rone")
                     ));
                     if !loaded.is_empty() {
-                        f.cmd(format!(
-                            "execute {} run {}",
-                            loaded.join(" "),
-                            cmd::return_run(&cmd::score_set(&pending.name, &pending.obj, 0))
-                        ));
-                        wait(&mut f);
+                        super::retry::when_loaded(
+                            &mut f,
+                            &names,
+                            &loaded,
+                            &cmd::score_set(&pending.name, &pending.obj, 0),
+                            &pending,
+                        );
+                        f.cmd(cmd::return_value(0));
                     } else {
                         f.cmd(cmd::return_value(1));
                     }
@@ -991,12 +982,14 @@ impl<'a> Compiler<'a> {
                     for l in &store {
                         f.cmd(l.clone());
                     }
-                    f.cmd(format!(
-                        "execute {} run {}",
-                        loaded.join(" "),
-                        cmd::return_run(&cmd::call(&self.t_fn(&t, "rone").to_string()))
-                    ));
-                    wait(&mut f);
+                    super::retry::when_loaded(
+                        &mut f,
+                        &names,
+                        &loaded,
+                        &cmd::call(&self.t_fn(&t, "rone").to_string()),
+                        &pending,
+                    );
+                    f.cmd(cmd::return_value(0));
                     self.emit_fn(apply, f);
                     self.container_functions(&t, *at, plan);
                 }
@@ -1396,7 +1389,6 @@ pub fn sign_functions(
     at: &BTreeMap<Path, BlockPos>,
 ) -> Vec<(crate::datapack::ResourceId, Function)> {
     let mut out = Vec::new();
-    let retry = super::reactive::retry_arm(names);
     for s in signs {
         let Some(&pos) = at.get(&s.path) else {
             continue;
@@ -1414,14 +1406,7 @@ pub fn sign_functions(
         for l in &s.store {
             f.cmd(l.clone());
         }
-        f.cmd(format!(
-            "execute {} run {}",
-            cmd::if_loaded(pos),
-            cmd::return_run(&call)
-        ));
-        f.comment("Not loaded yet: try again later.");
-        f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-        f.cmd(cmd::call(&retry.to_string()));
+        super::retry::when_loaded(&mut f, names, &[cmd::if_loaded(pos)], &call, &pending);
         f.cmd(cmd::return_value(0));
         out.push((names.id(&format!("{tp}.rapply")), f));
 

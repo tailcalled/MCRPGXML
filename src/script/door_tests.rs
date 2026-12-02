@@ -4,7 +4,7 @@
 
 use super::doors::{DoorSink, door_functions};
 use super::names::Names;
-use super::reactive::RETRY_TICKS;
+use super::retry::RETRY_TICKS;
 use super::sim::Sim;
 use crate::check::check_str;
 use crate::compile::{Compiled, compile};

@@ -81,6 +81,10 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
    `1405-1440`, `script/reactive.rs:341-463`; the retry job registered two ways
    (`reactive.rs:611` vs `locks.rs:191`, `doors.rs:211`), working only because of call order in
    `script/mod.rs:527, 546-547`. A `when_loaded(...)` helper and `add_retry_lines(...)`.
+   **Done (2026-12-02):** `script/retry.rs`: `when_loaded`/`wait`/`retry_line`, used by doors, locks, sinks
+   (entities, containers, signs), reactive switches and block units, and `box` (`arm`); lines go in by
+   `Part` (`add_retry_lines`) and `retry_job` registers the timer once, before `timers()`. Every example's
+   and probe's datapack is identical to before except comment lines (one comment wording unified).
 10. Three road systems: the main road (`terrain/paint.rs`); access roads (`Paving { access }`, laid by the
     terrain on real ground `terrain/shape.rs:906-1001`, `realize.rs:477`, but by `structure::paving::draw`
     on flat test ground); streets and side paths (`structure/paving.rs:52`). Unify with the road graph.

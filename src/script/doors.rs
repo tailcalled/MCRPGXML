@@ -19,8 +19,8 @@
 //! doorways and calls their functions. Nothing runs per tick.
 
 use super::names::{Holder, Names};
-use super::reactive::{RETRY, RETRY_TICKS, retry_arm};
-use super::{Compiler, Unsup, timers::Job};
+use super::retry::{self, Part};
+use super::{Compiler, Unsup};
 use crate::datapack::{Function, ResourceId};
 use crate::expand::Path;
 use crate::syntax::diag::Diagnostic;
@@ -179,7 +179,6 @@ impl Compiler<'_> {
             return;
         }
         let names = self.names.clone();
-        let mut retry = Vec::new();
         for (i, d) in self.doors.clone().iter().enumerate() {
             let pending = names.global(&format!("door{i}.pending"));
             let mut f = Function::new();
@@ -191,32 +190,17 @@ impl Compiler<'_> {
                 d.room.0.last().map_or("", String::as_str),
                 d.side
             ));
-            f.cmd(format!(
-                "execute {} run {}",
-                cmd::if_loaded(d.lower),
-                cmd::return_run(&cmd::call(&d.set.to_string()))
-            ));
-            f.comment("Not loaded yet: try again later.");
-            f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-            f.cmd(cmd::call(&retry_arm(&names).to_string()));
+            retry::when_loaded(
+                &mut f,
+                &names,
+                &[cmd::if_loaded(d.lower)],
+                &cmd::call(&d.set.to_string()),
+                &pending,
+            );
             f.cmd(cmd::return_value(0));
             let id = door_id(&names, i, "");
             self.emit_fn(id.clone(), f);
-            retry.push(format!(
-                "execute {} run {}",
-                cmd::matches(&pending.name, &pending.obj, "1"),
-                cmd::call(&id.to_string())
-            ));
-        }
-        match self.timer_jobs.iter_mut().find(|j| j.path == RETRY) {
-            Some(j) => j.entries[0].extend(retry),
-            None => self.timer_jobs.push(Job {
-                path: RETRY.into(),
-                period: RETRY_TICKS,
-                what: super::reactive::retry_what(),
-                entries: vec![retry],
-                from_load: false,
-            }),
+            self.add_retry_lines(Part::Door, [retry::retry_line(&pending, &id)]);
         }
     }
 }

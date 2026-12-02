@@ -12,10 +12,10 @@
 //! wins.
 
 use super::Compiler;
+use super::Unsup;
 use super::ir::{Emitter, Num};
 use super::names;
-use super::reactive::{RETRY, RETRY_TICKS, retry_arm};
-use super::{Unsup, timers::Job};
+use super::retry::{self, Part};
 use crate::datapack::Function;
 use crate::expand::{Kind, Path, Value};
 use crate::layout::Thing;
@@ -112,7 +112,6 @@ impl Compiler<'_> {
             return;
         }
         let names = self.names.clone();
-        let mut retry = Vec::new();
         for (q, at) in self.locks.clone() {
             let fp = names::fn_path(&q);
             let h = names.progress(&q, "lock");
@@ -140,21 +139,17 @@ impl Compiler<'_> {
 
             let mut f = Function::new();
             f.comment("Its lock, once its chunk is loaded.");
-            f.cmd(format!(
-                "execute {} run {}",
-                cmd::if_loaded(at),
-                cmd::return_run(&cmd::call(&set.to_string()))
-            ));
-            f.comment("Not loaded yet: try again later.");
-            f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-            f.cmd(cmd::call(&retry_arm(&names).to_string()));
+            retry::when_loaded(
+                &mut f,
+                &names,
+                &[cmd::if_loaded(at)],
+                &cmd::call(&set.to_string()),
+                &pending,
+            );
             f.cmd(cmd::return_value(0));
             self.emit_fn(self.lock_fn(&q), f);
-            retry.push(format!(
-                "execute {} run {}",
-                cmd::matches(&pending.name, &pending.obj, "1"),
-                cmd::call(&self.lock_fn(&q).to_string())
-            ));
+            let line = retry::retry_line(&pending, &self.lock_fn(&q));
+            self.add_retry_lines(Part::Lock, [line]);
         }
         // Reactive `locked`: the update, and the score as the world was built.
         for (q, ir) in std::mem::take(&mut self.lock_watch) {
@@ -187,16 +182,6 @@ impl Compiler<'_> {
                 == Some(Value::Bool(true));
             self.load
                 .cmd(cmd::score_init(&h.name, &h.obj, i32::from(initial)));
-        }
-        match self.timer_jobs.iter_mut().find(|j| j.path == RETRY) {
-            Some(j) => j.entries[0].extend(retry),
-            None => self.timer_jobs.push(Job {
-                path: RETRY.into(),
-                period: RETRY_TICKS,
-                what: super::reactive::retry_what(),
-                entries: vec![retry],
-                from_load: false,
-            }),
         }
     }
 }

@@ -6,7 +6,7 @@
 //! are decided when they happen.
 
 use super::entities::WATCH_TICKS;
-use super::reactive::RETRY_TICKS;
+use super::retry::RETRY_TICKS;
 use super::sim::Sim;
 use super::spawners::SPAWNER_TICKS;
 use crate::check::check_str;

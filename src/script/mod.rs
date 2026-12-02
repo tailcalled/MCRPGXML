@@ -56,6 +56,7 @@ pub mod reactive;
 mod reactive_tests;
 #[cfg(test)]
 mod record_tests;
+pub mod retry;
 #[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
@@ -422,8 +423,8 @@ pub struct Compiler<'a> {
     pub bags: crate::expand::Bags,
     /// Values re-applied when the state they read changes ([`sinks`]).
     pub sink_targets: Vec<sinks::Target>,
-    /// Lines `sys/reactive/retry` runs for them (each pending target again).
-    pub sink_retry: Vec<String>,
+    /// Lines `sys/reactive/retry` runs, by part ([`retry`]).
+    pub retry_lines: BTreeMap<retry::Part, Vec<String>>,
     /// Whether some runtime code writes a build's box (`box.set`...; [`boxes`]).
     pub box_used: bool,
     /// Periodic jobs, placed and emitted at the end ([`timers`]).
@@ -520,7 +521,7 @@ impl<'a> Compiler<'a> {
             bound_tag: None,
             bags,
             sink_targets: Vec::new(),
-            sink_retry: Vec::new(),
+            retry_lines: BTreeMap::new(),
             box_used: false,
             timer_jobs: Vec::new(),
             reapplied: BTreeMap::new(),
@@ -572,6 +573,7 @@ impl<'a> Compiler<'a> {
         self.lock_runtime();
         self.box_runtime();
         self.door_runtime();
+        self.retry_job();
         self.timers();
     }
 

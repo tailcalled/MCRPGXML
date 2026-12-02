@@ -27,6 +27,7 @@
 use super::Compiler;
 use super::ir::{Emitter, Num};
 use super::names::{self, Names};
+use super::retry::{self, Part};
 use crate::datapack::{Function, ResourceId};
 use crate::expand::value::{Read, Residual, Value};
 use crate::expand::{Kind, Path};
@@ -34,25 +35,6 @@ use crate::swaps::Swap;
 use crate::switches::Dim;
 use crate::version::commands as cmd;
 use crate::version::structure as st;
-
-/// How often a pending change is retried, in ticks.
-pub const RETRY_TICKS: u32 = 20;
-
-/// The retry timer's function path.
-pub const RETRY: &str = "sys/reactive/retry";
-
-/// What the retry timer's function says it does.
-pub fn retry_what() -> String {
-    format!(
-        "Every {RETRY_TICKS} ticks while armed: changes waiting for their chunks to load (reactive `{{% if %}}`s and builds, re-applied values, locks, `box` writes)."
-    )
-}
-
-/// The function that starts the retry timer at its next tick (docs/SCRIPT.md, "Timers"): what
-/// a change waiting for its chunks calls.
-pub fn retry_arm(names: &Names) -> ResourceId {
-    names.id(&format!("{RETRY}.arm"))
-}
 
 /// A runtime read as a value the script compiler can lower.
 fn read_value(r: &Read) -> Option<Value> {
@@ -325,8 +307,6 @@ impl<'a> Compiler<'a> {
                 self.entity_tags.entry(p.clone()).or_default().extend(tags);
             }
         }
-        let mut retry_f = Function::new();
-        // Its lines (the timer's comment is `retry_what`).
         let mut load = Function::new();
         // The values of nested switches and builds, set before any update reads them.
         let mut dim_inits: Vec<String> = Vec::new();
@@ -406,14 +386,13 @@ impl<'a> Compiler<'a> {
                 ));
                 let apply = names.id(&format!("{sp}.apply"));
                 let loaded: Vec<String> = anchors.iter().map(|a| cmd::if_loaded(*a)).collect();
-                f.cmd(format!(
-                    "execute {} run {}",
-                    loaded.join(" "),
-                    cmd::return_run(&cmd::call(&apply.to_string()))
-                ));
-                f.comment("Not loaded yet: try again later.");
-                f.cmd(cmd::score_set(&pending.name, &pending.obj, 1));
-                f.cmd(cmd::call(&retry_arm(&names).to_string()));
+                retry::when_loaded(
+                    &mut f,
+                    &names,
+                    &loaded,
+                    &cmd::call(&apply.to_string()),
+                    &pending,
+                );
             }
             f.cmd(cmd::return_value(1));
             self.emit_fn(self.switch_update(i), f);
@@ -458,11 +437,8 @@ impl<'a> Compiler<'a> {
                 }
                 f.cmd(cmd::return_value(1));
                 self.emit_fn(names.id(&format!("{sp}.apply")), f);
-                retry_f.cmd(format!(
-                    "execute {} run {}",
-                    cmd::matches(&pending.name, &pending.obj, "1"),
-                    cmd::call(&self.switch_update(i).to_string())
-                ));
+                let line = retry::retry_line(&pending, &self.switch_update(i));
+                self.add_retry_lines(Part::Reactive, [line]);
             }
             let init = sw.initial.map_or(none, |k| k as i32);
             if load.is_empty() {
@@ -485,10 +461,10 @@ impl<'a> Compiler<'a> {
                         ..block_scores(&names, &sw.inst.path)
                     };
                     self.combined_update(i);
-                    self.block_stand_ins(&sp, &cb, &mut retry_f, &after);
+                    self.block_stand_ins(&sp, &cb, &after);
                     load.cmd(cmd::score_init(&b.blocks.name, &b.blocks.obj, cinit as i32));
                 } else {
-                    self.block_stand_ins(&sp, b, &mut retry_f, &after);
+                    self.block_stand_ins(&sp, b, &after);
                     load.cmd(cmd::score_init(&b.blocks.name, &b.blocks.obj, init));
                 }
             }
@@ -533,7 +509,7 @@ impl<'a> Compiler<'a> {
             ));
             f.cmd(cmd::return_value(1));
             self.emit_fn(self.build_update(j), f);
-            self.block_stand_ins(&bp, &s, &mut retry_f, &[]);
+            self.block_stand_ins(&bp, &s, &[]);
             if load.is_empty() {
                 load.comment("Reactive `{% if %}`s and builds: the case or variant shown (set on first load only), then any change.");
             }
@@ -595,32 +571,12 @@ impl<'a> Compiler<'a> {
             pre.extend(&load);
             load = pre;
         }
-        if load.is_empty() && self.sink_retry.is_empty() {
-            return;
-        }
-        // Re-applied values (`script::sinks`) waiting for their chunks.
-        for l in &self.sink_retry {
-            retry_f.cmd(l.clone());
-        }
-        let lines: Vec<String> = retry_f
-            .lines()
-            .iter()
-            .filter(|l| !l.starts_with('#') && !l.is_empty())
-            .cloned()
-            .collect();
-        self.add_armed_timer(RETRY, RETRY_TICKS, &retry_what(), lines);
         self.load.extend(&load);
     }
 
     /// A block unit's `place` and a stand-in `blocks` (nothing changes; [`swap_functions`]
     /// replaces it when the unit's variants differ), and its retry line.
-    fn block_stand_ins(
-        &mut self,
-        unit: &str,
-        b: &BlockScores,
-        retry_f: &mut Function,
-        after: &[String],
-    ) {
+    fn block_stand_ins(&mut self, unit: &str, b: &BlockScores, after: &[String]) {
         let names = self.names.clone();
         self.emit_fn(
             names.id(&format!("{unit}.place")),
@@ -631,11 +587,8 @@ impl<'a> Compiler<'a> {
         f.cmd(cmd::score_set(&b.pending.name, &b.pending.obj, 0));
         f.cmd(cmd::return_value(1));
         self.emit_fn(names.id(&format!("{unit}.blocks")), f);
-        retry_f.cmd(format!(
-            "execute {} run {}",
-            cmd::matches(&b.pending.name, &b.pending.obj, "1"),
-            cmd::call(&names.id(&format!("{unit}.blocks")).to_string())
-        ));
+        let line = retry::retry_line(&b.pending, &names.id(&format!("{unit}.blocks")));
+        self.add_retry_lines(Part::Reactive, [line]);
     }
 
     /// The summon commands of switch `i`'s entities and click boxes (any case, nested ones
@@ -808,15 +761,7 @@ pub fn swap_functions(names: &Names, swaps: &[&Swap]) -> Vec<(ResourceId, Functi
             &cmd::call(&chunk_id.to_string()),
         ));
         let some_left = cmd::matches(&b.left.name, obj, "1..");
-        f.comment("A chunk not loaded yet: try again later.");
-        f.cmd(cmd::when(
-            &some_left,
-            &cmd::score_set(&b.pending.name, obj, 1),
-        ));
-        f.cmd(cmd::when(
-            &some_left,
-            &cmd::call(&retry_arm(names).to_string()),
-        ));
+        retry::wait(&mut f, names, &b.pending, Some(&some_left));
         f.cmd(cmd::when(
             &cmd::matches(&b.left.name, obj, "..0"),
             &cmd::score_set(&b.pending.name, obj, 0),
