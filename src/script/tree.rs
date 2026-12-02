@@ -38,7 +38,11 @@ pub struct Tree<'t> {
     pub statics: BTreeMap<Path, &'t Instance>,
     /// Every placed build (in the initial world or in a case of a reactive `{% if %}`): how
     /// its local box maps to the world, for `box.set` in runtime code (`super::boxes`).
+    /// Attachments' frames are their building's (its plan's frame, as realize draws the
+    /// shell); `box.at(mark)` then goes through the mark in [`Tree::attach_shells`].
     pub frames: BTreeMap<Path, crate::world::Frame>,
+    /// Every attachment's shell (the marks it was built against), by its path.
+    pub attach_shells: BTreeMap<Path, Rc<crate::expand::interp::ShellCx>>,
 }
 
 impl<'t> Tree<'t> {
@@ -59,6 +63,7 @@ impl<'t> Tree<'t> {
             spawn: layout.spawn,
             statics: BTreeMap::new(),
             frames: BTreeMap::new(),
+            attach_shells: BTreeMap::new(),
         };
         t.index(root, None);
         // Elements scripts spawn (`spawn_near(at, <x/>)`, built under `<instance>/spawn`): their
@@ -90,6 +95,20 @@ impl<'t> Tree<'t> {
                 t.shells
                     .entry(p.path.clone())
                     .or_insert((p.min, p.turn, plan.clone()));
+                // Each attachment's own box: its initial blocks, in the world.
+                let frame = shell_frame(p, plan);
+                for a in plan.bodies().into_iter().flat_map(|b| &b.attached) {
+                    if let Some((lo, hi)) = a.bx.bounds() {
+                        let (a0, a1) = (frame.world(lo), frame.world(hi));
+                        let min = BlockPos::new(a0.x.min(a1.x), a0.y, a0.z.min(a1.z));
+                        let size = Size3 {
+                            w: (a0.x - a1.x).abs() + 1,
+                            h: a1.y - a0.y + 1,
+                            d: (a0.z - a1.z).abs() + 1,
+                        };
+                        t.boxes.entry(a.path.clone()).or_insert((min, size));
+                    }
+                }
             }
         }
         t
@@ -103,9 +122,30 @@ impl<'t> Tree<'t> {
         {
             self.frames.entry(p.path.clone()).or_insert(f);
         }
+        // A building's attachments write through its frame (in a hidden case too).
+        if let Thing::Shell(plan) = &p.thing {
+            let frame = shell_frame(p, plan);
+            for a in plan.bodies().into_iter().flat_map(|b| &b.attached) {
+                self.frames.entry(a.path.clone()).or_insert(frame);
+                self.attach_shells
+                    .entry(a.path.clone())
+                    .or_insert_with(|| a.shell.clone());
+            }
+        }
         for c in p.children.iter().chain(p.cases.iter().flatten()) {
             self.add_frames(c, builds);
         }
+    }
+
+    /// The mark `index` of the attachment at `path` (`None`: not an attachment, or no such
+    /// mark), with its building's frame.
+    pub fn attach_mark(
+        &self,
+        path: &Path,
+        index: usize,
+    ) -> Option<(crate::world::Frame, crate::expand::interp::ShellMark)> {
+        let mark = self.attach_shells.get(path)?.marks.get(index)?.clone();
+        Some((*self.frames.get(path)?, mark))
     }
 
     fn index(&mut self, n: &'t Instance, parent: Option<&Path>) {
@@ -430,4 +470,14 @@ pub fn is_spawned(p: &Path) -> bool {
 /// The middle of a block at feet level.
 fn feet(b: BlockPos) -> [f64; 3] {
     [f64::from(b.x) + 0.5, f64::from(b.y), f64::from(b.z) + 0.5]
+}
+
+/// A building's frame: its plan's footprint as layout placed the shell, local y 0 its stand
+/// level (one above the shell's min corner), as realize draws it.
+fn shell_frame(p: &crate::layout::Placed<'_>, plan: &Plan) -> crate::world::Frame {
+    crate::world::Frame::new(
+        BlockPos::new(p.min.x, p.min.y + 1, p.min.z),
+        p.turn,
+        plan.size,
+    )
 }

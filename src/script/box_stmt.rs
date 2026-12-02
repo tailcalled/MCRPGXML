@@ -3,7 +3,7 @@
 
 use super::ir::Opnd;
 use super::*;
-use crate::expand::interp::{BOX_LIMIT, shaped, waterlogged};
+use crate::expand::interp::{BOX_LIMIT, ShellMark, shaped, waterlogged};
 use crate::syntax::ast::BinOp;
 use crate::syntax::source::Span;
 use crate::world::Frame;
@@ -31,18 +31,31 @@ impl<'a> Gen<'_, 'a> {
             },
             _ => None,
         };
-        let own = base.is_some_and(|b| {
-            matches!(
-                self.c.ck.table(self.decl.file).names.get(&b.id),
-                Some(NameRef::BuildBox(_))
-            )
-        });
-        if !own {
-            return Err(Unsup::new(
-                span,
-                format!("`{name}` on a box passed at runtime"),
-            ));
-        }
+        let is = |e: &Expr, want: fn(&NameRef) -> bool| {
+            self.c
+                .ck
+                .table(self.decl.file)
+                .names
+                .get(&e.id)
+                .is_some_and(want)
+        };
+        let own_box = |e: &Expr| is(e, |n| matches!(n, NameRef::BuildBox(_)));
+        // The build's own box, or `box.at(mark)` (an attachment's box at one of its marks).
+        let at = match base {
+            Some(b) if own_box(b) => None,
+            Some(Expr {
+                kind: ExprKind::Call(c, at_args),
+                ..
+            }) if matches!(&c.kind, ExprKind::Member(b, m) if m.name == "at" && own_box(b)) => {
+                Some(at_args.first().map(|a| &a.value))
+            }
+            _ => {
+                return Err(Unsup::new(
+                    span,
+                    format!("`{name}` on a box passed at runtime"),
+                ));
+            }
+        };
         let method = name.trim_start_matches("Box.");
         if !matches!(method, "set" | "fill" | "clear") {
             self.c.diags.push(
@@ -63,9 +76,19 @@ impl<'a> Gen<'_, 'a> {
                         self.key.inst
                     ),
                 )
-                .note("an attachment's box (placed at a building's mark) can't be written at runtime yet"),
+                .note("a build writes at runtime where layout placed it: a prop, or an attachment of a building"),
             );
             return Ok(());
+        };
+        // `box.at(mark)`: through the mark, then the building's frame.
+        let mark = match at {
+            None => None,
+            Some(e) => match self.runtime_mark(e, span)? {
+                Some(Some(m)) => Some(m),
+                // `box.at(none)`, or a mark the building doesn't have: nothing is written.
+                Some(None) => return Ok(()),
+                None => return Ok(()),
+            },
         };
         let n = if method == "fill" { 6 } else { 3 };
         let mut local = Vec::new();
@@ -93,11 +116,11 @@ impl<'a> Gen<'_, 'a> {
         }
         let block = match method {
             "clear" => "minecraft:air".to_string(),
-            "fill" => match self.box_block(arg(6), None, None, frame, span)? {
+            "fill" => match self.box_block(arg(6), None, None, (frame, mark.as_ref()), span)? {
                 Some(b) => b,
                 None => return Ok(()),
             },
-            _ => match self.box_block(arg(3), arg(4), arg(5), frame, span)? {
+            _ => match self.box_block(arg(3), arg(4), arg(5), (frame, mark.as_ref()), span)? {
                 Some(b) => b,
                 None => return Ok(()),
             },
@@ -116,8 +139,21 @@ impl<'a> Gen<'_, 'a> {
                 }
             }
         }
-        // Local to world, through the frame (a turn and a shift).
-        let a = frame.affine();
+        // Local to world, through the mark (if any) and the frame (a turn and a shift).
+        let a = match &mark {
+            None => frame.affine(),
+            Some(m) => {
+                let w = |p| frame.world(m.at(p));
+                let (o, ex, ez) = (w((0, 0, 0)), w((1, 0, 0)), w((0, 0, 1)));
+                crate::world::frame::Affine {
+                    k: [o.x, o.y, o.z],
+                    ax: ex.x - o.x,
+                    bx: ez.x - o.x,
+                    az: ex.z - o.z,
+                    bz: ez.z - o.z,
+                }
+            }
+        };
         let lin = |k: i32, terms: [(i32, &Ir); 2]| -> Result<Ir, Unsup> {
             let mut out = Ir::Const(k, Num::Int);
             for (c, v) in terms {
@@ -177,7 +213,7 @@ impl<'a> Gen<'_, 'a> {
         block: Option<&'a Expr>,
         facing: Option<&'a Expr>,
         wet: Option<&'a Expr>,
-        frame: Frame,
+        (frame, mark): (Frame, Option<&ShellMark>),
         span: Span,
     ) -> Result<Option<String>, Unsup> {
         let Some(be) = block else {
@@ -235,14 +271,86 @@ impl<'a> Gen<'_, 'a> {
             }
         };
         match crate::world::BlockState::parse(&shaped) {
-            Ok(s) => Ok(Some(
-                crate::version::block_states::rotate(&s, frame.turn).to_string(),
-            )),
+            Ok(s) => {
+                let rotate = crate::version::block_states::rotate;
+                let s = match mark {
+                    Some(m) => rotate(&s, m.turn()),
+                    None => s,
+                };
+                Ok(Some(rotate(&s, frame.turn).to_string()))
+            }
             Err(m) => {
                 self.c.diags.push(Diagnostic::error(be.span, m));
                 Ok(None)
             }
         }
+    }
+
+    /// The mark of `box.at(e)` in an attachment's runtime code: `e` must name it when the map
+    /// is compiled, `shell.mark(<known name>)` (picked as the build picked it: seeded by the
+    /// building and the attachment's path) or `none`. `Some(None)`: no mark (nothing is
+    /// written); `None`: an error was reported.
+    fn runtime_mark(
+        &mut self,
+        e: Option<&'a Expr>,
+        span: Span,
+    ) -> Result<Option<Option<ShellMark>>, Unsup> {
+        let Some(e) = e else {
+            return Err(Unsup::new(span, "`box.at` without its mark"));
+        };
+        if matches!(e.kind, ExprKind::None) {
+            return Ok(Some(None));
+        }
+        let names = &self.c.ck.table(self.decl.file).names;
+        let named = match &e.kind {
+            ExprKind::Call(c, args) => match &c.kind {
+                ExprKind::Member(s, m)
+                    if m.name == "mark"
+                        && matches!(names.get(&s.id), Some(NameRef::BuildShell(_))) =>
+                {
+                    args.first().map(|a| &a.value)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let name = match named {
+            Some(n) => self.known_text(n)?,
+            None => None,
+        };
+        let Some(name) = name else {
+            self.c.diags.push(
+                Diagnostic::error(
+                    e.span,
+                    "at runtime, `box.at` takes `shell.mark(name)` with a name known when the map is compiled",
+                )
+                .note("the writes go into commands when the map is compiled, so their mark must be known then: write `box.at(shell.mark(\"door\")).set(...)`"),
+            );
+            return Ok(None);
+        };
+        let inst = self.key.inst.clone();
+        let Some(shell) = self.c.tree.attach_shells.get(&inst).cloned() else {
+            self.c.diags.push(
+                Diagnostic::error(
+                    e.span,
+                    format!("`box.at` at runtime needs a building's attachment, and `{inst}` isn't one"),
+                )
+                .note("only an attachment (a build that takes the shell) placed in a building has marks"),
+            );
+            return Ok(None);
+        };
+        let found: Vec<usize> = (0..shell.marks.len())
+            .filter(|&k| shell.marks[k].name == name)
+            .collect();
+        if found.is_empty() {
+            return Ok(Some(None));
+        }
+        // As `shell.mark(name)` picked in the build (`expand::eval`, "Shell.mark").
+        let mut r = crate::rng::Rng::new(shell.key)
+            .fork_path(inst.segments())
+            .fork(&name);
+        let k = found[r.below(found.len() as u64) as usize];
+        Ok(Some(Some(shell.marks[k].clone())))
     }
 
     /// Text known when the map is compiled (a block id, a direction), or `None` (also for

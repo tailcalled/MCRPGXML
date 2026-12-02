@@ -338,6 +338,9 @@ pub enum NameRef {
     /// The `box` of a component's `fn build(box: Box)`, named in its runtime code (a handler
     /// calling `box.set`; docs/SCRIPT.md, "`box` at runtime").
     BuildBox(CompId),
+    /// The `shell` of an attachment's `fn build(box: Box, shell: Shell)`, named in its runtime
+    /// code: only to name a mark for `box.at(...)` (docs/SCRIPT.md, "`box` at runtime").
+    BuildShell(CompId),
 }
 
 #[derive(Clone, PartialEq, Debug)]

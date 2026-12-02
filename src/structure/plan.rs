@@ -292,6 +292,9 @@ pub struct Attached {
     /// Its whole output in the initial state: blocks (with their source spans), footings,
     /// signs, `box.pave` columns and `box.mark`s (its claims were used before the windows).
     pub bx: BuildBox,
+    /// The marks it was built against (and the key of `shell.mark`'s pick): runtime code
+    /// naming `box.at(shell.mark(...))` finds the same mark.
+    pub shell: std::rc::Rc<crate::expand::interp::ShellCx>,
 }
 
 impl Attached {
@@ -520,6 +523,9 @@ impl Plan {
         for a in &mut self.attached {
             for bx in a.boxes_mut() {
                 bx.shift(dx, dz);
+            }
+            for mk in &mut std::rc::Rc::make_mut(&mut a.shell).marks {
+                mk.origin = (mk.origin.0 + dx, mk.origin.1, mk.origin.2 + dz);
             }
         }
         for w in &mut self.wings {

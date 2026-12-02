@@ -478,8 +478,8 @@ above, and claims that differ between variants are an error (the shell plans its
 The variants are computed and kept by the attachment's path but **not drawn yet**: an attachment
 whose look differs between states is an error for now ("reactive looks in attachments aren't
 supported yet"); one that only carries the state (an inherited property it doesn't use) is
-fine. A kept read in an attachment still meets the missing runtime frame (below).
-docs/proposals/attachments-vs-builds.md, steps 4-6.
+fine. A kept read works as in any build: the attachment's `when ... changes` block writes its
+box at runtime (below, "Attachments"). docs/proposals/attachments-vs-builds.md, steps 4-6.
 
 **Not done.** Entities in reactive builds don't exist (builds place blocks); BACKLOG,
 "Reactive blocks".
@@ -522,10 +522,21 @@ component bridge(length: int = 1) -> Prop {
   compiled is checked against the game's limit (`max_block_modifications`, 32768 blocks;
   `version::commands::FILL_LIMIT`); one computed at runtime that goes over it fails in game.
 - **Not at runtime** (an error): the other helpers (`wall`, `roof`, `door`, `window`, `sign`,
-  `footing`, `pave`, `mark`, `at`): they read the palette, weather, follow the ground or feed
+  `footing`, `pave`, `mark`): they read the palette, weather, follow the ground or feed
   layout, all compile-time work. No weathering at runtime: `box.fill` writes exactly the block.
-  A box handed to a function (`f(box)`) isn't followed (a warning, the call left out). An
-  attachment's box (placed at a building's mark) has no frame yet: an error.
+  A box handed to a function (`f(box)`) isn't followed (a warning, the call left out).
+- **Attachments** (a build taking the building's shell, docs/STRUCTURES.md "Attachments"):
+  their own `box` is the building's frame (`script::tree::Tree::add_frames` notes it for every
+  attachment of every placed shell, hidden cases of a reactive `{% if %}` included), and
+  `box.at(shell.mark("door")).set(...)` (also `fill`, `clear`) writes through that mark: the
+  build's `shell` param names the shell in runtime code too (`NameRef::BuildShell`), the mark is
+  picked as the build picked it (seeded by the building and the attachment's path, from the
+  marks it was built against, `plan::Attached::shell`), and its turn turns the blocks as in the
+  build. The mark's name must be known when the map is compiled (an error otherwise, "at
+  runtime, `box.at` takes `shell.mark(name)` with a name known..."); `box.at(none)`, or a mark
+  the building doesn't have, writes nothing. Write the mark inline: `let b = box.at(...)` in
+  runtime code isn't followed. A `box.at(...)` write counts as writing the box for `when ...
+  changes` (a kept read).
 - **The writes** (`script::boxes`, `script::stmt::box_stmt`). Each write is a compound
   `{x, y, z, b}` (a fill also `x2, y2, z2`) in world coordinates, appended to the queue `q` in
   storage `<ns>:box` (known values directly with `append value`; computed ones through `w`,
@@ -1980,8 +1991,11 @@ on its floor.
   runtime number of blocks at its own marks, four turned kiosks writing exactly the cells and
   turned states realize drew, writes waiting for an unloaded chunk and landing in order once it
   loads, the build-read error suppressed only by a `when ... changes` on that value writing
-  the box, and the
-  errors (a block chosen at runtime, another helper, a `fill` over the game's limit). The
+  the box, an attachment in two buildings turned two ways writing through `box.at(shell.mark(...))`
+  exactly the cells and states its build drew (a missing mark and `none` writing nothing) and
+  its `when n changes` keeping a post as tall as `n`, and the
+  errors (a block chosen at runtime, another helper, a `fill` over the game's limit, a mark
+  name chosen at runtime). The
   interpreter models storage compounds and lists, and the blocks `setblock`/`fill` write
   (`Sim::blocks`).
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement

@@ -130,6 +130,7 @@ impl<'a> CompileTime<'a, '_> {
                         | NameRef::Native(_)
                         | NameRef::Placeholder
                         | NameRef::BuildBox(_)
+                        | NameRef::BuildShell(_)
                 )
             ),
             ExprKind::Member(base, _) => {

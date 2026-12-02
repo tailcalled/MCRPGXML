@@ -2260,6 +2260,7 @@ fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool)
         b.plan.attached.push(Attached {
             path: a.inst.path.clone(),
             bx,
+            shell,
         });
     }
     claims

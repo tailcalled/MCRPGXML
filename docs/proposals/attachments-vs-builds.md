@@ -181,7 +181,7 @@ build's draws. Tests likely to break: the four `attachment_builder` call sites, 
 | 2 | **Done** (2026-12-02). Shared `build_job`: kept reads, variants, draw check, claims check, diagnostics | S–M | 0 |
 | 3 | **Done** (2026-12-02). Attachment footings overwrite; building foundations and stilts reach the bed too | XS | the footings commit merged |
 | 4 | **Done** (2026-12-02). Full `BuildBox` + `path` in `Attached`; shift, `drop_windows`, footprint, height; `Drawn`, marks, spans; `box.pave` | S–M | 2; after the concurrent shell/realize commit |
-| 5 | Runtime frame for attachments (with kept reads) | S | 4 |
+| 5 | **Done** (2026-12-02). Runtime frame for attachments (with kept reads); runtime `box.at(shell.mark("name"))` with a known name | S | 4 |
 | 6 | Shell looks: `Plan.looks`, `shell::draw(look)`, realize variant source, switches arm, caps | M | 2, 4 |
 
 **As done (steps 0-2):** `layout::AttachBuild` (`run`, `save`, `restore`) replaces `LateBuild`;
@@ -207,6 +207,13 @@ attachment's surviving cells (first attachment wins; a footing takes the cells i
 its `Drawn` record. Markup `at=` a name only an attachment marks warns (`layout::marks::split`).
 Worlds unchanged; the report's `BUILT` sample moved to a window sill in two maps (attachments'
 `Drawn` records come before the furniture's).
+
+**As done (step 5):** `Tree::add_frames` gives every attachment of a placed shell (cases
+included) its building's frame, and `Tree::attach_shells` the `ShellCx` it was built against
+(`Attached::shell`, shifted with the plan). The checker resolves the build's `Shell` param in
+runtime code as `NameRef::BuildShell`; `box.at(shell.mark(<known name>))` composes the mark's
+`at`/`turn` with the frame (`script::stmt::box_stmt`), and counts as a box write for kept reads.
+A mark name computed at runtime is an error. Worlds unchanged.
 
 About M overall (M–L with step 6). If step 6 is deferred, step 2 makes reactive reads in attachments an
 error instead of freezing them.

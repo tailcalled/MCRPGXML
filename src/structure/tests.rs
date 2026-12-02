@@ -28,6 +28,7 @@ fn attached(cells: &[(i32, i32, i32)], footings: &[((i32, i32), i32)], block: &s
     Attached {
         path: crate::expand::Path::default().child("attachment"),
         bx,
+        shell: Default::default(),
     }
 }
 
