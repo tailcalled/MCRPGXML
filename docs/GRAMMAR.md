@@ -62,7 +62,8 @@ test      = "test" string "{" markup_root? stmt* "}"
 native    = "native" ( ("component" | "vanilla") word params "->" type
                      | "fn" dotted params ("->" type)?          // sound(...), Party.say(...)
                      | ("let" | "placement") dotted ":" type    // party: Party, Entity.health: int
-                     | ("kind" | "type") word ) ";"
+                     | "kind" word (":" type)?                  // Area: Region (one parent kind)
+                     | "type" word ) ";"
 
 params    = "(" param,* ")"
 param     = word ":" type ("=" expr)?

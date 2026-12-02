@@ -876,6 +876,7 @@ fn markup_names_may_be_script_keywords() {
 fn native_declarations_for_the_prelude() {
     let f = parse_ok(
         "native kind Room;\n\
+         native kind Area: Region;\n\
          native type Party;\n\
          native component room(weight: int = 1) -> Room;\n\
          native vanilla block(count: int = 1) -> Prop;\n\
@@ -897,6 +898,7 @@ fn native_declarations_for_the_prelude() {
         kinds,
         vec![
             (ElementKind, "Room".into(), 0, false),
+            (ElementKind, "Area".into(), 0, true),
             (Type, "Party".into(), 0, false),
             (Component, "room".into(), 1, true),
             (Vanilla, "block".into(), 1, true),
