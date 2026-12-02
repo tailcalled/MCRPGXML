@@ -42,6 +42,16 @@ it came from. Remove items when they're done (the commit message says so).
   then, `check::not_yet::NOT_YET`): `loot="marsh_trinkets"` needs a design first: loot the map
   defines (a loot table per name) or a vanilla table id.
 
+## Coverage gallery (decided, user 2026-12-02)
+- **A coverage gallery map** (not playable): many small areas, each showing one feature with its smoke
+  expectations, absorbing today's `tests/maps` probes and the SCRIPT.md examples; grown in the same
+  commit as each feature. Separate from the planned playable showcase map.
+- **Rust coverage first** (user: deep features live in Rust, std is largely aesthetic variation):
+  `cargo llvm-cov` over the test suite *and* over an instrumented `rmlc build` of the gallery, to see
+  which compiler paths the gallery reaches. Tools approved (docs/DEPENDENCIES.md).
+- **RML coverage** (`rmlc coverage <maps...>`): std components never placed, params never given a
+  non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
+
 ## Checker + script compiler
 - **Runtime code reaches placed markup through refs, not blueprint params** (decided, user
   2026-12-02): today runtime `for s in children` silently maps a list param to the instances its

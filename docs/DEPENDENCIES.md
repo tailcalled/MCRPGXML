@@ -28,6 +28,14 @@ and the first build ran `--offline` from the local cache: nothing new was downlo
 - **clap runtime:** `clap_builder`, `clap_lex`, `strsim`, and the `anstream`/`anstyle` family.
 - **flate2:** `miniz_oxide`, `adler2`, `simd-adler32`, `crc32fast`, `cfg-if`.
 
+### Dev tools (not crates): `cargo-llvm-cov` and the rustup component `llvm-tools-preview`
+- **Approved by the user (2026-12-02)** for Rust code coverage, if the coverage work goes ahead; the user
+  waived the usual risk report as both are extremely widely used.
+- **What:** `cargo install cargo-llvm-cov` (taiki-e; the standard coverage wrapper) and
+  `rustup component add llvm-tools-preview` (the rust-lang project's own `llvm-profdata`/`llvm-cov`).
+- **Risk:** developer tools only, never linked into `rmlc`; `cargo install` builds them from crates.io
+  source (its build scripts run once at install).
+
 ## Pending
 _None._
 
