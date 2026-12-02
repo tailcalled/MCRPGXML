@@ -821,8 +821,8 @@ fn lay_out<'t>(
                 ));
             }
         }
-        for a in &p.attached {
-            for ((x, _, z), _) in &a.blocks {
+        for bx in p.attached.iter().flat_map(Attached::boxes) {
+            for (x, _, z) in bx.blocks.keys() {
                 r = r.union(&Rect::new(*x, *z, *x, *z));
             }
         }
@@ -2202,7 +2202,7 @@ fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool)
                 .collect(),
             key: b.plan.key,
         });
-        let bx = match &a.inst.kind {
+        let mut bx = match &a.inst.kind {
             // A block at one of the marks of its name (picked per building).
             Kind::Vanilla { id, .. } => {
                 let mut bx = BuildBox::default();
@@ -2256,14 +2256,10 @@ fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool)
             claims.extend(bx.claims);
             continue;
         }
+        bx.claims.clear();
         b.plan.attached.push(Attached {
-            blocks: bx.blocks.into_iter().map(|(p, bb)| (p, bb.block)).collect(),
-            footings: bx
-                .footings
-                .into_iter()
-                .map(|((x, z), (y, bl))| ((x, z), y, bl))
-                .collect(),
-            signs: bx.signs.into_iter().collect(),
+            path: a.inst.path.clone(),
+            bx,
         });
     }
     claims
@@ -2423,8 +2419,8 @@ fn assemble<'t>(inst: &'t Instance, plan: Plan, floors: Vec<Kid<'t>>) -> Item<'t
             .max()
             .unwrap_or(p.wall_top());
         h = h.max(roof_h + 2);
-        for a in &p.attached {
-            for ((_, y, _), _) in &a.blocks {
+        for bx in p.attached.iter().flat_map(Attached::boxes) {
+            for (_, y, _) in bx.blocks.keys() {
                 h = h.max(y + 2);
             }
         }
@@ -3831,12 +3827,15 @@ fn drop_windows(plan: &mut Plan, gone: &[Window]) {
             (w.x + dx, plan.floor_y(w.floor), w.z + dz)
         })
         .collect();
-    for a in &mut plan.attached {
-        a.blocks.retain(|&((x, y, z), _)| {
-            !outside
-                .iter()
-                .any(|&(ox, oy, oz)| x == ox && z == oz && (oy..=oy + 2).contains(&y))
-        });
+    let kept = |&(x, y, z): &(i32, i32, i32)| {
+        !outside
+            .iter()
+            .any(|&(ox, oy, oz)| x == ox && z == oz && (oy..=oy + 2).contains(&y))
+    };
+    for bx in plan.attached.iter_mut().flat_map(Attached::boxes_mut) {
+        bx.blocks.retain(|p, _| kept(p));
+        bx.signs.retain(|p, _| kept(p));
+        bx.paves.retain(kept);
     }
 }
 

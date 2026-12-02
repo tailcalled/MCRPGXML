@@ -9,6 +9,28 @@ fn key() -> Rng {
     Rng::new(1).fork("test")
 }
 
+/// An attachment of `block`s at `cells`, with footings (`(x, z)`, top y) of it.
+fn attached(cells: &[(i32, i32, i32)], footings: &[((i32, i32), i32)], block: &str) -> Attached {
+    let mut bx = crate::expand::interp::BuildBox::default();
+    let span = crate::syntax::source::Span::new(crate::syntax::source::FileId(0), 0, 0);
+    for &p in cells {
+        bx.blocks.insert(
+            p,
+            crate::expand::interp::BoxBlock {
+                block: block.into(),
+                span,
+            },
+        );
+    }
+    for &(c, top) in footings {
+        bx.footings.insert(c, (top, block.into()));
+    }
+    Attached {
+        path: crate::expand::Path::default().child("attachment"),
+        bx,
+    }
+}
+
 /// Every block in `b` is a real 26.3 block with valid state syntax.
 fn all_real(b: &Blocks) {
     for (p, s) in &b.map {
@@ -381,14 +403,11 @@ fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
     // column outside it with a footing down to the ground.
     let plan = Plan {
         size: (14, 12),
-        attached: vec![Attached {
-            blocks: vec![
-                ((9, 0, 6), "gold_block".into()),
-                ((10, 1, 6), "gold_block".into()),
-            ],
-            footings: vec![((10, 6), 1, "gold_block".into())],
-            signs: Vec::new(),
-        }],
+        attached: vec![attached(
+            &[(9, 0, 6), (10, 1, 6)],
+            &[((10, 6), 1)],
+            "gold_block",
+        )],
         ..cottage()
     };
     let d = shell::draw(&plan, &s, &|_, _| -3, &key());
@@ -476,14 +495,11 @@ fn attachment_footings_reach_through_water_to_the_bed() {
     // (audit #1), punching through the shell's own blocks (the wall at x 9) as a build's does.
     let plan = Plan {
         size: (14, 12),
-        attached: vec![Attached {
-            blocks: vec![((10, 1, 6), "gold_block".into())],
-            footings: vec![
-                ((10, 6), 1, "gold_block".into()),
-                ((9, 6), 1, "gold_block".into()),
-            ],
-            signs: Vec::new(),
-        }],
+        attached: vec![attached(
+            &[(10, 1, 6)],
+            &[((10, 6), 1), ((9, 6), 1)],
+            "gold_block",
+        )],
         ..cottage()
     };
     let s = Style::default();

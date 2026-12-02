@@ -300,7 +300,9 @@ out among the parent's children (a sibling: `<hut/><villager at="porch"/>`). The
 footprint is centred on the mark, at the mark's height, after the build is turned, and it faces
 the way the build faces. It may stand inside the build's footprint (the overlap check allows
 it); two things at one mark are an error. In an area, a child at a mark is kept inside the
-area's footprint.
+area's footprint. A building's attachments' marks aren't spots yet (they are built in the
+middle of the building's layout, after its rooms): `at=` a name only an attachment marks is a
+warning, and the element is placed as if it had no `at` (docs/STRUCTURES.md, "Attachments").
 
 **Built-in spots** are offered by the parent's layout itself. They are declared per layout in
 `layout/spots.rs`, which every message about spots reads:

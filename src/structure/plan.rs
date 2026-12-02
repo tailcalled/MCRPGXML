@@ -11,6 +11,7 @@
 
 use super::Dir;
 use super::brush::RoofShape;
+use crate::expand::interp::BuildBox;
 
 /// A rectangle of cells, inclusive.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -281,14 +282,33 @@ pub struct FloorPlan {
 /// A sign's text: its lines, each styled text.
 pub type SignLines = Vec<Vec<crate::syntax::rich::Rich>>;
 
-/// An attachment's blocks placed at one mark (docs/STRUCTURES.md, "Attachments"), already in
-/// the building's frame. The shell draws them after itself, only where it left nothing.
-#[derive(Clone, PartialEq, Debug, Default)]
+/// One attachment of a building (docs/STRUCTURES.md, "Attachments"): what its `build` made,
+/// already in the building's frame. The shell draws it after itself, only where it left
+/// nothing.
+#[derive(Clone, PartialEq, Debug)]
 pub struct Attached {
-    pub blocks: Vec<((i32, i32, i32), String)>,
-    /// Columns down to the ground: `(x, z)`, top y, block.
-    pub footings: Vec<((i32, i32), i32, String)>,
-    pub signs: Vec<((i32, i32, i32), SignLines)>,
+    /// The attachment's element: its marks, its `Drawn` record and its runtime `box` go by it.
+    pub path: crate::expand::Path,
+    /// Its whole output in the initial state: blocks (with their source spans), footings,
+    /// signs, `box.pave` columns and `box.mark`s (its claims were used before the windows).
+    pub bx: BuildBox,
+}
+
+impl Attached {
+    /// Its blocks (initial look) in the building's frame.
+    pub fn blocks(&self) -> impl Iterator<Item = (&(i32, i32, i32), &String)> {
+        self.bx.blocks.iter().map(|(p, b)| (p, &b.block))
+    }
+
+    /// Every box it has (one per look), to move or edit them all.
+    pub fn boxes_mut(&mut self) -> impl Iterator<Item = &mut BuildBox> {
+        std::iter::once(&mut self.bx)
+    }
+
+    /// Every box it has, as [`Attached::boxes_mut`].
+    pub fn boxes(&self) -> impl Iterator<Item = &BuildBox> {
+        std::iter::once(&self.bx)
+    }
 }
 
 /// The building's plan (or one wing's).
@@ -498,14 +518,8 @@ impl Plan {
             w.z += dz;
         }
         for a in &mut self.attached {
-            for (p, _) in &mut a.blocks {
-                *p = (p.0 + dx, p.1, p.2 + dz);
-            }
-            for (p, _, _) in &mut a.footings {
-                *p = c(*p);
-            }
-            for (p, _) in &mut a.signs {
-                *p = (p.0 + dx, p.1, p.2 + dz);
+            for bx in a.boxes_mut() {
+                bx.shift(dx, dz);
             }
         }
         for w in &mut self.wings {

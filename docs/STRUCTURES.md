@@ -258,6 +258,21 @@ the rest of an attachment, its footing punches through the shell's own blocks, a
 footing overwrites whatever is there (the last write wins; user, 2026-12-02: revisit only if it
 turns out to be a problem).
 
+The plan keeps each attachment's whole output (`plan::Attached`: its path and its `BuildBox`),
+so everything a build can make works in an attachment too:
+- `box.pave(x, z, block)` follows the ground, as in any build: realize lays the block on the
+  ground's own top block in that column (not on water, and not where the shell drew its
+  foundation or steps), wherever the ground is.
+- `box.mark(name, x, y, z)` marks reach realize's marks (the build report, `{pos:...}`-style
+  lookups by `<attachment path>:<name>`). Layout can't place things `at=` an attachment's mark
+  yet: the attachments are built in the middle of their building's layout (after the floors,
+  rooms and their furniture, before the windows), so a room's markup is placed before they
+  exist, and markup beside the building would have to read the laid-out shell's frame. Markup
+  `at=` a name only an attachment marks gets a warning and is placed as if it had no `at`.
+- Each attachment gets its own `Drawn` record (its topmost block that survived the shell and
+  the attachments before it), and a block that isn't a real block is an error at the call that
+  placed it.
+
 ### Functions for blocks
 
 `stairs(block, top: false)`, `slab(block, top: false)` and `wall_of(block)` give another block of

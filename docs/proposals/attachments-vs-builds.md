@@ -180,7 +180,7 @@ build's draws. Tests likely to break: the four `attachment_builder` call sites, 
 | 1 | **Done** (2026-12-02). Skip attachments in `build::run`; warn for an attachment outside a building; fix the stale comment | S | none |
 | 2 | **Done** (2026-12-02). Shared `build_job`: kept reads, variants, draw check, claims check, diagnostics | S–M | 0 |
 | 3 | **Done** (2026-12-02). Attachment footings overwrite; building foundations and stilts reach the bed too | XS | the footings commit merged |
-| 4 | Full `BuildBox` + `path` in `Attached`; shift, `drop_windows`, footprint, height; `Drawn`, marks, spans; `box.pave` | S–M | 2; after the concurrent shell/realize commit |
+| 4 | **Done** (2026-12-02). Full `BuildBox` + `path` in `Attached`; shift, `drop_windows`, footprint, height; `Drawn`, marks, spans; `box.pave` | S–M | 2; after the concurrent shell/realize commit |
 | 5 | Runtime frame for attachments (with kept reads) | S | 4 |
 | 6 | Shell looks: `Plan.looks`, `shell::draw(look)`, realize variant source, switches arm, caps | M | 2, 4 |
 
@@ -196,6 +196,17 @@ every window sill in the Mirefen and the Gull's Tooth, whose looks don't change)
 are reported too (warnings still dropped: without windows a run may miss marks). Variant errors
 are deduplicated per build, no longer against every earlier build's diagnostics. Only the jetty
 probe's output changed (a building that retries to ladders: its attachments' draws).
+
+**As done (step 4):** `Attached { path, bx }`; `Attached::boxes()`/`boxes_mut()` reach every
+look (only the initial one until step 6), for `Plan::shift` (`BuildBox::shift`), `drop_windows`
+(blocks, signs, paves), the footprint and the shell's height. `box.pave` now records the pave
+block's position in its own box (`BuildBox::paves` holds positions, not columns), so a pave
+through `box.at(mark)` lands in the right column; `shell::draw` leaves paves to realize, which
+lays them on the ground unless the shell drew there. `shell::Drawn::attached` gives each
+attachment's surviving cells (first attachment wins; a footing takes the cells it fills), for
+its `Drawn` record. Markup `at=` a name only an attachment marks warns (`layout::marks::split`).
+Worlds unchanged; the report's `BUILT` sample moved to a window sill in two maps (attachments'
+`Drawn` records come before the furniture's).
 
 About M overall (M–L with step 6). If step 6 is deferred, step 2 makes reactive reads in attachments an
 error instead of freezing them.

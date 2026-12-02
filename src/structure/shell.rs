@@ -29,8 +29,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::brush::{self, RoofShape, stairs, stairs_top};
-use super::plan::{Foundation, Plan, Rect, Shape, StairKind, WallLook, WindowLook};
+use super::plan::{Attached, Foundation, Plan, Rect, Shape, StairKind, WallLook, WindowLook};
 use super::{Blocks, Dir, Pos, Style, spot_rng, with_axis};
+use crate::expand::interp::BuildBox;
 use crate::rng::Rng;
 use crate::version::families;
 
@@ -48,6 +49,10 @@ pub struct Drawn {
     /// The cells the roof covers (its blocks, from its underside up): over the walls, an
     /// attachment may take them (a chimney passing through the roof).
     pub roof: BTreeSet<Pos>,
+    /// Each attachment (in drawing order: per body, as in the plan) and the cells its blocks
+    /// survived in: where the shell left room, an earlier attachment didn't, and no later
+    /// footing went through.
+    pub attached: Vec<(crate::expand::Path, BTreeSet<Pos>)>,
 }
 
 /// Whether the plan stands on stilts over this ground (`ground` gives the stand level of the
@@ -279,6 +284,20 @@ pub fn draw_over(
     surface: &dyn Fn(i32, i32) -> i32,
     key: &Rng,
 ) -> Drawn {
+    draw_looks(plan, style, (ground, surface), key, &|a| &a.bx)
+}
+
+/// [`draw_over`] with each attachment in the look `look` picks for it (one of its boxes:
+/// realize draws a reactive attachment's every look this way, the others in their initial
+/// one).
+#[allow(clippy::type_complexity)]
+pub fn draw_looks(
+    plan: &Plan,
+    style: &Style,
+    (ground, surface): (&dyn Fn(i32, i32) -> i32, &dyn Fn(i32, i32) -> i32),
+    key: &Rng,
+    look: &dyn Fn(&Attached) -> &BuildBox,
+) -> Drawn {
     let stilts = on_stilts(plan, ground);
     let mut out = draw_body(plan, style, (ground, surface), key, stilts);
     for (i, wing) in plan.wings.iter().enumerate() {
@@ -317,27 +336,44 @@ pub fn draw_over(
     // (a ridge chimney); never through the walls, nor the eaves.
     let bodies = plan.bodies();
     let in_any = |x: i32, z: i32| bodies.iter().any(|b| b.in_body(x, z));
+    // Which attachment wrote each cell last (an index into `out.attached`).
+    let mut owner: BTreeMap<Pos, usize> = BTreeMap::new();
     for body in &bodies {
         for a in &body.attached {
-            for (p, block) in &a.blocks {
+            let i = out.attached.len();
+            out.attached.push((a.path.clone(), BTreeSet::new()));
+            let bx = look(a);
+            for (p, b) in &bx.blocks {
+                // `box.pave` follows the ground: realize lays it.
+                if bx.paves.contains(p) {
+                    continue;
+                }
                 let free = match out.blocks.get(*p) {
                     None => true,
+                    // The first attachment wins.
+                    Some(_) if owner.contains_key(p) => false,
                     Some(_) if out.roof.contains(p) && in_any(p.0, p.2) => true,
                     Some(b) => families::base(b) == "air" && !in_any(p.0, p.2),
                 };
                 if free {
-                    out.blocks.set(*p, block.clone());
+                    out.blocks.set(*p, b.block.clone());
+                    owner.insert(*p, i);
                 }
             }
-            for &((x, z), top, ref block) in &a.footings {
+            for (&(x, z), (top, block)) in &bx.footings {
                 // Unlike the rest of an attachment, a footing punches through the shell's
                 // blocks, as a build's footing does (the last write wins).
-                crate::layout::ground::fill_footing(top, surface(x, z), |y| {
+                crate::layout::ground::fill_footing(*top, surface(x, z), |y| {
                     out.blocks.set((x, y, z), block.clone());
+                    owner.insert((x, y, z), i);
                 });
             }
-            out.signs.extend(a.signs.iter().cloned());
+            out.signs
+                .extend(bx.signs.iter().map(|(p, l)| (*p, l.clone())));
         }
+    }
+    for (p, i) in owner {
+        out.attached[i].1.insert(p);
     }
     out.blocks.finish();
     out
