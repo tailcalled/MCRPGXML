@@ -1,114 +1,159 @@
-# Proposal: build order and late placement (revision 3, consolidated)
+# Proposal: build order and late placement (revision 4, consolidated)
 
-Status: **tentatively accepted** (user, 2026-12-01); to be audited before implementation.
-Consolidates `build-order-and-roads.md` (revisions 1–2), the red-team
-(`build-order-and-roads-redteam.md`), the audits (`index-audit.md`, `late-placement-audit.md`)
-and the decisions since. Road styles and the Mirefen are in §8–9 (still under discussion).
+Status: **tentatively accepted** (user, 2026-12-01). Revision 4 (2026-12-02) folds in the answers to
+`late-placement-audit-3.md` and the interface discussion. **To be audited** on the changed parts
+before implementation, with careful attention to kept blueprints (§6). Earlier material:
+`build-order-and-roads.md` (revisions 1–2), its red-team, `index-audit.md`, `late-placement-audit.md`,
+`late-placement-audit-3.md`. Road styles and the Mirefen are in §9–10 (still under discussion).
 
 ## 1. Pipeline
 
-expand → initial state → **measure** (intrinsic builds) → **layout** → **terrain** →
-**positioned builds and late placement** (in capped rounds, §4) → **light settle** →
-**splice** (once) → switches → script compile → realize → report.
+expand → initial state → **measure** → **layout** → **terrain ground** → **positioned builds and late
+placement** (capped rounds, §5) → **light settle** → **splice** (once) → **terrain filler** →
+switches → script compile → realize → report.
 
-- **Intrinsic builds** (a pure `build` with no layout inputs: lamppost, wagon) run at measure:
-  their blocks are their size.
-- **Positioned builds** run after layout and terrain, knowing their real box, their laid-out
-  markup, real heights and (for roads) their polyline. A component may choose the size and
-  placement of *its own markup* (as one unit) and add new children with a given size and
-  placement (the user's hook; not a per-child layout of a list, which stays shelved).
-- **Attachments** stay measure-phase builds local to their building (they feed layout: claims
-  before windows, footprint).
+- **Terrain ground** shapes the land: heights, the road profile, water, settling and digging in
+  buildings. Late elements can't change it.
+- **Terrain filler** decorates: trees, ground cover, scattered rocks, sealing cave walls, the barrier
+  fallback. It runs after the splice, so late elements count as occupied and nothing grows through
+  them (audit 3, G).
+- Attachments stay inside building layout (they feed it: claims before windows, the footprint). They
+  share the build job with ordinary builds (`attachments-vs-builds.md`).
 
 ## 2. Why it is sound
 
 1. Properties are immutable (fixed in expansion, never changed later).
-2. Late placement adds to the **expanded** tree, not the source (source markup is syntax for
-   attribute values).
-3. Late elements are **ignored by the measure and layout of their siblings and parents**: they
-   exist only after those ran, and must fit in space already reserved (§5).
+2. Late placement adds to the **expanded** tree, not the source.
+3. Late elements are **ignored by every measurement and layout**, including the phase that placed them:
+   they take effect only in the late phase and must fit the space already reserved (§7).
+4. Nothing reads layout results during expansion; nothing changes attributes or properties after it
+   (audit 3 confirmed both).
 
-## 3. Late placement
+## 3. Hooks, one per phase
 
-A positioned build returns (blueprint, position, facing). For each, the compiler expands the
-blueprint at its placement (tree path under the placer, e.g. `<placer>/late/...`; inherited
-properties from the placement site; its own random draws in a fixed order), runs its intrinsic
-build, measures it, places it, and settles it lightly onto the ground or deck (no terrain
-reshaping: late elements can't shape the ground).
+A component may define hooks; each is called in its own phase (like CSS: intrinsic size, then layout):
 
-- **Blueprints:** element values (`post={<lamppost/>}`, the slot form, or a type shorthand). Attribute
-  values are evaluated where written; path, properties, draws and state come from each placement.
-  No `ref` (it is the writer's lexical name); `#id` and `<spawn/>` allowed, an error if placed more
-  than once; placement attributes allowed (relative to where the placer puts it).
-- **What may be a late blueprint:** build props, entities, blocks, groups, and buildings (given the
-  attachment builder at late time). **Not areas** or anything with route logic (`<turn>`, route
-  groups): they depend on headings and frames only the map's layout has.
-- **A positioned build that reads runtime state can't place late elements** (late placement is a
-  once-off at compile time; no reactive placers).
-- **Late `#id`s:** a blueprint placed in a component's own markup is expanded like any element; only a
-  genuinely late `#id` read by code that runs before late placement fails, with a message saying so.
+- **`build`** (measure): draws blocks in its own local box; its blocks are its intrinsic size.
+- **Measure hook:** sets its own footprint from the measurement of its own markup. It may be *larger*
+  than the markup needs (reserving space). Pure in spirit: calling `place` from it is allowed but
+  rarely sensible.
+- **Layout hook:** arranges its own markup (as one unit) inside its footprint. It runs before the
+  terrain ground, because the ground is levelled where children stand. Overflowing the footprint
+  follows an `overflow` option: `error` (default), `visible` (unchecked), `clip` (blocks outside are
+  dropped).
+- **Positioned build** (late phase): runs after terrain ground, knowing its real box, its laid-out
+  markup and real heights (for a road, its polyline: cells, heading, height, distance along).
 
-## 4. Rounds and the splice
+Choosing your own footprint never happens late; only adding new children does (audit 3, C).
 
-Late elements can themselves have positioned builds that place more. Placement runs in **rounds**
-(each round's new elements may place the next round's), attached to the *new*, unborrowed subtrees,
-until a round places nothing, with a **hard round cap** (an error naming the chain). There may be
-**several late points** (after layout for 2D placers, after terrain for those that need heights);
-all rounds complete before the splice. Then the expanded tree is **cloned once** and the late
-subtrees spliced in under their placers; the laid-out tree is rebound to the new tree by path.
-`Initial`, `find_spawn` and `fit_containers` run again over the spliced trees. Everything after the
-splice (switches, script, realize, report) is unchanged and sees late elements as ordinary ones.
+## 4. Late placement: the interface
 
-## 5. Room and overflow
+`place(blueprint, at, facing, size?) -> ref`
 
-Dressings go **on** the road (a lamppost on the border block, an arch over it: nothing to reserve)
-or **beside** it (needs reserved room: the road style declares a dressing strip at measure, sized
-from each blueprint measured once as a prototype at its largest look). Each `<along>` has an
-overflow policy: **drop** (default), **override**, **error**. No global overlap check for dressings.
+- **Callable from any hook**, no restriction by phase. Every placement is a **request that takes
+  effect in the late phase**, whichever hook made it.
+- **`at`** is in the placer's own local frame, like the coordinates its `box` uses: meaningful before
+  the placer's world position is known. **`facing`** is relative to the placer's facing.
+- **`size`** (optional): by default the blueprint sizes itself (its own measurement). With `size`, it is
+  laid out into that size, as a container with a declared size would be.
+- **Returns a reference**, as if the placed element carried a `ref`: usable from runtime code and from
+  hooks in later phases; not something to measure or move in the hook that placed it.
+- **Only blueprints are placeable:** element literals, and element-valued params or properties. A
+  reference to an existing instance (your own children, an entry of `T.all`) is not a blueprint, so
+  nothing already in the tree can be moved.
+- **The placed element** is expanded at its placement (path under the placer; inherited properties
+  from the placement site; its own random draws), built, measured, and settled lightly: it stands on
+  the ground or deck as it is, with footings down to the bed where needed.
+- **What may be placed:** build props, entities, blocks, groups, and **buildings** (they stand on the
+  ground as it is, with the foundation filled down; no settling at the median and no digging in:
+  audit 3, H). Not areas or route logic (`<turn>`, route groups).
+- **Blueprints:** attribute values are evaluated where written. No `ref` in a blueprint; `#id` and
+  `<spawn/>` are allowed, with an error if placed more than once. A genuinely late `#id` read by code
+  that runs before the late phase fails with a message saying so.
+- **`T.all`** read before the late phase doesn't include late instances; runtime code (compiled after
+  the splice) sees them. Accepted and documented, not an error.
 
-## 6. Shared code between the main pass and late placement
+## 5. Rounds, reactivity and the splice
 
-Each stage before the splice exposes **one step function** "enter this node in this context". Its
-main walk is that step folded over the tree; late placement folds the same step over the ancestors
-to rebuild the context at a path, then applies it to the new subtree. Stages: expansion (its
-`pieces` re-entry), the sink check (`places::Walk::node` with "Ctx at path"), the build table
-(append), measure (`Measurer::items` + `place`), the light settle (`settle_free`). Expansion state
-(bags, `static_inits`, counts, depth, kept blueprints per `(path, param)`) survives into late
-placement instead of being rebuilt.
+- **Rounds:** late elements may place more; rounds run until one places nothing, with a hard round cap
+  (an error naming the chain) and expansion's shared caps.
+- **Reactive placers:** a build reading runtime state without a listener runs once per look
+  (precomputed variants), as today. A **placement check**, like the draw check: every look must make
+  the same placements (same blueprints, positions, sizes), else an error naming the read that made
+  them differ (audit 3, E; replaces "a reactive placer can't place").
+- **Placers in hidden cases** of a reactive `{% if %}` are walked too (`Placed::cases`); their late
+  elements go into that case and appear and disappear with it (audit 3, D).
+- **Splice:** after all rounds, the expanded tree is cloned once and the late subtrees inserted under
+  their placers; the laid-out tree is rebound by instance path. Late nodes are **ordered after all
+  original nodes** for anything numbered in tree order (room ids, the static stand-in), so adding late
+  elements never renumbers original ones (audit 3, I).
+- **`own_box`** (regions, click boxes) leaves late descendants out.
+- **A component whose root is `layout="contents"`** keeps a node of its own (always, for consistency):
+  its own children still spill into the parent; the node holds only its late children and has no box
+  that affects layout (audit 3, J).
+- Everything after the splice (terrain filler, switches, script, realize, report) is unchanged and sees
+  late elements as ordinary ones.
 
-## 7. Related decisions
+## 6. Kept blueprints and compile-time child reads (audit 3, B)
 
-- `stilts` becomes an inherited property (today a layout flag).
-- Positioned builds with finite runtime inputs get precomputed looks like reactive builds; unbounded
-  inputs use `box` at runtime with `when <value> changes`.
-- Self-placement: only unconditional self-placement is an error; the rest is bounded by caps.
-- The placement count is static and follows params to their uses.
+Today an element value becomes `Value::Markup(count)` when an instance is recorded
+(`expand/eval.rs` `val_to_value`): the instance tree is owned data, while a thunk borrows the parsed
+source and its writer's scope. This was the easy choice in the first expansion commit, not a semantic
+one, and it leaves a seam: runtime code can read instances, compile-time code sees only a count.
 
-## 8. Road styles (under discussion)
+- **Keep the thunks** in a side table next to the instance tree, keyed by (instance path, param or
+  property name), so builds and hooks get real element values (to place, or to read params from).
+- **Compile-time reads of child instances and records**, matching what runtime code can read
+  (BACKLOG "compile-time inspection of a child element"). This also unblocks dressing records.
+- **One expander** shared by build runs and late expansion (static inits, counts survive); **bags
+  chained** builds → attachments → late → script, not forked.
+
+## 7. Room and overflow
+
+Dressings go **on** the road (nothing to reserve) or **beside** it (the road style declares a strip at
+measure, sized from each blueprint's prototype measured against a bags snapshot restored afterwards).
+Late placements that don't fit follow the placer's overflow policy: **drop** (default), **override**,
+**error**. Dropping needs an occupancy index of leaves and earlier late placements.
+
+## 8. Checking it stays correct
+
+No per-commit rule and no registry (the stages are heterogeneous code). A **probe test**: a test-only
+hook injects a fixture late element (state, a handler, reactive looks, an `#id`) at one placer per
+example map and asserts that `Initial`, the build table, the script tree (nodes, ids, boxes), switches,
+realize's output and the report all contain it (tiny map in the fast tier, every example in the full
+tier). One line in ARCHITECTURE.md: "a new stage before the splice must handle late elements; the late
+probe test must pass".
+
+Plumbing from audit 3 (F, J), no design change: `Initial::add(subtree)` per round (A); measure needs only
+the frame and the attachment builder; the sink check re-enters at the placer's context; start late
+expansion at the placer's nesting depth; late subtrees get their own lifetime, rebound at the splice;
+`placeholders`/`explain` don't show late elements (note it); `find_spawn` reruns after the settle.
+
+## 9. Road styles (under discussion)
 
 - An inherited property `road` holds a road-style element (style-settable); road styles are
-  components of kind `-> Road`. The std `road` is featureful; its positioned build gets the whole
-  polyline (cells, heading, height, distance along), so it bends, climbs and turns.
-- Dressings are records, `<along every={12} side="both"><lamppost/></along>`, holding their child as
-  a blueprint (`pub let thing: Element`); the road's code repeats them (late placement).
-- A `simple_road` configures `road` from inherited properties (border, one dressing, spacing, side)
-  so styles can set everything attribute-only. `border` may be a `road` attribute or a
-  `default_road` property.
-- The terrain asks the road style what it needs (declared data): a plain road needs ground; a
-  boardwalk is a deck and crosses water.
-- Connectors between areas with different styles: both draw their normal road over each other at
-  first; look before designing more.
-- One road system for the main road and offshoots, width by kind; block mixes in palettes.
+  components of kind `-> Road`. The std `road`'s positioned build gets the whole polyline, so it bends,
+  climbs and turns.
+- **`border` is an ordinary inherited property** (set by styles or on an area); the road style's
+  `border` param defaults to it. `road={<simple_road border=.../>}` is the deeper way underneath; the
+  main way being a shorthand on top of it is fine.
+- The terrain reads what a road style declares (crosses water, strip width) through the kept
+  blueprint (§6): the style's element is expanded once per area at a reserved, non-spatial path.
+- Dressings are records holding a blueprint. The record can't be called `<along>`: `along` is a
+  declared placement attribute that nothing reads any more; remove it and free the name.
+- Boardwalks are a terrain mode (corridor not held dry, profile at water+1, a graded ramp where it
+  meets ground); the terrain draws the deck, the style's build adds dressings. Connectors are always
+  ground roads; a boardwalk ends at the area boundary with a ramp.
+- One road system is not a prerequisite: the positioned build's view is over segments, so streets and
+  side paths can join later.
 
-## 9. The Mirefen (under discussion)
+## 10. The Mirefen (under discussion)
 
-- A marsh stays wet round a road whose style crosses water (a boardwalk); otherwise the road gets a
-  dry line.
-- No islet rule (an islet is a thin `<hill>` wrapper, possibly removed).
+- A marsh stays wet round a road whose style crosses water; otherwise the road gets a dry line.
+- No islet rule.
 
-## Open points
+## Related decisions
 
-- The positioned build's interface (what `Laid` exposes; how a road gets its polyline and heights).
-- How a road style that crosses water interacts with the terrain's profile, water stability and
-  the barrier.
-- How `<along>` placements are addressed (paths, `#id`s).
+- `stilts` becomes an inherited property.
+- Self-placement: only unconditional self-placement is an error; the rest is bounded by caps.
+- The `contents`-root click-box and `BOX_<id>` bugs: not worth fixing (user, 2026-12-02).
