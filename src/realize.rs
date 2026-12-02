@@ -68,9 +68,6 @@ const COLOURS: [&str; 16] = [
 /// The entity params (prelude `vanilla entity`) that are equipment slots.
 pub const EQUIPMENT_SLOTS: [&str; 6] = ["head", "chest", "legs", "feet", "mainhand", "offhand"];
 
-/// Characters per sign line that comfortably fit.
-const SIGN_LINE: usize = 15;
-
 /// The marker colour of a placeholder: fixed per component name, so every `<cottage>` matches.
 pub fn marker_colour(name: &str) -> &'static str {
     let i = Rng::new(0)
@@ -741,6 +738,19 @@ impl Realizer<'_> {
         }
     }
 
+    /// The text of the sign at `pos` (placed already): the same on both sides, waxed.
+    fn put_sign(&mut self, inst: &Instance, pos: BlockPos, side: SignSide) {
+        let be = BlockEntity::Sign {
+            front: side.clone(),
+            back: side,
+            waxed: true,
+        };
+        self.touch(pos);
+        if let Err(e) = self.world.set_block_entity(pos, be) {
+            self.world_error(inst, &e);
+        }
+    }
+
     /// Sets a block, attaching an empty block entity where the block needs one.
     fn set(&mut self, inst: &Instance, pos: BlockPos, state: &BlockState) {
         self.touch(pos);
@@ -908,16 +918,7 @@ impl Realizer<'_> {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
         }
         for (&pos, lines) in &bx.signs {
-            let side = SignSide::rich_lines(lines);
-            let be = BlockEntity::Sign {
-                front: side.clone(),
-                back: side,
-                waxed: true,
-            };
-            self.touch(at(pos));
-            if let Err(e) = self.world.set_block_entity(at(pos), be) {
-                self.world_error(p.inst, &e);
-            }
+            self.put_sign(p.inst, at(pos), SignSide::rich_lines(lines));
         }
         if let Some((pos, state)) = top {
             self.drawn.push(Drawn {
@@ -987,16 +988,7 @@ impl Realizer<'_> {
             if !self.variant && own_sign.as_ref() == Some(lines) {
                 self.signs.entry(p.inst.path.clone()).or_insert(pos);
             }
-            let side = SignSide::rich_lines(lines);
-            let be = BlockEntity::Sign {
-                front: side.clone(),
-                back: side,
-                waxed: true,
-            };
-            self.touch(pos);
-            if let Err(e) = self.world.set_block_entity(pos, be) {
-                self.world_error(p.inst, &e);
-            }
+            self.put_sign(p.inst, pos, SignSide::rich_lines(lines));
         }
         let top = drawn.blocks.bounds().map_or(p.min, |(_, hi)| {
             BlockPos::new(p.min.x, stand + hi.1, p.min.z)
@@ -1435,48 +1427,17 @@ fn villager_look(
     VillagerLook { kind, profession }
 }
 
-/// A marker's sign: the component name in angle brackets (wrapped), then its text, at most
-/// four lines.
+/// A marker's sign: the component name in angle brackets, then its text, wrapped by the
+/// sign's pixel width as every sign is ([`crate::structure::shell::wrap_sign`]), at most
+/// [`SIGN_LINES`](crate::structure::shell::SIGN_LINES) lines.
 pub fn sign_lines(name: &str, text: &[String]) -> Vec<String> {
-    let mut lines = wrap(&format!("<{name}>"), &['_']);
+    use crate::structure::shell::{SIGN_LINES, wrap_sign};
+    let mut lines = wrap_sign(&format!("<{name}>"));
     for t in text {
-        lines.extend(wrap(t, &[' ']));
+        lines.extend(wrap_sign(t));
     }
-    lines.truncate(4);
+    lines.truncate(SIGN_LINES);
     lines
-}
-
-/// Wraps `s` at about [`SIGN_LINE`] characters, after one of `breaks` where possible.
-fn wrap(s: &str, breaks: &[char]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut line = String::new();
-    let mut word = String::new();
-    for c in s.chars() {
-        word.push(c);
-        if breaks.contains(&c) {
-            push_word(&mut out, &mut line, &mut word);
-        }
-    }
-    push_word(&mut out, &mut line, &mut word);
-    if !line.trim().is_empty() {
-        out.push(line.trim_end().to_string());
-    }
-    out
-}
-
-fn push_word(out: &mut Vec<String>, line: &mut String, word: &mut String) {
-    if line.chars().count() + word.trim_end().chars().count() > SIGN_LINE && !line.is_empty() {
-        out.push(line.trim_end().to_string());
-        line.clear();
-    }
-    line.push_str(word);
-    word.clear();
-    while line.chars().count() > SIGN_LINE {
-        let head: String = line.chars().take(SIGN_LINE).collect();
-        let tail: String = line.chars().skip(SIGN_LINE).collect();
-        out.push(head);
-        *line = tail;
-    }
 }
 
 #[cfg(test)]
@@ -1485,11 +1446,12 @@ mod tests {
 
     #[test]
     fn sign_lines_wrap_names_and_text() {
+        use crate::structure::shell::{SIGN_WIDTH, text_width};
         assert_eq!(sign_lines("well", &[]), ["<well>"]);
-        assert_eq!(
-            sign_lines("drowned_lurkers", &[]),
-            ["<drowned_", "lurkers>"]
-        );
+        // A name wider than a line is cut where the line is full.
+        let long_name = sign_lines("drowned_lurkers_of_the_mere", &[]);
+        assert!(long_name.len() > 1, "{long_name:?}");
+        assert_eq!(long_name.concat(), "<drowned_lurkers_of_the_mere>");
         assert_eq!(
             sign_lines("milestone", &["Mirefen, 2 leagues".into()]),
             ["<milestone>", "Mirefen, 2", "leagues"]
@@ -1499,7 +1461,7 @@ mod tests {
             &["a b c d e f g h i j k l m n o p q r s t u v w x y z aa bb cc dd ee ff".into()],
         );
         assert_eq!(long.len(), 4);
-        assert!(long.iter().all(|l| l.chars().count() <= SIGN_LINE));
+        assert!(long.iter().all(|l| text_width(l) <= SIGN_WIDTH));
     }
 
     #[test]

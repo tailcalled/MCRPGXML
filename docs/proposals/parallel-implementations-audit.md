@@ -127,6 +127,11 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
     Byte-identical output.
 15. Sign wrapping: `realize::wrap` (15 chars, markers) vs `shell::wrap_sign` (pixel width); sign block
     entity written twice in realize. Markers use `wrap_sign`; one `put_sign`.
+    **Done (2026-12-02):** a marker's sign (`realize::sign_lines`) wraps its `<name>` and text with
+    `shell::wrap_sign` (pixel width; a name wider than a line is cut where the line is full, no
+    longer after `_`), at most `SIGN_LINES`; realize's own 15-character `wrap` is gone. Builds' and
+    shells' sign texts go through one `Realizer::put_sign`. Intended difference: marker signs with
+    long names or texts wrap differently; no example or probe has one, so all build byte-identical.
 16. Road layout (`route.rs` map stretches, area legs, side paths; `cluster.rs` streets): keep until the road graph.
 17. Block families: `version/families.rs`, `looks.rs` (renderer, fine), `terrain/paint.rs:214`,
     `structure/shell.rs:181, 566` (`contains("_log")`), std `log_of`/`leaves_of` (`std/places.rml:325-346`,
