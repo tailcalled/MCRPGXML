@@ -36,11 +36,12 @@
 //! Builds inside every case of a reactive `{% if %}` run too, so layout can measure each case.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::check::Checked;
 use crate::expand::Bags;
 use crate::expand::bags::{Draw, DrawFrom};
-use crate::expand::interp::{BoxPos, BuildBox, Builder};
+use crate::expand::interp::{BoxPos, BuildBox, Builder, ShellCx};
 use crate::expand::value::{Read, Value};
 use crate::expand::{Instance, Kind, Path};
 use crate::reactive::Initial;
@@ -123,31 +124,53 @@ fn read_value(initial: &Initial, r: &Read, kept: &BTreeSet<Read>) -> Option<Valu
 }
 
 /// Runs attachments' builds during layout, against their building's shell (its marks),
-/// drawing on from the build stage's bags. A `dry` run (to collect its claims before the
-/// shell has windows) leaves the bags as they were.
+/// drawing on from the build stage's bags ([`AttachmentBuilder`]).
 pub fn attachment_builder<'a>(
     checked: &'a Checked,
     builds: &Builds,
     initial: &'a Initial,
-) -> impl FnMut(
-    &Instance,
-    &std::rc::Rc<crate::expand::interp::ShellCx>,
-    bool,
-) -> (crate::expand::interp::BuildBox, Vec<Diagnostic>)
-+ 'a {
+) -> AttachmentBuilder<'a> {
     let bags = builds.bags.clone().unwrap_or_else(|| Bags::new(checked, 0));
-    let mut builder = Builder::with_bags(checked, bags);
-    move |inst, shell, dry| {
-        let before = dry.then(|| builder.snapshot());
-        let out = builder.run_in(
+    AttachmentBuilder {
+        builder: Builder::with_bags(checked, bags),
+        initial,
+    }
+}
+
+/// Layout's builder of attachments ([`crate::layout::AttachBuild`]). A `dry` run (to collect
+/// its claims before the shell has windows) leaves the bags as they were; layout puts them
+/// back when it throws a building's attempt away.
+pub struct AttachmentBuilder<'a> {
+    builder: Builder<'a>,
+    initial: &'a Initial,
+}
+
+impl crate::layout::AttachBuild for AttachmentBuilder<'_> {
+    fn run(
+        &mut self,
+        inst: &Instance,
+        shell: &Rc<ShellCx>,
+        dry: bool,
+    ) -> (BuildBox, Vec<Diagnostic>) {
+        let before = dry.then(|| self.builder.snapshot());
+        let initial = self.initial;
+        let out = self.builder.run_in(
             inst,
             &|r: &Read| variant_value(initial, r),
             Some(shell.clone()),
         );
         if let Some(b) = before {
-            builder.restore(b);
+            self.builder.restore(b);
         }
         out
+    }
+
+    fn save(&self) -> Bags {
+        self.builder.snapshot()
+    }
+
+    fn restore(&mut self, bags: Bags) {
+        self.builder.restore(bags);
     }
 }
 

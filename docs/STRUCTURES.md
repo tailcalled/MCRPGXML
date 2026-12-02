@@ -205,7 +205,10 @@ component window_sill(at: text = "window", odds: real = 0.5) -> Prop {
   `from` to `to` along it, `height` blocks up (all the way by default); the windows' spacing
   starts again past a claimed stretch. Layout runs every attachment twice: first without
   windows (no `window` marks yet; only its claims are kept, and its draws are put back), then
-  with them, for its blocks. A build should claim before it looks at windows.
+  with them, for its blocks. A build should claim before it looks at windows. When a building
+  retries its layout (it grows, or a fixed size switches to ladders), the failed attempt's
+  draws and diagnostics are put back too: only the kept attempt's count, so how often a
+  building retries doesn't reshuffle its attachments.
 - A block written `at` a mark (`<lantern at="door"/>`) goes at one mark of that name.
 
 The chimney's fallback reads `if shell.marks(at).len() > 0 { shell.mark(at) } else {
@@ -321,7 +324,7 @@ A `<building>` is measured whole, since its parts depend on each other:
    laid out again with ladders.
 7. The **marks** (all but the windows'), each attachment run once for its **claims**, the
    **windows** (by the `windows` look) around them, then each attachment run against the whole
-   shell (`Measurer::late`: layout runs those
+   shell (`Measurer::attach`: layout runs those
    builds through the build stage's builder, drawing on from its bags).
 8. **Place** each room's furniture (`room`, below), around what must stay free.
 

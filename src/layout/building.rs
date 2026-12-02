@@ -18,7 +18,7 @@
 //!    (straight in and out, a landing where it turns, a spiral in a round tower) or a ladder;
 //! 5. the windows, then the shell's **marks** (each window, each door, the wall runs, the
 //!    eaves, the ridge, each floor's edge), where the **attachments** are built
-//!    ([`super::Measurer::late`]): every mark of that name gets one;
+//!    ([`super::Measurer::attach`]): every mark of that name gets one;
 //! 6. each room's furniture is anchored ([`super::room`]) around what must stay free.
 //!
 //! Without a `size`, a body that can't fit its rooms grows (at most [`MAX_GROW`] times). The
@@ -537,8 +537,11 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
     }
     let mut attempt = 0;
     let mut ladders = false;
+    // A failed attempt is thrown away with its attachments' draws and diagnostics: only the
+    // kept attempt's count, so how often a building retries moves nothing.
+    let bags = m.attach.as_ref().map(|a| a.save());
     loop {
-        let diags = m.diags.len();
+        let saved = m.checkpoint();
         match lay_out(
             m,
             inst,
@@ -559,7 +562,7 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
                 let fixed = src.spec.size.is_some() || src.spec.radius.is_some();
                 if fixed && !ladders {
                     // A fixed size the flights of stairs crowd: ladders take less floor.
-                    m.diags.truncate(diags);
+                    retry(m, saved, &bags);
                     ladders = true;
                     continue;
                 }
@@ -569,7 +572,7 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
                     }
                     return item;
                 }
-                m.diags.truncate(diags);
+                retry(m, saved, &bags);
                 attempt += 1;
                 // Grow along the shorter side first, keeping it square-ish.
                 let (bw, bd) = &mut sizes[which];
@@ -583,6 +586,15 @@ pub(super) fn measure<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> 
                 }
             }
         }
+    }
+}
+
+/// Undoes a failed layout attempt: its diagnostics (forgotten as given, so the next attempt
+/// reports them again) and its attachments' draws.
+fn retry(m: &mut Measurer<'_>, saved: super::Checkpoint, bags: &Option<crate::expand::Bags>) {
+    m.rewind(saved);
+    if let (Some(a), Some(b)) = (m.attach.as_mut(), bags) {
+        a.restore(b.clone());
     }
 }
 
@@ -2223,9 +2235,9 @@ fn attach(m: &mut Measurer<'_>, b: &mut Laid<'_, '_>, marks: &[Mark], dry: bool)
                 }
                 bx
             }
-            _ => match m.late.as_mut() {
-                Some(late) => {
-                    let (bx, diags) = late(a.inst, &shell, dry);
+            _ => match m.attach.as_mut() {
+                Some(build) => {
+                    let (bx, diags) = build.run(a.inst, &shell, dry);
                     if !dry {
                         for d in diags {
                             m.warn_once(d);

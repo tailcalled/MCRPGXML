@@ -46,8 +46,8 @@ fn with_layout(src: &str, seed: u64, ground: &dyn Ground, f: impl FnOnce(&Layout
     let initial = Initial::new(&root);
     let builds = crate::build::run(&checked, exp.bags, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
-    let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
-    let l = layout_with(&root, &builds, &initial, ground, seed, &mut late).expect("a map");
+    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, ground, seed, &mut attach).expect("a map");
     let errors: Vec<String> = l
         .diagnostics
         .iter()
@@ -728,8 +728,8 @@ fn walk_example(path: &str, seed: u64) -> usize {
     let root = exp.root.expect("a map");
     let initial = Initial::new(&root);
     let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-    let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
-    let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).expect("a map");
+    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut attach).expect("a map");
     walk_all(&l, &initial, seed)
 }
 
@@ -755,8 +755,8 @@ fn every_stair_in_the_test_town_is_walkable_and_nothing_floats() {
         let root = exp.root.expect("a map");
         let initial = Initial::new(&root);
         let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-        let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
-        let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).unwrap();
+        let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+        let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut attach).unwrap();
         walk_all(&l, &initial, seed);
     }
 }
@@ -1387,8 +1387,8 @@ fn a_jetty_oversails_every_free_wall_with_brackets() {
         let root = exp.root.expect("a map");
         let initial = Initial::new(&root);
         let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-        let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
-        let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut late).unwrap();
+        let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+        let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut attach).unwrap();
         let found = shells(&l);
         assert_eq!(found.len(), 2);
         for (p, plan) in found {
@@ -1474,4 +1474,43 @@ fn a_jetty_oversails_every_free_wall_with_brackets() {
         }
         walk_all(&l, &initial, seed);
     }
+}
+
+/// An attachment's error raised in a building's failed layout attempt is still reported when
+/// the kept attempt raises it again (the retry drops the failed attempt's diagnostics, and
+/// must forget that they were given).
+#[test]
+fn an_attachment_error_in_a_retried_building_is_reported() {
+    let kit = "<barrel/>".repeat(30);
+    let src = format!(
+        "component bad(n: int = 0) -> Prop {{ fn build(box: Box, shell: Shell) {{ \
+         for d in shell.marks(\"door\") {{ box.at(d).set(0, n, 0, \"stone\"); }} }} }}\n\
+         component m() {{ <map title=\"t\"><area>\
+         <building size={{6x6}}><bad n={{count}}/><floor><room door=\"street\">{kit}</room></floor><roof/></building>\
+         </area></map> state count: int = 2; }}"
+    );
+    let checked = check_with_std(&format!("{STD}{src}"));
+    let exp = crate::expand::expand_map(&checked, 0);
+    let root = exp.root.expect("a map");
+    let initial = Initial::new(&root);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let l = layout_with(&root, &builds, &initial, &FlatGround, 0, &mut attach).unwrap();
+    let errors: Vec<&str> = l
+        .diagnostics
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.message.as_str())
+        .collect();
+    // The room is too full for its fixed size: the first attempt (flights of stairs) fails
+    // after the attachments ran, the second (ladders) is kept, with the same complaint.
+    assert!(
+        errors.iter().any(|e| e.contains("don't fit in this room")),
+        "{errors:?}"
+    );
+    let bad: Vec<&&str> = errors
+        .iter()
+        .filter(|e| e.contains("`build` reads `n`"))
+        .collect();
+    assert_eq!(bad.len(), 1, "{errors:?}");
 }

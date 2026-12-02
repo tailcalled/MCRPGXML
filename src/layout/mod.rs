@@ -431,8 +431,8 @@ pub(crate) struct Measurer<'c> {
     /// checks the examples don't need one).
     pub(super) second_pass: bool,
     /// Runs an attachment's `build` at a mark of a building's shell (docs/STRUCTURES.md,
-    /// "Attachments"); without it, attachments use their build-stage box.
-    pub(super) late: Option<&'c mut LateBuild<'c>>,
+    /// "Attachments"); without it (some tests), attachments build nothing.
+    pub(super) attach: Option<&'c mut (dyn AttachBuild + 'c)>,
     /// Inside `<stilts height=...>`: the buildings stand on posts this high.
     pub(super) stilts: Option<i32>,
     /// Inside an `<area underground>`: its areas lay their things on the road (a tunnel runs
@@ -462,14 +462,30 @@ pub(crate) struct Measurer<'c> {
 /// it turns (degrees, positive: right).
 pub(super) type TurnMark = (usize, Span, f64);
 
-/// Runs an attachment's `build` against its building's shell (`dry`: only for its claims,
-/// drawing nothing from the bags): the box, and its diagnostics.
-pub type LateBuild<'c> = dyn FnMut(
-        &Instance,
-        &std::rc::Rc<crate::expand::interp::ShellCx>,
-        bool,
-    ) -> (crate::expand::interp::BuildBox, Vec<Diagnostic>)
-    + 'c;
+/// Runs attachments' builds against their building's shell, for layout
+/// ([`crate::build::attachment_builder`]).
+pub trait AttachBuild {
+    /// Runs the build of attachment `inst` against `shell` (`dry`: only for its claims,
+    /// before the shell has windows; it leaves the bags as they were).
+    fn run(
+        &mut self,
+        inst: &Instance,
+        shell: &std::rc::Rc<crate::expand::interp::ShellCx>,
+        dry: bool,
+    ) -> (crate::expand::interp::BuildBox, Vec<Diagnostic>);
+    /// The shuffle bags as they are now, to undo a building's failed layout attempt.
+    fn save(&self) -> crate::expand::Bags;
+    /// Puts back bags from [`AttachBuild::save`].
+    fn restore(&mut self, bags: crate::expand::Bags);
+}
+
+/// What a layout attempt may leave behind that a retry must undo ([`Measurer::checkpoint`]).
+pub(super) struct Checkpoint {
+    diags: usize,
+    fallbacks: BTreeMap<String, (usize, Span)>,
+    placeholder_spots: BTreeMap<String, (Vec<String>, Span)>,
+    warned: std::collections::BTreeSet<(Option<(u32, u32)>, String)>,
+}
 
 /// The placement attributes a `contents` group passes on to its children as defaults.
 const PLACEMENT: [&str; 4] = ["at", "side", "facing", "along"];
@@ -500,7 +516,7 @@ impl<'c> Measurer<'c> {
             decided: Vec::new(),
             keep: BTreeMap::new(),
             second_pass: true,
-            late: None,
+            attach: None,
             stilts: None,
             underground: false,
             in_area: false,
@@ -515,6 +531,26 @@ impl<'c> Measurer<'c> {
 
     fn initial(&self) -> &'c Initial {
         self.attrs.initial
+    }
+
+    /// The diagnostics given so far (and which were), to drop what a layout attempt that is
+    /// thrown away gave ([`Measurer::rewind`]).
+    pub(super) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            diags: self.diags.len(),
+            fallbacks: self.fallbacks.clone(),
+            placeholder_spots: self.placeholder_spots.clone(),
+            warned: self.warned.clone(),
+        }
+    }
+
+    /// Back to `c`: the diagnostics given since are dropped, and forgotten as given, so the
+    /// kept attempt reports them again.
+    pub(super) fn rewind(&mut self, c: Checkpoint) {
+        self.diags.truncate(c.diags);
+        self.fallbacks = c.fallbacks;
+        self.placeholder_spots = c.placeholder_spots;
+        self.warned = c.warned;
     }
 
     /// Reports a warning once per source position and message.
@@ -1018,12 +1054,7 @@ impl<'c> Measurer<'c> {
             self.decided.clear();
             return out;
         }
-        let saved = (
-            self.diags.len(),
-            self.fallbacks.clone(),
-            self.placeholder_spots.clone(),
-            self.warned.clone(),
-        );
+        let saved = self.checkpoint();
         self.decided.clear();
         let first = lay(self, items.clone());
         let decided = std::mem::take(&mut self.decided);
@@ -1031,8 +1062,7 @@ impl<'c> Measurer<'c> {
             return first;
         }
         drop(first);
-        self.diags.truncate(saved.0);
-        (self.fallbacks, self.placeholder_spots, self.warned) = (saved.1, saved.2, saved.3);
+        self.rewind(saved);
         let items = items
             .into_iter()
             .map(|i| match decided.iter().find(|d| d.path == i.path) {
@@ -1469,7 +1499,7 @@ pub fn layout<'t>(
     layout_passes(root, builds, initial, ground, seed, true, None)
 }
 
-/// [`layout`], building the attachments of buildings at their marks with `late` (see
+/// [`layout`], building the attachments of buildings at their marks with `attach` (see
 /// [`crate::build::attachment_builder`]).
 pub fn layout_with<'t, 'c>(
     root: &'t Instance,
@@ -1477,9 +1507,9 @@ pub fn layout_with<'t, 'c>(
     initial: &'c Initial,
     ground: &dyn Ground,
     seed: u64,
-    late: &'c mut LateBuild<'c>,
+    attach: &'c mut (dyn AttachBuild + 'c),
 ) -> Result<Layout<'t>, Box<Diagnostic>> {
-    layout_passes(root, builds, initial, ground, seed, true, Some(late))
+    layout_passes(root, builds, initial, ground, seed, true, Some(attach))
 }
 
 /// [`layout`], with the second pass for spot-facing children on or off.
@@ -1490,7 +1520,7 @@ fn layout_passes<'t, 'c>(
     ground: &dyn Ground,
     seed: u64,
     second_pass: bool,
-    late: Option<&'c mut LateBuild<'c>>,
+    attach: Option<&'c mut (dyn AttachBuild + 'c)>,
 ) -> Result<Layout<'t>, Box<Diagnostic>> {
     let Some(map) = find_map(root) else {
         return Err(Box::new(
@@ -1501,7 +1531,7 @@ fn layout_passes<'t, 'c>(
     };
     let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
     m.second_pass = second_pass;
-    m.late = late;
+    m.attach = attach;
     let item = route::map(&mut m, map);
     m.finish();
     let base_y = ground.stand_y(0, 0);
