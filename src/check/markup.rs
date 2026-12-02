@@ -772,13 +772,11 @@ impl<'a> Checker<'a> {
             .insert(a.id, AttrTarget::Id(text.to_string()));
         match self.ids.get(text) {
             Some((prev_r, _)) if *prev_r == r => {}
-            Some((_, prev)) => {
-                let prev = *prev;
-                self.error(
-                    Diagnostic::error(a.span, format!("duplicate id `#{text}`"))
-                        .label(prev, "first declared here")
-                        .note("`#id` names are global: each must be unique in the whole map"),
-                );
+            // Allowed in different branches of one `{% if %}` (`check_duplicate_ids`).
+            Some(_) => {
+                if !self.dup_ids.iter().any(|(_, d, _)| *d == r) {
+                    self.dup_ids.push((text.to_string(), r, a.span));
+                }
             }
             None => {
                 self.ids.insert(text.to_string(), (r, a.span));

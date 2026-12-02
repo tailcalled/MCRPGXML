@@ -255,8 +255,14 @@ where this file and the design disagree, the design wins and this file lists the
   expression counts (a sound over-approximation). This count feeds `#id` uniqueness, the one
   `<spawn/>` rule and the walk of placed components: an `id` on an element placed more than once
   by one placement of its component (in a loop, or given to such a param) is an error naming
-  why, and a component placed more than once keeps the error above. (Components written
-  directly in both branches of an `{% if %}` still count as two placements, as before.) A
+  why, and a component placed more than once keeps the error above. Components and
+  `<spawn/>`s written directly in the markup count the same way (user, 2026-12-01): each
+  placement of a component is the busiest branch of every `{% if %}`/`{% else %}` or
+  `{% pick %}` (per component: `Tally` in `events.rs`, memoized per component), so
+  `{% if c %}<x/>{% else %}<x/>{% endif %}` places `x` once, in a `{% for %}` many times. The
+  same `#id` may be set on the same tag in different branches of one `{% if %}`/`{% pick %}`
+  of one markup (`check_duplicate_ids`; anywhere else, or on different tags, it is a
+  duplicate id); such a pair in a loop is reported once, as placed more than once. A
   compile-time function that receives an element value isn't followed (counted as placed once).
 - **Ids per world**: each world (the map, or one test's markup) must place every `#id` used by
   its root's markup and script and by every component placed in it (transitively), or the id
