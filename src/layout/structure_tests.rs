@@ -1514,3 +1514,33 @@ fn an_attachment_error_in_a_retried_building_is_reported() {
         .collect();
     assert_eq!(bad.len(), 1, "{errors:?}");
 }
+
+/// The build stage leaves attachments to layout (no run without the shell), and one outside a
+/// building (or in a room of one) is left out with a warning saying where it goes.
+#[test]
+fn attachments_run_only_in_their_building() {
+    let src = "component m() { <map title=\"t\"><area>\
+        <window_sill/>\
+        <building><door_hood/><floor><room door=\"street\"><chimney/></room></floor><roof/></building>\
+        </area></map> }";
+    let checked = check_with_std(&format!("{STD}{src}"));
+    let exp = crate::expand::expand_map(&checked, 0);
+    let root = exp.root.expect("a map");
+    let initial = Initial::new(&root);
+    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    assert!(builds.boxes.is_empty(), "{:?}", builds.boxes.keys());
+    with_layout(src, 0, &FlatGround, |l| {
+        let warned: Vec<&str> = l
+            .diagnostics
+            .iter()
+            .filter(|d| d.message.contains("isn't in a `<building>`"))
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(warned.len(), 2, "{:?}", l.diagnostics);
+        assert!(warned[0].starts_with("`<window_sill>` is an attachment"));
+        assert!(warned[1].starts_with("`<chimney>` is an attachment"));
+        // The one in the building is built: its door gets a hood.
+        let (_, plan) = shells(l)[0];
+        assert!(!plan.attached.is_empty());
+    });
+}

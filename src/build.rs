@@ -253,6 +253,8 @@ pub struct Affine {
 
 /// Runs the build of every `build` component under `root` (in every case of a reactive
 /// `{% if %}`), in the initial state, and measures reactive builds in every variant.
+/// Attachments are left to layout, which runs them against their building's shell
+/// ([`attachment_builder`]).
 ///
 /// Builds run in tree order (pre-order), drawing on from expansion's shuffle `bags`
 /// ([`crate::expand::Expansion::bags`]). A reactive build's variants are measured from the
@@ -264,7 +266,10 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
         if let Kind::Component {
-            build: true, comp, ..
+            build: true,
+            attachment: false,
+            comp,
+            ..
         } = n.kind
         {
             let kept = checked.box_kept_reads(comp, &n.whens);

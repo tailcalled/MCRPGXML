@@ -736,6 +736,22 @@ impl<'c> Measurer<'c> {
                 }
                 vec![self.two_pass(inst, kids, |m, kids| m.arrange(inst, &layout, kids))]
             }
+            Kind::Component {
+                attachment: true, ..
+            } => {
+                // In a building, the building reads its attachments itself.
+                self.warn_once(
+                    Diagnostic::warning(
+                        inst.span,
+                        format!(
+                            "`<{}>` is an attachment (its build takes the shell), but it isn't in a `<building>`, so it is left out",
+                            inst.tag
+                        ),
+                    )
+                    .note("an attachment must be inside a `<building>`: directly in it, or in a `<floor>`, `<roof>` or `<wing>` of it (not in a `<room>`), where it is built at the shell's marks (docs/STRUCTURES.md, \"Attachments\")"),
+                );
+                vec![]
+            }
             Kind::Component { build: true, .. } => {
                 let (size, y0) = match self.builds.extent(&inst.path) {
                     Some((lo, hi)) => (

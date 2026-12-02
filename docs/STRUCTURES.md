@@ -234,7 +234,9 @@ wing's. An upper floor with an attachment `at` its edge (a gallery) or `at="door
 gets an outside door onto it: the ones its rooms ask for (`door="street"`...), else one at the
 front. Where two attachments want the same cell the first wins, and a floor's own come before
 the building's: a balcony over the front door stands in for its door hood. A `build` written at
-a shell mark that doesn't take the shell is left out with a warning saying how to write it.
+a shell mark that doesn't take the shell is left out with a warning saying how to write it; an
+attachment outside a building (or in a `<room>` of one) is left out with a warning saying it
+goes in a `<building>`. Attachments run only in layout, never in the build stage.
 
 Attachments are measured by layout like wings: the building's footprint grows to hold them.
 At realize the shell is drawn first and an attachment only fills cells the shell left empty
