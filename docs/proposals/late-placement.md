@@ -177,6 +177,8 @@ expansion at the placer's nesting depth; late subtrees get their own lifetime, r
   world coordinates (D4).
 - **Placement check:** two looks place "the same thing" when their expanded placements are equal
   (same elements, attributes and positions), not when they came from the same source line (D5).
+  Blueprints hold no paths (only unexpanded markup and the writer's values); only the placed
+  copies' own paths are left out of the comparison. References inside attributes are compared.
 - **Measure and layout hooks can't read runtime state** (an error), as `{% for %}` in markup can't (D6).
 - **Late buildings** sit at the median ground height like other buildings, but without the digging and
   settling: inside the footprint, cells above the floor become air and the plinth fills down below it;
