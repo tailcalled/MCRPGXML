@@ -156,5 +156,9 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
 the ground) and `structure::paving::Paving::path(size, streets, access)` (no enclosure) replace the
 literals in `cluster.rs`, `landform.rs`, `canvas.rs` and `route.rs` (twice). Byte-identical output.
 
+**#21 done (2026-12-02):** `structure::Dir::turned(Turn)` replaces `cluster::turn_dir`, and the two
+copies of `front(t)` (`layout/spots.rs`, `layout/room.rs`) are `Dir::North.turned(t).step()`. Test
+`a_dir_turns_like_a_turn` ties it to `Turn::cell`. Byte-identical output.
+
 **Suggested order (agent):** #1, #5, #6 (small, real); then #9, #2 (the `build::run` skip) and #4; then #3
 with #13 as one design item. #10, #11, #16 with the road graph.

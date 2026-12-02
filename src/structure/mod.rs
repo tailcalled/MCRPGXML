@@ -70,6 +70,11 @@ impl Dir {
         self.cw().cw()
     }
 
+    /// Turned by `t` (clockwise seen from above, as [`crate::world::Turn`] turns things).
+    pub fn turned(self, t: crate::world::Turn) -> Dir {
+        (0..t.n()).fold(self, |d, _| d.cw())
+    }
+
     /// Clockwise seen from above.
     pub fn cw(self) -> Dir {
         match self {

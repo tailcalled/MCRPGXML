@@ -558,3 +558,22 @@ fn dyed_blocks_change_colour_and_keep_their_state() {
     // Not a dyed block: as it is.
     assert_eq!(dyed("stone", "red"), "stone");
 }
+
+#[test]
+fn a_dir_turns_like_a_turn() {
+    use crate::world::Turn;
+    assert_eq!(Dir::North.turned(Turn::NONE), Dir::North);
+    assert_eq!(Dir::North.turned(Turn::CW), Dir::East);
+    assert_eq!(Dir::East.turned(Turn::HALF), Dir::West);
+    assert_eq!(Dir::North.turned(Turn::CCW), Dir::West);
+    // The same sense as `Turn::cell`: a step in a turned footprint lands where the turned
+    // direction's step does.
+    for t in [Turn::NONE, Turn::CW, Turn::HALF, Turn::CCW] {
+        for d in Dir::ALL {
+            let (sx, sz) = d.step();
+            let (ax, az) = t.cell(5, 5, 11, 11);
+            let (bx, bz) = t.cell(5 + sx, 5 + sz, 11, 11);
+            assert_eq!((bx - ax, bz - az), d.turned(t).step(), "{d:?} {t:?}");
+        }
+    }
+}

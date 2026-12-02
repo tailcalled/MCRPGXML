@@ -18,7 +18,6 @@ use super::pack::Occupancy;
 use super::spots::{self, Point, Spot};
 use super::{Item, Kid, Measurer, Thing, marks};
 use crate::expand::Instance;
-use crate::structure::Dir;
 use crate::structure::paving::{Enclosure, Paving};
 use crate::structure::plan::Plan;
 use crate::syntax::diag::Diagnostic;
@@ -623,7 +622,7 @@ fn door_target(k: &Kid<'_>) -> Option<(i32, i32)> {
     let d = plan.floors.first()?.doors.iter().find(|d| d.exterior)?;
     let (w0, d0) = plan.size;
     let (cx, cz) = turn.cell(d.x, d.z, w0, d0);
-    let dir = turn_dir(d.dir, turn);
+    let dir = d.dir.turned(turn);
     let (sx, sz) = dir.step();
     let (fw, fd) = turn.size(w0, d0);
     let (mut x, mut z) = (cx, cz);
@@ -635,11 +634,6 @@ fn door_target(k: &Kid<'_>) -> Option<(i32, i32)> {
         z += sz;
     }
     None
-}
-
-/// A direction turned by `t`.
-fn turn_dir(d: Dir, t: Turn) -> Dir {
-    (0..t.n()).fold(d, |d, _| d.cw())
 }
 
 /// The cheapest street from the network `from` to a cell where `goal` holds: a step costs 4

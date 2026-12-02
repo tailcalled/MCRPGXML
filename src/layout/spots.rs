@@ -196,12 +196,7 @@ pub fn middle(kids: &[Kid<'_>]) -> Point {
 
 /// The front of something turned by `t`, as a unit step (x, z): north is -z.
 fn front(t: Turn) -> (i32, i32) {
-    match t.n() {
-        0 => (0, -1),
-        1 => (1, 0),
-        2 => (0, 1),
-        _ => (-1, 0),
-    }
+    crate::structure::Dir::North.turned(t).step()
 }
 
 /// The extra turn that makes an item (already turned by `now`, its middle at (`cx2`, `cz2`)
