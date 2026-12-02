@@ -4,6 +4,9 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Enums in re-applied values** (user, 2026-12-02): an enum chosen into a sign's text, an entity's
+  name or other re-applied value works (today "not yet"), by the re-apply logic's own means; the
+  mechanisms (build looks, re-applied commands, switches) stay separate (parallel audit #3).
 - **`health` → `max_health`** (decided, user 2026-12-01; found by the field model): written,
   `health` sets the maximum and heals to it, while read, `boss.health` is the current health.
   Rename the written attribute to `max_health` (matching `set_max_health`); when it changes at
