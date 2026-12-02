@@ -10,7 +10,7 @@ use super::*;
 use crate::check::{Checked, check};
 use crate::syntax::load_with;
 
-fn checked(main: &str) -> Checked {
+pub(super) fn checked(main: &str) -> Checked {
     let files: BTreeMap<PathBuf, String> = [("main.rml", main)]
         .iter()
         .map(|(p, t)| (PathBuf::from(p), t.to_string()))
@@ -36,7 +36,7 @@ fn checked(main: &str) -> Checked {
 }
 
 /// Expands the map component of `main` with `seed`; no expansion errors allowed.
-fn expand_seed(main: &str, seed: u64) -> Instance {
+pub(super) fn expand_seed(main: &str, seed: u64) -> Instance {
     let c = checked(main);
     let e = expand_map(&c, seed);
     let errs: Vec<String> = e
@@ -48,12 +48,12 @@ fn expand_seed(main: &str, seed: u64) -> Instance {
     e.root.expect("a root")
 }
 
-fn expand(main: &str) -> Instance {
+pub(super) fn expand(main: &str) -> Instance {
     expand_seed(main, 0)
 }
 
 /// The expansion errors of `main`, rendered.
-fn expand_errors(main: &str) -> Vec<String> {
+pub(super) fn expand_errors(main: &str) -> Vec<String> {
     let c = checked(main);
     let e = expand_map(&c, 0);
     e.diagnostics
@@ -62,7 +62,7 @@ fn expand_errors(main: &str) -> Vec<String> {
         .collect()
 }
 
-fn node<'t>(root: &'t Instance, path: &str) -> &'t Instance {
+pub(super) fn node<'t>(root: &'t Instance, path: &str) -> &'t Instance {
     let p = Path(path.split('/').map(String::from).collect());
     root.find(&p).unwrap_or_else(|| {
         let all: Vec<String> = root.walk().iter().map(|n| n.path.to_string()).collect();
@@ -70,7 +70,7 @@ fn node<'t>(root: &'t Instance, path: &str) -> &'t Instance {
     })
 }
 
-fn attr(n: &Instance, name: &str) -> Value {
+pub(super) fn attr(n: &Instance, name: &str) -> Value {
     n.attr(name)
         .unwrap_or_else(|| panic!("no attr `{name}` on {}", n.path))
         .value
@@ -86,7 +86,7 @@ fn text(s: &str) -> Value {
 }
 
 /// A map placing `body` inside an area, plus extra declarations.
-fn map_with(decls: &str, body: &str) -> String {
+pub(super) fn map_with(decls: &str, body: &str) -> String {
     format!(
         "{decls}\ncomponent m() {{\n<map title=\"T\">\n<area>\n{body}\n</area>\n</map>\nstate on_: bool = false;\n}}\n"
     )

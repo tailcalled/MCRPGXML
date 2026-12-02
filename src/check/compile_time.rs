@@ -145,7 +145,8 @@ impl<'a> CompileTime<'a, '_> {
                     )
                 ) && self.expr(base)
             }
-            ExprKind::Is(..) => false,
+            // Decided when the map is compiled for an element value or a child a build reads.
+            ExprKind::Is(x, _) => self.expr(x),
             ExprKind::List(xs) | ExprKind::Choice(xs) => xs.iter().all(|x| self.expr(x)),
             ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) => self.expr(x),
             ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } => {

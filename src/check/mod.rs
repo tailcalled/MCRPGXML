@@ -306,6 +306,9 @@ pub enum AttrTarget {
 pub enum NameRef {
     Local,
     Param(CompId, String),
+    /// A param of another element, read through it (`x.height` after `x is lamppost`): only
+    /// when the map is compiled (docs/EXPANSION.md, "Compile-time reads of elements").
+    ElemParam(CompId, String),
     State(CompId, String),
     Ref(CompId, String),
     Fn(FnRef),

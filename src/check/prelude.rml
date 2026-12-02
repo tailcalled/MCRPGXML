@@ -397,6 +397,11 @@ native fn Mark.beside(name: text, within: int = 1) -> bool;
 native let Size.w: int;
 native let Size.d: int;
 
+// What an element is, by name: a component's name, a vanilla id (`lantern`), a native
+// element's (`room`). Known when the map is compiled (markup, `build`), not in runtime code;
+// `x is T` tests a type (docs/EXPANSION.md, "Compile-time reads of elements").
+native let Element.tag: text;
+
 native fn Entity.walk_to(to: Element);
 native fn Entity.teleport_to(to: Element);
 native fn Entity.look_at(at: Element);

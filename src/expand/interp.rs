@@ -384,11 +384,19 @@ impl<'a> Expander<'a> {
         };
         let body = &f.body;
         // Params and properties with their initial values (the reactive seam).
+        // A markup param its markup placed (`{children}`) is the placed instances.
         let params: Vec<(String, Val<'a>)> = inst
             .attrs
             .iter()
             .filter(|a| a.role == Role::Param)
-            .map(|a| (a.name.clone(), Val::V(resolve_initial(&a.value, initial))))
+            .map(|a| {
+                let v = match &a.value {
+                    Value::Markup(_) => self.placed_param(inst, *comp, &a.name),
+                    _ => None,
+                };
+                let v = v.unwrap_or_else(|| resolve_initial(&a.value, initial));
+                (a.name.clone(), Val::V(v))
+            })
             .collect();
         let props: BTreeMap<PropKey, PropValue> = inst
             .props
@@ -464,6 +472,39 @@ impl<'a> Expander<'a> {
             }
         }
         run.out
+    }
+
+    /// A markup param of the component instance `inst` as its build reads it: the instances
+    /// its markup placed from it (`{children}`), each an [`value::ElemView`] (a list for a
+    /// list param). `None` if the markup placed none of it: the build reads its blueprints.
+    fn placed_param(&self, inst: &Instance, comp: CompId, name: &str) -> Option<Value> {
+        let mut views: Vec<Value> = inst
+            .param_elements(name)
+            .into_iter()
+            .map(|c| {
+                Value::Element(Rc::new(value::ElemView {
+                    path: c.path.clone(),
+                    kind: c.kind.clone(),
+                    params: c
+                        .attrs
+                        .iter()
+                        .filter(|a| a.role == Role::Param)
+                        .map(|a| (a.name.clone(), a.value.clone()))
+                        .collect(),
+                }))
+            })
+            .collect();
+        if views.is_empty() {
+            return None;
+        }
+        let list = matches!(
+            self.ck.env.comp(comp).param(name).map(|p| &p.ty),
+            Some(crate::check::types::Ty::List(_))
+        );
+        if !list && views.len() == 1 {
+            return views.pop();
+        }
+        Some(Value::List(views))
     }
 
     // ===================== compile-time function calls =====================
@@ -700,7 +741,22 @@ impl<'a> Expander<'a> {
                 }
             }
             StmtKind::For { var, iter, body } => {
-                let items: Vec<Value> = match self.run_eval(run, iter) {
+                let v = self.run_eval(run, iter);
+                // Elements: one blueprint each, their templating decided now
+                // ([`super::elements`]). A build's children its markup placed are a list of
+                // the placed instances instead ([`Expander::run_build`]).
+                let v = match v.as_ref().and_then(|v| self.markup_of(&Val::V(v.clone()))) {
+                    Some(ts) => {
+                        let els = self.elements(&ts);
+                        Some(Value::List(
+                            els.iter()
+                                .map(|t| Value::Markup(self.keep(std::slice::from_ref(t))))
+                                .collect(),
+                        ))
+                    }
+                    None => v,
+                };
+                let items: Vec<Value> = match v {
                     Some(Value::Range { lo, hi, inclusive }) => {
                         let hi = if inclusive {
                             i64::from(hi) + 1
