@@ -459,10 +459,10 @@ fn placing_a_variants_templates_gives_that_variants_world() {
 fn every_case_is_placed_where_layout_reserved_room() {
     let c = build(PIP);
     let checked = check_str(PIP);
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.unwrap();
     let initial = crate::reactive::Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     let ground = crate::layout::ground::FlatGround;
     let layout = crate::layout::layout(&root, &builds, &initial, &ground, 0).unwrap();
     let sw = crate::switches::Switches::new(&layout, &builds, &initial);

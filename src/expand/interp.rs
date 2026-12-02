@@ -184,10 +184,16 @@ impl BuildBox {
     }
 }
 
-/// Runs `build` functions. One per compilation: it holds the evaluator (and its property
-/// defaults), so many builds share the setup.
+/// Runs `build` functions. One per compilation: expansion's expander, kept, with its bags,
+/// property defaults and the markup of every element value ([`super::value::Blueprint`]).
 pub struct Builder<'a> {
     ex: Expander<'a>,
+}
+
+impl std::fmt::Debug for Builder<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Builder").finish_non_exhaustive()
+    }
 }
 
 /// How a statement list ended.
@@ -222,19 +228,31 @@ struct Run<'a, 'i> {
 }
 
 impl<'a> Builder<'a> {
-    /// A builder with full bags (tests; the build stage continues expansion's with
-    /// [`Builder::with_bags`]).
+    /// A builder with full bags (tests; the build stage continues expansion's,
+    /// [`super::Expansion::builder`]).
     pub fn new(checked: &'a Checked, seed: u64) -> Builder<'a> {
         Builder {
             ex: Expander::new(checked, seed),
         }
     }
 
-    /// A builder drawing on from `bags` (expansion's, [`super::Expansion::bags`]).
-    pub fn with_bags(checked: &'a Checked, bags: Bags) -> Builder<'a> {
-        Builder {
-            ex: Expander::with_bags(checked, bags),
-        }
+    /// The expander expansion used, kept ([`super::Expansion::builder`]): builds draw on
+    /// from its bags and can read the element values in the tree.
+    pub(super) fn from_expander(ex: Expander<'a>) -> Builder<'a> {
+        Builder { ex }
+    }
+
+    /// How many elements a kept element value's markup holds, if it is one this expander
+    /// knows (tests).
+    #[cfg(test)]
+    pub fn kept_len(&self, v: &Value) -> Option<usize> {
+        let ts = self.ex.markup_of(&Val::V(v.clone()))?;
+        Some(ts.iter().map(|t| t.pieces.len()).sum())
+    }
+
+    /// The bags as they are now, for the stage after the last build (the script).
+    pub fn into_bags(self) -> Bags {
+        self.ex.bags
     }
 
     /// The bags as they are now, to run a build again from the same draws ([`Builder::restore`]).

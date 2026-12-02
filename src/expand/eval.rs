@@ -145,7 +145,7 @@ impl<'a> Expander<'a> {
     pub(super) fn val_to_value(&self, v: &Val<'a>) -> Value {
         match v {
             Val::V(v) => v.clone(),
-            Val::Markup(ts) => Value::Markup(ts.iter().map(|t| t.pieces.len()).sum()),
+            Val::Markup(ts) => Value::Markup(self.keep(ts)),
             Val::Styles(s) => Value::Styles(
                 s.iter()
                     .map(|s| self.ck.env.styles[s.0 as usize].name.clone())
@@ -154,7 +154,44 @@ impl<'a> Expander<'a> {
         }
     }
 
-    /// Evaluates `e` to a plain value (markup and styles shown by name/count).
+    /// Keeps markup in the arena, for a [`Value`] to carry (docs/EXPANSION.md, "Element
+    /// values").
+    fn keep(&self, ts: &[Rc<Thunk<'a>>]) -> value::Blueprint {
+        let mut arena = self.blueprints.borrow_mut();
+        let id = value::BlueprintId(arena.len() as u32);
+        arena.push(ts.to_vec());
+        value::Blueprint {
+            n: ts.iter().map(|t| t.pieces.len()).sum(),
+            id,
+        }
+    }
+
+    /// The markup a value holds, if it is markup: an element value during expansion, a kept
+    /// one ([`Value::Markup`], from a property, a build's local, a function's result), or a
+    /// list of kept ones (in order).
+    pub(super) fn markup_of(&self, v: &Val<'a>) -> Option<Vec<Rc<Thunk<'a>>>> {
+        match v {
+            Val::Markup(ts) => Some(ts.clone()),
+            Val::V(v) => self.kept_markup(v),
+            Val::Styles(_) => None,
+        }
+    }
+
+    fn kept_markup(&self, v: &Value) -> Option<Vec<Rc<Thunk<'a>>>> {
+        match v {
+            Value::Markup(b) => self.blueprints.borrow().get(b.id.0 as usize).cloned(),
+            Value::List(xs) if !xs.is_empty() => {
+                let mut ts = Vec::new();
+                for x in xs {
+                    ts.extend(self.kept_markup(x)?);
+                }
+                Some(ts)
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluates `e` to a plain value (markup kept as a blueprint, styles by name).
     pub(super) fn value(&mut self, cx: &Cx<'_, 'a>, e: &'a Expr) -> Value {
         let v = self.eval(cx, e);
         self.val_to_value(&v)
@@ -238,14 +275,14 @@ impl<'a> Expander<'a> {
             }
             ExprKind::List(xs) => {
                 let vals: Vec<Val<'a>> = xs.iter().map(|x| self.eval(cx, x)).collect();
-                if !vals.is_empty() && vals.iter().all(|v| matches!(v, Val::Markup(_))) {
-                    let mut ts = Vec::new();
-                    for v in vals {
-                        if let Val::Markup(t) = v {
-                            ts.extend(t);
-                        }
+                // Elements, written here or kept (a property, a build's local): one list of
+                // markup, in order.
+                if !vals.is_empty() {
+                    let ts: Option<Vec<Vec<Rc<Thunk<'a>>>>> =
+                        vals.iter().map(|v| self.markup_of(v)).collect();
+                    if let Some(ts) = ts {
+                        return Val::Markup(ts.into_iter().flatten().collect());
                     }
-                    return Val::Markup(ts);
                 }
                 if !vals.is_empty() && vals.iter().all(|v| matches!(v, Val::Styles(_))) {
                     let mut ss = Vec::new();
@@ -1049,7 +1086,7 @@ impl<'a> Expander<'a> {
         if func == "List.len" {
             match &recv_val {
                 Some(Value::List(xs)) => return Val::V(Value::Int(xs.len() as i32)),
-                Some(Value::Markup(n)) => return Val::V(Value::Int(*n as i32)),
+                Some(Value::Markup(b)) => return Val::V(Value::Int(b.n as i32)),
                 _ => {}
             }
         }

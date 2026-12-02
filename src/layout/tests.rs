@@ -54,11 +54,11 @@ fn lay(src: &str, seed: u64) -> Laid {
         "{}",
         checked.program.render_diagnostics()
     );
-    let exp = crate::expand::expand_map(&checked, seed);
+    let mut exp = crate::expand::expand_map(&checked, seed);
     assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
     let l = layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
     Laid {
@@ -354,10 +354,10 @@ fn an_area_inside_an_area_is_a_side_path_away_from_the_road() {
     );
     for seed in 0..4 {
         let checked = check_str(&src);
-        let exp = crate::expand::expand_map(&checked, seed);
+        let mut exp = crate::expand::expand_map(&checked, seed);
         let root = exp.root.expect("map");
         let initial = Initial::new(&root);
-        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
         let l = layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
         assert!(l.diagnostics.iter().all(|d| d.severity != Severity::Error));
         let all = l.root.walk();

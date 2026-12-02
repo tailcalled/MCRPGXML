@@ -222,10 +222,10 @@ fn marks_cant_use_reserved_spot_names() {
                component m() { <map title=\"t\"><area><k/></area></map> }";
     let checked = check_str(src);
     assert_eq!(checked.errors(), 0);
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     let errs: Vec<&Diagnostic> = builds.diagnostics.iter().filter(|d| d.is_error()).collect();
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(
@@ -251,10 +251,10 @@ fn marks_cant_use_facing_directions() {
         );
         let checked = check_str(&src);
         assert_eq!(checked.errors(), 0);
-        let exp = crate::expand::expand_map(&checked, 0);
+        let mut exp = crate::expand::expand_map(&checked, 0);
         let root = exp.root.expect("map");
         let initial = Initial::new(&root);
-        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
         let errs: Vec<&Diagnostic> = builds.diagnostics.iter().filter(|d| d.is_error()).collect();
         assert_eq!(errs.len(), 1, "{dir}: {errs:?}");
         assert!(
@@ -381,10 +381,10 @@ fn the_examples_lay_out_the_same_without_a_second_pass() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
         let checked = crate::check::check_path(&path);
         assert_eq!(checked.errors(), 0, "{rel}");
-        let exp = crate::expand::expand_map(&checked, 5);
+        let mut exp = crate::expand::expand_map(&checked, 5);
         let root = exp.root.expect("map");
         let initial = Initial::new(&root);
-        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+        let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
         let ground = super::ground::FlatGround;
         let on = layout_passes(&root, &builds, &initial, &ground, 5, true, None).unwrap();
         let off = layout_passes(&root, &builds, &initial, &ground, 5, false, None).unwrap();

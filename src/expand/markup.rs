@@ -97,18 +97,19 @@ pub(super) struct Expander<'a> {
     /// The initial values of `static state`, computed at the type's first instance and
     /// shared by every instance (LANGUAGE.md §5, "Static members").
     static_inits: BTreeMap<(CompId, String), StateInit>,
+    /// The markup of every kept element value ([`super::value::Blueprint`]), by its id. Kept
+    /// as long as the expander (the whole compile), so element values survive in plain
+    /// [`Value`]s: properties, attributes, build locals, lists, function results.
+    pub(super) blueprints: std::cell::RefCell<Vec<Vec<Rc<Thunk<'a>>>>>,
 }
 
 impl<'a> Expander<'a> {
+    /// An expander with full bags. One per compile: the build stage, attachments and the
+    /// script continue with it ([`super::Expansion::builder`]).
     pub fn new(ck: &'a Checked, seed: u64) -> Expander<'a> {
-        Self::with_bags(ck, Bags::new(ck, seed))
-    }
-
-    /// An expander drawing from `bags` (the `build` stage continues expansion's bags).
-    pub fn with_bags(ck: &'a Checked, bags: Bags) -> Expander<'a> {
         let mut ex = Expander {
             ck,
-            bags,
+            bags: Bags::new(ck, seed),
             diags: Vec::new(),
             picks: Vec::new(),
             count: 0,
@@ -119,6 +120,7 @@ impl<'a> Expander<'a> {
             shell: None,
             in_build: false,
             static_inits: BTreeMap::new(),
+            blueprints: Default::default(),
         };
         ex.defaults = ex.property_defaults();
         ex
@@ -362,7 +364,14 @@ impl<'a> Expander<'a> {
             }
             Node::Expr(x) => {
                 let cx = self.cx(env);
-                match self.eval(&cx, x) {
+                let v = self.eval(&cx, x);
+                // A kept element value (a property holding one, a function's result) is placed
+                // like an element written here: expanded at this site, with the properties here.
+                let v = match self.markup_of(&v) {
+                    Some(ts) => Val::Markup(ts),
+                    None => v,
+                };
+                match v {
                     Val::Markup(thunks) => {
                         // `{children}`: the elements of a markup param, placed here.
                         let param = match (&x.kind, self.ck.table(x.span.file).names.get(&x.id)) {

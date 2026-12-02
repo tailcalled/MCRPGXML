@@ -40,13 +40,13 @@ const STD: &str =
 /// Lays out `src` (with the standard library) on `ground`; calls `f` with the layout.
 fn with_layout(src: &str, seed: u64, ground: &dyn Ground, f: impl FnOnce(&Layout<'_>)) {
     let checked = check_with_std(&format!("{STD}{src}"));
-    let exp = crate::expand::expand_map(&checked, seed);
+    let mut exp = crate::expand::expand_map(&checked, seed);
     assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
     let root = exp.root.expect("a map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
-    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, exp.builder, &initial);
     let l = layout_with(&root, &builds, &initial, ground, seed, &mut attach).expect("a map");
     let errors: Vec<String> = l
         .diagnostics
@@ -724,11 +724,11 @@ fn walk_all(l: &Layout<'_>, initial: &Initial, seed: u64) -> usize {
 fn walk_example(path: &str, seed: u64) -> usize {
     let checked = crate::check::check_path(std::path::Path::new(path));
     assert_eq!(checked.errors(), 0, "{path}");
-    let exp = crate::expand::expand_map(&checked, seed);
+    let mut exp = crate::expand::expand_map(&checked, seed);
     let root = exp.root.expect("a map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, exp.builder, &initial);
     let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut attach).expect("a map");
     walk_all(&l, &initial, seed)
 }
@@ -751,11 +751,11 @@ fn every_stair_in_every_example_building_is_walkable_and_nothing_floats() {
 fn every_stair_in_the_test_town_is_walkable_and_nothing_floats() {
     for (seed, town) in [(0, TOWN), (7, TOWN), (42, TOWN), (0, V2), (3, V2)] {
         let checked = check_with_std(&format!("{STD}{town}"));
-        let exp = crate::expand::expand_map(&checked, seed);
+        let mut exp = crate::expand::expand_map(&checked, seed);
         let root = exp.root.expect("a map");
         let initial = Initial::new(&root);
-        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-        let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+        let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
+        let mut attach = crate::build::attachment_builder(&checked, exp.builder, &initial);
         let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut attach).unwrap();
         walk_all(&l, &initial, seed);
     }
@@ -1383,11 +1383,11 @@ fn a_jetty_oversails_every_free_wall_with_brackets() {
         </area></map> }";
     for seed in [0, 5] {
         let checked = check_with_std(&format!("{STD}{src}"));
-        let exp = crate::expand::expand_map(&checked, seed);
+        let mut exp = crate::expand::expand_map(&checked, seed);
         let root = exp.root.expect("a map");
         let initial = Initial::new(&root);
-        let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-        let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+        let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
+        let mut attach = crate::build::attachment_builder(&checked, exp.builder, &initial);
         let l = layout_with(&root, &builds, &initial, &FlatGround, seed, &mut attach).unwrap();
         let found = shells(&l);
         assert_eq!(found.len(), 2);
@@ -1513,11 +1513,11 @@ fn an_attachment_error_in_a_retried_building_is_reported() {
          </area></map> state count: int = 2; }}"
     );
     let checked = check_with_std(&format!("{STD}{src}"));
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("a map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, exp.builder, &initial);
     let l = layout_with(&root, &builds, &initial, &FlatGround, 0, &mut attach).unwrap();
     let errors: Vec<&str> = l
         .diagnostics
@@ -1547,10 +1547,10 @@ fn attachments_run_only_in_their_building() {
         <building><door_hood/><floor><room door=\"street\"><chimney/></room></floor><roof/></building>\
         </area></map> }";
     let checked = check_with_std(&format!("{STD}{src}"));
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("a map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     assert!(builds.boxes.is_empty(), "{:?}", builds.boxes.keys());
     with_layout(src, 0, &FlatGround, |l| {
         let warned: Vec<&str> = l
@@ -1572,12 +1572,12 @@ fn attachments_run_only_in_their_building() {
 /// layout's diagnostics and the attachments' variants (by path).
 fn attach_layout(src: &str) -> (Vec<Diagnostic>, BTreeMap<Path, crate::build::Variants>) {
     let checked = check_with_std(&format!("{STD}{src}"));
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("a map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
-    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, exp.builder, &initial);
     let l = layout_with(&root, &builds, &initial, &FlatGround, 0, &mut attach).unwrap();
     let diags = l.diagnostics.clone();
     drop(l);
@@ -1688,11 +1688,11 @@ fn an_attachment_reads_a_kept_value_at_its_initial_value() {
          when n changes { box.set(0, 0, 0, \"stone\"); } }";
     let src = one_attachment(comp, "<sign_post n={count}/>", "state count: int = 2;");
     let checked = check_with_std(&format!("{STD}{src}"));
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("a map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
-    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, exp.builder, &initial);
     let l = layout_with(&root, &builds, &initial, &FlatGround, 0, &mut attach).unwrap();
     let errors = error_messages(&l.diagnostics);
     assert!(errors.is_empty(), "{errors:?}");

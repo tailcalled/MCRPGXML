@@ -365,7 +365,7 @@ component sign_post(label: text = "Road", sign: Prop, children: [Prop] = []) {
     assert_eq!(from(a, "label"), Some(Provenance::Written));
     assert_eq!(from(a, "sign"), Some(Provenance::Slot));
     assert_eq!(from(a, "children"), Some(Provenance::Children));
-    assert_eq!(attr(a, "children"), Value::Markup(2));
+    assert!(matches!(attr(a, "children"), Value::Markup(b) if b.n == 2));
     let b = node(&root, "m/map/area/sign_post#2");
     assert_eq!(from(b, "label"), Some(Provenance::Default));
     assert_eq!(attr(b, "label"), text("Road"));
@@ -1001,10 +1001,11 @@ fn explain_selects_subtrees_by_path_suffix() {
     assert!(err.contains("no element at path `nope`"), "{err}");
 }
 
-/// The expansion of `body` (in the standard test map) and its sources.
-fn explained(body: &str) -> (Checked, Expansion) {
-    let c = checked(&map_with("", body));
-    let e = expand_map(&c, 0);
+/// The expansion of `body` (in the standard test map) and its sources (leaked: the
+/// expansion borrows them).
+fn explained(body: &str) -> (&'static Checked, Expansion<'static>) {
+    let c: &'static Checked = Box::leak(Box::new(checked(&map_with("", body))));
+    let e = expand_map(c, 0);
     assert_eq!(e.errors(), 0, "{:?}", e.diagnostics);
     (c, e)
 }
@@ -1382,4 +1383,88 @@ fn a_component_rooted_in_a_reactive_if_is_classified_by_its_kind() {
     );
     let errs = expand_errors(&src);
     assert!(errs.iter().all(|e| !e.contains("`<blade>`")), "{errs:?}");
+}
+
+// ===================== element values (kept blueprints) =====================
+
+/// An element held in an inherited property, placed with `{decor}` in a component's markup:
+/// the element itself, expanded there, with the properties of the placement site.
+#[test]
+fn a_property_holding_an_element_places_the_element() {
+    let decls = r#"
+inherit property gloom: real = 0.25;
+inherit property decor: Prop? = none;
+component lamppost() -> Prop { <bell/> }
+component post() { <group gloom={0.75}>{decor}</group> }
+"#;
+    let root = expand(&map_with(
+        decls,
+        "<group decor={<lamppost/>}><post/></group>",
+    ));
+    let b = node(&root, "m/map/area/group/post/group/lamppost");
+    assert!(matches!(&b.kind, Kind::Component { name, .. } if name == "lamppost"));
+    assert_eq!(b.prop("gloom").map(|p| p.value.clone()), Some(real("0.75")));
+    // Nothing was placed as text.
+    let g = node(&root, "m/map/area/group/post/group");
+    assert!(g.children.iter().all(|c| !matches!(c.kind, Kind::Text(_))));
+}
+
+/// A kept element value through a list, a function's argument and result, and a param
+/// passed on by name, then placed from markup.
+#[test]
+fn an_element_value_survives_lists_function_calls_and_params() {
+    let decls = r#"
+inherit property decor: Prop? = none;
+component inner(x: Prop) { <group>{x}</group> }
+component lamppost() -> Prop { <bell/> }
+component bench() -> Prop { <bell/> }
+component outer() {
+    <group>{[decor, <bench/>]}<inner x={same(decor ?? <bench/>)}/></group>
+    fn same(y: Prop) -> Prop { return y; }
+}
+"#;
+    let root = expand(&map_with(
+        decls,
+        "<group decor={<lamppost/>}><outer/></group>",
+    ));
+    let g = node(&root, "m/map/area/group/outer/group");
+    let kids: Vec<&str> = g.children.iter().map(|c| c.tag.as_str()).collect();
+    assert_eq!(kids, ["lamppost", "bench", "inner"]);
+    node(&root, "m/map/area/group/outer/group/inner/group/lamppost");
+}
+
+/// The expander is kept after expansion: element values in the tree still name their markup
+/// for the build stage.
+#[test]
+fn the_kept_expander_still_knows_the_tree_s_element_values() {
+    let decls = "component lamppost() -> Prop { <bell/> }\ncomponent bench() -> Prop { <bell/> }\ncomponent holder(x: [Prop]) { <group>{x}</group> }";
+    let c = checked(&map_with(decls, "<holder x={[<lamppost/>, <bench/>]}/>"));
+    let e = expand_map(&c, 0);
+    let h = node(e.root.as_ref().expect("a root"), "m/map/area/holder");
+    let v = attr(h, "x");
+    assert!(matches!(v, Value::Markup(b) if b.n == 2), "{v:?}");
+    assert_eq!(e.builder.kept_len(&v), Some(2));
+    assert_eq!(e.builder.kept_len(&Value::Int(2)), None);
+}
+
+/// An element-valued param enters an item's id by its count only (the handle is left out of
+/// `Debug`): identical uses get one id, so their items stack.
+#[test]
+fn identical_element_valued_params_give_one_item_id() {
+    let decls = "component lamppost() -> Prop { <bell/> }\ncomponent bench() -> Prop { <bell/> }\ncomponent holder(x: [Prop]) { <group>{x}</group> }";
+    let c = checked(&map_with(
+        decls,
+        "<holder x={[<lamppost/>]}/><holder x={[<lamppost/>]}/>",
+    ));
+    let e = expand_map(&c, 0);
+    let root = e.root.as_ref().expect("a root");
+    let a = node(root, "m/map/area/holder");
+    let b = node(root, "m/map/area/holder#2");
+    assert_eq!(attr(a, "x"), attr(b, "x"));
+    assert_eq!(
+        crate::items::use_id(&e.initial, a),
+        crate::items::use_id(&e.initial, b)
+    );
+    assert_eq!(format!("{:?}", attr(a, "x")), "Markup(1)");
+    assert_eq!(attr(a, "x").to_string(), "<1 element>");
 }
