@@ -28,7 +28,10 @@
 //! same words ([`fixed`], [`not_yet`]). The runtime side of re-applied and decided values is in
 //! `crate::script::sinks`.
 
+use super::env::Env;
 use super::fields::{self, Owner};
+use super::types::Ty;
+use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
 
@@ -133,6 +136,55 @@ pub enum Elem<'a> {
     Other,
 }
 
+/// What an element is, as each walk reads it off its own node (the checker off the source
+/// element and its resolved tag, expansion off the instance): a vanilla item, entity or block,
+/// a native element, or (for a use of a user component) its component's kind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Is<'a> {
+    Item,
+    Entity,
+    Block,
+    Native(&'a str),
+    Other,
+}
+
+impl Is<'_> {
+    /// A vanilla element of `registry`.
+    pub fn vanilla(registry: Registry) -> Is<'static> {
+        match registry {
+            Registry::Item => Is::Item,
+            Registry::Entity => Is::Entity,
+            Registry::Block => Is::Block,
+        }
+    }
+
+    /// A user component of kind `kind`: an item or entity component counts as its root (an
+    /// item component in a chest is an item), anything else isn't a place of its own.
+    pub fn component(env: &Env, kind: &Ty) -> Is<'static> {
+        let is = |name: &str| matches!(kind, Ty::Elem(e) if Some(e.kind) == env.kind_id(name));
+        if is("Item") {
+            Is::Item
+        } else if is("Entity") {
+            Is::Entity
+        } else {
+            Is::Other
+        }
+    }
+}
+
+/// The one classification both walks use: what an element is for the places it makes, from
+/// what it is ([`Is`]), whether it is written with `slot=`, and whether it is a use of a user
+/// component or a placeholder (whose params aren't places: their values flow on).
+pub fn elem(is: Is<'_>, slot: bool, is_use: bool) -> Elem<'static> {
+    match is {
+        Is::Item => Elem::Item { slot },
+        Is::Entity => Elem::Entity,
+        Is::Block if !is_use => Elem::Block,
+        Is::Native(name) if !is_use => Elem::Native(native(name, slot)),
+        _ => Elem::Other,
+    }
+}
+
 /// A native element's name as [`Elem::Native`] takes it: the ones with places of their own,
 /// else `"other"`. A `<group>` filling a slot (`slot` given) is `"slot_group"`: in an entity,
 /// its equipment (`<group slot="mainhand">{% if lit %}...{% endif %}</group>`).
@@ -184,6 +236,13 @@ impl Ctx {
             Ctx::Trade => Sink::Fixed(Fixed::Trade),
             Ctx::Item => Sink::Fixed(Fixed::Item),
         }
+    }
+
+    /// The context of the children of `e` sitting here, the step both walks take into an
+    /// element: a use of a user component (`is_use`) passes this one on (its children go where
+    /// its markup puts them, judged there), any other element gives its own ([`Ctx::inner`]).
+    pub fn enter(self, e: Elem<'_>, is_use: bool) -> Ctx {
+        if is_use { self } else { self.inner(e) }
     }
 
     /// The context of `e`'s children and parts, when `e` sits here.

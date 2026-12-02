@@ -11,12 +11,12 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
 | 1 | Footings of builds vs footings of attachments | BUG | Unify | S |
 | 2 | Attachment builds run 3 times; reactive builds get variants, attachments don't | BUG (partly known) | Partly unify | M |
 | 3 | What a reactive value may read: builds vs sinks vs switches | BUG (visible) | Unify the model | M–L |
-| 4 | Places walk in the checker vs expansion (two `elem_of`) | BUG (likely) | Partly unify | S–M |
+| 4 | Places walk in the checker vs expansion (two `elem_of`) | BUG (likely) | **Done 2026-12-02** (Partly unify) | S–M |
 | 5 | Road slab/stairs and block mix: `terrain/paint.rs` vs `version::families` vs `structure::paving` | BUG (small) | Unify | S |
 | 6 | Palette defaults in 3 copies | RISK (silent drift) | Unify | S |
 | 7 | "Can't observe" lists: checker vs script lowering | RISK (wording differs) | Partly unify | S–M |
-| 8 | `reactive::Initial` built 3 times; its id/ref index duplicates `script::Tree`'s | RISK (one possible gap) | Partly unify | S |
-| 9 | Chunk-loaded "pending + retry" pattern, 5 copies, 2 ways of registering | RISK | Unify | S |
+| 8 | `reactive::Initial` built 3 times; its id/ref index duplicates `script::Tree`'s | RISK (one possible gap) | **Done 2026-12-02** (Partly unify) | S |
+| 9 | Chunk-loaded "pending + retry" pattern, 5 copies, 2 ways of registering | RISK | **Done 2026-12-02** (Unify) | S |
 | 10 | Road systems (three, not two) | RISK, known | Unify (road graph) | L |
 | 11 | Ground-contact walkers and two `shift`s | RISK | Unify the walkers, keep the contact kinds | M |
 | 12 | Local→world transform hand-written 17 times | RISK | Unify (a `Frame` helper) | S–M |
@@ -58,6 +58,10 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
    (`check/markup.rs:1117`), expansion by the first non-text child (`expand/places.rs:34-66`), so a
    component rooted in a `{% if %}` gets different sinks in the two. Fix: one `elem_of(kind, has_slot)`
    and one `Ctx::enter(elem, is_use)`.
+   **Done (2026-12-02):** both walks kept (each its own recursion); they share `places::elem(Is, slot, is_use)`
+   (a use by its component's kind, `Is::component`) and `Ctx::enter`. Test:
+   `expand::tests::a_component_rooted_in_a_reactive_if_is_classified_by_its_kind`. Left (BACKLOG, reactive
+   sinks): such a component worn with `slot=` is still rejected by expansion (its root doesn't see the slot).
 5. **Road slab/stairs.** `terrain/paint.rs:195-225` re-implements `version/families.rs:92-117` with weaker
    rules (a `quartz_block` or log path gets `mud_brick_slab`); `structure/paving.rs:56-61` is a third
    material table. Fix: call `families::slab_of` with the hand table as fallback; mixes into palettes

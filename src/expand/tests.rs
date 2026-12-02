@@ -1354,3 +1354,32 @@ fn an_element_value_keeps_its_id_where_it_is_placed() {
     let n = node(&root, "m/map/area/holder/group/lamp");
     assert_eq!(n.id.as_deref(), Some("lamp"));
 }
+
+/// The checker and expansion classify a component's use the same way (audit #4): by its
+/// kind (`check::places::elem`), so an item component rooted in a reactive `{% if %}` is an
+/// item in both (expansion used to look at its first child, the `{% if %}`, and call it
+/// "other").
+#[test]
+fn a_component_rooted_in_a_reactive_if_is_classified_by_its_kind() {
+    use crate::check::places::Elem;
+    let blade = "component blade(sharp: bool) { {% if sharp %}<diamond_sword/>{% else %}<iron_sword/>{% endif %} }";
+    let src = map_with(blade, "<chest><blade sharp={on_}/></chest>");
+    let c = checked(&src);
+    let e = expand_map(&c, 0);
+    assert!(e.diagnostics.is_empty(), "{:?}", e.diagnostics);
+    let root = e.root.expect("a root");
+    let use_ = node(&root, "m/map/area/chest/blade");
+    assert_eq!(use_.children[0].kind, Kind::Switch);
+    assert_eq!(
+        places::elem_of(&c, use_),
+        (Elem::Item { slot: false }, true)
+    );
+    // In a reactive `{% if %}` among an entity's children, with `slot=`, the checker takes the
+    // use for equipment (re-applied); expansion now agrees about the use itself.
+    let src = map_with(
+        blade,
+        "<zombie name=\"Z\">{% if on_ %}<blade sharp={on_} slot=\"mainhand\"/>{% endif %}</zombie>",
+    );
+    let errs = expand_errors(&src);
+    assert!(errs.iter().all(|e| !e.contains("`<blade>`")), "{errs:?}");
+}

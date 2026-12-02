@@ -354,7 +354,7 @@ impl Expansion {
             .map(crate::reactive::Initial::new)
             .unwrap_or_default();
         if let Some(r) = &root {
-            diagnostics.extend(places::check(r, &initial));
+            diagnostics.extend(places::check(ex.ck, r, &initial));
         }
         let mut placeholders: BTreeMap<String, Vec<Path>> = BTreeMap::new();
         if let Some(r) = &root {

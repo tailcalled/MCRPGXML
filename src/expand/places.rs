@@ -13,14 +13,15 @@
 
 use super::value::{Residual, Value};
 use super::{Instance, Kind};
-use crate::check::places::{self, Ctx, Elem, Sink};
+use crate::check::Checked;
+use crate::check::places::{self, Ctx, Elem, Is, Sink};
 use crate::reactive::{Decisions, Initial};
-use crate::syntax::ast::Registry;
 use crate::syntax::diag::Diagnostic;
 
 /// Errors for every runtime value under `root` written where it can't follow the state.
-pub fn check(root: &Instance, init: &Initial) -> Vec<Diagnostic> {
+pub fn check(ck: &Checked, root: &Instance, init: &Initial) -> Vec<Diagnostic> {
     let mut w = Walk {
+        ck,
         init,
         out: Vec::new(),
     };
@@ -28,39 +29,18 @@ pub fn check(root: &Instance, init: &Initial) -> Vec<Diagnostic> {
     w.out
 }
 
-/// What an instance is for the places it makes, and whether it is a use of a user component
-/// (whose params aren't places).
-pub fn elem_of(n: &Instance) -> (Elem<'static>, bool) {
-    match &n.kind {
-        Kind::Vanilla { registry, .. } => (
-            match registry {
-                Registry::Item => Elem::Item {
-                    slot: n.slot.is_some(),
-                },
-                Registry::Entity => Elem::Entity,
-                Registry::Block => Elem::Block,
-            },
-            false,
-        ),
-        Kind::Native(name) => (Elem::Native(places::native(name, n.slot.is_some())), false),
-        // A component's use counts as its root (an item component in a chest is an item).
-        Kind::Component { .. } => {
-            let root = n
-                .children
-                .iter()
-                .find(|c| !matches!(c.kind, Kind::Text(_)))
-                .map(elem_of);
-            let e = match root {
-                Some((Elem::Item { .. }, _)) => Elem::Item {
-                    slot: n.slot.is_some(),
-                },
-                Some((Elem::Entity, _)) => Elem::Entity,
-                _ => Elem::Other,
-            };
-            (e, true)
-        }
-        _ => (Elem::Other, true),
-    }
+/// What an instance is for the places it makes ([`places::elem`], the checker's
+/// classification), and whether it is a use of a user component (whose params aren't places).
+pub fn elem_of(ck: &Checked, n: &Instance) -> (Elem<'static>, bool) {
+    let (is, is_use) = match &n.kind {
+        Kind::Vanilla { registry, .. } => (Is::vanilla(*registry), false),
+        Kind::Native(name) => (Is::Native(name), false),
+        // By its kind, as the checker sees it (an item component in a chest is an item, even
+        // one rooted in a reactive `{% if %}`).
+        Kind::Component { comp, .. } => (Is::component(&ck.env, &ck.env.comp(*comp).kind), true),
+        _ => (Is::Other, true),
+    };
+    (places::elem(is, n.slot.is_some(), is_use), is_use)
 }
 
 /// The reads of a runtime value, in words.
@@ -69,6 +49,7 @@ fn reads(r: &Residual) -> String {
 }
 
 struct Walk<'i> {
+    ck: &'i Checked,
     init: &'i Initial,
     out: Vec<Diagnostic>,
 }
@@ -88,7 +69,7 @@ impl Walk<'_> {
             Kind::Text(_) => return,
             _ => {}
         }
-        let (elem, is_use) = elem_of(n);
+        let (elem, is_use) = elem_of(self.ck, n);
         if let Some(sw) = entity_if
             && let Sink::Fixed(f) = here.presence(elem)
         {
@@ -114,7 +95,7 @@ impl Walk<'_> {
                 self.value(sink, &what, &a.value, r, a.span.unwrap_or(n.span));
             }
         }
-        let inner = if is_use { here } else { here.inner(elem) };
+        let inner = here.enter(elem, is_use);
         let text = matches!(elem, Elem::Native("lore" | "page"));
         for c in &n.children {
             if text && let Kind::Text(v @ Value::Runtime(r)) = &c.kind {
