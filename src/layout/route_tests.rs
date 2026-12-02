@@ -23,11 +23,11 @@ fn with_layout(src: &str, errors: bool, f: impl FnOnce(&Layout<'_>)) {
         "{}",
         checked.program.render_diagnostics()
     );
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     let l = layout(&root, &builds, &initial, &FlatGround, 0).expect("a map");
     if !errors {
         let msgs: Vec<String> = l

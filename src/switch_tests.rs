@@ -70,13 +70,13 @@ fn with_switches_on(src: &str, terrain: bool, f: impl FnOnce(&Layout<'_>, &Switc
         "{}",
         checked.program.render_diagnostics()
     );
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("a map");
     let initial = crate::reactive::Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
     let ground = crate::layout::ground::FlatGround;
-    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, exp.builder, &initial);
     let mut layout =
         crate::layout::layout_with(&root, &builds, &initial, &ground, 0, &mut attach).unwrap();
     if terrain {

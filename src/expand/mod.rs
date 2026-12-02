@@ -18,7 +18,7 @@
 //!
 //! Randomness: shuffle bags ([`bags`]). Each random expression (its place in the source) has
 //! one bag for the whole map, drawn in traversal order; the build stage continues the same
-//! bags ([`Expansion::bags`]). See docs/EXPANSION.md, "Randomness".
+//! bags, with the same expander ([`Expansion::builder`]). See docs/EXPANSION.md, "Randomness".
 //!
 //! [`interp`] is the compile-time statement interpreter built on the same evaluator; the build
 //! stage (`crate::build`) uses it to run `fn build(box)`. Not here: layout and runtime
@@ -328,27 +328,29 @@ impl Instance {
 
 /// The result of expansion.
 #[derive(Debug)]
-pub struct Expansion {
+pub struct Expansion<'a> {
     pub root: Option<Instance>,
     /// Expansion errors (a `{% for %}` over runtime state, division by zero, caps...).
     pub diagnostics: Vec<Diagnostic>,
     /// Placeholder components left unexpanded, by name, with every path they occur at.
     pub placeholders: BTreeMap<String, Vec<Path>>,
-    /// The shuffle bags after expansion: the build stage draws on from here, so a random
-    /// expression keeps one bag across both stages.
-    pub bags: Bags,
+    /// The expander, kept for the rest of the compile: it holds the markup of every element
+    /// value in the tree ([`value::Blueprint`]), the shuffle bags, the `static state` inits
+    /// and the node cap. Builds, then attachments, then the script continue with it, so a
+    /// random expression keeps one bag across every stage (docs/EXPANSION.md, "Randomness").
+    pub builder: interp::Builder<'a>,
     /// The initial state of the tree (and of the elements its scripts give or spawn), built
     /// once here: the sink check, the build, layout and script stages all read this one.
     pub initial: crate::reactive::Initial,
 }
 
-impl Expansion {
+impl<'a> Expansion<'a> {
     pub fn errors(&self) -> usize {
         self.diagnostics.iter().filter(|d| d.is_error()).count()
     }
 
-    fn finish(root: Option<Instance>, ex: markup::Expander<'_>) -> Expansion {
-        let mut diagnostics = ex.diags;
+    fn finish(root: Option<Instance>, mut ex: markup::Expander<'a>) -> Expansion<'a> {
+        let mut diagnostics = std::mem::take(&mut ex.diags);
         let initial = root
             .as_ref()
             .map(crate::reactive::Initial::new)
@@ -371,7 +373,7 @@ impl Expansion {
             root,
             diagnostics,
             placeholders,
-            bags: ex.bags,
+            builder: interp::Builder::from_expander(ex),
             initial,
         }
     }
@@ -379,14 +381,14 @@ impl Expansion {
 
 /// Expands the map: the one component in the root file whose kind is `Map`. Assumes the
 /// program checked without errors (elements the checker rejected are skipped).
-pub fn expand_map(checked: &Checked, seed: u64) -> Expansion {
+pub fn expand_map(checked: &Checked, seed: u64) -> Expansion<'_> {
     let mut ex = markup::Expander::new(checked, seed);
     let root = ex.map_root();
     Expansion::finish(root, ex)
 }
 
 /// Expands the world markup of the test named `name` (in any loaded file).
-pub fn expand_test(checked: &Checked, name: &str, seed: u64) -> Expansion {
+pub fn expand_test<'a>(checked: &'a Checked, name: &str, seed: u64) -> Expansion<'a> {
     let mut ex = markup::Expander::new(checked, seed);
     let root = ex.test_root(name);
     Expansion::finish(root, ex)

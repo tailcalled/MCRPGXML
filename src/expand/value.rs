@@ -101,6 +101,40 @@ impl fmt::Display for Target {
     }
 }
 
+/// A kept element value (a *blueprint*, docs/EXPANSION.md, "Element values"): how many
+/// elements it holds, and a handle to its unexpanded markup and the environment of whoever
+/// wrote it, in the arena of the expander that made it (kept for the whole compile,
+/// [`super::Expansion::builder`]). Placing it (`{x}` in markup) expands it there.
+///
+/// The handle is not part of what the value *is*: it is left out of `Debug` (item ids hash
+/// `{:?}`, so identical items keep stacking) and of `Display`, and two blueprints are equal
+/// when they hold the same number of elements, as element values were before they were kept.
+/// Code that needs the markup itself asks the expander ([`BlueprintId`]).
+#[derive(Clone, Copy)]
+pub struct Blueprint {
+    pub n: usize,
+    pub id: BlueprintId,
+}
+
+/// Where a [`Blueprint`]'s markup is in its expander's arena. Only meaningful to the expander
+/// that made it: a lookup elsewhere finds nothing (or other markup), so values never cross
+/// expanders (one per compile).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BlueprintId(pub(super) u32);
+
+impl PartialEq for Blueprint {
+    fn eq(&self, other: &Blueprint) -> bool {
+        self.n == other.n
+    }
+}
+
+impl fmt::Debug for Blueprint {
+    /// Just the count: `Markup(2)`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.n)
+    }
+}
+
 /// A compile-time value.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Value {
@@ -144,9 +178,9 @@ pub enum Value {
         func: String,
         args: Vec<(String, Value)>,
     },
-    /// Elements passed as a param (`children`, a slot): placed where the component writes
-    /// `{name}`. Shown by count; the instances themselves are in the tree.
-    Markup(usize),
+    /// Elements not expanded yet (an element value, a `children` or slot param): placed where
+    /// markup writes `{name}`. Shown by count; the [`Blueprint`] keeps the markup itself.
+    Markup(Blueprint),
     /// Depends on runtime state: built per state value by the reactive stage.
     Runtime(Rc<Residual>),
     /// Not computable: a placeholder (not defined yet) or something expansion doesn't run
@@ -296,8 +330,9 @@ impl fmt::Display for Value {
                     .collect();
                 write!(f, "{func}({})", v.join(", "))
             }
-            Value::Markup(n) => {
-                write!(f, "<{n} element{}>", if *n == 1 { "" } else { "s" })
+            Value::Markup(b) => {
+                let n = b.n;
+                write!(f, "<{n} element{}>", if n == 1 { "" } else { "s" })
             }
             Value::Runtime(r) => write!(f, "{r}"),
             Value::Unknown(t) => write!(f, "{t}"),

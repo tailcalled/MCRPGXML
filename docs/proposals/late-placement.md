@@ -96,6 +96,11 @@ Choosing your own footprint never happens late; only adding new children does (a
 
 ## 6. Kept blueprints and compile-time child reads (audit 3, B)
 
+**Stage 1 done (2026-12-02):** kept blueprints as a handle in the value (`Value::Markup(Blueprint
+{ n, id })`), `{x}` places a kept element, one expander shared by expansion, builds and
+attachments, bags chained builds → attachments → script (docs/EXPANSION.md, "Element values").
+Compile-time child reads, `place` and late expansion are later stages.
+
 Today an element value becomes `Value::Markup(count)` when an instance is recorded
 (`expand/eval.rs` `val_to_value`): the instance tree is owned data, while a thunk borrows the parsed
 source and its writer's scope. This was the easy choice in the first expansion commit, not a semantic

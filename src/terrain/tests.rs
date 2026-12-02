@@ -81,11 +81,11 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
         "{}",
         checked.program.render_diagnostics()
     );
-    let exp = crate::expand::expand_map(checked, seed);
+    let mut exp = crate::expand::expand_map(checked, seed);
     assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds: Builds = crate::build::run(checked, exp.bags, &root, &initial);
+    let builds: Builds = crate::build::run(checked, &mut exp.builder, &root, &initial);
     let mut layout =
         crate::layout::layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
     assert_eq!(layout.errors(), 0, "{:?}", layout.diagnostics);
@@ -230,10 +230,10 @@ fn every_unit_gets_its_own_shift_by_path() {
     // again to move them: the two must pair each piece with its own shift (audit #11). Give
     // every piece a different shift and check each moved by exactly its own.
     let checked = check_str(&source(18, 12));
-    let exp = crate::expand::expand_map(&checked, 3);
+    let mut exp = crate::expand::expand_map(&checked, 3);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds: Builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds: Builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     let mut layout =
         crate::layout::layout(&root, &builds, &initial, &FlatGround, 3).expect("a map");
     let terrain = build(&layout, &builds, &initial, 3).expect("terrain");

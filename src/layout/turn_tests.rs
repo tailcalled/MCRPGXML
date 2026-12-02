@@ -17,11 +17,11 @@ pub(super) fn with_world(src: &str, seed: u64, f: impl FnOnce(&Layout<'_>, &Real
         "{}",
         checked.program.render_diagnostics()
     );
-    let exp = crate::expand::expand_map(&checked, seed);
+    let mut exp = crate::expand::expand_map(&checked, seed);
     assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
     let l = layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
     let r = crate::realize::realize(&l, &builds, &initial, &FlatGround, "m", "t", seed);
@@ -199,10 +199,10 @@ fn four_quarter_turns_are_the_identity_for_a_laid_out_tree() {
          </area></map> }}"
     );
     let checked = check_str(&src);
-    let exp = crate::expand::expand_map(&checked, 0);
+    let mut exp = crate::expand::expand_map(&checked, 0);
     let root = exp.root.expect("map");
     let initial = Initial::new(&root);
-    let builds = crate::build::run(&checked, exp.bags, &root, &initial);
+    let builds = crate::build::run(&checked, &mut exp.builder, &root, &initial);
     let mut m = Measurer::new(&initial, &builds, Rng::new(0));
     let group = root
         .walk()

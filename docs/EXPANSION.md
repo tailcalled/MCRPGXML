@@ -55,6 +55,20 @@ Each `Instance` has:
   params are *thunks*: the author's elements with the author's environment, expanded where the
   component writes `{children}` / `{sign}`. A `children: text` param is evaluated eagerly to
   text. Item components accept `count` without declaring it (CHECKER.md item 7).
+- **Element values (kept blueprints).** A thunk borrows the parsed source and its author's
+  environment, so the instance tree can't hold one. When an element value becomes a plain
+  `Value` (an attribute, a property, a build's local, a list item, a function's argument or
+  result), its thunks go into an arena in the expander and the value is
+  `Value::Markup(Blueprint { n, id })`: the element count and the arena index. The expander is
+  kept for the whole compile (`Expansion::builder`, then the build stage, attachments and the
+  script's bags), so the handle stays good; `Instance`, `Initial` and `Layout` have no
+  lifetime. Placing a value that holds markup (`{x}` for a property, `{f(x)}`, `{[x, <b/>]}`)
+  expands it there, at the placement site's path and with its inherited properties, in the
+  author's scope, like `{children}`. A list of element values is one list of markup, in order.
+  The handle is not part of the value: `Debug` and `Display` show only the count (item ids
+  hash `{:?}`, `explain` shows `<n elements>`), and two blueprints are equal when their counts
+  are (as before they were kept). Code that needs the markup asks the expander. A handle from
+  another expander finds nothing (tests that start a fresh `Builder`); there is one per compile.
 - **Forwarding** (`..rest`). Attributes the checker marked `Forwarded` are evaluated at the
   use, in the author's environment, once per use (so their random
   picks belong to the use), and carried in the new instance's `Frame::rest`. The element
@@ -272,7 +286,9 @@ statement of the same function reseeds the later ones. A bag's stream is
    draw, then only the chosen branch. `x | y`: the draw, then only the chosen alternative.
    `&&`, `||` and an `if` expression with a known condition evaluate only the side they need.
 4. Compile-time function calls draw when they are called, in their statement order.
-5. After expansion, the **build stage** continues the same bags (`Expansion::bags`): builds run
+5. After expansion, the **build stage** continues the same bags, with the same expander, kept
+   in `Expansion::builder`; then layout's attachments continue them (a dry run or a discarded
+   building attempt puts them back), then `{% pick %}`s in runtime text. Builds run
    in pre-order of the instance tree (every case of a runtime `{% if %}` included), each in
    statement order. A reactive build's variants (docs/LAYOUT.md, "Reactive footprints") are
    measured from the bags as they were before its initial run and then restored, so they

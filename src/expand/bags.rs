@@ -77,7 +77,7 @@ impl Bag {
 }
 
 /// The map's bags. One per compilation, shared by expansion and the `build` stage
-/// ([`super::Expansion::bags`]).
+/// ([`super::Expansion::builder`]).
 #[derive(Clone)]
 pub struct Bags {
     root: Rng,

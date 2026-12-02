@@ -64,9 +64,6 @@ pub struct Builds {
     /// enum reads.
     pub variants: BTreeMap<Path, Variants>,
     pub diagnostics: Vec<Diagnostic>,
-    /// The shuffle bags after the stage, for the builds layout runs later (attachments at a
-    /// building's marks: [`attachment_builder`]).
-    pub bags: Option<Bags>,
 }
 
 /// A reactive build in every state it can be in.
@@ -124,15 +121,15 @@ fn read_value(initial: &Initial, r: &Read, kept: &BTreeSet<Read>) -> Option<Valu
 }
 
 /// Runs attachments' builds during layout, against their building's shell (its marks),
-/// drawing on from the build stage's bags ([`AttachmentBuilder`]).
+/// with the builder the build stage used ([`run`]), drawing on from its bags
+/// ([`AttachmentBuilder`]; [`AttachmentBuilder::into_builder`] hands it on to the script).
 pub fn attachment_builder<'a>(
     checked: &'a Checked,
-    builds: &Builds,
+    builder: Builder<'a>,
     initial: &'a Initial,
 ) -> AttachmentBuilder<'a> {
-    let bags = builds.bags.clone().unwrap_or_else(|| Bags::new(checked, 0));
     AttachmentBuilder {
-        builder: Builder::with_bags(checked, bags),
+        builder,
         checked,
         initial,
         variants: BTreeMap::new(),
@@ -151,7 +148,12 @@ pub struct AttachmentBuilder<'a> {
     variants: BTreeMap<Path, Variants>,
 }
 
-impl AttachmentBuilder<'_> {
+impl<'a> AttachmentBuilder<'a> {
+    /// The builder, after layout: its bags go on to the script.
+    pub fn into_builder(self) -> Builder<'a> {
+        self.builder
+    }
+
     /// Every reactive attachment's variants (of its kept run), by the attachment's path.
     pub fn variants(&self) -> &BTreeMap<Path, Variants> {
         &self.variants
@@ -228,12 +230,16 @@ impl Builds {
 /// Attachments are left to layout, which runs them against their building's shell
 /// ([`attachment_builder`]).
 ///
-/// Builds run in tree order (pre-order), drawing on from expansion's shuffle `bags`
-/// ([`crate::expand::Expansion::bags`]). A reactive build's variants are measured from the
+/// Builds run in tree order (pre-order) with expansion's kept expander, `builder`
+/// ([`crate::expand::Expansion::builder`]), drawing on from its shuffle bags. A reactive build's variants are measured from the
 /// same draws as its initial run (the bags are restored around them), so they don't move
 /// anything else's draws.
-pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) -> Builds {
-    let mut builder = Builder::with_bags(checked, bags);
+pub fn run(
+    checked: &Checked,
+    builder: &mut Builder<'_>,
+    root: &Instance,
+    initial: &Initial,
+) -> Builds {
     let mut out = Builds::default();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
@@ -243,7 +249,7 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
             ..
         } = n.kind
         {
-            let job = build_job(&mut builder, checked, initial, n, None);
+            let job = build_job(builder, checked, initial, n, None);
             out.diagnostics.extend(job.diags);
             if let Some(ext) = job.reserved {
                 out.reserved.insert(n.path.clone(), ext);
@@ -256,7 +262,6 @@ pub fn run(checked: &Checked, bags: Bags, root: &Instance, initial: &Initial) ->
         // Reverse, so builds run (and report) in tree order.
         stack.extend(n.children.iter().rev());
     }
-    out.bags = Some(builder.snapshot());
     out
 }
 
@@ -608,11 +613,11 @@ mod tests {
             "{}",
             checked.program.render_diagnostics()
         );
-        let exp = crate::expand::expand_map(&checked, seed);
+        let mut exp = crate::expand::expand_map(&checked, seed);
         assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
         let root = exp.root.expect("a map");
         let initial = Initial::new(&root);
-        let b = run(&checked, exp.bags, &root, &initial);
+        let b = run(&checked, &mut exp.builder, &root, &initial);
         (b, root)
     }
 

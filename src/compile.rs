@@ -541,12 +541,15 @@ fn compile_on(
         return Err(diags);
     }
     let initial = exp.initial;
-    let builds = crate::build::run(checked, exp.bags, &root, &initial);
+    // One expander for every compile-time stage: builds, then attachments, then the script's
+    // bags (docs/EXPANSION.md, "Randomness").
+    let mut builder = exp.builder;
+    let builds = crate::build::run(checked, &mut builder, &root, &initial);
     diags.extend(builds.diagnostics.iter().cloned());
     if errors(&diags) {
         return Err(diags);
     }
-    let mut attach = crate::build::attachment_builder(checked, &builds, &initial);
+    let mut attach = crate::build::attachment_builder(checked, builder, &initial);
     let mut layout =
         match crate::layout::layout_with(&root, &builds, &initial, base, seed, &mut attach) {
             Ok(l) => l,
@@ -588,11 +591,8 @@ fn compile_on(
     let ns = realize::namespace(&name);
     let switches = crate::switches::Switches::new(&layout, &builds, &initial);
     diags.extend(switches.diagnostics.iter().cloned());
-    // `{% pick %}`s in runtime text draw on from the builds' bags.
-    let bags = builds
-        .bags
-        .clone()
-        .unwrap_or_else(|| crate::expand::Bags::new(checked, seed));
+    // `{% pick %}`s in runtime text draw on from the bags after builds and attachments.
+    let bags = attach.into_builder().into_bags();
     let script = crate::script::compile(
         checked, &root, &initial, &layout, &switches, &builds, &ns, opts, bags,
     );
