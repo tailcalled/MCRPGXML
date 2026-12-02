@@ -546,9 +546,9 @@ fn compile_on(
     if errors(&diags) {
         return Err(diags);
     }
-    let mut late = crate::build::attachment_builder(checked, &builds, &initial);
+    let mut attach = crate::build::attachment_builder(checked, &builds, &initial);
     let mut layout =
-        match crate::layout::layout_with(&root, &builds, &initial, base, seed, &mut late) {
+        match crate::layout::layout_with(&root, &builds, &initial, base, seed, &mut attach) {
             Ok(l) => l,
             Err(d) => {
                 diags.push(*d);

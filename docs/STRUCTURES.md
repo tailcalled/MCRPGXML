@@ -205,7 +205,15 @@ component window_sill(at: text = "window", odds: real = 0.5) -> Prop {
   `from` to `to` along it, `height` blocks up (all the way by default); the windows' spacing
   starts again past a claimed stretch. Layout runs every attachment twice: first without
   windows (no `window` marks yet; only its claims are kept, and its draws are put back), then
-  with them, for its blocks. A build should claim before it looks at windows.
+  with them, for its blocks. A build should claim before it looks at windows. When a building
+  retries its layout (it grows, or a fixed size switches to ladders), the failed attempt's
+  draws and diagnostics are put back too: only the kept attempt's count, so how often a
+  building retries doesn't reshuffle its attachments. Claims must be the same in every state
+  of runtime state the attachment reads (an error otherwise).
+- **Runtime state**: an attachment's build is the same build job as any build's
+  (`build::build_job`; docs/SCRIPT.md, "Reactive blocks"): kept `when ... changes` reads, the
+  variants of true/false and enum reads, the draw check. The variants aren't drawn yet, so an
+  attachment whose look depends on runtime state is an error for now.
 - A block written `at` a mark (`<lantern at="door"/>`) goes at one mark of that name.
 
 The chimney's fallback reads `if shell.marks(at).len() > 0 { shell.mark(at) } else {
@@ -231,7 +239,9 @@ wing's. An upper floor with an attachment `at` its edge (a gallery) or `at="door
 gets an outside door onto it: the ones its rooms ask for (`door="street"`...), else one at the
 front. Where two attachments want the same cell the first wins, and a floor's own come before
 the building's: a balcony over the front door stands in for its door hood. A `build` written at
-a shell mark that doesn't take the shell is left out with a warning saying how to write it.
+a shell mark that doesn't take the shell is left out with a warning saying how to write it; an
+attachment outside a building (or in a `<room>` of one) is left out with a warning saying it
+goes in a `<building>`. Attachments run only in layout, never in the build stage.
 
 Attachments are measured by layout like wings: the building's footprint grows to hold them.
 At realize the shell is drawn first and an attachment only fills cells the shell left empty
@@ -328,7 +338,7 @@ A `<building>` is measured whole, since its parts depend on each other:
    laid out again with ladders.
 7. The **marks** (all but the windows'), each attachment run once for its **claims**, the
    **windows** (by the `windows` look) around them, then each attachment run against the whole
-   shell (`Measurer::late`: layout runs those
+   shell (`Measurer::attach`: layout runs those
    builds through the build stage's builder, drawing on from its bags).
 8. **Place** each room's furniture (`room`, below), around what must stay free.
 

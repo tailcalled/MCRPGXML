@@ -76,9 +76,9 @@ fn with_switches_on(src: &str, terrain: bool, f: impl FnOnce(&Layout<'_>, &Switc
     let builds = crate::build::run(&checked, exp.bags, &root, &initial);
     assert_eq!(builds.errors(), 0, "{:?}", builds.diagnostics);
     let ground = crate::layout::ground::FlatGround;
-    let mut late = crate::build::attachment_builder(&checked, &builds, &initial);
+    let mut attach = crate::build::attachment_builder(&checked, &builds, &initial);
     let mut layout =
-        crate::layout::layout_with(&root, &builds, &initial, &ground, 0, &mut late).unwrap();
+        crate::layout::layout_with(&root, &builds, &initial, &ground, 0, &mut attach).unwrap();
     if terrain {
         let mut t = crate::terrain::build(&layout, &builds, &initial, 0).expect("terrain");
         t.settle(&mut layout);

@@ -176,13 +176,26 @@ build's draws. Tests likely to break: the four `attachment_builder` call sites, 
 
 | # | Step | Size | Depends on |
 |---|---|---|---|
-| 0 | Fix `warned` on building retries; `LateBuild` a trait with save/restore; restore bags per attempt | S | none |
-| 1 | Skip attachments in `build::run`; warn for an attachment outside a building; fix the stale comment | S | none |
-| 2 | Shared `build_job`: kept reads, variants, draw check, claims check, diagnostics | S–M | 0 |
+| 0 | **Done** (2026-12-02). Fix `warned` on building retries; `LateBuild` a trait with save/restore; restore bags per attempt | S | none |
+| 1 | **Done** (2026-12-02). Skip attachments in `build::run`; warn for an attachment outside a building; fix the stale comment | S | none |
+| 2 | **Done** (2026-12-02). Shared `build_job`: kept reads, variants, draw check, claims check, diagnostics | S–M | 0 |
 | 3 | Attachment footings overwrite | XS | the footings commit merged |
 | 4 | Full `BuildBox` + `path` in `Attached`; shift, `drop_windows`, footprint, height; `Drawn`, marks, spans; `box.pave` | S–M | 2; after the concurrent shell/realize commit |
 | 5 | Runtime frame for attachments (with kept reads) | S | 4 |
 | 6 | Shell looks: `Plan.looks`, `shell::draw(look)`, realize variant source, switches arm, caps | M | 2, 4 |
+
+**As done (steps 0-2):** `layout::AttachBuild` (`run`, `save`, `restore`) replaces `LateBuild`;
+the Measurer's field is `attach`. `Measurer::checkpoint`/`rewind` serve both `two_pass` and the
+building attempt loop; the attachments' state (bags and variants, `build::AttachState`) is saved
+before the loop and put back before each retry. `build::build_job` returns `BuildJob { bx,
+variants, reserved, claims, diags }`. The attachment variants are kept in the
+`AttachmentBuilder` by path (`variants()`), not in `Attached` (that's step 4). Narrowed: the "not
+yet" error fires only when a variant's box differs from the initial one, since inherited
+properties carry state the build may not use (the Lamplighter's `gloom={if cleansed ...}` reaches
+every window sill in the Mirefen and the Gull's Tooth, whose looks don't change). Dry-run errors
+are reported too (warnings still dropped: without windows a run may miss marks). Variant errors
+are deduplicated per build, no longer against every earlier build's diagnostics. Only the jetty
+probe's output changed (a building that retries to ladders: its attachments' draws).
 
 About M overall (M–L with step 6). If step 6 is deferred, step 2 makes reactive reads in attachments an
 error instead of freezing them.

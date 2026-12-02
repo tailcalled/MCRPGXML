@@ -377,7 +377,7 @@ So the tiny garden's cobweb sits in a 1 × 1 reserved spot, and an `{% if %}` wh
 3 × 3 grid reserves 3 × 3 even while it shows one lantern. Other reactive attributes don't
 change sizes in v0 (vanilla blocks are always 1 × 1; a reactive `size` or `layout` isn't
 handled). Every case is measured once, by the main layout: buildings get their attachments
-(`Measurer::late`), children face their spots, and the context (stilts, underground, a turned
+(`Measurer::attach`), children face their spots, and the context (stilts, underground, a turned
 stretch of road) is the switch's own. The hidden cases are turned and placed with the switch,
 and settle with it: a switch that moves as one piece takes them along, buildings in them settle
 on the ground (`building::settle`), and in a switch that splits (its one child is an area or a
