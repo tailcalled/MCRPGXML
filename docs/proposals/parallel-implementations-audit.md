@@ -90,6 +90,11 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
     `settle`, `dig_in`, `box.pave`); the traversal is five recursions (`terrain/mod.rs:262-475`),
     `apply` matches `units()` by index, two `shift`s (`terrain/mod.rs:427` moves `p.road`,
     `layout/building.rs:3807` doesn't). One walker keyed by path, one `shift`.
+    **Partly done (2026-12-02, minimal version the user approved):** `terrain::apply_shifts` finds
+    each rigid piece's shift by its path (a `BTreeMap`), not by its index in `units()`' list, and
+    returns the paths it moved (a debug assertion and `every_unit_gets_its_own_shift_by_path` check
+    every piece is found once, none left over). The five walks stay separate (user's decision).
+    Byte-identical output on every example and probe.
 12. `p.min + turn.cell(...)` by hand 17 times (realize, terrain, layout, script/tree, doors). A
     `Frame { min, turn, size, lo }` with `world(x, y, z)`, also for the runtime `box`.
 13. Mixed-radix variant counting in `build.rs:84-95`, `reactive.rs:355-417`, `switches.rs:213-252`. With #3.
