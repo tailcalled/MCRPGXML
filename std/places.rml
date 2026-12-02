@@ -13,7 +13,7 @@ inherit property palette.gate: Block = "spruce_fence_gate";
 // the front, where a gate (`at="road_exit"`) stands. `walls`: `open`, `palisade`, `fence`
 // or `wall` around it all.
 component village(walls: Enclosure = "open",
-                  children: [Area | Site | Building | Prop | Entity] = []) {
+                  children: [Area | Building | Prop | Entity] = []) {
     <area layout="cluster" walls={walls}>{children}</area>
 }
 

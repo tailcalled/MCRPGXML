@@ -9,7 +9,6 @@
 native kind Element;
 native kind Map;
 native kind Area;
-native kind Site;
 native kind Building;
 native kind Floor;
 native kind Room;
@@ -126,7 +125,7 @@ native component map(title: text, difficulty: Difficulty = Difficulty.normal,
 // `underground`: the road runs through a tunnel inside a mountain, and what stands along it
 // gets carved space (docs/TERRAIN.md, "Underground").
 native component area(walls: Enclosure = Enclosure.open, underground: bool = false,
-                      children: [Area | Site | Building | Prop | Entity | Turn] = []) -> Area;
+                      children: [Area | Building | Prop | Entity | Turn] = []) -> Area;
 // The route turns here: everything after it heads the new way (docs/LAYOUT.md, "Turns").
 // `dir` and `angle` (degrees, any angle: the road runs diagonally, buildings beside it stay on
 // the block grid); or `align`, which turns until the road lines up with the block grid (to
@@ -208,22 +207,22 @@ native component page(children: text) -> Page;
 //     <marsh><area>...</area></marsh>            a whole area of marsh, pools and reeds
 //     <shore sea="right"><area>...</area></shore> an area along the coast, the sea on its right
 // A broad, rounded hill whose top is `rise` blocks above the ordinary land.
-native component hill(rise: int = 10, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component hill(rise: int = 10, size: Size? = none, children: [Area | Building | Prop | Entity] = []) -> Landform;
 // A mountain: a summit `height` blocks above the sea, with long steep slopes.
-native component mountain(height: int = 40, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component mountain(height: int = 40, size: Size? = none, children: [Area | Building | Prop | Entity] = []) -> Landform;
 // A sea stack: a broken rock column standing out in the water, `height` above the sea. By
 // the sea, water separates it from the road and a bridge (palette.floor, palette.post)
 // crosses to it.
-native component sea_stack(height: int = 20, size: Size? = none, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component sea_stack(height: int = 20, size: Size? = none, children: [Area | Building | Prop | Entity] = []) -> Landform;
 // A lake beside the road, its water two blocks below the road (`water={false}`: a dry dell).
 native component lake(depth: int = 3, water: bool = true, size: Size? = none,
-                      children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+                      children: [Area | Building | Prop | Entity] = []) -> Landform;
 // Marsh: low wet ground at the water's `level` above the sea, full of pools. Around an area
 // (or childless) it fills the area.
-native component marsh(level: int = 1, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component marsh(level: int = 1, children: [Area | Building | Prop | Entity] = []) -> Landform;
 // A coast: the sea on one side of the road (`sea`), behind a wavering shoreline. Childless:
 // along the area.
-native component shore(sea: Side = Side.right, children: [Area | Site | Building | Prop | Entity] = []) -> Landform;
+native component shore(sea: Side = Side.right, children: [Area | Building | Prop | Entity] = []) -> Landform;
 // A long crest on one side of its area (`toward`), beyond its lanes.
 native component ridge(height: int = 30, toward: Side = Side.left) -> Landform;
 // A river across the road: it winds down a valley from the scenery on one side to the other,
@@ -233,7 +232,7 @@ native component river(width: int = 5, depth: int = 2) -> Landform;
 // Written on the road (`side="center"`, its children along it), the road crosses on what it
 // holds: a causeway (`std/landforms.rml`).
 native component shallows(depth: int = 1, size: Size? = none,
-                          children: [Site | Building | Prop | Entity] = []) -> Landform;
+                          children: [Building | Prop | Entity] = []) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 // An item's `count` is its stack size; its `chance` (below 1) makes it there only sometimes,

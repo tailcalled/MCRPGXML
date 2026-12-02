@@ -27,7 +27,7 @@ where this file and the design disagree, the design wins and this file lists the
   checked against what the group's parent expects. Landforms (native elements of kind
   `Landform`: `<sea_stack>`, `<marsh>`..., docs/TERRAIN.md) are transparent for kinds only: a
   landform (and a component whose root is one, like `hill`) goes wherever what it holds may go,
-  while its own params and children (`[Area | Site | Building | Prop | Entity]`) are checked as
+  while its own params and children (`[Area | Building | Prop | Entity]`) are checked as
   usual.
 - **Content model**: children go to `children` or to the param named by `slot=`, and must fit
   its type; text children only where `children: text`; required params must be given (as an

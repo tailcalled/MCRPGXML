@@ -89,7 +89,7 @@ the type out when it is obvious from the value (as in Rust).
 | Minecraft ids: `Block`, `ItemType`, `EntityType`, `Sound`, `Particle` | String literals checked against the 26.3 registries: `"soul_lantern"`, `"lantern[hanging=true]"`. An `ItemType` is written as a bare name instead, the same for vanilla items and item components: `p.count(emerald)`, `player.holds(oswins_lantern)`. |
 | enums | `enum Ending { beacon, bell }`; written `Ending.bell`, or as a string literal `"bell"` where the type is known |
 | `[T]`, `T?`, `A \| B` | Lists, optionals (`none`), unions |
-| Element kinds | `Map`, `Area`, `Site`, `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Record`, ... |
+| Element kinds | `Map`, `Area`, `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Record`, ... |
 | Record types | a component rooted in `<record>` is a type named after it (§5): `children: [step \| reward]`, `x is step` |
 
 **Optional values** (`T?`): a value that may be none (`by` in a `hurt` handler, a param
