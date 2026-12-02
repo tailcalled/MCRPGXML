@@ -1,6 +1,6 @@
 # Proposal: blueprint types and ref types (2026-12-02)
 
-Status: **under discussion** (user and main session). Settles an inconsistency: one element type
+Status: **decided** (user, 2026-12-02); to implement after the kind-subtyping work. Settles an inconsistency: one element type
 (`ElemTy { kind, comp }`) is used today both for **instances** (a `ref` name, an `#id`, a `T.all` entry:
 things that exist, with state and `pub fn`s) and for **blueprints** (a param holding markup, such as
 `post: lamppost` or `children: [Prop]`: things to place). The checker doesn't tell them apart, which let
@@ -16,7 +16,7 @@ reading creep in.
 | | Blueprint (`T`) | Instance (`ref T`) |
 |---|---|---|
 | Comes from | element literals, markup params (`children`, slots), element-valued properties and record fields | `ref="x"`, `#id`, `T.all`, `take(T)`, `x.children`, the result of `place` (all inferred) |
-| Can be | placed (`{x}`), passed on, iterated in templating (`{% for x in children %}`, one blueprint per element after the writer's templating), given to `place` | read (state, `pub` members), called (`pub fn`), tested (`x is ref T`), iterated (`for s in steps.children`) |
+| Can be | placed (`{x}`), passed on, in a list that templating iterates (`{% for x in children %}`: a markup param is a list of blueprints, one per element after the writer's templating; a single blueprint's own children are one of its params, so not readable), given to `place` | read (state, `pub` members), called (`pub fn`), tested (`x is ref T`), iterated (`for s in steps.children`) |
 | Can't be | read: no `x.tag`, `x.param`; no members (only the static `x is T`) | placed (nothing in the tree moves) |
 | Written as a type | `post: lamppost`, `children: [Prop]` | `fn light(l: ref lamp)`, a record field `target: ref chest`, `[ref step]` |
 
@@ -61,8 +61,10 @@ std quests and helpers taking instances write `ref T`; probes and examples likew
 CHECKER.md, SCRIPT.md (`for` over children), EXPANSION.md (compile-time reads). `T.all` and `take(T)` give
 refs (accepted, user).
 
-## Open
+## Settled details
 
-- Whether a record field or list may hold either kind in one type (probably not: pick one per field).
-- Whether `ref` on the root of a component (`<record ref="steps">`) is the natural spelling for "my own
-  placed children".
+- A list or record field holds one kind: blueprints or refs, not both.
+- `ref` on a component's root (`<record ref="steps">`) is the spelling for "my own placed children"
+  (`steps.children`).
+- No `x.tag`: `x is T` covers dispatch on a blueprint's type (one obvious way); revisit if a real need
+  for the name as text appears.
