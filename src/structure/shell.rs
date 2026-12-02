@@ -263,8 +263,22 @@ pub fn sign_cell(plan: &Plan) -> Option<(i32, i32, Dir)> {
 
 /// Draws the shell of `plan` (and its wings and attachments), in its own frame (y 0 = the
 /// ground floor's stand level). `ground(x, z)` is the ground's stand level at a column of
-/// the footprint, relative to that floor (negative: the ground is lower).
+/// the footprint, relative to that floor (negative: the ground is lower). On dry ground the
+/// ground's top solid block is one below it; see [`draw_over`] for ground under water.
 pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &Rng) -> Drawn {
+    draw_over(plan, style, ground, &|x, z| ground(x, z) - 1, key)
+}
+
+/// [`draw`] where the ground's top solid block `surface(x, z)` (relative like `ground`; under
+/// water, the bed) need not be just below the stand level: attachments' footings reach down to
+/// it, as builds' do (`layout::ground::footing_ys`).
+pub fn draw_over(
+    plan: &Plan,
+    style: &Style,
+    ground: &dyn Fn(i32, i32) -> i32,
+    surface: &dyn Fn(i32, i32) -> i32,
+    key: &Rng,
+) -> Drawn {
     let stilts = on_stilts(plan, ground);
     let mut out = draw_body(plan, style, ground, key, stilts);
     for (i, wing) in plan.wings.iter().enumerate() {
@@ -310,11 +324,17 @@ pub fn draw(plan: &Plan, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &
                 }
             }
             for &((x, z), top, ref block) in &a.footings {
-                let g = ground(x, z);
-                for y in (g - 1).max(top - 48)..top {
-                    if !out.blocks.solid((x, y, z)) {
-                        out.blocks.set((x, y, z), block.clone());
-                    }
+                // The shell wins over a footing, as over the rest of an attachment.
+                let mut fill = Vec::new();
+                crate::layout::ground::fill_footing(
+                    top,
+                    surface(x, z),
+                    false,
+                    |y| out.blocks.solid((x, y, z)),
+                    |y| fill.push(y),
+                );
+                for y in fill {
+                    out.blocks.set((x, y, z), block.clone());
                 }
             }
             out.signs.extend(a.signs.iter().cloned());

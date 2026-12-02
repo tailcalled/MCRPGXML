@@ -41,6 +41,12 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
    water+1 (`terrain/mod.rs:500-505`), so an attachment's footing stops at the surface, one higher on a
    half-step slab, and skips solid blocks instead of overwriting. A porch or jetty with footings on a
    stilt building in a marsh would float. Fix: one `fill_footing(top, ground)` using `surface_y`.
+   **Done (2026-12-02):** `layout::ground::fill_footing(top, surface, overwrite, ..)`; realize passes
+   the ground's `surface_y` to the shell (`shell::draw_over`), so attachments' footings reach the bed
+   too. Attachments keep "the shell wins" (`overwrite = false`); whether they should overwrite like
+   builds' is open for the user. Every example and probe builds byte-identical (none has an attachment
+   footing over water). Tests: `attachment_footings_reach_through_water_to_the_bed`,
+   `footings_fill_from_the_surface_and_overwrite_only_when_asked`.
 2. **Attachment builds run three times.** `build::run` (`build.rs:158-205`) runs every build component,
    attachments included, with no shell, and computes `Variants` nobody uses (`switches.rs:307` only looks
    at `Thing::Built`). Layout runs it again twice (dry run for claims + real, `layout/building.rs:2213-2222`),

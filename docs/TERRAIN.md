@@ -538,7 +538,8 @@ Each rigid piece (`terrain::units`) meets the ground by its `Contact`:
 - What a structure needs is on the `Ground` trait (`layout/ground.rs`): `stand_y`,
   `surface_y`, `natural_y` (before levelling), `water_y`, and `site(path) -> SiteGround` with
   the chosen `floor_y`, the footprint, the natural ground's `natural_min`/`natural_max` under it
-  and `wet`. `box.footing` fills down to the ground's surface, through water to its bed.
+  and `wet`. `box.footing` fills down to the ground's surface, through water to its bed (builds and
+  buildings' attachments alike: `layout::ground::fill_footing`).
 - Test: `village_keeps_its_ground` (on the lamplighter): no column round Emberwick's village
   is raised more than a block, and under a fifth of them change.
 - Test: `hills_stand_out` (on the lamplighter): Emberwick's hill stands at least its rise less

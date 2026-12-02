@@ -239,7 +239,9 @@ At realize the shell is drawn first and an attachment only fills cells the shell
 roof's own blocks over the walls (not its eaves): an attachment may take them, so a ridge
 chimney starts inside the roof and passes through it instead of standing on the ridge block. `box.footing(x, y, z, block)`
 fills a column from `(x, y, z)` down to the ground (a woodshed's stone base, a post on a
-slope); it works in any `build`.
+slope); it works in any `build`. A footing reaches the ground's top solid block, through water
+to its bed, in an attachment as in any build (one rule, `layout::ground::fill_footing`); an
+attachment's footing still gives way to the shell's own blocks.
 
 ### Functions for blocks
 
@@ -471,7 +473,7 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
   and wall joins, roof heights (gable ridge, hip, cone), styles deriving forms, weathering by
   `wear`/`moss` (and deterministic), the shell on uneven ground (doors, foundation to the
   ground, steps, cleared interior, a roof over everything, the sign), attachments only where the
-  shell left nothing (and footings to the ground), stilts; lintels only where `lintel` asks,
+  shell left nothing (and footings to the ground, through water to its bed), stilts; lintels only where `lintel` asks,
   of the frame or the dressed stone; every block written is a real 26.3 block with valid states.
 - `layout/structure_tests.rs` (with the standard library): rooms inside the walls and apart,
   inner walls between them, every room joined by doors, an entrance on the ground floor,

@@ -900,10 +900,14 @@ impl Realizer<'_> {
             let state = rotate(&state, turn);
             let top = at((x, *y, z));
             // Down to the ground itself (through water, to its bed).
-            let g = self.ground.surface_y(top.x, top.z) + 1;
-            for yy in (g - 1).max(top.y - 48)..top.y {
-                self.set(p.inst, BlockPos::new(top.x, yy, top.z), &state);
-            }
+            let surface = self.ground.surface_y(top.x, top.z);
+            crate::layout::ground::fill_footing(
+                top.y,
+                surface,
+                true,
+                |_| false,
+                |yy| self.set(p.inst, BlockPos::new(top.x, yy, top.z), &state),
+            );
         }
         for (name, &pos) in &bx.marks {
             self.marks.insert((p.path.clone(), name.clone()), at(pos));
@@ -969,6 +973,21 @@ impl Realizer<'_> {
         }
     }
 
+    /// The ground's top solid block (under water, the bed) at a local column of a turned
+    /// structure, relative to `stand`.
+    fn local_surface(
+        &self,
+        p: &Placed<'_>,
+        (w0, d0): (i32, i32),
+        stand: i32,
+    ) -> impl Fn(i32, i32) -> i32 + '_ {
+        let (turn, min, ground) = (p.turn, p.min, self.ground);
+        move |x, z| {
+            let (cx, cz) = turn.cell(x, z, w0, d0);
+            ground.surface_y(min.x + cx, min.z + cz) - stand
+        }
+    }
+
     /// A building's shell (`structure::shell`), over the real ground.
     fn shell(&mut self, p: &Placed<'_>, plan: &crate::structure::plan::Plan) {
         let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
@@ -976,7 +995,8 @@ impl Realizer<'_> {
         let key = self.rng.fork_path(p.path.segments());
         let drawn = {
             let g = self.local_ground(p, plan.size, stand);
-            crate::structure::shell::draw(plan, &style, &g, &key)
+            let s = self.local_surface(p, plan.size, stand);
+            crate::structure::shell::draw_over(plan, &style, &g, &s, &key)
         };
         self.draw_local(p, plan.size, stand, &drawn.blocks);
         let (w0, d0) = plan.size;

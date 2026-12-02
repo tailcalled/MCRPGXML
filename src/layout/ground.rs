@@ -14,6 +14,29 @@ pub const FLAT_SURFACE_Y: i32 = 64;
 /// Blocks of open ground between the outermost thing and the edge wall.
 pub const EDGE_MARGIN: i32 = 8;
 
+/// The deepest a `box.footing` reaches below its top.
+pub const FOOTING_DEPTH: i32 = 48;
+
+/// Fills a `box.footing`'s column under a block at height `top`: from the ground's top solid
+/// block `surface` ([`Ground::surface_y`]: under water, the bed), which it replaces, up to just
+/// below `top`; at most [`FOOTING_DEPTH`] blocks. `set(y)` writes one block. With `overwrite`
+/// off, heights where `solid(y)` holds are left alone (a building's attachments: the shell
+/// wins). The one rule for builds' footings (realize, overwriting) and buildings' attachments'
+/// (`structure::shell`).
+pub fn fill_footing(
+    top: i32,
+    surface: i32,
+    overwrite: bool,
+    solid: impl Fn(i32) -> bool,
+    mut set: impl FnMut(i32),
+) {
+    for y in surface.max(top - FOOTING_DEPTH)..top {
+        if overwrite || !solid(y) {
+            set(y);
+        }
+    }
+}
+
 /// What the ground did for one site (a building, a prop, anything laid out as one rigid
 /// piece): the level it chose and what the natural ground under it was like, so a structure
 /// can meet the real ground (foundations stepping down a slope, stilts over water, a retaining

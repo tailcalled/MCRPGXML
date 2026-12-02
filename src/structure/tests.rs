@@ -426,6 +426,62 @@ fn attachments_fill_only_where_the_shell_left_nothing_and_stilts() {
 }
 
 #[test]
+fn attachment_footings_reach_through_water_to_the_bed() {
+    // The ground stands 3 below the floor (water's surface + 1) and its top solid block, the
+    // bed, is 6 below: the footing reaches the bed, as a build's `box.footing` does
+    // (audit #1), and still gives way to the shell's own blocks (the post in the wall).
+    let plan = Plan {
+        size: (14, 12),
+        attached: vec![Attached {
+            blocks: vec![((10, 1, 6), "gold_block".into())],
+            footings: vec![
+                ((10, 6), 1, "gold_block".into()),
+                ((9, 6), 1, "gold_block".into()),
+            ],
+            signs: Vec::new(),
+        }],
+        ..cottage()
+    };
+    let s = Style::default();
+    let d = shell::draw_over(&plan, &s, &|_, _| -3, &|_, _| -6, &key());
+    for y in -6..=0 {
+        assert_eq!(
+            d.blocks.get((10, y, 6)),
+            Some("gold_block"),
+            "the footing at {y}"
+        );
+    }
+    assert_ne!(
+        d.blocks.get((10, -7, 6)),
+        Some("gold_block"),
+        "not under the bed"
+    );
+    assert_ne!(
+        d.blocks.get((9, 0, 6)),
+        Some("gold_block"),
+        "the shell wins"
+    );
+    // Dry ground (`draw`): the bed is the block under the stand level.
+    let d = shell::draw(&plan, &s, &|_, _| -3, &key());
+    assert_eq!(d.blocks.get((10, -4, 6)), Some("gold_block"));
+    assert_ne!(d.blocks.get((10, -5, 6)), Some("gold_block"));
+}
+
+#[test]
+fn footings_fill_from_the_surface_and_overwrite_only_when_asked() {
+    use crate::layout::ground::{FOOTING_DEPTH, fill_footing};
+    let mut ys = Vec::new();
+    fill_footing(5, 1, true, |_| true, |y| ys.push(y));
+    assert_eq!(ys, [1, 2, 3, 4]);
+    let mut ys = Vec::new();
+    fill_footing(5, 1, false, |y| y == 3, |y| ys.push(y));
+    assert_eq!(ys, [1, 2, 4]);
+    let mut n = 0;
+    fill_footing(100, -100, true, |_| false, |_| n += 1);
+    assert_eq!(n, FOOTING_DEPTH);
+}
+
+#[test]
 fn box_set_forms_and_facings() {
     use crate::expand::interp::shaped;
     assert_eq!(
