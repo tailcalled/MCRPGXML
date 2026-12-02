@@ -47,6 +47,20 @@ pub struct Paving {
     pub access: bool,
 }
 
+impl Paving {
+    /// A path of `streets` cells in a `size` footprint: no enclosure (side paths, access
+    /// roads).
+    pub fn path(size: (i32, i32), streets: Vec<(i32, i32)>, access: bool) -> Paving {
+        Paving {
+            size,
+            streets,
+            enclosure: Enclosure::None,
+            ring: Vec::new(),
+            access,
+        }
+    }
+}
+
 /// Draws the paving; `ground(x, z)` is the ground's stand level at a column, relative to the
 /// cluster's.
 pub fn draw(p: &Paving, style: &Style, ground: &dyn Fn(i32, i32) -> i32, key: &Rng) -> Blocks {

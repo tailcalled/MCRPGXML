@@ -911,33 +911,11 @@ fn join_side_paths<'t>(
             dx: 0,
             dy: 0,
             dz: 0,
-            item: Item {
-                inst: sp,
-                path: sp.path.child("path"),
-                thing: Thing::Paving(std::rc::Rc::new(crate::structure::paving::Paving {
-                    size: (len, width),
-                    streets,
-                    enclosure: crate::structure::paving::Enclosure::None,
-                    ring: Vec::new(),
-                    access: false,
-                })),
-                size: Size3 {
-                    w: len,
-                    h: 3,
-                    d: width,
-                },
-                y0: -1,
-                kids: Vec::new(),
-                road_z: None,
-                road: Vec::new(),
-                reach: Vec::new(),
-                stand_in: false,
-                turn: Turn::NONE,
-                loose: false,
-                at_owner: None,
-                defaults: Vec::new(),
-                cases: Vec::new(),
-            },
+            item: Item::paving(
+                sp,
+                sp.path.child("path"),
+                crate::structure::paving::Paving::path((len, width), streets, false),
+            ),
         });
     }
     kids.extend(pavings);
@@ -1027,33 +1005,11 @@ fn join_access_roads<'t>(
             dx: 0,
             dy: 0,
             dz: 0,
-            item: Item {
+            item: Item::paving(
                 inst,
-                path: inst.path.child("access"),
-                thing: Thing::Paving(std::rc::Rc::new(crate::structure::paving::Paving {
-                    size: (len, width),
-                    streets: cells,
-                    enclosure: crate::structure::paving::Enclosure::None,
-                    ring: Vec::new(),
-                    access: true,
-                })),
-                size: Size3 {
-                    w: len,
-                    h: 3,
-                    d: width,
-                },
-                y0: -1,
-                kids: Vec::new(),
-                road_z: None,
-                road: Vec::new(),
-                reach: Vec::new(),
-                stand_in: false,
-                turn: Turn::NONE,
-                loose: false,
-                at_owner: None,
-                defaults: Vec::new(),
-                cases: Vec::new(),
-            },
+                inst.path.child("access"),
+                crate::structure::paving::Paving::path((len, width), cells, true),
+            ),
         });
     }
 }

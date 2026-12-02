@@ -198,6 +198,23 @@ impl<'t> Item<'t> {
         }
     }
 
+    /// A paving (streets, a side path, an access road) of `inst` at `path`: its footprint
+    /// the paving's, three high, one into the ground.
+    fn paving(
+        inst: &'t Instance,
+        path: Path,
+        paving: crate::structure::paving::Paving,
+    ) -> Item<'t> {
+        let (w, d) = paving.size;
+        Item::leaf(
+            inst,
+            path,
+            Thing::Paving(std::rc::Rc::new(paving)),
+            Size3 { w, h: 3, d },
+            -1,
+        )
+    }
+
     fn container(inst: &'t Instance, thing: Thing, kids: Vec<Kid<'t>>) -> Item<'t> {
         let (size, y0) = pack::bounds_of(&kids);
         Item {

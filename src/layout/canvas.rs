@@ -285,11 +285,8 @@ impl<'t> Canvas<'t> {
         let streets = cells.iter().map(|&(x, z)| (x - x0, z - z0)).collect();
         let mut item = k.item.clone();
         item.thing = Thing::Paving(Rc::new(Paving {
-            size,
-            streets,
             enclosure: pv.enclosure,
-            ring: Vec::new(),
-            access: pv.access,
+            ..Paving::path(size, streets, pv.access)
         }));
         item.size.w = size.0;
         item.size.d = size.1;

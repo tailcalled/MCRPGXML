@@ -13,11 +13,10 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
-use std::rc::Rc;
 
 use super::pack::Occupancy;
 use super::spots::{self, Point, Spot};
-use super::{Item, Kid, Measurer, Size3, Thing, marks};
+use super::{Item, Kid, Measurer, Thing, marks};
 use crate::expand::Instance;
 use crate::structure::Dir;
 use crate::structure::paving::{Enclosure, Paving};
@@ -414,23 +413,7 @@ pub(super) fn cluster<'t>(
         dx: 0,
         dy: 0,
         dz: 0,
-        item: Item {
-            inst,
-            path: inst.path.child("streets"),
-            thing: Thing::Paving(Rc::new(paving)),
-            size: Size3 { w, h: 3, d },
-            y0: -1,
-            kids: Vec::new(),
-            road_z: None,
-            road: Vec::new(),
-            reach: Vec::new(),
-            stand_in: false,
-            turn: Turn::NONE,
-            loose: false,
-            at_owner: None,
-            defaults: Vec::new(),
-            cases: Vec::new(),
-        },
+        item: Item::paving(inst, inst.path.child("streets"), paving),
     }];
     all.extend(kids);
     marks::place(m, inst, &mut all, at_marks, &CLUSTER, Some((w, d)));

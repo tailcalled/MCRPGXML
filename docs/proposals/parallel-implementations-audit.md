@@ -152,5 +152,9 @@ Tags: **BUG** a divergence or likely bug today; **RISK** maintenance risk; **COS
 `terrain/noise.rs` re-implements `rng.rs` hashing. 21. Directions: add `Dir::turned(Turn)`.
 22. Stand lift: tested pair, keep. 23. Watch mechanisms: unified. 24. Text writers: see 14, 15.
 
+**#19 done (2026-12-02):** `layout::Item::paving(inst, path, paving)` (a leaf three high, one into
+the ground) and `structure::paving::Paving::path(size, streets, access)` (no enclosure) replace the
+literals in `cluster.rs`, `landform.rs`, `canvas.rs` and `route.rs` (twice). Byte-identical output.
+
 **Suggested order (agent):** #1, #5, #6 (small, real); then #9, #2 (the `build::run` skip) and #4; then #3
 with #13 as one design item. #10, #11, #16 with the road graph.
