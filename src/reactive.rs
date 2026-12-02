@@ -143,7 +143,7 @@ pub struct Initial {
     pub index: Index,
     /// The elements with fields of their own (docs/SCRIPT.md, "Fields"): what each is, and the
     /// constant values written for its readable fields that start as written (an entity's
-    /// `health`).
+    /// `health`, from its `max_health`).
     fielded: BTreeMap<Path, Owner>,
     written: BTreeMap<(Path, &'static str), Value>,
     /// Values taken as given (one combination of [`Decisions`]): a runtime value or `{% if %}`
@@ -166,9 +166,13 @@ impl Initial {
             if let Some(owner) = owner_of(n) {
                 init.fielded.insert(n.path.clone(), owner);
                 for f in FIELDS.iter().filter(|f| f.owner == owner) {
-                    if f.start == Start::Written
-                        && f.observe != Observe::Unreadable
-                        && let Some(a) = n.attrs.iter().find(|a| a.name == f.name)
+                    let attr = match f.start {
+                        Start::Written => f.name,
+                        Start::Attr(a) => a,
+                        _ => continue,
+                    };
+                    if f.observe != Observe::Unreadable
+                        && let Some(a) = n.attrs.iter().find(|a| a.name == attr)
                         && !a.value.is_runtime()
                     {
                         init.written
@@ -207,7 +211,9 @@ impl Initial {
                 // entity is alive, with the health it is written with).
                 if let Some(owner) = self.fielded.get(&p) {
                     return match crate::check::fields::field(*owner, field_name).map(|f| f.start) {
-                        Some(Start::Written) => self.written.get(&(p, field_name)).cloned(),
+                        Some(Start::Written | Start::Attr(_)) => {
+                            self.written.get(&(p, field_name)).cloned()
+                        }
                         Some(Start::Bool(b)) => Some(Value::Bool(b)),
                         Some(Start::Int(i)) => Some(Value::Int(i)),
                         Some(Start::Unknown) | None => None,

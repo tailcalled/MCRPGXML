@@ -539,13 +539,14 @@ impl<'a> Compiler<'a> {
             .cmd(crate::version::commands::objective_add(&self.names.var_obj));
         // What reactive `{% if %}`s and `when` blocks read: assignments call
         // their updates and checks, so these come before anything assigning is compiled.
+        // Boss bars first: a re-applied `max_health` sets its bar's maximum.
+        self.entity_setup();
         self.reactive_watch();
         self.spawned_watch();
         self.locks_watch();
         self.sinks_watch();
         self.whens();
         self.states();
-        self.entity_setup();
         self.element_events();
         self.pickups();
         self.start_event();

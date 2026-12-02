@@ -1283,7 +1283,7 @@ fn a_runtime_value_reaching_a_place_through_a_param_is_judged_by_its_sink() {
 component gem(shine: bool) { <emerald name="g">{% if shine %}<lore>"a"</lore>{% endif %}</emerald> }
 component either(shine: bool) { {% if shine %}<emerald/>{% else %}<diamond/>{% endif %} }
 component named(label: text) { <villager ai={false} invulnerable name={label}/> }
-component hp(h: int) { <zombie health={h}/> }
+component hp(h: int) { <zombie max_health={h}/> }
 component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<trade><emerald slot="cost"/><bread slot="result"/></trade>{% endif %}</villager> }
 "#;
     let cases: [(&str, &[&str]); 5] = [
@@ -1296,7 +1296,7 @@ component trader(on_: bool) { <villager ai={false} invulnerable>{% if on_ %}<tra
         (
             "<hp h={n}/>",
             &[
-                "not yet: `<zombie>`'s `health` can follow runtime state only by choosing between values known when the map is compiled, and this shows the number state `n` of m",
+                "not yet: `<zombie>`'s `max_health` can follow runtime state only by choosing between values known when the map is compiled, and this shows the number state `n` of m",
             ],
         ),
         (

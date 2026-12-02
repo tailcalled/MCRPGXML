@@ -799,11 +799,13 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
         .tagged("reactive_probe.e.reactive_probe.map.area-2.sleeper")
         .unwrap();
     let woke = s.kinds[sleeper].1.len();
+    // A quarter of its health left (as the smoke test sets it): still a quarter after.
+    s.health[sleeper] = 5.0;
     s.call("reactive_probe:reactive_probe/raise", None);
     // The sleeper: health, size and glowing follow the alarm; its AI (woken) and the
     // script's speed effect stay.
     let after = s.kinds[sleeper].1[woke..].to_string();
-    assert!(after.contains("Health:40f"), "{after}");
+    assert_eq!(s.health[sleeper], 10.0, "5 of 20 becomes 10 of 40");
     assert!(!after.contains("NoAI"), "{after}");
     assert!(
         s.log

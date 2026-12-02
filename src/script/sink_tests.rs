@@ -212,7 +212,7 @@ fn an_entity_a_reactive_if_brings_back_shows_the_current_look() {
 fn entity_settings_follow_their_own_inputs_only() {
     let c = build(&map(
         r#"<zombie ref="b" dormant ai={!frozen} name={if alarm { "Angry" } else { "Calm" }}
-                   health={if alarm {40} else {20}} scale={if alarm {1.5} else {1.0}}
+                   max_health={if alarm {40} else {20}} scale={if alarm {1.5} else {1.0}}
                    speed={if alarm {1.5} else {1.0}}
                    effects={if alarm {[effect("glowing")]} else {[effect("glowing", level: 1), effect("slowness")]}}/>"#,
     )
@@ -235,7 +235,7 @@ fn entity_settings_follow_their_own_inputs_only() {
     s.call("m:m/raise", None);
     let after = &s.kinds[b].1[woke..];
     assert!(after.contains("CustomName:\"Angry\""), "{after}");
-    assert!(after.contains("Health:40f"), "{after}");
+    assert_eq!(s.health[b], 40.0, "full health stays full");
     assert!(!after.contains("NoAI"), "{after}");
     let log = s.log[before..].join("\n");
     assert!(
@@ -269,6 +269,36 @@ fn entity_settings_follow_their_own_inputs_only() {
     // Its own input flips: now the markup writes AI off (last writer wins).
     s.call("m:m/freeze", None);
     assert!(s.kinds[b].1.ends_with("NoAI:1b}"), "{}", s.kinds[b].1);
+}
+
+#[test]
+fn a_reapplied_max_health_keeps_the_share_of_health_left() {
+    // 4 of 8 becomes 8 of 16 (user, 2026-12-01), not healed to full; and back.
+    let c = build(&map(
+        r#"<zombie ref="b" ai={false} bossbar="red" max_health={if alarm {16} else {8}}/>"#,
+    ));
+    let mut s = loaded(&c);
+    let b = ent(&s, "b");
+    assert_eq!(s.health[b], 8.0);
+    s.health[b] = 4.0;
+    s.call("m:m/raise", None);
+    assert_eq!(s.health[b], 8.0);
+    assert_eq!(s.max_health.get(&b), Some(&16.0));
+    // The boss bar's maximum follows (hundredths of the maximum).
+    assert!(
+        s.functions.values().flatten().any(|l| l.contains(
+            "store result bossbar m:m/map/area/b max run attribute @s minecraft:max_health get 100"
+        )),
+        "no boss bar maximum"
+    );
+    s.health[b] = 5.0;
+    s.call("m:m/calm", None);
+    assert_eq!(s.health[b], 2.5);
+    // A sliver of health left stays alive (at least a hundredth).
+    s.call("m:m/raise", None);
+    s.health[b] = 0.01;
+    s.call("m:m/calm", None);
+    assert_eq!(s.health[b], 0.01);
 }
 
 #[test]

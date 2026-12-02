@@ -1219,7 +1219,7 @@ runtime", CHECKER.md "Content model"):
 - **Containers update per element**: an element that comes and goes is inserted (`loot insert`,
   first free slots) and removed (only its own stacks still there); its values change in place.
   What players take, add or move is left alone. Only those elements' stacks carry a source tag.
-- **Entity settings re-apply per field, last writer wins**: `ai`, `invulnerable`, `health`,
+- **Entity settings re-apply per field, last writer wins**: `ai`, `invulnerable`, `max_health`,
   `scale`, `knockback_resistance`, `speed`, `effects` move from fixed to re-applied; each field
   is written with its own command when its own inputs change, so a script's `wake()` holds
   until the markup's condition flips.
@@ -1265,6 +1265,12 @@ field of a native element (an entity's `health`, `alive`, `name`, equipment slot
 sink), how its changes are observed (its source kind, or why not), and what it starts as. The
 sinks, the sources and the initial world all read that table; "can't observe" errors are worded
 from it, identically in the checker and the script compiler. No change to what is allowed.
+
+2026-12-01, **`health` → `max_health`** (user; found by the field model): markup writes the
+maximum (`max_health={40}`, matching `set_max_health`), scripts read the health now
+(`boss.health`), which starts at the written maximum. No markup attribute for the current
+health (scripts damage and heal). A re-applied `max_health` keeps the share of health left
+(4 of 8 becomes 8 of 16) instead of healing to full.
 
 2026-12-01, `when value changes` and the stricter `box` rule (user; **applied**, docs/SCRIPT.md
 "`when` blocks", "What a build may read"; docs/GRAMMAR.md):

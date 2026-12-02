@@ -109,7 +109,7 @@ fn function<'c>(c: &'c Compiled, suffix: &str) -> &'c [String] {
         })
 }
 
-const BOSS: &str = "<zombie ref=\"boss\" name=\"Boss\" health={20} ai={false}/>";
+const BOSS: &str = "<zombie ref=\"boss\" name=\"Boss\" max_health={20} ai={false}/>";
 
 #[test]
 fn an_if_on_alive_swaps_when_the_boss_dies() {

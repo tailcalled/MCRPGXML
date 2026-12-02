@@ -139,7 +139,7 @@ component foreman_office() {
 // (players must be able to run when they're low) and weakened (a vindicator's axe hits very
 // hard), with health from the party's size on waking.
 component foreman() {
-    <vindicator ref="boss" name="The Foreman" health={40} speed={0.75} dormant bossbar="red"
+    <vindicator ref="boss" name="The Foreman" max_health={40} speed={0.75} dormant bossbar="red"
                 effects={[effect("weakness", hidden: true)]}
                 on:hurt={hurt} on:death={died}>
         <wooden_axe slot="mainhand"/>

@@ -237,7 +237,7 @@ component murk_shade(count: int = 1, respawn: duration? = none) {
 component shade_body(
     true_name: text = "Agnes Tull" | "Corwin the Ferryman" | "Little Wren" | "Hob Marsh" | "Widow Pell",
 ) {
-    <zombie name="Murk Shade" health={16} speed={1.1} silent burns_in_daylight={false}
+    <zombie name="Murk Shade" max_health={16} speed={1.1} silent burns_in_daylight={false}
             tick={1s} on:spawn={puff} on:death={dissolve} on:tick={reveal}>
         <gray_stained_glass slot="head"/>
         <drop share="each" chance={0.3}><glowcap/></drop>

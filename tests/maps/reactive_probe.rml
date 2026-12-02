@@ -95,7 +95,7 @@ component reactive_probe() {
             </building>
             <chest>{% if alarm %}<iron_ingot count={2}/>{% else %}<bread/>{% endif %}<emerald count={tally}/><apple/></chest>
             <zombie ref="sleeper" name="Sleeper" dormant invulnerable ai={!frozen}
-                    health={if alarm {40} else {20}} scale={if alarm {1.5} else {none}}
+                    max_health={if alarm {40} else {20}} scale={if alarm {1.5} else {none}}
                     effects={if alarm {[effect("glowing")]} else {[]}}>
                 <arrow slot="offhand" count={tally}/>
             </zombie>

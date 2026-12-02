@@ -35,13 +35,13 @@ component entity_probe() {
         <area id="yard" length={32} on:enter={entered}>
             // A dormant mob with a boss bar: woken by `begin`, then hurt and killed from the
             // console.
-            <zombie ref="dummy" name="Dummy" health={40} dormant bossbar="red"
+            <zombie ref="dummy" name="Dummy" max_health={40} dormant bossbar="red"
                     on:hurt={hurt} on:death={died}>
                 <iron_helmet slot="head"/>
                 <drop share="one"><probe_gem/></drop>
             </zombie>
             // Settings as written: health, size, knockback, an effect; it stays dormant.
-            <skeleton name="Statue" health={30} scale={1.5} knockback_resistance={0.5}
+            <skeleton name="Statue" max_health={30} scale={1.5} knockback_resistance={0.5}
                       effects={[effect("glowing", hidden: true)]} dormant/>
             // An NPC people talk to: still and unhurtable, as written; the sitting cat is still too.
             <villager name="Keeper" ai={false} invulnerable on:talk={hello}/>
@@ -53,7 +53,7 @@ component entity_probe() {
             // it goes missing.
             <spawner respawn={2s} leash={12}>
                 {% for i in 0..2 %}
-                    <husk name="Probe Mob" health={10} speed={1.2}
+                    <husk name="Probe Mob" max_health={10} speed={1.2}
                           on:spawn={born} on:death={lost}>
                         <drop share="each" chance={0.5}><emerald/></drop>
                     </husk>

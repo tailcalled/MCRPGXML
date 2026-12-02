@@ -7,11 +7,6 @@ it came from. Remove items when they're done (the commit message says so).
 - **Enums in re-applied values** (user, 2026-12-02): an enum chosen into a sign's text, an entity's
   name or other re-applied value works (today "not yet"), by the re-apply logic's own means; the
   mechanisms (build looks, re-applied commands, switches) stay separate (parallel audit #3).
-- **`health` → `max_health`** (decided, user 2026-12-01; found by the field model): written,
-  `health` sets the maximum and heals to it, while read, `boss.health` is the current health.
-  Rename the written attribute to `max_health` (matching `set_max_health`); when it changes at
-  runtime, scale the current health proportionally if feasible (4/8 becomes 8/16) instead of
-  healing to full. No markup attribute for current health (scripts damage and heal).
 - **Equipment as attribute vs slot child must behave the same** (user, 2026-12-01: they are
   syntax sugar for each other): `head={<iron_helmet/>}` is treated as written-once while
   `<iron_helmet slot="head"/>` is re-applied, and realize may ignore the attribute form. Make both
@@ -158,7 +153,7 @@ it came from. Remove items when they're done (the commit message says so).
   `{% pick %}` (`script::sinks`; docs/SCRIPT.md "Where reactive `{% if %}` works"), drops,
   pickup items and spawner slots decided when they happen. Left, fixed (an error) until a
   completeness pass:
-  - **Numbers elsewhere**: in entity settings (`health={hp}`: an attribute value can't be a
+  - **Numbers elsewhere**: in entity settings (`max_health={hp}`: an attribute value can't be a
     text placeholder in our looks; a macro per setting would do it), drops and pickups (decided
     places would need the numbers at the moment), reals and words anywhere.
   - **Other places that could be rewritten**: a villager's trades (`data merge entity`
@@ -201,8 +196,7 @@ it came from. Remove items when they're done (the commit message says so).
     draw the right case from the start.
   - Needs a client: a real player entering the probe's yard (the smoke server has no player).
   - Done (2026-12-01; docs/SCRIPT.md "Fields"): one field table for sinks, sources and initial
-    values; one "can't observe" wording. Open (design): `health` is written as the maximum but
-    read as the current health; reading a re-applied field (`x.name`, `chest.locked`) would need
+    values; one "can't observe" wording. Open (design): reading a re-applied field (`x.name`, `chest.locked`) would need
     a source kind first; a component whose root is an entity (`<guard ref="g"/>`, `g.health`)
     has no initial value for its fields (`Initial` keys fields by vanilla element).
 

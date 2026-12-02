@@ -389,7 +389,7 @@ pub fn no_numbers(what: &str, at: Span, read: &str) -> Diagnostic {
         at,
         format!("not yet: {what} can follow runtime state only by choosing between values known when the map is compiled, and this shows the number {read}"),
     )
-    .note("choose with `{% if %}` or `if` (`health={if alarm {40} else {20}}`); a runtime number can be shown in an entity's name, its equipment, a sign or a container's items")
+    .note("choose with `{% if %}` or `if` (`max_health={if alarm {40} else {20}}`); a runtime number can be shown in an entity's name, its equipment, a sign or a container's items")
 }
 
 /// More looks than a re-applied or decided place may have.
@@ -436,7 +436,7 @@ pub fn table() -> Vec<Row> {
             w.attr(Entity, "baby").unwrap_or(Sink::Whole),
         ),
         row(
-            "an entity's `ai`, `invulnerable`, `health`, `scale`, `knockback_resistance`, `speed`, `effects` (each on its own)",
+            "an entity's `ai`, `invulnerable`, `max_health`, `scale`, `knockback_resistance`, `speed`, `effects` (each on its own)",
             w.attr(Entity, "ai").unwrap_or(Sink::Whole),
         ),
         row(
@@ -502,7 +502,7 @@ mod tests {
             Some(Sink::Reapply(Reapply::EntityName))
         );
         assert_eq!(
-            w.attr(Elem::Entity, "health"),
+            w.attr(Elem::Entity, "max_health"),
             Some(Sink::Reapply(Reapply::EntitySetting))
         );
         assert_eq!(
@@ -512,7 +512,7 @@ mod tests {
         // Numbers shown as they are: in a name, equipment, a sign, a container; not in an
         // entity's settings or a drop.
         assert!(w.attr(Elem::Entity, "name").unwrap().takes_numbers());
-        assert!(!w.attr(Elem::Entity, "health").unwrap().takes_numbers());
+        assert!(!w.attr(Elem::Entity, "max_health").unwrap().takes_numbers());
         assert!(Ctx::Container.content().takes_numbers());
         assert!(!Ctx::Drop.content().takes_numbers());
         // Its children: equipment re-applied, drops decided at death, trades fixed.
