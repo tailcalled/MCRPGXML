@@ -76,6 +76,12 @@ it came from. Remove items when they're done (the commit message says so).
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
+- **Spare length along a route** (decided, user 2026-12-02; found in Gull's Tooth, whose road runs far
+  past the lighthouse): an area with more `length` than its children need no longer packs them at
+  the start. Children with a `weight` grow along the road in proportion (as rooms share a floor);
+  without weights the spare length is spread as even gaps between children (flexbox's
+  `space-evenly`). The same idea may later apply sideways (weighted children growing into spare
+  width). The last area's road ends at its last element, so the map ends there.
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
   `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.
@@ -232,6 +238,12 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
+- **Shallows span the map's width, like `<river>`** (decided, user 2026-12-02; found in Gull's
+  Tooth: a thin gravel strip runs beside the causeway because the shallows cover only their own
+  footprint): across the road, shallows reach out to the near terrain on both sides like a river;
+  along it they keep their own length.
+- **Access roads up landforms are unnaturally straight** (user play-test, 2026-12-02: the path up
+  Emberwick's hill): on slopes they should wind (follow the contour or bend like the main road).
 - **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
   each area's for its half). Three kinds of customization, each with its own mechanism:
   1. **material and shape: inherited properties** (style-bundled): width, a border block, the
