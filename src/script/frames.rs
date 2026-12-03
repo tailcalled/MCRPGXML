@@ -626,9 +626,16 @@ impl<'a> Compiler<'a> {
         f.cmd(cmd::score_set("@s", &rt.obj("pc"), 1));
         let mut i = 0;
         for (name, slot) in &u.params {
-            if let super::Slot::Var(..) | super::Slot::Ent(_) | super::Slot::AnyEnt(_) = slot {
+            let args = match slot {
+                super::Slot::Var(..) | super::Slot::Ent(_) | super::Slot::AnyEnt(_) => {
+                    vec![name.clone()]
+                }
+                super::Slot::OptVar(..) => vec![name.clone(), format!("{name}.set")],
+                super::Slot::Elem | super::Slot::Player | super::Slot::Other(_) => vec![],
+            };
+            for arg in args {
                 i += 1;
-                let a = rt.names.arg(p, name);
+                let a = rt.names.arg(p, &arg);
                 f.cmd(cmd::score_op(
                     "@s",
                     &rt.names.reg_obj(i),

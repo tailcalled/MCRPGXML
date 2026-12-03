@@ -124,6 +124,17 @@ pub enum RVal {
     RoomOf(String),
 }
 
+/// A number that may be none: whether it is there, and its value (0 for `none`). `None`: not a
+/// number.
+pub fn opt_parts(v: &RVal) -> Option<(Ir, Ir)> {
+    Some(match v {
+        RVal::Num(ir) => (Ir::bool(true), ir.clone()),
+        RVal::OptNum(p, ir) => (p.clone(), ir.clone()),
+        RVal::Const(Value::None) => (Ir::bool(false), Ir::Const(0, Num::Int)),
+        _ => return None,
+    })
+}
+
 /// The value inside any `x?` (`by` in `by?`): what lowers, while the chain or call around it
 /// tests its presence.
 pub fn strip_opt(e: &Expr) -> &Expr {
@@ -378,6 +389,28 @@ impl<'a> Compiler<'a> {
                     };
                     out.push((h.clone(), ir::coerce(ir, *num)));
                 }
+                // One left out is none.
+                Slot::OptVar(h, set, num) => {
+                    let (v, at) = match by_param.get(i).copied().flatten() {
+                        Some(a) => (self.lower(lx, a)?, a.span),
+                        None => match decl.params.get(i).and_then(|p| p.default.as_ref()) {
+                            Some(d) => {
+                                let dlx = Lx {
+                                    inst: &key.inst,
+                                    file: decl.file,
+                                    scope: &[],
+                                    unit: None,
+                                };
+                                (self.lower(&dlx, d)?, d.span)
+                            }
+                            None => (RVal::Const(Value::None), span),
+                        },
+                    };
+                    let (p, x) = opt_parts(&v)
+                        .ok_or_else(|| Unsup::new(at, format!("passing `{pname}` this value")))?;
+                    out.push((h.clone(), ir::coerce(x, *num)));
+                    out.push((set.clone(), p));
+                }
                 // The call runs as the caller, so the player passed must be the one it runs
                 // as: `player` (a `player?` argument made the call conditional already).
                 Slot::Player => {
@@ -415,6 +448,14 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// `e`'s value, where the checker knows an optional number is there (narrowed): the number.
+    fn settled(&self, lx: &Lx<'_>, e: &Expr, v: RVal) -> RVal {
+        match (v, self.ck.table(lx.file).expr_types.get(&e.id)) {
+            (RVal::OptNum(_, ir), Some(t)) if !matches!(t, Ty::Opt(_)) => RVal::Num(ir),
+            (v, _) => v,
+        }
+    }
+
     /// Lowers to text pieces.
     pub fn text(&mut self, lx: &Lx<'_>, e: &Expr) -> Result<Vec<Piece>, Unsup> {
         let v = self.lower(lx, e)?;
@@ -429,7 +470,8 @@ impl<'a> Compiler<'a> {
     fn choice(&mut self, lx: &Lx<'_>, xs: &[Expr], span: Span) -> Result<RVal, Unsup> {
         let mut vals = Vec::with_capacity(xs.len());
         for x in xs {
-            vals.push(self.lower(lx, x)?);
+            let v = self.lower(lx, x)?;
+            vals.push(self.settled(lx, x, v));
         }
         let n = vals.len() as i32;
         if vals.iter().all(|v| matches!(v, RVal::Num(_))) {
@@ -488,7 +530,8 @@ impl<'a> Compiler<'a> {
     pub fn rval_text(&self, v: RVal, span: Span) -> Result<Vec<Piece>, Unsup> {
         match v {
             RVal::Text(p) => Ok(p),
-            RVal::Num(ir) => Ok(vec![match ir.num() {
+            // An optional one only gets here where the checker knows it is there.
+            RVal::Num(ir) | RVal::OptNum(_, ir) => Ok(vec![match ir.num() {
                 Num::Enum(en) => {
                     let words = self.ck.env.enums[en.0 as usize].variants.clone();
                     match ir.as_const() {
@@ -614,10 +657,11 @@ impl<'a> Compiler<'a> {
                 pick(p, x, y)?,
             )),
             (RVal::OptNum(p, x), RVal::Const(Value::None)) => Ok(RVal::OptNum(p, x)),
-            (RVal::Const(_) | RVal::Num(_) | RVal::Text(_) | RVal::Elem(_), _) => {
-                // Never none here: the checker warned.
-                Err(Unsup::new(span, "`??` on a value that is never none"))
+            // Never none here (the checker says so where the type does): the fallback is dead.
+            (RVal::Num(x), RVal::Num(y) | RVal::OptNum(_, y)) if y.num() == Num::Real => {
+                Ok(RVal::Num(ir::widen(x)))
             }
+            (a @ (RVal::Const(_) | RVal::Num(_) | RVal::Text(_) | RVal::Elem(_)), _) => Ok(a),
             _ => Err(Unsup::new(span, "`??` on this value at runtime")),
         }
     }
@@ -644,6 +688,7 @@ impl<'a> Compiler<'a> {
             ExprKind::If(c, a, b) => {
                 let c = self.num(lx, c)?;
                 let (va, vb) = (self.lower(lx, a)?, self.lower(lx, b)?);
+                let (va, vb) = (self.settled(lx, a, va), self.settled(lx, b, vb));
                 match (c.as_const(), va, vb) {
                     (Some(1), va, _) => Ok(va),
                     (Some(_), _, vb) => Ok(vb),
@@ -663,8 +708,8 @@ impl<'a> Compiler<'a> {
                 }
             }
             ExprKind::Unary(op, x) => match (op, self.lower(lx, x)?) {
-                (UnOp::Not, RVal::Num(a)) => Ok(RVal::Num(ir::not(a))),
-                (UnOp::Neg, RVal::Num(a)) => Ok(RVal::Num(ir::neg(a))),
+                (UnOp::Not, RVal::Num(a) | RVal::OptNum(_, a)) => Ok(RVal::Num(ir::not(a))),
+                (UnOp::Neg, RVal::Num(a) | RVal::OptNum(_, a)) => Ok(RVal::Num(ir::neg(a))),
                 (UnOp::Neg, RVal::Const(Value::Duration(t))) => {
                     Ok(RVal::Const(Value::Duration(-t)))
                 }
@@ -911,6 +956,29 @@ impl<'a> Compiler<'a> {
                 let p = self.rval_present(&v);
                 Ok(RVal::Num(if op == BinOp::Ne { p } else { ir::not(p) }))
             }
+            // Something that is always there.
+            (RVal::Num(x), RVal::Const(Value::None)) | (RVal::Const(Value::None), RVal::Num(x))
+                if eq && !x.has_call() =>
+            {
+                Ok(RVal::Num(Ir::bool(op == BinOp::Ne)))
+            }
+            (RVal::Elem(_), RVal::Const(Value::None))
+            | (RVal::Const(Value::None), RVal::Elem(_))
+                if eq =>
+            {
+                Ok(RVal::Num(Ir::bool(op == BinOp::Ne)))
+            }
+            // Two that may be none: equal when both are there with one value, or neither is.
+            (RVal::OptNum(p, x), RVal::OptNum(q, y)) if eq => {
+                let both = Ir::And(Box::new(p.clone()), Box::new(q.clone()));
+                let same = ir::binary(BinOp::Eq, x, y).map_err(|m| Unsup::new(span, m))?;
+                let neither = ir::not(Ir::Or(Box::new(p), Box::new(q)));
+                let t = Ir::Or(
+                    Box::new(Ir::And(Box::new(both), Box::new(same))),
+                    Box::new(neither),
+                );
+                Ok(RVal::Num(if op == BinOp::Eq { t } else { ir::not(t) }))
+            }
             // `by.health == 3`: equal only when it is there.
             (RVal::OptNum(p, x), RVal::Num(y)) | (RVal::Num(y), RVal::OptNum(p, x)) if eq => {
                 let c = ir::binary(op, x, y).map_err(|m| Unsup::new(span, m))?;
@@ -1006,6 +1074,12 @@ impl<'a> Compiler<'a> {
                     .map(RVal::Num)
                     .map_err(|m| Unsup::new(span, m))
             }
+            // Arithmetic and order on an optional number: only where the checker knows it is
+            // there, so its value is what counts.
+            (RVal::OptNum(_, x), b @ (RVal::Num(_) | RVal::OptNum(..) | RVal::Text(_))) => {
+                self.binary(op, RVal::Num(x), b, span)
+            }
+            (a @ RVal::Num(_), RVal::OptNum(_, y)) => self.binary(op, a, RVal::Num(y), span),
             _ => Err(Unsup::new(span, format!("`{}` on these values", op.text()))),
         }
     }

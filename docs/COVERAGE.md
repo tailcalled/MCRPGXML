@@ -291,9 +291,9 @@ Not fixed here.
 1. **Fixed.** A shadowed optional local overwrote the outer one (`let x: int? = none;` in a branch). The same
    happened to a param shadowed by a local or loop variable, to a second `let p = party.random();`, and
    to a local called `t0` in an expression with calls (`script/local_tests.rs`).
-2. **`??` on an optional local that was given a plain number is left out of the map.** `let x: int? =
-   dummy.health; a = x ?? 7;` passes the checker, then the script compiler warns "`??` on a value that is never none
-   isn't supported" and drops the whole assignment (`coalesce`, script/lower.rs:596). It should use the number.
+2. **Fixed.** `x ?? 7` was left out of the map when `x` was an optional local given a plain number (`let x: int? =
+   v.health;`). So were `x != none`, assigning to any optional local, passing one to an `int?` param, and a
+   narrowed one in arithmetic or text (`script/local_tests.rs`).
 3. **`box.fill` and `box.wall` in a `build` can use up the memory.** `box_helper` (expand/interp.rs:1193) collects
    all blocks before it checks the 200,000 limit. Coordinates reach from -256 to 256, so one call can make 135
    million blocks. Measured: 1.5 million took 180 MB, so the largest would need about 16 GB. The volume should

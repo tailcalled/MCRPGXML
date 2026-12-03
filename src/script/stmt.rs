@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use super::entities::{EntRef, Place};
 use super::frames::{self, UnitFrame};
 use super::ir::{self, Emitter, Ir, Num};
-use super::lower::{Local, Lx, RVal};
+use super::lower::{Local, Lx, RVal, opt_parts};
 use super::names::Names;
 use super::particles::{self, Shape};
 use super::text::{self, Piece};
@@ -122,6 +122,11 @@ impl<'a> Compiler<'a> {
                     lets.insert(name.clone(), 1);
                     scope.push((name.clone(), Local::Var(h.clone(), *n)));
                     fr.regs.push(h.clone());
+                }
+                Slot::OptVar(h, set, n) => {
+                    lets.insert(name.clone(), 1);
+                    scope.push((name.clone(), Local::OptVar(h.clone(), set.clone(), *n)));
+                    fr.regs.extend([h.clone(), set.clone()]);
                 }
                 Slot::Ent(h) => {
                     if let Some(e) = elems.next() {
@@ -308,7 +313,9 @@ impl<'g, 'a> Gen<'g, 'a> {
                 self.note(f, s);
             }
             match &s.kind {
-                StmtKind::Let { name, value, .. } => self.let_(&name.name, value, f),
+                StmtKind::Let { name, ty, value } => {
+                    self.let_(&name.name, ty.as_ref(), value, f);
+                }
                 StmtKind::Assign { target, op, value } => self.assign(target, *op, value, f),
                 StmtKind::Expr(e) => {
                     if self.call_stmt(e, rest, f, k) {
@@ -390,10 +397,25 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
     }
 
-    fn let_(&mut self, name: &str, value: &'a Expr, f: &mut Function) {
+    fn let_(&mut self, name: &str, ty: Option<&'a ast::Type>, value: &'a Expr, f: &mut Function) {
         let v = self.c.lower(&lx!(self), value);
+        // A number that may be none: its value and whether it is set. The type decides, not this
+        // value: `let x: int? = 5;` may be assigned `none` later.
+        if let Some(num) = self.c.opt_num(self.decl.file, ty, value)
+            && let Some((present, ir)) = v.as_ref().ok().and_then(opt_parts)
+        {
+            let var = self.local_name(name);
+            let h = self.names.var(&self.unit.path, &var);
+            let set = self.names.var(&self.unit.path, &format!("{var}.set"));
+            self.reg(&h);
+            self.reg(&set);
+            self.store_opt(f, present, ir::coerce(ir, num), &h, &set);
+            self.scope
+                .push((name.to_string(), Local::OptVar(h, set, num)));
+            return;
+        }
         match v {
-            Ok(RVal::Num(ir)) => {
+            Ok(RVal::Num(ir) | RVal::OptNum(_, ir)) => {
                 let var = self.local_name(name);
                 let h = self.names.var(&self.unit.path, &var);
                 self.reg(&h);
@@ -402,41 +424,10 @@ impl<'g, 'a> Gen<'g, 'a> {
                 e.store(f, &ir, &h);
                 self.scope.push((name.to_string(), Local::Var(h, num)));
             }
-            // A number that may be none: its value and whether it is set.
-            Ok(RVal::OptNum(present, ir)) => {
-                let var = self.local_name(name);
-                let h = self.names.var(&self.unit.path, &var);
-                let set = self.names.var(&self.unit.path, &format!("{var}.set"));
-                self.reg(&h);
-                self.reg(&set);
-                let num = ir.num();
-                let mut e = self.emitter(ir.has_call() || present.has_call());
-                e.store(f, &present, &set);
-                e.store(f, &ir, &h);
-                self.scope
-                    .push((name.to_string(), Local::OptVar(h, set, num)));
-            }
+            // `let s: text? = none;`: never there.
             Ok(RVal::Const(Value::None)) => {
-                let var = self.local_name(name);
-                let h = self.names.var(&self.unit.path, &var);
-                let set = self.names.var(&self.unit.path, &format!("{var}.set"));
-                self.reg(&h);
-                self.reg(&set);
-                let mut e = self.emitter(false);
-                e.store(f, &Ir::bool(false), &set);
-                let num = self
-                    .c
-                    .ck
-                    .table(self.decl.file)
-                    .expr_types
-                    .get(&value.id)
-                    .and_then(|t| match t {
-                        Ty::Opt(t) => Compiler::num_of(t),
-                        _ => None,
-                    })
-                    .unwrap_or(Num::Int);
                 self.scope
-                    .push((name.to_string(), Local::OptVar(h, set, num)));
+                    .push((name.to_string(), Local::Const(Value::None)));
             }
             Ok(RVal::Elem(p)) => self.scope.push((name.to_string(), Local::Elem(p))),
             // `let o = vec(0.0, 2.0, 0.0);`: known when the map is compiled.
@@ -534,8 +525,30 @@ impl<'g, 'a> Gen<'g, 'a> {
         }
     }
 
-    /// The score an assignment writes.
-    fn target_holder(&self, target: &Expr) -> Result<(super::Holder, Num), Unsup> {
+    /// Writes an optional number: whether it is set, and its value if it can be.
+    fn store_opt(
+        &self,
+        f: &mut Function,
+        present: Ir,
+        value: Ir,
+        h: &super::Holder,
+        set: &super::Holder,
+    ) {
+        let mut em = self.emitter(value.has_call() || present.has_call());
+        if present.as_const() == Some(0) {
+            em.store(f, &present, set);
+            return;
+        }
+        // Both are computed before either is written: `x = y ?? x` reads what it writes.
+        em.set_args(f, &[(h.clone(), value), (set.clone(), present)], None);
+    }
+
+    /// The score an assignment writes, and the score that says it is set for a local that may be
+    /// none.
+    fn target_holder(
+        &self,
+        target: &Expr,
+    ) -> Result<(super::Holder, Num, Option<super::Holder>), Unsup> {
         let not = || {
             Unsup::new(
                 target.span,
@@ -548,7 +561,7 @@ impl<'g, 'a> Gen<'g, 'a> {
         match self.c.ck.table(self.decl.file).names.get(&target.id) {
             Some(NameRef::State(c, s)) => {
                 match self.c.state_ir(&self.key.inst, *c, s, target.span)? {
-                    Ir::Score(h, num) => Ok((h, num)),
+                    Ir::Score(h, num) => Ok((h, num, None)),
                     _ => Err(not()),
                 }
             }
@@ -563,7 +576,8 @@ impl<'g, 'a> Gen<'g, 'a> {
                     ),
                 )),
                 Some(i) => match &self.scope[i].1 {
-                    Local::Var(h, num) => Ok((h.clone(), *num)),
+                    Local::Var(h, num) => Ok((h.clone(), *num, None)),
+                    Local::OptVar(h, set, num) => Ok((h.clone(), *num, Some(set.clone()))),
                     _ => Err(not()),
                 },
                 None => Err(not()),
@@ -574,7 +588,18 @@ impl<'g, 'a> Gen<'g, 'a> {
 
     fn assign(&mut self, target: &'a Expr, op: AssignOp, value: &'a Expr, f: &mut Function) {
         let r = (|| {
-            let (h, num) = self.target_holder(target)?;
+            let (h, num, set) = self.target_holder(target)?;
+            if let Some(set) = set {
+                let v = self.c.lower(&lx!(self), value)?;
+                // The checker allows only `=` on an optional.
+                let (true, Some((p, x))) = (op == AssignOp::Set, opt_parts(&v)) else {
+                    return Err(Unsup::new(
+                        value.span,
+                        "this value for a number that may be none",
+                    ));
+                };
+                return Ok((h, ir::coerce(x, num), Some((set, p))));
+            }
             let v = self.c.num(&lx!(self), value)?;
             if op != AssignOp::Set {
                 // Typed like `x = x + v` (the same rules and wrapping)...
@@ -586,10 +611,11 @@ impl<'g, 'a> Gen<'g, 'a> {
                 ir::binary(bop, Ir::Score(h.clone(), num), v.clone())
                     .map_err(|m| Unsup::new(value.span, m))?;
             }
-            Ok((h, ir::coerce(v, num)))
+            Ok((h, ir::coerce(v, num), None))
         })();
         match r {
-            Ok((h, v)) => {
+            Ok((h, v, Some((set, p)))) => self.store_opt(f, p, v, &h, &set),
+            Ok((h, v, None)) => {
                 let mut e = self.emitter(v.has_call());
                 match op {
                     AssignOp::Set => e.store(f, &v, &h),

@@ -29,13 +29,13 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use super::ir::{Inv, Ir, Seen};
-use super::lower::{Local, Lx, RVal};
+use super::lower::{Local, Lx, RVal, opt_parts};
 use super::names::Holder;
 use super::text::Piece;
 use super::{Compiler, Slot, UnitKey};
 use crate::check::fields::Unseen;
 use crate::datapack::ResourceId;
-use crate::expand::Path;
+use crate::expand::{Path, Value};
 use crate::syntax::ast::{self, ExprKind, StmtKind};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
@@ -232,6 +232,9 @@ impl<'a> Compiler<'a> {
         for (pname, slot) in &unit.params {
             match slot {
                 Slot::Var(h, n) => scope.push((pname.clone(), Local::Var(h.clone(), *n))),
+                Slot::OptVar(h, set, n) => {
+                    scope.push((pname.clone(), Local::OptVar(h.clone(), set.clone(), *n)));
+                }
                 Slot::Ent(h) => {
                     if let Some(e) = elems.next() {
                         scope.push((pname.clone(), Local::Ent(e.clone(), h.clone())));
@@ -261,15 +264,21 @@ impl<'a> Compiler<'a> {
         let mark = w.scope.len();
         for s in stmts {
             match &s.kind {
-                StmtKind::Let { name, value, .. } => {
+                StmtKind::Let { name, ty, value } => {
                     let v = self.dep_expr(w, value)?;
+                    // The same kind of local as the function has ([`super::stmt`]): one that may
+                    // be none keeps both sides of a `??` on it.
+                    let opt = self.opt_num(w.file, ty.as_ref(), value);
                     let local = match v {
-                        RVal::Num(ir) => Local::Var(self.names.var(&w.path, &name.name), ir.num()),
-                        RVal::OptNum(_, ir) => Local::OptVar(
+                        v if opt.is_some() && opt_parts(&v).is_some() => Local::OptVar(
                             self.names.var(&w.path, &name.name),
                             self.names.var(&w.path, &format!("{}.set", name.name)),
-                            ir.num(),
+                            opt.unwrap_or(super::ir::Num::Int),
                         ),
+                        RVal::Num(ir) | RVal::OptNum(_, ir) => {
+                            Local::Var(self.names.var(&w.path, &name.name), ir.num())
+                        }
+                        RVal::Const(Value::None) => Local::Const(Value::None),
                         RVal::Elem(p) => Local::Elem(p),
                         RVal::Text(pieces) => {
                             Local::Text(Piece::plain(&pieces).unwrap_or_default())

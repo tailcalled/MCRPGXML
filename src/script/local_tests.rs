@@ -151,3 +151,185 @@ fn an_inner_random_player_has_a_tag_of_its_own() {
     chosen.sort_unstable();
     assert_eq!(chosen, ["m.r.m.go.p", "m.r.m.go.p-2"]);
 }
+
+#[test]
+fn an_optional_local_given_a_plain_number_works_like_any_optional() {
+    let mut s = loaded(
+        "state n: int = 5;
+    state a: int = 0;
+    state b: int = 0;
+    state there: bool = false;
+    state gone: bool = false;
+    state five: bool = false;
+    state after: int = 0;
+    state back: int = 0;
+    state narrow: int = 0;
+    pub fn go() {
+        let x: int? = n;
+        a = x ?? 7;
+        let k: int? = 4;
+        b = k ?? 7;
+        there = x != none;
+        five = x == 5;
+        if x != none { narrow = x * 2 + 1; }
+        x = none;
+        gone = x == none;
+        after = x ?? 7;
+        x = n + 1;
+        back = x ?? 7;
+    }",
+    );
+    s.call("m:m/go", Some(0));
+    assert_eq!((st(&s, "a"), st(&s, "b")), (5, 4));
+    assert_eq!((st(&s, "there"), st(&s, "five")), (1, 1));
+    assert_eq!(st(&s, "narrow"), 11);
+    assert_eq!((st(&s, "gone"), st(&s, "after")), (1, 7));
+    assert_eq!(st(&s, "back"), 6);
+}
+
+#[test]
+fn an_optional_local_is_assigned_from_optionals_and_kept_over_a_wait() {
+    let mut s = loaded(
+        "state a: int = 0;
+    state b: int = 0;
+    state c: int = 0;
+    state gone: bool = false;
+    state same: bool = false;
+    pub fn go() {
+        let x: int? = none;
+        let y: int? = 5;
+        // Reads what it writes.
+        x = x ?? y;
+        a = x ?? 7;
+        same = x == y;
+        wait 1s;
+        b = x ?? 7;
+        x = none;
+        wait 1s;
+        gone = x == none;
+        // Both are none, then one is.
+        y = none;
+        if x == y { c += 1; }
+        x = 5;
+        if x == y { c += 10; }
+        if x != y { c += 100; }
+    }",
+    );
+    s.call("m:m/go", Some(0));
+    assert_eq!((st(&s, "a"), st(&s, "same")), (5, 1));
+    s.run_ticks(21);
+    assert_eq!((st(&s, "b"), st(&s, "gone")), (5, 0));
+    s.run_ticks(21);
+    assert_eq!((st(&s, "gone"), st(&s, "c")), (1, 101));
+}
+
+#[test]
+fn optional_reals_widen_and_bools_keep_their_presence() {
+    let mut s = loaded(
+        "state r: real = 0.0;
+    state q: real = 0.0;
+    state w: real = 0.0;
+    state b: bool = false;
+    state c: bool = false;
+    pub fn go() {
+        let x: real? = 2;
+        r = x ?? 0.5;
+        x = 3;
+        q = x ?? 0.5;
+        let i: int? = 4;
+        w = i ?? 0.5;
+        let t: bool? = none;
+        b = t ?? true;
+        // The value written is the old presence.
+        t = false;
+        t = t != none;
+        c = t ?? false;
+    }",
+    );
+    s.call("m:m/go", Some(0));
+    assert_eq!((st(&s, "r"), st(&s, "q"), st(&s, "w")), (200, 300, 400));
+    assert_eq!((st(&s, "b"), st(&s, "c")), (1, 1));
+}
+
+#[test]
+fn an_optional_number_is_passed_on() {
+    let mut s = loaded(
+        "state n: int = 5;
+    state a: int = 0;
+    state b: int = 0;
+    state c: int = 0;
+    state d: int = 0;
+    state e: int = 0;
+    fn plain(v: int) { a += v; }
+    fn maybe(v: int?) { b = b * 10 + (v ?? 9); }
+    fn value(v: int?) -> int { return v ?? 9; }
+    fn later(v: int?) { wait 1s; c = c * 10 + (v ?? 9); }
+    fn shadows(v: int?, go: bool) { if go { let v: int? = none; e += v ?? 1; } e += v ?? 100; }
+    pub fn go() {
+        let x: int? = n;
+        let y: int? = none;
+        plain(x?); plain(y?); plain(x ?? 1);
+        maybe(x); maybe(y); maybe(none); maybe(3);
+        d = value(x) * 10 + value(y);
+        shadows(x, true);
+        later(x); later(y);
+    }",
+    );
+    s.call("m:m/go", Some(0));
+    assert_eq!((st(&s, "a"), st(&s, "b")), (10, 5993));
+    assert_eq!((st(&s, "d"), st(&s, "e")), (59, 6));
+    s.run_ticks(45);
+    assert_eq!(st(&s, "c"), 59);
+}
+
+#[test]
+fn a_narrowed_optional_is_a_number_everywhere() {
+    let mut s = loaded(
+        "state n: int = 5;
+    state lit: bool = true;
+    state a: int = 0;
+    state b: int = 0;
+    state c: int = 0;
+    state big: bool = false;
+    pub fn go() {
+        let x: int? = n;
+        if x == none { return; }
+        a = -x;
+        b = if lit { x } else { 0 };
+        big = x > 4 && 10 - x >= x;
+        let y = x;
+        y += 1;
+        c = y;
+        player?.tell(\"x is {x}\");
+    }",
+    );
+    s.call("m:m/go", Some(0));
+    assert_eq!((st(&s, "a"), st(&s, "b"), st(&s, "c")), (-5, 5, 6));
+    assert_eq!(st(&s, "big"), 1);
+    assert!(
+        s.said().iter().any(|l| l == "alex: x is 5"),
+        "{:?}",
+        s.said()
+    );
+}
+
+#[test]
+fn a_value_reading_an_optional_local_follows_both_sides() {
+    // What `shown()` reads is found by walking it: the fallback's state is one of them.
+    let mut s = loaded(
+        "state n: int = 5;
+    state d: int = 1;
+    state seen: int = 0;
+    fn shown() -> int { let x: int? = n; if n == 0 { x = none; } return x ?? d; }
+    when shown() changes { seen = shown(); }
+    pub fn clear() { n = 0; }
+    pub fn other() { d = 8; }",
+    );
+    s.run_ticks(2);
+    s.call("m:m/clear", Some(0));
+    s.run_ticks(2);
+    assert_eq!(st(&s, "seen"), 1);
+    s.call("m:m/other", Some(0));
+    s.run_ticks(2);
+    assert_eq!(st(&s, "seen"), 8);
+}

@@ -169,9 +169,15 @@ so a call that waits still resumes the rest. A **value** (`by.health`, `player?.
 an optional number: its presence and its value. It works with `x ?? d` (an `if` of the
 two; no calls inside), `x == none` / `x != none`, `x == 3` (equal only when there), as a
 condition (`if by.alive`: present and true), and in a `let` (`let h = by.health;` keeps the
-value and a `<name>.set` score, saved on the frame like any local). Where the checker
-narrowed it, its value is used directly. Text, elements and lists that may be none at
-runtime aren't supported (a warning, like other unsupported values).
+value and a `<name>.set` score, saved on the frame like any local). The **type** decides that
+a `let` is held this way, not the value it starts with: `let x: int? = 5;` has both scores, so
+`x ?? 7`, `x != none`, `x = none;` and `x = y;` work on it like on any other. A param `n: int?`
+is the same two scores (an argument left out is none). Two optional numbers are equal when both
+are there with one value, or neither is. Where the checker narrowed it, its value is used
+directly. `??` and `== none` on a value that is always there are decided when the map is
+compiled. Text, elements and lists that may be none at runtime aren't supported, nor are a state
+or a function's result that may be none, or a handler's param (a warning, like other unsupported
+values).
 
 ## Statements and continuations
 

@@ -235,6 +235,12 @@ impl<'a> Compiler<'a> {
                 Slot::Player => {
                     return Err(Unsup::new(at, "a handler param of type `Player`"));
                 }
+                Slot::OptVar(..) => {
+                    return Err(Unsup::new(
+                        at,
+                        format!("a handler param `{name}` that may be none"),
+                    ));
+                }
                 Slot::Other(t) => {
                     return Err(Unsup::new(at, format!("a handler param of type `{t}`")));
                 }
