@@ -178,6 +178,17 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    /// Whether the checker found nothing that a call of this function changes (and no draw).
+    pub fn is_pure(&self, key: &UnitKey) -> bool {
+        let (super::MemberRef::Fn(n), Some(c)) = (&key.member, self.comp_of(&key.inst)) else {
+            return false;
+        };
+        self.ck
+            .fn_reads
+            .get(&(c, n.clone()))
+            .is_some_and(|r| r.impure.is_none())
+    }
+
     /// The unit whose function is `id`.
     fn unit_of(&self, id: &ResourceId) -> Option<UnitKey> {
         self.units

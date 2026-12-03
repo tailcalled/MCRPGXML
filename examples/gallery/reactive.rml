@@ -254,6 +254,8 @@ component taking_turns() {
 // Smoke: expect if entity @e[type=minecraft:bat,name="Alone"]
 // Smoke: expect if entity @e[type=minecraft:goat,name="Crowned"]
 // Smoke: expect if entity @e[type=minecraft:llama,name="Bright"]
+// Smoke: expect if entity @e[type=minecraft:parrot,name="Both"]
+// Smoke: expect if entity @e[type=minecraft:rabbit,name="Either"]
 // Smoke: expect if entity @e[type=minecraft:chicken,name="Lucky 5"]
 // Smoke: expect if score #gallery/map/watching.ended gallery.state matches 1
 // Smoke: expect if score #gallery/map/watching.first_three gallery.state matches 1
@@ -263,10 +265,10 @@ component watching() {
         <husk ref="target" name="Watched" ai={false} side="left"/>
         {% if !target.alive %}<sheep name="Mourner" ai={false}/>{% endif %}
         {% if party.inside(yard).size() == 0 %}<bat name="Alone" ai={false}/>{% endif %}
-        // (Not `crown() > 2 && bright(...)`: a call on the right of `&&` can't be followed yet,
-        // docs/BACKLOG.md, "Runtime".)
         {% if crown() > 2 %}<goat name="Crowned" ai={false}/>{% endif %}
         {% if bright(sparks, 3) %}<llama name="Bright" ai={false}/>{% endif %}
+        {% if crown() > 2 && bright(sparks, 3) %}<parrot name="Both" ai={false}/>{% endif %}
+        {% if crown() > 5 || bright(sparks, 3) %}<rabbit name="Either" ai={false}/>{% endif %}
         // A range may end in a runtime number: its draw is made once, when the map is compiled.
         {% if 1~(sparks + 1) > 1 %}<frog name="Sparked" ai={false}/>{% endif %}
         {% if party.has(nether_star) %}<wither_skeleton name="Drawn by the star" ai={false}/>{% endif %}

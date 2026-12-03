@@ -1002,10 +1002,11 @@ impl<'a> Compiler<'a> {
                 }))
             }
             (RVal::Num(x), RVal::Num(y)) => {
-                if matches!(op, BinOp::And | BinOp::Or) && y.has_call() {
+                // Both sides are computed, so the right one may only call pure functions.
+                if matches!(op, BinOp::And | BinOp::Or) && y.has_effect() {
                     return Err(Unsup::new(
                         span,
-                        format!("a function call on the right of `{}`", op.text()),
+                        format!("a call that isn't pure on the right of `{}`", op.text()),
                     ));
                 }
                 ir::binary(op, x, y)
@@ -1374,6 +1375,7 @@ impl<'a> Compiler<'a> {
                         function: unit.id.clone(),
                         args,
                         ret: self.names.var(&unit.path, "ret"),
+                        pure: self.is_pure(&key),
                     }),
                     num,
                 )))
@@ -2032,6 +2034,7 @@ impl<'a> Compiler<'a> {
                 function: unit.id.clone(),
                 args: bound,
                 ret: self.names.var(&unit.path, "ret"),
+                pure: self.is_pure(&key),
             }),
             num,
         )))

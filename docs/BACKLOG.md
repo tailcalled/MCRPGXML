@@ -25,14 +25,6 @@ it came from. Remove items when they're done (the commit message says so).
     map still owns it (re-applied as it changes) and stays what it was when a player takes it.
   - `spawn_near` follows the same rule; an entity keeps its values itself. Related: markup given to a user
     function that runs in the game (Checker + script compiler).
-- **A function call on the right of `&&` or `||` in a value that follows the state** (found by the
-  gallery, 2026-12-03): `{% if a() > 2 && b(n) %}` with two pure functions is an error, "this value
-  depends on a function call on the right of `&&`, whose changes the runtime can't observe", though
-  both are observable (docs/SCRIPT.md, "Reactive sources"). The IR can't evaluate the right side only
-  when needed (`lower.rs`), so either lift the calls out before the `&&` (they are pure) or give the
-  real reason. Workaround: one call per condition, or a function that does the `&&`.
-  Example: `component m() { <map title="M"><area length={20}>{% if a() > 2 && b(n) %}<cow ai={false}/>{% endif %}</area></map>
-  state n: int = 0; fn a() -> int { return n; } fn b(k: int) -> bool { return k > 1; } }`
 - **A speaker that is a param** (gallery, 2026-12-03): `component bell(witness: ref Entity) { <bell
   on:use={ring}/> fn ring() { witness: "Who did that?"; } }` passes the checker but the line is left out
   ("the speaker `witness` isn't supported at runtime yet": `say` in `stmt.rs` looks for locals and

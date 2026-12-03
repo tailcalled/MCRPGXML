@@ -17,8 +17,8 @@
 //!   is `x`, like the evaluator's runtime rule.
 //!
 //! Constants fold with the evaluator's own operators, so folding can't disagree either.
-//! `&&`, `||` and `if` evaluate both sides (only side-effect-free operands are lowered to
-//! them; see `lower.rs`).
+//! `&&`, `||` and `if` evaluate both sides (only operands without side effects are lowered to
+//! them, pure calls included for `&&` and `||`; see `lower.rs`).
 
 use super::names::{Holder, Names};
 use crate::check::types::EnumId;
@@ -69,6 +69,9 @@ pub struct CallIr {
     /// Param holders and the values they get.
     pub args: Vec<(Holder, Ir)>,
     pub ret: Holder,
+    /// The function is pure (the checker's `FnReads`): calling it when the result isn't needed
+    /// changes nothing.
+    pub pure: bool,
 }
 
 /// Whose inventory an item check or change means (LANGUAGE.md §11).
@@ -243,6 +246,21 @@ impl Ir {
                 a.has_call() || b.has_call()
             }
             Ir::If(c, a, b, _) => c.has_call() || a.has_call() || b.has_call(),
+        }
+    }
+
+    /// Whether computing it does something besides: it calls a function that isn't pure, or takes
+    /// items. Such a part may run only where the source says it runs.
+    pub fn has_effect(&self) -> bool {
+        match self {
+            Ir::Call(c, _) => !c.pure || c.args.iter().any(|(_, a)| a.has_effect()),
+            Ir::Inv(i) => matches!(**i, Inv::Take { .. }),
+            Ir::Const(..) | Ir::Score(..) | Ir::Random(..) => false,
+            Ir::Widen(a) | Ir::Neg(a) | Ir::Not(a) | Ir::Chance(a) => a.has_effect(),
+            Ir::Arith(_, a, b, _) | Ir::Cmp(_, a, b) | Ir::And(a, b) | Ir::Or(a, b) => {
+                a.has_effect() || b.has_effect()
+            }
+            Ir::If(c, a, b, _) => c.has_effect() || a.has_effect() || b.has_effect(),
         }
     }
 
@@ -802,7 +820,14 @@ impl<'n> Emitter<'n> {
                 self.compare(f, *op, x, y)
             }
             Ir::And(a, b) => {
-                let ca = self.cond(f, a);
+                let mut ca = self.cond(f, a);
+                if b.has_call() {
+                    // A call may write the scores `ca` reads (the result of a function both
+                    // sides call), so it is decided before.
+                    let t = self.temp();
+                    f.cmd(cmd::store_success(&t.name, &t.obj, &ca));
+                    ca = cmd::matches(&t.name, &t.obj, "1");
+                }
                 let cb = self.cond(f, b);
                 format!("{ca} {cb}")
             }

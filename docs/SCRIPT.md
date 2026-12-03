@@ -1347,8 +1347,11 @@ leaving the left operand, `int` widened to `real` (×100), `real * real` by the 
 `real / real` by quotient and remainder. Every operation computes into a temporary holding
 its left operand first. `real * int` and `real / int` multiply or divide the hundredths
 directly. `%` on reals is undefined (as in the evaluator). `a~b` with constant bounds is
-`random value`; `chance(p)` draws 0..99. `&&` and `||` evaluate both sides, so a function call
-on their right side is rejected (it would change when the call runs).
+`random value`; `chance(p)` draws 0..99. `&&` and `||` evaluate both sides, so on their right side
+only **pure** functions may be called (the checker's `FnReads`; `CallIr::pure`): calling one whose
+result isn't needed changes nothing but costs its commands. A call that isn't pure there is left
+out with a warning (it would run when it shouldn't). The left side is decided before a call on the right, which
+may write the same function's result (`twice(n) > 3 && twice(m) > 3`).
 
 `src/script/ir/tests.rs` runs the generated commands in a test interpreter with the server's
 scoreboard semantics and compares them with the evaluator on edge values and thousands of
@@ -1487,7 +1490,7 @@ turn (`execute as @a`), each giving what they can of what is still owed. A helpe
 (`<ns>:rml.take/<c|v>.<item>.<p>`, one per item and size) does one player's part; `clear` takes
 a literal count, so it removes the amount in powers of two (`p`, `p/2`, ... 1). `n` defaults to 1
 and must be known at compile time. Takes can be statements (`party.take(glowcap, 5);`) or
-conditions (`if party.take(glowcap, 5) { ... }`); like a call, a take can't sit on the right of
+conditions (`if party.take(glowcap, 5) { ... }`); like a call that isn't pure, a take can't sit on the right of
 `&&`/`||` or inside an `if` expression, since it changes something.
 
 **Watching inventories.** What reads inventories (`done={party.has(oswins_lantern)}`,
