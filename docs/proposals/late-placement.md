@@ -143,7 +143,7 @@ the frame and the attachment builder; the sink check re-enters at the placer's c
 expansion at the placer's nesting depth; late subtrees get their own lifetime, rebound at the splice;
 `placeholders`/`explain` don't show late elements (note it); `find_spawn` reruns after the settle.
 
-## 9. Road styles (under discussion)
+## 9. Road styles (superseded by `road-styles.md`, 2026-12-03)
 
 - An inherited property `road` holds a road-style element (style-settable); road styles are
   components of kind `-> Road`. The std `road`'s positioned build gets the whole polyline, so it bends,
@@ -161,7 +161,7 @@ expansion at the placer's nesting depth; late subtrees get their own lifetime, r
 - One road system is not a prerequisite: the positioned build's view is over segments, so streets and
   side paths can join later.
 
-## 10. The Mirefen (under discussion)
+## 10. The Mirefen (superseded by `road-styles.md`, 2026-12-03)
 
 - A marsh stays wet round a road whose style crosses water; otherwise the road gets a dry line.
 - No islet rule.
