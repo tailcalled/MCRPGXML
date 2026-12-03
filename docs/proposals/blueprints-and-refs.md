@@ -1,6 +1,7 @@
 # Proposal: blueprint types and ref types (2026-12-02)
 
-Status: **decided** (user, 2026-12-02); to implement after the kind-subtyping work. Settles an inconsistency: one element type
+Status: **implemented** (decided by the user 2026-12-02, applied 2026-12-03: LANGUAGE.md §4, CHECKER.md
+"Blueprints and refs"; `take(T)` and `place` come with late placement). Settles an inconsistency: one element type
 (`ElemTy { kind, comp }`) is used today both for **instances** (a `ref` name, an `#id`, a `T.all` entry:
 things that exist, with state and `pub fn`s) and for **blueprints** (a param holding markup, such as
 `post: lamppost` or `children: [Prop]`: things to place). The checker doesn't tell them apart, which let

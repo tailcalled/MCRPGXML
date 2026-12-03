@@ -69,11 +69,10 @@ Each `Instance` has:
   hash `{:?}`, `explain` shows `<n elements>`), and two blueprints are equal when their counts
   are (as before they were kept). Code that needs the markup asks the expander. A handle from
   another expander finds nothing (tests that start a fresh `Builder`); there is one per compile.
-- **Compile-time reads of elements** (late placement stage 2; `elements.rs`). Compile-time
-  code can loop over element values and read them, matching what runtime code reads of the
-  elements it unrolls loops over:
-  - **Looping over markup** (`{% for x in children %}`, `for x in xs` in a function or a
-    build, any element list or value): the templating in it (`{% if %}`, `{% for %}`,
+- **Blueprints and instances at compile time** (`elements.rs`; LANGUAGE.md §4 "Markup and
+  elements in the world").
+  - **Looping over markup** (`{% for x in children %}`, `for x in xs` in a function called from
+    markup, any element list or value): the templating in it (`{% if %}`, `{% for %}`,
     `{% pick %}`, `{value}`s holding markup) is decided **in its writer's scope, without
     expanding any element**, and each element it yields is one blueprint, captured with the
     loop variables it saw: `<a/>{% for i in 0..3 %}<b n={i}/>{% endfor %}` is four. A draw in
@@ -83,30 +82,20 @@ Each `Instance` has:
     can't hold text: the checker rejects it). An `{% if %}` reading runtime state can't be
     decided then: an error at its condition ("elements under a reactive `{% if %}` can be
     placed but not looped over"). The loop variable is a one-element blueprint: `{x}` places
-    it, it can be passed on, and its params read. At most 100 000 elements per markup value.
-  - **Reading one element**: `x.tag` (the component's name, the vanilla id, the native
-    element's name; text), `x.param` (as written on the element, or its default) and
-    `x is T` (`T` a component, a record type or an element kind). A blueprint is read through
-    its **prototype**: the element expanded shallowly (`Expander::shallow`: its attributes, a
-    component's params with defaults, nothing below it, no state, no markup), against a
-    **snapshot of the bags restored afterwards** (and the node count, picks and errors put
-    back), so reading draws nothing and changes no later draw. The prototype is kept per
-    blueprint, so reading several params of one element sees one prototype. A random param
-    read this way shows the draw placing it *now* would make; the copy placed later draws again
-    (each placed copy keeps its own draws). A default that reads a property sees the reading
-    component's properties (as if placed directly in it). A param holding an element is its
-    handle (`Value::Markup`), so it can be read further (`c.thing.tag`) or placed.
-  - **A build reading its children**: a markup param its component's markup placed
-    (`{children}`) is, inside `fn build`, the **placed instances** (`Instance::param_elements`:
-    tree order, without text or what sits under a reactive `{% if %}`, the same list the
-    script compiler unrolls `for s in children` over), each a `Value::Element(ElemView)` with
-    the instance's params; a list for a list param. A param the markup places none of (a
-    build-only component's children) is read as blueprints, as above. A child's param that
-    reads runtime state is an error where the build reads it (a build is redrawn only for its
-    own params' and properties' states), and so is a child's state or `let` (runtime only).
-  - `x.state` or `x.let` on a blueprint or a child is an error ("known only in the game");
-    `x.tag`/`x.param`/`x is T` on an element known only at runtime (`#id`, a ref) in
-    compile-time code is an error saying when they are known. `T.all` stays runtime-only.
+    it, it can be passed on, and tested. At most 100 000 elements per markup value.
+  - **`x is T` on a blueprint** is static: the type the checker gave the one element it is, as
+    written. Nothing is expanded and nothing drawn. Markup that isn't exactly one element (a
+    whole `children`, a `{value}`) is an error saying to loop over it.
+  - **A build's elements**: a `build` reaches the elements placed in its component's own markup
+    through its refs and ids (`<group ref="items">{children}</group>`, then `for c in
+    items.children`): `BuildTree` indexes the instance the build runs for, and each element is
+    a `Value::Element(ElemView)` (its path and what it is). `c is ref T` tests it, `c.children`
+    goes further down; its state and `let`s are an error ("known only in the game"), and its
+    params can't be read (the checker). A markup param in a build is markup like anywhere else
+    (it can be counted, `children.len()`, not looped over).
+  - `x is ref T` on an element known only at runtime (`#id`, a ref) in compile-time code is an
+    error saying when it is known; in a function, the call runs in the game instead. `T.all`,
+    and `x.children` outside a build, stay runtime-only.
 - **Forwarding** (`..rest`). Attributes the checker marked `Forwarded` are evaluated at the
   use, in the author's environment, once per use (so their random
   picks belong to the use), and carried in the new instance's `Frame::rest`. The element
@@ -176,7 +165,7 @@ Each `Instance` has:
   `light` in a style) are inherited by name on known elements; on a placeholder component an
   unknown attribute stays one of its attributes (it may turn out to be a param).
 - **Templating.** `{% for %}` runs over a range, a list, or the elements of markup (one
-  blueprint each: "Compile-time reads of elements" above; at most 10 000 iterations). `{% if %}`
+  blueprint each: "Blueprints and instances at compile time" above; at most 10 000 iterations). `{% if %}`
   with compile-time conditions picks its branch inline. `{% pick %}` chooses one branch by
   weight (a ticket below the total weight, from its bag) and expands only that one; the pick
   leaves no node, and every node of the chosen branch gets the note "from `{% pick %}` at
@@ -223,13 +212,7 @@ the script compiler, which watches it (docs/SCRIPT.md, "`when` blocks").
 **Records.** `<record>` is a native node; layout skips it (and everything inside it). `T.all` (every record
 of a type) is only known once the whole tree is expanded, so in compile-time code it is an
 error ("`note.all` is only known at runtime"); runtime code iterates it (SCRIPT.md, "Records at
-runtime"). So does `x is T`: what an element is, is decided by the script compiler, which
-unrolls loops over known elements; written in compile-time code it is an error.
-
-**Elements of a markup param.** Where a component places a markup param (`{children}`), each
-top-level node expanded from it records the instance and the param (`Instance::placed_from`),
-so runtime code can loop over the param's elements as placed (`for s in children`, SCRIPT.md
-"Records at runtime"). A node already marked by an inner component keeps its mark.
+runtime"). `x is ref T` is decided by the script compiler, which unrolls loops over known elements.
 
 **`let` members.** A `let` member read in compile-time code (markup, defaults, state
 initialisers) is its value, evaluated there, in the component's scope; read through another

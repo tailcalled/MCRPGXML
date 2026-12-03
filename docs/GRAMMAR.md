@@ -107,11 +107,13 @@ else (`bubble`) it is an error listing where it goes. `static` is a script keywo
 ```
 type      = postfix ("|" postfix)*                      // union, flattened
 postfix   = atom "?"*                                   // optional
-atom      = "[" type "]" | dotted                       // list, or a name (lamp.Ending)
+atom      = "[" type "]" | "ref" atom | dotted          // list, instance, or a name (lamp.Ending)
 ```
 
 `int`, `real`, `bool`, `text`, `duration` and PascalCase names are all just names here.
-`[Prop | Entity]` is a list of a union; `A | B?` is `A | (B?)`. `T??` (lexed as the `??`
+`ref` is a word only before another name (`ref Prop`: an element in the world, LANGUAGE.md §4)
+and binds to that one name: `ref chest?` is `(ref chest)?`, and a list of both kinds of instances
+is `[ref step | ref reward]`. `[Prop | Entity]` is a list of a union; `A | B?` is `A | (B?)`. `T??` (lexed as the `??`
 token) is two `?`s, the same as `T?`.
 
 ## Markup
@@ -222,9 +224,10 @@ So `0..2~4` is `0..(2~4)`, `2 * 3~5` is `2 * (3~5)`, `(8~15) * 1s` needs its par
 
 `<` at the start of an operand begins an element; after an operand it is less-than.
 
-`x is T` (T a type: a record type or an element kind) tests what an element is; it sits with the
-comparisons, so `s is step && s.ready` is `(&& (is s step) (. s ready))`, and like them it
-doesn't chain (`s is step == true` is an error).
+`x is T` (T a type: a record type, a component or an element kind; `ref T` for an element in the
+world) tests what an element is; it sits with the comparisons, so `s is ref step && s.ready` is
+`(&& (is s ref step) (. s ready))`, and like them it doesn't chain (`s is step == true` is an
+error).
 
 **Optional values** (user decision 2026-11-29, LANGUAGE.md §3). `x?` is a postfix operator as
 tight as `.` and calls: `by?.effect("slowness")` is `(call (. (? by) effect) ...)`,
