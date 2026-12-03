@@ -299,7 +299,13 @@ impl<'a> Compiler<'a> {
                     self.dep_block(w, &body.stmts)?;
                 }
                 StmtKind::For { var, iter, body } => {
-                    if let Some(els) = self.elements_of(&w.key.inst, w.file, iter) {
+                    let lx = super::lower::Lx {
+                        inst: &w.key.inst,
+                        file: w.file,
+                        scope: &w.scope,
+                        unit: None,
+                    };
+                    if let Some(els) = self.elements_of(&lx, iter) {
                         for p in els {
                             w.scope.push((var.name.clone(), Local::Elem(p)));
                             self.dep_block(w, &body.stmts)?;

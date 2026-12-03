@@ -695,7 +695,7 @@ impl<'a> Compiler<'a> {
             ExprKind::Binary(op, a, b) => {
                 let va = self.lower(lx, a)?;
                 // A left side known at compile time that decides `&&`/`||`: the right side
-                // isn't lowered (`s is step && s.ready` for an element that isn't a step).
+                // isn't lowered (`s is ref step && s.ready` for an element that isn't a step).
                 if let (BinOp::And | BinOp::Or, RVal::Num(ir)) = (op, &va)
                     && let Some(v) = ir.as_const()
                     && (v != 0) == (*op == BinOp::Or)
@@ -1224,7 +1224,7 @@ impl<'a> Compiler<'a> {
         r
     }
 
-    /// Whether the element at `p` is a `t` (`s is step`, `x is Region`): its component, or
+    /// Whether the element at `p` is a `t` (`s is ref step`, `x is ref Region`): its component, or
     /// its kind or a subkind of it. A component's kind is its root's (a group-rooted one's
     /// the union of what its group holds, every alternative of which must be a `t`); one
     /// rooted in a placeholder is no kind in particular, only an `Element`.

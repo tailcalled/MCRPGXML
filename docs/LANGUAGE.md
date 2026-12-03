@@ -90,7 +90,8 @@ the type out when it is obvious from the value (as in Rust).
 | enums | `enum Ending { beacon, bell }`; written `Ending.bell`, or as a string literal `"bell"` where the type is known |
 | `[T]`, `T?`, `A \| B` | Lists, optionals (`none`), unions |
 | Element kinds | `Map`, `Region` (`Area`, `Landform`), `Building`, `Floor`, `Room`, `Prop`, `Entity`, `Item`, `Record`, ... |
-| Record types | a component rooted in `<record>` is a type named after it (§5): `children: [step \| reward]`, `x is step` |
+| Record types | a component rooted in `<record>` is a type named after it (§5): `children: [step \| reward]`, `x is ref step` |
+| `ref T` | an element **in the world**, where `T` (a kind or record type) is **markup to place** (§4 "Markup and elements in the world"): `fn light(l: ref Prop)`, `[ref step]`, `on hit(by: ref Entity)` |
 
 **Optional values** (`T?`): a value that may be none (`by` in a `hurt` handler, a param
 declared `key: ItemType? = none`, `player` where nobody caused the event). Reading through
@@ -140,13 +141,15 @@ is fine (one chat command per value), a runtime number is a checker error (too m
 `item_name`, as vanilla items have), not italic. A name a player gives in an anvil
 (`custom_name`, italic) is the game's business; maps never need it.
 
-**`x is T`** tests what an element is: its record type or component (`s is step`,
-`x is lamppost`), or its kind (`x is Item`; a kind includes its subkinds: an area `is Region`).
-`T` must be something `x` may be (a test that is always true is a warning). Like `x != none`,
-it narrows: after `if s is step` (and on the right of `&&`, and inside `{% if x is T %}`) `s`
-is a `step`, so `s.ready` is allowed, and in compile-time code its params (`x.height`, §4
-"Looping over children"); it never widens (`x` stays a `lamp` after `x is Prop`). In runtime
-code over elements known when the map is compiled (`for s in children`), it is decided then.
+**`x is ref T`** tests what an element in the world is: its record type or component (`s is ref
+step`, `x is ref lamppost`), or its kind (`x is ref Room`; a kind includes its subkinds).
+**`x is T`** asks the same of markup to place (`{% if x is lamppost %}`). It looks only at the
+element's tag as written, when the map is compiled, so it draws nothing; it can't be used in
+code that runs in the game. `T` must be something `x` may be (a test that is always true is a
+warning). Like `x != none`, both narrow: after `if s is ref step` (and on the right of `&&`)
+`s` is a `ref step`, so `s.ready` is allowed; a test never widens (`x` stays a `lamp` after `x
+is Prop`). In runtime code over elements known when the map is compiled (`for s in
+steps.children`), it is decided then.
 
 **String literals adapt to the expected type**: where an enum, block, entity type, sound or
 particle is expected, a string literal is checked as one. Items are the exception: where an
@@ -218,11 +221,11 @@ A component may also state it when its root is a vanilla name that is both a blo
   `talk`/`use` handler that doesn't write both gets a warning).
 - **Event bindings**: `on:use={try_light}` calls a function of this component's script when that
   element fires `use`. The function may take the element as its first parameter
-  (`fn try_light(lamp: Prop)`); for entities in a spawner, that's the particular entity. After
+  (`fn try_light(lamp: ref Prop)`); for entities in a spawner, that's the particular entity. After
   the element it may take the event's values, from the first, as many as it needs: a custom
-  event's (`emit rung(3, "loud")`), or a built-in event's: `hurt(by: Entity?, amount: real)`
-  (who attacked, player or not, `none` if nobody; the health lost) and `death(by: Entity?)`
-  (`fn hit(boss: Entity, by: Entity?, amount: real)`, `fn fell(by: Entity?)`). Other built-in
+  event's (`emit rung(3, "loud")`), or a built-in event's: `hurt(by: ref Entity?, amount: real)`
+  (who attacked, player or not, `none` if nobody; the health lost) and `death(by: ref
+  Entity?)` (`fn hit(boss: ref Entity, by: ref Entity?, amount: real)`, `fn fell(by: ref Entity?)`). Other built-in
   events send no values.
 - `<group>` adds nothing to the world. It sets inherited properties for its children
   (`<group gloom={0.7}>`). By default its layout is `contents`: its children join the parent's
@@ -237,18 +240,36 @@ A component may also state it when its root is a vanilla name that is both a blo
   `for` runs at compile time. An `if` whose condition reads runtime state is **reactive** (§9):
   `{% if #biscuit.started %}<cat .../>{% endif %}` makes the cat appear when the quest starts.
   That replaces a separate `when` attribute.
-- **Looping over children** (late placement stage 2, 2026-12-02): `{% for x in children %}`
-  runs once per element the children hold, with their own `{% if %}`/`{% for %}`/`{% pick %}`
-  decided where they were written (`<a/>{% for i in 0..3 %}<b n={i}/>{% endfor %}` is four
-  elements; a pick is drawn then, and again if `{children}` also places them). `x` is that
-  element, not placed yet: `{x}` places it, and compile-time code reads it: `x.tag` (its
-  component's name, or the vanilla id), `x is lamppost` (a component, a record type or a kind;
-  it narrows `x`), and after that test `x.height`, a param as written or its default.
-  Children under a reactive `{% if %}` can be placed but not looped over. A `build` looping
-  over a param its markup placed (`{children}`) gets the **placed children** instead, with
-  their params as placed; runtime code (`for s in children` in a handler) loops over the placed
-  children too. Params and `tag` are compile-time only: runtime code reads an element's `pub`
-  members (docs/EXPANSION.md, "Compile-time reads of elements").
+- **Markup and elements in the world** (user, 2026-12-02; docs/proposals/blueprints-and-refs.md).
+  An element type is **markup to place** (a blueprint): an element value, `children`, a slot's
+  param. `ref T` is an **element in the world** (an instance).
+  - *Markup* (`T`) can be placed (`{x}`), passed on (a param, a compile-time function, `give`)
+    and looped over in templating; it has no members, params or state (only `x is T`). *An
+    element in the world* (`ref T`) is read (its `pub` members), called, tested (`x is ref T`)
+    and passed to functions; it can't be placed.
+  - Refs are **inferred** where they come from: a `ref="x"` name, `#id`, `T.all`,
+    `x.children`, `here`. `ref T` is written only in declarations: params, lists, event params
+    (`on hit(by: ref Entity)`). Neither side's params can be read from outside: expose a
+    `pub let`.
+  - A type is one or the other, not both (`[ref step | ref reward]`, never `ref step | reward`).
+  - **`x.children`** is the elements placed directly in `x`, in order (without text and what is
+    under a reactive `{% if %}`). A component reaches the elements placed from its own
+    `children` through a `ref` on the element it puts them in, often its root:
+    ```
+    component quest(children: [step | reward]) {
+        <record ref="parts">{children}</record>
+        fn stop_all() { for s in parts.children { if s is ref step { s.stop(); } } }
+    }
+    ```
+    `for s in children` in code that runs in the game, or in a `build`, is an error saying this.
+    (Through the component itself, `#q.children` is its root element.)
+- **Looping over children**: `{% for x in children %}` runs once per element the children hold,
+  with their own `{% if %}`/`{% for %}`/`{% pick %}` decided where they were written
+  (`<a/>{% for i in 0..3 %}<b n={i}/>{% endfor %}` is four elements; a pick is drawn then, and
+  again if `{children}` also places them). `x` is that element, still markup: `{x}` places it,
+  perhaps wrapped in something, and `x is lamppost` tests it. Children under a reactive
+  `{% if %}` can be placed but not looped over. A `build` loops over the elements placed in its
+  markup like runtime code does (`for c in items.children`, `c is ref lamppost`).
 - `ref="name"` names an element for this component's script. `id="name"` names it for other components, in this file and files that import it (§7). `#id.name` is the element with `ref="name"` the author wrote inside `#id`'s markup (`#biscuit.find`, §7).
   An element given as a value in markup (`post={<lamppost id="x"/>}`) is the same thing as a
   slot child (`<lamppost slot="post" id="x"/>`) and may have an `id`, but not a `ref` (a `ref` is
@@ -271,13 +292,13 @@ Component members, after the markup:
 |---|---|
 | `state x: T = v;` | per-instance runtime state, shared by the whole party |
 | `pub state x: T = v;` | state that other components may read (`#biscuit.started`), never assign |
-| `static on event { }`, `static fn`, `static state`, `static let`, `static when value { }` (`pub static ...`) | a member of the component **type**, not of each instance: one copy per map, compiled only if the component is used at least once; a `static on join` runs once per join however many instances there are, a `static when` once when its value turns true. It can't read an instance's params, state, refs or other non-static members (a checker error naming what it read); it may use other static members, `T.all` and anything global. Non-static members use static ones freely; from outside a `pub static` member is reached through the type name (`quest_journal.open()`, `note.count`) or through any instance (`#c.total`). A non-static member through the type name is an error ("`x` belongs to each `note`; reach it through an instance"). There is no `static for`: a `for x in list { when ... }` member's list is usually `children`, which belongs to an instance |
+| `static on event { }`, `static fn`, `static state`, `static let`, `static when value { }` (`pub static ...`) | a member of the component **type**, not of each instance: one copy per map, compiled only if the component is used at least once; a `static on join` runs once per join however many instances there are, a `static when` once when its value turns true. It can't read an instance's params, state, refs or other non-static members (a checker error naming what it read); it may use other static members, `T.all` and anything global. Non-static members use static ones freely; from outside a `pub static` member is reached through the type name (`quest_journal.open()`, `note.count`) or through any instance (`#c.total`). A non-static member through the type name is an error ("`x` belongs to each `note`; reach it through an instance"). There is no `static for`: a `for x in list { when ... }` member's list is usually a ref's `children`, which belongs to an instance |
 | `pub let x: T = value;` | a read-only value computed from params and state each time it is read: `pub let running: bool = started && !completed;`, read from outside without parens (`#q.running`); without `pub`, for the component's own use |
 | `fn f(args) -> T { }` | a private function (handlers are just functions) |
 | `pub fn f(args) { }` | callable from outside: `lighthouse.light_beacon()`, `#oswins_chest.unlock()` |
 | `on event { }` | handles an event arriving at this component's markup from inside (§9) |
 | `when value { }` | runs each time `value` (usually reading runtime state) turns true (§9) |
-| `for x in list { when ... { } }` | one set of `when` blocks per element of a list known when the map is compiled (`children`, `T.all`): `for s in children { when s is step && s.ready { advance(); } }` |
+| `for x in list { when ... { } }` | one set of `when` blocks per element of a list known when the map is compiled (`parts.children`, `T.all`): `for s in parts.children { when s is ref step && s.ready { advance(); } }` |
 | `bubble event;` | lets an event from inside pass out of this component (§9) |
 | `fn build(box: Box) { }` | compile-time block generation (§10) |
 
@@ -304,8 +325,9 @@ it is used in runtime code (a `for` over it is unrolled at compile time); in com
 (markup, defaults) it is an error. A record type's only member is `all`. A record type is
 also a **type**: a component says which records it holds (`component quest(...,
 children: [step | reward] = [])`), and a child of another kind or record type is an error at
-its tag (elsewhere a record still goes anywhere). Runtime code loops over such a list
-(`for s in children { if s is step { s.begin(); } }`, unrolled when compiled) and calls the
+its tag (elsewhere a record still goes anywhere). Runtime code loops over the placed records
+through a ref (`<record ref="parts">{children}</record>`, then `for s in parts.children { if s
+is ref step { s.begin(); } }`, unrolled when compiled; §4) and calls the
 records' `pub fn`s: a record doesn't know its parent (no `.parent`, revision 3); the parent
 drives it. The standard library's quests are records (`std/quests.rml`).
 
@@ -1318,3 +1340,13 @@ health (scripts damage and heal). A re-applied `max_health` keeps the share of h
   read by such a block's value. A handler or function writing the box no longer suppresses it.
   A param passed through is watched by name in the component that builds: `when length changes`
   on its own param, which is reactive when its argument is.
+
+2026-12-02, **markup and elements in the world** (user; **applied**, §4,
+docs/proposals/blueprints-and-refs.md): element types are blueprints (markup to place), `ref T`
+is an instance. Refs are inferred (`ref` names, `#id`, `T.all`, `x.children`) and written only in
+declarations. `x is T` is a static test of markup by its tag, `x is ref T` tests an instance. Gone:
+reading a component's `children` as the elements they were placed as (runtime and `build`; use a
+`ref` and `.children`), and compile-time reads of markup (`x.tag`, `x.param`).
+- Decided here: `give` also takes an item in the world (`ref Item`: a copy of its stack), which
+  is how std's `<reward>` gives its items (`for item in items.children { party.give(item); }`);
+  `x is T` on markup in code that runs in the game is an error.

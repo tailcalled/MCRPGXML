@@ -53,14 +53,6 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
-- **Runtime code reaches placed markup through refs, not blueprint params** (decided, user
-  2026-12-02): today runtime `for s in children` silently maps a list param to the instances its
-  markup placed (`script::param_elements`, via `placed_from`). Remove that: a blueprint param can't
-  be used in runtime code (an error saying to ref the element it is placed into). Add
-  `x.children` on references (the placed child instances of that element, plain tree navigation),
-  so `<group ref="steps">{children}</group>` + `for s in steps.children` (or the ref on a quest's
-  root `<record>`). References always point at instances, never blueprints (as `place`'s do).
-  Migrate std quests, probes and docs. After late-placement stage 2 (same area).
 - **Equipment/trade attribute form via expansion** (blocked 2026-12-02, see Runtime "Equipment as
   attribute vs slot child"): the fix is in `src/expand/markup.rs` (desugar an element-typed param of
   a native element given as an attribute into that slot's child); a prepared patch and failing tests
@@ -71,8 +63,7 @@ it came from. Remove items when they're done (the commit message says so).
   allowed and bounded by expansion's depth and instance caps (with a clear error when hit).
 - Compile-time inspection of a child's **placement attributes** (`at`, `side`...) so a library
   can check its children itself: the `share` rule for std's `<reward>` is still the checker's
-  (CHECKER.md, "`share`"). A child's tag, params and type are readable since late placement
-  stage 2 (EXPANSION.md, "Compile-time reads of elements"); placement attributes aren't params.
+  (CHECKER.md, "`share`"). Markup only answers `x is T` (docs/proposals/blueprints-and-refs.md).
 - The placement graph (2026-12-01) follows element values in markup and param multiplicity, but
   not an element value passed into a compile-time function (`post={wrap(<lamppost id="x"/>)}`:
   counted as placed once) nor what `build` scripts place; both wait for late placement

@@ -443,6 +443,7 @@ impl Type {
             TypeKind::Named(n) => n.text(),
             TypeKind::List(t) => format!("[{}]", t.show()),
             TypeKind::Optional(t) => format!("{}?", t.show()),
+            TypeKind::Ref(t) => format!("ref {}", t.show()),
             TypeKind::Union(ts) => ts.iter().map(Type::show).collect::<Vec<_>>().join(" | "),
         }
     }
@@ -460,6 +461,9 @@ pub enum TypeKind {
     Optional(Box<Type>),
     /// `A | B | C` (two or more)
     Union(Vec<Type>),
+    /// `ref T`: an element in the world (an instance), where a plain element type is markup
+    /// to place (a blueprint). Binds to one type name: `ref lamp?`, `[ref step | ref reward]`.
+    Ref(Box<Type>),
 }
 
 // ===================== Markup =====================

@@ -275,10 +275,6 @@ pub struct Instance {
     /// script spawns (`spawn_near(boss, <murk_shade count={2}/>)`) are here too, under
     /// `<instance>/spawn`: their entities are made at runtime.
     pub script_items: Vec<(crate::syntax::ast::NodeId, Instance)>,
-    /// For an element of a markup param placed by a component (`{children}` in its markup):
-    /// that component instance and the param. Runtime code iterates such a param over these
-    /// (`for s in children`, docs/SCRIPT.md, "Records at runtime").
-    pub placed_from: Option<(Path, String)>,
     /// For a component instance: the properties its component's source reads by name, with
     /// their values here (by property name, in declaration order). A usable item's id
     /// includes them (docs/SCRIPT.md, "Using items").
@@ -318,19 +314,12 @@ impl Instance {
         out
     }
 
-    /// The elements of this component instance's markup param `param` where its markup
-    /// placed them (`{children}`), in tree order: what runtime code and a `build` iterate
-    /// (`for s in children`). Text, and what sits under a reactive `{% if %}`, are left out.
-    pub fn param_elements(&self, param: &str) -> Vec<&Instance> {
-        self.walk()
-            .into_iter()
-            .filter(|c| {
-                c.placed_from
-                    .as_ref()
-                    .is_some_and(|(i, p)| *i == self.path && p == param)
-                    && !matches!(c.kind, Kind::Text(_) | Kind::Switch | Kind::Case { .. })
-            })
-            .collect()
+    /// The elements placed in this one, in order (`x.children`, plain tree navigation):
+    /// its direct children, without text and what sits under a reactive `{% if %}`.
+    pub fn placed_children(&self) -> impl Iterator<Item = &Instance> {
+        self.children
+            .iter()
+            .filter(|c| !matches!(c.kind, Kind::Text(_) | Kind::Switch | Kind::Case { .. }))
     }
 
     /// The node at `path` below (or at) this one.

@@ -1047,3 +1047,31 @@ fn is_tests_a_type_at_the_level_of_comparisons() {
     let (_, d) = expr_with_diags("s is step == true");
     assert_eq!(d[0].message, "comparisons can't be chained");
 }
+
+#[test]
+fn ref_types_bind_to_one_name() {
+    assert_eq!(expr("s is ref step"), "(is s ref step)");
+    assert_eq!(
+        expr("s is ref step && s.ready"),
+        "(&& (is s ref step) (. s ready))"
+    );
+    let f = parse_ok(
+        "component c(target: ref chest?, xs: [ref step | ref reward], ys: [Prop]) { <record/> \
+         fn f(l: ref Prop) { } on hit(by: ref Entity) { } }",
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    let shown: Vec<String> = c.params.iter().map(|p| p.ty.show()).collect();
+    assert_eq!(shown, ["ref chest?", "[ref step | ref reward]", "[Prop]"]);
+    let TypeKind::Optional(inner) = &c.params[0].ty.kind else {
+        panic!()
+    };
+    assert!(matches!(&inner.kind, TypeKind::Ref(t) if matches!(t.kind, TypeKind::Named(_))));
+    // `ref` alone is a type name (an unknown one, for the checker), not a prefix.
+    let f = parse_ok("component d(x: ref) { <record/> }");
+    let Item::Component(d) = &f.items[0] else {
+        panic!()
+    };
+    assert!(matches!(&d.params[0].ty.kind, TypeKind::Named(n) if n.text() == "ref"));
+}

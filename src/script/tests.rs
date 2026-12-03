@@ -889,7 +889,7 @@ fn script_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(get(&s, "#script_probe.x"), Some(297));
     assert_eq!(get(&s, "#script_probe.branch"), Some(2));
     assert_eq!(
-        get(&s, "#script_probe/map/probe/record/sum.completed"),
+        get(&s, "#script_probe/map/probe/parts/sum.completed"),
         Some(1)
     );
     assert_eq!(get(&s, "#script_probe.waited"), Some(0));
@@ -1547,12 +1547,12 @@ component m() {
     </map>
     state a: int = 0; state b: int = 0; state c: int = 0; state d: int = 0;
     fn go() {
-        let h: Element = #h;
-        if h is Region { a = 1; }
-        if h is Landform { b = 1; }
-        let y: Element = #y;
-        if y is Prop { c = 1; }
-        if y is Region { d = 1; }
+        let h: ref Element = #h;
+        if h is ref Region { a = 1; }
+        if h is ref Landform { b = 1; }
+        let y: ref Element = #y;
+        if y is ref Prop { c = 1; }
+        if y is ref Region { d = 1; }
     }
 }
 "#;

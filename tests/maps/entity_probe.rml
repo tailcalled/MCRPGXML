@@ -19,7 +19,7 @@ component probe_pack(count: int = 1) {
 
     state seen: int = 0;
 
-    fn joined(h: Entity) {
+    fn joined(h: ref Entity) {
         seen += 1;
     }
 }
@@ -89,7 +89,7 @@ component entity_probe() {
 
     // `by` is whoever hurt it, if anyone: the console's `damage` has no attacker, so every
     // `?` below skips, `??` falls back and the early `return` is taken.
-    fn hurt(z: Entity, by: Entity?) {
+    fn hurt(z: ref Entity, by: ref Entity?) {
         hurts += 1;
         if dummy.health < 30 {
             low = true;
@@ -109,12 +109,12 @@ component entity_probe() {
         player?.actionbar("The dummy falls.");
     }
 
-    fn born(m: Entity) {
+    fn born(m: ref Entity) {
         births += 1;
         m.show_name("Born");
     }
 
-    fn lost(m: Entity) {
+    fn lost(m: ref Entity) {
         losses += 1;
         particles(m, "soul", count: 5);
     }

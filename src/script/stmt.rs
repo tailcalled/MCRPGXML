@@ -962,10 +962,10 @@ impl<'g, 'a> Gen<'g, 'a> {
         f: &mut Function,
         k: &Cont,
     ) -> bool {
-        // Every record of a type (`for q in quest.all`), or the elements of a list param
-        // (`for s in children`): known at compile time, so the loop is unrolled, one block
-        // per element, in order, then the rest.
-        if let Some(records) = self.c.elements_of(&self.key.inst, self.decl.file, iter) {
+        // Every record of a type (`for q in quest.all`), or the elements placed in an element
+        // (`for s in steps.children`): known at compile time, so the loop is unrolled, one
+        // block per element, in order, then the rest.
+        if let Some(records) = self.c.elements_of(&lx!(self), iter) {
             let after = self.new_block("next");
             let mut fa = Function::new();
             self.block(rest, &mut fa, k);
@@ -989,6 +989,22 @@ impl<'g, 'a> Gen<'g, 'a> {
             return true;
         }
         let ExprKind::Range { lo, hi, inclusive } = &iter.kind else {
+            // A markup param (`for s in children` in a function that runs in the game): no
+            // longer read as what its markup placed (docs/proposals/blueprints-and-refs.md).
+            if let Some(crate::check::NameRef::Param(c, p)) =
+                self.c.ck.table(self.decl.file).names.get(&iter.id)
+                && let Some(Ty::List(t)) = self.c.ck.env.comp(*c).param(p).map(|p| &p.ty)
+                && crate::check::types::refs_of(t) == Some(false)
+            {
+                self.c.diags.push(
+                    crate::syntax::diag::Diagnostic::error(
+                        iter.span,
+                        format!("`{p}` is markup to place, but this function runs in the game, where it works on elements in the world"),
+                    )
+                    .note(format!("put a `ref` on the element it is placed into and loop over that element's children: `<group ref=\"items\">{{{p}}}</group>`, then `for x in items.children`")),
+                );
+                return false;
+            }
             self.skip(f, &Unsup::new(iter.span, "a `for` loop over a list"));
             return false;
         };
@@ -1625,7 +1641,7 @@ impl<'g, 'a> Gen<'g, 'a> {
             }
             "Party.give" | "Player.give" => {
                 let item = need(0, "item")?;
-                // An item element of a list (`for item in children`): its stack.
+                // An item element placed in a record (`for item in items.children`): its stack.
                 let elem = match &item.kind {
                     ExprKind::Name(_) => match self.c.lower(&lx!(self), item) {
                         Ok(RVal::Elem(p)) => Some(p),

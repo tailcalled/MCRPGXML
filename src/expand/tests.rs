@@ -829,7 +829,7 @@ component m() {
             field: "completed".into()
         }]
     );
-    let step = node(&root, "m/map/q/record/s");
+    let step = node(&root, "m/map/q/parts/s");
     let Value::Runtime(d) = attr(step, "done") else {
         panic!("runtime");
     };

@@ -282,7 +282,7 @@ component m() {
     <map title="m"><area><yard id="y"/><block:lever on:use={go}/></area></map>
     fn go() { #y.shake(); }
 }"#,
-        &["`Prop (<yard>)` has no member `shake`", "`sweep`"],
+        &["`ref Prop (<yard>)` has no member `shake`", "`sweep`"],
     );
 }
 
@@ -296,21 +296,21 @@ component beacon() -> Prop { fn build(box: Box) { } pub fn light() { } }
 fn is_tests_either_way_and_warns_when_always_true() {
     // Narrowing: a region may be an area.
     no_errors(
-        "component z() -> Prop { fn build(box: Box) { } fn f(r: Region) { if r is Area { } } }",
+        "component z() -> Prop { fn build(box: Box) { } fn f(r: ref Region) { if r is ref Area { } } }",
     );
     // Widening: a beacon is always a `Prop`; valid, with a warning.
     let c = no_errors(&format!(
-        "{BEACONS}component m() {{ <map title=\"m\"><area><beacon id=\"a\"/><block:lever on:use={{go}}/></area></map>\n    fn go() {{ if #a is Prop {{ }} }}\n}}"
+        "{BEACONS}component m() {{ <map title=\"m\"><area><beacon id=\"a\"/><block:lever on:use={{go}}/></area></map>\n    fn go() {{ if #a is ref Prop {{ }} }}\n}}"
     ));
     let w = warnings(&c);
     assert!(
-        w.iter().any(|w| w.contains("so it is always a `Prop`")),
+        w.iter().any(|w| w.contains("so it is always a `ref Prop`")),
         "{w:?}"
     );
     // Disjoint: still an error.
     one_error(
-        "component z() -> Prop { fn build(box: Box) { } fn f(r: Region) { if r is Prop { } } }",
-        &["`r` is a `Region`, so it is never a `Prop`"],
+        "component z() -> Prop { fn build(box: Box) { } fn f(r: ref Region) { if r is ref Prop { } } }",
+        &["`r` is a `ref Region`, so it is never a `ref Prop`"],
     );
 }
 
@@ -318,12 +318,12 @@ fn is_tests_either_way_and_warns_when_always_true() {
 fn is_keeps_the_narrower_type() {
     // `x` stays an `Entity` (with its members) after an always-true test against `Element`.
     let c = no_errors(
-        "component z() -> Prop { fn build(box: Box) { } fn f(x: Entity) { if x is Element { x.swing(); } } }",
+        "component z() -> Prop { fn build(box: Box) { } fn f(x: ref Entity) { if x is ref Element { x.swing(); } } }",
     );
     assert!(warnings(&c).iter().any(|w| w.contains("always")));
     // And becomes the narrower one the other way round.
     no_errors(
-        "component z() -> Prop { fn build(box: Box) { } fn f(x: Element) { if x is Entity { x.swing(); } } }",
+        "component z() -> Prop { fn build(box: Box) { } fn f(x: ref Element) { if x is ref Entity { x.swing(); } } }",
     );
 }
 
@@ -335,7 +335,7 @@ fn join_keeps_one_component_and_unions_kinds() {
     <map title=\"m\"><area><beacon id=\"a\"/><beacon id=\"b\"/><zombie id=\"z\"/><block:lever on:use={{go}}/></area></map>
     state left: bool = false;
     fn go() {{ let x = if left {{ #a }} else {{ #b }}; x.light(); pick(if left {{ #a }} else {{ #z }}); }}
-    fn pick(t: Prop | Entity) {{ }}
+    fn pick(t: ref Prop | ref Entity) {{ }}
 }}"
     ));
 }
@@ -349,16 +349,17 @@ fn a_built_in_event_handler_s_element_fits_what_fires_it() {
             "component m() {{\n    <map title=\"m\"><area><zombie on:talk={{f}}/></area></map>\n    fn f() {{ }}\n    on talk({param}) {{ }}\n}}"
         )
     };
-    no_errors(&src("z: Entity"));
-    no_errors(&src("z: Element"));
+    no_errors(&src("z: ref Entity"));
+    no_errors(&src("z: ref Element"));
     no_errors(&src(""));
     one_error(
-        &src("p: Prop"),
+        &src("p: ref Prop"),
         &[
             "`on talk` doesn't take these params",
-            "the element that fired it (here a `Entity`)",
+            "the element that fired it (here a `ref Entity`)",
         ],
     );
+    one_error(&src("z: Entity"), &["declare `z: ref Entity`"]);
 }
 
 #[test]
@@ -374,6 +375,7 @@ fn a_component_counts_as_an_item_or_entity_by_its_kind() {
             kind: env.kind_id("Item").unwrap(),
             comp: Some(CompId(0)),
             el: None,
+            is_ref: false,
         }),
         k("Item"),
     ]);

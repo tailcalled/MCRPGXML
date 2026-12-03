@@ -93,41 +93,47 @@ where this file and the design disagree, the design wins and this file lists the
   silently (user, 2026-11-30); a private one doesn't. What a component builds in its own markup
   is never reachable this way (it stays "inside component ..."). Unknown members list the
   component's public members and the refs written inside.
-- **`x is T`**: `x` must be an element (or a union of element types), `T` a record type, a
-  component (`x is lamppost`, `x is lib.lamppost`: `check::expr::component_type`, the
+- **Blueprints and refs** (user, 2026-12-02; docs/proposals/blueprints-and-refs.md). An element
+  type is markup to place or, as `ref T`, an element in the world: `ElemTy::is_ref`, part of
+  the type, so `fits` never takes one for the other and `join` has no common type for them.
+  - **Instances** come from refs and `#id`s (`Checker::element_ty`), `T.all`, `here` and the
+    built-ins the prelude declares with `ref`, the element a handler is called with, and an
+    event's `by`. Everything in markup (element values, slots, `children`) is a blueprint.
+  - **`x.children`** is `Element.children: [ref Element]`, narrowed when what `x` holds is
+    written in sight (`Checker::children_type`: the elements between the tags and the markup
+    params placed there, so `parts.children` in a quest is `[ref step | ref reward]`). For a
+    user component's element it is its root, typed `ref Element`.
+  - **Errors**: a blueprint where a ref is expected and the reverse (`Checker::ref_mismatch`);
+    `{x}` placing a ref; any member of a blueprint ("`post` is markup to place, so it has no
+    `lit` yet"); a `for` over blueprints in runtime code or a `build`
+    (`Checker::markup_loop`; in a plain function, which may run either way, the script compiler
+    reports it when the function runs in the game); a type mixing the two (`[lamp | ref
+    lamp]`, `ref Prop | Entity`; only the built-in `Party.give` takes both); `ref` before
+    something that is no element type; `-> ref T`. A param read through an element says to
+    expose a `pub let`.
+- **`x is T`, `x is ref T`**: `x` must be an element (or a union of element types), `T` a record
+  type, a component (`x is lamppost`, `x is lib.lamppost`: `check::expr::component_type`, the
   component's kind with `comp` set; only here is a component name a type) or an element kind.
+  Markup is tested with `T`, an element in the world with `ref T`; the wrong one is an error
+  giving the right spelling, and so is testing markup in code that runs in the game.
   The test is valid when the two types **overlap, either way round** (a `Region` may be an
   `Area`; else "`x` is a `[...]`, so it is never a `T`"), and a warning when it is always true
   (`x` is a `lamp`, so always a `Prop`); the result is a `bool`. Like `x != none` narrows
-  optionals, `x is T` narrows `x` (a local or param) in the `then` branch of an `if`, inside a
+  optionals, the test narrows `x` (a local or param) in the `then` branch of an `if`, inside a
   markup `{% if x is T %}`, and on the right of `&&` (`Scope::types`, alongside the presence
-  facts), so `s is step && s.ready` finds `ready` on `step`. It narrows to the **narrower**
+  facts), so `s is ref step && s.ready` finds `ready` on `step`. It narrows to the **narrower**
   type (`FileTables::narrowed`): each alternative of `x`'s type that is a `T`, or `T` where it
   is the narrower (a `Region` becomes an `Area` after `is Area`; an `Entity` stays an `Entity`
-  after `is Element`). At run time (`script::lower`'s `is_a`) a kind test accepts subkinds,
-  and a group-rooted component is what its group holds (every alternative must be a `T`); a
-  component rooted in a placeholder is only an `Element`.
+  after `is Element`). In both (`script::lower`'s `is_a`, `expand::elements`) a kind test
+  accepts subkinds, and a group-rooted component is what its group holds (every alternative
+  must be a `T`); a component rooted in a placeholder is only an `Element`.
 - **`join`** (the type of `if`/`else` branches, `|` alternatives, list items): one component's
   elements keep the component (`if c { #a } else { #b }` over two lighthouses keeps their
   `pub fn`s); elements of different components of one kind give the kind; different kinds give
   their union (`Prop | Entity`), or the wider one when one fits the other (`Area` and `Region`
   give `Region`). A union of element types has the members of their common ancestors.
-- **Another element's params and tag** (late placement stage 2; docs/EXPANSION.md,
-  "Compile-time reads of elements"): on an element typed as a user component (after `x is T`,
-  or a slot of that component), `x.param` is the param, typed as declared
-  (`NameRef::ElemParam`), after the public members and before the refs written inside it.
-  `x.tag` is `Element.tag` (`text`, in the prelude), on any element type or union of element
-  types (a union of elements has `Element`'s members; any other member of a union is still an
-  error). Both are known only when the map is compiled: in code that runs in the game (a
-  handler, a `when` block or value, a `for` member's `when`, a `let` member, a test;
-  `Scope::runtime`) they are an error naming that code and where they can be read ("read it in
-  markup, a `build`, a param default or state's initial value, or a function they call").
-  A function reading them can run at compile time (`check::compile_time`, which now also
-  accepts `x is T`); called at runtime, the script compiler rejects it. A param read this way
-  counts as read (the unread-params warning). Expansion reports what only shows with values: a
-  child's runtime param read in a build, a blueprint's state, a read on a runtime element.
-- **`for` members** (`for s in children { when ... }`): the list must be a list of elements
-  (a list param of elements, `T.all`); each `when` is checked with the loop variable bound to
+- **`for` members** (`for s in parts.children { when ... }`): the list must be a list of elements
+  in the world (`x.children`, `T.all`); each `when` is checked with the loop variable bound to
   the element type, like a `when` block.
 - **Styled text** (LANGUAGE.md §3, "Text"; `check::text`): a `<text>` element is a `text`
   value, as an expression, an attribute value, a text child of an element or a `choose` label.
@@ -278,14 +284,14 @@ where this file and the design disagree, the design wins and this file lists the
   the placed component's outgoing events) and `f` must take: optionally the firing element (a
   first param it fits, never optional), then any prefix of the event's values, in order (user,
   2026-11-29). Built-in events send values too (`check::events::builtin_values`):
-  `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`, `join(first: bool)` (an `on join`
+  `hurt(by: ref Entity?, amount: real)`, `death(by: ref Entity?)`, `join(first: bool)` (an `on join`
   member: the player joins, the first time or again); the others none. An `on hurt` member
   takes an element param, then the same values. A mismatch says what the event sends
-  ("then any of `death`'s values from the start, in order: (by: Entity?)"). A member's element
+  ("then any of `death`'s values from the start, in order: (by: ref Entity?)"). A member's element
   param must fit **every element the event can come from** (`Checker::builtin_firers`): each
   element of the component's markup with an `on:talk` binding (where the event fires before
   it bubbles out), each `<pickup>` for `pickup`, and what placed components pass on with
-  `bubble talk;` (`on talk(p: Prop)` over a `<zombie on:talk={f}/>` is an error: "the element
+  `bubble talk;` (`on talk(p: ref Prop)` over a `<zombie on:talk={f}/>` is an error: "the element
   that fired it (here a `Entity`)"). When nothing can fire it, any element type is accepted.
 - **`share`** is a param of the container (user, 2026-11-30): `<drop share=...>` (required, no
   default), `<pickup share=...>` (`each` by default) and std's `<reward share=...>` (required);
@@ -358,8 +364,8 @@ where this file and the design disagree, the design wins and this file lists the
 Decided (user, 2026-11-29; `src/check/expr.rs`, `src/check/flow.rs`). A value of type `T?`
 may be none.
 
-- **Reads give optionals without ceremony**: `by.health` (with `by: Entity?`) is `int?`, and a
-  read through that is optional too (`by.room` is `Room?`).
+- **Reads give optionals without ceremony**: `by.health` (with `by: ref Entity?`) is `int?`, and a
+  read through that is optional too (`by.room` is `ref Room?`).
 - **Actions are explicit**: any method call on a value that may be none (`by.effect(...)`,
   `by.room.lock_doors()`, `player.give(x)` where `player` may be none) is an error: "`by` may be
   none, so calling `effect` on it needs `?.`", suggesting `by?.effect(...)` and checking it
@@ -447,8 +453,7 @@ built-ins.
   component names it: its markup (attribute values, `{children}`, a slot's `{head}`, `{% if %}`
   and `{% for %}`), string interpolations, its members (`build`, handlers, `let`s, state
   initialisers, `when` blocks) or another param's default. Each such name is a
-  `NameRef::Param` in the tables; from outside, compile-time code reads a param through the
-  element (`x.height` after `x is lamppost`: `NameRef::ElemParam`), which counts too. `..rest` isn't a param here (a rest never spread is already an
+  `NameRef::Param` in the tables (nothing reads a param from outside). `..rest` isn't a param here (a rest never spread is already an
   error, and what it forwards belongs to the targets); a value handed on to a placeholder
   (`<wishing_well depth={weight}/>`) is a read; an undefined component has no params to lint.
   Tests: `check::unread_tests` (including that all of `std/` is clean).

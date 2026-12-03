@@ -19,7 +19,7 @@ leads back to its source element, and the same sources always give the same name
 |---|---|---|
 | Objectives | `<ns>.state` (state and progress), `<ns>.var` (function variables) | `tiny_hollow.state` |
 | A component's state | holder `#<instance path>.<state>` in `<ns>.state` | `#tiny_hollow.lamp_lit` |
-| Quest / step progress (std/quests.rml's `pub state`) | `#<quest path>.started`, `.completed`; `#<step path>.active`, `.completed` | `#tiny_hollow/map/first_light/record/lamp.completed` |
+| Quest / step progress (std/quests.rml's `pub state`) | `#<quest path>.started`, `.completed`; `#<step path>.active`, `.completed` | `#tiny_hollow/map/first_light/parts/lamp.completed` |
 | A function of an instance | `<ns>:<instance path>/<fn>` | `tiny_hollow:tiny_hollow/light` |
 | An `on event` member | `<ns>:<instance path>/on.<event>` | `last_lamplighter:last_lamplighter/on.lit` |
 | `static` members (of a component type) | functions `<ns>:static/<component>/<fn>`, `.../on.<event>`; state `#static/<component>.<state>` in `<ns>.state` (`static/<component>#2` for a second component of that name) | `tiny_hollow:static/quest/on.join` |
@@ -72,7 +72,7 @@ is one check for the type (`static/<component>/when.check`, its last value
 
 Every function of every component instance is compiled, even if nothing calls it, so
 `/function <ns>:<instance>/<fn>` always exists (handy for testing by hand). A function taking an
-element (`fn try_light(lamp: Prop)`) is compiled once per element it is called with.
+element (`fn try_light(lamp: ref Prop)`) is compiled once per element it is called with.
 
 ## State
 
@@ -133,7 +133,7 @@ are left out).
 **What a handler can take** (user, 2026-11-29; the checker validates it, CHECKER.md
 "Events"): the element the event happened to (a first param it fits), then any prefix of the
 event's values, in order. Custom events send what `emit` gives; built-in ones: `hurt(by:
-Entity?, amount: real)`, `death(by: Entity?)`, `join(first: bool)`, the others nothing. **`player` is the player
+ref Entity?, amount: real)`, `death(by: ref Entity?)`, `join(first: bool)`, the others nothing. **`player` is the player
 who caused the event**: who clicked (`use`, `talk`, `pickup`), who entered or left, who
 joined (`join`); for `hurt`
 and `death` the attacker when it is a player (see Entities); nobody for `tick`, `spawn`,
@@ -1618,9 +1618,9 @@ Supported: `party.say(text)` (chat to everyone), `player.tell(text)` (chat to th
 element's position (constant volume, pitch, count, spread and shape; particles that need options are a
 warning; shapes below), `party.checkpoint(at)`, `command("...")` (a constant raw command), `chance(p)`,
 reading another component's `pub state` and `pub let` (`#q.started`, `#q.two.active`: the state's
-score, or the `let`'s value lowered in that instance), `x is T` (known when compiled: the element's component or kind), the item
+score, or the `let`'s value lowered in that instance), `x is ref T` (known when compiled: the element's component or kind), the item
 checks, takes and gifts (`player.holds/has/count/take/give`, `party.has/count/take/give`, also of
-an item element of a list param: `for item in children { party.give(item); }`; see Items),
+an item element placed in a record: `for item in items.children { party.give(item); }`; see Items),
 `choose` (see Choices).
 
 **Particles** (`script::particles`). `particles(at, id, count: n, spread: s)` is one vanilla
@@ -1730,12 +1730,12 @@ health drops below 10, `when party.inside(hall).size() > 0` when someone enters 
 `when lamps() >= 3` through what `lamps` reads. A value the runtime can't observe is an error
 (it was a warning, and the block never ran).
 
-**In a `for` member** (`for s in children { when s is step && s.ready { advance(); } }`): one
-block per element of the list (a list param of elements, or `T.all`), known when the map is
+**In a `for` member** (`for s in parts.children { when s is ref step && s.ready { advance(); } }`): one
+block per element of the list (an element's `children`, or `T.all`), known when the map is
 compiled. The value is lowered from the source with the loop variable bound to the element (not
 from expansion, which doesn't know the elements), and the block is a unit specialised to that
 element (`UnitKey::elems`), like a function taking an element. An element for which the value is
-never true (`s is step` for a reward) gets no block.
+never true (`s is ref step` for a reward) gets no block.
 
 ## Records at runtime
 
@@ -1744,17 +1744,15 @@ functions and events compile as usual, and layout gives it no space (its script'
 nearest placed ancestor). `for x in T.all { ... }` in runtime code is **unrolled**: the records
 of type `T` in source order (tree order for one written once and placed several times) each get
 a block `<fn>.body<n>` with `x` bound to that record, chained into the rest (`.next<n>`), so
-`return` and waits inside work as in any block. So is a `for` over a **list param of elements**
-(`for s in children`): its elements as the component's markup placed them (`{children}`:
-expansion marks each node it placed from a markup param, `Instance::placed_from`), in tree
-order. A `&&`/`||` whose left side is known (`s is step` for one element) doesn't lower its
-right side, and an `if` known false doesn't compile its branch, so `if s is step { s.begin(); }`
-compiles only for the steps. Any other `for` over a list is still unsupported (a warning).
-The difference with compile time (docs/EXPANSION.md, "Compile-time reads of elements"):
-`{% for x in children %}` in markup loops over the children **as written** (blueprints, not
-placed yet, their templating decided where written), while runtime code and a `build` loop over
-the **placed** instances (`Instance::param_elements`, the same list). Another element's params
-and `tag` are compile-time only (a checker error here); runtime code reads its `pub` members.
+`return` and waits inside work as in any block. So is a `for` over **`x.children`** (`for s in
+parts.children`): the elements placed directly in `x`, in order, without text and what sits under
+a reactive `{% if %}` (`Instance::placed_children`); `x` is anything known when compiled: a ref,
+an `#id`, a loop variable. A component reaches what it placed from its own `children` this way,
+through a ref on the element it puts them in (`<record ref="parts">{children}</record>`). A `for`
+over the param itself is an error: it is markup to place (LANGUAGE.md §4). A `&&`/`||` whose left
+side is known (`s is ref step` for one element) doesn't lower its right side, and an `if` known
+false doesn't compile its branch, so `if s is ref step { s.begin(); }` compiles only for the
+steps. Any other `for` over a list is still unsupported (a warning).
 
 ## Quests
 
@@ -1769,10 +1767,10 @@ writes its own on the same features. **The compiler knows nothing about quests.*
 - A quest has `pub state started` (from `active`, or `start()`) and `completed`, and `pub let
   running`; a step has `pub state active` and `completed` (latched: a step stays completed
   when its `done` later turns false). They are ordinary state: `#<quest path>.started`,
-  `#<step path>.completed` in `<ns>.state` (a step's path is `<quest>/record/<ref>`).
+  `#<step path>.completed` in `<ns>.state` (a step's path is `<quest>/parts/<ref>`).
 - **Steps are sequential**: only the first step not completed is active. `when started` (it
   also fires on the first load, for an `active` quest) makes the first one active; one `when`
-  per step (`for s in children { when s is step && s.ready { advance(); } }`, `ready` being
+  per step (`for s in parts.children { when s is ref step && s.ready { advance(); } }`, `ready` being
   `active && done`) completes the active step when its `done` holds, so a condition that held
   early completes its step as soon as it becomes active. `advance()` completes the active step
   ("Done:", then the next is active, "Next:", or the quest completes); `complete()` completes
@@ -2043,7 +2041,7 @@ on its floor.
   ```sh
   scripts/smoke-test.sh --map examples/tiny/map.rml --use \
       --expect 'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1' \
-      --expect 'if score #tiny_hollow/map/first_light/record/lamp.completed tiny_hollow.state matches 1' \
+      --expect 'if score #tiny_hollow/map/first_light/parts/lamp.completed tiny_hollow.state matches 1' \
       --expect 'if score #tiny_hollow/map/first_light.completed tiny_hollow.state matches 1' \
       --expect 'if block {swap:lamp_post} {swap:lamp_post:1}' \
       --expect 'if block {swap:garden/area/if} {swap:garden/area/if:1}' \
@@ -2068,7 +2066,7 @@ on its floor.
       --expect 'if score #script_probe.total script_probe.state matches 10' \
       --expect 'if score #script_probe.x script_probe.state matches 297' \
       --expect 'if score #script_probe.branch script_probe.state matches 2' \
-      --expect 'if score #script_probe/map/probe/record/sum.completed script_probe.state matches 1' \
+      --expect 'if score #script_probe/map/probe/parts/sum.completed script_probe.state matches 1' \
       --expect 'if score #script_probe.waited script_probe.state matches 11' \
       --expect 'if score #script_probe.held script_probe.state matches 1' \
       --expect 'if score #script_probe.seen script_probe.state matches 0' \
@@ -2275,10 +2273,10 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
       --call runtime_probe:sys/poll \
       --expect 'if score #runtime_probe.asked runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe.chose runtime_probe.state matches 0' \
-      --expect 'if score #runtime_probe/map/errand/record/one.completed runtime_probe.state matches 0' \
-      --expect 'if score #runtime_probe/map/errand/record/two.completed runtime_probe.state matches 0' \
-      --expect 'if score #runtime_probe/map/chores/record/a.completed runtime_probe.state matches 1' \
-      --expect 'if score #runtime_probe/map/chores/record/b.completed runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/errand/parts/one.completed runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/errand/parts/two.completed runtime_probe.state matches 0' \
+      --expect 'if score #runtime_probe/map/chores/parts/a.completed runtime_probe.state matches 1' \
+      --expect 'if score #runtime_probe/map/chores/parts/b.completed runtime_probe.state matches 0' \
       --expect 'if function runtime_probe:sys/poll' \
       --expect 'if function runtime_probe:runtime_probe/styled' \
       --expect 'if entity @e[type=minecraft:item,tag=probe_bound,tag=runtime_probe.kept,scores={runtime_probe.pid=7}]' \

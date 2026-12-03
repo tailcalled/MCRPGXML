@@ -18,7 +18,7 @@
 // journal; an `active` one runs from the start (with no "New quest" line).
 component quest(title: text, main: bool = false, active: bool = false,
                 children: [step | reward] = []) {
-    <record>{children}</record>
+    <record ref="parts">{children}</record>
 
     // Running since `start()` (or from the start); completed by its last step or
     // `complete()`.
@@ -32,8 +32,8 @@ component quest(title: text, main: bool = false, active: bool = false,
 
     // The active step's `done` holds: that step is done. Checked when what `done` reads
     // changes (after inventory changes, for inventories), and only while the step is active.
-    for s in children {
-        when s is step && s.ready { advance(); }
+    for s in parts.children {
+        when s is ref step && s.ready { advance(); }
     }
 
     // Every player gets the quest journal when they first join: once per join, however many
@@ -54,8 +54,8 @@ component quest(title: text, main: bool = false, active: bool = false,
     // Completes the active step; nothing if the quest isn't running.
     pub fn advance() {
         if !started || completed { return; }
-        for s in children {
-            if s is step && s.active {
+        for s in parts.children {
+            if s is ref step && s.active {
                 party.say(<text><gold>"[{title}] "</gold><green>"Done: "</green>{s.text}</text>);
                 s.finish();
                 next_step();
@@ -67,13 +67,13 @@ component quest(title: text, main: bool = false, active: bool = false,
     // Completes the quest (steps not done stay so) and gives its rewards.
     pub fn complete() {
         if completed { return; }
-        for s in children {
-            if s is step && s.active { s.stop(); }
+        for s in parts.children {
+            if s is ref step && s.active { s.stop(); }
         }
         party.say(<text><gold>"Quest complete: "</gold>{title}</text>);
         completed = true;
-        for r in children {
-            if r is reward { r.grant(); }
+        for r in parts.children {
+            if r is ref reward { r.grant(); }
         }
         emit done;
     }
@@ -83,8 +83,8 @@ component quest(title: text, main: bool = false, active: bool = false,
     pub fn hint(line: text) { }
 
     fn announce_first() {
-        for s in children {
-            if s is step {
+        for s in parts.children {
+            if s is ref step {
                 party.say(<text><gold>"[{title}] "</gold><yellow>"Next: "</yellow>{s.text}</text>);
                 return;
             }
@@ -93,8 +93,8 @@ component quest(title: text, main: bool = false, active: bool = false,
 
     fn begin_steps() {
         if completed { return; }
-        for s in children {
-            if s is step && !s.completed {
+        for s in parts.children {
+            if s is ref step && !s.completed {
                 s.begin();
                 return;
             }
@@ -104,8 +104,8 @@ component quest(title: text, main: bool = false, active: bool = false,
     // After a step: the next one is active (it may hold already), or the quest is done.
     fn next_step() {
         if completed { return; }
-        for s in children {
-            if s is step && !s.completed {
+        for s in parts.children {
+            if s is ref step && !s.completed {
                 party.say(<text><gold>"[{title}] "</gold><yellow>"Next: "</yellow>{s.text}</text>);
                 s.begin();
                 return;
@@ -123,10 +123,10 @@ component quest(title: text, main: bool = false, active: bool = false,
         } else {
             p.tell(<text><gold>{title}</gold></text>);
         }
-        for s in children {
-            if s is step && s.completed {
+        for s in parts.children {
+            if s is ref step && s.completed {
                 p.tell(<text><gray>"  [x] "{s.text}</gray></text>);
-            } else if s is step && s.active {
+            } else if s is ref step && s.active {
                 p.tell("  [ ] {s.text}");
             }
         }
@@ -189,10 +189,10 @@ component step(done: bool = false, children: text) {
 // nobody did, as when a step watching inventories completes it). Items shared differently go
 // in two rewards.
 component reward(share: Share, children: [Item]) {
-    <record>{children}</record>
+    <record ref="items">{children}</record>
 
     pub fn grant() {
-        for item in children {
+        for item in items.children {
             if share == Share.each {
                 party.give(item);
             } else if player != none {

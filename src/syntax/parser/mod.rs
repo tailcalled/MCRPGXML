@@ -381,7 +381,7 @@ impl<'t, 'd> Parser<'t, 'd> {
 
     // ---------- types ----------
 
-    const TYPE_HELP: &'static str = "a type is `int`, `real`, `bool`, `text`, `duration`, a type name like `Prop`, `[T]` (list), `T?` (optional) or `A | B` (union)";
+    const TYPE_HELP: &'static str = "a type is `int`, `real`, `bool`, `text`, `duration`, a type name like `Prop`, `ref T` (an element in the world), `[T]` (list), `T?` (optional) or `A | B` (union)";
 
     fn ty(&mut self) -> PResult<Type> {
         let first = self.ty_postfix()?;
@@ -431,6 +431,17 @@ impl<'t, 'd> Parser<'t, 'd> {
         }
         if !self.is_ident_at(0) {
             return Err(self.expected_with("a type", &[Self::TYPE_HELP]));
+        }
+        // `ref T`: an element in the world (an instance), not markup to place. `ref` is a
+        // word only here (`ref="x"` stays an attribute), so a type named `ref` can't exist.
+        if self.at_word("ref") && self.is_ident_at(1) {
+            let start = self.bump().span;
+            let inner = self.ty_atom()?;
+            return Ok(Type {
+                id: self.id(),
+                span: start.to(inner.span),
+                kind: TypeKind::Ref(Box::new(inner)),
+            });
         }
         let name = self.dotted_name("a type")?;
         Ok(Type {
@@ -1111,7 +1122,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                         self.error(
                             Diagnostic::error(self.span(), format!("expected `when` or `}}` in a `for` member, found {}", self.found()))
                                 .label(open, "the `for` member starts here")
-                                .note("a `for` among a component's members holds only `when` blocks: `for s in children { when s.ready { ... } }`"),
+                                .note("a `for` among a component's members holds only `when` blocks: `for s in parts.children { when s.ready { ... } }`"),
                         );
                         return Err(Reported);
                     }

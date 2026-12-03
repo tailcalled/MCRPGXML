@@ -109,7 +109,7 @@ component valve_chamber(valve: int, key: ItemType? = none, children: [Prop | Ent
 
     state done: bool = false;
 
-    fn turn(wheel: Prop) {
+    fn turn(wheel: ref Prop) {
         if done { return; }
         done = true;
         sound(wheel, "block.iron_trapdoor.open", pitch: 0.6);

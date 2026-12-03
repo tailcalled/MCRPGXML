@@ -28,7 +28,7 @@ pub const ELEMENT_EVENTS: [&str; 9] = [
 pub const BROADCAST_EVENTS: [&str; 2] = ["start", "join"];
 
 /// The values a built-in event sends after the element it happened to, in order (user,
-/// 2026-11-29): `hurt(by: Entity?, amount: real)`, `death(by: Entity?)`. `by` is whoever
+/// 2026-11-29): `hurt(by: ref Entity?, amount: real)`, `death(by: ref Entity?)`. `by` is whoever
 /// attacked (a player or not; `none` if nobody did), `amount` the health lost. A handler may
 /// take the element, then any prefix of these, like the values of a custom event.
 pub fn builtin_values(event: &str) -> &'static [(&'static str, BuiltinValue)] {
@@ -46,7 +46,7 @@ pub fn builtin_values(event: &str) -> &'static [(&'static str, BuiltinValue)] {
 /// The type of a value a built-in event sends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BuiltinValue {
-    /// `Entity?`.
+    /// `ref Entity?`.
     Attacker,
     /// `real`.
     Real,
@@ -217,7 +217,15 @@ impl<'a> Checker<'a> {
                     let values = self.builtin_tys(&on.event);
                     // The element param: every element the event can come from must fit it
                     // (when none can, the handler never runs; any element type is accepted).
-                    let from = firers.get(&on.event).cloned().unwrap_or_default();
+                    // The elements that fire it are in the world: the param is a `ref T`.
+                    let from: Vec<Ty> = firers
+                        .get(&on.event)
+                        .map(|ts| {
+                            ts.iter()
+                                .map(|t| super::types::with_refs(t, true))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let elem_first = |q: &ParamSig| {
                         !matches!(q.ty, Ty::Opt(_))
                             && q.ty.alternatives().iter().all(|a| matches!(a, Ty::Elem(_)))
@@ -234,13 +242,17 @@ impl<'a> Checker<'a> {
                             ),
                             None => "the element that fired it".to_string(),
                         };
-                        self.error(
-                            Diagnostic::error(
-                                on.span,
-                                format!("`on {}` doesn't take these params", on.event),
-                            )
-                            .note(self.allowed_note(&on.event, &element, &values)),
-                        );
+                        let mut d = Diagnostic::error(
+                            on.span,
+                            format!("`on {}` doesn't take these params", on.event),
+                        )
+                        .note(self.allowed_note(&on.event, &element, &values));
+                        if let Some(q) = on.params.first()
+                            && let Some(n) = self.should_be_ref(q, &from)
+                        {
+                            d = d.note(n);
+                        }
+                        self.error(d);
                     }
                     continue;
                 }
@@ -372,6 +384,8 @@ impl<'a> Checker<'a> {
             .kind_id("Entity")
             .map(Ty::kind)
             .unwrap_or(Ty::Unknown);
+        // Whoever attacked is an entity in the world.
+        let entity = super::types::with_refs(&entity, true);
         builtin_values(event)
             .iter()
             .map(|(_, v)| match v {
@@ -414,7 +428,8 @@ impl<'a> Checker<'a> {
     }
 
     fn check_handler(&mut self, h: &PendingHandler, memo: &mut BTreeMap<CompId, Events>) {
-        let el_ty = h.element.ty.clone();
+        // The element a handler takes is the one in the world: `fn try_light(lamp: ref Prop)`.
+        let el_ty = super::types::with_refs(&h.element.ty, true);
         let mut custom: Option<Vec<(Vec<Ty>, Span)>> = None;
         let lenient = matches!(
             h.element.target,
@@ -500,17 +515,36 @@ impl<'a> Checker<'a> {
             );
             allowed = allowed.trim_start_matches("it takes ").to_string();
         }
-        self.error(
-            Diagnostic::error(
-                h.span,
-                format!(
-                    "handler `{name}` doesn't fit `on:{}` on `<{}>`",
-                    h.event, h.tag
-                ),
+        let mut d = Diagnostic::error(
+            h.span,
+            format!(
+                "handler `{name}` doesn't fit `on:{}` on `<{}>`",
+                h.event, h.tag
+            ),
+        )
+        .note(format!("it is `{}`", self.show_sig(&name, &sig)))
+        .note(format!("a handler takes {allowed}"));
+        if let Some(q) = p.first()
+            && let Some(n) = self.should_be_ref(q, std::slice::from_ref(&el_ty))
+        {
+            d = d.note(n);
+        }
+        self.error(d);
+    }
+
+    /// `fn try_light(lamp: Prop)`, where `from` are the elements in the world it may get: how
+    /// to declare the param, if that is all that is wrong with it.
+    fn should_be_ref(&self, q: &ParamSig, from: &[Ty]) -> Option<String> {
+        let as_ref = super::types::with_refs(&q.ty, true);
+        let only_ref = super::types::refs_of(&q.ty) == Some(false)
+            && from.iter().all(|t| self.env.fits(t, &as_ref));
+        only_ref.then(|| {
+            format!(
+                "the element is one in the world: declare `{}: {}`",
+                q.name,
+                self.written_ref(&q.ty)
             )
-            .note(format!("it is `{}`", self.show_sig(&name, &sig)))
-            .note(format!("a handler takes {allowed}")),
-        );
+        })
     }
 
     // ===================== #id placement =====================

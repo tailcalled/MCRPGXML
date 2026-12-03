@@ -150,7 +150,8 @@ fn the_reactive_probe_runs_its_when_blocks() {
 // --- the general features std/quests.rml is built on ------------------------------------------
 
 /// Levers as records in a panel: each pulled lever's `when` (one per element of the panel's
-/// `children`), a `pub let` read from outside, `is`, and a loop over `children`.
+/// placed children, through a ref on its root), a `pub let` read from outside, `is ref`, and a
+/// loop over them.
 const PANEL: &str = "component pull(children: [Element] = []) {
     <record>{children}</record>
     pub state pulled: bool = false;
@@ -159,15 +160,15 @@ const PANEL: &str = "component pull(children: [Element] = []) {
 }
 component sign() { <record/> }
 component panel(children: [pull | sign] = []) {
-    <record>{children}</record>
+    <record ref=\"parts\">{children}</record>
     pub state lit: int = 0;
     pub let all_on: bool = lit >= 2;
-    for p in children {
-        when p is pull && p.pulled { lit += 1; }
+    for p in parts.children {
+        when p is ref pull && p.pulled { lit += 1; }
     }
     pub fn flip_all() {
-        for p in children {
-            if p is pull { p.flip(); }
+        for p in parts.children {
+            if p is ref pull { p.flip(); }
         }
     }
 }
@@ -283,4 +284,78 @@ fn text_markup_becomes_styled_text_components() {
         .collect();
     let want = "tellraw @a [\"\",{\"text\":\"[\",\"color\":\"gold\"},{\"score\":{\"name\":\"#m.n\",\"objective\":\"m.state\"},\"color\":\"gold\"},{\"text\":\"]\",\"color\":\"gold\"},\" \",{\"text\":\"look\",\"italic\":true,\"hover_event\":{\"action\":\"show_text\",\"value\":\"a hint\"}},\" \",{\"text\":\"site\",\"click_event\":{\"action\":\"open_url\",\"url\":\"https://example.org\"}},\" 1 < 2\"]";
     assert!(lines.iter().any(|l| l == want), "{lines:#?}");
+}
+
+/// A function that may run either way isn't checked for looping over its markup param; run in
+/// the game, that is an error (it used to be read as the elements the markup placed).
+#[test]
+fn looping_over_a_markup_param_at_runtime_is_an_error() {
+    let src = PANEL.replace(
+        "pub fn flip_all() {",
+        "pub fn count() { for p in children { lit += 1; } }\n    pub fn flip_all() {",
+    );
+    let checked = check_str(&src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let d = match compile(&checked, 0) {
+        Err(d) => d,
+        Ok(_) => panic!("it compiled"),
+    };
+    let e: Vec<String> = d
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.render(&checked.program.sources))
+        .collect();
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(
+        e[0].contains("`children` is markup to place, but this function runs in the game")
+            && e[0].contains("for x in items.children"),
+        "{}",
+        e[0]
+    );
+}
+
+/// `x.children` in the game: the elements placed directly in `x` (a ref, an `#id`, or a loop
+/// variable), through templates and in order, without what a reactive `{% if %}` decides.
+#[test]
+fn children_are_the_placed_child_elements() {
+    let c = build(
+        "component note(n: int) { <record/> pub let value: int = n; }
+component box_of(children: [note] = []) { <record ref=\"held\">{children}</record>
+    pub fn sum() -> int {
+        let t = 0;
+        for x in held.children { if x is ref note { t = t * 10 + x.value; } }
+        return t;
+    }
+}
+component m() {
+    <map title=\"T\">
+        <area length={20}>
+            <lever on:use={go}/>
+            <box_of id=\"b\"><note n={1}/>{% for i in 2..=3 %}<note n={i}/>{% endfor %}{% if on_ %}<note n={9}/>{% endif %}</box_of>
+            <record ref=\"outer\"><record><note n={4}/><note n={5}/></record><note n={6}/></record>
+        </area>
+    </map>
+    state on_: bool = true;
+    state a: int = 0;
+    state b: int = 0;
+    fn go() {
+        a = #b.sum();
+        for r in outer.children {
+            if r is ref note { b = b * 10 + r.value; }
+            for x in r.children { if x is ref note { b = b * 10 + x.value; } }
+        }
+    }
+}",
+    );
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    s.call(&c.report.handlers[0].function.to_string(), Some(0));
+    assert_eq!(s.score("#m.a", "m.state"), Some(123));
+    assert_eq!(s.score("#m.b", "m.state"), Some(456));
 }
