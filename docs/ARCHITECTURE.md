@@ -82,6 +82,8 @@ per expression, in traversal order); layout's choices are keyed by element tree 
   the test interpreter (`script::sim`); see `docs/SCRIPT.md`, "Testing".
 - `scripts/gen-registries.sh`: regenerates `data/26.3/*.txt` (ids and block states) with the data generator of the local
   server jar (no download; same one-JVM-at-a-time lock and free-RAM check as the smoke test).
+- `scripts/coverage.sh`: Rust code coverage, measured separately for the test suite and for `rmlc check`
+  and `build` on the example and probe maps, and what lies between them (docs/COVERAGE.md).
 - `scripts/smoke-test.sh`: generate the demo world (twice, checking the bytes match), load it on
   the 26.3 server from `server/` in a scratch directory, check blocks, block entities, biomes,
   entities, game rules and the datapack from the console, and fail on warnings or errors in the

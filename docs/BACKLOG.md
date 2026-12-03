@@ -46,9 +46,10 @@ it came from. Remove items when they're done (the commit message says so).
 - **A coverage gallery map** (not playable): many small areas, each showing one feature with its smoke
   expectations, absorbing today's `tests/maps` probes and the SCRIPT.md examples; grown in the same
   commit as each feature. Separate from the planned playable showcase map.
-- **Rust coverage first** (user: deep features live in Rust, std is largely aesthetic variation):
-  `cargo llvm-cov` over the test suite *and* over an instrumented `rmlc build` of the gallery, to see
-  which compiler paths the gallery reaches. Tools approved (docs/DEPENDENCIES.md).
+- **What it should show** is measured (2026-12-03): the gap list in docs/COVERAGE.md. Check a draft
+  gallery with `scripts/coverage.sh maps --name gallery FILE`, then `gaps gallery`.
+- Three suspected bugs, with causes, and the dead code found while reading: docs/COVERAGE.md,
+  "Suspected bugs" and "Looks dead". Not fixed there because other agents were in those files.
 - **RML coverage** (`rmlc coverage <maps...>`): std components never placed, params never given a
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
