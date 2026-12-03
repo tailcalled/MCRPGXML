@@ -264,7 +264,7 @@ impl<'a> Compiler<'a> {
         }
         let mut elems = Vec::new();
         for (p, a) in decl.params.iter().zip(&by_param) {
-            if let Ty::Elem(_) = self.ty(decl.file, &p.ty) {
+            if super::is_elem_param(&self.ty(decl.file, &p.ty)) {
                 match a {
                     Some(a) => elems.push(self.elem_of(lx, a)?),
                     None => {
@@ -706,7 +706,20 @@ impl<'a> Compiler<'a> {
                 self.binary(*op, va, vb, e.span)
             }
             ExprKind::Is(x, t) => {
+                // A param that may be either (`Item | ref Item`) and is markup here.
+                let by_ref = matches!(t.kind, ast::TypeKind::Ref(_));
+                if by_ref
+                    && let Some(NameRef::Param(_, p)) = self.name_ref(lx.file, strip_opt(x))
+                    && let Some(a) = self.tree.node(lx.inst).and_then(|i| i.attr(p))
+                    && matches!(a.value, Value::Markup(_))
+                {
+                    return Ok(RVal::Num(Ir::bool(false)));
+                }
                 let p = self.elem_of(lx, strip_opt(x))?;
+                // What has a path is in the world: never markup.
+                if !by_ref {
+                    return Ok(RVal::Num(Ir::bool(false)));
+                }
                 let ty = self.ck.table(lx.file).types.get(&t.id).cloned();
                 Ok(RVal::Num(Ir::bool(self.is_a(&p, ty.as_ref()))))
             }
@@ -1869,7 +1882,7 @@ impl<'a> Compiler<'a> {
         }
         let mut elems = Vec::new();
         for (p, a) in decl.params.iter().zip(&by_param) {
-            if let Ty::Elem(_) = self.ty(decl.file, &p.ty) {
+            if super::is_elem_param(&self.ty(decl.file, &p.ty)) {
                 match a {
                     Some(Residual::Const(Value::Ref(t))) => elems.push(
                         self.tree

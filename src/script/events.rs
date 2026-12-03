@@ -24,7 +24,6 @@ use super::frames;
 use super::ir::{self, Emitter, Ir};
 use super::names::{self, Names};
 use super::{Compiler, HandlerInfo, Interaction, MemberRef, Slot, UnitKey, Unsup};
-use crate::check::types::Ty;
 use crate::datapack::Function;
 use crate::expand::{Kind, Path};
 use crate::syntax::source::Span;
@@ -186,7 +185,7 @@ impl<'a> Compiler<'a> {
             .ok_or_else(|| Unsup::new(at, format!("the handler `{}`", self.src(at))))?;
         let mut elems = Vec::new();
         if let Some(p) = decl.params.first()
-            && matches!(self.ty(decl.file, &p.ty), Ty::Elem(_))
+            && super::is_elem_param(&self.ty(decl.file, &p.ty))
         {
             elems.push(firing);
         }

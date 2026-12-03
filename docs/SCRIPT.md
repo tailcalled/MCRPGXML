@@ -621,7 +621,7 @@ they land), nor are inherited properties.
 | an entity's `name` | re-apply: rewritten when it changes and when loaded |
 | an entity's `silent`, `baby`, `sitting`, `variant` | re-apply: rewritten when it changes and when loaded |
 | an entity's `ai`, `invulnerable`, `max_health`, `scale`, `knockback_resistance`, `speed`, `effects` (each on its own) | re-apply: rewritten when it changes and when loaded |
-| an entity's equipment (`slot=` items, and everything in them) | re-apply: rewritten when it changes and when loaded |
+| an entity's equipment (`head={<x/>}` or `slot=` items, and everything in them) | re-apply: rewritten when it changes and when loaded |
 | a building's `sign` | re-apply: rewritten when it changes and when loaded |
 | a container's contents (and everything in its items) | re-apply: rewritten when it changes and when loaded |
 | an entity's `<drop>`s and their items | decided at the death |
@@ -645,7 +645,11 @@ its stack is made; this value depends on runtime state: the state `lit`", with w
 instead (an `{% if %}` around the whole entity or block, a param, one item per case given from a
 script). An `{% if %}` among an entity's children is judged by what it holds: equipment (a `slot`
 item, directly in the `{% if %}` or in a `<group slot="mainhand">`) is re-applied, a `<drop>` is
-decided at the death, a `<trade>` is fixed. (`slot=` inside an `{% if %}` or `{% pick %}` is
+decided at the death, a `<trade>` is fixed. Equipment written as an attribute is the slot child
+(user, 2026-12-01; docs/EXPANSION.md, "Element-typed params of native elements"):
+`mainhand={if lit {<torch/>} else {<stick/>}}` is the `{% if lit %}` around two `slot="mainhand"`
+items, re-applied alike. An item component filling a slot is equipment whatever its root is
+(`<blade sharp={lit} slot="mainhand"/>`, `blade` rooted in an `{% if sharp %}`). (`slot=` inside an `{% if %}` or `{% pick %}` is
 allowed when every branch yields at most one element for that slot; docs/CHECKER.md, "Content
 model".)
 
@@ -1298,8 +1302,8 @@ rooms); a building its outside doors. Stairs aren't doorways: a floor reached on
 
 ## Trades
 
-`<trade>` children of an entity (`slot="cost"`, optional `slot="cost2"`, `slot="result"`
-items) become its offers (`Offers.Recipes` in entity NBT; minecraft-tech.md §19). An item
+`<trade>` children of an entity (a `cost`, an optional `cost2` and a `result` item, each as an
+attribute, `cost={<emerald/>}`, or as a child, `<emerald slot="cost"/>`: the same thing) become its offers (`Offers.Recipes` in entity NBT; minecraft-tech.md §19). An item
 component costs its identity: the paid stack must carry its `custom_data` tag and nothing else is
 checked; a vanilla cost takes any stack of that item. Results are the stacks `crate::items` makes
 (name, lore and identity tag), as in chests. Every offer has `maxUses` 2147483647, so it never runs
@@ -1309,8 +1313,7 @@ no vanilla trades) and its price never changes (`priceMultiplier` 0). A trading 
 from the `biome` property when that names a villager type, else `plains`) and `Xp:1`: a villager
 with AI and a job keeps it (`ResetProfession` only resets a novice with 0 xp), and changing jobs
 would throw the offers away [JAR]. A villager without AI never restocks or changes jobs at all
-(its brain doesn't run). A trade written with attributes (`result={<bread/>}`) isn't supported yet
-(a warning).
+(its brain doesn't run).
 
 ## Numbers
 
@@ -2180,7 +2183,7 @@ on its floor.
       --expect 'if entity @e[type=minecraft:villager,name="Trader",tag=reactive_probe.use.reactive_probe.map.area.villager]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:2},maxUses:2147483647,rewardExp:0b,xp:0}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{sell:{id:"minecraft:honey_bottle",components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}}}]' \
-      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{count:3,components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}},sell:{id:"minecraft:emerald"}}]' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] Offers.Recipes[{buy:{count:3,components:{"minecraft:custom_data":{rml:{item:"probe_oil"}}}},buyB:{id:"minecraft:stick"},sell:{id:"minecraft:emerald"}}]' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] VillagerData{profession:"minecraft:toolsmith"}' \
       --expect 'if data entity @e[type=minecraft:villager,name="Trader",limit=1] {Xp:1}' \
       --expect 'if score #reactive_probe.begun reactive_probe.state matches 1' \
@@ -2207,6 +2210,7 @@ on its floor.
       --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] active_effects[{id:"minecraft:glowing"}]' \
       --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] active_effects[{id:"minecraft:speed"}]' \
       --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {equipment:{offhand:{id:"minecraft:arrow",count:7}}}' \
+      --expect 'if data entity @e[type=minecraft:zombie,name="Sleeper",limit=1] {equipment:{head:{id:"minecraft:iron_helmet"},mainhand:{id:"minecraft:iron_sword"}}}' \
       --expect 'if function reactive_probe:reactive_probe/map/area-2/sleeper.max_health.rone' \
       --expect 'if score #reactive_probe.drops reactive_probe.state matches 1' \
       --expect 'if entity @e[type=minecraft:item,nbt={Item:{id:"minecraft:emerald"}}]' \
@@ -2234,7 +2238,8 @@ on its floor.
   # puts dirt in; `rouse` wakes the sleeper and gives it speed; raising the alarm re-applies the
   # guard's name, `silent` and main hand (a `slot=` child in an `{% if %}`), reveals Mira's
   # name, shows the tally (a number) in a name and the mood (an enum) in another, the sign and the chest's emerald count, and the
-  # arrows in the sleeper's off hand; the chest's bread goes and the iron goes into its slot,
+  # arrows in the sleeper's off hand, its helmet (the attribute `head={if alarm {...}}`) and its
+  # blade (an item component rooted in an `{% if %}`); the chest's bread goes and the iron goes into its slot,
   # the apple stays taken and the dirt stays; the sleeper's maximum health (a quarter of its
   # health left stays a quarter: 5 of 20 becomes 10 of 40), size and glowing follow the
   # alarm while its AI (woken) and the script's speed stay. The dropper, killed after, drops

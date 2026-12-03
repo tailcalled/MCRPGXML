@@ -192,6 +192,210 @@ fn an_entitys_name_data_and_equipment_follow_the_state_and_catch_up_when_loaded(
 }
 
 #[test]
+fn a_param_that_may_be_markup_or_an_element() {
+    // `Item | ref Item` (user, 2026-12-03): a function passing the item on to `give`, and a
+    // component choosing by which it was given.
+    let c = build(
+        r#"component lamp() -> Prop { <group><bell/></group> pub state lit: bool = false; }
+component row(xs: [Prop | ref Prop], one: Prop | ref Prop) {
+    <group>{% for x in xs %}{% if x is Prop %}{x}{% endif %}{% endfor %}{% if one is lamp %}{one}{% endif %}</group>
+    state n: int = 0;
+    pub fn look() { if one is ref lamp && !one.lit { n = 5; } else { n = 6; } }
+}
+component m() {
+    <map title="T"><area>
+        <record><emerald count={2} ref="gem"/></record>
+        <lamp id="a"/>
+        <row xs={[<lamp/>, #a]} one={#a}/>
+        <row xs={[<lamp/>, #a]} one={<lamp/>}/>
+    </area></map>
+    fn grant(x: Item | ref Item) { party.give(x); }
+    pub fn go() { grant(gem); }
+}"#,
+    );
+    let bells = c
+        .report
+        .drawn
+        .iter()
+        .filter(|d| d.path.to_string().ends_with("/bell"))
+        .count();
+    assert_eq!(
+        bells, 4,
+        "#a, one in each row's list, the second row's `one`"
+    );
+    let mut s = loaded(&c);
+    s.call("m:m/map/area/row/look", None);
+    s.call("m:m/map/area/row-2/look", None);
+    assert_eq!(
+        st(&s, "#m/map/area/row.n"),
+        Some(5),
+        "an element in the world"
+    );
+    assert_eq!(st(&s, "#m/map/area/row#2.n"), Some(6), "markup");
+    s.call("m:m/go", None);
+    assert_eq!(s.count(0, "minecraft:emerald"), 2);
+}
+
+/// The map's blocks, entities and datapack commands, as text (for comparing two maps; without
+/// comments, which name source lines).
+fn output(c: &Compiled) -> (String, Vec<(String, String)>) {
+    let world = format!("{:?}", c.world.chunks().collect::<Vec<_>>());
+    let pack = c
+        .pack
+        .functions()
+        .map(|(id, f)| {
+            let cmds: Vec<&str> = f
+                .lines()
+                .iter()
+                .map(|l| l.as_ref())
+                .filter(|l: &&str| !l.starts_with('#'))
+                .collect();
+            (id.to_string(), cmds.join("\n"))
+        })
+        .collect();
+    (world, pack)
+}
+
+/// Both maps (an area holding each markup) are the same world and datapack.
+fn same_output(attr: &str, child: &str) -> Compiled {
+    let (a, b) = (build(attr), build(child));
+    let (oa, ob) = (output(&a), output(&b));
+    assert_eq!(oa.1, ob.1);
+    assert!(oa.0 == ob.0, "the worlds differ");
+    a
+}
+
+#[test]
+fn equipment_as_an_attribute_is_the_slot_child() {
+    // `head={<iron_helmet/>}` is `<iron_helmet slot="head"/>` (user, 2026-12-01), and a runtime
+    // `if` choosing an item is an `{% if %}` around slot children.
+    let c = same_output(
+        &map(
+            r#"<vindicator ref="g" name="G" ai={false} invulnerable head={<iron_helmet/>}
+                       mainhand={if alarm {<iron_axe/>} else {if shown {<bread/>} else {<stick count={n}/>}}}
+                       offhand={if alarm {<shield/>} else {none}}/>"#,
+        ),
+        &map(r#"<vindicator ref="g" name="G" ai={false} invulnerable>
+               <iron_helmet slot="head"/>
+               {% if alarm %}<iron_axe slot="mainhand"/>{% elif shown %}<bread slot="mainhand"/>{% else %}<stick slot="mainhand" count={n}/>{% endif %}
+               {% if alarm %}<shield slot="offhand"/>{% endif %}
+           </vindicator>"#),
+    );
+    let worn: Vec<String> = entities(&c)[0]
+        .equipment
+        .iter()
+        .map(|(s, i)| format!("{s}={} x{}", i.id, i.count))
+        .collect();
+    assert_eq!(
+        worn,
+        [
+            "head=minecraft:iron_helmet x1",
+            "mainhand=minecraft:stick x2"
+        ]
+    );
+    // It follows the state.
+    let mut s = loaded(&c);
+    let g = ent(&s, "g");
+    let before = s.kinds[g].1.len();
+    s.call("m:m/raise", None);
+    let now = s.kinds[g].1[before..].to_string();
+    assert!(
+        now.contains("item weapon.mainhand=minecraft:iron_axe 1"),
+        "{now}"
+    );
+    assert!(
+        now.contains("item weapon.offhand=minecraft:shield 1"),
+        "{now}"
+    );
+    assert!(!now.contains("iron_helmet"), "{now}");
+    let before = s.kinds[g].1.len();
+    s.call("m:m/show", None);
+    s.call("m:m/calm", None);
+    let now = &s.kinds[g].1[before..];
+    assert!(
+        now.contains("item weapon.mainhand=minecraft:bread 1"),
+        "{now}"
+    );
+}
+
+#[test]
+fn equipment_passed_through_components_is_the_slot_child() {
+    // Through a param (an attribute or a slot child of the use), a `..rest`, and an item
+    // component: every one is the same equipment.
+    let decls = "component guard(weapon: Item? = none, ..rest) { <vindicator ai={false} invulnerable mainhand={weapon} {..rest}/> }\n";
+    let with = |body: &str| format!("{decls}{}", map(body));
+    same_output(
+        &with(
+            r#"<guard weapon={if alarm {<iron_axe name="Axe"/>} else {<stick/>}} head={<iron_helmet/>}/>"#,
+        ),
+        &with(
+            r#"<guard head={<iron_helmet/>}>{% if alarm %}<iron_axe name="Axe" slot="weapon"/>{% else %}<stick slot="weapon"/>{% endif %}</guard>"#,
+        ),
+    );
+    // Forwarded by `..rest`: reactive too.
+    let c = build(&with(
+        r#"<guard offhand={if alarm {<shield/>} else {<torch/>}}/>"#,
+    ));
+    assert_eq!(entities(&c)[0].equipment[0].1.id, "minecraft:torch");
+    let mut s = loaded(&c);
+    let g = ent(&s, "guard.vindicator");
+    s.call("m:m/raise", None);
+    let data = &s.kinds[g].1;
+    assert!(
+        data.contains("item weapon.offhand=minecraft:shield 1"),
+        "{data}"
+    );
+}
+
+#[test]
+fn an_item_component_rooted_in_a_reactive_if_is_worn_and_follows_the_state() {
+    let decls = "component blade(sharp: bool) { {% if sharp %}<iron_sword/>{% else %}<stick/>{% endif %} }\n";
+    let with = |body: &str| format!("{decls}{}", map(body));
+    let c = same_output(
+        &with(r#"<zombie ref="z" ai={false} mainhand={<blade sharp={alarm}/>}/>"#),
+        &with(r#"<zombie ref="z" ai={false}><blade sharp={alarm} slot="mainhand"/></zombie>"#),
+    );
+    assert_eq!(entities(&c)[0].equipment[0].1.id, "minecraft:stick");
+    let mut s = loaded(&c);
+    let z = ent(&s, "z");
+    s.call("m:m/raise", None);
+    let data = &s.kinds[z].1;
+    assert!(
+        data.contains("item weapon.mainhand=minecraft:iron_sword"),
+        "{data}"
+    );
+}
+
+#[test]
+fn trade_items_as_attributes_are_the_slot_children() {
+    let c = same_output(
+        &map(
+            r#"<villager name="T" ai={false} invulnerable profession="toolsmith">
+               <trade cost={<emerald count={2}/>} cost2={<stick/>} result={<bread/>}/>
+           </villager>"#,
+        ),
+        &map(
+            r#"<villager name="T" ai={false} invulnerable profession="toolsmith">
+               <trade><emerald slot="cost" count={2}/><stick slot="cost2"/><bread slot="result"/></trade>
+           </villager>"#,
+        ),
+    );
+    let o = &entities(&c)[0].offers[0];
+    assert_eq!((o.cost.id.as_str(), o.cost.count), ("minecraft:emerald", 2));
+    assert_eq!(o.cost2.as_ref().unwrap().id, "minecraft:stick");
+    assert_eq!(o.result.id, "minecraft:bread");
+}
+
+#[test]
+fn markup_chosen_by_a_runtime_if_expression_is_a_reactive_if() {
+    // `{if a {<x/>} else {<y/>}}` as a child: an `{% if %}` around them (it was dropped).
+    same_output(
+        &map("<chest>{if alarm {<item:bread/>} else {<item:apple/>}}</chest>"),
+        &map("<chest>{% if alarm %}<bread/>{% else %}<apple/>{% endif %}</chest>"),
+    );
+}
+
+#[test]
 fn an_entity_a_reactive_if_brings_back_shows_the_current_look() {
     let c = build(&map(
         r#"{% if shown %}<villager ref="v" ai={false} invulnerable

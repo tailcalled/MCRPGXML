@@ -442,6 +442,12 @@ pub struct Compiler<'a> {
     pub debug_entries: Vec<DebugEntry>,
 }
 
+/// Whether a function's param of type `t` is an element, known when the map is compiled (the
+/// function is compiled per element): an element type or a union of them.
+fn is_elem_param(t: &Ty) -> bool {
+    matches!(t, Ty::Elem(_) | Ty::Union(_)) && crate::check::types::is_elements(t)
+}
+
 impl<'a> Compiler<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -899,7 +905,7 @@ impl<'a> Compiler<'a> {
         for p in decl.params {
             let t = self.ty(decl.file, &p.ty);
             let slot = match (&t, Self::num_of(&t)) {
-                (Ty::Elem(_), _) => match elems.next() {
+                (t, _) if is_elem_param(t) => match elems.next() {
                     Some(e) if self.is_template(e) => {
                         Slot::Ent(self.names.var(&path, &format!("{}.eid", p.name.name)))
                     }
@@ -966,7 +972,7 @@ impl<'a> Compiler<'a> {
             out.push((var.to_string(), lower::Local::Elem(e.clone())));
         }
         for p in decl.params {
-            if let Ty::Elem(_) = self.ty(decl.file, &p.ty)
+            if is_elem_param(&self.ty(decl.file, &p.ty))
                 && let Some(e) = elems.next()
             {
                 out.push((p.name.name.clone(), lower::Local::Elem(e.clone())));
@@ -1009,7 +1015,7 @@ impl<'a> Compiler<'a> {
                 let takes_elem = decl
                     .params
                     .iter()
-                    .any(|p| matches!(self.ty(decl.file, &p.ty), Ty::Elem(_)));
+                    .any(|p| is_elem_param(&self.ty(decl.file, &p.ty)));
                 // A helper of `build` returning a block id (`fn log_of(w: Wood) -> Block`) has
                 // no runtime meaning by itself: compiled (and warned about) only if runtime
                 // code calls it.

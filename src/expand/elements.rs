@@ -185,10 +185,21 @@ impl<'a> Expander<'a> {
     ) -> Val<'a> {
         let ty = self.ck.table(t.span.file).types.get(&t.id).cloned();
         let xv = self.eval(cx, x);
+        // A value that may be either (`Item | ref Item`): an element in the world is no markup,
+        // and the reverse.
+        let by_ref = matches!(t.kind, ast::TypeKind::Ref(_));
+        let known = match &xv {
+            Val::V(Value::Element(_) | Value::Ref(_)) => Some(true),
+            v if self.markup_of(v).is_some() => Some(false),
+            _ => None,
+        };
+        if known.is_some_and(|k| k != by_ref) {
+            return Val::V(Value::Bool(false));
+        }
         if let Val::V(Value::Element(v)) = &xv {
             return Val::V(Value::Bool(self.kind_is(&v.kind, ty.as_ref())));
         }
-        if matches!(t.kind, ast::TypeKind::Ref(_)) {
+        if by_ref {
             return self.not_known_element(e.span, x, &xv);
         }
         let Some(ts) = self.markup_of(&xv) else {

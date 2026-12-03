@@ -59,7 +59,9 @@ where this file and the design disagree, the design wins and this file lists the
   `Checker::slot_yield`): `{% if alert %}<iron_axe slot="mainhand"/>{% endif %}` fills the
   entity's `mainhand` (reactive too). A branch yielding two is an error; a param that is
   neither optional nor a list must be filled in every branch (an `{% if %}` without `{% else %}`
-  is an error there); a slot filled directly and in a block is "given more than once". For a
+  is an error there); a slot filled directly and in a block is "given more than once", and one
+  filled by an attribute and a child is "given twice: as the attribute `head=` and as a child"
+  (`Checker::given_twice`). An attribute written twice on an element is an error. For a
   user component the block must hold only elements for that one slot (it becomes the param's
   value, `Expander::template_slot`); mixed with other children it is an error suggesting
   `<group slot="x">`. `slot=` inside a `{% for %}` stays an error suggesting `<group slot="x">`
@@ -96,6 +98,10 @@ where this file and the design disagree, the design wins and this file lists the
 - **Blueprints and refs** (user, 2026-12-02; docs/proposals/blueprints-and-refs.md). An element
   type is markup to place or, as `ref T`, an element in the world: `ElemTy::is_ref`, part of
   the type, so `fits` never takes one for the other and `join` has no common type for them.
+  A written type may hold both, anywhere (`Item | ref Item`, `[Prop | ref Prop]`; user,
+  2026-12-03): the declaration isn't checked, its uses are. Such a value is tested before it
+  is placed or read (`x is Prop`, `x is ref Prop`; the one it isn't is simply false), and can be
+  passed on to what takes both (`party.give`).
   - **Instances** come from refs and `#id`s (`Checker::element_ty`), `T.all`, `here` and the
     built-ins the prelude declares with `ref`, the element a handler is called with, and an
     event's `by`. Everything in markup (element values, slots, `children`) is a blueprint.
@@ -107,9 +113,10 @@ where this file and the design disagree, the design wins and this file lists the
     `{x}` placing a ref; any member of a blueprint ("`post` is markup to place, so it has no
     `lit` yet"); a `for` over blueprints in runtime code or a `build`
     (`Checker::markup_loop`; in a plain function, which may run either way, the script compiler
-    reports it when the function runs in the game); a type mixing the two (`[lamp | ref
-    lamp]`, `ref Prop | Entity`; only the built-in `Party.give` takes both); `ref` before
-    something that is no element type; `-> ref T`. A param read through an element says to
+    reports it when the function runs in the game); a value that may be either, placed, read
+    or given where only one goes, without a test; an element given to a type that has it on the
+    other side only (`ref Prop | Entity` given an entity in the world: "`ref` goes with one name;
+    did you mean `ref Prop | ref Entity`?", in `ref_mismatch`); `ref` before something that is no element type; `-> ref T`. A param read through an element says to
     expose a `pub let`.
 - **`x is T`, `x is ref T`**: `x` must be an element (or a union of element types), `T` a record
   type, a component (`x is lamppost`, `x is lib.lamppost`: `check::expr::component_type`, the
@@ -186,7 +193,10 @@ where this file and the design disagree, the design wins and this file lists the
   (`check_printable`, under `Checker::text_place`), an `{% if %}` in `<text>`, an `{% if %}`
   in markup whose context's sink is fixed. Among an entity's children an `{% if %}` is judged
   by what it holds (`Checker::entity_if`): equipment (a `slot` item, `<group slot>`) is
-  re-applied, a `<drop>` decided at the death, a `<trade>` fixed. A `{% for %}` whose range or
+  re-applied, a `<drop>` decided at the death, a `<trade>` fixed. An attribute filling an
+  element-typed param of a native element (`Comp::holds_element`: `head={...}`, a trade's
+  `cost={...}`) is judged as that slot's child, and so are the elements written in it
+  (`Ctx::slot_attr`). A `{% for %}` whose range or
   list reads runtime state is an error in markup and in `<text>` (in runtime code too: a local
   there may hold anything, so only state, `let`s and built-ins count). Values that arrive
   through a param are judged after expansion (`expand::places`) with the same functions and
@@ -195,7 +205,8 @@ where this file and the design disagree, the design wins and this file lists the
   element, or a component use by its *kind*; whether `slot=` is written; whether it is a use)
   and the step into an element (`Ctx::enter`), so the two can't judge the same element
   differently (expansion used to classify a use by its first child, so an item component
-  rooted in a reactive `{% if %}` was "other" there and an item here). That pass also reports a runtime number in a re-applied or decided place ("not yet":
+  rooted in a reactive `{% if %}` was "other" there and an item here). A use filling an
+  entity's slot (`<blade slot="mainhand"/>`) is equipment for both, its markup included. That pass also reports a runtime number in a re-applied or decided place ("not yet":
   those follow the state only by choosing between values known when compiled).
 - **Reactive sources** (`check::sources`, SCRIPT.md "Reactive sources"; user, 2026-11-30): a
   value that follows the state must read only what announces its changes. While checking, the

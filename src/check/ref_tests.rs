@@ -202,17 +202,99 @@ fn is_and_is_ref_test_their_own() {
     ));
 }
 
+/// A type may hold both (user, 2026-12-03): what it is used for says which is meant.
 #[test]
-fn a_type_is_markup_or_refs_not_both() {
-    for t in ["[Prop | ref Entity]", "Prop | ref Entity"] {
+fn a_type_may_hold_markup_and_refs() {
+    // Passed on to a built-in that takes both, by a function that takes both.
+    ok(
+        "component c() { <record ref=\"prizes\"><item:emerald ref=\"gem\"/></record>
+fn grant(x: Item | ref Item) { party.give(x); }
+fn f() { grant(gem); grant(<emerald/>); } }",
+    );
+    // A mixed list: each is tested, then placed or read.
+    let row = |body: &str, members: &str| {
+        format!(
+            "{LAMP}component row(xs: [Prop | ref Prop], one: Prop | ref Prop) {{ <group>{body}</group> {members} }}
+component m() {{ <map title=\"m\"><area><lamp id=\"a\"/><row xs={{[<lamp/>, #a]}} one={{#a}}/></area></map> }}"
+        )
+    };
+    ok(&row(
+        "{% for x in xs %}{% if x is Prop %}{x}{% endif %}{% endfor %}",
+        "fn g(p: ref Prop) { } fn f() { if one is ref lamp && !one.lit { one.light(); g(one); } }",
+    ));
+    // Untested, it is neither placed, read nor passed on as one of them.
+    one(
+        &row("{one}", ""),
+        &[
+            "`one` may be an element in the world (`Prop | ref Prop`); only markup can be placed",
+            "`{% if one is Prop %}{one}{% endif %}`",
+        ],
+    );
+    one(
+        &row("{xs}", ""),
+        &[
+            "only markup can be placed",
+            "{% for y in xs %}{% if y is Prop %}{y}",
+        ],
+    );
+    one(
+        &row("", "fn f() { one.lock(); }"),
+        &[
+            "`one` may be markup to place (`Prop | ref Prop`), which has no `lock`",
+            "`if one is ref Prop { ... }`",
+        ],
+    );
+    one(
+        &row("", "fn g(p: ref Prop) { } fn f() { g(one); }"),
+        &[
+            "`one` may be markup to place or an element in the world",
+            "only an element in the world goes here (`ref Prop`)",
+            "`one is ref Prop`",
+        ],
+    );
+}
+
+/// `ref Prop | Entity` where `ref Prop | ref Entity` was meant: found where it is used.
+#[test]
+fn ref_goes_with_one_name() {
+    let src = |t: &str, arg: &str| {
+        format!(
+            "{LAMP}component m() {{ <map title=\"m\"><area><lamp id=\"a\"/><zombie id=\"z\"/></area></map>
+fn go(l: {t}) {{ }} fn f() {{ go({arg}); }} }}"
+        )
+    };
+    ok(&src("ref Prop | Entity", "#a"));
+    for (t, arg, found, meant) in [
+        (
+            "ref Prop | Entity",
+            "#z",
+            "`#z` is an element in the world (`ref Entity",
+            "ref Prop | ref Entity",
+        ),
+        (
+            "[ref Prop | Entity]",
+            "[#a, #z]",
+            "`#z` is an element in the world (`ref Entity",
+            "ref Prop | ref Entity",
+        ),
+        ("Prop | ref Entity", "<zombie/>", "", "Prop | Entity"),
+    ] {
         one(
-            &format!("component c(xs: {t}) {{ <record/> fn f() {{ let y = xs; }} }}"),
+            &src(t, arg),
             &[
-                "`Prop | ref Entity` mixes markup to place with elements in the world",
-                "write `ref Prop | ref Entity`",
+                found,
+                &format!("`ref` goes with one name; did you mean `{meant}`?"),
             ],
         );
     }
+    // A handler's element.
+    one(
+        "component m() { <map title=\"m\"><area><zombie on:talk={go}/></area></map> fn go(l: ref Prop | Entity) { } }",
+        &[
+            "handler `go` doesn't fit",
+            "declare `l: ref Prop | ref Entity`",
+        ],
+    );
     ok(
         "component c(xs: [ref Prop | ref Entity]) { <record/> fn f() { for x in xs { particles(x, \"soul\"); } } }",
     );

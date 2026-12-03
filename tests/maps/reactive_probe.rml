@@ -10,6 +10,11 @@ component probe_oil() {
     <honey_bottle name="Probe Oil"/>
 }
 
+// An item component rooted in an `{% if %}`: worn, it follows the state like any equipment.
+component probe_blade(sharp: bool) {
+    {% if sharp %}<iron_sword/>{% else %}<stick/>{% endif %}
+}
+
 // A record (no space taken): `probe_note.all` lists both, in source order.
 component probe_note() {
     <record/>
@@ -96,7 +101,8 @@ component reactive_probe() {
             // A trader: clicked on directly (no click box), so the trade screen opens.
             <villager name="Trader" profession="toolsmith" ai={false} invulnerable on:talk={hello}>
                 <trade><emerald count={2} slot="cost"/><probe_oil slot="result"/></trade>
-                <trade><probe_oil count={3} slot="cost"/><emerald slot="result"/></trade>
+                // The same with attributes.
+                <trade cost={<probe_oil count={3}/>} cost2={<stick/>} result={<emerald/>}/>
                 <probe_note/>
             </villager>
         </area>
@@ -104,7 +110,7 @@ component reactive_probe() {
         // (docs/SCRIPT.md, "Where reactive `{% if %}` works"): raising the alarm re-applies a
         // guard's name, data and equipment, reveals a stranger's name, rewrites a sign (with
         // a number), a name showing an enum, a chest's elements one by one, and the sleeper's settings each on its
-        // own; a drop is chosen when its mob dies.
+        // own (its helmet, written as an attribute, and its blade too); a drop is chosen when its mob dies.
         <area length={24}>
             <vindicator name={if alarm { "Alert Guard" } else { "Guard" }} ai={false}
                         invulnerable silent={alarm}>
@@ -120,8 +126,10 @@ component reactive_probe() {
             <chest>{% if alarm %}<iron_ingot count={2}/>{% else %}<bread/>{% endif %}<emerald count={tally}/><apple/></chest>
             <zombie ref="sleeper" name="Sleeper" dormant invulnerable ai={!frozen}
                     max_health={if alarm {40} else {20}} scale={if alarm {1.5} else {none}}
-                    effects={if alarm {[effect("glowing")]} else {[]}}>
+                    effects={if alarm {[effect("glowing")]} else {[]}}
+                    head={if alarm {<iron_helmet/>} else {<leather_helmet/>}}>
                 <arrow slot="offhand" count={tally}/>
+                <probe_blade slot="mainhand" sharp={alarm}/>
             </zombie>
             <pillager name="Dropper" ai={false} on:death={dropped}>
                 {% if alarm %}<drop share="one"><emerald/></drop>{% else %}<drop share="one"><bread/></drop>{% endif %}

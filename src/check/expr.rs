@@ -1041,13 +1041,57 @@ impl<'a> Checker<'a> {
     /// (`None` if that isn't the mismatch).
     pub(super) fn ref_mismatch(&self, found: &Ty, expected: &Ty, span: Span) -> Option<Diagnostic> {
         let items = found.slot_elem();
-        let found_ref = refs_of(&items)?;
-        let flipped = with_refs(found, !found_ref);
-        if !is_element_type(&items) || !self.env.fits(&flipped, expected) {
+        if !is_elements(&items) {
             return None;
         }
         let x = self.text_of(span);
         let (fs, es) = (self.env.show(found), self.env.show(expected));
+        let Some(found_ref) = refs_of(&items) else {
+            // It may be either, and only one goes here.
+            let want = refs_of(&expected.slot_elem())?;
+            if !self.env.fits(&with_refs(found, want), expected) {
+                return None;
+            }
+            let d = Diagnostic::error(
+                span,
+                format!(
+                    "`{x}` may be markup to place or an element in the world (`{fs}`); only {} goes here (`{es}`)",
+                    if want {
+                        "an element in the world"
+                    } else {
+                        "markup"
+                    }
+                ),
+            );
+            return Some(if *found == items {
+                let t = self.env.show(&self.either(&items, want));
+                d.note(format!("test which it is first: `{x} is {t}`"))
+            } else {
+                d
+            });
+        };
+        let flipped = with_refs(found, !found_ref);
+        if !self.env.fits(&flipped, expected) {
+            return None;
+        }
+        if refs_of(&expected.slot_elem()).is_none() {
+            // `ref Prop | Entity` given an entity in the world: each name has its own `ref`.
+            let (what, meant) = if found_ref {
+                ("an element in the world", self.written_ref(expected))
+            } else {
+                (
+                    "markup to place",
+                    self.env.show(&with_refs(expected, false)),
+                )
+            };
+            return Some(
+                Diagnostic::error(
+                    span,
+                    format!("`{x}` is {what} (`{fs}`), but `{es}` is expected here"),
+                )
+                .note(format!("`ref` goes with one name; did you mean `{meant}`?")),
+            );
+        }
         Some(if found_ref {
             Diagnostic::error(
                 span,
@@ -1062,6 +1106,16 @@ impl<'a> Checker<'a> {
             )
             .note("name a placed element: a `ref`, an `#id`, `x.children`, `T.all`")
         })
+    }
+
+    /// The alternatives of a mixed type (`Item | ref Item`) that are elements in the world
+    /// (`is_ref`) or markup (not); the first one, when there are several.
+    pub(super) fn either(&self, t: &Ty, is_ref: bool) -> Ty {
+        t.alternatives()
+            .into_iter()
+            .find(|a| may_be(a, is_ref))
+            .cloned()
+            .unwrap_or(Ty::Error)
     }
 
     /// `T` in `x is T` when it names a component that is no type of its own (not a record
@@ -1117,7 +1171,7 @@ impl<'a> Checker<'a> {
     /// the elements it is placed as (docs/proposals/blueprints-and-refs.md).
     /// Whether it reported one.
     pub(super) fn markup_loop(&mut self, iter: &Expr, t: &Ty, ctx: &str) -> bool {
-        if !(is_element_type(t) && refs_of(t) == Some(false)) {
+        if !(is_elements(t) && refs_of(t) == Some(false)) {
             return false;
         }
         let shown = self.text_of(iter.span);
@@ -2438,7 +2492,7 @@ impl<'a> Checker<'a> {
             t => (t, false),
         };
         // Markup to place has no members yet: they belong to the element it becomes.
-        if refs_of(&bt) == Some(false) && is_element_type(&bt) {
+        if refs_of(&bt) == Some(false) && is_elements(&bt) {
             let shown = self.text_of(base.span);
             let ts = self.env.show(&bt);
             self.error(
@@ -2448,6 +2502,23 @@ impl<'a> Checker<'a> {
                 )
                 .note("give the element it is placed as a `ref` and read that: `<group ref=\"items\">{children}</group>`, then `items.children`")
                 .note(format!("a function or handler taking an element in the world declares it `{}`", self.written_ref(&bt))),
+            );
+            return Ty::Error;
+        }
+        if is_elements(&bt) && refs_of(&bt).is_none() {
+            let shown = self.text_of(base.span);
+            let (ts, r) = (self.env.show(&bt), self.env.show(&self.either(&bt, true)));
+            self.error(
+                Diagnostic::error(
+                    m.span,
+                    format!(
+                        "`{shown}` may be markup to place (`{ts}`), which has no `{}`",
+                        m.name
+                    ),
+                )
+                .note(format!(
+                    "test that it is an element in the world first: `if {shown} is {r} {{ ... }}`"
+                )),
             );
             return Ty::Error;
         }
@@ -3174,12 +3245,6 @@ fn static_ctx(m: &Member, what: &str) -> Option<(String, Span)> {
 /// The element a value is, when it is one: an element type, or a union of them that are all
 /// one component's element (a group-rooted `<hall>`: `Area | Prop | Entity`), whose members
 /// it has.
-/// Whether `t` is an element type or a union of them (nothing else).
-fn is_element_type(t: &Ty) -> bool {
-    let alts = t.alternatives();
-    !alts.is_empty() && alts.iter().all(|a| matches!(a, Ty::Elem(_)))
-}
-
 fn one_element(t: &Ty) -> Option<ElemTy> {
     match t {
         Ty::Elem(e) => Some(e.clone()),

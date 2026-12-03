@@ -243,8 +243,23 @@ impl Ctx {
     /// The context of the children of `e` sitting here, the step both walks take into an
     /// element: a use of a user component (`is_use`) passes this one on (its children go where
     /// its markup puts them, judged there), any other element gives its own ([`Ctx::inner`]).
+    /// A use filling an entity's slot (`<blade slot="mainhand"/>`) is equipment, so its markup
+    /// is too, whatever it is rooted in (a reactive `{% if %}` choosing the item).
     pub fn enter(self, e: Elem<'_>, is_use: bool) -> Ctx {
-        if is_use { self } else { self.inner(e) }
+        match e {
+            Elem::Item { slot: true } if is_use && self == Ctx::Entity => self.slot_attr(),
+            _ if is_use => self,
+            _ => self.inner(e),
+        }
+    }
+
+    /// The context of an element written as an attribute (`head={<iron_helmet/>}`) of the
+    /// element whose children are in this one: that of its `slot=` child.
+    pub fn slot_attr(self) -> Ctx {
+        match self {
+            Ctx::Entity => Ctx::Equipment,
+            c => c,
+        }
     }
 
     /// The context of `e`'s children and parts, when `e` sits here.
@@ -442,7 +457,7 @@ pub fn table() -> Vec<Row> {
             w.attr(Entity, "ai").unwrap_or(Sink::Whole),
         ),
         row(
-            "an entity's equipment (`slot=` items, and everything in them)",
+            "an entity's equipment (`head={<x/>}` or `slot=` items, and everything in them)",
             ent.presence(Item { slot: true }),
         ),
         row(
