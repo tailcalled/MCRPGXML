@@ -4,6 +4,10 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Three bugs found by the coverage measurement** (2026-12-03, `docs/COVERAGE.md` "Suspected bugs"; being
+  fixed): a shadowed optional local overwrites the outer one; `x ?? 7` on an optional local holding a
+  plain number is dropped with a warning; `box.fill`/`box.wall` in a `build` collect every block before
+  checking the limit.
 - **Equipment as attribute vs slot child must behave the same** (user, 2026-12-01: they are
   syntax sugar for each other): `head={<iron_helmet/>}` is treated as written-once while
   `<iron_helmet slot="head"/>` is re-applied, and realize may ignore the attribute form. Make both
