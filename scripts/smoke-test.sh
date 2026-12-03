@@ -13,6 +13,9 @@
 #                  smoke test can't click as a player)
 #   --call ID      run `function ID` (repeatable; after --use, in the order given)
 #   --run CMD      run a console command (repeatable, in order with --call)
+#   --steps        also do what the map's own comments say: every line `// Smoke: run CMD` or
+#                  `// Smoke: expect COND` in the .rml files of its folder (file by file, in
+#                  name order), as if written with --run and --expect (examples/gallery)
 #   --expect COND  an `execute` condition that must come true (repeatable), e.g.
 #                  'if score #tiny_hollow.lamp_lit tiny_hollow.state matches 1'
 # In --run and --expect, `{chest}` is the first container's position from the build report
@@ -37,11 +40,13 @@
 # The server runs in a scratch directory (a copy of nothing from the repo except the generated
 # world); `server/` only provides server.jar, eula.txt and the bundler's library cache.
 #
-# Usage: scripts/smoke-test.sh [--map FILE [--debug] [--use] [--call ID | --run CMD]... [--expect COND]...]
+# Usage: scripts/smoke-test.sh [--map FILE [--debug] [--steps] [--use] [--call ID | --run CMD]... [--expect COND]...]
 # Env:   SEED (default 42)
 #        CHOICES    passed to `rmlc build --choices` (`chat`, the default, or `dialog`)
 #        TIMEOUT    hang guard in seconds for each wait (default 300; a wait that times out
 #                   after the machine was suspended means "retry", not "broken")
+#        EXPECT_TIMEOUT  the same for each --expect (default TIMEOUT); one that never passes is
+#                   noted and the others still checked, so a short one finds them all soon
 #        JAVA       Java 25 binary (default: the Minecraft launcher's bundled runtime)
 #        SERVER_DIR folder with server.jar + eula.txt (default: server/ of this checkout, or of
 #                   the main checkout when run from a git worktree)
@@ -57,6 +62,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MAP=
 DEBUG=
 USE=
+STEPS=
 CALLS=()
 EXPECTS=()
 while [[ $# -gt 0 ]]; do
@@ -64,17 +70,30 @@ while [[ $# -gt 0 ]]; do
         --map) MAP="$(realpath "$2")"; shift 2 ;;
         --use) USE=1; shift ;;
         --debug) DEBUG=--debug; shift ;;
+        --steps) STEPS=1; shift ;;
         --call) CALLS+=("function $2"); shift 2 ;;
         --run) CALLS+=("$2"); shift 2 ;;
         --expect) EXPECTS+=("$2"); shift 2 ;;
-        *) echo "usage: $0 [--map FILE [--debug] [--use] [--call ID | --run CMD]... [--expect COND]...]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--map FILE [--debug] [--steps] [--use] [--call ID | --run CMD]... [--expect COND]...]" >&2; exit 2 ;;
     esac
 done
-if [[ -z "$MAP" && ( -n "$USE" || -n "$DEBUG" || ${#CALLS[@]} -gt 0 || ${#EXPECTS[@]} -gt 0 ) ]]; then
-    echo "--debug, --use, --call, --run and --expect need --map" >&2; exit 2
+if [[ -z "$MAP" && ( -n "$USE" || -n "$DEBUG" || -n "$STEPS" || ${#CALLS[@]} -gt 0 || ${#EXPECTS[@]} -gt 0 ) ]]; then
+    echo "--debug, --steps, --use, --call, --run and --expect need --map" >&2; exit 2
+fi
+if [[ -n "$STEPS" ]]; then
+    # `// Smoke: run ...` and `// Smoke: expect ...` beside what they check.
+    while IFS= read -r line; do
+        case "$line" in
+            "run "*) CALLS+=("${line#run }") ;;
+            "expect "*) EXPECTS+=("${line#expect }") ;;
+            *) echo "--steps: not \`run\` or \`expect\`: $line" >&2; exit 2 ;;
+        esac
+    done < <(cd "$(dirname "$MAP")" && LC_ALL=C sed -n 's|^ *// Smoke: ||p' ./*.rml)
+    ((${#EXPECTS[@]})) || { echo "--steps: no \`// Smoke:\` lines next to $MAP" >&2; exit 2; }
 fi
 SEED="${SEED:-42}"
 TIMEOUT="${TIMEOUT:-300}"
+EXPECT_TIMEOUT="${EXPECT_TIMEOUT:-$TIMEOUT}"
 PORT="${PORT:-25591}"
 MIN_FREE_MB="${MIN_FREE_MB:-3072}"
 JAVA="${JAVA:-$HOME/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon/bin/java}"
@@ -252,14 +271,20 @@ wait_for() {
 # check <name> <execute-condition...>: the server says smoke:<name> once the condition holds.
 # Re-sent every half second, so conditions that need loading or game ticks can come true.
 check() {
-    local name="$1" cond="$2" i
-    for ((i = 0; i < TIMEOUT * 2; i++)); do
+    local name="$1" cond="$2" shown="${3:+  $3}" i tries=$((TIMEOUT * 2))
+    if [[ -n "${SOFT:-}" ]]; then tries=$((EXPECT_TIMEOUT * 2)); fi
+    for ((i = 0; i < tries; i++)); do
         send "execute $cond run say smoke:$name"
         sleep 0.5
         # Match only the `say` output: a command error echoes the command text, ending in <--[HERE].
-        grep -qE "\\[Server\\] smoke:$name\$" "$OUT" && { echo "   ok  $name"; return 0; }
+        grep -qE "\\[Server\\] smoke:$name\$" "$OUT" && { echo "   ok  $name$shown"; return 0; }
         kill -0 "$SERVER_PID" 2>/dev/null || { cat "$OUT"; fail "server exited during check $name"; }
     done
+    # A script's condition: note it and go on, so one run tells everything that is wrong.
+    if [[ -n "${SOFT:-}" ]]; then
+        echo "   FAILED  $name$shown: never passed: execute $cond"
+        return 1
+    fi
     fail "check $name never passed: execute $cond"
 }
 
@@ -323,6 +348,8 @@ if [[ -n "$MAP" ]]; then
         echo "   ran $c"
     done
     i=0
+    SOFT=1
+    broken=0
     for cond in "${EXPECTS[@]}"; do
         i=$((i + 1))
         # A condition in parts (`{swaplook:...}` is too long for one command): each must pass.
@@ -333,13 +360,23 @@ if [[ -n "$MAP" ]]; then
                 j=$((j + 1))
                 part="${full%% | *}"
                 if [[ "$part" == "$full" ]]; then full=; else full="${full#* | }"; fi
-                check "script_${i}_$j" "$part" >/dev/null
+                check "script_${i}_$j" "$part" >/dev/null || { part=; break; }
             done
-            echo "   ok  script_$i ($j parts)"
+            if [[ -n "$part" ]]; then
+                echo "   ok  script_$i ($j parts)  $cond"
+            else
+                echo "   FAILED  script_$i, part $j: never passed: $cond"
+                broken=$((broken + 1))
+            fi
         else
-            check "script_$i" "$full"
+            check "script_$i" "$full" "$cond" || broken=$((broken + 1))
         fi
     done
+    SOFT=
+    if ((broken)); then
+        grep -F -B1 '<--[HERE]' "$OUT" | sort -u | head -40 || true
+        fail "$broken of ${#EXPECTS[@]} script conditions never passed"
+    fi
 else
     grep -qF "Hello from the RML demo datapack (seed $SEED)" "$OUT" || fail "load function did not say hello"
     echo "   ok  load function ran"

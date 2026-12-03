@@ -102,16 +102,21 @@ fn sites(layout: &Layout<'_>) -> Vec<Site> {
     out
 }
 
-/// The boxes of placed elements with an `#id` (the first placement of each id).
+/// The boxes of placed elements with an `#id` (the first placement of each id), those in the
+/// hidden cases of a reactive `{% if %}` included: where they will stand.
 fn id_boxes(layout: &Layout<'_>) -> Vec<(String, BlockPos, BlockPos)> {
-    let mut out: Vec<(String, BlockPos, BlockPos)> = Vec::new();
-    for p in layout.root.walk() {
+    fn walk(p: &crate::layout::Placed<'_>, out: &mut Vec<(String, BlockPos, BlockPos)>) {
         if let Some(id) = &p.inst.id
             && !out.iter().any(|(i, _, _)| i == id)
         {
             out.push((id.clone(), p.min, p.max()));
         }
+        for c in p.children.iter().chain(p.cases.iter().flatten()) {
+            walk(c, out);
+        }
     }
+    let mut out = Vec::new();
+    walk(&layout.root, &mut out);
     out
 }
 

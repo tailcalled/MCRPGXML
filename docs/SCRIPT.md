@@ -419,7 +419,8 @@ places it if it differs from `#blocks`. When several variants share a look (any 
 that happens, e.g. a nested switch whose case isn't shown), `<unit>.blocks` first maps
 `#blocks` to its look in `#<unit>.look`, and markers and pieces go by the look, so a change
 between variants that look alike sweeps the markers but places no template. The dimensions' `#want`s are set to their initial values
-first on load, so the first `bupdate` sees the initial variant and places nothing. **Cap:** a
+first on load, so the first `bupdate` sees the initial variant and places nothing. A container, sign or lock in the unit (re-applied, below) goes by the outer switch's own
+`#want`, since `#blocks` then numbers combinations (`Compiler::case_score`). **Cap:** a
 unit is drawn in at most 64 variants (`MAX_UNIT_VARIANTS`); dimensions are taken in tree order
 while the product fits, and the rest change only with the outer switch (a warning: "too many
 combinations"). Tests: `reactive_tests::nested_ifs_and_builds_in_an_if_change_on_their_own`
@@ -2038,6 +2039,24 @@ on its floor.
 - `tests/golden/tiny_datapack.txt`: the tiny map's functions and advancement
   (`UPDATE_GOLDEN=1 cargo test --test build_examples` rewrites it). The tiny map never waits,
   so it has no frame runtime; the probe below covers that on the server.
+- **The gallery on the real server**: the quickest check that the runtime features work in the
+  game. Each area of `examples/gallery/` has its steps and expectations beside it, as comments:
+  `// Smoke: run CMD` (a console command) and `// Smoke: expect COND` (an `execute` condition).
+  `--steps` takes them all from the map's folder (runs first, then expectations, file by file in
+  name order), as if written with `--run` and `--expect`, placeholders like `{pos:item_chest}`
+  included:
+
+  ```sh
+  scripts/smoke-test.sh --map examples/gallery/map.rml --steps
+  # The same areas with choices as dialog screens and with the debug book:
+  CHOICES=dialog scripts/smoke-test.sh --map examples/gallery/map.rml --debug --steps
+  ```
+
+  The expectations are independent: one that never passes is noted (`FAILED`, after
+  `EXPECT_TIMEOUT` seconds) and the others are still checked. With nobody online, handlers that
+  ask about `player` run as a villager (`execute as @e[...] run function ...`); what needs a
+  client (clicks, inventories, chat links) is listed below for the probes. A new runtime feature
+  adds its area to the gallery with its `// Smoke:` lines.
 - On the real server (`scripts/smoke-test.sh`; `--use` runs the first `use`/`talk` handler
   from the console, `--call` a function, `--expect` waits for a condition):
 
