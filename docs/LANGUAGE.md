@@ -207,6 +207,10 @@ A component may also state it when its root is a vanilla name that is both a blo
   `children: [Room]` for elements, `children: text` for text (`<notice>"Curfew at dusk."</notice>`).
   In the component's markup, `{children}` (or `{head}`) places them. This is the HTML
   custom-element slot model, with types.
+  An attribute and a slot child are two ways to write the same thing (user, 2026-12-01):
+  `<zombie head={<iron_helmet/>}/>` is `<zombie><iron_helmet slot="head"/></zombie>`, and
+  `head={if lit {<a/>} else {<b/>}}` is an `{% if lit %}` around slot children. Giving a
+  one-element slot both ways is an error.
 - **Vanilla things are elements.** Item, block and entity ids work as tags (`<bread count={3}/>`,
   `<hay_block/>`, `<witch/>`), resolved by what the slot expects: in an item slot `<chest/>` is the
   item, in a room it is the block. If a name is still ambiguous, write the registry namespace:

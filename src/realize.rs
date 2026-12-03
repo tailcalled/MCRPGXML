@@ -1556,7 +1556,8 @@ pub fn mob_effect(v: &Value) -> Option<crate::world::MobEffect> {
     })
 }
 
-/// One `<trade>`: its `slot="cost"`, `slot="cost2"` and `slot="result"` items.
+/// One `<trade>`: its `cost`, `cost2` and `result` items (slot children; expansion places the
+/// attribute form as them).
 fn offer(initial: &Initial, trade: &Instance, diags: &mut Vec<Diagnostic>) -> Option<Offer> {
     let mut cost = Vec::new();
     let mut cost2 = None;
@@ -1572,9 +1573,6 @@ fn offer(initial: &Initial, trade: &Instance, diags: &mut Vec<Diagnostic>) -> Op
             _ => {}
         }
     }
-    let written_as_attr = ["cost", "cost2", "result"]
-        .iter()
-        .any(|n| matches!(trade.attr(n).map(|a| &a.value), Some(Value::Markup(_))));
     match (cost.into_iter().next(), result) {
         (Some(cost), Some(result)) => Some(Offer {
             cost,
@@ -1582,14 +1580,10 @@ fn offer(initial: &Initial, trade: &Instance, diags: &mut Vec<Diagnostic>) -> Op
             result,
         }),
         _ => {
-            let mut d = Diagnostic::warning(
+            diags.push(Diagnostic::warning(
                 trade.span,
-                "this `<trade>` needs a `slot=\"cost\"` and a `slot=\"result\"` item; it is left out",
-            );
-            if written_as_attr {
-                d = d.note("an item given as an attribute (`result={<bread/>}`) isn't supported yet: write it as a child with `slot=\"result\"`");
-            }
-            diags.push(d);
+                "this `<trade>` needs a `cost` and a `result` item (`<trade cost={<emerald/>} result={<bread/>}/>`); it is left out",
+            ));
             None
         }
     }

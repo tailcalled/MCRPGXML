@@ -1169,16 +1169,39 @@ impl<'a> Checker<'a> {
         {
             self.error(places::fixed(f, &format!("`<{tag}>`"), at, &reads));
         }
-        for a in &el.attrs {
-            let outer = self.text_place.take();
+        for (i, a) in el.attrs.iter().enumerate() {
             let name = a.name.text();
+            if a.name.prefix.is_none()
+                && el.attrs[..i]
+                    .iter()
+                    .any(|b| b.name.prefix.is_none() && b.name.text() == name)
+            {
+                self.error(Diagnostic::error(
+                    a.span,
+                    format!("`{name}` is written twice on this `<{tag}>`; keep one"),
+                ));
+            }
+            let outer = self.text_place.take();
             // Params and placements are places; a property's value flows on to where it is
             // read, and judged there.
             let place = a.name.prefix.is_none()
                 && !is_use
                 && (sig.is_some_and(|s| self.env.comp(s).param(&name).is_some())
                     || self.env.placements.contains_key(&name));
-            let sink = if place { here.attr(elem, &name) } else { None };
+            // `head={<iron_helmet/>}` is the child `<iron_helmet slot="head"/>`.
+            let slot_attr = place && sig.is_some_and(|s| self.env.comp(s).holds_element(&name));
+            let slot_ctx = here.enter(elem, is_use).slot_attr();
+            let sink = if slot_attr {
+                Some(slot_ctx.content())
+            } else if place {
+                here.attr(elem, &name)
+            } else {
+                None
+            };
+            let outer_if = slot_attr.then(|| {
+                self.places.push((slot_ctx, tag.clone()));
+                self.entity_if.take()
+            });
             let what = format!("`<{tag}>`'s `{name}`");
             // Text in it (a string's `{...}`, a `<text>`'s `{% if %}`) is judged as it is
             // checked.
@@ -1188,6 +1211,10 @@ impl<'a> Checker<'a> {
             let before = self.diags.len();
             self.check_attr(sc, el, a, &info, sig, placeholder, &mut given);
             self.text_place = outer;
+            if let Some(outer_if) = outer_if {
+                self.places.pop();
+                self.entity_if = outer_if;
+            }
             // A value that follows the state: what it reads must announce its changes.
             if let (Some(sk), AttrValue::Expr(e)) = (sink, &a.value)
                 && sk.is_watched()
@@ -1203,6 +1230,7 @@ impl<'a> Checker<'a> {
             }
         }
         // Slot children fill params too.
+        let by_attr = given.clone();
         for child in &el.children {
             if let Node::Element(c) = child
                 && let Some(slot) = self.tables[file.0 as usize].child_slots.get(&c.id).cloned()
@@ -1211,10 +1239,7 @@ impl<'a> Checker<'a> {
             {
                 let sig_ty = sig.and_then(|s| self.env.comp(s).param(&slot).map(|p| p.ty.clone()));
                 if !matches!(sig_ty, Some(Ty::List(_))) {
-                    self.error(Diagnostic::error(
-                        c.span,
-                        format!("`{slot}` of `<{}>` is given more than once", el.name.text()),
-                    ));
+                    self.given_twice(c.span, &slot, &tag, by_attr.contains(&slot));
                 }
             }
         }
@@ -1224,7 +1249,7 @@ impl<'a> Checker<'a> {
             let user = matches!(info.target, TagTarget::Component(_));
             for child in &el.children {
                 if !matches!(child, Node::Element(_)) {
-                    self.template_slots(file, el, sig, child, user, &mut given);
+                    self.template_slots(file, el, sig, child, user, &mut given, &by_attr);
                 }
             }
             let comp = self.env.comp(sig).clone();
@@ -1359,6 +1384,7 @@ impl<'a> Checker<'a> {
     /// neither optional nor a list); `{% for %}` may not. For a user component (`user`), the
     /// block must hold only elements for that one slot (it becomes the param's value). Each
     /// slot filled is added to `given` (twice is an error, as for direct children).
+    #[allow(clippy::too_many_arguments)]
     fn template_slots(
         &mut self,
         file: FileId,
@@ -1367,6 +1393,7 @@ impl<'a> Checker<'a> {
         n: &Node,
         user: bool,
         given: &mut BTreeSet<String>,
+        by_attr: &BTreeSet<String>,
     ) {
         let y = self.slot_yield(file, parent, sig, n, false);
         if y.slots.is_empty() {
@@ -1391,12 +1418,23 @@ impl<'a> Checker<'a> {
                 Some(Ty::List(_))
             );
             if !given.insert(s.clone()) && !is_list {
-                self.error(Diagnostic::error(
-                    n.span(),
-                    format!("`{s}` of `<{tag}>` is given more than once"),
-                ));
+                self.given_twice(n.span(), s, &tag, by_attr.contains(s));
             }
         }
+    }
+
+    /// Child `at` fills param `slot` of `<tag>`, which already has its one element; `by_attr`:
+    /// from an attribute.
+    fn given_twice(&mut self, at: Span, slot: &str, tag: &str, by_attr: bool) {
+        self.error(if by_attr {
+            Diagnostic::error(
+                at,
+                format!("`{slot}` of `<{tag}>` is given twice: as the attribute `{slot}=` and as a child with `slot=\"{slot}\"`"),
+            )
+            .note("the two are the same thing written differently; keep one")
+        } else {
+            Diagnostic::error(at, format!("`{slot}` of `<{tag}>` is given more than once"))
+        });
     }
 
     /// What template node `n` yields for slots: per slot, the most elements one evaluation

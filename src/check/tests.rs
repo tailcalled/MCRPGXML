@@ -1030,6 +1030,28 @@ component stall(awning: Prop? = none, children: [Prop] = []) { <group>{awning}{c
         &src(r#"<post>{% if gloom > 0.5 %}<oak_sign slot="sign"/>{% endif %}</post>"#),
         &["`<post>`'s `sign` must be given", "add an `{% else %}`"],
     );
+    // As an attribute and as a child, of a native element or a component, directly or in a
+    // block: an error saying so.
+    for body in [
+        r#"<zombie head={<iron_helmet/>}><stick slot="head"/></zombie>"#,
+        r#"<zombie head={<iron_helmet/>}>{% if gloom > 0.5 %}<stick slot="head"/>{% endif %}</zombie>"#,
+    ] {
+        one_error(
+            &src(body),
+            &[
+                "`head` of `<zombie>` is given twice: as the attribute `head=` and as a child with `slot=\"head\"`",
+                "keep one",
+            ],
+        );
+    }
+    one_error(
+        &src(r#"<stall awning={<block:barrel/>}><barrel slot="awning"/></stall>"#),
+        &["`awning` of `<stall>` is given twice: as the attribute"],
+    );
+    one_error(
+        &src(r#"<zombie head={<iron_helmet/>} head={<stick/>}/>"#),
+        &["`head` is written twice on this `<zombie>`"],
+    );
     // Directly and in a block: twice.
     one_error(
         &src(

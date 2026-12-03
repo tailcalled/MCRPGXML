@@ -73,6 +73,17 @@ struct Given<'a> {
     src: Option<Span>,
 }
 
+/// An element-typed param of a native or vanilla element given as an attribute, placed as that
+/// slot's child (see [`Expander::slot_attr`]).
+struct SlotAttr<'a> {
+    slot: String,
+    val: Val<'a>,
+    span: Span,
+    /// Where the value came from, in words, when it wasn't simply written here: the random
+    /// alternatives picked, the use that forwarded it.
+    note: Option<String>,
+}
+
 pub(super) struct Expander<'a> {
     pub ck: &'a Checked,
     /// The map's shuffle bags (every random draw goes through them).
@@ -374,19 +385,12 @@ impl<'a> Expander<'a> {
                     None => v,
                 };
                 match v {
-                    Val::Markup(thunks) => {
-                        // `{children}`: the elements of a markup param, placed here.
-                        for t in thunks {
-                            let start = out.len();
-                            self.pieces(&t.pieces, &t.env, parent, props, sibs, out);
-                            if t.from_slot {
-                                for i in &mut out[start..] {
-                                    i.slot = None;
-                                }
-                            }
-                        }
-                    }
+                    Val::Markup(thunks) => self.thunks(&thunks, parent, props, sibs, out),
                     Val::V(Value::Unknown(_)) => {}
+                    // `{if lit {<a/>} else {<b/>}}`: a reactive `{% if %}` around the elements.
+                    Val::V(Value::Runtime(r)) if chooses_markup(&r) => {
+                        self.markup_choice(&r, x.span, env, parent, props, sibs, out)
+                    }
                     // An empty list (a `children: [Prop] = []` default) places nothing.
                     Val::V(Value::List(xs)) if xs.is_empty() => {}
                     Val::V(v) => {
@@ -403,6 +407,152 @@ impl<'a> Expander<'a> {
             Node::For(f) => self.for_node(f, env, parent, props, sibs, out),
             Node::If(i) => self.if_node(i, env, parent, props, sibs, out),
             Node::Pick(p) => self.pick_node(p, env, parent, props, sibs, out),
+        }
+    }
+
+    /// Places markup (`{children}`: the elements of a markup param, an element value).
+    fn thunks(
+        &mut self,
+        thunks: &[Rc<Thunk<'a>>],
+        parent: &Path,
+        props: &Props,
+        sibs: &mut Siblings,
+        out: &mut Vec<Instance>,
+    ) {
+        for t in thunks {
+            let start = out.len();
+            self.pieces(&t.pieces, &t.env, parent, props, sibs, out);
+            if t.from_slot {
+                for i in &mut out[start..] {
+                    set_slot(i, None);
+                }
+            }
+        }
+    }
+
+    /// Places a choice between elements made by runtime conditions (`if lit {<a/>} else
+    /// {<b/>}`; see [`chooses_markup`]): what an `{% if %}` with the same conditions and
+    /// elements gives ([`Self::if_node`]).
+    #[allow(clippy::too_many_arguments)]
+    fn markup_choice(
+        &mut self,
+        r: &Residual,
+        span: Span,
+        env: &Env<'a>,
+        parent: &Path,
+        props: &Props,
+        sibs: &mut Siblings,
+        out: &mut Vec<Instance>,
+    ) {
+        let mut cases: Vec<(Option<Value>, &Residual)> = Vec::new();
+        let mut last = bare(r);
+        while let Residual::If(c, a, b) = last {
+            cases.push((Some(Value::Runtime(Rc::new((**c).clone()))), a));
+            last = bare(b);
+        }
+        if cases.is_empty() {
+            if let Residual::Const(v) = last
+                && let Some(ts) = self.markup_of(&Val::V(v.clone()))
+            {
+                self.thunks(&ts, parent, props, sibs, out);
+            }
+            return;
+        }
+        // `none` as the last alternative: no `{% else %}`.
+        if !matches!(last, Residual::Const(Value::None | Value::Unknown(_))) {
+            cases.push((None, last));
+        }
+        let path = parent.child(sibs.next("if"));
+        let sw = self.switch(path, cases, span, env, props, |ex, a, path, sibs, kids| {
+            ex.markup_choice(a, span, env, path, props, sibs, kids)
+        });
+        out.push(sw);
+    }
+
+    /// A reactive [`Kind::Switch`] at `path`: one [`Kind::Case`] per case (`None`: the
+    /// `else`), its content placed by `place`.
+    fn switch<T>(
+        &mut self,
+        path: Path,
+        cases: Vec<(Option<Value>, T)>,
+        span: Span,
+        env: &Env<'a>,
+        props: &Props,
+        mut place: impl FnMut(&mut Self, T, &Path, &mut Siblings, &mut Vec<Instance>),
+    ) -> Instance {
+        let mut children = Vec::new();
+        let mut n_cond = 0;
+        for (cond, body) in cases {
+            let seg = match &cond {
+                Some(_) => {
+                    n_cond += 1;
+                    format!("case{n_cond}")
+                }
+                None => "else".to_string(),
+            };
+            let cpath = path.child(seg);
+            let mut kids = Vec::new();
+            place(self, body, &cpath, &mut Siblings::default(), &mut kids);
+            let mut c = self.leaf(cpath, Kind::Case { cond }, "case", span, env, props);
+            c.children = kids;
+            children.push(c);
+        }
+        let mut sw = self.leaf(path, Kind::Switch, "if", span, env, props);
+        sw.children = children;
+        sw
+    }
+
+    /// Whether param `name` of a native or vanilla element holds an element (an entity's
+    /// `head`, a trade's `cost`), so an attribute and a `slot=` child give it alike.
+    fn is_slot_param(&self, target: &TagTarget, name: &str) -> bool {
+        match target {
+            TagTarget::Native(c) | TagTarget::Vanilla { sig: c, .. } => {
+                self.ck.env.comp(*c).holds_element(name)
+            }
+            _ => false,
+        }
+    }
+
+    /// Places `head={<iron_helmet/>}` as the child `<iron_helmet slot="head"/>` (user,
+    /// 2026-12-01: syntax sugar for each other), and a runtime `if` between elements as an
+    /// `{% if %}` around slot children. `none` places nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn slot_attr(
+        &mut self,
+        a: SlotAttr<'a>,
+        tag: &str,
+        env: &Env<'a>,
+        parent: &Path,
+        props: &Props,
+        sibs: &mut Siblings,
+        out: &mut Vec<Instance>,
+    ) {
+        let start = out.len();
+        let slot = &a.slot;
+        if let Some(ts) = self.markup_of(&a.val) {
+            self.thunks(&ts, parent, props, sibs, out);
+        } else if let Val::V(Value::Runtime(r)) = &a.val {
+            if chooses_markup(r) {
+                self.markup_choice(r, a.span, env, parent, props, sibs, out);
+            } else {
+                self.diags.push(
+                    Diagnostic::error(
+                        a.span,
+                        format!("`<{tag}>`'s `{slot}` can follow runtime state only by choosing between elements known when the map is compiled; this value is computed at runtime"),
+                    )
+                    .note(format!("it reads {}", reads_text(r)))
+                    .note(format!("choose with `if` in the markup: `{slot}={{if lit {{<torch/>}} else {{<stick/>}}}}`, or an `{{% if %}}` around `slot=\"{slot}\"` children")),
+                );
+            }
+        }
+        for i in &mut out[start..] {
+            set_slot(i, Some(slot));
+            if let Some(n) = &a.note {
+                i.note = Some(match i.note.take() {
+                    Some(old) => format!("{n}; {old}"),
+                    None => n.clone(),
+                });
+            }
         }
     }
 
@@ -628,28 +778,18 @@ impl<'a> Expander<'a> {
             cases.push((None, body));
         }
         let path = parent.child(seg);
-        let mut children = Vec::new();
-        let mut n_cond = 0;
-        for (cond, body) in cases {
-            let seg = match &cond {
-                Some(_) => {
-                    n_cond += 1;
-                    format!("case{n_cond}")
+        let sw = self.switch(
+            path,
+            cases,
+            node.span,
+            env,
+            props,
+            |ex, body, path, sibs, kids| {
+                for n in body {
+                    ex.node(n, env, path, props, sibs, kids);
                 }
-                None => "else".to_string(),
-            };
-            let cpath = path.child(seg);
-            let mut kids = Vec::new();
-            let mut csibs = Siblings::default();
-            for n in body {
-                self.node(n, env, &cpath, props, &mut csibs, &mut kids);
-            }
-            let mut c = self.leaf(cpath, Kind::Case { cond }, "case", node.span, env, props);
-            c.children = kids;
-            children.push(c);
-        }
-        let mut sw = self.leaf(path, Kind::Switch, "if", node.span, env, props);
-        sw.children = children;
+            },
+        );
         out.push(sw);
     }
 
@@ -710,6 +850,8 @@ impl<'a> Expander<'a> {
         let mut handlers = Vec::new();
         // Attributes for the `..rest` of the component this element is a use of.
         let mut fwd: Vec<Forwarded<'a>> = Vec::new();
+        // Attributes filling an element-typed param of a native element: slot children.
+        let mut slotted: Vec<SlotAttr<'a>> = Vec::new();
         for a in &el.attrs {
             let Some(target) = self.ck.table(file).attrs.get(&a.id).cloned() else {
                 continue;
@@ -789,6 +931,13 @@ impl<'a> Expander<'a> {
                                 src,
                             },
                         );
+                    } else if role == Role::Param && self.is_slot_param(&info.target, &aname) {
+                        slotted.push(SlotAttr {
+                            slot: aname,
+                            val: v,
+                            span,
+                            note: picks_note(&picks),
+                        });
                     } else {
                         attrs.push(Attr {
                             name: aname,
@@ -862,6 +1011,22 @@ impl<'a> Expander<'a> {
                         } else {
                             fwd.push(f);
                         }
+                    }
+                    target if self.is_slot_param(target, &f.name) => {
+                        let notes: Vec<String> = match &f.from {
+                            Provenance::Forwarded { from, at } => {
+                                vec![format!("forwarded from <{from}> at {at}")]
+                            }
+                            _ => Vec::new(),
+                        };
+                        let notes: Vec<String> =
+                            notes.into_iter().chain(picks_note(&f.picks)).collect();
+                        slotted.push(SlotAttr {
+                            slot: f.name,
+                            val: f.val,
+                            span: f.span,
+                            note: (!notes.is_empty()).then(|| notes.join("; ")),
+                        });
                     }
                     target => {
                         let role = match target {
@@ -966,6 +1131,10 @@ impl<'a> Expander<'a> {
                 };
                 let mut kids = Vec::new();
                 let mut csibs = Siblings::default();
+                let tag = el.name.text();
+                for a in slotted {
+                    self.slot_attr(a, &tag, env, &path, &here, &mut csibs, &mut kids);
+                }
                 for n in &el.children {
                     self.node(n, env, &path, &here, &mut csibs, &mut kids);
                 }
@@ -1578,6 +1747,62 @@ fn give_args<'a>(
             _ => {}
         }
     }
+}
+
+/// `r` without the wrappers that don't change the value: a property it came through, a kept
+/// runtime value.
+fn bare(r: &Residual) -> &Residual {
+    match r {
+        Residual::Via { value, .. } => bare(value),
+        Residual::Const(Value::Runtime(r)) => bare(r),
+        r => r,
+    }
+}
+
+/// Whether a runtime value is a choice between elements known now (`if lit {<a/>} else
+/// {<b/>}`): every alternative is an element or `none`, and at least one is an element.
+fn chooses_markup(r: &Residual) -> bool {
+    fn is_markup(v: &Value) -> bool {
+        match v {
+            Value::Markup(_) => true,
+            Value::List(xs) => !xs.is_empty() && xs.iter().all(is_markup),
+            _ => false,
+        }
+    }
+    fn known(r: &Residual, some: &mut bool) -> bool {
+        match bare(r) {
+            Residual::If(_, a, b) => known(a, some) && known(b, some),
+            Residual::Const(v) => {
+                let markup = is_markup(v);
+                *some |= markup;
+                markup || matches!(v, Value::None | Value::Unknown(_))
+            }
+            _ => false,
+        }
+    }
+    let mut some = false;
+    known(r, &mut some) && some
+}
+
+/// Sets the slot of a placed element, or of the elements in each case of a reactive
+/// `{% if %}`.
+fn set_slot(i: &mut Instance, slot: Option<&str>) {
+    if matches!(i.kind, Kind::Switch | Kind::Case { .. }) {
+        for c in &mut i.children {
+            set_slot(c, slot);
+        }
+    } else {
+        i.slot = slot.map(str::to_string);
+    }
+}
+
+/// The random expressions an element was picked by, in words.
+fn picks_note(picks: &[Pick]) -> Option<String> {
+    let v: Vec<String> = picks
+        .iter()
+        .map(|p| format!("picked from `{}`", p.expr))
+        .collect();
+    (!v.is_empty()).then(|| v.join(", "))
 }
 
 /// A value as text (styled text stays styled).

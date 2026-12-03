@@ -846,6 +846,16 @@ fn reactive_probe_runs_like_the_smoke_test_expects() {
             .iter()
             .any(|l| l.contains("effect clear @s minecraft:speed"))
     );
+    // Its helmet (written as an attribute) and its blade (an item component rooted in an
+    // `{% if %}`) follow the alarm too.
+    assert!(
+        after.contains("item armor.head=minecraft:iron_helmet 1"),
+        "{after}"
+    );
+    assert!(
+        after.contains("item weapon.mainhand=minecraft:iron_sword"),
+        "{after}"
+    );
     // Numbers: the tally's name and the sign.
     let tally = s
         .tagged("reactive_probe.e.reactive_probe.map.area-2.villager-2")

@@ -4,11 +4,6 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **Equipment as attribute vs slot child must behave the same** (user, 2026-12-01: they are
-  syntax sugar for each other): `head={<iron_helmet/>}` is treated as written-once while
-  `<iron_helmet slot="head"/>` is re-applied, and realize may ignore the attribute form. Make both
-  forms one thing (same sink, same realize path), and check every other slot-typed param for the
-  same split.
 - **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick
   one element out of a compile-time-known set at runtime (`by.room`, a non-player's room, "the
   chest this player opened", "the shrine lit last"): every referable element type gets ids (as
@@ -53,10 +48,6 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
-- **Equipment/trade attribute form via expansion** (blocked 2026-12-02, see Runtime "Equipment as
-  attribute vs slot child"): the fix is in `src/expand/markup.rs` (desugar an element-typed param of
-  a native element given as an attribute into that slot's child); a prepared patch and failing tests
-  were left by the runtime agent. After stage 2 merges, with `expand/` in scope.
 - **Self-placement** (decided, user 2026-12-02): only *unconditional* self-placement in markup (not
   under an `{% if %}`, `{% pick %}`, or a `{% for %}` that may run zero times) is a "places itself"
   error; recursion under a condition or through element values (`<road post={<road/>}/>`) is
@@ -178,12 +169,11 @@ it came from. Remove items when they're done (the commit message says so).
     drop's `chance`, a spawner's `respawn`/`leash`/`radius`, items given by a script (could be
     decided at the `give`, as drops are at the death), an item component's own markup (fixed
     wherever it goes, even in a chest).
-  - **An item component rooted in a reactive `{% if %}`, worn** (`<zombie><blade sharp={lit}
-    slot="mainhand"/></zombie>`, `blade` rooted in `{% if sharp %}`; found 2026-12-02 with audit
-    #4): the checker accepts it (it checks `blade`'s markup on its own), expansion rejects the
-    `{% if %}`'s items as fixed parts of the entity (the use's `slot=` doesn't reach its root).
-    An error, not a miscompile; supporting it means equipment re-applied from a component's
-    root (`script::sinks`) and the use's slot carried into it.
+  - **An item with runtime text passed to a component** (`<guard weapon={<stick name="S {n}"/>}/>`
+    or `slot="weapon"`, found 2026-12-03): the checker calls it a stack made once, though the
+    component may wear it (where it would be re-applied). An error, not a miscompile; the item
+    should be judged after expansion, where it lands (`check::places` has no context for
+    "handed to a component", so it takes the world's).
   - **A reactive `ai` on a dormant mob**: a change of its condition while the mob is still
     dormant writes `NoAI` (last writer wins), waking it in effect; a newly made one stays
     dormant. Fine for now; revisit if a map wants "dormant until woken, then follows `ai`".

@@ -158,6 +158,20 @@ impl Comp {
     pub fn param(&self, name: &str) -> Option<&ParamSig> {
         self.params.iter().find(|p| p.name == name)
     }
+
+    /// Whether this is a native or vanilla element whose param `name` holds an element (an
+    /// entity's `head`, a trade's `cost`): given as an attribute or as a `slot=` child alike
+    /// (user, 2026-12-01: syntax sugar for each other; expansion places the attribute as the
+    /// child, so the checker judges it as one).
+    pub fn holds_element(&self, name: &str) -> bool {
+        self.origin != Origin::User
+            && name != "children"
+            && self.param(name).is_some_and(|p| {
+                let t = p.ty.slot_elem();
+                let alts = t.alternatives();
+                !alts.is_empty() && alts.iter().all(|a| matches!(a, Ty::Elem(_)))
+            })
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

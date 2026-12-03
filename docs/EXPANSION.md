@@ -41,7 +41,7 @@ Each `Instance` has:
   component keep their author as owner (their `ref`s, handlers and events belong there), while
   their path and properties come from where they are placed (LANGUAGE.md §9).
 - `ref_name`, `id`, `slot` (for children of native/vanilla parents: `<gray_stained_glass
-  slot="head"/>`), `handlers` (`on:use = try_light`, with the owner whose function it is),
+  slot="head"/>`, or `head={<gray_stained_glass/>}`), `handlers` (`on:use = try_light`, with the owner whose function it is),
   `states` (each `state`'s initial value, evaluated per instance: `burning = lit`), `note`
   (e.g. "from `{% pick %}` at gulls_tooth.rml:85: branch 1 of 3, weight 2 of 4" on each node of
   a chosen branch), and the source `span`.
@@ -96,6 +96,19 @@ Each `Instance` has:
   - `x is ref T` on an element known only at runtime (`#id`, a ref) in compile-time code is an
     error saying when it is known; in a function, the call runs in the game instead. `T.all`,
     and `x.children` outside a build, stay runtime-only.
+- **Element-typed params of native elements** (user, 2026-12-01: an attribute and a slot child
+  are syntax sugar for each other). An entity's `head`, `mainhand`... and a trade's `cost`,
+  `cost2`, `result` given as an attribute (`head={<iron_helmet/>}`, or `head={hat}` with a param,
+  or through a `..rest`) are placed as that slot's children, **before the element's other
+  children**, with `slot` set; they are not in `attrs`, so every later stage sees one form. A
+  runtime choice between elements (`mainhand={if lit {<torch/>} else {<stick/>}}`, nested,
+  with `none` for "nothing") becomes the `Switch` an `{% if %}` around the slot children
+  gives, and the same in a `{value}` child (`{if lit {<torch/>} else {<stick/>}}`). The value is
+  evaluated with the other attributes (its draws are taken then), the elements are expanded when
+  they are placed. An element computed at runtime in any other way (a function reading state) is
+  an error. Which params: `Comp::holds_element`. It isn't done in the parser, where a property or
+  a component's param holding an element can't be told apart. Params of user components stay
+  values until their markup places them.
 - **Forwarding** (`..rest`). Attributes the checker marked `Forwarded` are evaluated at the
   use, in the author's environment, once per use (so their random
   picks belong to the use), and carried in the new instance's `Frame::rest`. The element
