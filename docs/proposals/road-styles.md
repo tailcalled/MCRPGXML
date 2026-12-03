@@ -76,7 +76,15 @@ of its own (tried with branches of 30 and 50 blocks).
 
 - A branch is a full area: its own road with the same three layers (width, style, things along it), spacing,
   landforms, `edge`, biome and further branches.
-- The playable strip, the treeline and the barrier follow every branch to its end.
+- **The playable land is a tree too** (user), not a strip: each branch has its own width of land round it, and the
+  treeline, cliffs or shore follow the outside of the whole shape, into the forks and round each tip.
+  - Every spot belongs to its nearest branch, which decides its height, biome and edge; at a fork, parent and branch
+    blend as two neighbouring areas do today.
+  - Between two branches the wild land comes back if there is room for it. A gap too narrow for that becomes shared
+    playable land.
+- Heights: the parent's road first; a branch starts at its parent's height and goes its own way.
+- Not in the first version, each an error that says why: a branch into its parent's sea, and a river or another
+  feature that crosses the whole map where it would cut a branch.
 - It stays simple because it is a tree: each branch is laid out on its own, as a box, and joins its parent's road, as
   today. No cycles, so none of the road graph's questions about sizes and connections.
 - A short branch that should look like a trail sets its road (narrow, winding); it isn't another kind of thing.
