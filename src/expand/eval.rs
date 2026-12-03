@@ -548,12 +548,7 @@ impl<'a> Expander<'a> {
             return known;
         }
         parts.push(Residual::Const(known));
-        let joined = parts
-            .into_iter()
-            .filter(|p| *p != Residual::Const(Value::Text(String::new())))
-            .reduce(|a, b| Residual::Binary(BinOp::Add, Box::new(a), Box::new(b)))
-            .unwrap_or(Residual::Const(Value::Text(String::new())));
-        Value::Runtime(Rc::new(joined))
+        Value::Runtime(Rc::new(joined_text(parts)))
     }
 
     /// The content of a `<text>` element (or of a style element in it): styled text, or a
@@ -665,12 +660,8 @@ impl<'a> Expander<'a> {
             parts.push(v);
         }
         if parts.iter().any(Value::is_runtime) {
-            let joined = parts
-                .into_iter()
-                .map(|p| p.residual())
-                .reduce(|a, b| Residual::Binary(BinOp::Add, Box::new(a), Box::new(b)))
-                .unwrap_or(Residual::Const(Value::Text(String::new())));
-            return Value::Runtime(Rc::new(joined));
+            let parts = parts.into_iter().map(|p| p.residual()).collect();
+            return Value::Runtime(Rc::new(joined_text(parts)));
         }
         let mut out: Vec<Rich> = Vec::new();
         for p in parts {
@@ -1282,14 +1273,34 @@ fn runtime<'a>(r: Residual) -> Val<'a> {
     Val::V(Value::Runtime(Rc::new(r)))
 }
 
+/// The parts of a text as one value, joined with `+`. A part alone stays what it is (a number:
+/// `"{n}"`); before others, the first is a text, if only an empty one, or two numbers would be
+/// added up (`"{n}{n}"`).
+fn joined_text(parts: Vec<Residual>) -> Residual {
+    let empty = || Residual::Const(Value::Text(String::new()));
+    let mut parts: Vec<Residual> = parts.into_iter().filter(|p| *p != empty()).collect();
+    fn is_text(p: &Residual) -> bool {
+        match p {
+            Residual::Const(Value::Text(_) | Value::Rich(_))
+            | Residual::Styled(..)
+            | Residual::Hovered(..) => true,
+            Residual::Binary(BinOp::Add, a, _) => is_text(a),
+            _ => false,
+        }
+    }
+    if parts.len() > 1 && !is_text(&parts[0]) {
+        parts.insert(0, empty());
+    }
+    parts
+        .into_iter()
+        .reduce(|a, b| Residual::Binary(BinOp::Add, Box::new(a), Box::new(b)))
+        .unwrap_or_else(empty)
+}
+
 /// Two pieces of text one after the other (styled, or runtime when either is).
 fn then_text(a: Value, b: Value) -> Value {
     if a.is_runtime() || b.is_runtime() {
-        return Value::Runtime(Rc::new(Residual::Binary(
-            BinOp::Add,
-            Box::new(a.residual()),
-            Box::new(b.residual()),
-        )));
+        return Value::Runtime(Rc::new(joined_text(vec![a.residual(), b.residual()])));
     }
     let mut out = a.rich().unwrap_or_default();
     crate::syntax::rich::push(&mut out, b.rich().unwrap_or_default());
