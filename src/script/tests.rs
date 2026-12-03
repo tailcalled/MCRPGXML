@@ -1306,6 +1306,25 @@ fn build_helpers_returning_blocks_are_not_compiled_alone() {
     );
 }
 
+/// A function that takes a value the game has no form for (a duration, a block, a list) is for
+/// markup and `build`: it isn't compiled, and doesn't warn, by itself.
+#[test]
+fn helpers_taking_compile_time_values_are_not_compiled_alone() {
+    let c = build(&map(
+        "fn go() { }
+    fn tiers(d: duration, b: Block, ns: [int]) -> int {
+        return if d > 1m && ns.len() > 1 && b == \"stone\" { 2 } else { 1 };
+    }",
+        "<chest><bread count={tiers(90s, \"stone\", [1, 2])}/></chest>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    assert!(
+        c.pack
+            .functions()
+            .all(|(id, _)| !id.to_string().ends_with("/tiers"))
+    );
+}
+
 #[test]
 fn a_debug_build_adds_a_book_whose_lines_teleport_and_start_functions() {
     let src = r#"component lamp() -> Prop {
