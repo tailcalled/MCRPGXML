@@ -95,12 +95,12 @@ fn built_in_event_handlers_take_the_element_then_a_prefix_of_its_values() {
         <zombie on:hurt={a} on:death={b}/><zombie on:hurt={c} on:death={d}/>
         <zombie on:hurt={e}/><villager on:talk={f}/>
     </area></map>
-    fn a(z: Entity, by: Entity?, amount: real) { }
-    fn b(by: Entity?) { }
+    fn a(z: ref Entity, by: ref Entity?, amount: real) { }
+    fn b(by: ref Entity?) { }
     fn c() { }
-    fn d(z: Entity) { }
-    fn e(by: Entity?) { if by == none { } }
-    fn f(v: Entity) { }
+    fn d(z: ref Entity) { }
+    fn e(by: ref Entity?) { if by == none { } }
+    fn f(v: ref Entity) { }
 }"#,
     );
     one_error(
@@ -110,7 +110,7 @@ fn built_in_event_handlers_take_the_element_then_a_prefix_of_its_values() {
 }"#,
         &[
             "handler `b` doesn't fit `on:death` on `<zombie>`",
-            "then any of `death`'s values from the start, in order: (by: Entity?)",
+            "then any of `death`'s values from the start, in order: (by: ref Entity?)",
         ],
     );
     one_error(
@@ -353,7 +353,7 @@ component c() {
         &[
             "handler `light` doesn't fit `on:use` on `<lamp_column>`",
             "it is `light(a: int, b: int)`",
-            "no params, or one param that `<lamp_column>` (Prop (<lamp_column>)) fits",
+            "no params, or one param that `<lamp_column>` (ref Prop (<lamp_column>)) fits",
         ],
     );
 }
@@ -364,7 +364,7 @@ fn handler_taking_the_firing_element_is_fine() {
         r#"import "lib.rml";
 component c() {
     <area><lamp_column on:use={light}/><lamp_column on:use={plain}/></area>
-    fn light(lamp: Prop) { sound(lamp, "block.fire.ambient"); }
+    fn light(lamp: ref Prop) { sound(lamp, "block.fire.ambient"); }
     fn plain() { }
 }"#,
     );
@@ -1333,16 +1333,16 @@ fn a_policy_on_a_function_that_never_waits_is_a_warning() {
 
 // ===================== optional values =====================
 
-/// A map whose zombie's `hurt` handler is `fn hit(z: Entity, by: Entity?) { body }`, with a
-/// helper `fn hurt_it(e: Entity)` and `fn count(k: int) -> int`.
+/// A map whose zombie's `hurt` handler is `fn hit(z: ref Entity, by: ref Entity?) { body }`, with a
+/// helper `fn hurt_it(e: ref Entity)` and `fn count(k: int) -> int`.
 fn on_hurt(body: &str) -> String {
     format!(
         r#"component m() {{
     <map title="T"><area><zombie ref="zed" on:hurt={{hit}}/></area></map>
     state n: int = 0;
-    fn hurt_it(e: Entity) {{ }}
+    fn hurt_it(e: ref Entity) {{ }}
     fn count(k: int) -> int {{ return k; }}
-    fn hit(z: Entity, by: Entity?) {{ {body} }}
+    fn hit(z: ref Entity, by: ref Entity?) {{ {body} }}
 }}"#
     )
 }
@@ -1402,7 +1402,7 @@ fn passing_an_optional_lists_the_three_ways() {
     one_error(
         &on_hurt("hurt_it(by);"),
         &[
-            "expected `Entity`, found this value of type `Entity?`",
+            "expected `ref Entity`, found this value of type `ref Entity?`",
             "`by` may be none; there are three ways:",
             "`by?` makes the whole call run only when it is there",
             "`by ?? default` uses a fallback when it is none",
@@ -1506,11 +1506,11 @@ fn narrowing_stops_where_it_no_longer_holds() {
             "the else of `!= none`",
         ),
         (
-            "let t: Entity? = by; if t != none { t = none; t.wake(); }",
+            "let t: ref Entity? = by; if t != none { t = none; t.wake(); }",
             "assigned",
         ),
         (
-            "if by != none { let by: Entity? = zed; by.wake(); }",
+            "if by != none { let by: ref Entity? = zed; by.wake(); }",
             "a new binding",
         ),
     ] {
@@ -1758,13 +1758,13 @@ component prize(children: [Item] = []) {
     <record>{children}</record>
 }
 component job(children: [task | prize] = []) {
-    <record>{children}</record>
-    for t in children {
-        when t is task && t.ready { finish(); }
+    <record ref="parts">{children}</record>
+    for t in parts.children {
+        when t is ref task && t.ready { finish(); }
     }
     fn finish() {
-        for t in children {
-            if t is task { if t.active { } }
+        for t in parts.children {
+            if t is ref task { if t.active { } }
         }
     }
 }
@@ -1778,7 +1778,7 @@ fn is_narrows_a_union_of_record_types() {
     // Without the test, `ready` isn't a member of every alternative.
     one_error(
         &format!(
-            "{STEPS}component z(children: [task | prize] = []) {{ <record>{{children}}</record> fn f() {{ for t in children {{ if t.ready {{ }} }} }} }}"
+            "{STEPS}component z(children: [task | prize] = []) {{ <record ref=\"parts\">{{children}}</record> fn f() {{ for t in parts.children {{ if t.ready {{ }} }} }} }}"
         ),
         &["has no member `ready`"],
     );
@@ -2025,7 +2025,7 @@ fn static_goes_on_functions_handlers_whens_state_and_lets_only() {
         "{errs:?}"
     );
     one_error(
-        r#"component m(children: [Element]) { <map title="m"/> static for x in children { when true { } } }"#,
+        r#"component m(children: [ref Element]) { <map title="m"/> static for x in children { when true { } } }"#,
         &[
             "there is no `static for`",
             "usually `children`",
@@ -2583,72 +2583,4 @@ fn palette_defaults_live_only_in_the_prelude() {
         "palette defaults copied out of the prelude (use `check::prelude_text_default`):\n{}",
         copies.join("\n")
     );
-}
-
-// ===================== compile-time reads of elements =====================
-
-const READS: &str = r#"
-component lamppost(h: int = 3) -> Prop { <bell/> }
-component row(children: [Prop] = []) {
-    <area>
-        {% for x in children %}
-            {% if x is lamppost && x.h > 1 %}<group>{x}</group>{% endif %}
-            {% if x.tag == "barrel" %}<chest/>{% endif %}
-        {% endfor %}
-    </area>
-}
-"#;
-
-/// `x is lamppost` names a component (not only a record type), narrows `x` in a markup
-/// `{% if %}`, and `x.h` is the param, typed; `x.tag` is text. The param read through the
-/// element counts as a read of it.
-#[test]
-fn markup_reads_an_element_s_params_after_is() {
-    let c = no_errors(&format!(
-        "{READS}component m() {{ <map title=\"m\"><row><lamppost h={{4}}/><barrel/></row></map> }}"
-    ));
-    let w = warnings(&c);
-    assert!(w.iter().all(|w| !w.contains("never reads it")), "{w:?}");
-    // The types are checked: `tag` is text, not an int.
-    one_error(
-        &format!(
-            "{READS}component z(children: [Prop] = []) {{ <area>{{% for x in children %}}<lamppost h={{x.tag}}/>{{% endfor %}}</area> }}"
-        ),
-        &["`text`", "`int`"],
-    );
-    // A component of another kind is never a `Prop`.
-    one_error(
-        &format!(
-            "{READS}component hall() {{ <room/> }}\ncomponent z(children: [Prop] = []) {{ <area>{{% for x in children %}}{{% if x is hall %}}<bell/>{{% endif %}}{{% endfor %}}</area> }}"
-        ),
-        &["so it is never a"],
-    );
-}
-
-/// Another element's params and tag are known when the map is compiled: reading them in
-/// code that runs in the game is an error saying where they can be read.
-#[test]
-fn an_element_s_params_and_tag_are_not_runtime_reads() {
-    one_error(
-        &format!(
-            "{READS}component z(children: [Prop] = []) {{ <record>{{children}}</record>\n    fn f() {{ }}\n    on join {{ for x in children {{ if x is lamppost && x.h > 1 {{ f(); }} }} }}\n}}"
-        ),
-        &[
-            "`.h` reads a param of `<lamppost>`, which is only known when the map is compiled, but a handler runs in the game",
-            "read it in markup, a `build`",
-        ],
-    );
-    one_error(
-        &format!(
-            "{READS}component z(children: [Prop] = []) {{ <record>{{children}}</record>\n    for x in children {{ when x.tag == \"barrel\" {{ }} }}\n}}"
-        ),
-        &[
-            "`.tag` reads an element's tag",
-            "a `when` block runs in the game",
-        ],
-    );
-    // In a build, it is fine.
-    no_errors(&format!(
-        "{READS}component z(children: [Prop] = []) -> Prop {{ <group>{{children}}</group>\n    fn build(box: Box) {{ for x in children {{ if x is lamppost {{ box.set(0, x.h, 0, \"stone\"); }} }} }}\n}}"
-    ));
 }

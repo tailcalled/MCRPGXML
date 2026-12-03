@@ -12,7 +12,7 @@
 //! doesn't run a block again), then every check runs once: a value that holds on the first
 //! load counts as turning true.
 //!
-//! A `when` inside a `for` member (`for s in children { when s.ready { ... } }`) is one
+//! A `when` inside a `for` member (`for s in parts.children { when s.ready { ... } }`) is one
 //! block per element of the list (known when the map is compiled): `when-2.e1.check`,
 //! `when-2.e2.check`..., each a unit with the element bound to the loop variable.
 //!
@@ -161,12 +161,18 @@ impl<'a> Compiler<'a> {
                     }
                     continue;
                 };
-                // `for s in children { when ... }`: one block per element.
-                let Some(elems) = self.elements_of(&inst, file, &fw.iter) else {
+                // `for s in parts.children { when ... }`: one block per element.
+                let lx0 = super::lower::Lx {
+                    inst: &inst,
+                    file,
+                    scope: &[],
+                    unit: None,
+                };
+                let Some(elems) = self.elements_of(&lx0, &fw.iter) else {
                     self.warn(
                         fw.iter.span,
                         "a `for` member over this list isn't supported at runtime yet".into(),
-                        Some("its `when` blocks never run in the compiled map (a list param of elements or `T.all` works)".into()),
+                        Some("its `when` blocks never run in the compiled map (an element's `children` or `T.all` works)".into()),
                     );
                     continue;
                 };
@@ -202,7 +208,7 @@ impl<'a> Compiler<'a> {
         changes: Option<Option<i32>>,
     ) {
         let cond = match cond {
-            // Never true (`s is step && ...` for an element that isn't a step): no block.
+            // Never true (`s is ref step && ...` for an element that isn't a step): no block.
             Ok(c) if c.as_const() == Some(0) && changes.is_none() => return,
             // A `changes` value known when compiled never changes.
             Ok(c) if c.as_const().is_some() && changes.is_some() => return,

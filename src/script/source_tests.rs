@@ -405,7 +405,7 @@ fn a_players_room_is_a_score_kept_by_the_region_poll() {
         if player.room == hall { here = 1; } else if player.room == den { here = 2; } else { here = 0; }
         if player.room == none { nowhere += 1; }
     }
-    fn hurt(by: Entity?) { if by.room == hall { hit_inside += 1; } }",
+    fn hurt(by: ref Entity?) { if by.room == hall { hit_inside += 1; } }",
         "<building><floor><room ref=\"hall\"><lever on:use={where}/></room><room ref=\"den\"/></floor></building>
          <zombie ref=\"boss\" name=\"Boss\" ai={false} on:hurt={hurt}/>",
         "",

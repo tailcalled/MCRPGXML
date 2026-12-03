@@ -751,36 +751,22 @@ impl<'a> Compiler<'a> {
     }
 
     /// The elements a list known at compile time holds, for a loop over it in runtime code
-    /// (unrolled): every record of a type (`quest.all`), or the elements of a list param of
-    /// the instance (`children`), as its markup placed them. `None` for any other list.
-    pub fn elements_of(&self, inst: &Path, file: FileId, iter: &ast::Expr) -> Option<Vec<Path>> {
-        match self.ck.table(file).names.get(&iter.id)? {
+    /// (unrolled): every record of a type (`quest.all`), or the elements placed in an element
+    /// (`steps.children`: its direct children, without text and what sits under a reactive
+    /// `{% if %}`). `None` for any other list.
+    pub fn elements_of(&self, lx: &lower::Lx<'_>, iter: &ast::Expr) -> Option<Vec<Path>> {
+        match self.ck.table(lx.file).names.get(&iter.id)? {
             crate::check::NameRef::RecordsAll(c) => Some(self.records_of(*c)),
-            crate::check::NameRef::Param(c, p) => {
-                let ty = &self.ck.env.comp(*c).param(p)?.ty;
-                let elems = matches!(ty, Ty::List(t) if t.alternatives().iter().all(|a| matches!(a, Ty::Elem(_))));
-                elems.then(|| self.param_elements(inst, p))
+            crate::check::NameRef::Native(n) if n == "Element.children" => {
+                let ast::ExprKind::Member(base, _) = &iter.kind else {
+                    return None;
+                };
+                let p = self.elem_of(lx, base).ok()?;
+                let n = self.tree.node(&p)?;
+                Some(n.placed_children().map(|c| c.path.clone()).collect())
             }
             _ => None,
         }
-    }
-
-    /// The elements of the markup param `param` of the instance at `inst`, where its markup
-    /// placed them (`{children}`), in tree order.
-    pub fn param_elements(&self, inst: &Path, param: &str) -> Vec<Path> {
-        let Some(n) = self.tree.node(inst) else {
-            return Vec::new();
-        };
-        n.walk()
-            .into_iter()
-            .filter(|c| {
-                c.placed_from
-                    .as_ref()
-                    .is_some_and(|(i, p)| i == inst && p == param)
-                    && !matches!(c.kind, Kind::Text(_) | Kind::Switch | Kind::Case { .. })
-            })
-            .map(|c| c.path.clone())
-            .collect()
     }
 
     /// Every record (an instance of a component rooted in `<record>`) with its type, in

@@ -270,7 +270,7 @@ native vanilla entity(name: text? = none, max_health: int? = none,
 // ===================== Script built-ins =====================
 native let party: Party;
 native let player: Player;
-native let here: Element;
+native let here: ref Element;
 native let camera: Camera;
 native let sim: Sim;
 
@@ -296,14 +296,14 @@ native fn cos(degrees: real) -> real;
 // An offset in blocks (x east, y up, z south), known when the map is compiled:
 // `particles(lamp, "glow", offset: vec(0.0, 2.0, 0.0))`.
 native fn vec(x: real, y: real, z: real) -> Vec;
-native fn sound(at: Element, id: Sound, volume: real = 1.0, pitch: real = 1.0);
+native fn sound(at: ref Element, id: Sound, volume: real = 1.0, pitch: real = 1.0);
 // `count` particles round `at`, `spread` blocks each way; or a horizontal `ring` or filled
 // `disc` of that radius; `wave` grows the ring or disc from nothing to full size over its time
 // (it plays on: the call doesn't wait); `offset` moves the spot. docs/SCRIPT.md, "Particles".
-native fn particles(at: Element, id: Particle, count: int = 1, spread: real = 0.0, ring: real? = none, disc: real? = none, wave: duration? = none, offset: Vec? = none);
+native fn particles(at: ref Element, id: Particle, count: int = 1, spread: real = 0.0, ring: real? = none, disc: real? = none, wave: duration? = none, offset: Vec? = none);
 native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
                  hidden: bool = false) -> Effect;
-native fn spawn_near(at: Element, what: Entity);
+native fn spawn_near(at: ref Element, what: Entity);
 native fn command(line: text);
 native fn assert(cond: bool);
 // A library's own compile-time checks (docs/EXPANSION.md, "Errors from library code"): an
@@ -318,18 +318,18 @@ native fn Party.say(line: text);
 native fn Party.title(title: text, subtitle: text = "");
 native fn Party.fade_out(over: duration);
 native fn Party.fade_in(over: duration);
-native fn Party.checkpoint(at: Element);
+native fn Party.checkpoint(at: ref Element);
 native fn Party.has(item: ItemType) -> bool;
 native fn Party.count(item: ItemType) -> int;
 native fn Party.take(item: ItemType, count: int = 1) -> bool;   // all or nothing: whether it took them
 // An item type (`lamp_oil`) or an item element built at compile time (`<journal_page n={3}/>`);
 // `count` copies of it. To everyone online.
-native fn Party.give(item: ItemType | Item, count: int = 1);
-native fn Party.any(near: Element, within: int, holding: ItemType? = none) -> bool;
-native fn Party.near(at: Element, within: int) -> Party;
+native fn Party.give(item: ItemType | Item | ref Item, count: int = 1);
+native fn Party.any(near: ref Element, within: int, holding: ItemType? = none) -> bool;
+native fn Party.near(at: ref Element, within: int) -> Party;
 // The players inside an element's box (a room, a floor, an area): `party.inside(hall).size() > 0`
 // is "a player is in the hall". A reactive value reading it follows players entering and leaving.
-native fn Party.inside(place: Element) -> Party;
+native fn Party.inside(place: ref Element) -> Party;
 native fn Party.effect(id: EffectType, level: int = 0, duration: duration? = none);
 native fn Party.size() -> int;   // how many players: everyone online, or those `near`
 // One online player, chosen when it is used (a `let` of it chooses once).
@@ -341,10 +341,10 @@ native fn Player.has(item: ItemType) -> bool;
 native fn Player.holds(item: ItemType) -> bool;   // in either hand
 native fn Player.count(item: ItemType) -> int;
 native fn Player.take(item: ItemType, count: int = 1) -> bool;  // all or nothing
-native fn Player.give(item: ItemType | Item, count: int = 1);
+native fn Player.give(item: ItemType | Item | ref Item, count: int = 1);
 
-native fn Camera.fly(from: Element, to: Element, over: duration);
-native fn Camera.look_at(at: Element);
+native fn Camera.fly(from: ref Element, to: ref Element, over: duration);
+native fn Camera.look_at(at: ref Element);
 
 // `facing` turns the block ("north"... "up", "down", or "x"/"y"/"z" for logs):
 // `box.set(0, 0, 0, stairs(palette.floor), facing: "west")`. `waterlogged` fills a block that
@@ -402,14 +402,16 @@ native fn Mark.beside(name: text, within: int = 1) -> bool;
 native let Size.w: int;
 native let Size.d: int;
 
-// What an element is, by name: a component's name, a vanilla id (`lantern`), a native
-// element's (`room`). Known when the map is compiled (markup, `build`), not in runtime code;
-// `x is T` tests a type (docs/EXPANSION.md, "Compile-time reads of elements").
-native let Element.tag: text;
+// The elements placed in an element in the world, in order (plain tree navigation): what
+// `<group ref="items">{children}</group>` holds is `items.children`. A component's own
+// child in the world is its root, so a component reaches what it places through a ref on
+// its root (`<record ref="steps">{children}</record>`, then `steps.children`). Text and what
+// sits under a reactive `{% if %}` aren't among them.
+native let Element.children: [ref Element];
 
-native fn Entity.walk_to(to: Element);
-native fn Entity.teleport_to(to: Element);
-native fn Entity.look_at(at: Element);
+native fn Entity.walk_to(to: ref Element);
+native fn Entity.teleport_to(to: ref Element);
+native fn Entity.look_at(at: ref Element);
 native fn Entity.swing();
 native fn Entity.wake();
 native fn Entity.show_name(name: text);
@@ -417,17 +419,17 @@ native fn Entity.effect(id: EffectType, level: int = 0, duration: duration? = no
 native fn Entity.set_max_health(health: int);   // and heals it to full (1..1024)
 native let Entity.health: int;
 native let Entity.alive: bool;
-native let Entity.room: Room;
+native let Entity.room: ref Room;
 // The room a player is in now (none outside every room): kept by the region poll, so
 // `player.room == hall` and `by.room == hall` (an attacking player) are score checks.
-native let Player.room: Room?;
+native let Player.room: ref Room?;
 
 native fn Prop.lock();
 native fn Prop.unlock();
 
 native fn Room.lock_doors();
 native fn Room.unlock_doors();
-native fn Room.random_edge() -> Element;
+native fn Room.random_edge() -> ref Element;
 native fn Floor.lock_doors();
 native fn Floor.unlock_doors();
 native fn Building.lock_doors();
@@ -438,15 +440,15 @@ native fn List.len() -> int;
 native fn Sim.join() -> SimPlayer;
 native fn Sim.run(time: duration);
 native fn Sim.skip_cutscene();
-native fn Sim.emitted(source: Element, event: Event) -> bool;
-native fn Sim.exists(what: Element) -> bool;
-native fn Sim.entities(name: text? = none) -> [Entity];
+native fn Sim.emitted(source: ref Element, event: Event) -> bool;
+native fn Sim.exists(what: ref Element) -> bool;
+native fn Sim.entities(name: text? = none) -> [ref Entity];
 
-native fn SimPlayer.talk(to: Element);
-native fn SimPlayer.use(what: Element);
+native fn SimPlayer.talk(to: ref Element);
+native fn SimPlayer.use(what: ref Element);
 native fn SimPlayer.give(item: Item);
 native fn SimPlayer.answer(option: text);
-native fn SimPlayer.take_all(from: Element);
+native fn SimPlayer.take_all(from: ref Element);
 native fn SimPlayer.has(item: ItemType) -> bool;
 native fn SimPlayer.count(item: ItemType) -> int;
 native fn SimPlayer.saw_actionbar(line: text) -> bool;

@@ -99,7 +99,7 @@ fn progress(c: &Compiled, s: &Sim, step: Option<usize>, flag: &str) -> Option<i3
         .collect();
     let name = match step {
         Some(i) => format!("#{}.{flag}", steps[i]),
-        // The quest holds the steps in its record: `<quest>/record/<step>`.
+        // The quest holds the steps in its record (`ref="parts"`): `<quest>/parts/<step>`.
         None => {
             let record = steps[0].rsplit_once('/').unwrap().0;
             format!("#{}.{flag}", record.rsplit_once('/').unwrap().0)
@@ -792,19 +792,19 @@ fn runtime_probe_runs_like_the_smoke_test_expects() {
     assert_eq!(state(&s, "#runtime_probe.asked"), Some(1));
     assert_eq!(state(&s, "#runtime_probe.chose"), Some(0));
     assert_eq!(
-        state(&s, "#runtime_probe/map/errand/record/one.completed"),
+        state(&s, "#runtime_probe/map/errand/parts/one.completed"),
         Some(0)
     );
     assert_eq!(
-        state(&s, "#runtime_probe/map/errand/record/two.completed"),
+        state(&s, "#runtime_probe/map/errand/parts/two.completed"),
         Some(0)
     );
     assert_eq!(
-        state(&s, "#runtime_probe/map/chores/record/a.completed"),
+        state(&s, "#runtime_probe/map/chores/parts/a.completed"),
         Some(1)
     );
     assert_eq!(
-        state(&s, "#runtime_probe/map/chores/record/b.completed"),
+        state(&s, "#runtime_probe/map/chores/parts/b.completed"),
         Some(0)
     );
     // What runs after an inventory change (the polled checks, thrown bound items going back)

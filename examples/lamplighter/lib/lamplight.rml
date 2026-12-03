@@ -179,7 +179,7 @@ component wayshrine(lit: bool = false) {
     state burning: bool = lit;   // runtime state, one per shrine, shared by all players
 
     // A handler may take the element that fired the event as its first parameter.
-    fn try_light(lamp: Prop) {
+    fn try_light(lamp: ref Prop) {
         if burning {
             player.actionbar("The flame burns steady.");
             return;
@@ -244,17 +244,17 @@ component shade_body(
     </zombie>
 
     // For an entity in a spawner, handlers run once per spawned entity.
-    fn puff(shade: Entity) {
+    fn puff(shade: ref Entity) {
         particles(shade, "large_smoke", count: 10);
     }
 
-    fn dissolve(shade: Entity) {
+    fn dissolve(shade: ref Entity) {
         particles(shade, "soul", count: 12);
         sound(shade, "entity.allay.death", pitch: 0.5);
     }
 
     // Through the Fen-Glass Lens, a shade shows who it used to be.
-    fn reveal(shade: Entity) {
+    fn reveal(shade: ref Entity) {
         if party.any(near: shade, within: 10, holding: fen_glass) {
             shade.show_name(true_name);
         } else {

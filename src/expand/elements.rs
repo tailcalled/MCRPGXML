@@ -1,25 +1,27 @@
-//! Compile-time reads of elements (docs/EXPANSION.md, "Compile-time reads of elements").
+//! Elements in compile-time code (docs/EXPANSION.md, "Blueprints and instances at compile
+//! time"; docs/proposals/blueprints-and-refs.md).
 //!
-//! - **Iterating markup** (`{% for x in children %}`, `for x in children` in a function):
-//!   [`Expander::elements`] decides the templating in the markup (`{% if %}`, `{% for %}`,
-//!   `{% pick %}`, `{value}`) in its writer's scope, without expanding any element, and gives
-//!   one blueprint per element, captured with the loop variables it saw. Draws in that
-//!   templating are taken then, through the map's bags; text is skipped (an element list
-//!   holds none: the checker rejects text where elements are expected).
-//! - **Reading one element** (`x.tag`, `x.param`, `x is T`): an [`ElemView`]. For a child a
-//!   `build` iterates it is the placed instance (`crate::expand::interp`); for a blueprint, its
-//!   *prototype*: the element expanded shallowly (its attributes, a component's params with
-//!   defaults, nothing below it) against a snapshot of the bags that is restored afterwards,
-//!   so reading draws nothing. A random param shows the draw placing it now would make; the
-//!   copy placed later draws again (each placed copy keeps its own draws). Defaults that read
-//!   properties see the reading component's properties (as if placed directly in it).
+//! - **Iterating markup** (`{% for x in children %}`, `for x in children` in a function called
+//!   from markup): [`Expander::elements`] decides the templating in the markup (`{% if %}`,
+//!   `{% for %}`, `{% pick %}`, `{value}`) in its writer's scope, without expanding any
+//!   element, and gives one blueprint per element, captured with the loop variables it saw.
+//!   Draws in that templating are taken then, through the map's bags; text is skipped (an
+//!   element list holds none: the checker rejects text where elements are expected).
+//! - **`x is T` on a blueprint** is static: the one element the blueprint is, as written (its
+//!   tag resolved to a component, a native element or a vanilla id by the checker), with no
+//!   expansion and no draws. A blueprint has nothing else to read.
+//! - **A build's placed children**: a running `build` reaches the instances placed in its own
+//!   markup through its refs (`<group ref="items">{children}</group>`, then
+//!   `for c in items.children`), each a [`Value::Element`] that `c is ref T` tests and whose
+//!   `.children` go further down ([`BuildTree`]).
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use super::eval::{Cx, Piece, Thunk, Val};
-use super::markup::{Expander, Siblings};
-use super::value::{ElemView, Residual, Value};
-use super::{Kind, Path, Role};
+use super::markup::Expander;
+use super::value::{ElemView, Residual, Target, Value};
+use super::{Instance, Kind, Path};
 use crate::check::types::{KindId, Ty};
 use crate::syntax::ast::{self, Expr, Node};
 use crate::syntax::diag::Diagnostic;
@@ -27,6 +29,48 @@ use crate::syntax::source::Span;
 
 /// Most blueprints one markup value may unfold into.
 const MAX_ELEMENTS: usize = 100_000;
+
+/// The instances of a running `build`'s component (its node and everything below it), for
+/// `x.children` through its refs and ids.
+#[derive(Debug, Default)]
+pub struct BuildTree {
+    /// Each node's placed children ([`Instance::placed_children`]).
+    children: BTreeMap<Path, Vec<Rc<ElemView>>>,
+    /// `(owner path, ref name)` -> the element.
+    refs: BTreeMap<(String, String), Rc<ElemView>>,
+    /// `#id` -> the element, for ids inside the component.
+    ids: BTreeMap<String, Rc<ElemView>>,
+}
+
+impl BuildTree {
+    pub fn of(inst: &Instance) -> BuildTree {
+        let mut t = BuildTree::default();
+        let nodes = inst.walk();
+        // Nothing to start from: most builds.
+        if !nodes.iter().any(|n| n.ref_name.is_some() || n.id.is_some()) {
+            return t;
+        }
+        for n in nodes {
+            let view = |n: &Instance| {
+                Rc::new(ElemView {
+                    path: n.path.clone(),
+                    kind: n.kind.clone(),
+                })
+            };
+            if let Some(r) = &n.ref_name {
+                t.refs
+                    .entry((n.owner.to_string(), r.clone()))
+                    .or_insert_with(|| view(n));
+            }
+            if let Some(i) = &n.id {
+                t.ids.entry(i.clone()).or_insert_with(|| view(n));
+            }
+            t.children
+                .insert(n.path.clone(), n.placed_children().map(view).collect());
+        }
+        t
+    }
+}
 
 impl<'a> Expander<'a> {
     /// The elements markup holds, one blueprint each, its templating decided now (see the
@@ -130,137 +174,8 @@ impl<'a> Expander<'a> {
         }
     }
 
-    /// The one element a value is, for reading it: a child a build iterates, or a blueprint's
-    /// prototype (see the module docs). `Ok(None)`: not an element known now (a runtime
-    /// element, a placeholder). `Err`: reported (markup holding no element or several).
-    fn view_of(
-        &mut self,
-        cx: &Cx<'_, 'a>,
-        v: &Val<'a>,
-        x: &'a Expr,
-        m: &str,
-    ) -> Result<Option<Rc<ElemView>>, ()> {
-        if let Val::V(Value::Element(e)) = v {
-            return Ok(Some(e.clone()));
-        }
-        let b = match v {
-            Val::V(Value::Markup(b)) => *b,
-            _ => match self.markup_of(v) {
-                Some(ts) => self.keep(&ts),
-                None => return Ok(None),
-            },
-        };
-        if let Some(p) = self.protos.get(&b.id.0) {
-            return Ok(Some(p.clone()));
-        }
-        let Some(ts) = self.markup_of(&Val::V(Value::Markup(b))) else {
-            return Ok(None);
-        };
-        // Nothing reading the prototype leaves a trace: draws, picks, errors, the node count.
-        let bags = self.bags.clone();
-        let picks = self.take_picks();
-        let diags = self.diags.len();
-        let count = self.count;
-        let shallow = std::mem::replace(&mut self.shallow, true);
-        let els = self.elements(&ts);
-        let inst = match els.as_slice() {
-            [t] => match t.pieces.first().copied() {
-                Some(Piece::Elem(e) | Piece::Node(Node::Element(e))) => self.element(
-                    e,
-                    &t.env,
-                    &Path(vec!["proto".into()]),
-                    cx.props,
-                    &mut Siblings::default(),
-                ),
-                _ => None,
-            },
-            _ => None,
-        };
-        self.shallow = shallow;
-        self.count = count;
-        self.diags.truncate(diags);
-        self.picks = picks;
-        self.bags = bags;
-        let Some(inst) = inst else {
-            let n = els.len();
-            let shown = self.src(x.span);
-            let what = if m == "is" {
-                "`x is T`".to_string()
-            } else {
-                format!("`.{m}`")
-            };
-            self.diags.push(
-                Diagnostic::error(
-                    x.span,
-                    format!(
-                        "`{shown}` holds {} here; {what} reads one element",
-                        match n {
-                            0 => "no element".to_string(),
-                            1 => "an element it can't read".to_string(),
-                            n => format!("{n} elements"),
-                        }
-                    ),
-                )
-                .note(format!("loop over them: `{{% for x in {shown} %}}`")),
-            );
-            return Err(());
-        };
-        let view = Rc::new(ElemView {
-            path: inst.path.clone(),
-            kind: inst.kind.clone(),
-            params: inst
-                .attrs
-                .iter()
-                .filter(|a| a.role == Role::Param)
-                .map(|a| (a.name.clone(), a.value.clone()))
-                .collect(),
-        });
-        self.protos.insert(b.id.0, view.clone());
-        Ok(Some(view))
-    }
-
-    /// `x.param` (`name`) or `x.tag` (`None`) when the map is compiled.
-    pub(super) fn elem_read(
-        &mut self,
-        cx: &Cx<'_, 'a>,
-        e: &'a Expr,
-        base: &'a Expr,
-        param: Option<(crate::check::types::CompId, &str)>,
-    ) -> Val<'a> {
-        let m = match param {
-            Some((_, n)) => n,
-            None => "tag",
-        };
-        let bv = self.eval(cx, base);
-        let view = match self.view_of(cx, &bv, base, m) {
-            Ok(Some(v)) => v,
-            Err(()) => return Val::V(Value::Unknown(self.src(e.span).to_string())),
-            Ok(None) => return self.not_known_element(e.span, base, &bv, m),
-        };
-        let v = match param {
-            None => Value::Text(view.tag()),
-            Some((c, n)) => match view.param(n) {
-                Some(v) => v.clone(),
-                // `children` left at its default isn't listed on a placed instance.
-                None => match self.ck.env.comp(c).param(n).map(|p| &p.ty) {
-                    Some(Ty::List(_)) => Value::List(Vec::new()),
-                    _ => Value::Unknown(self.src(e.span).to_string()),
-                },
-            },
-        };
-        if self.in_build && v.is_runtime() {
-            let shown = self.src(e.span);
-            self.diags.push(
-                Diagnostic::error(e.span, format!("`{shown}` depends on runtime state, which a `build` can't follow for another element"))
-                    .note("a build is drawn when the map is compiled, in each state of its own params and properties only")
-                    .note("read it at runtime (a handler, a `when` block) and change the blocks with `box.set`"),
-            );
-            return Val::V(Value::Unknown(shown.to_string()));
-        }
-        Val::V(v)
-    }
-
-    /// `x is T` when the map is compiled: for an element value or a child a build iterates.
+    /// `x is T` (a blueprint, tested by its tag) or `x is ref T` (an element a build reaches)
+    /// when the map is compiled.
     pub(super) fn is_test(
         &mut self,
         cx: &Cx<'_, 'a>,
@@ -268,21 +183,93 @@ impl<'a> Expander<'a> {
         x: &'a Expr,
         t: &ast::Type,
     ) -> Val<'a> {
+        let ty = self.ck.table(t.span.file).types.get(&t.id).cloned();
         let xv = self.eval(cx, x);
-        match self.view_of(cx, &xv, x, "is") {
-            Ok(Some(v)) => {
-                let ty = self.ck.table(t.span.file).types.get(&t.id).cloned();
-                Val::V(Value::Bool(self.kind_is(&v.kind, ty.as_ref())))
+        if let Val::V(Value::Element(v)) = &xv {
+            return Val::V(Value::Bool(self.kind_is(&v.kind, ty.as_ref())));
+        }
+        if matches!(t.kind, ast::TypeKind::Ref(_)) {
+            return self.not_known_element(e.span, x, &xv);
+        }
+        let Some(ts) = self.markup_of(&xv) else {
+            return self.not_known_element(e.span, x, &xv);
+        };
+        match self.written_element(&ts) {
+            Some(el) => Val::V(Value::Bool(self.written_is(el, ty.as_ref()))),
+            None => {
+                let n: usize = ts.iter().map(|t| t.pieces.len()).sum();
+                let shown = self.src(x.span);
+                self.diags.push(
+                    Diagnostic::error(
+                        x.span,
+                        format!(
+                            "`{shown}` holds {} here; `x is T` tests one element",
+                            match n {
+                                0 => "no element".to_string(),
+                                1 => "markup that isn't one element as written".to_string(),
+                                n => format!("{n} pieces of markup"),
+                            }
+                        ),
+                    )
+                    .note(format!("loop over them: `{{% for x in {shown} %}}`")),
+                );
+                Val::V(Value::Unknown(self.src(e.span).to_string()))
             }
-            Err(()) => Val::V(Value::Unknown(self.src(e.span).to_string())),
-            Ok(None) => self.not_known_element(e.span, x, &xv, "is"),
         }
     }
 
-    /// `x.m` (`m` "is": `x is T`) on a value that is no element known now. In a compile-time
-    /// function (`call_depth > 0`) a runtime element makes the call run at runtime instead
-    /// (a runtime value, silently); elsewhere it is an error.
-    fn not_known_element(&mut self, span: Span, x: &'a Expr, xv: &Val<'a>, m: &str) -> Val<'a> {
+    /// The one element markup is, as written: `None` unless it is exactly one element.
+    fn written_element(&self, ts: &[Rc<Thunk<'a>>]) -> Option<&'a ast::Element> {
+        let mut pieces = ts.iter().flat_map(|t| t.pieces.iter());
+        let one = pieces.next()?;
+        if pieces.next().is_some() {
+            return None;
+        }
+        match *one {
+            Piece::Elem(e) | Piece::Node(Node::Element(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Whether the element `el`, as written, is a `t`: its component, or its kind (or a
+    /// subkind; every alternative of a group-rooted component's). A placeholder is only an
+    /// `Element`.
+    fn written_is(&self, el: &ast::Element, t: Option<&Ty>) -> bool {
+        let env = &self.ck.env;
+        let Some(info) = self.ck.table(el.name.span.file).elements.get(&el.id) else {
+            return false;
+        };
+        let Some(t) = t else {
+            return false;
+        };
+        if info.ty.is_lenient() {
+            let comp = match info.target {
+                crate::check::TagTarget::Component(c) => Some(c),
+                _ => None,
+            };
+            return t.alternatives().iter().any(|a| match a {
+                Ty::Elem(e) => match e.comp {
+                    Some(c) => Some(c) == comp,
+                    None => e.kind == KindId::ELEMENT,
+                },
+                _ => false,
+            });
+        }
+        let written = crate::check::types::with_refs(&info.ty, false);
+        let written = match written {
+            Ty::Elem(mut e) => {
+                e.el = None;
+                Ty::Elem(e)
+            }
+            other => other,
+        };
+        env.fits(&written, &crate::check::types::with_refs(t, false))
+    }
+
+    /// `x is T` on a value that is no element known now. In a compile-time function
+    /// (`call_depth > 0`) an element in the world makes the call run at runtime instead (a
+    /// runtime value, silently); elsewhere it is an error.
+    fn not_known_element(&mut self, span: Span, x: &'a Expr, xv: &Val<'a>) -> Val<'a> {
         let unknown = Val::V(Value::Unknown(self.src(span).to_string()));
         let v = match xv {
             Val::V(v @ (Value::Ref(_) | Value::Runtime(_))) => v,
@@ -291,27 +278,22 @@ impl<'a> Expander<'a> {
         if self.call_depth > 0 {
             return Val::V(Value::Runtime(Rc::new(Residual::Member(
                 Box::new(v.residual()),
-                m.to_string(),
+                "is".to_string(),
             ))));
         }
-        let what = if m == "is" {
-            "`x is T`".to_string()
-        } else {
-            format!("`.{m}`")
-        };
         let shown = self.src(x.span);
         self.diags.push(
             Diagnostic::error(
                 span,
-                format!("{what} is decided when the map is compiled, but `{shown}` is only known at runtime"),
+                format!("`x is ref T` here is decided when the map is compiled, but `{shown}` is only known at runtime"),
             )
-            .note("when compiled it reads an element value (`{% for x in children %}`) or a child a `build` loops over (`for c in children`)")
+            .note("when compiled, `x is ref T` tests an element a `build` reaches (`for c in items.children`)")
             .note("at runtime, use it in a handler, a function or a `when` value"),
         );
         unknown
     }
 
-    /// Whether an element of `kind` is a `t` (`x is T`): its component, or its kind.
+    /// Whether an element of `kind` is a `t` (`x is ref T`): its component, or its kind.
     fn kind_is(&self, kind: &Kind, t: Option<&Ty>) -> bool {
         let env = &self.ck.env;
         match t {
@@ -331,9 +313,46 @@ impl<'a> Expander<'a> {
                     Kind::Native(n) => env.native_comp(n).map(|c| env.comp(c).kind.clone()),
                     _ => None,
                 };
-                matches!(k, Some(Ty::Elem(k)) if k.kind == et.kind)
+                matches!(k, Some(k) if !k.is_lenient() && env.fits(&k, &Ty::kind(et.kind)))
             }
             _ => false,
+        }
+    }
+
+    /// `x.children` in a running `build`: the instances placed in `x`, which is an element of
+    /// the build's component reached through a ref or an `#id` (or one of those elements'
+    /// children). Elsewhere `x.children` is known only in the game.
+    pub(super) fn placed_children(
+        &mut self,
+        cx: &Cx<'_, 'a>,
+        e: &'a Expr,
+        base: &'a Expr,
+    ) -> Val<'a> {
+        let bv = self.value(cx, base);
+        let tree = self.build_tree.clone().unwrap_or_default();
+        let found = match &bv {
+            Value::Element(v) => Some(v.clone()),
+            Value::Ref(Target::Ref { owner, name }) => {
+                tree.refs.get(&(owner.clone(), name.clone())).cloned()
+            }
+            Value::Ref(Target::Id(i)) => tree.ids.get(i).cloned(),
+            _ => None,
+        };
+        match found.and_then(|v| tree.children.get(&v.path)) {
+            Some(kids) => Val::V(Value::List(
+                kids.iter().map(|k| Value::Element(k.clone())).collect(),
+            )),
+            None => {
+                let shown = self.src(base.span);
+                self.diags.push(
+                    Diagnostic::error(
+                        e.span,
+                        format!("a `build` reaches the elements of its own component, but `{shown}` isn't one of them"),
+                    )
+                    .note("put a `ref` on an element in this component's markup (`<group ref=\"items\">{children}</group>`) and loop over `items.children`"),
+                );
+                Val::V(Value::Unknown(self.src(e.span).to_string()))
+            }
         }
     }
 }

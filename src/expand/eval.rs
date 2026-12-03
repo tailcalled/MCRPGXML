@@ -782,7 +782,6 @@ impl<'a> Expander<'a> {
             NameRef::Native(n) => runtime(Residual::Builtin(n.clone())),
             NameRef::Id(n) => Val::V(Value::Ref(Target::Id(n.clone()))),
             NameRef::Fn(_)
-            | NameRef::ElemParam(..)
             | NameRef::Enum(_)
             | NameRef::Alias(_)
             | NameRef::Inner(..)
@@ -824,9 +823,10 @@ impl<'a> Expander<'a> {
                 );
                 self.unknown(e.span)
             }
-            // Another element's param or tag, when the map is compiled.
-            Some(NameRef::ElemParam(c, name)) => self.elem_read(cx, e, base, Some((c, &name))),
-            Some(NameRef::Native(n)) if n == "Element.tag" => self.elem_read(cx, e, base, None),
+            // A build's own placed children (`for c in items.children`).
+            Some(NameRef::Native(n)) if n == "Element.children" && self.in_build => {
+                self.placed_children(cx, e, base)
+            }
             Some(NameRef::Inner(_, name)) => match self.value(cx, base) {
                 Value::Ref(t) => Val::V(Value::Ref(Target::Inner {
                     of: Box::new(t),
@@ -897,17 +897,17 @@ impl<'a> Expander<'a> {
                     v @ (Value::Ref(_) | Value::Runtime(_)) => {
                         runtime(Residual::Member(Box::new(v.residual()), m.name.clone()))
                     }
-                    // An element value, or a child a build loops over: its params and tag are
-                    // known now, its state and `let`s only in the game.
-                    Value::Markup(_) | Value::Element(_) => {
+                    // An element a build reaches: its state and `let`s are known only in
+                    // the game.
+                    Value::Element(_) => {
                         let shown = self.src(e.span);
                         self.diags.push(
                             crate::syntax::diag::Diagnostic::error(
                                 e.span,
                                 format!("`{shown}` is known only in the game, but this code runs when the map is compiled"),
                             )
-                            .note("when compiled, another element's params and `tag` can be read (`x.height`, `x.tag`), and `x is T` tested")
-                            .note("read its state and `let`s in runtime code (a handler, a `when` block)"),
+                            .note("when compiled, a `build` can test the elements it reaches (`c is ref T`) and go down to their `children`")
+                            .note("read their state and `let`s in runtime code (a handler, a `when` block)"),
                         );
                         self.unknown(e.span)
                     }

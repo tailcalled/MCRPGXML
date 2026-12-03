@@ -44,7 +44,7 @@ pub(super) struct Scope {
     frames: Vec<BTreeMap<String, Local>>,
     /// Names proven present here (narrowed by `if x != none` and the like), innermost last.
     narrow: Vec<BTreeSet<String>>,
-    /// Element names proven to be of a type here (`if s is step`), alongside `narrow`.
+    /// Element names proven to be of a type here (`if s is ref step`), alongside `narrow`.
     types: Vec<BTreeMap<String, Ty>>,
     /// Why `player` may be none here; `None` while it is the player who caused the event.
     pub player_none: Option<String>,
@@ -58,7 +58,7 @@ pub(super) struct Scope {
     /// placed with the element it is given to, so it may carry an `#id`.
     pub in_markup: bool,
     /// Code that runs in the game (a handler, a `when` block, a `let` member, a test), named
-    /// for errors: `x.param` and `x.tag` are known only when the map is compiled.
+    /// for errors: it works on elements in the world, not on markup to place.
     pub runtime: Option<&'static str>,
 }
 
@@ -106,7 +106,7 @@ impl Scope {
         self.push_narrow_typed(names, Vec::new());
     }
 
-    /// A region where `names` are present and each of `types` has its type (`s is step`).
+    /// A region where `names` are present and each of `types` has its type (`s is ref step`).
     pub(super) fn push_narrow_typed(&mut self, names: Vec<String>, types: Vec<(String, Ty)>) {
         self.narrow.push(names.into_iter().collect());
         self.types.push(types.into_iter().collect());
@@ -445,7 +445,12 @@ impl<'a> Checker<'a> {
                         Member::For(fw) => {
                             let mut isc = Scope::new(Some(c), file, false);
                             let it = self.synth(&mut isc, &fw.iter, None);
+                            let markup = match &it {
+                                Ty::List(t) => self.markup_loop(&fw.iter, t, "a `when` block"),
+                                _ => false,
+                            };
                             let elem = match &it {
+                                _ if markup => Ty::Error,
                                 Ty::List(t)
                                     if matches!(t.slot_elem(), Ty::Elem(_) | Ty::Union(_)) =>
                                 {
@@ -456,7 +461,7 @@ impl<'a> Checker<'a> {
                                     let shown = self.env.show(t);
                                     self.error(
                                         Diagnostic::error(fw.iter.span, format!("a `for` among a component's members runs over a list of elements, found `{shown}`"))
-                                            .note("the elements are known when the map is compiled: a list param (`children`) or every record of a type (`step.all`)"),
+                                            .note("the elements are known when the map is compiled: an element's placed children (`steps.children`) or every record of a type (`step.all`)"),
                                     );
                                     Ty::Error
                                 }
@@ -633,7 +638,14 @@ impl<'a> Checker<'a> {
             } => self.check_if(sc, branches, else_body.as_ref()),
             StmtKind::For { var, iter, body } => {
                 let it = self.check_expr(sc, iter, None);
+                let in_build = sc.body == Some(super::Body::Fn("build".into()));
+                let ctx = sc.runtime.or(in_build.then_some("a `build`"));
+                let markup = match (&it, ctx) {
+                    (Ty::List(t), Some(ctx)) => self.markup_loop(iter, t, ctx),
+                    _ => false,
+                };
                 let vt = match it {
+                    _ if markup => Ty::Error,
                     Ty::Range => Ty::Int,
                     Ty::List(t) => *t,
                     t if t.is_lenient() => Ty::Unknown,
@@ -794,7 +806,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_speaker(&mut self, t: &Ty, span: Span) {
-        let entity = self.env.kind_named("Entity");
+        let entity = with_refs(&self.env.kind_named("Entity"), true);
         if !self.env.fits(t, &entity) {
             let shown = self.env.show(t);
             self.error(
@@ -924,7 +936,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The source text of a span (for suggestions that quote the code).
-    fn text_of(&self, span: Span) -> String {
+    pub(super) fn text_of(&self, span: Span) -> String {
         let f = self.prog.sources.get(span.file);
         f.text
             .get(span.start as usize..span.end as usize)
@@ -977,6 +989,10 @@ impl<'a> Checker<'a> {
         if self.env.fits(found, expected) {
             return true;
         }
+        if let Some(d) = self.ref_mismatch(found, expected, span) {
+            self.error(d);
+            return false;
+        }
         let mut d = Diagnostic::error(
             span,
             format!(
@@ -1021,9 +1037,41 @@ impl<'a> Checker<'a> {
         false
     }
 
+    /// An element in the world where markup is expected, or the reverse: the error for it
+    /// (`None` if that isn't the mismatch).
+    pub(super) fn ref_mismatch(&self, found: &Ty, expected: &Ty, span: Span) -> Option<Diagnostic> {
+        let items = found.slot_elem();
+        let found_ref = refs_of(&items)?;
+        let flipped = with_refs(found, !found_ref);
+        if !is_element_type(&items) || !self.env.fits(&flipped, expected) {
+            return None;
+        }
+        let x = self.text_of(span);
+        let (fs, es) = (self.env.show(found), self.env.show(expected));
+        Some(if found_ref {
+            Diagnostic::error(
+                span,
+                format!("`{x}` is an element in the world (`{fs}`); only markup to place goes here (`{es}`)"),
+            )
+            .note("only markup can be placed or passed on as markup; an element in the world stays where it is")
+            .note(format!("a variable or param for an element in the world is declared `{}`", self.written_ref(expected)))
+        } else {
+            Diagnostic::error(
+                span,
+                format!("`{x}` is markup to place (`{fs}`), but an element in the world is expected here (`{es}`)"),
+            )
+            .note("name a placed element: a `ref`, an `#id`, `x.children`, `T.all`")
+        })
+    }
+
     /// `T` in `x is T` when it names a component that is no type of its own (not a record
     /// type): `x is lamppost`, `x is lib.lamppost`. Other types resolve as usual.
     fn component_type(&mut self, t: &ast::Type, file: FileId) -> Option<Ty> {
+        if let ast::TypeKind::Ref(inner) = &t.kind {
+            let ty = with_refs(&self.component_type(inner, file)?, true);
+            self.tab(file).types.insert(inner.id, ty.clone());
+            return Some(ty);
+        }
         let ast::TypeKind::Named(name) = &t.kind else {
             return None;
         };
@@ -1058,9 +1106,62 @@ impl<'a> Checker<'a> {
                 kind: e.kind,
                 comp: Some(c),
                 el: None,
+                is_ref: false,
             }),
             t => t.clone(),
         })
+    }
+
+    /// `for x in xs` in code that reads elements in the world (`ctx`: runtime code, a
+    /// `build`), where `xs` holds markup (`t`, its item type): an error saying how to reach
+    /// the elements it is placed as (docs/proposals/blueprints-and-refs.md).
+    /// Whether it reported one.
+    pub(super) fn markup_loop(&mut self, iter: &Expr, t: &Ty, ctx: &str) -> bool {
+        if !(is_element_type(t) && refs_of(t) == Some(false)) {
+            return false;
+        }
+        let shown = self.text_of(iter.span);
+        let ts = self.env.show(t);
+        self.error(
+            Diagnostic::error(
+                iter.span,
+                format!("`{shown}` is markup to place (`[{ts}]`), but {ctx} works on elements in the world"),
+            )
+            .note(format!("put a `ref` on the element it is placed into and loop over that element's children: `<group ref=\"items\">{{{shown}}}</group>`, then `for x in items.children`"))
+            .note("or put the `ref` on the component's root: `<record ref=\"steps\">{children}</record>`, then `steps.children`"),
+        );
+        true
+    }
+
+    /// How to write `t` (element types) as instances, for messages: `ref Prop`, `ref step`,
+    /// `ref Prop | ref Entity` (a component's elements are written by their kind).
+    pub(super) fn written_ref(&self, t: &Ty) -> String {
+        match t {
+            Ty::List(t) => return format!("[{}]", self.written_ref(t)),
+            Ty::Opt(t) => return format!("{}?", self.written_ref(t)),
+            _ => {}
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for a in t.alternatives() {
+            let x = match a {
+                Ty::Elem(e) => {
+                    let keep = e
+                        .comp
+                        .filter(|_| self.env.kinds[e.kind.0 as usize] == "Record");
+                    self.env.show(&Ty::Elem(ElemTy {
+                        kind: e.kind,
+                        comp: keep,
+                        el: None,
+                        is_ref: true,
+                    }))
+                }
+                t => self.env.show(t),
+            };
+            if !seen.contains(&x) {
+                seen.push(x);
+            }
+        }
+        seen.join(" | ")
     }
 
     /// `x is T`: `x` an element, `T` a record type or an element kind it may be. `e_id`: the
@@ -1085,7 +1186,7 @@ impl<'a> Checker<'a> {
                     t.span,
                     format!("`is` tests what an element is, but `{ts}` is not an element type"),
                 )
-                .note("write a record type (`s is step`) or an element kind (`x is Item`)"),
+                .note("write a component, a record type or an element kind: `s is ref step` for an element in the world, `x is Prop` for markup to place"),
             );
             return Ty::Error;
         }
@@ -1097,6 +1198,52 @@ impl<'a> Checker<'a> {
                 format!("`is` tests what an element is, but `{shown}` is a `{xs}`"),
             ));
             return Ty::Error;
+        }
+        // `x is T` tests markup (by its tag, when the map is compiled), `x is ref T` an
+        // element in the world; a value that may be either takes both.
+        let (xr, tr) = (refs_of(&xt), refs_of(&tt));
+        let ts = t.show();
+        match (xr, tr) {
+            (Some(true), Some(false)) => {
+                let xs = self.env.show(&xt);
+                self.error(
+                    Diagnostic::error(
+                        t.span,
+                        format!("`{shown}` is an element in the world (`{xs}`), so test it with `{shown} is ref {ts}`"),
+                    )
+                    .note("`x is T` tests markup to place (a blueprint), `x is ref T` an element in the world"),
+                );
+                return Ty::Error;
+            }
+            (Some(false), Some(true)) => {
+                let xs = self.env.show(&xt);
+                let plain = match &t.kind {
+                    ast::TypeKind::Ref(inner) => inner.show(),
+                    _ => ts.clone(),
+                };
+                self.error(
+                    Diagnostic::error(
+                        t.span,
+                        format!("`{shown}` is markup to place (`{xs}`), so test it with `{shown} is {plain}`"),
+                    )
+                    .note("`x is ref T` tests an element in the world; markup is tested by its tag, when the map is compiled"),
+                );
+                return Ty::Error;
+            }
+            (_, Some(false)) => {
+                if let Some(ctx) = sc.runtime {
+                    self.error(
+                        Diagnostic::error(
+                            x.span.to(t.span),
+                            format!("`{shown} is {ts}` tests markup, which is decided when the map is compiled, but {ctx} runs in the game"),
+                        )
+                        .note("test it in markup (`{% if x is T %}`) or a function called there")
+                        .note("in the game, test an element in the world: give it a `ref` and write `x is ref T`"),
+                    );
+                    return Ty::Error;
+                }
+            }
+            _ => {}
         }
         // Valid when the types overlap, either way round: a `Region` may be an `Area`, and
         // an `lamp` (a `Prop`) is always a `Prop`, which is worth saying.
@@ -1773,36 +1920,20 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `x.param` or `x.tag` (`what`): known when the map is compiled, so an error in code
-    /// that runs in the game.
-    fn compile_time_read(&mut self, sc: &Scope, m: &Ident, what: &str) {
-        let Some(ctx) = sc.runtime else {
-            return;
-        };
-        self.error(
-            Diagnostic::error(
-                m.span,
-                format!(
-                    "`.{}` reads {what}, which is only known when the map is compiled, but {ctx} runs in the game",
-                    m.name
-                ),
-            )
-            .note("read it in markup, a `build`, a param default or state's initial value, or a function they call")
-            .note("runtime code reads an element's `pub` members (`pub let`, `pub state`, `pub fn`)"),
-        );
-    }
-
     fn record(&mut self, file: FileId, node: Option<ast::NodeId>, r: NameRef) {
         if let Some(n) = node {
             self.tab(file).names.insert(n, r);
         }
     }
 
-    /// The type of an element reference (a ref's or an id's element).
-    /// The type of a value naming an element (a ref, an `#id`). A user component whose root
-    /// is a placeholder has no known kind, but it is still an element of that component, so
-    /// its `pub fn`s can be called through it (`beacon.light()`).
+    /// The type of a value naming an element (a ref, an `#id`): an instance (`ref T`). A user
+    /// component whose root is a placeholder has no known kind, but it is still an element of
+    /// that component, so its `pub fn`s can be called through it (`beacon.light()`).
     fn element_ty(&self, r: ElementRef) -> Ty {
+        with_refs(&self.element_ty_as_written(r), true)
+    }
+
+    fn element_ty_as_written(&self, r: ElementRef) -> Ty {
         let Some(info) = self.tables[r.file.0 as usize].elements.get(&r.node) else {
             return Ty::Error;
         };
@@ -1813,6 +1944,7 @@ impl<'a> Checker<'a> {
                         kind,
                         comp: Some(*c),
                         el: Some(r),
+                        is_ref: false,
                     }),
                     None => Ty::Unknown,
                 }
@@ -2305,6 +2437,20 @@ impl<'a> Checker<'a> {
             Ty::Opt(inner) => (*inner, true),
             t => (t, false),
         };
+        // Markup to place has no members yet: they belong to the element it becomes.
+        if refs_of(&bt) == Some(false) && is_element_type(&bt) {
+            let shown = self.text_of(base.span);
+            let ts = self.env.show(&bt);
+            self.error(
+                Diagnostic::error(
+                    m.span,
+                    format!("`{shown}` is markup to place (`{ts}`), so it has no `{}` yet", m.name),
+                )
+                .note("give the element it is placed as a `ref` and read that: `<group ref=\"items\">{children}</group>`, then `items.children`")
+                .note(format!("a function or handler taking an element in the world declares it `{}`", self.written_ref(&bt))),
+            );
+            return Ty::Error;
+        }
         let t = self.member_of(sc, &bt, m, Some(e.id));
         let implicit = read_opt || base_guard == Some(Guard::Implicit);
         if implicit && base_guard != Some(Guard::Explicit) && matches!(t, Ty::Fn(_)) {
@@ -2504,6 +2650,7 @@ impl<'a> Checker<'a> {
                     kind,
                     comp: Some(*c),
                     el: None,
+                    is_ref: true,
                 })));
             }
             let shown = self.env.show(bt);
@@ -2567,15 +2714,6 @@ impl<'a> Checker<'a> {
                             .note("make it public (`pub state`, `pub let x: T = ...;`) or expose a `pub fn`")
                     });
                 }
-                // A param, as written on the element or its default: read when the map is
-                // compiled (docs/EXPANSION.md, "Compile-time reads of elements").
-                if private.is_none()
-                    && let Some(p) = comp.param(name)
-                {
-                    self.record(file, node, NameRef::ElemParam(c, name.to_string()));
-                    self.compile_time_read(sc, m, &format!("a param of `<{}>`", comp.name));
-                    return p.ty.clone();
-                }
             }
             // An element the author named inside this one's markup: `#biscuit.find`.
             if let Some(r) = et.el
@@ -2628,9 +2766,15 @@ impl<'a> Checker<'a> {
         for recv in &receivers {
             let full = format!("{recv}.{name}");
             if let Some(l) = self.env.native_let(&full) {
-                let t = l.ty.clone();
-                if full == "Element.tag" {
-                    self.compile_time_read(sc, m, "an element's tag");
+                let mut t = l.ty.clone();
+                // An element's placed children: what was placed into it, typed by what it
+                // holds when that is known (`steps.children` in a quest: `[ref step | ref reward]`).
+                if full == "Element.children"
+                    && let Some(et) = one_element(bt)
+                    && let Some(r) = et.el
+                    && let Some(ct) = self.children_type(r)
+                {
+                    t = Ty::List(Box::new(with_refs(&ct, true)));
                 }
                 self.record(file, node, NameRef::Native(full));
                 return t;
@@ -2666,6 +2810,15 @@ impl<'a> Checker<'a> {
             let mut d = Diagnostic::error(m.span, format!("`{shown}` has no member `{name}`"));
             if !cands.is_empty() {
                 d = d.note(format!("its members: {}", suggest::list(&cands, 20)));
+            }
+            // Params aren't members: an element is read through its `pub` members.
+            if let Some(c) = user_comp
+                && self.env.comp(c).param(name).is_some()
+            {
+                d = d.note(format!(
+                    "`{name}` is a param of `<{}>`; an element is read through its `pub` members, not its params (expose it: `pub let {name}: T = {name};`)",
+                    self.env.comp(c).name
+                ));
             }
             self.error(d);
             return Ty::Error;
@@ -2727,6 +2880,71 @@ impl<'a> Checker<'a> {
             file: r.file,
             node: el.id,
         }))
+    }
+
+    /// What element `r` holds as written, for `x.children` on it: the types of the elements
+    /// between its tags and of the markup params placed there (`{children}`), through
+    /// templates. `None` when that isn't known: a user component (its child in the world is
+    /// its root), a `{value}` that isn't a param, nothing at all.
+    fn children_type(&self, r: ElementRef) -> Option<Ty> {
+        let el = self.elements.get(&r).copied()?;
+        let info = self.tables[r.file.0 as usize].elements.get(&r.node)?;
+        if matches!(info.target, TagTarget::Component(c) if self.env.comp(c).origin == Origin::User)
+        {
+            return None;
+        }
+        let owner = info.owner;
+        let tab = &self.tables[r.file.0 as usize];
+        let mut types: Vec<Ty> = Vec::new();
+        let mut stack: Vec<&'a Node> = el.children.iter().rev().collect();
+        while let Some(n) = stack.pop() {
+            match n {
+                Node::Element(c) if super::text::is_text_element(c) => {}
+                Node::Element(c) => types.push(tab.elements.get(&c.id)?.ty.clone()),
+                Node::For(f) => stack.extend(f.body.iter()),
+                Node::If(i) => {
+                    for (_, b) in &i.branches {
+                        stack.extend(b.iter());
+                    }
+                    stack.extend(i.else_body.iter().flatten());
+                }
+                Node::Pick(p) => {
+                    for b in &p.branches {
+                        stack.extend(b.body.iter());
+                    }
+                }
+                Node::Expr(x) => match &x.kind {
+                    ExprKind::Name(id) => {
+                        let p = self.env.comp(owner).param(&id.name)?;
+                        types.push(p.ty.slot_elem());
+                    }
+                    _ => return None,
+                },
+                Node::Text(_) => {}
+            }
+        }
+        // Every alternative is kept (no joining two components into their kind), so that a
+        // member they don't all have is an error.
+        let mut alts: Vec<Ty> = Vec::new();
+        for t in &types {
+            for a in t.alternatives() {
+                let Ty::Elem(e) = a else {
+                    return None;
+                };
+                let a = Ty::Elem(ElemTy {
+                    el: None,
+                    ..e.clone()
+                });
+                if !alts.contains(&a) {
+                    alts.push(a);
+                }
+            }
+        }
+        match alts.len() {
+            0 => None,
+            1 => alts.pop(),
+            _ => Some(Ty::Union(alts)),
+        }
     }
 
     // ===================== calls =====================
@@ -2956,6 +3174,12 @@ fn static_ctx(m: &Member, what: &str) -> Option<(String, Span)> {
 /// The element a value is, when it is one: an element type, or a union of them that are all
 /// one component's element (a group-rooted `<hall>`: `Area | Prop | Entity`), whose members
 /// it has.
+/// Whether `t` is an element type or a union of them (nothing else).
+fn is_element_type(t: &Ty) -> bool {
+    let alts = t.alternatives();
+    !alts.is_empty() && alts.iter().all(|a| matches!(a, Ty::Elem(_)))
+}
+
 fn one_element(t: &Ty) -> Option<ElemTy> {
     match t {
         Ty::Elem(e) => Some(e.clone()),

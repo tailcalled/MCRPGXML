@@ -355,11 +355,19 @@ impl Env {
                             _ => None,
                         })
                         .collect();
-                    return format!("({}) (<{}>)", v.join(" | "), self.comp(c).name);
+                    let r = if first.is_ref { "ref " } else { "" };
+                    return format!("{r}({}) (<{}>)", v.join(" | "), self.comp(c).name);
                 }
                 let v: Vec<String> = ts.iter().map(|t| self.show(t)).collect();
                 v.join(" | ")
             }
+            Ty::Elem(e) if e.is_ref => format!(
+                "ref {}",
+                self.show(&Ty::Elem(ElemTy {
+                    is_ref: false,
+                    ..e.clone()
+                }))
+            ),
             Ty::Elem(e) => match e.comp {
                 // A record type is a type of its own: `step`.
                 Some(c)
@@ -916,7 +924,10 @@ impl<'a> Checker<'a> {
     /// Resolves a written type. Records it in the file's `types` table.
     pub(super) fn resolve_type(&mut self, t: &ast::Type, file: FileId) -> Ty {
         let ty = match &t.kind {
-            TypeKind::List(inner) => Ty::List(Box::new(self.resolve_type(inner, file))),
+            TypeKind::List(inner) => {
+                let t = self.resolve_type(inner, file);
+                Ty::List(Box::new(t))
+            }
             TypeKind::Optional(inner) => Ty::opt(self.resolve_type(inner, file)),
             TypeKind::Union(alts) => {
                 let mut v: Vec<Ty> = Vec::new();
@@ -927,9 +938,57 @@ impl<'a> Checker<'a> {
                         t => v.push(t),
                     }
                 }
-                Ty::Union(v)
+                let u = Ty::Union(v);
+                // One or the other, except for a built-in (`Party.give` takes both).
+                if file != self.prelude && mixes_refs(&u) {
+                    let fixed: Vec<String> = alts
+                        .iter()
+                        .map(|a| match &a.kind {
+                            TypeKind::Ref(_) => a.show(),
+                            _ => format!("ref {}", a.show()),
+                        })
+                        .collect();
+                    self.error(
+                        Diagnostic::error(
+                            t.span,
+                            format!(
+                                "`{}` mixes markup to place with elements in the world",
+                                t.show()
+                            ),
+                        )
+                        .note(format!(
+                            "`ref` goes with one name; for elements in the world write `{}`",
+                            fixed.join(" | ")
+                        ))
+                        .note("a list or a param holds one or the other: use two for both"),
+                    );
+                    return Ty::Error;
+                }
+                u
             }
             TypeKind::Named(name) => self.resolve_type_name(name, file),
+            TypeKind::Ref(inner) => {
+                let it = self.resolve_type(inner, file);
+                match &it {
+                    Ty::Elem(e) if e.is_ref => {
+                        self.error(
+                            Diagnostic::error(t.span, "`ref ref` is one `ref`")
+                                .note("`ref T` is an element in the world; write `ref` once"),
+                        );
+                        it.clone()
+                    }
+                    Ty::Elem(_) => with_refs(&it, true),
+                    x if x.is_lenient() => x.clone(),
+                    other => {
+                        let shown = self.env.show(other);
+                        self.error(
+                            Diagnostic::error(inner.span, format!("`ref` goes before an element type, found `{shown}`"))
+                                .note("`ref T` is an element in the world (`ref Prop`, `ref step`); other values aren't elements"),
+                        );
+                        Ty::Error
+                    }
+                }
+            }
         };
         self.tab(file).types.insert(t.id, ty.clone());
         ty
@@ -958,6 +1017,7 @@ impl<'a> Checker<'a> {
                     kind: self.env.kind_id("Record").unwrap_or(KindId::ELEMENT),
                     comp: Some(c),
                     el: None,
+                    is_ref: false,
                 });
             }
             match self.lookup_decl(file, n, |d| matches!(d, DeclRef::Enum(_))) {
@@ -1065,7 +1125,7 @@ impl<'a> Checker<'a> {
         }
         let declared_kind = c.kind.as_ref().map(|k| self.resolve_type(k, file));
         if let Some(k) = &declared_kind
-            && !matches!(k, Ty::Elem(_) | Ty::Error)
+            && (!matches!(k, Ty::Elem(_) | Ty::Error) || refs_of(k) == Some(true))
         {
             let shown = self.env.show(k);
             let span = c.kind.as_ref().map(|k| k.span).unwrap_or(c.name.span);

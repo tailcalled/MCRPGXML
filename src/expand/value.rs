@@ -135,21 +135,18 @@ impl fmt::Debug for Blueprint {
     }
 }
 
-/// One element as compile-time code reads it (docs/EXPANSION.md, "Compile-time reads of
-/// elements"): a child instance a `build` iterates (`for c in children` over what its markup
-/// placed), or a blueprint's prototype (its attributes evaluated, nothing below it expanded).
-/// `x.tag`, `x.param` and `x is T` read it.
+/// An element in the world that a running `build` reaches (`for c in items.children`,
+/// docs/EXPANSION.md, "Blueprints and instances at compile time"): the placed instance.
+/// `c is ref T` tests it and `c.children` goes further down; its state is known only in the
+/// game, and its params aren't readable (an element is read through its `pub` members).
 #[derive(Clone, PartialEq, Debug)]
 pub struct ElemView {
-    /// The placed instance's path (a prototype's is `proto`).
     pub path: super::Path,
     pub kind: super::Kind,
-    /// Its params (declaration order; defaults included), as the instance holds them.
-    pub params: Vec<(String, Value)>,
 }
 
 impl ElemView {
-    /// What `x.tag` gives: the component's name, the vanilla id, the native element's name.
+    /// Its tag, for display: the component's name, the vanilla id, the native element's name.
     pub fn tag(&self) -> String {
         match &self.kind {
             super::Kind::Component { name, .. } => name.clone(),
@@ -157,10 +154,6 @@ impl ElemView {
             super::Kind::Vanilla { id, .. } => id.clone(),
             _ => String::new(),
         }
-    }
-
-    pub fn param(&self, name: &str) -> Option<&Value> {
-        self.params.iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
 }
 
@@ -210,8 +203,8 @@ pub enum Value {
     /// Elements not expanded yet (an element value, a `children` or slot param): placed where
     /// markup writes `{name}`. Shown by count; the [`Blueprint`] keeps the markup itself.
     Markup(Blueprint),
-    /// A placed child instance read by a `build` (`for c in children`; [`ElemView`]). Only
-    /// in compile-time code: never in the instance tree.
+    /// An element in the world a `build` reaches (`for c in items.children`; [`ElemView`]).
+    /// Only in compile-time code: never in the instance tree.
     Element(Rc<ElemView>),
     /// Depends on runtime state: built per state value by the reactive stage.
     Runtime(Rc<Residual>),

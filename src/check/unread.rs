@@ -5,8 +5,7 @@
 //! or `{% for %}`), a string interpolation, its members (`fn build`, handlers, `let`s, `when`
 //! blocks, state initialisers) or the default of another param. Every such name resolves to
 //! `NameRef::Param(component, name)` in the checker's tables, so this pass only looks there.
-//! From outside, compile-time code reads a param through the element
-//! (`NameRef::ElemParam`: `x.height` after `x is lamppost`), which counts too. A param
+//! Nothing reads a param from outside (an element is read through its `pub` members). A param
 //! nobody reads is accepted at every use and changes nothing: a warning at its declaration,
 //! so an author doesn't believe it does something.
 //!
@@ -26,7 +25,7 @@ impl Checker<'_> {
             .iter()
             .flat_map(|t| t.names.values())
             .filter_map(|r| match r {
-                NameRef::Param(c, p) | NameRef::ElemParam(c, p) => Some((c.0, p.as_str())),
+                NameRef::Param(c, p) => Some((c.0, p.as_str())),
                 _ => None,
             })
             .collect();

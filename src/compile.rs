@@ -42,7 +42,7 @@ pub struct BuildReport {
     pub handlers: Vec<crate::script::HandlerInfo>,
     /// Click boxes in the initial world: element path, tag, block position.
     pub interactions: Vec<(String, String, BlockPos)>,
-    /// Every record: its type and path (`step`, `tiny_hollow/map/first_light/record/lamp`).
+    /// Every record: its type and path (`step`, `tiny_hollow/map/first_light/parts/lamp`).
     pub records: Vec<(String, String)>,
     pub state_objective: String,
     pub var_objective: String,

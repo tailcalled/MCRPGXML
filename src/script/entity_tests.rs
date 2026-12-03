@@ -97,13 +97,13 @@ fn hurt_and_death_say_who_did_it_and_run_as_an_attacking_player() {
     state by_mob: int = 0;
     state unknown: int = 0;
     state burnt: int = 0;
-    fn hit(z: Entity, by: Entity?, amount: real) {
+    fn hit(z: ref Entity, by: ref Entity?, amount: real) {
         lost = amount;
         hits += 1;
         if by == none { unknown += 1; }
         player?.give(emerald);
     }
-    fn died(by: Entity?) { if by != none { burnt += 1; } }",
+    fn died(by: ref Entity?) { if by != none { burnt += 1; } }",
         "<zombie ref=\"z\" name=\"Z\" max_health={20} on:hurt={hit} on:death={died}/>
          <wolf ref=\"w\" name=\"W\"/>",
     ));
@@ -156,8 +156,8 @@ fn optional_values_skip_when_none_at_runtime() {
     state alive_hits: int = 0;
     state seen: int = 0;
     state safe: int = 0;
-    fn mark(e: Entity?) { marked += 1; }
-    fn hit(z: Entity, by: Entity?) {
+    fn mark(e: ref Entity?) { marked += 1; }
+    fn hit(z: ref Entity, by: ref Entity?) {
         by?.effect(\"slowness\", duration: 2s);
         mark(by?);
         hp = by.health ?? -1;
@@ -356,8 +356,8 @@ fn spawners_fill_respawn_and_name_each_mob_in_its_handlers() {
     let c = build(&map(
         "state births: int = 0;
     state gone: int = 0;
-    fn born(m: Entity) { births += 1; }
-    fn lost(m: Entity) { gone += 1; particles(m, \"soul\", count: 3); }",
+    fn born(m: ref Entity) { births += 1; }
+    fn lost(m: ref Entity) { gone += 1; particles(m, \"soul\", count: 3); }",
         "<spawner respawn={2s} leash={6}>
             {% for i in 0..2 %}
                 <zombie name={\"Ann\" | \"Bo\" | \"Cy\"} max_health={10} speed={1.2}
@@ -510,7 +510,7 @@ fn spawn_near_makes_an_elements_mobs_where_an_entity_is() {
         ) + "component shades() {
     <spawner><husk name=\"Shade\" on:spawn={hi}/></spawner>
     state seen: int = 0;
-    fn hi(h: Entity) { seen += 1; }
+    fn hi(h: ref Entity) { seen += 1; }
 }
 "),
     );
@@ -1247,7 +1247,7 @@ fn teleport_to_a_building_lands_on_a_free_floor_cell_inside_it() {
 fn party_any_near_holding_reveals_a_shades_name() {
     let c = build(
         &(map(
-            "fn reveal(shade: Entity) {
+            "fn reveal(shade: ref Entity) {
         if party.any(near: shade, within: 10, holding: lens) {
             shade.show_name(\"Agnes\");
         } else {
@@ -1290,7 +1290,7 @@ fn party_any_near_holding_reveals_a_shades_name() {
 #[test]
 fn a_name_over_an_invisible_mob_is_a_warning() {
     let c = build(&map(
-        "fn named(m: Entity) { m.show_name(\"N\"); }",
+        "fn named(m: ref Entity) { m.show_name(\"N\"); }",
         "<spawner>
             <zombie name=\"Z\" effects={[effect(\"invisibility\", hidden: true)]} on:spawn={named}>
                 <gray_stained_glass slot=\"head\"/>

@@ -390,7 +390,12 @@ impl<'a> Checker<'a> {
                 Some(e) => present
                     .iter()
                     .copied()
-                    .filter(|r| self.env.fits(&self.env.kind_named(registry_kind(*r).1), e))
+                    .filter(|r| {
+                        // Where an element in the world is expected the tag still resolves,
+                        // and the mismatch is reported as one.
+                        let e = super::types::with_refs(e, false);
+                        self.env.fits(&self.env.kind_named(registry_kind(*r).1), &e)
+                    })
                     .collect(),
             };
             let chosen = match (expected, fitting.len()) {
@@ -552,6 +557,7 @@ impl<'a> Checker<'a> {
                 kind: e.kind,
                 comp,
                 el: Some(el),
+                is_ref: false,
             })
         };
         match t {
@@ -729,11 +735,13 @@ impl<'a> Checker<'a> {
                 .all(|t| self.env.fits(t, e) || (anywhere && self.is_record_kind(t)))
         {
             let found = self.describe_element(el, &target, &ty);
-            let mut d = Diagnostic::error(
-                el.name.span,
-                format!("{found} can't go here: expected `{}`", self.env.show(e)),
-            )
-            .note(format!("allowed here: {}", self.allowed_text(e)));
+            let mut d = self.ref_mismatch(&ty, e, el.name.span).unwrap_or_else(|| {
+                Diagnostic::error(
+                    el.name.span,
+                    format!("{found} can't go here: expected `{}`", self.env.show(e)),
+                )
+                .note(format!("allowed here: {}", self.allowed_text(e)))
+            });
             if value && *e == Ty::Id(crate::version::registries::RegistryKind::Item) {
                 d = d.note(format!(
                     "items are matched by identity, so `has`, `count`, `holds` and `take` take an item type: its bare name (`{}`), not an element, whose params would be ignored",
@@ -1003,6 +1011,20 @@ impl<'a> Checker<'a> {
             }
             Node::Expr(e) => {
                 let t = self.check_expr(sc, e, None);
+                // `{x}` places markup; an element in the world stays where it is.
+                let items = t.slot_elem();
+                if super::types::refs_of(&items) == Some(true) {
+                    let x = self.text_of(e.span);
+                    let ts = self.env.show(&t);
+                    self.error(
+                        Diagnostic::error(
+                            e.span,
+                            format!("`{x}` is an element in the world (`{ts}`); only markup can be placed"),
+                        )
+                        .note("`{x}` in markup places markup to place (an element value, a markup param); an element named by a `ref`, an `#id` or `x.children` is already placed"),
+                    );
+                    return;
+                }
                 if let Some(p) = parent {
                     self.check_text_child(sc.file, p, e.span, "this value", &t);
                 }
@@ -1979,6 +2001,7 @@ fn with_comp(t: &Ty, c: CompId) -> Ty {
         kind: e.kind,
         comp: Some(c),
         el: None,
+        is_ref: false,
     })
 }
 
@@ -1989,6 +2012,7 @@ fn strip_elements(t: &Ty) -> Ty {
         kind: e.kind,
         comp: None,
         el: None,
+        is_ref: false,
     });
     match &plain {
         Ty::Union(ts) => {

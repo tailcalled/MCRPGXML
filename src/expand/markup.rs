@@ -101,11 +101,9 @@ pub(super) struct Expander<'a> {
     /// as long as the expander (the whole compile), so element values survive in plain
     /// [`Value`]s: properties, attributes, build locals, lists, function results.
     pub(super) blueprints: std::cell::RefCell<Vec<Vec<Rc<Thunk<'a>>>>>,
-    /// Expanding a blueprint's prototype ([`super::elements`]): an element's attributes and a
-    /// component's params only, nothing below them.
-    pub(super) shallow: bool,
-    /// Each blueprint's prototype once read (`x.height`, `x.tag`, `x is T`), by blueprint id.
-    pub(super) protos: BTreeMap<u32, Rc<super::value::ElemView>>,
+    /// The instances a running `build` can reach through its refs (`items.children`;
+    /// [`super::elements`]): `None` outside a build.
+    pub(super) build_tree: Option<Rc<super::elements::BuildTree>>,
 }
 
 impl<'a> Expander<'a> {
@@ -126,8 +124,7 @@ impl<'a> Expander<'a> {
             in_build: false,
             static_inits: BTreeMap::new(),
             blueprints: Default::default(),
-            shallow: false,
-            protos: BTreeMap::new(),
+            build_tree: None,
         };
         ex.defaults = ex.property_defaults();
         ex
@@ -308,7 +305,6 @@ impl<'a> Expander<'a> {
             note: None,
             children,
             script_items: Vec::new(),
-            placed_from: None,
             read_props: Vec::new(),
         })
     }
@@ -380,21 +376,12 @@ impl<'a> Expander<'a> {
                 match v {
                     Val::Markup(thunks) => {
                         // `{children}`: the elements of a markup param, placed here.
-                        let param = match (&x.kind, self.ck.table(x.span.file).names.get(&x.id)) {
-                            (ast::ExprKind::Name(_), Some(crate::check::NameRef::Param(_, n))) => {
-                                Some((env.frame.path.clone(), n.clone()))
-                            }
-                            _ => None,
-                        };
                         for t in thunks {
                             let start = out.len();
                             self.pieces(&t.pieces, &t.env, parent, props, sibs, out);
-                            for i in &mut out[start..] {
-                                if t.from_slot {
+                            if t.from_slot {
+                                for i in &mut out[start..] {
                                     i.slot = None;
-                                }
-                                if i.placed_from.is_none() {
-                                    i.placed_from = param.clone();
                                 }
                             }
                         }
@@ -446,7 +433,6 @@ impl<'a> Expander<'a> {
             note: None,
             children: Vec::new(),
             script_items: Vec::new(),
-            placed_from: None,
             read_props: Vec::new(),
         }
     }
@@ -980,10 +966,8 @@ impl<'a> Expander<'a> {
                 };
                 let mut kids = Vec::new();
                 let mut csibs = Siblings::default();
-                if !self.shallow {
-                    for n in &el.children {
-                        self.node(n, env, &path, &here, &mut csibs, &mut kids);
-                    }
+                for n in &el.children {
+                    self.node(n, env, &path, &here, &mut csibs, &mut kids);
                 }
                 join_text(&mut kids);
                 let mut inst = self.leaf(path, kind, &el.name.text(), el.name.span, env, &here);
@@ -1260,7 +1244,7 @@ impl<'a> Expander<'a> {
             if let Some(s) = g.src {
                 srcs.push((p.name.clone(), s));
             }
-            let show = self.shallow || !(p.name == "children" && g.from == Provenance::Default);
+            let show = !(p.name == "children" && g.from == Provenance::Default);
             if show {
                 param_attrs.push(Attr {
                     name: p.name.clone(),
@@ -1287,9 +1271,6 @@ impl<'a> Expander<'a> {
         }
         param_attrs.append(&mut attrs);
         inst.attrs = param_attrs;
-        if self.shallow {
-            return inst;
-        }
 
         // The instance's scope: its params, and its properties as they are where it was
         // placed (what property names in its markup and state initialisers read).

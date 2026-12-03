@@ -116,7 +116,9 @@ impl KindTree {
             (a, Union(es)) => es.iter().any(|e| self.fits(a, e)),
             (List(a), List(e)) => self.fits(a, e),
             (Elem(a), Elem(e)) => {
-                self.is_sub(a.kind, e.kind) && (e.comp.is_none() || a.comp == e.comp)
+                a.is_ref == e.is_ref
+                    && self.is_sub(a.kind, e.kind)
+                    && (e.comp.is_none() || a.comp == e.comp)
             }
             (Fn(_), Fn(_)) => true,
             (a, e) => a == e,
@@ -138,10 +140,13 @@ impl KindTree {
             (Int, Real) | (Real, Int) => Some(Real),
             (NoneLit, t) | (t, NoneLit) => Some(Ty::opt(t.clone())),
             (Elem(x), Elem(y)) if x == y => Some(a.clone()),
+            // Markup and elements in the world have no common type.
+            _ if is_elements(a) && is_elements(b) && refs_of(a) != refs_of(b) => None,
             (Elem(x), Elem(y)) if x.kind == y.kind => Some(Elem(ElemTy {
                 kind: x.kind,
                 comp: if x.comp == y.comp { x.comp } else { None },
                 el: None,
+                is_ref: x.is_ref,
             })),
             _ if self.fits(a, b) => Some(b.clone()),
             _ if self.fits(b, a) => Some(a.clone()),
@@ -199,6 +204,47 @@ fn is_elements(t: &Ty) -> bool {
     !t.alternatives().is_empty() && t.alternatives().iter().all(|t| matches!(t, Ty::Elem(_)))
 }
 
+/// Whether the element types in `t` are instances (`ref T`): `Some(true)` if all are,
+/// `Some(false)` if none is (blueprints), `None` if `t` mixes them or holds no element type.
+pub fn refs_of(t: &Ty) -> Option<bool> {
+    let mut out = None;
+    for a in t.alternatives() {
+        if let Ty::Elem(e) = a {
+            match out {
+                None => out = Some(e.is_ref),
+                Some(r) if r != e.is_ref => return None,
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Whether `t` holds both blueprints and instances (`[lamp | ref lamp]`).
+pub fn mixes_refs(t: &Ty) -> bool {
+    let alts = t.alternatives();
+    let has = |r: bool| {
+        alts.iter()
+            .any(|a| matches!(a, Ty::Elem(e) if e.is_ref == r))
+    };
+    has(true) && has(false)
+}
+
+/// `t` with every element type in it an instance (`is_ref`) or a blueprint, through lists
+/// and optionals.
+pub fn with_refs(t: &Ty, is_ref: bool) -> Ty {
+    match t {
+        Ty::Elem(e) => Ty::Elem(ElemTy {
+            is_ref,
+            ..e.clone()
+        }),
+        Ty::Union(ts) => Ty::Union(ts.iter().map(|t| with_refs(t, is_ref)).collect()),
+        Ty::List(t) => Ty::List(Box::new(with_refs(t, is_ref))),
+        Ty::Opt(t) => Ty::Opt(Box::new(with_refs(t, is_ref))),
+        t => t.clone(),
+    }
+}
+
 /// One element in the source: `(file, element node)`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ElementRef {
@@ -221,6 +267,10 @@ pub struct ElemTy {
     pub kind: KindId,
     pub comp: Option<CompId>,
     pub el: Option<ElementRef>,
+    /// An instance (`ref T`: an element in the world, from a `ref`, an `#id`, `T.all`,
+    /// `x.children`), where `false` is a blueprint (`T`: markup to place). The two never fit
+    /// each other (docs/CHECKER.md, "Blueprints and refs").
+    pub is_ref: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -264,6 +314,7 @@ impl Ty {
             kind: k,
             comp: None,
             el: None,
+            is_ref: false,
         })
     }
 
@@ -327,6 +378,7 @@ mod tests {
             kind: KindId(kind),
             comp: Some(CompId(c)),
             el: None,
+            is_ref: false,
         })
     }
 
@@ -399,6 +451,7 @@ mod tests {
                 file: FileId(0),
                 node: NodeId(1),
             }),
+            is_ref: false,
         });
         let b = Ty::Elem(ElemTy {
             el: Some(ElementRef {
