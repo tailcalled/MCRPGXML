@@ -90,6 +90,7 @@ cargo run -- build examples/tiny/map.rml --out out/tiny [--seed N]  # compile a 
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
 scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.3 server
 #   with --map: --use / --call ID / --expect COND run script functions and wait for conditions (docs/SCRIPT.md, "Testing")
+scripts/coverage.sh [tests | maps [MAP...] | gaps]         # which compiler code the tests and the maps reach (docs/COVERAGE.md); ~10 min, `maps` alone ~2 min
 scripts/play.sh [MAP] [--creative]                         # user play-testing: build MAP (default tiny), run the server in the foreground; connect to localhost
 cargo run -- render examples/tiny/map.rml --out out/render/  # build a map in memory and draw it (top.png, oblique.png); or --demo; look with Read
 ```
@@ -115,6 +116,7 @@ one per line), or a single `<path>`; `--depth N|all` widens the default view.
 - `docs/proposals/`: design proposals under discussion (terrain, structures, quests in std)
 - `docs/LANGUAGE.md`: the language design draft (syntax, components, properties, layout, scripts) and open questions
 - `docs/RENDER.md`: rendering a `World` to PNG (top-down map, oblique view, overlays) to look at output
+- `docs/COVERAGE.md`: Rust code coverage by the tests and by the maps, and the features no map shows yet
 - `docs/BACKLOG.md`: queued play-test findings and follow-ups, by area (read the section for your area before starting)
 - `docs/STYLE.md`: Rust, naming, emission, and test conventions
 - `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
