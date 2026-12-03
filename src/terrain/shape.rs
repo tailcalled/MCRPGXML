@@ -1656,10 +1656,10 @@ fn stack(
         for x in lf.min.0 - reach..=lf.max.0 + reach {
             let Some(i) = hi.idx(x, z) else { continue };
             let s = sd(x, z);
-            // Only the strait between the road and the stack (the half of the stack facing
-            // the road); its other faces are its own.
+            // The strait between the road and the stack, round the half of the stack facing
+            // the road.
             let facing = (sign as f32) * (b_of(x, z) as f32 - cb) < -1.0;
-            if s <= 0.3 || s > gap + 1.0 || !side(x, z) || !facing {
+            if s <= 0.3 || s > gap + 1.0 || !side(x, z) {
                 continue;
             }
             // Down to the water: steep from the road's shoulder, a sheer face at the stack.
@@ -1668,6 +1668,28 @@ fn stack(
                 continue;
             }
             let t = smoothstep(ROAD_HALF + 2.5, ROAD_HALF + 5.0, off);
+            // Round its other half only land that reaches out to it is cut away (a point of the
+            // shore, the beach beside it): down to the sea floor, easing off outward into the
+            // shore. Its own face and the sea floor there stay as they are.
+            if !facing {
+                let face = pillar_face(lf, top as f32, s, x, z);
+                // (Which reaches out over about half the strait at most.)
+                let talus = 0.55 * gap;
+                let own = s < talus && hi.v[i] as f32 <= face + 0.5;
+                if occupied.v[i] || hi.v[i] < SEA_LEVEL || own {
+                    continue;
+                }
+                let ease = smoothstep(gap - 4.0, gap + 1.0, s + wobble(lf, x, z, 1.5));
+                let foot =
+                    lerp(face, floor as f32, smoothstep(talus - 2.0, talus, s)).max(floor as f32);
+                let cut = lerp(foot, hi.v[i] as f32, ease);
+                hi.v[i] = hi.v[i].min(lerp(hi.v[i] as f32, cut, t).round() as i32);
+                if hi.v[i] < SEA_LEVEL {
+                    plan.v[i] = SEA_LEVEL;
+                    plan_kind.v[i] = WaterKind::Sea;
+                }
+                continue;
+            }
             // The stack keeps its own face on this side too (ledges, broken rock, a talus),
             // not a sheer cut along the strait.
             // (A strait stays open: past a few blocks out the face gives way to the floor.)
@@ -1683,6 +1705,22 @@ fn stack(
             if hi.v[i] < SEA_LEVEL {
                 plan.v[i] = SEA_LEVEL;
                 plan_kind.v[i] = WaterKind::Sea;
+            }
+        }
+    }
+    // Nobody climbs it: under its rim the face drops at least `RIM` blocks at once, all the way
+    // round, however its ledges and broken rock step down to the water below that.
+    if top - RIM > SEA_LEVEL {
+        for z in lf.min.1 - reach..=lf.max.1 + reach {
+            for x in lf.min.0 - reach..=lf.max.0 + reach {
+                if let Some(i) = hi.idx(x, z)
+                    && (top - RIM + 1..top - 1).contains(&hi.v[i])
+                    && sd(x, z) <= RIM_REACH
+                    && road.v[i] == 0
+                    && !occupied.v[i]
+                {
+                    hi.v[i] = top - RIM;
+                }
             }
         }
     }
@@ -1902,6 +1940,10 @@ fn stack(
     }
 }
 
+/// How far a sea stack's face drops at once under its rim, and how far out from its outline its
+/// face may stand that high.
+const RIM: i32 = 3;
+const RIM_REACH: f32 = 4.0;
 /// The most steps a sea stack's bridge cuts into its rim.
 const MAX_CUT_STEPS: i32 = 4;
 
