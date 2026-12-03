@@ -824,6 +824,11 @@ pub fn bossbar_set(id: &str, field: &str, value: &str) -> String {
     format!("bossbar set {id} {field} {value}")
 }
 
+/// Shows a boss bar to nobody (until its `players` are set again): `players` without targets.
+pub fn bossbar_hide(id: &str) -> String {
+    format!("bossbar set {id} players")
+}
+
 /// The `execute store` target "the executor's `max_health` attribute base" (a mob: `/data`
 /// can't change a player). The game loads `attributes` before `Health` [JAR
 /// `LivingEntity.readAdditionalSaveData`], so set this first.

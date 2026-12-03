@@ -59,7 +59,7 @@ C beats V almost everywhere: one copy of the code, and it also works mid-move. "
 
 ### Existing gaps the airship map hits today, without any motion [CODE]
 
-- **Regions ignore hidden cases.** `region_poll` has no guard on the reactive `{% if %}` around an element, and hidden cases have boxes (`script/mod.rs:472`). With islands Haven and Mistfall at one dock, `<haven on:enter={...}>` fires when a player steps onto Mistfall.
+- **Regions ignore hidden cases.** *Fixed 2026-12-03* (docs/SCRIPT.md, "Entities", `enter` / `leave`): nobody is in a hidden element.
 - **Runtime `box` writes to a hidden case land in the world** (documented, SCRIPT.md "`box` at runtime"), so a script on Haven can write blocks into Mistfall.
 - **Coming back resets the place.** The case's template puts back initial chest contents (SCRIPT.md, "Containers"), and mobs are summoned fresh, so a dead boss is alive again (`reactive.rs:645-670`). State declared inside does *not* reset. That mix is odd for an island visited twice.
 - **`lock_doors` and container locks** index only the initial case (`tree.rs:81-113` uses `walk()`, which skips cases).

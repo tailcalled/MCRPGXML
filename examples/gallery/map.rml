@@ -104,6 +104,7 @@ component gallery() {
         <seasons/>
         <nested/>
         <whole_buildings/>
+        <taking_turns/>
         <watching/>
         <written_blocks/>
     </map>

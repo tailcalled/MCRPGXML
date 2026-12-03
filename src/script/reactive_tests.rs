@@ -1,6 +1,7 @@
 //! Reactive entities, trades, `give` and the `share="one"` rule, run in the test
 //! interpreter ([`super::sim`]).
 
+use super::entities::REGION_TICKS;
 use super::sim::Sim;
 use crate::check::check_str;
 use crate::compile::{Compiled, compile};
@@ -1736,4 +1737,181 @@ fn touching_reactive_attachments_never_share_a_cell() {
         b.positions
     );
     assert!(!a.positions.is_empty() && !b.positions.is_empty());
+}
+
+/// Two places that take turns at one spot (the second has a cow), one that is only room inside
+/// the second, in an `{% if %}` of its own. Handlers count who is where.
+const DOCK: &str = "enum Port { haven, mist, sea }
+component m() {
+    <map title=\"T\">
+        <area length={30}>
+            <lever on:use={sail}/>
+            <lever on:use={flip}/>
+            <lever on:use={look}/>
+            {% if port == Port.haven %}
+                <group layout=\"overlay\" ref=\"haven\" id=\"haven\" on:enter={haven_in} on:leave={haven_out}><barrel/><barrel/><barrel/></group>
+            {% elif port == Port.mist %}
+                <group layout=\"overlay\" ref=\"mist\" id=\"mist\" on:enter={mist_in} on:leave={mist_out}>
+                    <cow ai={false}/>
+                    <stone/>
+                    {% if open %}<group layout=\"overlay\" on:enter={cell_in} on:leave={cell_out}><stone/></group>{% endif %}
+                </group>
+            {% endif %}
+        </area>
+    </map>
+    state port: Port = Port.haven;
+    state open: bool = false;
+    state haven_n: int = 0;
+    state mist_n: int = 0;
+    state cell_n: int = 0;
+    state left: int = 0;
+    state there: int = 0;
+    fn haven_in() { haven_n += 1; }
+    fn haven_out() { haven_n -= 1; left += 1; }
+    fn mist_in() { mist_n += 1; }
+    fn mist_out() { mist_n -= 1; left += 1; }
+    fn cell_in() { cell_n += 1; }
+    fn cell_out() { cell_n -= 1; }
+    fn sail() { port = if port == Port.haven { Port.mist } else if port == Port.mist { Port.sea } else { Port.haven }; }
+    fn flip() { open = !open; }
+    fn look() { there = party.inside(haven).size() * 10 + party.inside(mist).size(); }
+}
+";
+
+#[test]
+fn a_hidden_place_has_nobody_in_it() {
+    let c = build(DOCK);
+    let mut s = loaded(&c);
+    let st = |s: &Sim, n: &str| s.score(&format!("#m.{n}"), "m.state").unwrap_or(0);
+    let lever: Vec<String> = c
+        .report
+        .handlers
+        .iter()
+        .filter(|h| h.event == "use")
+        .map(|h| h.function.to_string())
+        .collect();
+    let [sail, flip, look] = [&lever[0], &lever[1], &lever[2]];
+    // The player stands where all three places are: in the smallest (its box in the region
+    // poll; the report has no place for what doesn't show at first).
+    let enter = all_lines(&c)
+        .into_iter()
+        .find(|l| l.ends_with("/group.enter"))
+        .expect("the inner place's check");
+    let at = ["@a[x=", ",y=", ",z="].map(|k| {
+        let v = enter.split(k).nth(1).unwrap().split(',').next().unwrap();
+        v.parse::<f64>().unwrap() + 0.5
+    });
+    s.positions.insert(0, at);
+    let here = |s: &Sim| ["haven_n", "mist_n", "cell_n", "left"].map(|n| st(s, n));
+    s.run_ticks(u64::from(REGION_TICKS));
+    assert_eq!(here(&s), [1, 0, 0, 0], "only the one that shows");
+    s.call(look, Some(0));
+    assert_eq!(st(&s, "there"), 10);
+    // The other case: they leave the first and enter the second, which came around them.
+    s.call(sail, Some(0));
+    s.run_ticks(u64::from(REGION_TICKS));
+    assert_eq!(here(&s), [0, 1, 0, 1]);
+    s.call(look, Some(0));
+    assert_eq!(st(&s, "there"), 1);
+    // The case inside it, with only blocks.
+    s.call(flip, Some(0));
+    s.run_ticks(u64::from(REGION_TICKS));
+    assert_eq!(here(&s), [0, 1, 1, 1]);
+    // No case shows: nobody is anywhere, though the inner one's condition holds.
+    s.call(sail, Some(0));
+    s.run_ticks(u64::from(REGION_TICKS));
+    assert_eq!(here(&s), [0, 0, 0, 2]);
+    assert!(
+        !s.players[0].1.iter().any(|t| t.contains(".in.")),
+        "{:?}",
+        s.players[0].1
+    );
+    // Back to the first.
+    s.call(sail, Some(0));
+    s.run_ticks(u64::from(REGION_TICKS));
+    assert_eq!(here(&s), [1, 0, 0, 2]);
+    // A place with entities that can't come yet (their chunk isn't loaded) isn't there yet.
+    let chunk = [at[0], at[2]].map(|v| (v as i32).div_euclid(16));
+    for d in [-1, 0, 1] {
+        for e in [-1, 0, 1] {
+            s.unloaded_chunks.insert((chunk[0] + d, chunk[1] + e));
+        }
+    }
+    s.call(sail, Some(0));
+    s.run_ticks(u64::from(REGION_TICKS) * 2);
+    assert_eq!(
+        here(&s),
+        [1, 0, 0, 2],
+        "still the case whose entities are there"
+    );
+    s.unloaded_chunks.clear();
+    s.run_ticks(u64::from(super::retry::RETRY_TICKS + REGION_TICKS));
+    assert_eq!(here(&s), [0, 1, 1, 3]);
+}
+
+/// A player's room (docs/SCRIPT.md, "Room ids") and an `{% if %}` with nothing in it but a place.
+#[test]
+fn a_hidden_room_is_nobodys_room() {
+    let c = build(
+        "component m() {
+    <map title=\"T\">
+        <area length={30}>
+            <lever on:use={flip}/>
+            {% if open %}
+                <building id=\"hut\"><floor><room ref=\"hall\" id=\"hall\"><lever on:use={ask}/></room></floor></building>
+            {% endif %}
+        </area>
+    </map>
+    state open: bool = true;
+    state indoors: int = 0;
+    fn flip() { open = !open; }
+    fn ask() { if player.room == hall { indoors += 1; } else { indoors -= 10; } }
+}
+",
+    );
+    let mut s = loaded(&c);
+    let ask = "m:m/ask";
+    let flip = "m:m/flip";
+    let (_, lo, hi) = c.report.ids.iter().find(|(i, _, _)| i == "hall").unwrap();
+    s.positions.insert(
+        0,
+        [
+            f64::from(lo.x + hi.x) / 2.0 + 0.5,
+            f64::from(lo.y),
+            f64::from(lo.z + hi.z) / 2.0 + 0.5,
+        ],
+    );
+    s.run_ticks(u64::from(REGION_TICKS));
+    s.call(ask, Some(0));
+    assert_eq!(s.score("#m.indoors", "m.state"), Some(1));
+    s.call(flip, Some(0));
+    s.run_ticks(u64::from(REGION_TICKS));
+    assert_eq!(s.score("alex", "m.room"), None);
+    s.call(ask, Some(0));
+    assert_eq!(s.score("#m.indoors", "m.state"), Some(-9));
+}
+
+/// A boss bar goes with the boss its `{% if %}` takes away.
+#[test]
+fn a_hidden_boss_has_no_bar() {
+    let c = build(
+        "component m() {
+    <map title=\"T\">
+        <area length={30}>
+            <lever on:use={flip}/>
+            {% if awake %}<zombie name=\"Boss\" bossbar=\"red\"/>{% endif %}
+        </area>
+    </map>
+    state awake: bool = true;
+    fn flip() { awake = !awake; }
+}
+",
+    );
+    let apply = all_lines(&c);
+    assert!(
+        apply
+            .iter()
+            .any(|l| l.starts_with("bossbar set ") && l.ends_with("/zombie players")),
+        "{apply:#?}"
+    );
 }

@@ -320,7 +320,8 @@ the entities in each. `src/script/reactive.rs` makes them come and go:
 - If `want` differs from `shown` and every chunk the switch's entities stand in is loaded
   (`execute in minecraft:overworld if loaded ...`, one block per chunk), `<switch path>.apply`
   sets `shown`, removes every entity tagged `<ns>.case.<switch path with dots>` (moved 1000
-  blocks down, below the world, then `kill`ed, so neither the death puff nor its loot shows) and
+  blocks down, below the world, then `kill`ed, so neither the death puff nor its loot shows; a
+  boss bar of one of them is shown to nobody until its mob is back) and
   summons the entities and click boxes of the case now shown, each under `execute if score
   #<s>.shown ... matches <case>` for every switch around it (switches nest: an entity exists
   while each enclosing switch shows its case). Otherwise the switch is marked pending
@@ -1066,7 +1067,16 @@ player to `#sys.by_player`. `by` is that id (an `Entity?` is a score: `by == non
   area, a yard, anything not in a building) the box is the whole column over the element's
   footprint, from the world's bottom to its build limit (`version::OVERWORLD_MIN_Y`,
   `OVERWORLD_HEIGHT`; user, 2026-11-30): a player flying high above an area, or on a roof in
-  it, is in it. Cost: two player selectors per element every 10 ticks. A player can be
+  it, is in it.
+  **In a reactive `{% if %}`** an element that doesn't show behaves as if it weren't there
+  (`Compiler::shown_cases`): nobody enters it, whoever is in it leaves at the next check after its case
+  goes (`leave` runs, the tag and the room id are cleared), and whoever stands there when its
+  case comes enters it. "Shows" is every switch around it being at its case: `#shown` for a switch with
+  entities or click boxes, as for its spawners (so a case waiting for its chunks isn't there yet, and
+  the one before it still is), else `#blocks` (or `#want`, see "Nested"), which changes at once. A switch
+  with only places in it (an empty room) is followed for this alone. Places at one spot that
+  take turns thus change over like a step from one to the other.
+  Cost: two player selectors per element every 10 ticks, and one more per switch around it. A player can be
   up to half a second late, and one who dashes through a small room between two checks isn't
   seen.
 
@@ -2063,6 +2073,9 @@ on its floor.
   wakes the warden, tuned for one; its phases, its summons, its fall leading to Oswin's echo,
   "Light the beacon." lighting it and the beacon ending's titles). The interpreter models entity health and `data
   merge`, and who attacked an entity (`Sim::attackers`, for `execute on attacker`).
+- `reactive_tests::a_hidden_place_has_nobody_in_it`, `a_hidden_room_is_nobodys_room`,
+  `a_hidden_boss_has_no_bar`: places in reactive `{% if %}`s (two taking turns at one spot, one with only
+  blocks in a nested `{% if %}`, a case waiting for its chunk).
 - `src/script/timer_tests.rs` and `timers::tests`: timers ("Timers"): splitting into buckets,
   placement (no two jobs starting on one tick, the peak), and the lamplighter's timers (every
   job armed, no two jobs' first buckets on one tick, no other repeating `schedule`, the most

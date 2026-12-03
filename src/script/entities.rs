@@ -14,7 +14,7 @@
 //! - **`spawn`**: when the runtime makes the entity (a spawner, `spawn_near`), right after.
 //! - **`enter` / `leave`**: players stepping into or out of an element's box, checked every
 //!   [`REGION_TICKS`] ticks (`sys/regions`); a player inside carries `<ns>.in.<element>`. The
-//!   handlers run as that player.
+//!   handlers run as that player. Nobody is in an element while a reactive `{% if %}` hides it.
 //! - **Boss bars** (`bossbar="red"`): `/bossbar`, shown to players within [`BOSSBAR_RADIUS`]
 //!   blocks while the mob is awake, tracking its health.
 //!
@@ -1381,7 +1381,9 @@ impl<'a> Compiler<'a> {
     }
 
     /// `sys/regions`: players stepping into or out of the boxes of elements with `enter` /
-    /// `leave` handlers.
+    /// `leave` handlers. Nobody is in an element a reactive `{% if %}` hides
+    /// ([`Compiler::shown_cases`]): players in it leave when its case goes, and enter when it
+    /// comes back around them.
     fn region_poll(&mut self) {
         if self.ents.regions.is_empty() {
             return;
@@ -1389,6 +1391,10 @@ impl<'a> Compiler<'a> {
         let mut entries = Vec::new();
         for p in self.ents.regions.clone() {
             let Some((min, s)) = self.tree.region_box(&p) else {
+                continue;
+            };
+            // Hidden for good (its `{% if %}` can't be followed: an error said so).
+            let Some(cases) = self.shown_cases(&p) else {
                 continue;
             };
             let elem = names::fn_path(&p);
@@ -1433,9 +1439,13 @@ impl<'a> Compiler<'a> {
             };
             let enter = side(self, "enter", true);
             let leave = side(self, "leave", false);
-            entries.push(vec![
+            let shown: String = cases
+                .iter()
+                .map(|(h, k)| format!("{} ", cmd::matches(&h.name, &h.obj, &k.to_string())))
+                .collect();
+            let mut lines = vec![
                 format!(
-                    "execute {} as {} run {}",
+                    "execute {shown}{} as {} run {}",
                     cmd::IN_OVERWORLD,
                     cmd::players_in_box(lo, size, &format!(",tag=!{inside}")),
                     cmd::call(&enter.to_string())
@@ -1446,7 +1456,16 @@ impl<'a> Compiler<'a> {
                     box_args(lo, size),
                     cmd::call(&leave.to_string())
                 ),
-            ]);
+            ];
+            // Hidden: everyone in it leaves (whoever left already lost the tag).
+            for (h, k) in &cases {
+                lines.push(format!(
+                    "execute {} as @a[tag={inside}] run {}",
+                    cmd::not_matches(&h.name, &h.obj, &k.to_string()),
+                    cmd::call(&leave.to_string())
+                ));
+            }
+            entries.push(lines);
         }
         self.add_timer(
             "sys/regions",
