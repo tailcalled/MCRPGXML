@@ -136,6 +136,24 @@ pub fn rich_text(r: &[crate::syntax::rich::Rich]) -> Tag {
     )
 }
 
+/// Several texts (a sign's lines, lore, a book's pages) as an NBT list of components. A list
+/// holds one tag type: where any of them is styled (a compound), the plain ones are written
+/// `{text:"..."}` too.
+fn rich_list<'a>(texts: impl IntoIterator<Item = &'a Vec<crate::syntax::rich::Rich>>) -> Tag {
+    let tags: Vec<Tag> = texts.into_iter().map(|r| rich_text(r)).collect();
+    if tags.iter().all(|t| matches!(t, Tag::String(_))) {
+        return Tag::List(tags);
+    }
+    Tag::List(
+        tags.into_iter()
+            .map(|t| match t {
+                Tag::String(_) => Tag::Compound(Compound::new().with("text", t)),
+                t => t,
+            })
+            .collect(),
+    )
+}
+
 /// One run of styled text as an NBT compound.
 fn styled_run(t: &str, st: &crate::syntax::rich::Style) -> Compound {
     use super::text_style as ts;
@@ -243,10 +261,7 @@ pub fn item_components(item: &ItemStack) -> Compound {
         components.insert("minecraft:item_name", rich_text(name));
     }
     if !item.lore.is_empty() {
-        components.insert(
-            "minecraft:lore",
-            Tag::List(item.lore.iter().map(|l| rich_text(l)).collect()),
-        );
+        components.insert("minecraft:lore", rich_list(&item.lore));
     }
     if let Some(d) = item_data(item) {
         components.insert("minecraft:custom_data", d);
@@ -319,10 +334,7 @@ fn book_content(b: &crate::world::Book) -> Compound {
     Compound::new()
         .with("title", title)
         .with("author", b.author.as_str())
-        .with(
-            "pages",
-            Tag::List(b.pages.iter().map(|p| rich_text(p)).collect()),
-        )
+        .with("pages", rich_list(&b.pages))
 }
 
 /// What makes an item edible or drinkable: `consumable` (the eat/drink action: `Item.use`
@@ -425,10 +437,10 @@ fn block_entity_type(block_id: &str) -> Option<(&'static str, u8)> {
 }
 
 fn sign_side_nbt(side: &SignSide) -> Compound {
-    let mut lines: Vec<Tag> = side.lines.iter().take(4).map(|l| rich_text(l)).collect();
-    lines.resize(4, text(""));
+    let mut lines = side.lines.clone();
+    lines.resize(4, Vec::new());
     Compound::new()
-        .with("messages", Tag::List(lines))
+        .with("messages", rich_list(&lines))
         .with("color", side.color.as_deref().unwrap_or("black"))
         .with("has_glowing_text", side.glowing)
 }
@@ -907,6 +919,30 @@ const _: () = assert!(OVERWORLD_MIN_Y % 16 == 0);
 
 #[cfg(test)]
 mod tests {
+    /// A sign, lore or book with both plain and styled lines is one list: NBT lists hold one
+    /// tag type, so the plain ones are written as compounds too.
+    #[test]
+    fn plain_and_styled_lines_share_a_list() {
+        use crate::syntax::rich::{Rich, Style};
+        let plain = vec![Rich::Text("Plain".into())];
+        let gold = Style {
+            color: Some("gold"),
+            ..Style::default()
+        };
+        let styled = vec![Rich::Span(gold, vec![Rich::Text("Gold".into())])];
+        assert_eq!(
+            rich_list(&[plain.clone(), Vec::new()]).to_snbt(),
+            r#"["Plain",""]"#
+        );
+        let mixed = rich_list(&[plain, styled, Vec::new()]);
+        assert_eq!(
+            mixed.to_snbt(),
+            r#"[{text:"Plain"},{text:"",extra:[{text:"Gold",color:"gold"}]},{text:""}]"#
+        );
+        let mut c = Compound::new();
+        c.insert("messages", mixed);
+        crate::nbt::encode("", &c).expect("one tag type");
+    }
 
     #[test]
     fn every_block_entity_type_we_write_exists_in_26_3() {
