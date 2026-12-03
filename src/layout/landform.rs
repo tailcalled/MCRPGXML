@@ -18,7 +18,7 @@
 //! slope rules.
 
 use super::pack::Occupancy;
-use super::{Item, Kid, Measurer, Size3, Thing, pack, route};
+use super::{Item, Kid, Measurer, RoadWidth, Size3, Thing, pack, route};
 use crate::expand::Instance;
 use crate::rng::Rng;
 use crate::structure::paving::Paving;
@@ -31,8 +31,8 @@ pub const MARGIN: i32 = 2;
 pub const BANKS: i32 = 2;
 /// Blocks of road per block of climb on an access road (the main road's limit).
 const RUN: i32 = crate::terrain::profile::RUN;
-/// Free blocks either side of an access road (nothing on the slope stands on it).
-const ACCESS_CLEAR: i32 = 3;
+/// Free blocks beside an access road's edge (nothing on the slope stands on it).
+const ACCESS_CLEAR: i32 = 2;
 
 /// Whether a native element offers `at="slope"` (it has a skirt).
 pub fn has_slope(native: &str) -> bool {
@@ -126,21 +126,18 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
     let (tw, td) = (s.w, s.d);
     let (w, d) = (tw + 2 * skirt, td + 2 * skirt);
     // The access road: from a cluster's entrance on the top down the front skirt.
+    let road = RoadWidth::default();
     let access = entrance(&kids).map(|gate| {
         let mut rng = m.rng.fork_path(inst.path.segments()).fork("access");
-        access_road(&mut rng, gate, w, nominal_rise(m, inst, form))
+        access_road(&mut rng, gate, w, nominal_rise(m, inst, form), road.bed)
     });
     // The flank: what stands there on purpose, round the top, clear of the access road.
     let mut occ = Occupancy::new(w, d);
     occ.mark(skirt, skirt, tw, td);
     if let Some(cells) = &access {
         for &(x, z) in cells {
-            occ.mark(
-                x - ACCESS_CLEAR,
-                z - ACCESS_CLEAR,
-                2 * ACCESS_CLEAR + 1,
-                2 * ACCESS_CLEAR + 1,
-            );
+            let clear = road.bed + ACCESS_CLEAR;
+            occ.mark(x - clear, z - clear, 2 * clear + 1, 2 * clear + 1);
         }
     }
     let mut rng = m.rng.fork_path(inst.path.segments()).fork("slope");
@@ -186,7 +183,7 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
             item: Item::paving(
                 inst,
                 inst.path.child("access"),
-                Paving::path((w, d), cells, true),
+                Paving::path((w, d), cells, Some(road)),
             ),
         });
     }
@@ -209,7 +206,7 @@ fn entrance(kids: &[Kid<'_>]) -> Option<(i32, i32)> {
         }
         // (A cluster's streets: the only paving on a landform's top.)
         if let Thing::Paving(pv) = &item.thing
-            && !pv.access
+            && pv.access.is_none()
         {
             let frame = crate::world::Frame::new(
                 crate::world::BlockPos::new(o.0, 0, o.1),
@@ -245,15 +242,16 @@ fn entrance(kids: &[Kid<'_>]) -> Option<(i32, i32)> {
 /// The access road's cells, from the gate down to the landform's front edge (z = 0), in order
 /// and 4-connected: a few blocks straight out of the gate, then winding down the skirt, across
 /// the slope one way and back the other (bends every ten rows or so, keyed by the landform's
-/// path). The bends are as wide as the climb needs ([`RUN`] blocks of road per block, and a
+/// path), `bed` blocks of road bed on each side of them. The bends are as wide as the climb needs ([`RUN`] blocks of road per block, and a
 /// third more to spare, so the road can follow the slope instead of cutting into it); where
 /// they would double back too sharply for that, the whole road slants across the slope too.
-fn access_road(rng: &mut Rng, gate: (i32, i32), w: i32, rise: i32) -> Vec<(i32, i32)> {
+fn access_road(rng: &mut Rng, gate: (i32, i32), w: i32, rise: i32, bed: i32) -> Vec<(i32, i32)> {
     let (gx, gz) = gate;
     let out = 3.min(gz);
     // For the rise and the top's swell.
     let need = ((RUN + 1) * (rise + 2) + 2) as usize;
     let rows = gz - out;
+    let edge = EDGE_ROOM + f64::from(bed);
     let bends = match (rows + BEND_ROWS / 2) / BEND_ROWS {
         // (A short slope still has one each way.)
         0 | 1 if rows >= BEND_ROWS => 2,
@@ -280,7 +278,7 @@ fn access_road(rng: &mut Rng, gate: (i32, i32), w: i32, rise: i32) -> Vec<(i32, 
             let t = i as f64 / swings.len().max(1) as f64;
             let bend = if i == 0 { 0.0 } else { swings[i - 1] };
             (f64::from(gx) + bend * swing + drift * slant * t)
-                .clamp(EDGE_ROOM, (f64::from(w - 1) - EDGE_ROOM).max(EDGE_ROOM))
+                .clamp(edge, (f64::from(w - 1) - edge).max(edge))
         };
         let mut cells: Vec<(i32, i32)> = (gz - out..=gz).rev().map(|z| (gx, z)).collect();
         let mut x = gx;
@@ -321,8 +319,8 @@ fn access_road(rng: &mut Rng, gate: (i32, i32), w: i32, rise: i32) -> Vec<(i32, 
 const BEND_ROWS: i32 = 10;
 /// The least an access road's bends swing to either side.
 const MIN_SWING: f64 = 6.0;
-/// An access road keeps this far from its landform's sides.
-const EDGE_ROOM: f64 = 3.0;
+/// An access road's edge keeps this far from its landform's sides.
+const EDGE_ROOM: f64 = 2.0;
 
 /// Whether a native element is a landform.
 pub fn form(native: &str) -> Option<Form> {

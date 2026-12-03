@@ -405,7 +405,7 @@ pub(super) fn cluster<'t>(
             .collect(),
         enclosure,
         ring: ring.into_iter().map(shift).collect(),
-        access: false,
+        access: None,
     };
     let entrance_local = shift(ent);
     let mut all = vec![Kid {

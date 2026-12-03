@@ -393,7 +393,7 @@ fn an_area_inside_an_area_is_a_side_path_away_from_the_road() {
             assert!(
                 pv.streets.iter().any(|&(x, z)| {
                     let (wx, wz) = (paving.min.x + x, paving.min.z + z);
-                    road_z(wx).is_some_and(|rz| (wz - rz).abs() == route::ROAD_HALF + 1)
+                    road_z(wx).is_some_and(|rz| (wz - rz).abs() == ROAD_HALF + 1)
                 }),
                 "{side}: the path meets the road"
             );

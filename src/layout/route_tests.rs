@@ -255,7 +255,7 @@ fn the_two_sides_of_an_area_are_as_wide_as_their_own_things() {
         let (left, right) = area
             .reach
             .iter()
-            .fold((0, 0), |(a, b), r| (a.max(r.0), b.max(r.1)));
+            .fold((0, 0), |(a, b), r| (a.max(r.left), b.max(r.right)));
         assert!(left >= 30, "the left side holds the shed: {left}");
         assert!(
             right < 20,

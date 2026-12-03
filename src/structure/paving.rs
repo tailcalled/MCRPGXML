@@ -3,6 +3,7 @@
 //! rings the village with a gap where its street leaves.
 
 use super::{Blocks, Style, spot_rng};
+use crate::layout::RoadWidth;
 use crate::rng::Rng;
 use crate::version::families;
 
@@ -43,14 +44,14 @@ pub struct Paving {
     pub ring: Vec<(i32, i32)>,
     /// An access road (terrain v7: from the road up a hill to a village's gate): the terrain
     /// lays it as a road, with the road's slope rules, slabs and paving; realize draws it
-    /// only on ground that doesn't paint roads.
-    pub access: bool,
+    /// only on ground that doesn't paint roads. `streets` is its line.
+    pub access: Option<RoadWidth>,
 }
 
 impl Paving {
     /// A path of `streets` cells in a `size` footprint: no enclosure (side paths, access
     /// roads).
-    pub fn path(size: (i32, i32), streets: Vec<(i32, i32)>, access: bool) -> Paving {
+    pub fn path(size: (i32, i32), streets: Vec<(i32, i32)>, access: Option<RoadWidth>) -> Paving {
         Paving {
             size,
             streets,

@@ -90,14 +90,13 @@ pub trait Ground {
         false
     }
 
-    /// Paints the ground over `area` (x/z; y ignored) and each road (centre points, one per
-    /// step along it, at stand level), `half_width` blocks to each side of the centre.
+    /// Paints the ground over `area` (x/z; y ignored) and each road: its centre points, one
+    /// per step along it, at stand level, with the blocks of road to each side of them.
     fn paint(
         &self,
         world: &mut World,
         area: BlockBox,
-        roads: &[Vec<BlockPos>],
-        half_width: i32,
+        roads: &[Vec<(BlockPos, i32)>],
     ) -> Result<(), WorldError>;
 }
 
@@ -115,8 +114,7 @@ impl Ground for FlatGround {
         &self,
         world: &mut World,
         area: BlockBox,
-        roads: &[Vec<BlockPos>],
-        half_width: i32,
+        roads: &[Vec<(BlockPos, i32)>],
     ) -> Result<(), WorldError> {
         let top = FLAT_SURFACE_Y;
         let (x0, z0, x1, z1) = (area.min.x, area.min.z, area.max.x, area.max.z);
@@ -132,17 +130,17 @@ impl Ground for FlatGround {
         // Each road: a band around each centre point, joined across steps in z.
         for road in roads {
             let mut prev: Option<BlockPos> = None;
-            for p in road {
+            for &(p, half) in road {
                 let (lo, hi) = match prev {
                     Some(q) if (p.x - q.x).abs() <= 1 => (q.z.min(p.z), q.z.max(p.z)),
                     _ => (p.z, p.z),
                 };
-                let a = BlockPos::new(p.x, top, (lo - half_width).max(z0));
-                let b = BlockPos::new(p.x, top, (hi + half_width).min(z1));
+                let a = BlockPos::new(p.x, top, (lo - half).max(z0));
+                let b = BlockPos::new(p.x, top, (hi + half).min(z1));
                 if (x0..=x1).contains(&p.x) && a.z <= b.z {
                     world.fill(BlockBox::new(a, b), gravel)?;
                 }
-                prev = Some(*p);
+                prev = Some(p);
             }
         }
         // The edge wall.

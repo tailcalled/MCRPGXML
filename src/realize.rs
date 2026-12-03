@@ -29,7 +29,6 @@ use crate::build::Builds;
 use crate::datapack::{Datapack, Function, ResourceId};
 use crate::expand::value::Value;
 use crate::expand::{Instance, Kind, Path};
-use crate::layout::ROAD_HALF;
 use crate::layout::ground::Ground;
 use crate::layout::{Layout, Placed, Thing};
 use crate::reactive::Initial;
@@ -268,14 +267,14 @@ pub fn realize_with(
         attach_looks: BTreeMap::new(),
     };
     let (lo, hi) = layout.ground;
-    let roads: Vec<Vec<BlockPos>> = layout
+    let roads: Vec<Vec<(BlockPos, i32)>> = layout
         .root
         .walk()
         .into_iter()
         .filter(|p| !p.road.is_empty())
-        .map(|p| p.road.clone())
+        .map(|p| p.road_cells())
         .collect();
-    if let Err(e) = ground.paint(&mut r.world, BlockBox::new(lo, hi), &roads, ROAD_HALF) {
+    if let Err(e) = ground.paint(&mut r.world, BlockBox::new(lo, hi), &roads) {
         r.world_error(map, &e);
     }
     let nodes = layout.root.walk();
@@ -475,7 +474,7 @@ impl Realizer<'_> {
     fn ground_work(&mut self, p: &Placed<'_>) {
         match &p.thing {
             Thing::Reserved { name } => self.outline(p, name),
-            Thing::Paving(pv) if pv.access && self.ground.paints_roads() => {}
+            Thing::Paving(pv) if pv.access.is_some() && self.ground.paints_roads() => {}
             Thing::Paving(pv) => self.paving(p, pv),
             _ => {}
         }

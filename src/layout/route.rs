@@ -35,20 +35,18 @@ use super::canvas::{self, Canvas};
 use super::frame::Heading;
 use super::pack::{GAP, MAX_GROW, Occupancy, bounds_of};
 use super::spots::{self, Point};
-use super::{Item, Kid, Measurer, Side, Size3, Thing, marks};
+use super::{AccessRoad, Item, Kid, Measurer, Reach, RoadWidth, Side, Size3, Thing, marks};
 use crate::expand::Instance;
 use crate::syntax::diag::Diagnostic;
 use crate::world::Turn;
 
-/// Blocks of road on each side of its centre line (the road is 3 wide).
-pub const ROAD_HALF: i32 = 1;
 /// Free blocks between consecutive things along the road.
 const ALONG_GAP: i32 = 2;
 /// Free blocks at the start and end of an area's stretch.
 const END_MARGIN: i32 = 2;
 /// Free blocks between the side lanes and the area's long edges.
 const SIDE_MARGIN: i32 = 2;
-/// Smallest half-width (road centre to edge) and length of an area.
+/// Smallest half-width (road centre to edge, for an ordinary road) and length of an area.
 const MIN_HALF: i32 = 6;
 const MIN_LEN: i32 = 8;
 /// Connecting road between two areas of the map: a random length in this range.
@@ -97,13 +95,16 @@ pub(super) fn turn_delta(m: &Measurer<'_>, inst: &Instance, h: Heading) -> f64 {
 
 /// The radius of a turn's curve between two stretches whose things reach `a` and `b` blocks
 /// beside the road on the inside of the turn near it: wide enough that they don't run into
-/// each other at the corner (and, turning back, that the two stretches stay apart).
-fn arc_radius(delta: f64, a: i32, b: i32) -> f64 {
+/// each other at the corner (and, turning back, that the two stretches stay apart). A road
+/// with a bed wider than an ordinary one's (by `extra` on each side) keeps its inner edge as far
+/// from the curve's middle.
+fn arc_radius(delta: f64, a: i32, b: i32, extra: i32) -> f64 {
+    let (a, b) = (a.max(extra), b.max(extra));
     let mut r = f64::from(a.min(b)) + 2.0;
     if delta.abs() > 100.0 {
         r = r.max(f64::from(a + b + TERRAIN_GAP) / 2.0 + 1.0);
     }
-    r.clamp(ARC_MIN, ARC_MAX)
+    r.min(ARC_MAX).max(ARC_MIN + f64::from(extra))
 }
 
 /// How far a leg's things reach beside its road on one side (`left`: local -z), within
@@ -151,6 +152,7 @@ pub(super) fn area<'t>(
     heading: Heading,
 ) -> Item<'t> {
     let fixed_len = m.attrs.int(inst, "length").filter(|n| *n > 0);
+    let width = RoadWidth::default();
     let mut legs: Vec<Vec<Item<'t>>> = vec![Vec::new()];
     let mut turns: Vec<&'t Instance> = Vec::new();
     for k in kids {
@@ -165,6 +167,7 @@ pub(super) fn area<'t>(
         m.exit_heading = Some(heading);
         let mut spec = LegSpec {
             fixed_len,
+            width,
             key: String::new(),
             alternate: 0,
             skew: 0.0,
@@ -207,6 +210,7 @@ pub(super) fn area<'t>(
         let before = std::mem::replace(&mut m.frame, headings[i].quarter());
         let mut spec = LegSpec {
             fixed_len: fixed,
+            width,
             key: if i == 0 {
                 String::new()
             } else {
@@ -238,7 +242,7 @@ pub(super) fn area<'t>(
                 let left = deltas[i] < 0.0;
                 let a = side_depth(&items[i], left, true);
                 let b = side_depth(&items[i + 1], left, false);
-                arc_radius(deltas[i], a, b)
+                arc_radius(deltas[i], a, b, width.extra())
             })
             .collect()
     };
@@ -362,6 +366,8 @@ pub(super) fn area<'t>(
 struct LegSpec {
     /// Its length, if fixed.
     fixed_len: Option<i32>,
+    /// How wide its road is.
+    width: RoadWidth,
     /// Appended to the area's random keys (empty for the first leg, so an area without turns
     /// draws as it always did).
     key: String,
@@ -582,6 +588,7 @@ fn leg<'t>(
 ) -> Item<'t> {
     let fixed_len = spec.fixed_len;
     let skew = spec.skew;
+    let road = spec.width;
     // Underground (inside an `<area underground>`), things go on the road: the tunnel runs
     // through them. A side area's things go on its own side, away from what it leads off.
     let under = m.underground;
@@ -681,8 +688,8 @@ fn leg<'t>(
     );
     // Each side as wide as its own deepest lane (the other side's land is scenery).
     let side_half = |d: i32| {
-        let h = MIN_HALF
-            .max(ROAD_HALF + 1 + d + SIDE_MARGIN)
+        let h = (MIN_HALF + road.extra())
+            .max(road.bed + 1 + d + SIDE_MARGIN)
             .max((dc + 1) / 2 + SIDE_MARGIN);
         if under {
             // Things beside the road stand beyond what is on it (a hall's side chambers).
@@ -745,7 +752,7 @@ fn leg<'t>(
         }
         Some(l) => l,
         None => {
-            let usable = (half.0 + half.1 + 1 - (2 * ROAD_HALF + 3) - 2).max(1);
+            let usable = (half.0 + half.1 + 1 - (2 * road.bed + 3) - 2).max(1);
             let area: i32 = anchored
                 .iter()
                 .map(|(_, i)| i)
@@ -776,16 +783,16 @@ fn leg<'t>(
     let mut spots: Vec<(i32, i32)> = Vec::new();
     let key = spec.key.clone();
     let mut geo = geometry(
-        m, inst, &key, &along, &lane_x, first_exit, needed, len, half, under,
+        m, inst, &key, &along, &lane_x, first_exit, needed, len, half, road.bed, under,
     );
     for round in 0..=MAX_GROW {
         geo = geometry(
-            m, inst, &key, &along, &lane_x, first_exit, needed, len, half, under,
+            m, inst, &key, &along, &lane_x, first_exit, needed, len, half, road.bed, under,
         );
         let width = geo.width;
         let mut occ = Occupancy::new(len, width);
         for (x, &z) in geo.road.iter().enumerate() {
-            occ.mark(x as i32, z - ROAD_HALF, 1, 2 * ROAD_HALF + 1);
+            occ.mark(x as i32, z - road.bed, 1, 2 * road.bed + 1);
         }
         for (i, (_, item)) in along.iter().enumerate() {
             occ.mark(geo.xs[i], geo.zs[i], item.size.w, item.size.d);
@@ -800,7 +807,7 @@ fn leg<'t>(
             let spot = match at.as_deref() {
                 Some("center") => {
                     let rz = geo.road[(len / 2) as usize];
-                    occ.nearest_spot(len / 2 - w / 2, rz + ROAD_HALF + 2, w, d, GAP)
+                    occ.nearest_spot(len / 2 - w / 2, rz + road.bed + 2, w, d, GAP)
                 }
                 Some("edge") => {
                     let x = r.range_i32(0, (len - w).max(0));
@@ -831,7 +838,7 @@ fn leg<'t>(
                 .iter()
                 .map(|(_, i)| (i.size.w + GAP) * (i.size.d + GAP))
                 .sum();
-            let usable = (width - (2 * ROAD_HALF + 3)).max(1);
+            let usable = (width - (2 * road.bed + 3)).max(1);
             let names: Vec<String> = rest
                 .iter()
                 .take(5)
@@ -892,7 +899,7 @@ fn leg<'t>(
             item,
         });
     }
-    join_side_paths(m, &mut kids, &road_at, (len, width));
+    join_side_paths(m, &mut kids, &road_at, road.paved, (len, width));
     join_access_roads(m, &mut kids, &road_at, (len, width));
     marks::place(
         m,
@@ -927,7 +934,15 @@ fn leg<'t>(
         stand_in: kids.iter().any(|k| k.item.stand_in),
         kids,
         road_z: Some(road_at(0)),
-        reach: geo.road.iter().map(|&z| (z, width - 1 - z)).collect(),
+        reach: geo
+            .road
+            .iter()
+            .map(|&z| Reach {
+                left: z,
+                right: width - 1 - z,
+                width: road,
+            })
+            .collect(),
         road: geo
             .road
             .iter()
@@ -1126,7 +1141,8 @@ pub(super) fn side_path<'t>(
     }
 }
 
-/// Joins the side paths among an area's children (`kids`, placed) to its road (`road_at`):
+/// Joins the side paths among an area's children (`kids`, placed) to its road (`road_at`,
+/// `paved` blocks on each side):
 /// from each path's cell nearest the road straight across to it, and draws the path and the
 /// join on the ground, in the side path's palette (a [`Thing::Paving`] in the area).
 /// Underground the tunnel's carving makes the passage instead.
@@ -1134,6 +1150,7 @@ fn join_side_paths<'t>(
     m: &Measurer<'_>,
     kids: &mut Vec<Kid<'t>>,
     road_at: &dyn Fn(i32) -> i32,
+    paved: i32,
     (len, width): (i32, i32),
 ) {
     let mut pavings = Vec::new();
@@ -1159,7 +1176,7 @@ fn join_side_paths<'t>(
         let dir = (rz - sz).signum();
         let mut z = sz;
         for _ in 0..width.max(1) {
-            if (z - rz).abs() <= ROAD_HALF {
+            if (z - rz).abs() <= paved {
                 break;
             }
             streets.push((sx, z));
@@ -1175,7 +1192,7 @@ fn join_side_paths<'t>(
             item: Item::paving(
                 sp,
                 sp.path.child("path"),
-                crate::structure::paving::Paving::path((len, width), streets, false),
+                crate::structure::paving::Paving::path((len, width), streets, None),
             ),
         });
     }
@@ -1201,7 +1218,7 @@ fn join_access_roads<'t>(
     fn take<'t>(
         item: &mut Item<'t>,
         o: (i32, i32),
-        out: &mut Vec<(Vec<(i32, i32)>, &'t Instance)>,
+        out: &mut Vec<(AccessRoad, &'t Instance)>,
         depth: usize,
     ) {
         if depth > 64 {
@@ -1210,7 +1227,7 @@ fn join_access_roads<'t>(
         let mut keep = Vec::with_capacity(item.kids.len());
         for mut k in std::mem::take(&mut item.kids) {
             if let Thing::Paving(pv) = &k.item.thing
-                && pv.access
+                && let Some(road) = pv.access
             {
                 let frame = crate::world::Frame::new(
                     crate::world::BlockPos::new(o.0 + k.dx, 0, o.1 + k.dz),
@@ -1222,7 +1239,7 @@ fn join_access_roads<'t>(
                     .iter()
                     .map(|&(x, z)| frame.column(x, z))
                     .collect();
-                out.push((cells, k.item.inst));
+                out.push(((cells, road), k.item.inst));
                 continue;
             }
             take(&mut k.item, (o.0 + k.dx, o.1 + k.dz), out, depth + 1);
@@ -1246,9 +1263,9 @@ fn join_access_roads<'t>(
         let mut taken = Vec::new();
         take(&mut k.item, (k.dx, k.dz), &mut taken, 0);
         let front = (k.dx + 2, k.dx + k.item.size.w - 3);
-        found.extend(taken.into_iter().map(|(c, i)| (c, i, front)));
+        found.extend(taken.into_iter().map(|(a, i)| (a, i, front)));
     }
-    for (mut cells, inst, front) in found {
+    for ((mut cells, road), inst, front) in found {
         // From the end nearest the road across to it, turning along it more and more.
         let Some(&(sx, sz)) = cells
             .iter()
@@ -1295,7 +1312,7 @@ fn join_access_roads<'t>(
             item: Item::paving(
                 inst,
                 inst.path.child("access"),
-                crate::structure::paving::Paving::path((len, width), cells, true),
+                crate::structure::paving::Paving::path((len, width), cells, Some(road)),
             ),
         });
     }
@@ -1385,7 +1402,8 @@ struct Geo {
 
 /// Lays out an area's winding road and the lanes beside it. The road bends (see [`bend`]);
 /// a thing beside it keeps clear of it over its whole length, and a big one gets more room
-/// where the road swings away from it. `half` is the room on the left and right of the road.
+/// where the road swings away from it. `half` is the room on the left and right of the road,
+/// `bed` the blocks of its bed on each side of its centre line.
 #[allow(clippy::too_many_arguments)]
 fn geometry(
     m: &Measurer<'_>,
@@ -1397,6 +1415,7 @@ fn geometry(
     needed: i32,
     len: i32,
     half: (i32, i32),
+    bed: i32,
     under: bool,
 ) -> Geo {
     // The things at `road_exit` move to the very end of the area.
@@ -1443,10 +1462,10 @@ fn geometry(
                 + match side {
                     Side::Left => beside
                         .map(|&(_, _, z0, _)| z0 - ALONG_GAP - d)
-                        .fold(bl.min(rl) - ROAD_HALF - 1 - d - gap, i32::min),
+                        .fold(bl.min(rl) - bed - 1 - d - gap, i32::min),
                     Side::Right => beside
                         .map(|&(_, _, _, z1)| z1 + ALONG_GAP + 1)
-                        .fold(bh.max(rh) + ROAD_HALF + 2 + gap, i32::max),
+                        .fold(bh.max(rh) + bed + 2 + gap, i32::max),
                     Side::Center | Side::Across => {
                         road[(x + w / 2).clamp(0, len - 1) as usize] - d / 2
                     }
@@ -1641,7 +1660,7 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
     // The line the current stretch started on (the jog leans back toward it).
     let mut line: (f64, f64) = (0.5, 0.5);
     let mut pending: Vec<(f64, &'t Instance)> = Vec::new();
-    let mut prev_reach = (0, 0);
+    let mut prev_reach = Reach::default();
     for e in entries {
         let (item, exit) = match e {
             Entry::Turn(d, t) => {
@@ -1678,9 +1697,14 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
                     for (d, t) in &pending {
                         marks.push((cv.road.len().saturating_sub(1), t.span, *d));
                     }
-                    let inside = |reach: (i32, i32)| if delta < 0.0 { reach.0 } else { reach.1 };
-                    let next_reach = item_reach(&item).first().copied().unwrap_or((0, 0));
-                    let radius = arc_radius(delta, inside(prev_reach), inside(next_reach));
+                    let inside = |r: Reach| if delta < 0.0 { r.left } else { r.right };
+                    let next_reach = item_reach(&item).first().copied().unwrap_or_default();
+                    let radius = arc_radius(
+                        delta,
+                        inside(prev_reach),
+                        inside(next_reach),
+                        prev_reach.width.extra().max(next_reach.width.extra()),
+                    );
                     let lead = conn / 2;
                     let p = cv.straight(p, lead, &|_| 0.0);
                     let p = cv.arc(p, delta, radius);
@@ -1693,7 +1717,7 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
                 next
             }
         };
-        prev_reach = item_reach(&item).last().copied().unwrap_or((0, 0));
+        prev_reach = item_reach(&item).last().copied().unwrap_or_default();
         // Turns inside the area: where they are along the map's road.
         let base = cv.road.len();
         let inner = area_turns(m, &item);
@@ -1766,8 +1790,8 @@ fn area_turns(m: &Measurer<'_>, item: &Item<'_>) -> Vec<super::TurnMark> {
     Vec::new()
 }
 
-/// The room beside an item's road (looking through wrappers), per road cell.
-pub(super) fn item_reach(item: &Item<'_>) -> Vec<(i32, i32)> {
+/// The width of an item's road and the room beside it (looking through wrappers), per cell.
+pub(super) fn item_reach(item: &Item<'_>) -> Vec<Reach> {
     if !item.road.is_empty() {
         return item.reach.clone();
     }

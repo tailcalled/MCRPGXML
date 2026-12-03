@@ -13,7 +13,7 @@
 //! turn to change and by how much, with a top-down picture of every footprint (the problem in
 //! red) attached as `self_intersection.png`.
 
-use super::route::{ROAD_HALF, TERRAIN_GAP};
+use super::route::TERRAIN_GAP;
 use super::{Item, Measurer, Thing, TurnMark};
 use crate::render::image::{Image, Rgb};
 use crate::syntax::diag::Diagnostic;
@@ -100,9 +100,12 @@ pub(super) fn check(m: &mut Measurer<'_>, map: &Item<'_>, marks: &[TurnMark]) {
             });
         }
     }
-    let pad = ROAD_HALF + 1;
     for (j, chunk) in road.chunks(CHUNK).enumerate() {
         let s0 = j * CHUNK;
+        let pad = (s0..s0 + chunk.len())
+            .map(|k| bed_at(map, k) + 1)
+            .max()
+            .unwrap_or(1);
         shapes.push(Shape {
             x0: chunk.iter().map(|c| c.0).min().unwrap_or(0) - pad,
             z0: chunk.iter().map(|c| c.1).min().unwrap_or(0) - pad,
@@ -245,6 +248,11 @@ pub(super) fn check(m: &mut Measurer<'_>, map: &Item<'_>, marks: &[TurnMark]) {
     }
 }
 
+/// The blocks of the road's bed on each side of the map's road cell `k`.
+fn bed_at(map: &Item<'_>, k: usize) -> i32 {
+    map.reach.get(k).copied().unwrap_or_default().width.bed
+}
+
 fn m_span(map: &Item<'_>) -> Span {
     map.inst.span
 }
@@ -304,12 +312,13 @@ fn draw(map: &Item<'_>, shapes: &[Shape], problems: &[Problem], marks: &[TurnMar
         BG,
     );
     let px = |x: i32| (x + margin) * sc;
-    for &(x, z) in &map.road {
+    for (k, &(x, z)) in map.road.iter().enumerate() {
+        let half = bed_at(map, k);
         img.fill_rect(
-            px(x - ROAD_HALF),
-            px(z - ROAD_HALF),
-            (2 * ROAD_HALF + 1) * sc,
-            (2 * ROAD_HALF + 1) * sc,
+            px(x - half),
+            px(z - half),
+            (2 * half + 1) * sc,
+            (2 * half + 1) * sc,
             ROAD,
             255,
         );

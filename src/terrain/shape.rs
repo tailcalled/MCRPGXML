@@ -31,6 +31,7 @@ use super::features::{AreaInfo, Edge, Form, LAND, Landform, SEA_LEVEL, Skeleton}
 use super::grid::{self, Grid, lerp, smoothstep};
 use super::noise;
 use super::{Contact, SiteGround, SiteIn};
+use crate::layout::{AccessRoad, Reach, RoadWidth};
 
 /// Scenery beyond the playable strip, in blocks (the proposal's 64 to 128).
 pub const MARGIN: i32 = 80;
@@ -59,8 +60,10 @@ const END_WANDER: f32 = 4.0;
 const END_BAND: f32 = 0.4;
 /// The road's last points over which its end's rules come in.
 const END_EASE: f32 = 16.0;
-/// Blocks of road on each side of the centre line (the road is 3 wide).
-pub const ROAD_HALF: f32 = 1.0;
+/// Blocks of road on each side of the centre line of an ordinary road (3 wide). Where the road
+/// is wider or narrower, distances from it are measured as if it were an ordinary one
+/// ([`RoadDist`]), so everything that keeps a distance from the road follows its width.
+pub const ROAD_HALF: f32 = crate::layout::ROAD_HALF as f32;
 /// Shoulders beside the road ease from its level to the land over this many blocks.
 const SHOULDER: f32 = 5.0;
 /// ...and over up to this many where the land is far above or below the road (a block and a
@@ -76,8 +79,8 @@ const STRONG: f32 = 50.0;
 /// Free room around every site before the edge may start (so the land between a site and
 /// the mountains stays gentle).
 const SITE_ROOM: i32 = 9;
-/// ...and either side of an access road.
-const ACCESS_ROOM: i32 = 5;
+/// ...and beside an access road's edges.
+const ACCESS_ROOM: i32 = 4;
 /// How far past the band's start (the seam between near and far terrain) the invisible
 /// barrier stands, per edge (`[cliffs, forest, sea]`): at the seam (nothing reachable lies in
 /// far terrain), a block into the treeline, out in the water.
@@ -217,6 +220,41 @@ impl RouteFrame {
     }
 }
 
+/// How far every column is from a road, as if it were an ordinary one (3 wide): the distance
+/// from its centre line less the blocks by which the road is wider than that on each side at
+/// the column's nearest point (more where it is narrower). So whatever the road's width, its own
+/// columns are within `ROAD_HALF + 0.5` and its outer ones at `ROAD_HALF`.
+pub struct RoadDist {
+    /// From its bed (what the terrain levels and keeps clear): for everything that only needs to
+    /// know where the road is.
+    pub bed: Grid<f32>,
+    /// From its paving: for the road's own blocks.
+    pub paved: Grid<f32>,
+    /// The nearest point of its centre line (an index), or -1.
+    pub near: Grid<i32>,
+}
+
+impl RoadDist {
+    /// Of the road whose centre cells are labelled with their index, `width(k)` wide at point k.
+    pub fn new(labels: &Grid<i32>, width: impl Fn(usize) -> RoadWidth) -> RoadDist {
+        let (dist, near) = grid::distance_labelled(labels);
+        let from = |half: fn(RoadWidth) -> i32| {
+            let mut out = dist.clone();
+            for (v, &k) in out.v.iter_mut().zip(&near.v) {
+                if k >= 0 {
+                    *v = (*v - (half(width(k as usize)) as f32 - ROAD_HALF)).max(0.0);
+                }
+            }
+            out
+        };
+        RoadDist {
+            bed: from(|w| w.bed),
+            paved: from(|w| w.paved),
+            near,
+        }
+    }
+}
+
 /// The area a column belongs to along the route, the next one, and the blend toward it.
 pub type AreaBlend = (u8, u8, f32);
 
@@ -336,9 +374,11 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             }
         }
     }
-    let (dr, near) = grid::distance_labelled(&labels);
+    let width_at = |k: usize| sk.reach.get(k).copied().unwrap_or_default().width;
+    let main = RoadDist::new(&labels, width_at);
+    let (dr, near) = (&main.bed, &main.near);
     // Where each column is along the route and to which side (`RouteFrame`).
-    let rf = RouteFrame::new(&route, &dr, &near);
+    let rf = RouteFrame::new(&route, dr, near);
     // Road inside a mountain (an underground area): the land over it isn't the road's.
     let under_k: Vec<bool> = (0..route.len())
         .map(|k| sk.undergrounds.iter().any(|u| u.holds_k(k)))
@@ -400,7 +440,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let (area_blend, edges) = blend_by_route(
         &base,
         &sk.areas,
-        &dr,
+        dr,
         &rf.along,
         route.len(),
         noise::sub(seed, "borders"),
@@ -440,8 +480,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             } else {
                 // Its own room abreast (on a connecting road: at the area's nearest end).
                 let k = (k.max(0) as usize).clamp(a.along.0, a.along.1);
-                let (l, r) = sk.reach.get(k).copied().unwrap_or((0, 0));
-                let side = if rf.lat.v[i] < 0.0 { l } else { r };
+                let r = sk.reach.get(k).copied().unwrap_or_default();
+                let side = if rf.lat.v[i] < 0.0 { r.left } else { r.right };
                 (side as f32).min(MAX_REACH)
             }
         });
@@ -490,11 +530,14 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     }
     // ...and the access roads, which wind across their hillsides (the barrier would cross one
     // that swings out past the hill's own room).
-    for &(cx, cz) in sk.access.iter().flatten() {
-        for z in cz - ACCESS_ROOM..=cz + ACCESS_ROOM {
-            for x in cx - ACCESS_ROOM..=cx + ACCESS_ROOM {
-                if !near_k(x, z).is_some_and(|k| under_k[k]) {
-                    inside.set(x, z, true);
+    for (cells, road) in &sk.access {
+        let room = road.bed + ACCESS_ROOM;
+        for &(cx, cz) in cells {
+            for z in cz - room..=cz + room {
+                for x in cx - room..=cx + room {
+                    if !near_k(x, z).is_some_and(|k| under_k[k]) {
+                        inside.set(x, z, true);
+                    }
                 }
             }
         }
@@ -762,7 +805,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     }
     let dry = grid::distance(&standing);
     let flats_frame = FlatsAt {
-        dr: &dr,
+        dr,
         rf: &rf,
         strip: &strip,
         band_start: &band_start,
@@ -848,7 +891,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             }
             Form::Basin => {
                 let road = lake_road.as_deref().unwrap_or(&route);
-                basin(&mut h, &mut plan, &mut plan_kind, lf, road, &near, &base)
+                basin(&mut h, &mut plan, &mut plan_kind, lf, road, near, &base)
             }
             Form::Flats => flats(
                 &mut h,
@@ -892,7 +935,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         .iter()
         .filter(|l| l.form == Form::Channel)
         .filter_map(|lf| {
-            river_course(lf, &route, &rf, &near, &strip, &band_start, &base).map(|c| (lf, c))
+            river_course(lf, &route, &sk.reach, &rf, near, &strip, &band_start, &base)
+                .map(|c| (lf, c))
         })
         .collect();
     for (lf, c) in &courses {
@@ -904,12 +948,13 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         .iter()
         .enumerate()
         .map(|(k, &(x, z, _))| {
-            // Across the road (its normal).
+            // Across the road (its normal), a block past its edges.
             let (tx, tz) = rf.tangent[k];
-            let s: f32 = (-2..=2)
+            let w = width_at(k).bed + 1;
+            let s: f32 = (-w..=w)
                 .map(|o| h.sample(x as f32 - tz * o as f32, z as f32 + tx * o as f32))
                 .sum();
-            s / 5.0
+            s / (2 * w + 1) as f32
         })
         .collect();
     let mut along = smooth_line(&along, 5);
@@ -979,7 +1024,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             h.idx(x, zz)
                 .is_some_and(|i| sea_side.v[i] > 0.0 || plan_kind.v[i] == WaterKind::Sea)
         });
-        river(&mut h, &mut channel, lf, c, &route, near_sea);
+        river(&mut h, &mut channel, lf, c, &route, &sk.reach, near_sea);
     }
     for i in 0..w * d {
         if channel.v[i] != NO_WATER {
@@ -999,7 +1044,15 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             })
         })
         .collect();
-    let caves = super::cave::plan(&base, &sk.undergrounds, &rooms, &route, (&near, &dr), seed);
+    let caves = super::cave::plan(
+        &base,
+        &sk.undergrounds,
+        &rooms,
+        &route,
+        &sk.reach,
+        &main,
+        seed,
+    );
 
     let land: Grid<i32> = Grid {
         x0,
@@ -1012,22 +1065,25 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut road = base.like(0u8);
     let mut slab = base.like(false);
     lay_road(
-        &mut h, &mut road, &mut slab, &mut deck, &channel, &dr, &near, &route, &under_k, None, None,
+        &mut h, &mut road, &mut slab, &mut deck, &channel, &main, &route, &under_k, None, None,
     );
     // --- Access roads (a hill's, up to its village's gate), on the land as it is now.
-    let access = access_routes(&sk.access, &h, &route, &dr, &near, seed);
-    let access_frames: Vec<(Grid<f32>, Grid<i32>)> = access
+    let (access, widths): (Vec<_>, Vec<RoadWidth>) = access_routes(&sk.access, &h, &route, &main)
+        .into_iter()
+        .unzip();
+    let access_dist: Vec<RoadDist> = access
         .iter()
-        .map(|a| {
+        .zip(&widths)
+        .map(|(a, &width)| {
             let mut labels = base.like(-1i32);
             for (k, &(x, z, _)) in a.iter().enumerate() {
                 labels.set(x, z, k as i32);
             }
-            grid::distance_labelled(&labels)
+            RoadDist::new(&labels, |_| width)
         })
         .collect();
     let main_road = road.clone();
-    for (a, (da, na)) in access.iter().zip(&access_frames) {
+    for (a, dist) in access.iter().zip(&access_dist) {
         let flat = vec![false; a.len()];
         lay_road(
             &mut h,
@@ -1035,8 +1091,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             &mut slab,
             &mut deck,
             &channel,
-            da,
-            na,
+            dist,
             a,
             &flat,
             None,
@@ -1096,21 +1151,20 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         );
     }
     // The mountain over it, with room to spare.
-    super::cave::cover(&caves, &mut h, &near, &dr, &route, seed);
+    super::cave::cover(&caves, &mut h, near, dr, &route, seed);
     lay_road(
         &mut h,
         &mut road,
         &mut slab,
         &mut deck,
         &channel,
-        &dr,
-        &near,
+        &main,
         &route,
         &under_k,
         Some(&occupied),
         None,
     );
-    for (a, (da, na)) in access.iter().zip(&access_frames) {
+    for (a, dist) in access.iter().zip(&access_dist) {
         let flat = vec![false; a.len()];
         lay_road(
             &mut h,
@@ -1118,8 +1172,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             &mut slab,
             &mut deck,
             &channel,
-            da,
-            na,
+            dist,
             a,
             &flat,
             Some(&occupied),
@@ -1170,7 +1223,10 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut flats_at = base.like(false);
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Flats) {
         for_near(&base, lf, FLATS_SPAN, |i, x, z| {
-            if road.v[i] == 1 || flats_out(lf, &flats_frame, i, x, z) > 0.0 {
+            if road.v[i] == 1
+                || dr.v[i] <= ROAD_HALF + 0.5
+                || flats_out(lf, &flats_frame, i, x, z) > 0.0
+            {
                 return;
             }
             // (Where the sea beside them is deeper already, its own floor.)
@@ -1200,8 +1256,9 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             &mut overhang,
             lf,
             &route,
+            &sk.reach,
             &rf,
-            &dr,
+            dr,
             &occupied,
         );
     }
@@ -1666,6 +1723,7 @@ fn stack(
     overhang: &mut Vec<(i32, i32, i32)>,
     lf: &Landform,
     route: &[(i32, i32, i32)],
+    reach: &[Reach],
     rf: &RouteFrame,
     dr: &Grid<f32>,
     occupied: &Grid<bool>,
@@ -1699,6 +1757,8 @@ fn stack(
     let sign = if cb >= rb as f32 { 1 } else { -1 };
     let stack_side = rf.lat.v[ci] >= 0.0;
     let road_y = half.div_euclid(2);
+    // The first row beside the road.
+    let beside = reach.get(k).copied().unwrap_or_default().width.bed + 1;
     let top = lf.top;
     // Only by the sea (sea planned near it).
     const NEAR: i32 = 16;
@@ -1883,7 +1943,7 @@ fn stack(
     };
     // (Past the road's own cells: where it bends there they reach further out, and a first row
     // on them would be a step left out of the climb.)
-    let b_from = (2..6)
+    let b_from = (beside..beside + 4)
         .map(|o| rb + sign * o)
         .find(|&b| {
             (-1..=1).all(|da| {
@@ -1891,7 +1951,7 @@ fn stack(
                 road.get(x, z) != Some(1)
             })
         })
-        .unwrap_or(rb + sign * 2);
+        .unwrap_or(rb + sign * beside);
     let mut b_to = b_from;
     for step in 0..(lb1 - lb0 + 2 * reach) {
         let b = b_from + sign * step;
@@ -2267,7 +2327,7 @@ fn ridge(
     h: &mut Grid<f32>,
     lf: &Landform,
     rf: &RouteFrame,
-    reach: &[(i32, i32)],
+    reach: &[Reach],
     reference: &[f32],
     base: &Grid<f32>,
 ) {
@@ -2280,7 +2340,7 @@ fn ridge(
     let side = reach
         .get(lf.along.0 / 2 + lf.along.1 / 2)
         .map_or((lf.max.1 - lf.min.1) as f32 / 2.0, |r| {
-            (if sign < 0.0 { r.0 } else { r.1 }) as f32
+            (if sign < 0.0 { r.left } else { r.right }) as f32
         });
     for (i, &around) in reference.iter().enumerate() {
         let k = rf.along.v[i];
@@ -2559,9 +2619,11 @@ const RIVER_RUN: f32 = 64.0;
 
 /// A river's course: straight across the road (so its bridge is square), meandering more
 /// and more away from it, from far in the scenery on one side to the other.
+#[allow(clippy::too_many_arguments)]
 fn river_course(
     lf: &Landform,
     route: &[(i32, i32, i32)],
+    reach: &[Reach],
     rf: &RouteFrame,
     near: &Grid<i32>,
     strip: &Grid<f32>,
@@ -2581,8 +2643,10 @@ fn river_course(
     } else {
         (fx.round() as i32, route[k].1)
     };
+    // (As far as its bridge reaches.)
+    let wider = (reach.get(k).copied().unwrap_or_default().width.paved as f32 - ROAD_HALF).max(0.0);
     let centre = |z: i32| -> i32 {
-        let away = (z - rz).abs() as f32;
+        let away = ((z - rz).abs() as f32 - wider).max(0.0);
         let amp = 24.0 * smoothstep(6.0, 50.0, away);
         ca + (amp * noise::fbm(lf.key, 0.0, z as f32, 34.0, 3)).round() as i32
     };
@@ -2682,12 +2746,15 @@ fn river(
     lf: &Landform,
     course: &Course,
     route: &[(i32, i32, i32)],
+    reach: &[Reach],
     near_sea: bool,
 ) {
     let Some(&(_, _, road_half)) = route.get(course.k) else {
         return;
     };
     let road_surf = road_half / 2;
+    let paved = reach.get(course.k).copied().unwrap_or_default().width.paved;
+    let wider = (paved - crate::layout::ROAD_HALF).max(0);
     let (za, zb, rz) = (course.za, course.zb, course.rz);
     let half_w = lf.width / 2;
     // Bank height along it, then the water level: never rising downstream, a block below the
@@ -2718,7 +2785,7 @@ fn river(
     for &j in &order {
         let mut l = (bank[j].floor() as i32 - 1).min(cur);
         // Under the bridge, a block of air between the water and the deck.
-        if (j as i32 - cross as i32).abs() <= half_w + 4 {
+        if (j as i32 - cross as i32).abs() <= half_w + 4 + wider {
             l = l.min(road_surf - 2);
         }
         l = l.max(lowest);
@@ -2754,8 +2821,8 @@ fn river(
 /// How far beside a river's channel its banks are shaped.
 const BANK: i32 = 4;
 
-/// Lays the road exactly: its columns at the profile's level (with a slab on half steps), a
-/// deck over river columns, and shoulders easing into the land beside it.
+/// Lays the road exactly: its bed at the profile's level (the paving with a slab on half
+/// steps), a deck over river columns, and shoulders easing into the land beside the bed.
 #[allow(clippy::too_many_arguments)]
 fn lay_road(
     h: &mut Grid<f32>,
@@ -2763,16 +2830,15 @@ fn lay_road(
     slab: &mut Grid<bool>,
     deck: &mut Grid<i32>,
     channel: &Grid<i32>,
-    dr: &Grid<f32>,
-    near: &Grid<i32>,
+    at: &RoadDist,
     route: &[(i32, i32, i32)],
     under: &[bool],
     keep: Option<&Grid<bool>>,
     other: Option<&Grid<u8>>,
 ) {
     for i in 0..h.v.len() {
-        let k = near.v[i];
-        let dist = dr.v[i];
+        let k = at.near.v[i];
+        let (dist, paved) = (at.bed.v[i], at.paved.v[i]);
         // (An access road leaves the main road's own columns alone.)
         if other.is_some_and(|o| o.v[i] == 1) {
             continue;
@@ -2783,7 +2849,7 @@ fn lay_road(
         }
         let half = route[k as usize].2;
         let surf = (half / 2) as f32;
-        if dist <= ROAD_HALF + 0.5 {
+        if paved <= ROAD_HALF + 0.5 {
             road.v[i] = 1;
             slab.v[i] = half % 2 != 0;
         } else if road.v[i] == 0 && dist <= ROAD_HALF + 1.0 + SHOULDER {
@@ -2792,7 +2858,7 @@ fn lay_road(
         if channel.v[i] != NO_WATER {
             // A bridge: the river keeps its bed (beside the road too, so the water runs on
             // under the deck); the deck is the road's surface.
-            if dist <= ROAD_HALF + 1.5 {
+            if paved <= ROAD_HALF + 1.5 {
                 deck.v[i] = half / 2;
                 slab.v[i] = false;
             }
@@ -2816,22 +2882,26 @@ fn lay_road(
     }
 }
 
+/// An access road's centre line, from the road to its far end: (x, z, surface in half blocks);
+/// and its width.
+type AccessLine = (Vec<(i32, i32, i32)>, RoadWidth);
+
 /// The access roads' centre lines with their surfaces (terrain v7): each from its cell
 /// nearest the road along its cells to the far end (a village's gate), graded under the
 /// road's slope limit ([`super::profile::grade`]) between the road's level where it leaves
 /// it and the land's at its far end, following the land between (cutting into a hillside,
-/// banked up below).
+/// banked up below). Each with its width.
 fn access_routes(
-    access: &[Vec<(i32, i32)>],
+    access: &[AccessRoad],
     h: &Grid<f32>,
     route: &[(i32, i32, i32)],
-    dr: &Grid<f32>,
-    near: &Grid<i32>,
-    _seed: u64,
-) -> Vec<Vec<(i32, i32, i32)>> {
+    main: &RoadDist,
+) -> Vec<AccessLine> {
+    // It joins the road's paving.
+    let (dr, near) = (&main.paved, &main.near);
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
     let mut out = Vec::new();
-    for cells in access {
+    for (cells, road) in access {
         let set: BTreeSet<(i32, i32)> = cells
             .iter()
             .copied()
@@ -2913,12 +2983,12 @@ fn access_routes(
             wish[0] = road_level(&line[0]);
         }
         let half = super::profile::grade(&wish, &fixed);
-        out.push(
-            line.iter()
-                .zip(&half)
-                .map(|(&(x, z), &hh)| (x, z, hh))
-                .collect(),
-        );
+        let line = line
+            .iter()
+            .zip(&half)
+            .map(|(&(x, z), &hh)| (x, z, hh))
+            .collect();
+        out.push((line, *road));
     }
     out
 }
