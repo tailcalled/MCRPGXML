@@ -90,7 +90,7 @@ cargo run -- build examples/tiny/map.rml --out out/tiny [--seed N]  # compile a 
 cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo world (back-end check)
 scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.3 server
 #   with --map: --use / --call ID / --expect COND run script functions and wait for conditions (docs/SCRIPT.md, "Testing")
-scripts/coverage.sh [tests | maps [MAP...] | gaps]         # which compiler code the tests and the maps reach (docs/COVERAGE.md); slow: ~12 min, `maps` ~2 min
+scripts/coverage.sh [tests | maps [MAP...] | gaps]         # which compiler code the tests and the maps reach (docs/COVERAGE.md); ~10 min, `maps` alone ~2 min
 scripts/play.sh [MAP] [--creative]                         # user play-testing: build MAP (default tiny), run the server in the foreground; connect to localhost
 cargo run -- render examples/tiny/map.rml --out out/render/  # build a map in memory and draw it (top.png, oblique.png); or --demo; look with Read
 ```

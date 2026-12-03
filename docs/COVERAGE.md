@@ -24,10 +24,10 @@ scripts/coverage.sh clean                    # delete the instrumented builds (a
   `scripts/coverage_report.py` finds `#[cfg(test)]` items in the source text and drops their lines
   (and whole files such as `script/sim.rs`). Only `regions.txt`, llvm-cov's own table, still counts
   test modules inside source files.
-- **Time:** maps 2 minutes with the build, seconds for one map once built. Tests 12 minutes, of which
-  8 are the unit tests, on a machine that was also running two other builds. Instrumented tests slow
-  each other down (the threads share counters), so many single tests pass a minute here that don't
-  normally.
+- **Time:** maps 2 minutes with the build, seconds for one map once built. Tests 8 minutes, of which
+  5 are compiling, on a machine that was also busy with other builds. The script runs the unit tests
+  in six processes of one thread each: as threads of one process they share coverage counters and
+  take four times as long.
 
 A line counts as reached when any part of it ran, so the untaken half of a one-line `if` is not seen.
 Neither is a value that passes through shared code: most of the vanilla blocks and items, or a param

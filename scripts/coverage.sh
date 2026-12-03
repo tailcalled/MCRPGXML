@@ -15,6 +15,7 @@
 #                                                       are kept
 # Env:   SEED        the seed maps are built with (default 0)
 #        BUILD_ARGS  more arguments for `rmlc build`, e.g. "--debug --choices dialog"
+#        JOBS        processes to run the unit tests in (default 6; each takes up to 600 MB of RAM)
 #        MIN_FREE_GB stop when the disk has less free space than this (default 8)
 #
 # Writes to out/coverage/NAME/ (git-ignored):
@@ -34,6 +35,7 @@ cd "$ROOT"
 OUT="$ROOT/out/coverage"
 SEED="${SEED:-0}"
 MIN_FREE_GB="${MIN_FREE_GB:-8}"
+JOBS="${JOBS:-6}"
 read -r -a BUILD_EXTRA <<<"${BUILD_ARGS:-}"
 # One target folder per measurement: cargo-llvm-cov reports on every binary and profile it finds
 # in its folder, so this is what keeps the tests out of the maps' report.
@@ -68,7 +70,22 @@ run_tests() {
     echo "== tests: the whole suite, instrumented"
     # Our own test binaries too: a removed test's old binary would stay in the report.
     cargo llvm-cov clean --offline --workspace
-    cargo llvm-cov --offline --no-report
+    # The unit tests run in several processes of one thread each: threads would share the
+    # coverage counters, which makes twelve of them as slow as one.
+    local names i pids=() log="$OUT/tests/log"
+    names="$(cargo llvm-cov --offline --no-report --lib -- --list --format terse | sed -n 's/: test$//p')"
+    [[ -n "$names" ]] || fail "found no unit tests"
+    for ((i = 0; i < JOBS; i++)); do
+        # shellcheck disable=SC2046 # test names have no spaces
+        cargo llvm-cov --offline -q --no-report --lib -- --exact --test-threads 1 \
+            $(awk -v n="$JOBS" -v i="$i" 'NR % n == i' <<<"$names") >"$log.$i" 2>&1 &
+        pids+=($!)
+    done
+    for ((i = 0; i < JOBS; i++)); do
+        wait "${pids[$i]}" || { tail -n 40 "$log.$i"; fail "unit tests failed ($log.$i)"; }
+        grep "^test result" "$log.$i"
+    done
+    cargo llvm-cov --offline --no-report --bins --test '*'
     report tests
 }
 
