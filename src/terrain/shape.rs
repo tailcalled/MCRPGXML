@@ -51,6 +51,14 @@ const MAX_REACH: f32 = 32.0;
 const MOUTH_LEVEL: usize = 12;
 /// The barrier band's width.
 pub const BAND_WIDTH: f32 = 7.0;
+/// Past the end of the map's road the playable strip runs on only this far (and up to
+/// `END_WANDER` further), rounding off to its width beside the road...
+const END_REACH: f32 = 5.0;
+const END_WANDER: f32 = 4.0;
+/// ...and the band starts this much sooner there (a share of its usual start).
+const END_BAND: f32 = 0.4;
+/// The road's last points over which its end's rules come in.
+const END_EASE: f32 = 16.0;
 /// Blocks of road on each side of the centre line (the road is 3 wide).
 pub const ROAD_HALF: f32 = 1.0;
 /// Shoulders beside the road ease from its level to the land over this many blocks.
@@ -112,9 +120,21 @@ pub struct RouteFrame {
     /// The line midway between two stretches of road heading opposite ways (or far apart
     /// along the route): neighbouring columns whose nearest points are far apart along it.
     pub ridge: Grid<bool>,
+    /// The road's last point and the direction it ends in (over its last `END_EASE` points).
+    end: (f32, f32),
+    end_dir: (f32, f32),
 }
 
 impl RouteFrame {
+    /// Where a column is past the end of the road: how far ahead of it (in the direction it
+    /// ends in; `None` if not past it) and how far to its right.
+    fn past_end(&self, x: i32, z: i32) -> Option<(f32, f32)> {
+        let (dx, dz) = (x as f32 - self.end.0, z as f32 - self.end.1);
+        let (tx, tz) = self.end_dir;
+        let ahead = dx * tx + dz * tz;
+        (ahead > 0.0).then_some((ahead, tx * dz - tz * dx))
+    }
+
     pub fn new(route: &[(i32, i32, i32)], dr: &Grid<f32>, near: &Grid<i32>) -> RouteFrame {
         let n = route.len();
         let tangent: Vec<(f32, f32)> = (0..n)
@@ -174,11 +194,25 @@ impl RouteFrame {
                 }
             }
         }
+        let last = |back: usize| {
+            let p = route.get((n - 1).saturating_sub(back));
+            p.map_or((0.0, 0.0), |p| (p.0 as f32, p.1 as f32))
+        };
+        let end = if n == 0 { (0.0, 0.0) } else { last(0) };
+        let from = if n == 0 { end } else { last(END_EASE as usize) };
+        let (dx, dz) = (end.0 - from.0, end.1 - from.1);
+        let l = (dx * dx + dz * dz).sqrt();
         RouteFrame {
             tangent,
             lat,
             along,
             ridge,
+            end,
+            end_dir: if l < 1e-6 {
+                (1.0, 0.0)
+            } else {
+                (dx / l, dz / l)
+            },
         }
     }
 }
@@ -372,6 +406,27 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         noise::sub(seed, "borders"),
     );
     let k_reach = noise::sub(seed, "reach");
+    // How much the rules for the road's end hold at a column (0..1): past it, where its last
+    // points are the nearest road. Not round a hill, a lake or the like (they keep their room)
+    // nor where the road ends inside a mountain.
+    let free_forms: Vec<&Landform> = sk
+        .landforms
+        .iter()
+        .filter(|l| matches!(l.form, Form::Plateau | Form::Peak | Form::Basin) && !l.wraps_area)
+        .collect();
+    let n_route = route.len() as f32;
+    let at_end = |i: usize| -> f32 {
+        let k = near.v[i];
+        if k < 0 || under_k.last() == Some(&true) {
+            return 0.0;
+        }
+        let late = ((k as f32 - (n_route - 1.0 - END_EASE)) / END_EASE).clamp(0.0, 1.0);
+        let (x, z) = base.xz(i);
+        if late <= 0.0 || free_forms.iter().any(|l| rect_sd(l, x, z) <= 4.0) {
+            return 0.0;
+        }
+        late
+    };
     let mut inside = base.like(false);
     for (i, v) in inside.v.iter_mut().enumerate() {
         let (a, _, _) = area_blend.v[i];
@@ -393,7 +448,19 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let (x, z) = base.xz(i);
         let n = noise::fbm(k_reach, x as f32, z as f32, 70.0, 3) * 0.5 + 0.5;
         let in_mountain = k >= 0 && under_k[k as usize];
-        if dr.v[i] <= ROAD_REACH.max(half * (0.5 + 0.7 * n)) && !in_mountain {
+        let reach = ROAD_REACH.max(half * (0.5 + 0.7 * n));
+        // Past the road's end the land ends soon: half an oval, as wide as the strip beside
+        // the road.
+        let off = match rf.past_end(x, z) {
+            Some((ahead, lat)) => {
+                let wander = noise::fbm(k_reach ^ 1, x as f32, z as f32, 14.0, 2) * 0.5 + 0.5;
+                let ahead = ahead * reach / (END_REACH + END_WANDER * wander);
+                let oval = (lat * lat + ahead * ahead).sqrt();
+                lerp(dr.v[i], oval.max(dr.v[i]), at_end(i))
+            }
+            None => dr.v[i],
+        };
+        if off <= reach && !in_mountain {
             *v = true;
         }
     }
@@ -455,6 +522,10 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         let (x, z) = base.xz(i);
         let n = noise::fbm(k_band, x as f32, z as f32, 50.0, 3) * 0.5 + 0.5;
         band_start.v[i] = BAND_START + BAND_WOBBLE * n;
+        if let Some((ahead, lat)) = rf.past_end(x, z) {
+            let dead = smoothstep(0.0, 1.0, ahead / (ahead * ahead + lat * lat).sqrt());
+            band_start.v[i] *= lerp(1.0, END_BAND, dead * at_end(i));
+        }
     }
 
     // By a ridge between two stretches: the band starts so its barrier ring is on the ridge.
@@ -2238,9 +2309,17 @@ fn sea_distance(lf: &Landform, rf: &RouteFrame, i: usize, x: i32, z: i32, n: usi
     let shore = |k: f32| -> f32 { ROAD_HALF + 10.0 + 5.0 * noise::fbm(lf.key, k, 0.0, 30.0, 2) };
     let (a, b) = (lf.along.0 as f32, lf.along.1 as f32);
     let k = rf.along.v[i];
-    let lat = rf.lat.v[i];
+    let mut lat = rf.lat.v[i];
     // Coves and points along the coast.
     let far = lat.abs();
+    // Past the end of the road the shoreline runs on the way the road was going (which side of
+    // it a column is on changes there at once, from far on one side to far on the other).
+    if rf.along.v[i] >= (n as f32 - 1.0) - END_EASE
+        && let Some((_, right)) = rf.past_end(x, z)
+    {
+        let t = (rf.along.v[i] - (n as f32 - 1.0 - END_EASE)) / END_EASE;
+        lat = lerp(lat, right, t.clamp(0.0, 1.0));
+    }
     let wiggle = (12.0 + 0.4 * far.min(60.0)) * noise::fbm(lf.key ^ 1, x as f32, z as f32, 40.0, 3);
     let s = if k < a && lf.along.0 > 0 {
         // Before the area: the shore curves away into the sea.

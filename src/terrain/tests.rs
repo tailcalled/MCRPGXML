@@ -3501,3 +3501,60 @@ component tmap() {
         stacks_are_reached_only_by_their_bridges(&run(src, seed).unwrap());
     }
 }
+
+#[test]
+fn the_land_ends_soon_after_the_road() {
+    // Past the end of the map's road there is only a little walkable land, whatever the edge
+    // and however wide the last area is; its end isn't a straight line.
+    for (edge, seeds) in [("sea", 0..4), ("cliffs", 0..3), ("forest", 0..3)] {
+        let src = format!(
+            "component tmap() {{ <map title=\"T\" edge=\"{edge}\">\
+             <area length={{60}} biome=\"meadow\"><group side=\"left\" layout=\"stack\" size={{8x30}}><chest/></group>\
+             <chest side=\"right\"/></area></map> }}"
+        );
+        for seed in seeds {
+            let o = run(&src, seed).unwrap();
+            no_way_out(&o);
+            let s = o.terrain.shaped();
+            let n = s.route.len();
+            let (end, from) = (s.route[n - 1], s.route[n - 17]);
+            let (tx, tz) = ((end.0 - from.0) as f32, (end.1 - from.1) as f32);
+            let l = (tx * tx + tz * tz).sqrt();
+            let dry = walk::reached(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), |i, _| {
+                s.water.v[i] != NO_WATER || {
+                    let (x, z) = s.surface.xz(i);
+                    ((x - end.0) as f32 * tx + (z - end.1) as f32 * tz) / l > 24.0
+                }
+            });
+            let far = dry
+                .iter()
+                .filter(|&&(x, _, z)| s.water.get(x, z) == Some(NO_WATER))
+                .count();
+            assert_eq!(far, 0, "{edge}, seed {seed}: land runs on past the road");
+            // How far ahead the playable strip reaches, across the road's end.
+            let reach: Vec<i32> = (-16..=16)
+                .step_by(8)
+                .map(|w| {
+                    let at = |a: i32| {
+                        let (a, w) = (a as f32, w as f32);
+                        let x = end.0 as f32 + (a * tx - w * tz) / l;
+                        let z = end.1 as f32 + (a * tz + w * tx) / l;
+                        s.strip.get(x.round() as i32, z.round() as i32)
+                    };
+                    (0..60)
+                        .find(|&a| at(a).is_none_or(|d| d > 0.0))
+                        .unwrap_or(60)
+                })
+                .collect();
+            assert!(reach[2] >= 4, "{edge}, seed {seed}: {reach:?}");
+            assert!(
+                reach.iter().all(|&r| r <= 14),
+                "{edge}, seed {seed}: {reach:?}"
+            );
+            assert!(
+                reach.iter().any(|&r| r != reach[0]),
+                "{edge}, seed {seed}: the land ends in a straight line: {reach:?}"
+            );
+        }
+    }
+}
