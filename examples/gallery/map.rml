@@ -1,0 +1,110 @@
+// The coverage gallery: one small area for each feature of the language and the compiler. It
+// isn't meant to be played. It is a tour of what `rmlc` can do, and a test that runs as much
+// of the compiler as a valid map can (docs/COVERAGE.md).
+
+import "lib.rml";
+import "syntax.rml";
+import "layout.rml";
+import "buildings.rml";
+import "terrain.rml";
+import "items.rml";
+import "entities.rml";
+import "scripts.rml";
+import "reactive.rml";
+
+component gallery() {
+    <map title="Gallery" difficulty="easy">
+        <entrance/>
+
+        // Syntax and templating (syntax.rml)
+        <literals/>
+        <templating/>
+        <optional_params/>
+        <markup_values/>
+        <library_checks/>
+        <forwarding/>
+        <names/>
+        <styles/>
+
+        // Layout (layout.rml)
+        <grid_and_scatter/>
+        <stacks_and_rooms/>
+        <overlays/>
+        <spare_length/>
+        <weights/>
+        <facings/>
+        <diagonal_road/>
+        <side_paths/>
+        <villages/>
+
+        // Buildings (buildings.rml)
+        <roofs/>
+        <stories/>
+        <furniture/>
+        <walls/>
+        <stones/>
+        <wings/>
+        <towers/>
+        <outsides/>
+        <box_helpers/>
+        <woods/>
+
+        // Terrain (terrain.rml)
+        <heights/>
+        <waters/>
+        <hill_village/>
+        <over_the_hill/>
+        <over_the_pass/>
+        <over_the_dune/>
+        <marshland/>
+        <coast/>
+        <river_crossing/>
+        <tunnel/>
+        <edge_forest/>
+        <edge_cliffs/>
+        <edge_sea/>
+
+        // Items (items.rml)
+        <custom_items/>
+        <books/>
+        <trades/>
+        <items_in_hand/>
+        <keys/>
+        <pickups/>
+        <changing_containers/>
+
+        // Entities (entities.rml)
+        <settings/>
+        <moods/>
+        <fights/>
+        <spawners/>
+        <methods/>
+        <people/>
+
+        // Runtime scripts (scripts.rml)
+        <numbers/>
+        <random_choices/>
+        <texts/>
+        <waiting/>
+        <countdown/>
+        <conversation/>
+        <events/>
+        <refs_as_params/>
+        <who_and_where/>
+        <doors/>
+        <type_members/>
+        <properties_in_scripts/>
+        <effects/>
+        <quests/>
+        <arrivals/>
+
+        // Reactive blocks, entities and text (reactive.rml)
+        <on_and_off/>
+        <drained/>
+        <seasons/>
+        <nested/>
+        <whole_buildings/>
+        <watching/>
+        <written_blocks/>
+    </map>
+}

@@ -1,0 +1,20 @@
+// The gallery's areas that also show something on a road that doesn't head east: a river that
+// falls southward, a tunnel running north to south, and a village on a hill whose own road
+// meets a road off the block grid. They are the gallery's own areas
+// (examples/gallery/terrain.rml) in a map of their own, because the river's valley runs across
+// the whole map, from one side to the other: in the gallery that would be its full length,
+// past every area.
+//     cargo run -- render tests/maps/gallery_south.rml --out out/gallery_south
+
+import "../../examples/gallery/terrain.rml";
+
+component gallery_south() {
+    <map title="Gallery, southward" edge="cliffs">
+        <turn dir="right"/>
+        <river_crossing/>
+        <tunnel/>
+        <edge_cliffs/>
+        <turn dir="left" angle={40}/>
+        <hill_village/>
+    </map>
+}

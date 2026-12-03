@@ -1,0 +1,238 @@
+// Items, and what holds them: containers, books, trades, pickups, items used in the hand.
+
+import "lib.rml";
+
+// ===================== Item components =====================
+
+// Custom items are components rooted in a vanilla item. Each stack carries its component's
+// name, so `player.holds(lamp_oil)` never mistakes another honey bottle for it.
+component lamp_oil() {
+    <honey_bottle name="Lamp Oil" stack={8} consumable={false}>
+        <lore>"Not for drinking."</lore>
+    </honey_bottle>
+}
+
+component crown() {
+    <golden_helmet name={<text><gold>"Crown "</gold><i>"of the Fen"</i></text>} rarity="epic" glint
+                   equippable={false}>
+        <lore>"Heavier than it looks."</lore>
+        <lore><text><gray>"Look, "</gray><b>"don't wear"</b>"."</text></lore>
+    </golden_helmet>
+}
+
+// Look for: a chest with lamp oil (it stacks to 8 and can't be drunk), a shining crown with
+// plain and styled lines of lore, a trident that is there only sometimes; a chest that is
+// locked for good; and one on a lining.
+// Smoke: expect if data block {pos:item_chest} Items[{id:"minecraft:honey_bottle",count:3,components:{"minecraft:max_stack_size":8}}]
+// Smoke: expect if data block {pos:item_chest} Items[{id:"minecraft:golden_helmet",components:{"minecraft:rarity":"epic"}}].components."minecraft:lore"[1]
+// Smoke: expect if data block {pos:shut_chest} lock
+component custom_items() {
+    <exhibit title="Custom items">
+        <chest id="item_chest" side="left">
+            <lamp_oil count={3}/>
+            <crown/>
+            {% if chance(0.5) %}<trident/>{% endif %}
+            <emerald count={1~5}/>
+        </chest>
+        <chest id="shut_chest" side="right" locked><crown/></chest>
+        <display_case side="right" lining="gilt"><crown/></display_case>
+    </exhibit>
+}
+
+// ===================== Books =====================
+
+component torn_page(n: int, children: text) {
+    <written_book title="The Fen, p. {n}" author="Anon."><page>{children}</page></written_book>
+}
+
+// Look for: three books. A short one; a long one, whose text runs on over several pages; and
+// one with styled text, a link and a hint under the pointer, also longer than a page.
+// Smoke: expect if data block {pos:books} Items[{components:{"minecraft:written_book_content":{title:{raw:"The Fen, p. 2"}}}}]
+// Smoke: expect if data block {pos:books} Items[{components:{"minecraft:written_book_content":{title:{raw:"The long one"}}}}].components."minecraft:written_book_content".pages[2]
+component books() {
+    <exhibit title="Books">
+        <chest id="books" side="left">
+            <torn_page n={2}>"The fen was dry land once."</torn_page>
+            <written_book title="The long one" author="Anon.">
+                <page>
+                    "It rained on the first day, and we said it would pass. It rained on the second, and we "
+                    "moved the sheep. On the third day the lane was gone, and the mill with it, and Oswin's "
+                    "boat went over the orchard wall as if there were no wall. We lit what lamps we had. "
+                    "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch is a long way from here, and "
+                    "drier. That is the end of the first page, and of the second."
+                </page>
+                <page>"The third was never written."</page>
+            </written_book>
+            <written_book title="The bright one" author="Anon.">
+                <page>
+                    <text>
+                        <gold>"Of the lamps of the fen, "</gold>
+                        "nine were lit, and of the nine "
+                        <b>"three were put out again by those who should have known better"</b>
+                        ", as "<hover text="An old friend of the author's">"a certain keeper"</hover>" used to say "
+                        "whenever anyone asked him about it, and sometimes when nobody had. "
+                        "More is written "<click url="https://example.org">"elsewhere"</click>"."
+                    </text>
+                </page>
+            </written_book>
+        </chest>
+    </exhibit>
+}
+
+// ===================== Trades =====================
+
+// Look for: a smith who sells a sword for emeralds and a stick together, and oil for emeralds.
+// (Right-clicking a trader opens the trade screen, so `talk` runs alongside it.)
+// Smoke: expect if data entity @e[type=minecraft:villager,name="Smith",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:4},buyB:{id:"minecraft:stick"},sell:{id:"minecraft:iron_sword"}}]
+// Smoke: expect if data entity @e[type=minecraft:villager,name="Smith",limit=1] Offers.Recipes[{sell:{components:{"minecraft:custom_data":{rml:{item:"lamp_oil"}}}}}]
+component trades() {
+    <exhibit title="Trades">
+        <villager name="Smith" profession="weaponsmith" ai={false} invulnerable side="left">
+            <trade cost={<emerald count={4}/>} cost2={<stick/>} result={<iron_sword/>}/>
+            <trade>
+                <emerald slot="cost"/>
+                <lamp_oil slot="result"/>
+            </trade>
+        </villager>
+    </exhibit>
+}
+
+// ===================== Using items =====================
+
+// How strong the magic is where a wand comes from.
+inherit property magic: int = 1;
+
+// An item used by right-clicking with it in hand: the handler runs in the instance the stack
+// came from, with its params and the properties it inherits there. `state` belongs to the
+// instance, `static state` to the type.
+component wand(power: int) {
+    <blaze_rod name="Wand of {power}" on:use={wave}/>
+    state waves: int = 0;
+    static state all_waves: int = 0;
+    fn wave() {
+        waves += power * magic;
+        all_waves += 1;
+        player.actionbar("This wand: {waves}. All wands: {all_waves}.");
+    }
+}
+
+// `static`: one handler for the type. `bound`: the bell can't be dropped or lost.
+component hand_bell() -> Item {
+    <bell name="Hand Bell" bound on:use={ring}/>
+    static state rings: int = 0;
+    static fn ring() { rings += 1; }
+}
+
+// Look for: two wands that count differently (the second comes from a magical chest), and a
+// bell that always comes back to you.
+// Smoke: run function gallery:item/wand
+// Smoke: run function gallery:item/hand_bell
+// Smoke: expect if score #static/wand.all_waves gallery.state matches 1
+// Smoke: expect if score #static/hand_bell.rings gallery.state matches 1
+component items_in_hand() {
+    <exhibit title="Using items">
+        <chest side="left"><wand power={2}/><hand_bell/></chest>
+        <chest side="right" magic={10}><wand power={2}/></chest>
+    </exhibit>
+}
+
+// ===================== Keys =====================
+
+component brass_key() -> Item { <tripwire_hook name="Brass Key"/> }
+
+// A door that takes a kind of item: the param's type is `ItemType`, and the use names an item
+// component (or a vanilla item) like a type.
+component keyhole(key: ItemType, spend: bool = false) -> Prop {
+    <iron_trapdoor on:use={try_key}/>
+    state opened: bool = false;
+    state refused: int = 0;
+
+    fn try_key() {
+        if !player.holds(key) {
+            refused += 1;
+            return;
+        }
+        if spend { player.take(key); }
+        opened = true;
+    }
+}
+
+// Look for: two trapdoors, one for the brass key in the chest (it keeps the key), one for any
+// emerald.
+// Smoke: run execute as @e[type=minecraft:villager,name="Smith",limit=1] run function gallery:gallery/map/keys/exhibit/area/brass/try_key
+// Smoke: expect if score #gallery/map/keys/exhibit/area/brass.refused gallery.state matches 1
+component keys() {
+    <exhibit title="Keys">
+        <chest side="left"><brass_key/><emerald/></chest>
+        <keyhole ref="brass" side="right" key={brass_key} spend/>
+        <keyhole side="right" key={emerald}/>
+    </exhibit>
+}
+
+// ===================== Pickups =====================
+
+// Look for: things lying about that a right-click picks up: emeralds everyone gets, a crown
+// for whoever is first, and an apple that is a golden one once the lever is thrown (its look
+// changes too: a pickup inside an `{% if %}` comes and goes with the state).
+// Smoke: run function gallery:gallery/map/pickups/ripen
+// Smoke: run function gallery:gallery/map/pickups/exhibit/area/fruit.click
+// Smoke: expect if score #gallery/map/pickups.taken gallery.state matches 1
+// Smoke: expect if entity @e[type=minecraft:item_display,nbt={item:{id:"minecraft:glow_berries"}}]
+// Smoke: expect unless entity @e[type=minecraft:item_display,nbt={item:{id:"minecraft:apple"}}]
+component pickups() {
+    <exhibit title="Pickups" on:pickup={count}>
+        <lever side="left" on:use={ripen}/>
+        <pickup side="left"><emerald count={3}/></pickup>
+        <pickup side="right" share="one" look="gold_block"><crown/></pickup>
+        // One pickup whose content is decided when it is taken.
+        <pickup ref="fruit" side="right">
+            {% if ripe %}<golden_apple/>{% else %}<apple/>{% endif %}
+        </pickup>
+        // One that is only there while the state says so.
+        {% if ripe %}<pickup><glow_berries/></pickup>{% endif %}
+    </exhibit>
+
+    state ripe: bool = false;
+    state taken: int = 0;
+
+    fn ripen() { ripe = true; }
+    fn count() { taken += 1; }
+}
+
+// ===================== Containers that follow the state =====================
+
+// A container belongs to the map, so its content may change with the state; what a player has
+// taken out is theirs. Look for: after the lever, the chest has iron for bread, a number of
+// emeralds that counts up, and a key with another name; the barrel is no longer locked.
+// Smoke: run function gallery:gallery/map/changing_containers/stock
+// Smoke: expect if data block {pos:stock_chest} Items[{id:"minecraft:iron_ingot",count:8}]
+// Smoke: expect unless items block {pos:stock_chest} container.* minecraft:bread
+// Smoke: expect if data block {pos:stock_chest} Items[{id:"minecraft:emerald",count:5}]
+// Smoke: expect if data block {pos:stock_chest} Items[{id:"minecraft:tripwire_hook",components:{"minecraft:item_name":"Key no. 5"}}]
+// Smoke: expect if data block {pos:stock_chest} Items[{id:"minecraft:paper",components:{"minecraft:item_name":"Open"}}]
+// Smoke: expect unless data block {pos:stock_barrel} lock
+// Smoke: expect if data block {pos:case_chest} Items[{id:"minecraft:emerald",count:5}]
+component changing_containers() {
+    <exhibit title="Containers that change">
+        <lever side="left" on:use={stock}/>
+        <chest id="stock_chest" side="left">
+            {% if open %}<iron_ingot count={8}/>{% else %}<bread/>{% endif %}
+            <emerald count={stocked}/>
+            <tripwire_hook name="Key no. {stocked}"><lore>"One of {stocked}"</lore></tripwire_hook>
+            <paper name={if open { "Open" } else { "Closed" }}/>
+        </chest>
+        <barrel id="stock_barrel" side="right" locked={!open}><cookie count={8}/></barrel>
+        // A chest that comes with the state and follows other state too.
+        {% if open %}
+            <chest id="case_chest"><emerald count={stocked}/></chest>
+        {% endif %}
+    </exhibit>
+
+    state open: bool = false;
+    state stocked: int = 1;
+
+    fn stock() {
+        open = true;
+        stocked += 4;
+    }
+}

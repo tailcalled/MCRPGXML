@@ -1,0 +1,51 @@
+// The gallery's own library: what its areas share. `syntax.rml` also imports it `as museum`,
+// to show qualified names.
+
+import "std/places.rml";
+
+// One area of the gallery: a sign where the road comes in, saying what the area shows, then
+// the exhibits. It is as long as they need, or `length` blocks. `..rest` passes on the other
+// attributes of `<area>` (`underground`...).
+component exhibit(title: text, length: int = 0,
+                  children: [Region | Building | Prop | Entity | Turn] = [], ..rest) {
+    <area length={length} {..rest}>
+        <signpost at="road_entry" side="right">{title}</signpost>
+        {children}
+    </area>
+}
+
+// A stone pillar with something on top, the gallery's plainest prop.
+component pillar(height: int = 2, top: Block = "lantern") -> Prop {
+    fn build(box: Box) {
+        for y in 0..height {
+            box.set(0, y, 0, palette.stone);
+        }
+        box.set(0, height, 0, top);
+    }
+}
+
+// How a display case is lined.
+enum Lining { plain, velvet, gilt }
+
+// A display case: a chest on a lining that says what kind of case it is.
+component display_case(lining: Lining = "plain", children: [Item] = []) {
+    <group layout="stack">
+        {% if lining == Lining.velvet %}
+            <red_wool/>
+        {% elif lining == Lining.gilt %}
+            <gold_block/>
+        {% else %}
+            <oak_planks/>
+        {% endif %}
+        <chest>{children}</chest>
+    </group>
+}
+
+// A property bundle the areas can put on.
+style sandstone_halls {
+    palette.wall: "smooth_sandstone",
+    palette.stone: "sandstone",
+    palette.floor: "birch_planks",
+    palette.roof: "birch_stairs",
+    palette.path: "sand",
+}
