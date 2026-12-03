@@ -449,7 +449,9 @@ impl<'a> Compiler<'a> {
             }
             // A dimension of an outer unit starts at its initial value, so the outer unit's
             // first update (before this one's) sees it.
-            if self.switches.outer_of(Dim::Switch(i)).is_some() {
+            // So does the outer one, whose case says whether what is in it is there
+            // (`Compiler::case_score`).
+            if nested || self.switches.outer_of(Dim::Switch(i)).is_some() {
                 dim_inits.push(cmd::score_init(&want.name, &want.obj, init));
             }
             if let Some(b) = &blocks {

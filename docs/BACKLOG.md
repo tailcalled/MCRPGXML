@@ -28,6 +28,21 @@ it came from. Remove items when they're done (the commit message says so).
     map still owns it (re-applied as it changes) and stays what it was when a player takes it.
   - `spawn_near` follows the same rule; an entity keeps its values itself. Related: markup given to a user
     function that runs in the game (Checker + script compiler).
+- **A function call on the right of `&&` or `||` in a value that follows the state** (found by the
+  gallery, 2026-12-03): `{% if a() > 2 && b(n) %}` with two pure functions is an error, "this value
+  depends on a function call on the right of `&&`, whose changes the runtime can't observe", though
+  both are observable (docs/SCRIPT.md, "Reactive sources"). The IR can't evaluate the right side only
+  when needed (`lower.rs`), so either lift the calls out before the `&&` (they are pure) or give the
+  real reason. Workaround: one call per condition, or a function that does the `&&`.
+  Example: `component m() { <map title="M"><area length={20}>{% if a() > 2 && b(n) %}<cow ai={false}/>{% endif %}</area></map>
+  state n: int = 0; fn a() -> int { return n; } fn b(k: int) -> bool { return k > 1; } }`
+- **A speaker that is a param** (gallery, 2026-12-03): `component bell(witness: ref Entity) { <bell
+  on:use={ring}/> fn ring() { witness: "Who did that?"; } }` passes the checker but the line is left out
+  ("the speaker `witness` isn't supported at runtime yet": `say` in `stmt.rs` looks for locals and
+  refs only; `elem_of` already resolves such a param). The unread-param lint also says `witness` is
+  never read, because a speaker has no expression id for `check::unread` to find.
+- **An entity known only at runtime as an argument** (`z.look_at(by)`, the attacker): left out with a
+  warning; `look_at`/`teleport_to`/`spawn_near` take elements placed in the map and the handler's own mob.
 - **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick
   one element out of a compile-time-known set at runtime (`by.room`, a non-player's room, "the
   chest this player opened", "the shrine lit last"): every referable element type gets ids (as
@@ -71,17 +86,26 @@ it came from. Remove items when they're done (the commit message says so).
   defines (a loot table per name) or a vanilla table id.
 
 ## Coverage gallery (decided, user 2026-12-02)
-- **A coverage gallery map** (not playable): many small areas, each showing one feature with its smoke
-  expectations, absorbing today's `tests/maps` probes and the SCRIPT.md examples; grown in the same
+- **The gallery exists** (2026-12-03): `examples/gallery/` (and `tests/maps/gallery_south.rml`), one
+  area per feature, each with its `// Smoke:` lines (docs/SCRIPT.md, "Testing"). It grows in the same
   commit as each feature. Separate from the planned playable showcase map.
-- **What it should show** is measured (2026-12-03): the gap list in docs/COVERAGE.md. Check a draft
-  gallery with `scripts/coverage.sh maps --name gallery FILE`, then `gaps gallery`.
+- **The probes it makes redundant**: proposal in docs/COVERAGE.md, "The probes"; nothing removed yet.
+- **What no map reaches**: docs/COVERAGE.md.
 - The dead code found while reading: docs/COVERAGE.md, "Looks dead" (deletion approved, user 2026-12-03:
   look up why each was added first, keep what belongs to planned work, give a reason per deletion).
 - **RML coverage** (`rmlc coverage <maps...>`): std components never placed, params never given a
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
+- **`on:done` on a `<quest>` also hears each of its steps** (gallery, 2026-12-03; a design question):
+  steps emit `done` too, and they are written inside the quest, so their events bubble through it
+  (LANGUAGE.md §9, "Slotted children belong to their author"): `<quest on:done={f}>` with three steps
+  runs `f` four times. docs/SCRIPT.md says it "runs when it completes". Options: std's events get
+  names of their own (`step_done`), or a binding on a component hears only what that component emits.
+- **A list of strings can't be looped over as block ids** (gallery, 2026-12-03; a design question):
+  `{% for s in ["sandstone", "tuff"] %}<keep stone={s}/>{% endfor %}` is an error (`s` is `text`, not a
+  `Block`), as a string literal adapts only where it is written. `let x: Block = ...` gives a type in
+  scripts; a `{% for %}` has no place to write one. Enums are fine (`[Walls.stone, Walls.plain]`).
 - **Markup given to a function that runs in the game** (`fn grant(x: Item) { party.give(x); }`,
   `grant(<emerald/>)`, found 2026-12-03): the statement is left out with a "not supported yet"
   warning (`party.give(<emerald/>)` directly works, as does `grant(gem)` for an item in the world).
@@ -111,6 +135,21 @@ it came from. Remove items when they're done (the commit message says so).
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
+- **Something `at` a sibling's mark fails in a map that has a `<turn>`** (found by the gallery,
+  2026-12-03): "the route runs into itself: `<post>` and `<cow>` overlap by 1 x 1 blocks", in any area
+  of such a map, also one before the turn. `layout/crossing.rs` (`check`) compares every two things
+  along the road and doesn't know that one may stand inside the build whose mark it is at (the
+  ordinary overlap check does, `at_owner`). A component whose own markup stands at its own mark
+  works (the gallery's `lookout`). Example, an error with the `<turn>` and fine without:
+  `component post() -> Prop { fn build(box: Box) { for x in 0..3 { box.set(x, 0, 0, "stone"); box.set(x, 0, 1, "stone"); }
+  box.mark("post", 1, 1, 1); } } component m() { <map title="M"><area length={20}><lantern/></area>
+  <area><turn dir="left" angle={30}/><post side="left"/><cow at="post"/></area></map> }`
+- **`length` written on a component that wraps an `<area>` is ignored without a word** (gallery,
+  2026-12-03): `component stretch(children: [Prop] = []) { <area>{children}</area> }`,
+  `<stretch length={60}/>` is as long as its contents. `length` is a placement attribute, allowed on
+  any element, but only read on the `<area>` itself (`route::area`), while `side` and `weight` on the
+  use do count. Design question: let it through like `side`, or warn. (The gallery's `exhibit`
+  declares its own `length` param and passes it on.)
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
   `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.

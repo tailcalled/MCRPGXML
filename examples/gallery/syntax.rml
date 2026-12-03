@@ -1,0 +1,280 @@
+// Syntax and templating: how values are written, and what happens to markup when the map is
+// compiled. Nothing here runs in the game.
+
+import "std/places.rml";
+import "lib.rml";
+// The same file again under a name of its own: its declarations are also `museum.x`.
+import "lib.rml" as museum;
+
+// ===================== Literals =====================
+
+/* Comments are C-style: lines like the ones above, and blocks like this one,
+   which may run over several lines. */
+
+// Look for: three signs. One text is joined from two strings and has escaped quotes, a line
+// break and braces; one is raw (its braces and backslash are just characters); one was worked
+// out from durations. And a pillar two blocks high.
+component literals() {
+    <exhibit title="Literals">
+        <signpost side="left">
+            "She said: \"Mind the " /* joined with nothing in between */ "step\"\nand \{braces\}"
+        </signpost>
+        <signpost side="left">{r"raw: {not a value} \n"}</signpost>
+        <signpost side="left">"Half a minute and 10 ticks: {0.5s * 60 + 2s10t - 2s}"</signpost>
+        <pillar side="right" height={tiers(1m30s + 2s10t - 10t)}/>
+    </exhibit>
+
+    // A `let` may name its type, where the value alone wouldn't give the one you want.
+    fn tiers(d: duration) -> int {
+        let share: real = 1;
+        share = share / 2 + 1.5;
+        return if share == 2.0 && d > 1m30s { 2 } else { 1 };
+    }
+}
+
+// ===================== Templating =====================
+
+// Look for: four pillars, each taller than the last, the odd ones crowned with gold; one of
+// three pieces of furniture (or sets), drawn from the seed; and a sign counting to five.
+component templating() {
+    <exhibit title="Templating">
+        {% for i in 1..=4 %}
+            {% if i % 2 == 1 %}
+                <pillar side="left" height={i} top="gold_block"/>
+            {% elif i == 2 %}
+                <pillar side="left" height={i} top="iron_block"/>
+            {% else %}
+                <pillar side="left" height={i}/>
+            {% endif %}
+        {% endfor %}
+        {% pick %}
+            <barrel/>
+        {% or weight 2 %}
+            <composter/>
+            <bone_block/>
+        {% or %}
+            <crafting_table/>
+        {% endpick %}
+        // A random height for each pillar, from one shuffle bag: no two alike until it is empty.
+        {% for i in 0..3 %}
+            <pillar side="right" height={1~3} top={"lantern" | "soul_lantern" | "sea_lantern"}/>
+        {% endfor %}
+        <signpost side="right">
+            <text>{% for i in 1..=5 %}"{i} "{% endfor %}{% pick %}<gold>"Go!"</gold>{% or %}<red>"Stop!"</red>{% endpick %}</text>
+        </signpost>
+    </exhibit>
+}
+
+// ===================== Optional values =====================
+
+// A param that may be left out: its type ends in `?`, and `none` says it isn't there.
+component grave(name: text? = none, years: int? = none, on_top: Prop? = none) {
+    <group layout="stack">
+        <stone_bricks/>
+        {% if on_top != none %}{on_top}{% endif %}
+        {% if years != none %}
+            <signpost>"Here lies {name ?? "nobody"}, {years} years"</signpost>
+        {% else %}
+            <signpost>"Here lies {name ?? "nobody"}"</signpost>
+        {% endif %}
+    </group>
+}
+
+// Look for: three graves. One has everything, one a name only, and nobody lies in the third.
+component optional_params() {
+    <exhibit title="Optional params">
+        <grave side="left" name="Ann" years={80} on_top={<gold_block/>}/>
+        <grave side="right" name="Ben"/>
+        <grave side="left"/>
+    </exhibit>
+}
+
+// ===================== Markup as values =====================
+
+// The given things, each on a plinth of its own: gold under a `<pillar>`, stone under any
+// other prop, hay under an animal. Looping over `children` runs once for every element they
+// hold, after their own `{% for %}`, `{% if %}` and `{% pick %}` are decided.
+component plinths(children: [Prop | Entity] = []) {
+    <group layout="grid">
+        {% for x in children %}
+            <group layout="stack">
+                {% if x is museum.pillar %}
+                    <gold_block/>
+                {% elif x is Prop %}
+                    <polished_andesite/>
+                {% else %}
+                    <hay_block/>
+                {% endif %}
+                {x}
+            </group>
+        {% endfor %}
+    </group>
+}
+
+// A shelf that looks at what was put on it: its `build` goes through the elements placed in
+// its markup and lays a board for each, a crimson one for a `<pillar>`.
+component sorted_shelf(children: [Prop] = []) {
+    <group ref="goods">{children}</group>
+
+    fn build(box: Box) {
+        let x = 0;
+        for c in goods.children {
+            box.set(x, 0, 0, if c is ref museum.pillar { "crimson_planks" } else { "oak_planks" });
+            x += 1;
+        }
+    }
+}
+
+// Look for: six things on plinths, gold under the pillar, stone under the blocks and hay under
+// the pig; on the other side a shelf of four boards, two of them crimson.
+component markup_values() {
+    <exhibit title="Markup as values">
+        <plinths side="left">
+            <pillar height={1}/>
+            {% for i in 0..2 %}
+                {% if i == 0 %}<barrel/>{% else %}<bookshelf/>{% endif %}
+            {% endfor %}
+            {% pick %}<beehive/>{% or %}<loom/>{% endpick %}
+            <bell/>
+            <pig ai={false}/>
+        </plinths>
+        <sorted_shelf side="right">
+            <pillar/>
+            <barrel/>
+            <pillar/>
+            <loom/>
+        </sorted_shelf>
+    </exhibit>
+}
+
+// ===================== A library's own checks =====================
+
+// A component may check how it is used: `warning` and `error` report where the user wrote the
+// value, here the `height` of the second flagpole below, though `<pennant>` is what complains.
+component flagpole(height: int = 5) {
+    <group><pennant height={height}/></group>
+}
+
+component pennant(height: int) {
+    <group>
+        {% if height > 8 %}
+            {warning("a flagpole this tall sways in the wind", at: height, notes: ["8 is plenty"])}
+        {% endif %}
+        <pillar height={height} top="red_wool"/>
+    </group>
+}
+
+// Look for: a short and a tall flagpole. `rmlc build` warns about the tall one.
+component library_checks() {
+    <exhibit title="A library's own checks">
+        <flagpole side="left"/>
+        <flagpole side="right" height={9}/>
+    </exhibit>
+}
+
+// ===================== Forwarding =====================
+
+// `..rest` hands the attributes a component doesn't know to an element of its markup, here
+// through two components down to `<chest>`, which takes `locked`.
+component strongbox(..rest) -> Prop {
+    <chest {..rest}/>
+}
+
+component vault(children: [Prop] = [], ..rest) {
+    <group>
+        <strongbox {..rest}/>
+        {children}
+    </group>
+}
+
+// Forwarding to an entity: what it carries may come from the use as well.
+component guard(..rest) {
+    <pillager ai={false} {..rest}/>
+}
+
+// A row of pillars: the same attributes go to every one.
+component colonnade(count: int = 3, ..rest) {
+    <group layout="grid">
+        {% for i in 0..count %}<pillar {..rest}/>{% endfor %}
+    </group>
+}
+
+// Look for: a chest that is locked (the attribute was written on `<vault>`), a guard called
+// Gus with a crossbow, and four equal pillars with gold tops.
+component forwarding() {
+    <exhibit title="Forwarding attributes">
+        <vault side="left" locked><barrel/></vault>
+        <guard side="left" name="Gus" mainhand={<crossbow/>}/>
+        <colonnade side="right" count={4} height={3} top="gold_block"/>
+    </exhibit>
+}
+
+// ===================== Imports and names =====================
+
+// Look for: two display cases, on red wool and on gold, from the library as imported under
+// the name `museum`; sand for a road, from a style imported the same way; and a lantern and a
+// chicken, written with their registries because the game has an item of each name too.
+component names() {
+    <exhibit title="Names" style={museum.sandstone_halls}>
+        <museum.display_case side="left" lining="velvet"><item:armor_stand/></museum.display_case>
+        <museum.display_case side="right" lining={museum.Lining.gilt}/>
+        <block:lantern side="left"/>
+        <entity:chicken side="right" ai={false}/>
+    </exhibit>
+}
+
+// ===================== Styles and inherited properties =====================
+
+// How grim a place is. Whatever is inside an element that sets it can read it.
+inherit property grimness: real = 0.0;
+
+// A role of our own in the `palette` namespace.
+inherit property palette.idol: Block = "gold_block";
+
+style solemn { grimness: 0.4, palette.stone: "stone_bricks" }
+style haunted extends solemn { grimness: 0.9, palette.idol: "crying_obsidian" }
+
+// A shrine never asks where it stands: it reads the properties that reach it.
+component shrine() {
+    <group layout="stack">
+        <pillar height={2} top={palette.idol}/>
+        {% if grimness > 0.5 %}<skeleton_skull/>{% else %}<flower_pot/>{% endif %}
+    </group>
+}
+
+// Look for: four shrines. The plain one has a gold idol and a flower pot; the two inside the
+// haunted group have skulls, one on crying obsidian and one on the emerald its own attribute
+// asks for; the last wears two styles, but is hardly grim: crying obsidian and a flower pot.
+component styles() {
+    <exhibit title="Styles and properties">
+        <shrine side="left"/>
+        <group style={haunted}>
+            <shrine side="left"/>
+            <shrine side="right" palette.idol="emerald_block"/>
+        </group>
+        <shrine side="right" style={[haunted, sandstone_halls]} grimness={0.1}/>
+    </exhibit>
+}
+
+// ===================== Tests =====================
+
+// A `test` builds a small world of its own and plays it. The map isn't part of it, and
+// `rmlc build` leaves it out; `rmlc check` checks it like everything else. (Tests aren't run
+// yet.)
+component bell_stand() {
+    <group><bell ref="bell" on:use={ring}/></group>
+    state rung: int = 0;
+    fn ring() { rung += 1; }
+}
+
+test "ringing the bell twice" {
+    <area length={20}>
+        <bell_stand ref="stand"/>
+    </area>
+
+    let ann = sim.join();
+    ann.use(stand.bell);
+    ann.use(stand.bell);
+    sim.run(1s);
+    assert(stand.rung == 2);
+}

@@ -91,6 +91,8 @@ cargo run -- demo-world --out out/demo [--seed N]         # hand-built demo worl
 scripts/smoke-test.sh [--map examples/tiny/map.rml]       # demo world (or a built map) on the real 26.3 server
 #   with --map: --use / --call ID / --expect COND run script functions and wait for conditions (docs/SCRIPT.md, "Testing")
 scripts/coverage.sh [tests | maps [MAP...] | gaps]         # which compiler code the tests and the maps reach (docs/COVERAGE.md); ~10 min, `maps` alone ~2 min
+scripts/smoke-test.sh --map examples/gallery/map.rml --steps   # the coverage gallery, with the checks written beside its areas
+scripts/coverage.sh [maps --name gallery examples/gallery/map.rml]   # which compiler code tests and maps reach (docs/COVERAGE.md)
 scripts/play.sh [MAP] [--creative]                         # user play-testing: build MAP (default tiny), run the server in the foreground; connect to localhost
 cargo run -- render examples/tiny/map.rml --out out/render/  # build a map in memory and draw it (top.png, oblique.png); or --demo; look with Read
 ```
@@ -122,6 +124,10 @@ one per line), or a single `<path>`; `--depth N|all` widens the default view.
 - `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
 - `docs/research/`: research notes (`minecraft-tech.md` came from MCFantasyLife; `rpg-runtime.md` covers cutscenes, dialogue, fog, block swaps, NPC talk)
 - `examples/lamplighter/`: the draft adventure the language is designed against
+- `examples/gallery/`: the coverage gallery, one small area per language or compiler feature (a tour, a
+  test and the idiomatic example of each). **A new feature adds its area in the same commit**, with
+  `// Smoke:` lines if it runs in the game.
+- `docs/COVERAGE.md`: what the maps and the tests reach of the compiler, and what neither does
 
 ## Agent roster (`.claude/agents/`)
 

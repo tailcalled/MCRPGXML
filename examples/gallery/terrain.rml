@@ -1,0 +1,139 @@
+// Terrain: landforms and the ways they can be used. (examples/landforms is a walk past the
+// same ones in a landscape that fits together; here each stands alone.)
+
+import "std/landforms.rml";
+import "std/places.rml";
+import "std/buildings.rml";
+import "lib.rml";
+
+// ===================== Landforms beside the road =====================
+
+// Look for: a cottage and a tree on a low hill, with things on its slope; two bare hills; and a
+// lantern on a mountain's summit.
+component heights() {
+    <exhibit title="Hills and mountains">
+        <hill rise={8} side="left">
+            <cottage/>
+            <tree at="slope"/>
+        </hill>
+        <hill rise={5} size={12x10} side="right"/>
+        <hill rise={3} side="right"/>
+        <mountain height={32} side="left"><lantern/></mountain>
+        <ridge height={24} toward="right"/>
+    </exhibit>
+}
+
+// Look for: a lake with a boat's worth of barrels on an islet, a small deep pool, and a dell
+// without water.
+component waters() {
+    <exhibit title="Lakes" biome="meadow">
+        <lake size={22x16} depth={4} side="left"><islet><barrel/></islet></lake>
+        <pool side="right"/>
+        <lake water={false} size={14x12} side="right"><hay_block/></lake>
+    </exhibit>
+}
+
+// Look for: a village on a hill with a road winding up to it.
+component hill_village() {
+    <exhibit title="A village on a hill">
+        <hill rise={9} side="left">
+            <village>
+                <square size={9x9}><well at="center"/></square>
+                <cottage/>
+                <cottage/>
+                <cottage/>
+            </village>
+        </hill>
+    </exhibit>
+}
+
+// ===================== Landforms round an area =====================
+
+// Look for: the road climbing over the top of a hill, not past it; then over a pass. The road
+// on the hill is of red sandstone, the one on the pass of planks: where it climbs, the steps
+// are slabs of the same material.
+// (They are low: the road climbs a block in three, and the areas stand close together.)
+component over_the_hill() {
+    <hill rise={4} palette.path="red_sand">
+        <exhibit title="Over the hill" length={40}><barrel side="left"/></exhibit>
+    </hill>
+}
+
+component over_the_pass() {
+    <mountain height={8} palette.path="spruce_planks">
+        <exhibit title="Over the pass" length={40}><barrel side="left"/></exhibit>
+    </mountain>
+}
+
+component over_the_dune() {
+    <hill rise={3} palette.path="sand" biome="desert" roughness={0.6}>
+        <exhibit title="Over the dune" length={40}><cactus side="left"/></exhibit>
+    </hill>
+}
+
+// Look for: reeds and pools on both sides of the road, and an islet of firm ground.
+component marshland() {
+    <marsh>
+        <exhibit title="Marsh" length={50} biome="swamp" roughness={0.1}>
+            <islet side="left"><lantern/></islet>
+        </exhibit>
+    </marsh>
+}
+
+// Look for: the sea on the left, a lantern on a rock out in it with a bridge, and tidal flats
+// the road crosses on a broken causeway.
+component coast() {
+    <shore sea="left">
+        <exhibit title="Coast" biome="stony_shore" edge="sea">
+            <sea_stack height={16} side="left"><lantern/></sea_stack>
+            <beach side="left"><barrel/></beach>
+            <causeway length={24} broken={0.5}/>
+        </exhibit>
+    </shore>
+}
+
+// Look for: a river winding across the road, under a bridge. (It runs on
+// into the land on both sides; tests/maps/gallery_south.rml has the same area on a road
+// heading south.)
+component river_crossing() {
+    <exhibit title="River" length={50} biome="plains">
+        <river width={6}/>
+    </exhibit>
+}
+
+// ===================== Underground =====================
+
+// Look for: the road going into the mountain; a cave with a pool of light round each lantern;
+// a side passage to a chest; then a worked stone hall; then daylight again.
+component tunnel() {
+    <exhibit title="Underground" underground edge="cliffs">
+        <lantern side="left"/>
+        <stacked_room side="right"/>
+        <area side="left" length={12}>
+            <lantern/>
+            <chest/>
+        </area>
+        <group cave="worked" palette.wall="stone_bricks">
+            <stacked_room side="right"/>
+        </group>
+    </exhibit>
+}
+
+// A chamber with four pillars, as wide as the cave makes room for.
+component stacked_room() {
+    <group layout="grid" spacing={4}>
+        {% for i in 0..4 %}<pillar height={3}/>{% endfor %}
+    </group>
+}
+
+// Look for: forest, mountains and open sea beyond the road, one after the other: what keeps
+// players near the route (`edge`).
+component edge_forest() {
+    <exhibit title="Edge: forest" edge="forest" biome="dark_forest" length={30}/>
+}
+component edge_cliffs() {
+    <exhibit title="Edge: cliffs" edge="cliffs" biome="stony_peaks" roughness={0.9} length={30}/>
+}
+component edge_sea() {
+    <exhibit title="Edge: sea" edge="sea" biome="beach" length={30}/>
+}

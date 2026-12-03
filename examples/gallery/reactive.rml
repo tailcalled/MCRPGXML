@@ -1,0 +1,354 @@
+// Things that follow the state: blocks, entities and signs that change when it does, without
+// any code that changes them.
+
+import "std/buildings.rml";
+import "std/places.rml";
+import "lib.rml";
+
+// ===================== A lamp =====================
+
+// A build is drawn once for each value of the true/false and enum state it reads.
+component street_lamp(lit: bool = false) -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, palette.post);
+        box.set(0, 1, 0, palette.post);
+        box.set(0, 2, 0, if lit { "lantern" } else { "soul_lantern" });
+    }
+}
+
+// Look for: pull the lever: the lamps go from blue to yellow, the sheep makes way for a cow,
+// the sign changes, and flowers stand where cobwebs hung.
+// Smoke: run function gallery:gallery/map/on_and_off/flip
+// Smoke: expect if block {swap:on_and_off/exhibit/area/lamp} {swap:on_and_off/exhibit/area/lamp:1}
+// Smoke: expect if entity @e[type=minecraft:cow,name="Day cow"]
+// Smoke: expect unless entity @e[type=minecraft:sheep,name="Night sheep"]
+// Smoke: expect {swaplook:on_and_off/exhibit/area/if#2:0}
+// Smoke: expect if data block {sign} front_text{messages:["Open"]}
+component on_and_off() {
+    <exhibit title="On and off">
+        <lever side="left" on:use={flip}/>
+        <street_lamp ref="lamp" side="left" lit={day}/>
+        {% if day %}<cow name="Day cow" ai={false}/>{% else %}<sheep name="Night sheep" ai={false}/>{% endif %}
+        {% if day %}
+            <poppy/>
+            <dandelion/>
+        {% else %}
+            <cobweb/>
+            <cobweb/>
+        {% endif %}
+        <building size={7x7} side="right" sign={if day { "Open" } else { "Closed" }}>
+            <floor><room door="street"/></floor>
+        </building>
+    </exhibit>
+
+    state day: bool = false;
+    fn flip() { day = !day; }
+}
+
+// A basin that is full or drained. Its steps stand in the water: `waterlogged` fills a block
+// that can hold water, so they are dry once the basin is.
+component basin(full: bool = true) -> Prop {
+    fn build(box: Box) {
+        for x in 0..5 {
+            for z in 0..5 {
+                let rim = x == 0 || x == 4 || z == 0 || z == 4;
+                box.set(x, -2, z, palette.stone);
+                if rim {
+                    box.set(x, -1, z, palette.stone);
+                } else if z == 1 {
+                    box.set(x, -1, z, stairs(palette.stone), facing: "north", waterlogged: full);
+                } else {
+                    box.set(x, -1, z, if full { "water" } else { "air" });
+                }
+            }
+        }
+    }
+}
+
+// How gloomy a place is: a property may follow the state too, and whatever reads it does.
+inherit property gloom: real = 0.0;
+
+// Wherever it stands, it shows the gloom.
+component gloom_post() {
+    <group layout="stack">
+        <cobblestone_wall/>
+        {% if gloom > 0.5 %}<soul_lantern/>{% else %}<lantern/>{% endif %}
+    </group>
+}
+
+// Look for: the lever drains the basin and, with it, lifts the gloom from everything in the
+// area, the post in the group included (it reads a property; nobody tells it).
+// Smoke: run function gallery:gallery/map/drained/drain
+// Smoke: expect {swaplook:drained/exhibit/area/basin:0}
+// Smoke: expect if block {swap:gloom_post/group/if} minecraft:lantern
+component drained() {
+    <exhibit title="Water and gloom" gloom={if full { 0.8 } else { 0.0 }}>
+        <lever side="left" on:use={drain}/>
+        <basin side="left" full={full}/>
+        <group><gloom_post side="right"/></group>
+    </exhibit>
+
+    state full: bool = true;
+    fn drain() { full = false; }
+}
+
+// ===================== More than two states =====================
+
+enum Season { spring, summer, autumn, winter }
+
+// A tree for every season.
+component season_tree(season: Season = "spring") -> Prop {
+    fn build(box: Box) {
+        for y in 0..4 { box.set(0, y, 0, "oak_log"); }
+        if season != Season.winter {
+            let leaf: Block = if season == Season.spring { "flowering_azalea_leaves[persistent=true]" }
+                else if season == Season.summer { "oak_leaves[persistent=true]" }
+                else { "orange_wool" };
+            for x in -1..2 {
+                for z in -1..2 {
+                    box.set(x, 4, z, leaf);
+                }
+            }
+            box.set(0, 5, 0, leaf);
+        } else {
+            box.set(0, 4, 0, "snow[layers=2]");
+        }
+    }
+}
+
+// Look for: each pull of the lever turns the season: the tree blossoms, greens, turns orange
+// and goes bare; the gardener's name says which season it is.
+// Smoke: run function gallery:gallery/map/seasons/turn
+// Smoke: run function gallery:gallery/map/seasons/turn
+// Smoke: expect if entity @e[type=minecraft:villager,name="Gardener (autumn)"]
+// Smoke: expect if block {swap:seasons/exhibit/area/season_tree} {swap:seasons/exhibit/area/season_tree:2}
+component seasons() {
+    <exhibit title="Four seasons">
+        <lever side="left" on:use={turn}/>
+        <season_tree side="left" season={season}/>
+        <villager name="Gardener ({season})" ai={false} invulnerable side="right"/>
+        {% if season == Season.winter %}<snow_golem name="Frosty" ai={false}/>{% endif %}
+    </exhibit>
+
+    state season: Season = "spring";
+
+    fn turn() {
+        if season == Season.spring { season = Season.summer; }
+        else if season == Season.summer { season = Season.autumn; }
+        else if season == Season.autumn { season = Season.winter; }
+        else { season = Season.spring; }
+    }
+}
+
+// ===================== Changes inside changes =====================
+
+// Look for: two levers. The first brings a stall with a lamp, a sign, a chest and a cat; the
+// second lights the lamp and stocks the chest whether the stall is there or not, so it comes
+// back as it should be.
+// Smoke: run function gallery:gallery/map/nested/light
+// Smoke: run function gallery:gallery/map/nested/open
+// Smoke: expect if block {pos:stall_chest} minecraft:chest
+// Smoke: expect {swaplook:nested/exhibit/area/if:2}
+// Smoke: expect if entity @e[type=minecraft:cat,name="Stall cat"]
+// Smoke: expect if entity @e[type=minecraft:parrot,name="Night parrot"]
+// Smoke: expect if data block {pos:stall_chest} Items[{id:"minecraft:glowstone_dust",count:3}]
+component nested() {
+    <exhibit title="Changes inside changes">
+        <lever side="left" on:use={open}/>
+        <lever side="left" on:use={light}/>
+        {% if trading %}
+            <street_lamp lit={lit}/>
+            <chest id="stall_chest">
+                {% if lit %}<glowstone_dust count={3}/>{% else %}<coal/>{% endif %}
+            </chest>
+            <cat name="Stall cat" ai={false}/>
+            {% if lit %}
+                <sea_lantern/>
+                <parrot name="Night parrot" ai={false}/>
+            {% endif %}
+        {% endif %}
+    </exhibit>
+
+    state trading: bool = false;
+    state lit: bool = false;
+
+    fn open() { trading = !trading; }
+    fn light() { lit = !lit; }
+}
+
+// Look for: a building that comes with the lever, its sign and its doors with it.
+// Smoke: run function gallery:gallery/map/whole_buildings/raise
+// Smoke: expect if score #gallery/map/whole_buildings/exhibit/area/group/if.bpending gallery.state matches 0
+// Smoke: expect if block {swap:whole_buildings/exhibit/area/group/if} {swap:whole_buildings/exhibit/area/group/if:0}
+component whole_buildings() {
+    <exhibit title="A building that comes and goes">
+        <lever side="left" on:use={raise}/>
+        <group side="right">
+            {% if built %}
+                <building size={8x8} sign={if painted { "Fresh paint" } else { "Bare wood" }}>
+                    <floor><room door="street"/></floor>
+                    <roof/>
+                </building>
+            {% else %}
+                <oak_log/>
+                <oak_planks/>
+            {% endif %}
+        </group>
+    </exhibit>
+
+    state built: bool = false;
+    state painted: bool = false;
+
+    fn raise() {
+        built = !built;
+        painted = built;
+    }
+}
+
+// ===================== What a value may watch =====================
+
+// Look for: a value follows whatever tells of its changes. The target's death brings a
+// mourner; it is dark in the cellar while nobody is in it; the third spark brings
+// a goat and a llama; and more and more chickens come as the luck rises.
+// Smoke: run function gallery:gallery/map/watching/spark
+// Smoke: run function gallery:gallery/map/watching/spark
+// Smoke: run function gallery:gallery/map/watching/spark
+// Smoke: run kill @e[type=minecraft:husk,name="Watched"]
+// Smoke: expect if entity @e[type=minecraft:sheep,name="Mourner"]
+// Smoke: expect if entity @e[type=minecraft:bat,name="Alone"]
+// Smoke: expect if entity @e[type=minecraft:goat,name="Crowned"]
+// Smoke: expect if entity @e[type=minecraft:llama,name="Bright"]
+// Smoke: expect if entity @e[type=minecraft:chicken,name="Lucky 5"]
+// Smoke: expect if score #gallery/map/watching.ended gallery.state matches 1
+// Smoke: expect if score #gallery/map/watching.first_three gallery.state matches 1
+component watching() {
+    <exhibit ref="yard" title="What a value may watch">
+        <lever side="left" on:use={spark}/>
+        <husk ref="target" name="Watched" ai={false} side="left"/>
+        {% if !target.alive %}<sheep name="Mourner" ai={false}/>{% endif %}
+        {% if party.inside(yard).size() == 0 %}<bat name="Alone" ai={false}/>{% endif %}
+        // (Not `crown() > 2 && bright(...)`: a call on the right of `&&` can't be followed yet,
+        // docs/BACKLOG.md, "Runtime".)
+        {% if crown() > 2 %}<goat name="Crowned" ai={false}/>{% endif %}
+        {% if bright(sparks, 3) %}<llama name="Bright" ai={false}/>{% endif %}
+        // A range may end in a runtime number: its draw is made once, when the map is compiled.
+        {% if 1~(sparks + 1) > 1 %}<frog name="Sparked" ai={false}/>{% endif %}
+        {% if party.has(nether_star) %}<wither_skeleton name="Drawn by the star" ai={false}/>{% endif %}
+        {% for i in 0..6 %}
+            {% if chance(luck) %}<chicken name="Lucky {i}" ai={false}/>{% endif %}
+        {% endfor %}
+    </exhibit>
+
+    state sparks: int = 0;
+    state luck: real = 0.0;
+    state ended: int = 0;
+    state first_three: int = 0;
+
+    fn spark() {
+        sparks += 1;
+        luck += 0.4;
+    }
+
+    // Pure functions: they read, compute and return, and the value follows what they read.
+    fn crown() -> int {
+        let n = 0;
+        for i in 0..3 {
+            if sparks > i { n += 1; }
+        }
+        return n;
+    }
+
+    fn bright(have: int, need: int) -> bool {
+        if have < need { return false; }
+        return true;
+    }
+
+    // `when` runs each time its value turns true.
+    when !target.alive { ended += 1; }
+    when sparks >= 3 { first_three += 1; }
+}
+
+// ===================== Blocks written by scripts =====================
+
+// A column as tall as a number: its build draws the first height, and its `when` block writes
+// the box after that (a build can't be drawn for every number).
+component column(height: int = 1) -> Prop {
+    state shown: int = height;
+
+    fn build(box: Box) {
+        for y in 0..height { box.set(0, y, 0, "gold_block"); }
+    }
+
+    when height changes {
+        while shown < height {
+            box.set(0, shown, 0, "gold_block");
+            shown += 1;
+        }
+        while shown > height {
+            shown -= 1;
+            box.clear(0, shown, 0);
+        }
+    }
+}
+
+// A drawbridge its own handler lowers.
+component drawbridge() -> Prop {
+    fn build(box: Box) {
+        for x in 0..3 {
+            for y in 0..4 { box.set(x, y, 0, "spruce_planks"); }
+        }
+    }
+
+    pub fn lower() {
+        box.fill(0, 0, -3, 2, 0, -1, "spruce_planks");
+        box.fill(0, 1, 0, 2, 3, 0, "air");
+        box.set(1, 1, 0, "lantern");
+    }
+}
+
+// A chimney that smokes while the fire burns, with a spark its script puts on top.
+component smoking_chimney(lit: bool = false) -> Prop {
+    fn build(box: Box, shell: Shell) {
+        let b = box.at(shell.mark("ridge"));
+        for y in -2..2 { b.set(0, y, 0, palette.stone); }
+        b.set(0, 2, 0, if lit { "campfire[lit=true]" } else { "campfire[lit=false]" });
+    }
+
+    when lit changes {
+        if lit {
+            box.at(shell.mark("ridge")).set(0, 3, 0, "glowstone");
+        } else {
+            box.at(shell.mark("ridge")).clear(0, 3, 0);
+        }
+    }
+}
+
+// Look for: each pull of the lever makes the gold column a block taller; the first one lowers
+// the bridge and lights the fire under the chimney.
+// Smoke: run function gallery:gallery/map/written_blocks/pull
+// Smoke: run function gallery:gallery/map/written_blocks/pull
+// Smoke: expect positioned {pos:gold_column} if block ~ ~2 ~ minecraft:gold_block unless block ~ ~3 ~ minecraft:gold_block
+// Smoke: expect if block {swap:smoking_chimney} {swap:smoking_chimney:1}
+// Smoke: expect positioned {swap:smoking_chimney} if block ~ ~1 ~ minecraft:glowstone
+// Smoke: expect unless data storage gallery:box q[0]
+component written_blocks() {
+    <exhibit title="Blocks written by scripts">
+        <lever side="left" on:use={pull}/>
+        <column id="gold_column" side="left" height={pulls + 1}/>
+        <drawbridge ref="bridge" side="right"/>
+        <building size={8x8} side="right">
+            <floor><room door="street"/></floor>
+            <roof/>
+            <smoking_chimney lit={fire}/>
+        </building>
+    </exhibit>
+
+    state pulls: int = 0;
+    state fire: bool = false;
+
+    fn pull() {
+        pulls += 1;
+        if pulls == 1 { bridge.lower(); }
+        fire = true;
+    }
+}

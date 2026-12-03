@@ -187,3 +187,44 @@ component m() {
         );
     }
 }
+
+/// A text param that starts with a runtime number is a text: its parts follow one another
+/// (two numbers aren't added up), styled, in a `{% for %}` or as a hover alike.
+#[test]
+fn a_text_param_may_start_with_a_number() {
+    let lines_of = [
+        (r#""{n} apples""#, "3 apples"),
+        (r#""{n}{n}""#, "33"),
+        (r#""{n}""#, "3"),
+        (r#"{<text>{n}{n}" pears"</text>}"#, "33 pears"),
+        (r#"{<text><b>"{n} "</b>{n}</text>}"#, "3 3"),
+        (r#"{<text>{% for i in 0..2 %}{n}{% endfor %}</text>}"#, "33"),
+        (
+            r#"{<text><hover text="{n} in all">"plums"</hover></text>}"#,
+            "plums",
+        ),
+    ];
+    let notes: String = lines_of
+        .iter()
+        .map(|(l, _)| format!("<note line={l}/>"))
+        .collect();
+    let c = build(&format!(
+        "component note(line: text) {{
+    <record/>
+    pub fn read() {{ party.say(line); }}
+}}
+component m() {{
+    <map title=\"T\"><area length={{20}}><lever on:use={{go}}/>{notes}</area></map>
+    state n: int = 3;
+    fn go() {{ for x in note.all {{ x.read(); }} }}
+}}"
+    ));
+    assert!(c.diagnostics.is_empty(), "{:?}", c.diagnostics);
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    let go = c.report.handlers.iter().find(|h| h.event == "use").unwrap();
+    s.call(&go.function.to_string(), Some(0));
+    let want: Vec<String> = lines_of.iter().map(|(_, w)| format!("alex: {w}")).collect();
+    assert_eq!(s.said(), want);
+}

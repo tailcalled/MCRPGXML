@@ -1205,13 +1205,21 @@ impl<'a> Compiler<'a> {
     /// `{% if %}` around it shows its case (its blocks are there).
     fn block_guard_score(&self, within: &[(usize, usize)]) -> Option<(Holder, usize)> {
         match within.first() {
-            Some(&(s, k)) if self.switches.has_blocks(s) => Some((
-                self.names
-                    .progress(&self.switches.list[s].inst.path, "blocks"),
-                k,
-            )),
+            Some(&(s, k)) if self.switches.has_blocks(s) => Some((self.case_score(s), k)),
             _ => None,
         }
+    }
+
+    /// The score of the case of switch `s` whose blocks show. `#blocks` itself, unless other
+    /// things in the switch change on their own: it then numbers every combination
+    /// (docs/SCRIPT.md, "Nested"), and the switch's own case is its `#want`.
+    fn case_score(&self, s: usize) -> Holder {
+        let what = if self.switches.dims.contains_key(&s) {
+            "want"
+        } else {
+            "blocks"
+        };
+        self.names.progress(&self.switches.list[s].inst.path, what)
     }
 
     /// [`Compiler::block_guard_score`] as `execute` conditions (ending in a space), or empty.
@@ -1237,9 +1245,7 @@ impl<'a> Compiler<'a> {
             if outer != s {
                 continue;
             }
-            let b = self
-                .names
-                .progress(&self.switches.list[s].inst.path, "blocks");
+            let b = self.case_score(s);
             let shown = self.t_hold(t, "rshown");
             let is_k = cmd::matches(&b.name, &b.obj, &k.to_string());
             out.push(cmd::when(

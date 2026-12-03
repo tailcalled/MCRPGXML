@@ -14,7 +14,6 @@ const EXPECTED_PLACEHOLDERS: &[&str] = &[
     "property cobwebs",
     "property flowers",
     "property half_buried",
-    "property jitter",
     "property light",
     "property path",
     "property time",

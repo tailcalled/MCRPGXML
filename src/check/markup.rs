@@ -1075,23 +1075,32 @@ impl<'a> Checker<'a> {
             }
             Node::If(i) => {
                 let outer = self.entity_if.clone();
+                // What the conditions so far prove present by failing (`{% if x == none %}`).
+                let mut failed: Vec<String> = Vec::new();
                 for (cond, body) in &i.branches {
+                    sc.push_narrow_typed(failed.clone(), Vec::new());
                     self.check_expr(sc, cond, Some(&Ty::Bool));
                     self.follows_state(sc, cond);
                     if let Some(reads) = self.reactive_if_here(sc, cond) {
                         self.entity_if = Some((cond.span, reads));
                     }
-                    // `{% if x is lamppost %}`: `x` is a `lamppost` inside.
+                    // `{% if x is lamppost %}`: `x` is a `lamppost` inside; `{% if x != none %}`:
+                    // `x` is there.
                     let types = self.type_facts(sc.file, cond);
-                    sc.push_narrow_typed(Vec::new(), types);
+                    let (present, absent) = self.facts(sc.file, cond);
+                    sc.push_narrow_typed(present, types);
                     for n in body {
                         self.check_node(sc, n, parent);
                     }
                     sc.pop_narrow();
+                    sc.pop_narrow();
+                    failed.extend(absent);
                 }
+                sc.push_narrow_typed(failed, Vec::new());
                 for n in i.else_body.iter().flatten() {
                     self.check_node(sc, n, parent);
                 }
+                sc.pop_narrow();
                 self.entity_if = outer;
             }
             Node::Pick(p) => {

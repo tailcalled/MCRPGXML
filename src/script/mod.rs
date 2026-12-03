@@ -1046,13 +1046,20 @@ impl<'a> Compiler<'a> {
                     .params
                     .iter()
                     .any(|p| is_elem_param(&self.ty(decl.file, &p.ty)));
-                // A helper of `build` returning a block id (`fn log_of(w: Wood) -> Block`) has
-                // no runtime meaning by itself: compiled (and warned about) only if runtime
-                // code calls it.
+                // A helper of `build` or markup returning a block id (`fn log_of(w: Wood) ->
+                // Block`), or taking a value the game has no form for (`fn tiers(d: duration)
+                // -> int`), has no runtime meaning by itself: compiled (and warned about) only
+                // if runtime code calls it.
                 let build_helper = decl
                     .ret
                     .as_ref()
-                    .is_some_and(|t| matches!(self.ty(decl.file, t), Ty::Id(_)));
+                    .is_some_and(|t| matches!(self.ty(decl.file, t), Ty::Id(_)))
+                    || decl.params.iter().any(|p| {
+                        matches!(
+                            self.ty(decl.file, &p.ty),
+                            Ty::Id(_) | Ty::Duration | Ty::Size | Ty::List(_)
+                        )
+                    });
                 if !takes_elem && !build_helper {
                     let key = self.canon(UnitKey {
                         inst: inst.clone(),

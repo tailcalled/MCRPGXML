@@ -68,12 +68,19 @@ impl FileTree {
     /// Write the tree as the complete contents of `dir`, replacing an earlier output there.
     ///
     /// To avoid deleting anything else, an existing non-empty `dir` is only cleared if it
-    /// contains `marker` (e.g. `level.dat` for a world folder we wrote before).
+    /// contains `marker` (e.g. `level.dat` for a world folder we wrote before), or nothing but
+    /// what a failed build leaves there ([`FAILED_BUILD_FILES`]).
     pub fn replace_dir(&self, dir: &Path, marker: &str) -> Result<(), ReplaceError> {
         if dir.exists() {
-            let empty = std::fs::read_dir(dir)?.next().is_none();
+            let mut empty = true;
+            let mut failed_build = true;
+            for entry in std::fs::read_dir(dir)? {
+                empty = false;
+                let name = entry?.file_name();
+                failed_build &= FAILED_BUILD_FILES.iter().any(|f| name == *f);
+            }
             if !empty {
-                if !dir.join(marker).is_file() {
+                if !failed_build && !dir.join(marker).is_file() {
                     return Err(ReplaceError::NotOurs {
                         dir: dir.display().to_string(),
                         marker: marker.to_string(),
@@ -96,6 +103,9 @@ fn is_clean_relative(path: &str) -> bool {
             .split('/')
             .all(|s| !s.is_empty() && s != "." && s != "..")
 }
+
+/// What a build that fails writes into its output folder (`layout::crossing`'s picture).
+const FAILED_BUILD_FILES: [&str; 1] = ["self_intersection.png"];
 
 /// Why [`FileTree::replace_dir`] refused or failed.
 #[derive(Debug)]
@@ -168,6 +178,24 @@ mod tests {
         t.replace_dir(&dir, "level.dat").unwrap();
         assert!(!dir.join("precious.txt").exists());
         assert_eq!(std::fs::read(dir.join("level.dat")).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The picture a failed build wrote doesn't stop the next one from writing there.
+    #[test]
+    fn replace_dir_takes_what_a_failed_build_left() {
+        let dir = std::env::temp_dir().join(format!("rml-files-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("self_intersection.png"), "picture").unwrap();
+        let mut t = FileTree::new();
+        t.insert("level.dat", "new");
+        t.replace_dir(&dir, "level.dat").unwrap();
+        assert!(!dir.join("self_intersection.png").exists());
+        std::fs::write(dir.join("self_intersection.png"), "picture").unwrap();
+        std::fs::remove_file(dir.join("level.dat")).unwrap();
+        std::fs::write(dir.join("precious.txt"), "keep").unwrap();
+        assert!(t.replace_dir(&dir, "level.dat").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

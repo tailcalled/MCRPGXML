@@ -1,0 +1,616 @@
+// Runtime scripts: code that runs in the game, started by a lever, a click, a step into a room.
+// Each area's lever starts it; the `Smoke:` lines say what must have happened afterwards.
+
+import "std/buildings.rml";
+import "std/rooms.rml";
+import "std/places.rml";
+import "std/quests.rml";
+import "lib.rml";
+
+// ===================== Numbers =====================
+
+// Look for: after the lever, a line of results in chat. Numbers come out the same in the game
+// as when the map is compiled: a `real` has two decimals, and division rounds down.
+// Smoke: run function gallery:gallery/map/numbers/go
+// Smoke: expect if score #gallery/map/numbers.total gallery.state matches 55
+// Smoke: expect if score #gallery/map/numbers.half gallery.state matches 250
+// Smoke: expect if score #gallery/map/numbers.third gallery.state matches 33
+// Smoke: expect if score #gallery/map/numbers.ratio gallery.state matches 757
+// Smoke: expect if score #gallery/map/numbers.scaled gallery.state matches 3437
+// Smoke: expect if score #gallery/map/numbers.grade gallery.state matches 2
+// Smoke: expect if score #gallery/map/numbers.steps gallery.state matches 8
+component numbers() {
+    <exhibit title="Numbers"><lever side="left" on:use={go}/></exhibit>
+
+    state total: int = 0;
+    state half: real = 0.0;
+    state third: real = 0.0;
+    state grade: int = 0;
+    state steps: int = 0;
+    state ratio: real = 0.0;
+    state scaled: real = 0.0;
+
+    fn go() {
+        total = 0;
+        for i in 1..=10 { total += i; }
+        half = 5 / 2.0;
+        third = 1.0 / 3.0;
+        if half != 2.5 {
+            grade = 1;
+        } else if half * third < 1 && total % 2 == 1 {
+            grade = 2;
+        } else {
+            grade = 3;
+        }
+        // What isn't known when the map is compiled is worked out in the game.
+        ratio = half / third;
+        scaled = half * total / 4;
+        if ratio != half { steps = halvings(200); }
+        party.say("The sum is {total}, half of five {half}, a third {third}. " + "Grade {grade}.");
+    }
+
+    // How often `n` can be halved before it is nothing.
+    fn halvings(n: int) -> int {
+        let left = n;
+        let count = 0;
+        while left > 0 {
+            left = left / 2;
+            count += 1;
+        }
+        return count;
+    }
+}
+
+// ===================== Chance =====================
+
+enum Weather { dry, wet, wild }
+
+// Look for: each pull of the lever draws a colour, a number, a price and the weather anew.
+// (When the map is compiled, a random expression is drawn once; in the game, every time.)
+// Smoke: run function gallery:gallery/map/random_choices/go
+// Smoke: expect if score #gallery/map/random_choices.dice gallery.state matches 1..6
+// Smoke: expect unless score #gallery/map/random_choices.odd gallery.state matches 0
+// Smoke: expect if score #gallery/map/random_choices.price gallery.state matches 50..125
+// Smoke: expect if score #gallery/map/random_choices.draws gallery.state matches 1
+component random_choices() {
+    <exhibit title="Random choices"><lever side="left" on:use={go}/></exhibit>
+
+    state dice: int = 0;
+    state odd: int = 0;
+    state price: real = 0.0;
+    state weather: Weather = "dry";
+    state lucky: bool = false;
+    state draws: int = 0;
+
+    fn go() {
+        dice = 1~6;
+        odd = 3 | 5 | 7;
+        price = 0.5 | 1.25;
+        weather = Weather.dry | Weather.wet | Weather.wild;
+        lucky = true | false;
+        if chance(0.5) { lucky = !lucky; }
+        draws += 1;
+        party.say("Dice {dice}, odd {odd}, price {price}, weather {weather}, lucky: {lucky}.");
+    }
+}
+
+// ===================== Text =====================
+
+// Look for: a chat line with colours, a hint under the pointer and things to click; a title;
+// a line whose words depend on the state.
+// Smoke: run function gallery:gallery/map/texts/go
+// Smoke: expect if score #gallery/map/texts.shown gallery.state matches 1
+component texts() {
+    <exhibit title="Text in the game"><lever side="left" on:use={go}/></exhibit>
+
+    state shown: int = 0;
+    state polite: bool = true;
+
+    fn go() {
+        shown += 1;
+        party.title(<text><gold>"The Gallery"</gold></text>, subtitle: "visit no. {shown}");
+        party.say(<text>
+            <b>"Bold"</b>", "<i>"slanted"</i>", "<u>"under"</u><s>"struck"</s>", "
+            <hover text={<text>"Seen "<green>"{shown}"</green>" times"</text>}><aqua>"point here"</aqua></hover>", "
+            <click url="https://example.org">"a page"</click>", "
+            <click copy="copied">"copy"</click>", "
+            <click suggest="/help">"suggest"</click>", "
+            <click run="/trigger polite set {polite}">"run"</click>
+        </text>);
+        party.say(<text>{% for i in 1..=3 %}<yellow>"{i}... "</yellow>{% endfor %}{% pick %}"now"{% or %}"then"{% endpick %}</text>);
+        party.say(<text>{% if polite %}"Please"{% else %}<red>"Now"</red>{% endif %}" mind the step."</text>);
+        player.actionbar("Shown {shown} times. Polite: {polite}.");
+        polite = !polite;
+        command("say a raw command");
+    }
+}
+
+// ===================== Functions that wait =====================
+
+// Look for: pull the lever twice, fast. Calls run side by side, each with its own locals,
+// unless the function says what to do with a second call: ignore it (`exclusive`), keep it for
+// later (`queued`), or start over (`restarting`).
+// Smoke: run function gallery:gallery/map/waiting/side_by_side
+// Smoke: run function gallery:gallery/map/waiting/side_by_side
+// Smoke: run function gallery:gallery/map/waiting/alone
+// Smoke: run function gallery:gallery/map/waiting/alone
+// Smoke: run function gallery:gallery/map/waiting/in_line
+// Smoke: run function gallery:gallery/map/waiting/in_line
+// Smoke: run function gallery:gallery/map/waiting/over
+// Smoke: run function gallery:gallery/map/waiting/over
+// Smoke: run function gallery:gallery/map/waiting/together
+// Smoke: expect if score #gallery/map/waiting.both gallery.state matches 12
+// Smoke: expect if score #gallery/map/waiting.solo gallery.state matches 11
+// Smoke: expect if score #gallery/map/waiting.line gallery.state matches 1212
+// Smoke: expect if score #gallery/map/waiting.again gallery.state matches 102
+// Smoke: expect if score #gallery/map/waiting.sum gallery.state matches 111
+// Smoke: expect if score #gallery/map/waiting.late gallery.state matches 1
+component waiting() {
+    <exhibit title="Functions that wait"><lever side="left" on:use={go}/></exhibit>
+
+    state calls: int = 0;
+    state both: int = 0;
+    state solo: int = 0;
+    state line: int = 0;
+    state again: int = 0;
+    state sum: int = 0;
+    state late: int = 0;
+
+    fn go() {
+        side_by_side();
+        alone();
+        in_line();
+        fork over();
+        together();
+    }
+
+    fn side_by_side() {
+        calls += 1;
+        let mine = calls;
+        wait 10t;
+        both = both * 10 + mine;
+    }
+
+    exclusive fn alone() {
+        solo += 1;
+        wait 10t;
+        solo += 10;
+    }
+
+    queued fn in_line() {
+        line = line * 10 + 1;
+        wait 5t;
+        line = line * 10 + 2;
+    }
+
+    restarting fn over() {
+        again += 1;
+        wait if calls > 100 { 2s } else { 10t };
+        again += 100;
+    }
+
+    // Both at once, then the rest.
+    fn together() {
+        parallel {
+            add_soon(1);
+            add_soon(10);
+        }
+        sum += 100;
+        fork patient();
+    }
+
+    fn add_soon(n: int) {
+        wait 5t;
+        sum += n;
+    }
+
+    fn patient() {
+        wait until sum >= 111;
+        late = 1;
+    }
+}
+
+// Look for: a countdown in chat. A function that waits may call itself.
+// Smoke: run function gallery:gallery/map/countdown/go
+// Smoke: expect if score #gallery/map/countdown.launched gallery.state matches 1
+component countdown() {
+    <exhibit title="Countdown"><lever side="left" on:use={go}/></exhibit>
+
+    state launched: int = 0;
+
+    fn go() { count(3); }
+
+    fn count(n: int) {
+        if n == 0 {
+            launched += 1;
+            return;
+        }
+        party.say("{n}...");
+        wait 10t;
+        count(n - 1);
+    }
+}
+
+// ===================== Conversation =====================
+
+// Look for: talk to either of them. The choices are links in the chat, for the one who started
+// it (a dialog screen if the map was built with `--choices dialog`); one is offered only once
+// you have asked before, and one only to who carries an emerald.
+// Smoke: run function gallery:gallery/map/conversation/talk
+// Smoke: expect if score #gallery/map/conversation.asked gallery.state matches 1
+// Smoke: expect if score #gallery/map/conversation.ended gallery.state matches 1
+component conversation() {
+    <exhibit title="Conversation">
+        <villager ref="ada" name="Ada" ai={false} invulnerable side="left" on:talk={talk}/>
+        <villager ref="bo" name="Bo" ai={false} invulnerable side="left" on:talk={talk}/>
+    </exhibit>
+
+    state asked: int = 0;
+    state sold: int = 0;
+    state ended: int = 0;
+
+    fn talk() {
+        ada: "You have asked {asked} times.";
+        bo: "And she has counted every one.";
+        asked += 1;
+        choose {
+            "Ask again" => ada: "Still the same.",
+            <text>"Ask "<gold>"nicely"</gold></text> if asked > 1 => {
+                bo: "Well, if you put it like that.";
+                player?.give(emerald);
+            },
+            "Offer an emerald" if party.has(emerald) => {
+                if party.take(emerald) { sold += 1; }
+            },
+        }
+        ended += 1;
+    }
+}
+
+// ===================== Events =====================
+
+// A gong tells its surroundings how hard it was struck.
+component gong(force: int = 1) -> Prop {
+    <bell on:use={strike}/>
+    state struck: int = 0;
+
+    fn strike() {
+        struck += 1;
+        emit rung(louder(force), struck > 1);
+    }
+
+    fn louder(n: int) -> int {
+        return n * 2 + 1;
+    }
+}
+
+// A tower passes the ringing of its gongs on (`bubble`).
+component belfry() {
+    <group><gong ref="bell" force={5}/></group>
+    bubble rung;
+}
+
+// Something that acts on elements it is given: the params' types are `ref` and a kind, and the
+// use names the elements by their `ref` or `#id`.
+component remote(box: ref Prop, witness: ref Entity) -> Prop {
+    <stone_button on:use={press}/>
+    state pressed: int = 0;
+    fn press() {
+        pressed += 1;
+        box.unlock();
+        sound(box, "block.iron_trapdoor.open");
+        witness.look_at(box);
+        witness.effect("glowing", duration: 5s);
+    }
+}
+
+// Look for: a button that unlocks the chest at the other side of the road, and startles the
+// villager beside it.
+// Smoke: run function gallery:gallery/map/refs_as_params/exhibit/area/remote/press
+// Smoke: expect unless data block {pos:far_chest} lock
+component refs_as_params() {
+    <exhibit title="Elements as params">
+        <remote side="left" box={far} witness={#startled}/>
+        <chest ref="far" id="far_chest" side="right" locked><emerald/></chest>
+        <villager id="startled" name="Witness" ai={false} invulnerable side="right"/>
+    </exhibit>
+}
+
+// Look for: two bells. Both are heard by the area: one through a binding on the tag, the other
+// because the belfry lets its event out.
+// Smoke: run function gallery:gallery/map/events/exhibit/area/near/strike
+// Smoke: run function gallery:gallery/map/events/exhibit/area/belfry/group/bell/strike
+// Smoke: expect if score #gallery/map/events.heard gallery.state matches 14
+// Smoke: expect if score #gallery/map/events.near_only gallery.state matches 1
+// Smoke: expect if score #gallery/map/events.visits gallery.state matches 1
+// Smoke: run function gallery:gallery/map/events/exhibit.enter
+component events() {
+    <exhibit title="Events" on:enter={visit}>
+        <gong ref="near" side="left" on:rung={near_rung}/>
+        <belfry side="right"/>
+    </exhibit>
+
+    state heard: int = 0;
+    state near_only: int = 0;
+    state visits: int = 0;
+    state repeats: int = 0;
+
+    // Two handlers for one event both run.
+    on rung(force: int) { heard += force; }
+    on rung(force: int, again: bool) {
+        if again { repeats += 1; }
+    }
+
+    fn near_rung() { near_only += 1; }
+
+    fn visit() { visits += 1; }
+}
+
+// ===================== Who and where =====================
+
+// Look for: a house of two rooms with a lever in each, and one outside. Each says which room
+// you are in; the hall greets everyone inside it. The guard notices who hits him from where.
+// Smoke: run function gallery:gallery/map/who_and_where/look
+// Smoke: expect if score #gallery/map/who_and_where.outside gallery.state matches 1
+// Smoke: expect if score #gallery/map/who_and_where.indoors gallery.state matches 0
+// Smoke: expect if score #gallery/map/who_and_where.nearby gallery.state matches 0
+component who_and_where() {
+    <exhibit title="Who and where">
+        <lever side="left" on:use={look}/>
+        <building side="right">
+            <floor>
+                <room ref="hall" door="street"><lever at="wall" on:use={look}/></room>
+                <room ref="den"><lever at="wall" on:use={look}/></room>
+            </floor>
+        </building>
+        <iron_golem name="Guard" ai={false} side="left" on:hurt={struck}/>
+    </exhibit>
+
+    state outside: int = 0;
+    state in_den: int = 0;
+    state indoors: int = 0;
+    state nearby: int = 0;
+    state same_room: int = 0;
+
+    fn look() {
+        if player.room == hall {
+            player.tell("This is the hall.");
+        } else if player.room == den {
+            in_den += 1;
+        } else if player.room == none {
+            outside += 1;
+        }
+        indoors = party.inside(hall).size() + party.inside(den).size();
+        nearby = party.near(den, 5).size();
+        party.inside(hall).say("Welcome to the hall, all {indoors} of you.");
+        party.near(den, 5).effect("speed", duration: 2s);
+        if party.any(near: hall, within: 6, holding: torch) { party.say("Mind the curtains."); }
+        let one = party.random();
+        one.tell("You were chosen.");
+        one.give(<bread count={2}/>);
+    }
+
+    fn struck(g: ref Entity, by: ref Entity?) {
+        if by?.room == hall { same_room += 1; }
+    }
+}
+
+// Look for: the lever bars the house's doors with iron, and opens them again.
+// Smoke: run function gallery:gallery/map/doors/shut
+// Smoke: run execute store success score #iron gallery.var if block {door} minecraft:iron_door
+// Smoke: run function gallery:gallery/map/doors/open
+// Smoke: expect if score #iron gallery.var matches 1
+// Smoke: expect if block {door} {doorstate}
+// Smoke: run function gallery:gallery/map/doors/open_up
+// Smoke: expect unless data block {pos:strongroom_chest} lock
+component doors() {
+    <exhibit title="Locks">
+        <lever side="left" on:use={shut}/>
+        <lever side="left" on:use={open}/>
+        <building side="right" ref="house">
+            <floor>
+                <room ref="parlour" door="street"/>
+                <room><chest id="strongroom_chest" ref="coffer" at="corner" locked><diamond/></chest></room>
+            </floor>
+        </building>
+    </exhibit>
+
+    fn shut() { parlour.lock_doors(); }
+    fn open() { parlour.unlock_doors(); }
+    fn open_up() { coffer.unlock(); }
+}
+
+// ===================== Members of a type =====================
+
+// A record takes no space. `note.all` is every note in the map; `static` members belong to the
+// type: one counter however many notes there are.
+component note() {
+    <record/>
+    pub state read: bool = false;
+    pub fn mark() { read = true; }
+
+    static state marks: int = 0;
+    static state milestones: int = 0;
+    static state changes: int = 0;
+    pub static let many: bool = marks >= 3;
+    pub static fn tally() { marks += 1; }
+    static when marks >= 3 { milestones += 1; }
+    static when marks changes { changes += 1; }
+}
+
+// Look for: nothing but a lever: the notes are data the map keeps. Reading them all passes the
+// third mark.
+// Smoke: run function gallery:gallery/map/type_members/go
+// Smoke: expect if score #static/note.marks gallery.state matches 3
+// Smoke: expect if score #static/note.milestones gallery.state matches 1
+// Smoke: expect if score #static/note.changes gallery.state matches 3
+// Smoke: expect if score #gallery/map/type_members.many gallery.state matches 1
+component type_members() {
+    <exhibit title="Members of a type">
+        <lever side="left" on:use={go}/>
+        {% for i in 0..3 %}<note/>{% endfor %}
+    </exhibit>
+
+    state many: bool = false;
+
+    fn go() {
+        for x in note.all {
+            if !x.read {
+                x.mark();
+                note.tally();
+            }
+        }
+        many = note.many;
+    }
+}
+
+// ===================== Properties in scripts =====================
+
+// How loud a place is.
+inherit property volume_here: int = 1;
+
+// A script may read the properties its component inherits: they are known when the map is
+// compiled, so two horns in different places run different code.
+component horn() -> Prop {
+    <note_block on:use={blow}/>
+    state blown: int = 0;
+    state heavy: bool = false;
+
+    fn blow() {
+        blown += volume_here;
+        heavy = palette.stone == "stone_bricks";
+        sound(here, "block.note_block.didgeridoo", pitch: 0.5);
+    }
+}
+
+// Look for: two horns. The second stands in a loud place with walls of stone bricks.
+// Smoke: run function gallery:gallery/map/properties_in_scripts/exhibit/area/quiet/blow
+// Smoke: run function gallery:gallery/map/properties_in_scripts/exhibit/area/loud/blow
+// Smoke: expect if score #gallery/map/properties_in_scripts/exhibit/area/quiet.blown gallery.state matches 1
+// Smoke: expect if score #gallery/map/properties_in_scripts/exhibit/area/loud.blown gallery.state matches 8
+component properties_in_scripts() {
+    <exhibit title="Properties in scripts">
+        <horn ref="quiet" side="left"/>
+        <horn ref="loud" side="right" volume_here={8} palette.stone="stone_bricks"/>
+    </exhibit>
+}
+
+// ===================== Effects to see and hear =====================
+
+// Look for: over the pillar a puff, a spark two blocks up, a ring, a disc, and a ring and a
+// disc that grow.
+// Smoke: run function gallery:gallery/map/effects/go
+// Smoke: expect if score #gallery/map/effects.done gallery.state matches 1
+component effects() {
+    <exhibit title="Particles and sounds">
+        <pillar ref="middle" side="left" height={2} top="lever[face=floor]" on:use={go}/>
+    </exhibit>
+
+    state done: int = 0;
+
+    fn go() {
+        let up = vec(0.0, 2.0, 0.0);
+        particles(middle, "cloud", count: 10, spread: 0.5);
+        particles(middle, "glow", count: 4, offset: up);
+        particles(middle, "flame", count: 4, offset: vec(3.0 * cos(60.0), 0.5, 3.0 * sin(60.0)));
+        particles(middle, "end_rod", count: 60, ring: 5);
+        particles(middle, "glow", count: 60, spread: 0.2, disc: 3);
+        particles(middle, "end_rod", count: 80, ring: 8, wave: 16t);
+        particles(middle, "soul_fire_flame", count: 120, disc: 6, wave: 1s);
+        sound(middle, "block.bell.use", volume: 2.0, pitch: 0.8);
+        done += 1;
+    }
+}
+
+// ===================== Quests =====================
+
+// Quests are ordinary library code (std/quests.rml); everyone carries the journal.
+// Look for: pulling the first lever starts a quest of three steps: pull the second lever,
+// bring two emeralds (there are some in the chest), then report back at the first. The second
+// quest runs from the start and has no reward.
+// Smoke: run function gallery:gallery/map/quests/report
+// Smoke: run function gallery:gallery/map/quests/pour
+// Smoke: expect if score #gallery/map/quests/exhibit/area/lamps.started gallery.state matches 1
+// Smoke: expect if score #gallery/map/quests/exhibit/area/lamps/parts/oil.completed gallery.state matches 1
+// Smoke: expect if score #gallery/map/quests/exhibit/area/lamps/parts/pay.active gallery.state matches 1
+// Smoke: run function gallery:gallery/map/quests/give_up
+// Smoke: expect if score #gallery/map/quests/exhibit/area/chores.completed gallery.state matches 1
+// Smoke: expect if score #gallery/map/quests.thanks gallery.state matches 1
+// Smoke: expect if score #gallery/map/quests.finished gallery.state matches 1
+component quests() {
+    <exhibit title="Quests">
+        <quest id="lamps" title="Nine lamps" main>
+            <step ref="oil" done={oiled} on:done={thank}>
+                <text>
+                    "Oil the lever "<hover text="{thanks} steps done so far"><b>"across the road"</b></hover>
+                    " ("<green>"{finished}"</green>" quests done)."
+                </text>
+            </step>
+            <step ref="pay" done={party.count(emerald) >= 2}>"Carry two emeralds."</step>
+            <step ref="tell">"Tell the keeper."</step>
+            <reward share="one"><golden_apple/></reward>
+            <reward share="each"><bread count={3}/><torch count={8}/></reward>
+        </quest>
+        <quest id="chores" title="Chores" active>
+            <step>"Sweep."</step>
+            <step>"Mop."</step>
+        </quest>
+        <lever side="left" on:use={report}/>
+        <lever side="right" on:use={pour}/>
+        <chest side="left"><emerald count={4}/></chest>
+    </exhibit>
+
+    state oiled: bool = false;
+    state finished: int = 0;
+    state thanks: int = 0;
+
+    fn report() {
+        if !#lamps.started {
+            #lamps.start();
+        } else if #lamps.tell.active {
+            #lamps.advance();
+        }
+    }
+
+    fn pour() { oiled = true; }
+
+    // A quest can be finished whatever its steps say.
+    fn give_up() { #chores.complete(); }
+
+    // A step tells when it is done. (So does a quest, but `on:done` on a quest hears its steps'
+    // too, since they are written inside it; `when` on its state is exact.)
+    fn thank() { thanks += 1; }
+    when #chores.completed { finished += 1; }
+}
+
+// ===================== Once, and on joining =====================
+
+// Look for: a greeting when you first join, another each time you come back, and a respawn
+// point once you have rung the bell here.
+// Smoke: run function gallery:gallery/map/arrivals/rest
+// Smoke: expect if score #gallery/map/arrivals.rests gallery.state matches 1
+// Smoke: expect if score #checkpoint gallery.state matches 1
+component arrivals() {
+    <exhibit title="Arriving and resting">
+        <bell ref="camp" side="left" on:use={rest}/>
+    </exhibit>
+
+    state rests: int = 0;
+    state starts: int = 0;
+
+    on start { starts += 1; }
+
+    on join(first: bool) {
+        if first {
+            player.give(<lantern name="Visitor's lamp"/>);
+            player.tell("Welcome to the gallery. Follow the road.");
+        } else {
+            player.tell("Welcome back.");
+        }
+    }
+
+    fn rest() {
+        party.checkpoint(camp);
+        rests += 1;
+    }
+}

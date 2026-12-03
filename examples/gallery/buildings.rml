@@ -1,0 +1,339 @@
+// Buildings: floors divided into rooms, roofs, wings, towers, and what is put on their
+// outside. The library's templates (`<house>`, `<tavern>`...) are in examples/village; here the
+// parts are written out.
+
+import "std/buildings.rml";
+import "std/rooms.rml";
+import "std/places.rml";
+import "lib.rml";
+
+// ===================== Roofs =====================
+
+// Look for: one roof of each kind: gable, steep, hip, shed (one slope), flat with a parapet,
+// a cone on a round body, and none at all (a ruin open to the sky).
+component roofs() {
+    <exhibit title="Roofs">
+        {% for kind in [Roof.gable, Roof.steep, Roof.hip, Roof.shed, Roof.flat, Roof.open] %}
+            <building size={8x8}>
+                <floor><room door="street"/></floor>
+                <roof kind={kind}/>
+            </building>
+        {% endfor %}
+        <building shape="round" radius={4}>
+            <floor><room door="street"/></floor>
+            <roof kind="cone"/>
+        </building>
+        // Wide eaves, and none.
+        <building size={8x8}>
+            <floor><room door="street"/></floor>
+            <roof overhang={2}/>
+        </building>
+        <building size={8x8}>
+            <floor><room door="street"/></floor>
+            <roof overhang={0}/>
+        </building>
+    </exhibit>
+}
+
+// Look for (inside): an attic of two rooms with a wall between them under the steep roof, a
+// cellar below, and stairs to both.
+component stories() {
+    <exhibit title="Attic and cellar">
+        <building size={15x11}>
+            <floor below><storeroom/></floor>
+            <floor>
+                <living_room door="street" weight={2}/>
+                <kitchen door="yard"/>
+            </floor>
+            <roof kind="steep">
+                <bedroom/>
+                <study/>
+            </roof>
+        </building>
+        // No `size`: it grows until its rooms hold what is in them.
+        <building>
+            <floor>
+                <room door="street">
+                    {% for i in 0..14 %}<bookshelf at="wall"/>{% endfor %}
+                    {% for i in 0..6 %}<table chairs={2}/>{% endfor %}
+                </room>
+            </floor>
+        </building>
+        // An upper floor reached by a ladder, and one that can't be reached at all.
+        <building size={8x8} stairs="ladder">
+            <floor><room door="street"/></floor>
+            <floor><room/></floor>
+        </building>
+        <building size={8x8}>
+            <floor><room door="street"/></floor>
+            <floor stairs="none" open_sides><room><bell at="center"/></room></floor>
+            <roof kind="hip"/>
+        </building>
+    </exhibit>
+}
+
+// Look for (inside): a shopkeeper behind his counter; a bust on a pedestal in the middle; a
+// fire by the wall, with a cat at its mark; a house whose kitchen has the loom put into it.
+component furniture() {
+    <exhibit title="Furniture">
+        <building size={12x11}>
+            <floor>
+                <room door="street">
+                    <counter at="wall"><villager name="Shopkeeper" ai={false}/></counter>
+                    <pedestal at="center"><skeleton_skull/></pedestal>
+                    <hearth at="wall"/>
+                    <cat at="hearth" sitting ai={false}/>
+                    <barrel at="door"/>
+                    <lantern at="floor"/>
+                </room>
+            </floor>
+        </building>
+        <counter side="right"><villager name="Stallkeeper" ai={false}/></counter>
+        <house side="left"><loom slot="kitchen"/><chest/></house>
+    </exhibit>
+}
+
+// ===================== Walls and windows =====================
+
+// Look for: five houses alike but for their walls: plain, timber-framed, stone with quoins,
+// plain on a stone ground floor, and timber oversailing its ground floor all round (a jetty).
+component walls() {
+    <exhibit title="Walls and windows">
+        {% for w in [Walls.plain, Walls.timber, Walls.stone, Walls.stone_base] %}
+            <building size={9x8} walls={w}>
+                <floor><room door="street"/></floor>
+                <floor><room/></floor>
+            </building>
+        {% endfor %}
+        <building size={9x8} walls="timber">
+            <floor><room door="street"/></floor>
+            <floor jetty><room/></floor>
+        </building>
+        // The windows of a chapel and of a keep.
+        <building size={9x12} walls="stone" windows="arched" story={6} lintel>
+            <floor><nave door="street"/></floor>
+            <roof kind="steep"/>
+        </building>
+        <building size={9x8} walls="stone" windows="slit" sign="No entry">
+            <floor><room door="street"/></floor>
+        </building>
+    </exhibit>
+}
+
+// A keep of one kind of stone, nearly half its blocks odd ones of that stone's family.
+component keep(stone: Block) {
+    <building size={7x7} walls="stone" palette.stone={stone} stone_mix={0.4}>
+        <floor><room door="street"/></floor>
+        <roof kind="flat"/>
+    </building>
+}
+
+// Look for: the same keep in six kinds of stone. The mix of odd blocks (cracked, mossy, cut)
+// comes from each stone's own family, as does the dressed stone at the corners.
+component stones() {
+    <exhibit title="Families of stone">
+        <keep stone="sandstone"/>
+        <keep stone="red_sandstone"/>
+        <keep stone="tuff_bricks"/>
+        <keep stone="polished_blackstone_bricks"/>
+        <keep stone="deepslate_bricks"/>
+        <keep stone="stone_bricks"/>
+    </exhibit>
+}
+
+// ===================== Wings =====================
+
+// Look for: a hall with a tower at each of its corners, projecting past its front and back.
+// And a house with three wings: one opening into its kitchen (on whichever side that room
+// touches), one at the end of its front, and one at the end of its back. And a small
+// one with a low wing on its left and a round one on its right.
+component wings() {
+    <exhibit title="Wings">
+        <building size={17x13} walls="stone">
+            <floor><room door="street"/></floor>
+            <roof kind="hip"/>
+            {% for c in [Corner.front_left, Corner.front_right, Corner.back_left, Corner.back_right] %}
+                <wing corner={c} size={6x6} story={5} walls="stone" windows="slit">
+                    <floor><room/></floor>
+                    <floor><room/></floor>
+                    <roof kind="cone"/>
+                </wing>
+            {% endfor %}
+        </building>
+        <building size={17x11}>
+            <floor>
+                <kitchen/>
+                <room door="street" weight={2}/>
+                <storeroom/>
+            </floor>
+            <wing to="kitchen" size={6x7}><floor><room/></floor></wing>
+            <wing side="front" align="end" size={6x6}><floor><room/></floor></wing>
+            <wing side="back" align="end" size={6x6}><floor><room/></floor></wing>
+        </building>
+        <building size={11x11}>
+            <floor><room door="street"/></floor>
+            <wing side="left" align="start" size={5x5}><floor><room/></floor></wing>
+            <wing side="right" shape="round" radius={3} story={6}>
+                <floor><room/></floor>
+                <roof kind="cone"/>
+            </wing>
+        </building>
+    </exhibit>
+}
+
+// ===================== Towers =====================
+
+// Look for (inside): a big round tower whose floors are split into two rooms each, climbed by
+// a stair winding up its wall; two smaller ones with a spiral round a post; and a square one
+// whose stair turns round its walls.
+component towers() {
+    <exhibit title="Towers">
+        <building shape="round" radius={8} story={5} stairs="wall" walls="stone">
+            <floor><room door="street" weight={2}/><room/></floor>
+            <floor>
+                <room><bookshelf at="wall"/><chest at="corner"/></room>
+                <room><barrel at="wall"/></room>
+            </floor>
+            <floor><room><bed at="wall"/></room></floor>
+            <roof kind="cone"/>
+        </building>
+        <building shape="round" radius={6} story={5} stairs="spiral">
+            <floor><room door="street"/><room/></floor>
+            <floor><room/><room/></floor>
+            <floor><room/></floor>
+            <roof kind="cone"/>
+        </building>
+        <tower floors={3}/>
+        <tower shape="rect" radius={4} floors={3} roof="flat"/>
+    </exhibit>
+}
+
+// ===================== On the outside =====================
+
+// A porch lamp: an attachment (its `build` takes the building's shell) that hangs a lantern
+// beside each outside door, wherever no window is in the way, and paves the ground before it.
+component porch_lamp(at: text = "door") -> Prop {
+    fn build(box: Box, shell: Shell) {
+        for d in shell.marks(at) {
+            if !d.beside("window", 1) {
+                let b = box.at(d);
+                b.set(-1, 2, 0, "lantern[hanging=true]");
+                b.set(-1, 3, 0, stairs(palette.floor), facing: "south");
+                for x in -1..2 {
+                    b.pave(x, -1, palette.stone);
+                }
+                b.mark("lamp", -1, 2, 0);
+            }
+        }
+    }
+}
+
+// Look for: a house with a lamp at its door, stones before it, a sill and flowers under every
+// window, a chimney, a dormer and a woodshed. And one with a hay bale by its side wall (a
+// plain block put `at` one of the shell's marks), a pent roof and a balcony upstairs; a ruin
+// grown over with vines; and a hut on stilts with a gallery round it.
+component outsides() {
+    <exhibit title="On the outside">
+        <building size={12x10}>
+            <floor><living_room door="street"/></floor>
+            <roof kind="steep"/>
+            <porch_lamp/>
+            <window_sill odds={1.0} flowers={1.0}/>
+            <chimney at="ridge"/>
+            <dormer/>
+            <woodshed/>
+        </building>
+        <building size={10x9}>
+            <floor><living_room door="street"/></floor>
+            <floor><bedroom door="street"/><balcony/></floor>
+            <hay_block at="side_wall"/>
+            <pentice/>
+            <chimney/>
+        </building>
+        // Old and overgrown: vines, moss and holes.
+        <building size={9x8} wear={0.6} moss={0.8}>
+            <floor><room door="street"/></floor>
+            <floor><room/></floor>
+        </building>
+        <stilts height={4}>
+            <building size={8x7}>
+                <floor><room door="street"/><gallery/></floor>
+                <roof kind="hip"/>
+            </building>
+        </stilts>
+    </exhibit>
+}
+
+// ===================== By hand =====================
+
+// A hut built block by block with the box helpers: they weather with `wear` and `moss`, and
+// take their wood from the palette.
+component hut() -> Prop {
+    fn build(box: Box) {
+        box.fill(0, -1, 0, 6, -1, 5, palette.floor);
+        box.wall(0, 0, 6, 0, 0, 3, palette.wall);
+        box.wall(0, 5, 6, 5, 0, 3, palette.wall);
+        box.wall(0, 0, 0, 5, 0, 3, palette.wall);
+        box.wall(6, 0, 6, 5, 0, 3, palette.wall);
+        box.door(3, 0, 0);
+        box.window(1, 1, 0);
+        box.window(5, 1, 0);
+        box.roof("gable", -1, -1, 7, 6, 3);
+        box.sign(4, 1, -1, "Built by hand", wall: true);
+        for x in 0..7 {
+            box.footing(x, -2, 0, palette.stone);
+            box.footing(x, -2, 5, palette.stone);
+        }
+        // A hole in the back wall, broken open again.
+        box.clear(3, 1, 5);
+    }
+}
+
+// A ring of posts, as many as fit: `sin` and `cos` take degrees and give the same on every
+// machine.
+component henge(radius: real = 6.0) -> Prop {
+    fn build(box: Box) {
+        let angle = 0.0;
+        while angle < 360.0 {
+            let x = round(radius * cos(angle));
+            let z = round(radius * sin(angle));
+            for y in 0..4 {
+                box.set(x, y, z, palette.stone);
+            }
+            angle += 45.0;
+        }
+    }
+
+    // The whole number nearest to `v` (a `real` counts in hundredths).
+    fn round(v: real) -> int {
+        let n = 0;
+        while n + 0.5 <= v { n += 1; }
+        while n - 0.5 > v { n -= 1; }
+        return n;
+    }
+}
+
+// Look for: a new hut and the same hut worn and overgrown; and eight standing stones in a ring.
+component box_helpers() {
+    <exhibit title="Built by hand">
+        <hut side="left"/>
+        <hut side="left" wear={0.6} moss={0.6}/>
+        <henge side="right"/>
+    </exhibit>
+}
+
+// Look for: a tree of every wood the game has, in rows, the last two with stems and
+// wart blocks for logs and leaves; across the road two old ones, the second bare.
+component woods() {
+    <exhibit title="Woods">
+        <group layout="grid" side="left">
+            {% for w in [Wood.oak, Wood.birch, Wood.spruce, Wood.dark_oak, Wood.jungle, Wood.acacia,
+                         Wood.cherry, Wood.mangrove, Wood.pale_oak, Wood.bamboo, Wood.crimson,
+                         Wood.warped] %}
+                <tree species={w} shape={TreeShape.round | TreeShape.tall | TreeShape.round}/>
+            {% endfor %}
+        </group>
+        <tree side="right" shape="gnarled" leaves={0.5}/>
+        <tree side="right" shape="gnarled" leaves={0.0}/>
+    </exhibit>
+}

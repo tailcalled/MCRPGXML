@@ -1,0 +1,234 @@
+// Layout: where things stand, and which way they face. No coordinates anywhere: the place of
+// an element in the tree and a few attributes decide.
+
+import "std/places.rml";
+import "std/buildings.rml";
+import "lib.rml";
+
+// Look for: you start here, beside the first pillar, facing the road.
+component entrance() {
+    <exhibit title="The gallery. Follow the road.">
+        <pillar side="left"/>
+        <spawn side="left"/>
+    </exhibit>
+}
+
+// ===================== Groups with a layout =====================
+
+// Look for: nine hay bales in straight rows; nine pumpkins two blocks apart, each a little off
+// its row; and nine melons thrown about.
+component grid_and_scatter() {
+    <exhibit title="Grid and scatter">
+        <group layout="grid" side="left">
+            {% for i in 0..9 %}<hay_block/>{% endfor %}
+        </group>
+        <group layout="grid" spacing={3} jitter={1} side="right">
+            {% for i in 0..9 %}<pumpkin/>{% endfor %}
+        </group>
+        <group layout="scatter" side="left">
+            {% for i in 0..9 %}<melon/>{% endfor %}
+        </group>
+    </exhibit>
+}
+
+// A pen sized by what is in it: a component rooted in a `room` layout without a `size` grows
+// until everything has a place.
+component den(children: [Prop | Entity] = []) {
+    <group layout="room">{children}</group>
+}
+
+// Look for: a lantern on a barrel on a gold block; a den where barrels stand along the edge, a
+// cauldron in a corner and a campfire in the middle; and a cart whose load stays on its bed.
+component stacks_and_rooms() {
+    <exhibit title="Stacks and rooms">
+        <group layout="stack" side="left">
+            <gold_block/>
+            <barrel/>
+            <lantern/>
+        </group>
+        <den side="right">
+            <campfire at="center"/>
+            {% for i in 0..5 %}<barrel at="wall"/>{% endfor %}
+            <cauldron at="corner"/>
+            <hay_block at="floor"/>
+            <pig ai={false}/>
+        </den>
+        <cart side="left">
+            <barrel at="corner"/>
+            <melon/>
+        </cart>
+    </exhibit>
+}
+
+// A cart: its load goes on the bed, a fixed space of 3 by 2 at the build's own mark.
+component cart(children: [Prop] = []) {
+    <group layout="room" size={3x2} at="bed">{children}</group>
+
+    fn build(box: Box) {
+        for x in 0..3 {
+            for z in 0..2 {
+                box.set(x, 1, z, palette.floor);
+            }
+        }
+        for x in [0, 2] {
+            box.set(x, 0, 0, "grindstone[face=wall]", facing: "west");
+            box.set(x, 0, 1, "grindstone[face=wall]", facing: "west");
+        }
+        box.mark("bed", 1, 2, 0);
+    }
+}
+
+// Look for: a fenced plot where saplings stand in a grid and hay bales lie between them (two
+// groups sharing one space), and a clearing in a thicket.
+component overlays() {
+    <exhibit title="Overlay">
+        <fenced layout="overlay" size={18x16} side="left">
+            <group layout="grid" jitter={1}>
+                {% for i in 0..4 %}<tree species="cherry"/>{% endfor %}
+            </group>
+            <group layout="scatter">
+                {% for i in 0..4 %}<hay_block/>{% endfor %}
+            </group>
+            <composter/>
+        </fenced>
+        <thicket side="right"><chest at="center"/></thicket>
+        <patch side="right" size={5} ground="mud"><brown_mushroom/></patch>
+    </exhibit>
+}
+
+// Look for: three barrels with as much road before, between and after them; then, in the next
+// area, a meadow of hay that takes two thirds of the road and a pond that takes one (`weight`).
+component spare_length() {
+    <exhibit title="Spare length" length={40}>
+        <barrel side="left"/>
+        <barrel side="left"/>
+        <barrel side="left"/>
+    </exhibit>
+}
+
+component weights() {
+    <exhibit title="Weights" length={50}>
+        <group layout="scatter" side="left" weight={2}>
+            {% for i in 0..6 %}<hay_block/>{% endfor %}
+        </group>
+        <lake size={8x8} side="left" weight={1}/>
+    </exhibit>
+}
+
+// ===================== Facing =====================
+
+// Something with a clear front: a lectern-like stand, wider than deep.
+component stall() -> Prop {
+    fn build(box: Box) {
+        for x in 0..4 {
+            box.set(x, 0, 0, stairs(palette.floor, top: true), facing: "north");
+            box.set(x, 0, 1, "barrel", facing: "up");
+        }
+    }
+}
+
+// Look for: one stall facing the road and one with its back to it; a furnace facing north and
+// one facing west however the road runs; and a ring of stalls all facing the well between
+// them (a stall is wider than deep, so the ones at the sides are turned a quarter).
+component facings() {
+    <exhibit title="Facing">
+        <stall side="left"/>
+        <stall side="left" facing="away"/>
+        <furnace side="right" facing="north"/>
+        <furnace side="right" facing="west"/>
+        <square side="right" size={17x17}>
+            <well at="center"/>
+            {% for i in 0..4 %}<stall at="corner" facing="center"/>{% endfor %}
+            <villager facing="center" ai={false}/>
+        </square>
+        <dispenser side="left" facing="road_exit"/>
+    </exhibit>
+}
+
+// ===================== The road =====================
+
+// A watch post: its build marks a spot, and its markup stands whoever keeps watch there. (A
+// guard written beside the lookout, `<lookout/><pillager at="post"/>`, should do the same, but
+// fails in a map with a `<turn>`: docs/BACKLOG.md, "Layout".)
+component lookout(guard: Entity) {
+    <group at="post">{guard}</group>
+
+    fn build(box: Box) {
+        for x in 0..3 {
+            for z in 0..2 {
+                box.set(x, 0, z, palette.stone);
+            }
+            box.set(x, 1, 0, wall_of(palette.stone));
+        }
+        box.mark("post", 1, 1, 1);
+    }
+}
+
+// Look for: a road that leaves the block grid (30 degrees to the left), with a guard on a
+// lookout, a side path off to a chest, and loose things at the middle, the edge and the corner
+// of the stretch. Then it lines up with the grid again, turning right to the next grid
+// direction, and once more where there is nothing left to do. (The stretches share the spare
+// part of the road's 90 blocks.)
+component diagonal_road() {
+    <exhibit title="A road off the grid" length={90}>
+        <turn dir="left" angle={30}/>
+        <lookout side="left" guard={<pillager ai={false}/>}/>
+        <area side="right" length={12}>
+            <mossy_cobblestone/>
+            <barrel/>
+            <chest/>
+        </area>
+        <hay_block at="center"/>
+        <pumpkin at="edge"/>
+        <melon at="corner"/>
+        <turn align="right"/>
+        <barrel side="left"/>
+        <turn align="nearest"/>
+        <barrel side="right"/>
+    </exhibit>
+}
+
+// Look for: two side paths off the road, one winding left to a well and one right past a
+// barrel on the path itself; a gate across the road where it leaves.
+component side_paths() {
+    <exhibit title="Side paths">
+        <area side="left" length={18}>
+            <lantern/>
+            <oak_log/>
+            <well/>
+        </area>
+        <area side="right" palette.path="gravel">
+            <barrel side="center"/>
+            <lantern side="left"/>
+            <chest/>
+        </area>
+        <gate at="road_exit" locked/>
+    </exhibit>
+}
+
+// ===================== Villages =====================
+
+// Look for: a small walled village: cottages round a square, streets from their doors, and
+// among them the odd small thing (a well, a haystack, a fence). The second is packed so tight
+// that its entrance street has to squeeze out between the houses.
+component villages() {
+    <exhibit title="Villages">
+        <village side="left" walls="palisade">
+            <square size={9x9}><well at="center"/></square>
+            <cottage/>
+            <house/>
+            <cottage roof="hip"/>
+            <stall/>
+            <hay_block/>
+            <composter/>
+            <tree/>
+            <villager ai={false}/>
+            <gate at="road_exit"/>
+        </village>
+        <village side="right" walls="wall">
+            <lantern/>
+            {% for i in 0..5 %}<cottage size={8x7}/>{% endfor %}
+            {% for i in 0..4 %}<barrel/>{% endfor %}
+        </village>
+    </exhibit>
+}

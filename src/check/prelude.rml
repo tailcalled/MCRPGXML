@@ -175,7 +175,10 @@ native component stilts(height: int = 3, children: [Building]) -> Building;
 // type is the union of its children's types (an empty group holds nothing, so it fits
 // anywhere). (Handled by the checker; this gives the params.)
 // `size` with `layout="room"`: a fixed space (a cart's bed); what doesn't fit is an error.
-native component group(size: Size? = none, children: [Element] = []) -> Element;
+// `spacing` and `jitter` with `layout="grid"`: the free blocks between the cells, and how far
+// each child may stand off its place in its cell (`jitter` in an `overlay`'s grid too).
+native component group(size: Size? = none, spacing: int = 1, jitter: int = 0,
+                       children: [Element] = []) -> Element;
 // One story of a building, split into its rooms; `below`: a cellar, under the ground floor
 // (several stack downwards); `open_sides`: posts and a rail instead of walls (a lamp room);
 // `jetty`: it (and every floor above) oversails the walls below by a block, on every side no
@@ -241,9 +244,8 @@ native component shallows(depth: int = 1, size: Size? = none,
                           children: [Region | Building | Prop | Entity] = []) -> Landform;
 
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
-// An item's `count` is its stack size; its `chance` (below 1) makes it there only sometimes,
-// drawn when the map is compiled, for each element (a drowned's trident). Several of a
-// block: write several, or a `{% for %}`.
+// An item's `count` is its stack size. One that is there only sometimes is `{% if
+// chance(0.2) %}<trident/>{% endif %}`. Several of a block: write several, or a `{% for %}`.
 native vanilla block(locked: bool = false, loot: text? = none,
                      children: [Item] = []) -> Prop;
 native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.common,

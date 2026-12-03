@@ -406,7 +406,9 @@ may be none.
   ones before it, the `else` by all failed ones; after the `if`, the rest of the block is
   narrowed when the other paths leave: every branch ends in `return` and there is no `else`
   (`if by == none { return; }`), or a single branch whose `else` returns. `while c` narrows its
-  body. Only locals, params and `player` narrow (never `state`). Narrowing ends at an
+  body. `{% if %}`/`{% elif %}`/`{% else %}` in markup narrow their branches the same way
+  (`{% if years != none %}<stone n={years}/>{% endif %}`). Only locals, params and `player` narrow
+  (never `state`). Narrowing ends at an
   assignment to the name (whose value is still checked with it: `if x != none { x = x + 1; }`)
   or a new `let` of it (conservatively also an outer one of the same
   name), and for `player` at the next wait. **A loop** comes back to its start, so a name its
