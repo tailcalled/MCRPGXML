@@ -461,6 +461,15 @@ where it would work. A string literal where only an `ItemType` fits is an error 
 are accepted and only the id before `[` is checked. The id lists are the real 26.3 registries
 (`data/26.3/`, from the server jar's data generator; regenerate with `scripts/gen-registries.sh`).
 
+**`place`** (the prelude's `place(what: Prop | Entity | Building | Record, at: Vec, ...) -> ref
+Element`) is allowed in `fn build` only, and gives `ref` of exactly what it was given (`place(<lamp/>,
+...)` is a `ref lamp`), like a `ref` on it. An element written in a `build` may have an `id` (not
+a `ref`): it is declared before any body is checked, so uses anywhere find it. The placement graph
+counts what a `build` may place as placed once, wherever the call is; how often it really runs is
+known in the late phase, which reports an `#id` or a `<spawn/>` placed twice. A component whose
+`build` places the component itself is allowed (the late phase's caps stop an endless one); in
+markup it stays an error.
+
 ## Unread params
 
 A param that is accepted, type-checked and then read by nothing does nothing, silently: the

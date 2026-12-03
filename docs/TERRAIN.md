@@ -514,6 +514,9 @@ Each rigid piece (`terrain::units`) meets the ground by its `Contact`:
   houses had plinths of 1 to 2 and stood 1 to 2 above their highest ground (v5); now plinths 0
   to 1 and cuts 0 to 1. On `examples/slope`: plinths 2 to 3, cuts 1 to 4, and the ground
   against the walls never above the floor slab. Test: `buildings_dig_into_a_slope`.
+- **Late elements** (what a `build` places, docs/LAYOUT.md "Late placement") change nothing: they
+  stand on the finished ground, on supports where it is lower. `Terrain::occupy` marks their
+  columns before anything is painted, so no plant or tree grows there.
 - **Paving** (a build made of nothing but `box.pave`: `square`, `plaza`): the ground under it
   is only eased toward its level (55%, blending out softly), and the paving replaces the
   ground's top block wherever the ground is, so a square on a slope is paved ground. What is

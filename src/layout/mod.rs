@@ -844,6 +844,33 @@ impl<'c> Measurer<'c> {
             Kind::Component { .. } => {
                 let mut kids = self.children_items(inst);
                 match kids.len() {
+                    // A positioned build with nothing in its markup: its room is the fixed space
+                    // it declares (`<group layout="room" size={20x3}/>`), else one block. What
+                    // it draws there comes later (`crate::late`).
+                    0 if matches!(
+                        inst.kind,
+                        Kind::Component {
+                            positioned: true,
+                            ..
+                        }
+                    ) =>
+                    {
+                        let (w, d) = match inst.children.as_slice() {
+                            [g] => self.attrs.size(g).unwrap_or((1, 1)),
+                            _ => (1, 1),
+                        };
+                        vec![Item::leaf(
+                            inst,
+                            inst.path.clone(),
+                            Thing::Built,
+                            Size3 {
+                                w: w.max(1),
+                                h: 1,
+                                d: d.max(1),
+                            },
+                            0,
+                        )]
+                    }
                     0 => Vec::new(),
                     1 => {
                         // The component is the item (its placement attributes are on it);
@@ -953,7 +980,7 @@ impl<'c> Measurer<'c> {
 
     /// Whether a component's root element is a `contents` group (its children join the
     /// parent's layout).
-    fn contents_root(&self, inst: &Instance) -> bool {
+    pub(crate) fn contents_root(&self, inst: &Instance) -> bool {
         match inst.children.as_slice() {
             [root] => match &root.kind {
                 Kind::Native(n) => {
@@ -1523,6 +1550,86 @@ pub fn switch_cases<'t>(
         .collect()
 }
 
+/// A late element (`crate::late`), measured by itself: at stand level 0, its min corner at
+/// (0, 0), turned as it will be in the world.
+pub struct Late<'t> {
+    pub placed: Placed<'t>,
+    /// The column that goes where it was asked for: the middle of its own box (a `build`'s
+    /// (0, 0), else the middle of its footprint).
+    pub anchor: (i32, i32),
+}
+
+/// Measures one late element (`None`: it takes no space) with the same code as everything
+/// else; `stilts` is the height of the `<stilts>` around its placer. Several things (a
+/// `contents` group) are packed in rows. `builds` need hold only its own.
+#[allow(clippy::too_many_arguments)]
+pub fn late<'t, 'c>(
+    inst: &'t Instance,
+    builds: &'c Builds,
+    initial: &'c Initial,
+    seed: u64,
+    stilts: Option<i32>,
+    turn: Turn,
+    attach: &'c mut (dyn AttachBuild + 'c),
+) -> (Option<Late<'t>>, Vec<Diagnostic>) {
+    let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
+    m.attach = Some(attach);
+    m.stilts = stilts;
+    let mut items = m.items(inst);
+    let item = match items.len() {
+        0 => None,
+        1 => items.pop(),
+        _ => {
+            let kids = m.two_pass(inst, items, |m, items| m.packed(inst, None, items));
+            Some(Item::container(inst, Thing::Container, kids))
+        }
+    };
+    m.finish();
+    let late = item.map(|item| {
+        let placed = place(item.turned(turn), 0, 0, 0);
+        let anchor = anchor(&placed, builds);
+        Late { placed, anchor }
+    });
+    (late, m.diags)
+}
+
+/// The column of a placed thing that is the middle of its own box: (0, 0) of its `build`,
+/// through the components around it, else the middle of its footprint.
+fn anchor(p: &Placed<'_>, builds: &Builds) -> (i32, i32) {
+    let mut q = p;
+    for _ in 0..64 {
+        if q.thing == Thing::Built
+            && let Some(f) = builds.frame(&q.path, q.min, q.turn)
+        {
+            return f.column(0, 0);
+        }
+        match q.children.first() {
+            // A build with markup: its blocks are the first child.
+            Some(b) if b.path == q.path => q = b,
+            Some(c) if q.children.len() == 1 && matches!(q.inst.kind, Kind::Component { .. }) => {
+                q = c
+            }
+            _ => break,
+        }
+    }
+    middle(p)
+}
+
+/// The column in the middle of a placed thing's footprint: cell `(w / 2, d / 2)` of its
+/// unturned footprint, as local (0, 0) of a build centred on it.
+pub fn middle(p: &Placed<'_>) -> (i32, i32) {
+    box_frame(p, p.min.y).column(0, 0)
+}
+
+/// The local box of a placed thing without blocks of its own: its whole footprint, (0, 0, 0)
+/// in the middle at world level `y0` (a positioned build's box).
+pub fn box_frame(p: &Placed<'_>, y0: i32) -> crate::world::Frame {
+    let (w, d) = p.turn.size(p.size.w, p.size.d);
+    let lo = (-(w / 2), 0, -(d / 2));
+    let hi = (lo.0 + w - 1, 0, lo.2 + d - 1);
+    crate::world::Frame::of_extent(BlockPos::new(p.min.x, y0, p.min.z), p.turn, lo, hi)
+}
+
 /// The `<map>` node under the root (through the map component's instance node).
 pub fn find_map(root: &Instance) -> Option<&Instance> {
     let mut n = root;
@@ -1603,7 +1710,7 @@ fn layout_passes<'t, 'c>(
         base_y,
         diagnostics: m.diags,
     };
-    building::settle(&mut out.root, ground);
+    building::settle(&mut out.root, ground, true);
     find_spawn(&mut out);
     // Two stretches of road running into each other are reported by the route's own check.
     if !out
@@ -1618,7 +1725,7 @@ fn layout_passes<'t, 'c>(
 
 /// The map's `<spawn/>` (at most one: more is an error naming them): the players start on it,
 /// facing its front.
-fn find_spawn(l: &mut Layout<'_>) {
+pub(crate) fn find_spawn(l: &mut Layout<'_>) {
     let spawns: Vec<(BlockPos, Turn, Path, Span)> = l
         .root
         .walk()
@@ -1649,9 +1756,10 @@ fn find_spawn(l: &mut Layout<'_>) {
 
 /// Puts every building's floor where it meets `ground` (the median of the ground under its
 /// walls; `building::settle`): run again once the real ground is known (the terrain then
-/// digs each building in, `terrain::dig`).
-pub fn settle_buildings(root: &mut Placed<'_>, ground: &dyn Ground) {
-    building::settle(root, ground);
+/// digs each building in, `terrain::dig`; `dug` is false for a late building, which the ground
+/// is not cut for: `crate::late`).
+pub fn settle_buildings(root: &mut Placed<'_>, ground: &dyn Ground, dug: bool) {
+    building::settle(root, ground, dug);
 }
 
 /// A guard: leaves must never overlap (layouts place them apart by construction), except

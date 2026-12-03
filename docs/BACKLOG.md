@@ -82,8 +82,10 @@ it came from. Remove items when they're done (the commit message says so).
   (CHECKER.md, "`share`"). Markup only answers `x is T` (docs/proposals/blueprints-and-refs.md).
 - The placement graph (2026-12-01) follows element values in markup and param multiplicity, but
   not an element value passed into a compile-time function (`post={wrap(<lamppost id="x"/>)}`:
-  counted as placed once) nor what `build` scripts place; both wait for late placement
-  (docs/proposals/late-placement-audit.md).
+  counted as placed once). What a `build` places counts once wherever the call is; the late phase
+  finds an `#id` or `<spawn/>` placed twice.
+- `place` in an attachment (`fn build(box: Box, shell: Shell)`) is an error: its blocks belong to the
+  shell, and no node of the layout is its own to hang late elements under.
 
 ## Structures
 - From structures v5: the climb side of a spiral is open to the room below (a drop of up to a

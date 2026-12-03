@@ -45,6 +45,9 @@ use crate::world::{BlockBox, BlockPos, World, WorldError};
 pub use features::{LAND, SEA_LEVEL};
 use shape::{NO_WATER, Shaped};
 
+/// A rectangle of columns: its low and high corner (x, z), inclusive.
+pub type Columns = ((i32, i32), (i32, i32));
+
 /// A site as the terrain sees it: one rigid piece of the laid-out tree.
 #[derive(Clone, Debug)]
 pub struct SiteIn {
@@ -102,12 +105,7 @@ pub fn build(
     let seed = noise::sub(seed, "terrain");
     let skeleton = features::skeleton(layout, &attrs, seed);
     let base = layout.base_y;
-    let paved: BTreeSet<Path> = builds
-        .boxes
-        .iter()
-        .filter(|(_, bx)| !bx.paves.is_empty() && bx.blocks.keys().all(|p| bx.paves.contains(p)))
-        .map(|(p, _)| p.clone())
-        .collect();
+    let paved = paved(builds);
     // Builds that meet the ground themselves: every column they stand on has a
     // `box.footing` down to the ground (their level isn't forced on the land).
     let footed: BTreeSet<Path> = builds
@@ -161,11 +159,21 @@ pub fn build(
     Ok(Terrain { shaped, paved })
 }
 
+/// The builds that are nothing but paving (`box.pave`).
+pub(crate) fn paved(builds: &Builds) -> BTreeSet<Path> {
+    builds
+        .boxes
+        .iter()
+        .filter(|(_, bx)| !bx.paves.is_empty() && bx.blocks.keys().all(|p| bx.paves.contains(p)))
+        .map(|(p, _)| p.clone())
+        .collect()
+}
+
 /// The columns where a rigid piece stands something on the ground ([`SiteIn::stands`]): the
 /// foot (build-local y 0, or y -1 if it isn't paving) of each of its builds' blocks, and its
 /// blocks and markers. `None` when that isn't known (a reactive `{% if %}` in it: its cases
 /// stand on different columns).
-fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
+pub(crate) fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32, i32)>> {
     let mut out = std::collections::BTreeSet::new();
     for q in p.walk() {
         if q.inst.kind == Kind::Switch || !q.cases.is_empty() {
@@ -214,7 +222,7 @@ fn has_shell(p: &Placed<'_>) -> bool {
 /// ground), rather than standing as one rigid piece: areas, landforms, placeholders (their
 /// contents are stand-ins), groups and spread-out layouts (`scatter`, `grid`, `cluster`), and
 /// component wrappers around one of those.
-fn splits(p: &Placed<'_>, paved: &BTreeSet<Path>) -> bool {
+pub(crate) fn splits(p: &Placed<'_>, paved: &BTreeSet<Path>) -> bool {
     // Paving with things anchored on it (a square): the paving follows the ground and each
     // thing on it finds its own.
     if p.thing == Thing::Container
@@ -251,7 +259,7 @@ fn splits(p: &Placed<'_>, paved: &BTreeSet<Path>) -> bool {
 /// Whether a node that doesn't split moves as one piece: a leaf, a container with something
 /// in it, or a reactive `{% if %}` whose initial case is empty (its other cases appear in its
 /// room at runtime, so the room must stand on the ground too).
-fn rigid(p: &Placed<'_>) -> bool {
+pub(crate) fn rigid(p: &Placed<'_>) -> bool {
     p.thing.is_leaf() || !p.children.is_empty() || p.inst.kind == Kind::Switch
 }
 
@@ -339,7 +347,7 @@ impl Terrain {
         // Buildings meet the real ground themselves (the median of the ground under their
         // walls, a plinth stepping down the slope); the terrain then cuts the high side back
         // to their floors (`dig`).
-        crate::layout::settle_buildings(&mut layout.root, self);
+        crate::layout::settle_buildings(&mut layout.root, self, true);
         dig::dig_in(&mut self.shaped, &layout.root);
         fit_containers(&mut layout.root);
         // Roads at their graded level.
@@ -383,6 +391,20 @@ impl Terrain {
             *g = (*g).max(s.barrier.v[i]).max(s.posts.v[i]);
         }
         water::is_stable(&ground, &s.water, &s.fall)
+    }
+
+    /// Late elements take these footprints: nothing grows there.
+    pub fn occupy(&mut self, boxes: &[Columns]) {
+        let g = &mut self.shaped.occupied;
+        for &((x0, z0), (x1, z1)) in boxes {
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    if let Some(i) = g.idx(x, z) {
+                        g.v[i] = true;
+                    }
+                }
+            }
+        }
     }
 
     /// The carved floor at a column underground (things there stand on it, not on the
@@ -441,7 +463,7 @@ fn apply_shifts(
 }
 
 /// Moves a subtree up or down, the hidden cases of reactive `{% if %}`s in it included.
-fn shift(p: &mut Placed<'_>, dy: i32) {
+pub(crate) fn shift(p: &mut Placed<'_>, dy: i32) {
     p.min.y += dy;
     for q in &mut p.road {
         q.y += dy;
@@ -485,7 +507,7 @@ fn settle_free(t: &Terrain, p: &mut Placed<'_>, paved: &BTreeSet<Path>, base: i3
 }
 
 /// Containers span their children again after the children moved.
-fn fit_containers(p: &mut Placed<'_>) {
+pub(crate) fn fit_containers(p: &mut Placed<'_>) {
     for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
         fit_containers(c);
     }
@@ -543,6 +565,10 @@ impl Ground for Terrain {
 
     fn water_y(&self, x: i32, z: i32) -> Option<i32> {
         self.shaped.water.get(x, z).filter(|&w| w != NO_WATER)
+    }
+
+    fn deck(&self, x: i32, z: i32) -> bool {
+        self.shaped.deck.get(x, z).is_some_and(|d| d != NO_WATER)
     }
 
     fn site(&self, path: &Path) -> Option<SiteGround> {

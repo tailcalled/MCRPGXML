@@ -40,6 +40,8 @@ pub(super) struct Frame<'a> {
     pub srcs: Vec<(String, Span)>,
     /// Where this instance was written (its use; a param without a source reports here).
     pub at: Option<Span>,
+    /// The ground a positioned build runs on (`ground.height`, `box.size`).
+    pub ground: Option<Rc<super::late::GroundCx>>,
 }
 
 impl Frame<'_> {
@@ -313,7 +315,7 @@ impl<'a> Expander<'a> {
             }
             ExprKind::Element(el) => Val::Markup(vec![Rc::new(Thunk {
                 pieces: vec![Piece::Elem(el)],
-                env: cx.env.clone(),
+                env: self.blueprint_env(cx.env),
                 from_slot: false,
             })]),
             ExprKind::Range { lo, hi, inclusive } => {
@@ -734,11 +736,13 @@ impl<'a> Expander<'a> {
                 .env
                 .local(&id.name)
                 .cloned()
+                .map(|v| self.live(v))
                 .unwrap_or_else(|| self.unknown(e.span)),
             NameRef::Param(_, n) => cx
                 .env
                 .param(n)
                 .cloned()
+                .map(|v| self.live(v))
                 .unwrap_or_else(|| self.unknown(e.span)),
             // A `let` member: its value, computed here.
             NameRef::Let(c, n) => match crate::check::let_decl(self.ck, *c, n) {
@@ -845,6 +849,12 @@ impl<'a> Expander<'a> {
                 let mark = k
                     .and_then(|k| usize::try_from(k).ok())
                     .and_then(|k| self.shell.as_ref()?.marks.get(k).cloned());
+                if n == "Box.size"
+                    && k.is_none()
+                    && let Some(g) = &cx.env.frame.ground
+                {
+                    return Val::V(Value::Size(g.size.0, g.size.1));
+                }
                 let cx_ = mark.as_ref().map(|m| m.cx).unwrap_or_default();
                 match n.split_once('.').map_or("", |(_, f)| f) {
                     "size" => Val::V(Value::Size(cx_.w, cx_.d)),
@@ -1076,6 +1086,16 @@ impl<'a> Expander<'a> {
                         return Val::V(Value::Real(Fixed::sin_cos(d, func == "cos")));
                     }
                 }
+                // Only as a statement of its own, or the value of a `let` or an assignment
+                // ([`super::interp`]).
+                "place" => {
+                    self.diags.push(
+                        Diagnostic::error(e.span, "`place(...)` stands on its own").note(
+                            "write `place(...);`, or `let lamp = place(...);` and use `lamp`",
+                        ),
+                    );
+                    return self.unknown(e.span);
+                }
                 // Compile-time constructors: the value is the call itself.
                 "effect" | "vec" if vals.iter().all(|(_, v)| !v.is_runtime()) => {
                     let mut ordered = vals.clone();
@@ -1104,7 +1124,7 @@ impl<'a> Expander<'a> {
         if matches!(recv_val, Some(Value::Unknown(_))) {
             return self.unknown(e.span);
         }
-        if let Some(v) = self.shell_call(cx, &func, recv_val.as_ref(), &vals) {
+        if let Some(v) = self.shell_call(cx, e.span, &func, recv_val.as_ref(), &vals) {
             return Val::V(v);
         }
         // The component's own function, run at compile time when it can be (no state, no
@@ -1138,6 +1158,7 @@ impl<'a> Expander<'a> {
     fn shell_call(
         &mut self,
         cx: &Cx<'_, 'a>,
+        span: Span,
         func: &str,
         recv: Option<&Value>,
         vals: &[(String, Value)],
@@ -1153,6 +1174,27 @@ impl<'a> Expander<'a> {
             .map(|s| s.marks.clone())
             .unwrap_or_default();
         match func {
+            // The level things stand at in a column of a positioned build's box.
+            "Ground.height" => {
+                let n = |name: &str| match arg(name) {
+                    Some(Value::Int(n)) => Some(*n),
+                    _ => None,
+                };
+                let (x, z) = (n("x")?, n("z")?);
+                match cx.env.frame.ground.as_ref()?.height(x, z) {
+                    Some(h) => Some(Value::Int(h)),
+                    None => {
+                        self.error(
+                            span,
+                            format!(
+                                "column ({x}, {z}) is too far off: a build sees the ground in its own box and {} blocks round it",
+                                super::late::GROUND_MARGIN
+                            ),
+                        );
+                        Some(Value::Unknown(String::new()))
+                    }
+                }
+            }
             "Shell.marks" | "Shell.mark" => {
                 let name = arg("name")?.to_text();
                 let found: Vec<usize> = (0..marks.len())

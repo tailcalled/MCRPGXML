@@ -118,6 +118,24 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The expressions of component `c`'s `fn build`, in source order (outermost ones): the
+    /// element values among them are what it may place (`place(<lamppost/>, ...)`).
+    pub(super) fn build_exprs(&self, c: CompId) -> Vec<&'a ast::Expr> {
+        let comp = self.env.comp(c);
+        let mut out = Vec::new();
+        let Some(Item::Component(x)) = comp.item.map(|i| &self.file(comp.file).items[i]) else {
+            return out;
+        };
+        for m in &x.members {
+            if let ast::Member::Fn(f) = m
+                && f.name.name == "build"
+            {
+                block_exprs(&f.body, &mut out);
+            }
+        }
+        out
+    }
+
     pub(super) fn user_comps(&self) -> Vec<CompId> {
         (0..self.env.comps.len())
             .map(|i| CompId(i as u32))
@@ -598,6 +616,9 @@ impl<'a> Checker<'a> {
 
     pub(super) fn resolve_all_markup(&mut self) {
         for c in self.user_comps() {
+            for e in self.build_exprs(c) {
+                self.declare_value_ids(c, self.env.comp(c).file, e);
+            }
             let Some(root) = self.comp_markup(c) else {
                 continue;
             };
@@ -704,6 +725,7 @@ impl<'a> Checker<'a> {
         value_ctx: Option<bool>,
     ) -> Ty {
         let value = value_ctx.is_some();
+        let build = self.in_build;
         let r = ElementRef { file, node: el.id };
         self.elements.insert(r, el);
         let target = self.resolve_tag(file, &el.name, expected, true, Some(el));
@@ -781,7 +803,11 @@ impl<'a> Checker<'a> {
                 (Some(_), "ref") => {
                     self.error(
                         Diagnostic::error(a.span, "an element written as a value can't have `ref`")
-                            .note("a `ref` names an element of the markup it is written in; give the element an `id` instead, or write it as a slot child (`<lamppost slot=\"post\" ref=\"lamp\"/>`)"),
+                            .note(if build {
+                                "`place` gives the placed element back: `let lamp = place(<lamppost/>, ...)`"
+                            } else {
+                                "a `ref` names an element of the markup it is written in; give the element an `id` instead, or write it as a slot child (`<lamppost slot=\"post\" ref=\"lamp\"/>`)"
+                            }),
                     );
                     continue;
                 }
@@ -914,6 +940,15 @@ impl<'a> Checker<'a> {
                     && let Some(text) = plain_attr(a)
                 {
                     self.declare_id(owner, file, r, &text, a);
+                    // What it is, for uses checked before the value itself is (which resolves
+                    // it again, knowing what is expected there).
+                    if !self.tab(file).elements.contains_key(&el.id) {
+                        let target = self.resolve_tag(file, &el.name, None, false, Some(el));
+                        let ty = self.target_type(&target, r);
+                        self.tab(file)
+                            .elements
+                            .insert(el.id, ElementInfo { target, ty, owner });
+                    }
                 }
                 if let AttrValue::Expr(x) = &a.value {
                     element_values(x, &mut els);
@@ -2095,6 +2130,39 @@ fn e_holds_elements(expected: Option<&Ty>) -> bool {
             .iter()
             .any(|t| matches!(t.slot_elem(), Ty::Elem(_)))
     })
+}
+
+/// The outermost expressions of a block's statements, in source order (the statements a
+/// `build` may hold).
+fn block_exprs<'a>(b: &'a ast::Block, out: &mut Vec<&'a ast::Expr>) {
+    use ast::StmtKind::*;
+    for s in &b.stmts {
+        match &s.kind {
+            Let { value, .. } | Assign { value, .. } => out.push(value),
+            If {
+                branches,
+                else_body,
+            } => {
+                for (c, b) in branches {
+                    out.push(c);
+                    block_exprs(b, out);
+                }
+                if let Some(b) = else_body {
+                    block_exprs(b, out);
+                }
+            }
+            For { iter, body, .. } => {
+                out.push(iter);
+                block_exprs(body, out);
+            }
+            While { cond, body } => {
+                out.push(cond);
+                block_exprs(body, out);
+            }
+            Return(Some(e)) | Expr(e) => out.push(e),
+            _ => {}
+        }
+    }
 }
 
 /// Calls `f` on `e` and every expression inside it, not looking into element values (`f` sees

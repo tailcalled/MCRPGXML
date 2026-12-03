@@ -3147,6 +3147,8 @@ impl<'a> Checker<'a> {
         };
         let name = self.fn_name(&f);
         let mut filled: Vec<Option<Span>> = vec![None; sig.params.len()];
+        // What `place` is given: it gives back that element, in the world.
+        let mut placed: Option<Ty> = None;
         let mut arg_params = Vec::new();
         let mut positional = 0usize;
         for a in args {
@@ -3192,7 +3194,10 @@ impl<'a> Checker<'a> {
             filled[idx] = Some(a.span);
             arg_params.push(idx);
             let pt = sig.params[idx].ty.clone();
-            self.check_at(sc, &a.value, Some(&pt), Pos::Arg);
+            let at = self.check_at(sc, &a.value, Some(&pt), Pos::Arg);
+            if idx == 0 {
+                placed = Some(at);
+            }
             if matches!(f, FnRef::Native(_))
                 && !super::text::rich_param(&name, &sig.params[idx].name)
             {
@@ -3232,6 +3237,20 @@ impl<'a> Checker<'a> {
         {
             self.tab(sc.file).box_writes.insert((c, body));
         }
+        if matches!(f, FnRef::Native(_)) && name == "place" {
+            self.place_call(sc, e);
+            self.tab(sc.file).calls.insert(
+                e.id,
+                CallInfo {
+                    target: f,
+                    args: arg_params,
+                },
+            );
+            return match placed {
+                Some(t) => with_refs(&t, true),
+                None => Ty::Error,
+            };
+        }
         // Calls between members, for what a `when` block reaches.
         if let (FnRef::User(to, n), Some(c), Some(body)) = (&f, sc.owner, sc.body.clone()) {
             self.tab(sc.file)
@@ -3246,6 +3265,18 @@ impl<'a> Checker<'a> {
             },
         );
         sig.ret
+    }
+
+    /// `place(...)` asks for a placement when the map is compiled: only a `build` may.
+    fn place_call(&mut self, sc: &Scope, e: &Expr) {
+        if sc.body == Some(super::Body::Fn("build".into())) {
+            return;
+        }
+        self.error(
+            Diagnostic::error(e.span, "`place` is only for a `build`").note(
+                "it places things when the map is compiled: call it in `fn build(box: Box)`, or in `fn build(box: Box, ground: Ground)` to see the ground first; in markup, write the element where it goes",
+            ),
+        );
     }
 
     // ===================== element values =====================
@@ -3263,7 +3294,12 @@ impl<'a> Checker<'a> {
             return Ty::Text;
         }
         let errors_before = self.diags.iter().filter(|d| d.is_error()).count();
-        let t = self.resolve_element(owner, sc.file, el, hint, Some(sc.in_markup));
+        // What a `build` writes is placed when the map is compiled, like an element value in
+        // markup: it may have an `id`.
+        let build = sc.body == Some(super::Body::Fn("build".into()));
+        let was = std::mem::replace(&mut self.in_build, build);
+        let t = self.resolve_element(owner, sc.file, el, hint, Some(sc.in_markup || build));
+        self.in_build = was;
         let mismatch = hint.is_some_and(|h| !self.env.fits(&t, h));
         self.check_element(sc, el);
         if mismatch && self.diags.iter().filter(|d| d.is_error()).count() > errors_before {

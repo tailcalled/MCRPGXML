@@ -2,7 +2,7 @@
 //!
 //! expand → initial state ([`crate::reactive`]) → `build` scripts ([`crate::build`]) → layout
 //! ([`crate::layout`], in 2D) → terrain ([`crate::terrain`]: the landscape, and each site moved
-//! to its ground) → every case of each reactive `{% if %}` ([`crate::switches`]) → runtime
+//! to its ground) → what `build`s place late ([`crate::late`]) → every case of each reactive `{% if %}` ([`crate::switches`]) → runtime
 //! scripts ([`crate::script`]) → realize ([`crate::realize`]) → world folder
 //! ([`crate::world::render`]).
 //! Each stage is pure; [`write`] is the only step touching the disk. A stage with errors stops
@@ -60,7 +60,15 @@ pub struct BuildReport {
     pub door: Option<(BlockPos, String)>,
     /// The debug book's lines (`--debug`; the smoke test's `{debug:...}`).
     pub debug: Vec<crate::script::DebugEntry>,
+    /// How many elements `build`s placed late ([`crate::late`]), and the ones left out because
+    /// their spot was taken: their paths, and why. In every other list here, the late ones come
+    /// last.
+    pub late: usize,
+    pub dropped: Vec<(String, String)>,
 }
+
+/// Most left-out elements the summary names.
+const MAX_DROPPED: usize = 10;
 
 /// A building or village, for `rmlc render`'s close-ups.
 #[derive(Clone, PartialEq, Debug)]
@@ -72,10 +80,18 @@ pub struct Site {
     pub floor_y: Option<i32>,
 }
 
+/// Placed nodes with the late ones last.
+fn originals_first<'a, 't>(
+    mut nodes: Vec<&'a crate::layout::Placed<'t>>,
+) -> Vec<&'a crate::layout::Placed<'t>> {
+    nodes.sort_by_key(|p| p.path.is_late());
+    nodes
+}
+
 /// The buildings and clusters of a layout, in tree order.
 fn sites(layout: &Layout<'_>) -> Vec<Site> {
     let mut out = Vec::new();
-    for p in layout.root.walk() {
+    for p in originals_first(layout.root.walk()) {
         match &p.thing {
             Thing::Shell(_) => out.push(Site {
                 name: site_name(layout, &p.path),
@@ -105,7 +121,7 @@ fn sites(layout: &Layout<'_>) -> Vec<Site> {
 /// The boxes of placed elements with an `#id` (the first placement of each id).
 fn id_boxes(layout: &Layout<'_>) -> Vec<(String, BlockPos, BlockPos)> {
     let mut out: Vec<(String, BlockPos, BlockPos)> = Vec::new();
-    for p in layout.root.walk() {
+    for p in originals_first(layout.root.walk()) {
         if let Some(id) = &p.inst.id
             && !out.iter().any(|(i, _, _)| i == id)
         {
@@ -196,7 +212,22 @@ impl BuildReport {
             door: crate::script::doors::first_door(&script.doors, &r.world)
                 .map(|(p, st)| (p, st.to_string())),
             debug: script.debug.clone(),
+            late: 0,
+            dropped: Vec::new(),
         }
+        .originals_first()
+    }
+
+    /// Puts the late elements last in every list that isn't already in that order.
+    fn originals_first(mut self) -> BuildReport {
+        let late = |p: &str| p.split('/').any(|s| s == crate::expand::LATE_SEG);
+        self.drawn.sort_by_key(|d| d.path.is_late());
+        self.marks.sort_by_key(|(p, _)| late(p));
+        self.handlers.sort_by_key(|h| h.element.is_late());
+        self.interactions.sort_by_key(|(p, _, _)| late(p));
+        self.records.sort_by_key(|(_, p)| late(p));
+        self.swaps.sort_by_key(|s| late(&s.path));
+        self
     }
 
     /// The records of a record type (tests): path, and nothing.
@@ -391,6 +422,17 @@ impl BuildReport {
             count(DrawnKind::Entity),
             count(DrawnKind::Marker)
         );
+        if self.late + self.dropped.len() > 0 {
+            let _ = writeln!(
+                s,
+                "  {} element(s) placed by builds, {} left out",
+                self.late,
+                self.dropped.len()
+            );
+            for (path, why) in self.dropped.iter().take(MAX_DROPPED) {
+                let _ = writeln!(s, "    left out {path}: {why}");
+            }
+        }
         for w in &self.swaps {
             let _ = writeln!(
                 s,
@@ -552,7 +594,7 @@ fn compile_on(
     // One expander for every compile-time stage: builds, then attachments, then the script's
     // bags (docs/EXPANSION.md, "Randomness").
     let mut builder = exp.builder;
-    let builds = crate::build::run(checked, &mut builder, &root, &initial);
+    let mut builds = crate::build::run(checked, &mut builder, &root, &initial);
     diags.extend(builds.diagnostics.iter().cloned());
     if errors(&diags) {
         return Err(diags);
@@ -571,22 +613,64 @@ fn compile_on(
         return Err(diags);
     }
     // The terrain, from the 2D layout; then every site stands on its ground.
-    let terrain;
-    let ground: &dyn Ground = match given {
-        Some(g) => g,
-        None => {
-            let mut t = match crate::terrain::build(&layout, &builds, &initial, seed) {
-                Ok(t) => t,
-                Err(d) => {
-                    diags.extend(d);
-                    return Err(diags);
-                }
-            };
-            t.settle(&mut layout);
-            terrain = t;
-            &terrain
-        }
+    let mut terrain = None;
+    if given.is_none() {
+        let mut t = match crate::terrain::build(&layout, &builds, &initial, seed) {
+            Ok(t) => t,
+            Err(d) => {
+                diags.extend(d);
+                return Err(diags);
+            }
+        };
+        t.settle(&mut layout);
+        terrain = Some(t);
+    }
+    // What the builds place on it, spliced into the tree.
+    let arena = crate::late::Arena::default();
+    let mut builder = attach.into_builder();
+    let (late, spliced);
+    (late, builder) = {
+        let cx = crate::late::Cx {
+            checked,
+            ground: terrain.as_ref().map_or(base, |t| t as &dyn Ground),
+            seed,
+        };
+        crate::late::run(
+            &cx,
+            builder,
+            &root,
+            &mut initial,
+            &mut builds,
+            &layout,
+            &arena,
+        )
     };
+    diags.extend(late.diagnostics.iter().cloned());
+    if errors(&diags) {
+        return Err(diags);
+    }
+    let late_count = late.elems.len();
+    let laid_out_diags = layout.diagnostics.len();
+    let dropped: Vec<(String, String)> = late
+        .dropped
+        .iter()
+        .map(|(p, why)| (p.to_string(), why.clone()))
+        .collect();
+    let (root, layout) = if late.is_empty() {
+        (&root, layout)
+    } else {
+        if let Some(t) = &mut terrain {
+            t.occupy(&late.footprints());
+        }
+        spliced = crate::late::splice::tree(&root, &late.elems);
+        (
+            &spliced,
+            crate::late::splice::layout(layout, late, &spliced),
+        )
+    };
+    // (A second `<spawn/>` shows up once everything is placed.)
+    diags.extend(layout.diagnostics.iter().skip(laid_out_diags).cloned());
+    let ground: &dyn Ground = terrain.as_ref().map_or(base, |t| t as &dyn Ground);
     let name = match &root.kind {
         crate::expand::Kind::Component { name, .. } => name.clone(),
         _ => "map".into(),
@@ -600,9 +684,9 @@ fn compile_on(
     let switches = crate::switches::Switches::new(&layout, &builds, &initial);
     diags.extend(switches.diagnostics.iter().cloned());
     // `{% pick %}`s in runtime text draw on from the bags after builds and attachments.
-    let bags = attach.into_builder().into_bags();
+    let bags = builder.into_bags();
     let script = crate::script::compile(
-        checked, &root, &initial, &layout, &switches, &builds, &ns, opts, bags,
+        checked, root, &initial, &layout, &switches, &builds, &ns, opts, bags,
     );
     diags.extend(script.diagnostics.iter().cloned());
     let r = realize::realize_with(
@@ -623,7 +707,8 @@ fn compile_on(
     if errors(&diags) {
         return Err(diags);
     }
-    let report = BuildReport::new(&layout, &r, &title, &script);
+    let mut report = BuildReport::new(&layout, &r, &title, &script);
+    (report.late, report.dropped) = (late_count, dropped);
     // Bound items put into containers come back out: one check per container block built.
     let bound_boxes = if script.bound {
         crate::script::held::bound_containers(&crate::script::names::Names::new(&ns), &r.world)

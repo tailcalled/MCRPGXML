@@ -94,6 +94,21 @@ impl Index {
         true
     }
 
+    /// Takes `n` out again ([`Initial::remove`]).
+    fn remove(&mut self, n: &Instance) {
+        self.owners.remove(&n.path);
+        if let Some(id) = &n.id
+            && self.ids.get(id) == Some(&n.path)
+        {
+            self.ids.remove(id);
+        }
+        if let Some(r) = &n.ref_name
+            && let Some(ps) = self.refs.get_mut(&(n.owner.clone(), r.clone()))
+        {
+            ps.retain(|p| *p != n.path);
+        }
+    }
+
     /// The element with `#id`.
     pub fn id(&self, id: &str) -> Option<Path> {
         self.ids.get(id).cloned()
@@ -110,6 +125,10 @@ impl Index {
             Target::Inner { of, name } => {
                 let of = self.target(of)?;
                 self.inner(&of, self.owners.get(&of)?, name)
+            }
+            Target::Placed(p) => {
+                let p = Path(p.split('/').map(String::from).collect());
+                self.owners.contains_key(&p).then_some(p)
             }
         }
     }
@@ -168,16 +187,23 @@ impl Initial {
 
     pub fn new(root: &Instance) -> Initial {
         let mut init = Initial::default();
+        init.add(root);
+        init
+    }
+
+    /// Adds a late element: what it, and what its scripts give or spawn, start as
+    /// (`crate::late`).
+    pub fn add(&mut self, root: &Instance) {
         for n in Index::nodes(root) {
-            if !init.index.add(n) {
+            if !self.index.add(n) {
                 continue;
             }
             for s in &n.states {
-                init.states
+                self.states
                     .insert((n.path.to_string(), s.name.clone()), s.init.clone());
             }
             if let Some(owner) = owner_of(n) {
-                init.fielded.insert(n.path.clone(), owner);
+                self.fielded.insert(n.path.clone(), owner);
                 for f in FIELDS.iter().filter(|f| f.owner == owner) {
                     let attr = match f.start {
                         Start::Written => f.name,
@@ -188,13 +214,26 @@ impl Initial {
                         && let Some(a) = n.attrs.iter().find(|a| a.name == attr)
                         && !a.value.is_runtime()
                     {
-                        init.written
+                        self.written
                             .insert((n.path.clone(), f.name), a.value.clone());
                     }
                 }
             }
         }
-        init
+    }
+
+    /// Takes a late element out again (it was left out).
+    pub fn remove(&mut self, root: &Instance) {
+        for n in Index::nodes(root) {
+            self.index.remove(n);
+            for s in &n.states {
+                self.states.remove(&(n.path.to_string(), s.name.clone()));
+            }
+            self.fielded.remove(&n.path);
+            for f in FIELDS {
+                self.written.remove(&(n.path.clone(), f.name));
+            }
+        }
     }
 
     /// The initial value of one runtime read, if it has one.

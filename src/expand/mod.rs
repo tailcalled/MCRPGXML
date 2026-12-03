@@ -29,6 +29,7 @@ mod elements;
 mod eval;
 pub mod explain;
 pub mod interp;
+pub mod late;
 mod markup;
 mod places;
 #[cfg(test)]
@@ -72,6 +73,18 @@ impl Path {
     }
 }
 
+/// The path level between a placer and what it placed late: `<placer>/late=/lamp`. Like the
+/// levels of a `{% for %}`, it is no node; the `=` without an index keeps it apart from every
+/// name and every loop level, in paths and in generated function names (`late-`).
+pub const LATE_SEG: &str = "late=";
+
+impl Path {
+    /// Whether the element here was placed late (or is inside one that was).
+    pub fn is_late(&self) -> bool {
+        self.0.iter().any(|s| s == LATE_SEG)
+    }
+}
+
 impl fmt::Display for Path {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0.join("/"))
@@ -90,6 +103,10 @@ pub enum Kind {
         /// Its build takes a `shell: Shell`: an attachment, run by layout against the shell
         /// of the building it is in (docs/STRUCTURES.md, "Attachments").
         attachment: bool,
+        /// Its build takes the `ground: Ground`: a positioned build, run by the late phase on
+        /// the finished ground (`crate::late`). `build` is false: until then it is laid out as
+        /// if it had none.
+        positioned: bool,
     },
     /// A native element (`map`, `area`, `room`, `group`, `record`...).
     Native(String),

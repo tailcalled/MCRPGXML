@@ -200,7 +200,8 @@ impl<'t> Tree<'t> {
     }
 
     /// The box layout gave the node, or else the union of its placed descendants' (a
-    /// placeholder is placed as a marker at `<path>/marker`).
+    /// placeholder is placed as a marker at `<path>/marker`); not of what it placed late, which
+    /// may be anywhere.
     pub fn own_box(&self, p: &Path) -> Option<(BlockPos, Size3)> {
         if let Some(b) = self.boxes.get(p) {
             return Some(*b);
@@ -210,6 +211,9 @@ impl<'t> Tree<'t> {
         for (q, (min, s)) in self.boxes.range(p.clone()..) {
             if !q.0.starts_with(&p.0) {
                 break;
+            }
+            if Path(q.0[p.0.len()..].to_vec()).is_late() {
+                continue;
             }
             let max = min.offset(s.w - 1, s.h - 1, s.d - 1);
             lo = Some(lo.map_or(*min, |l| {
@@ -311,28 +315,43 @@ impl<'t> Tree<'t> {
     }
 
     /// A room's id (docs/SCRIPT.md, "Room ids"): 1 + its index among the map's rooms in
-    /// tree order; `None` if `p` isn't a room with a box.
+    /// tree order, the ones placed late after all others; `None` if `p` isn't a room with a
+    /// box.
     pub fn room_id(&self, p: &Path) -> Option<i32> {
-        let n = self.nodes.get(p)?;
-        if n.kind != Kind::Native("room".into()) || !self.boxes.contains_key(p) {
+        let is_room = |q: &Path, n: &Instance| {
+            n.kind == Kind::Native("room".into()) && self.boxes.contains_key(q)
+        };
+        if !is_room(p, self.nodes.get(p)?) {
             return None;
         }
-        let i = self
+        let late = p.is_late();
+        let before = self
             .nodes
             .range(..p.clone())
-            .filter(|(q, n)| n.kind == Kind::Native("room".into()) && self.boxes.contains_key(q))
+            .filter(|(q, n)| is_room(q, n) && q.is_late() == late)
             .count();
+        let originals = || {
+            self.nodes
+                .iter()
+                .filter(|(q, n)| is_room(q, n) && !q.is_late())
+                .count()
+        };
+        let i = before + if late { originals() } else { 0 };
         Some(i as i32 + 1)
     }
 
-    /// The rooms (native `<room>`s with a box) at or under `p`, in tree order.
+    /// The rooms (native `<room>`s with a box) at or under `p`, in tree order, the ones placed
+    /// late last.
     pub fn rooms_under(&self, p: &Path) -> Vec<Path> {
-        self.nodes
+        let mut rooms: Vec<Path> = self
+            .nodes
             .range(p.clone()..)
             .take_while(|(q, _)| q.0.starts_with(&p.0))
             .filter(|(q, n)| n.kind == Kind::Native("room".into()) && self.boxes.contains_key(q))
             .map(|(q, _)| q.clone())
-            .collect()
+            .collect();
+        rooms.sort_by_key(Path::is_late);
+        rooms
     }
 
     /// The path of the shell of the building a node is in (or is).

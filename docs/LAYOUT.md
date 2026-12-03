@@ -7,7 +7,8 @@ design disagree, the design wins and the question is listed at the end.
 
 ```
 expand ─► initial state (reactive.rs) ─► build scripts (build.rs, expand/interp.rs)
-       ─► layout (layout/) ─► realize (realize.rs) ─► world folder + datapack (compile.rs)
+       ─► layout (layout/) ─► terrain (terrain/) ─► late placement (late/)
+       ─► realize (realize.rs) ─► world folder + datapack (compile.rs)
 ```
 
 Every stage is pure and seeded (layout by tree path, random expressions by shuffle bags in
@@ -45,6 +46,7 @@ attributes.
   `box.clear(x, y, z)` (removes a block the build placed), `box.mark(name, x, y, z)`.
   `box.size` needs `stretch`, which layout doesn't support yet (an error says so). There is no
   `box.light` in the prelude yet.
+- `place(...)` asks for an element to be placed later ("Late placement", below).
 - Errors: runtime-only statements (`wait`, `emit`, dialogue, `choose`, ...), calls to the
   component's own functions, assigning to params or state, values that can't be known at compile
   time, coordinates outside ±256.
@@ -273,6 +275,75 @@ with `at`), turned like anything else; the players face its front. A map has at 
 a checker error; a layout error catches any left. Without one, players start at the beginning
 of the road facing along it. The terrain moves the spawn with its site (`Terrain::settle`).
 The lamplighter's `spawn_point` is a waystone with `<spawn at="stand"/>` in front of it.
+
+## Late placement
+
+`src/late/` (the phase), `src/expand/late.rs` (asking and expanding). What `place(...)` means is in
+LANGUAGE.md §8, "Placing from a build"; the design and its reasons in
+docs/proposals/late-placement.md. The phase runs between the terrain (`terrain::build` and
+`Terrain::settle`) and the first stage that reads the whole map (`switches`).
+
+**Asking.** A `place` call in a running `build` makes a `Request`: the one element (a kept
+blueprint), its path (`<placer>/late=/<name>`, `#n` for the n-th of a name), the spot, turn, size and
+`blocked`. Nothing is expanded or drawn then, so builds draw what they always drew. The element's
+environment is the component's own (runtime values kept), with the `let`s as they were at the
+call. Requests are kept per build (`Builds::places`), for a reactive build per look. An
+attachment can't `place` yet (an error).
+
+**Rounds.** `late::run` walks the placers in tree order, every case of a reactive `{% if %}`
+included, and for each:
+
+1. **A positioned build runs** (`RunsIn::Ground`), through the same `build_job` as every build:
+   variants, draw check, bags. Its box (`layout::box_frame`) is the footprint of its first node,
+   unturned, (0, 0, 0) at column `(w / 2, d / 2)` and at the level things stand at there (in a
+   building: its floor). `GroundCx` holds the stand level of every column of the box and 64 blocks
+   round it. Its blocks must stay in the footprint. With nothing in its markup, the footprint is
+   the `size` of its `<group layout="room" size={...}/>`, or one block.
+2. **The placement check**, for a reactive build: every look's requests must be the same (path,
+   spot, turn, size, `blocked`, and the same element: written at the same place with the same
+   `let`s, or else equal once expanded, the bags put back around it).
+3. **Each request**, in the order asked: expanded under the placer (its properties, its nesting
+   depth) with the one expander, so it draws from the same bags; refused if it shapes land, or names
+   an `#id` that is taken; added to `Initial`; its sinks checked; its own builds run; measured by
+   itself with layout's code (`layout::late`: attachments, buildings, reactive `{% if %}`s and
+   all); turned with its placer; its own middle (a build's (0, 0), else the middle of its
+   footprint) put at the spot; settled; and kept if its room is free.
+
+What was kept may be a placer too: that is the next round. At most 12 rounds (the error shows who
+places whom), 20 000 elements per map and 2 000 `place` calls per `build`; expansion's own caps hold
+as well.
+
+**The light settle** (`late/ground.rs`). Each rigid piece (as `terrain::units` splits them) stands at
+the highest stand level under what it stands on, so nothing is buried. A foot (a block at its y 0)
+that then hangs over lower ground, or stands in water, gets a **support**: the foot's own block
+down to the ground or the bed if it can carry one (fences, walls, logs, full blocks; waterlogged
+under water), else `palette.post`. On a deck (`Ground::deck`) nothing is needed. A column with a
+`box.footing` is the build's own business. A **building** goes through `building::settle` like the
+others (the median of the ground under its walls, plinth and steps down), but the terrain isn't
+dug: windows looking into the slope are left out, and realize clears the ground above its floor
+inside its walls.
+
+**Room** (`late/spots.rs`). Taken: the boxes of every leaf layout placed and of every late one
+before it, in three dimensions, `<spawn/>` and `<spawner>` included; not streets and roads (things
+may stand on them). A leaf is its whole bounding box, so nothing is placed in a gate's opening. Not
+counted: the builds and the building the placer itself is in, and anything in another case of the
+same reactive `{% if %}`. Beyond the painted ground is blocked as well.
+
+**The splice** (`late/splice.rs`), once, if anything was placed: the expanded tree is cloned with the
+late elements after their placers' own children, the laid-out tree is tied to it (a late node sits
+under its placer's node, in a hidden case too; a positioned build gets a node for its blocks), the
+terrain notes their footprints as occupied (no trees or plants there), and a `<spawn/>` is looked
+for again. Realize draws late elements after everything else (but those in a reactive `{% if %}`,
+with it), so `override` wins. Everything else sees ordinary elements.
+
+**Numbering.** The path level `late=` can't be a name or a loop level, and everything that counts or
+lists puts elements without it first: room ids, the instance that stands for a type's `static`
+members, `T.all`, the build report. A box made up from a node's descendants (`Tree::own_box`)
+leaves late ones out. Only which tick a poll runs at may shift, as with any element added.
+
+`explain` and the placeholder list show the tree before the late phase. The build's summary says
+how many were placed and left out, and why. Tests: `src/late/tests.rs`; `tests/late_probe.rs`
+(every stage handles a late element, on every example map).
 
 ### Overlay
 

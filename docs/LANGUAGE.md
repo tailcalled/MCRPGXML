@@ -306,7 +306,8 @@ Component members, after the markup:
 | `when value { }` | runs each time `value` (usually reading runtime state) turns true (§9) |
 | `for x in list { when ... { } }` | one set of `when` blocks per element of a list known when the map is compiled (`parts.children`, `T.all`): `for s in parts.children { when s is ref step && s.ready { advance(); } }` |
 | `bubble event;` | lets an event from inside pass out of this component (§9) |
-| `fn build(box: Box) { }` | compile-time block generation (§10) |
+| `fn build(box: Box) { }` | compile-time block generation (§10), and placing things late (`place`, §8) |
+| `fn build(box: Box, ground: Ground) { }` | the same, run once the ground is there, in the room layout gave the component (§8, "Placing from a build") |
 
 Params with defaults are optional. Defaults may be random (`height: int = 3~5`): one pick per placed instance.
 
@@ -508,6 +509,50 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   box, and uses the blocks it placed as the footprint. `box.mark("lamp", x, y, z)` names spots
   that layout and script can use (where `here` points, where clicks land). A generated thing that
   should fill whatever space it is given declares `stretch` and reads `box.size`.
+- **Placing from a build** (docs/LAYOUT.md, "Late placement"). A `build` can also place
+  *elements*, with state, handlers and entities of their own:
+  ```
+  component lamp_row(every: int = 4) -> Prop {
+      <group layout="room" size={21x3}/>
+      fn build(box: Box, ground: Ground) {
+          let last: ref Prop? = none;
+          for i in 0..=box.size.w / every {
+              last = place(<lamppost before={last}/>, vec(i * every - box.size.w / 2, 0, 0));
+          }
+      }
+  }
+  ```
+  `place(what, at, facing: "north", size: none, blocked: "drop")` asks for `what` (an element
+  written there, or a param or property holding one) to be placed **late**: after layout and the
+  terrain, on the finished ground as it is. Nothing is moved or levelled for it, and nothing
+  laid out sees it.
+  - `at` is a spot in the build's own box, in whole blocks: `vec(x, y, z)`. At height 0 it
+    stands on the ground there, or on a deck, or at the water's level on supports down to the bed
+    (inside a building: on its floor; over a block the build itself put right under it: on that).
+    Any other height is that height of the box: a candle on the post the build just made.
+  - `facing` is a direction in the box (`north`: the same way as the placer).
+  - `size` is a building's size; for anything else, room kept free round it.
+  - `blocked` says what happens when something is already there (or it is beyond the map's
+    edge, or bigger than `size`): `drop` leaves it out, `override` places it anyway, `error` stops.
+  - It gives the placed element (`ref`), for the same `build`: keep it in a `let`, hand it to a
+    later one. One that was left out is `none` there, so a param that takes it is optional
+    (`before: ref Prop? = none`).
+  - An attribute that reads state follows it, as in markup: `place(<lamp lit={lit}/>, ...)`. But
+    every state must place the same things at the same spots (an error names the state that
+    doesn't): things are placed once.
+  - Not areas, landforms, `<turn>`s or a `<group layout="route">`: the land is finished by then. A
+    **building** stands at the middle height of the ground under it, like any other, but the
+    ground round it isn't cut away: point its door downhill (a warning says when it is buried).
+  - What is placed may place more, up to 12 times in a row. An `#id` may be placed once, and code
+    that runs before it is there (markup's `{% if #lamp.lit %}`, another `build`) can't read it;
+    runtime code can. `T.all` lists late ones last.
+
+  With `ground: Ground` the `build` itself runs late too (a *positioned* build). Its markup is
+  laid out as if it had none, and `box` is the room that takes: `box.size`, (0, 0, 0) its middle,
+  at the level things stand at there. `ground.height(x, z)` is the level things stand at in
+  another column, seen from (0, 0, 0). It may draw blocks anywhere in that room, at any height, and
+  place things round it. A markup rooted in a plain `<group>` has no room of its own, so it can't
+  have such a build.
 - **Everything is written facing forward, and layout turns it** (user, 2026-11-29). *Forward*
   means the front is the **-z side** (north, before turning): a `build` puts its door at small z,
   a stair that should face the visitor says `facing=north`, a chest with no state already faces
@@ -1370,3 +1415,7 @@ docs/SCRIPT.md "Which instance a stack came from"): each instance of an item com
 stack. Before, equal instances were one item and a use changed the first one's state. An item
 without state stays one item for equal params and properties, and nothing is tagged that doesn't
 need it. The identity isn't tied to `use`: any later item event (a likely one is `drop`) uses it.
+
+2026-12-03, **late placement, stage 3** (docs/proposals/late-placement.md; **applied**, §8 "Placing
+from a build"): `place(...)`, positioned builds (`fn build(box: Box, ground: Ground)`) and the late
+phase.

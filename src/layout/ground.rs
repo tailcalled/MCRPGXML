@@ -71,6 +71,11 @@ pub trait Ground {
         None
     }
 
+    /// Whether things at a column stand on a deck (a bridge) the ground draws.
+    fn deck(&self, _x: i32, _z: i32) -> bool {
+        false
+    }
+
     /// What the ground did for the site laid out at `path` (`None`: the ground knows no such
     /// site, e.g. the flat stand-in, where every floor is at [`Ground::stand_y`]).
     fn site(&self, _path: &Path) -> Option<SiteGround> {

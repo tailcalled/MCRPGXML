@@ -1213,6 +1213,16 @@ impl<'a> Checker<'a> {
                     .note("a component made only by `fn build` states its kind: `component name() -> Prop { ... }`"),
             );
         }
+        // A build runs once, at one point: against its building's shell, or on the ground.
+        if let Some(b) = fns.get("build") {
+            let takes = |t: &str| b.sig.params.iter().any(|p| self.env.show(&p.ty) == t);
+            if takes("Shell") && takes("Ground") {
+                self.error(
+                    Diagnostic::error(b.span, "a `build` takes the `Shell` or the `Ground`, not both")
+                        .note("with a `Shell` it is an attachment, built while its building is laid out, before there is ground; with the `Ground` it runs after everything stands"),
+                );
+            }
+        }
         let id = CompId(self.env.comps.len() as u32);
         self.env.comps.push(Comp {
             name: c.name.name.clone(),

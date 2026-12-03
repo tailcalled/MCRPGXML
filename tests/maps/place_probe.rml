@@ -1,0 +1,132 @@
+// Late placement on one map (docs/LAYOUT.md, "Late placement"): what a `build` places once the
+// ground is there. Rendered and run on the server (docs/SCRIPT.md, "Testing").
+
+import "../../std/buildings.rml";
+import "../../std/places.rml";
+import "../../std/rooms.rml";
+
+// A lamp on a post. Used, it lights, and a moment later so does the one before it in its row.
+component lamppost(before: ref Prop? = none, shade: Block = "sea_lantern") -> Prop {
+    <lamp_head lit={lit} shade={shade} on:use={light}/>
+
+    pub state lit: bool = false;
+
+    pub fn light() {
+        if lit { return; }
+        lit = true;
+        wait 1s;
+        if before is ref lamppost { before.light(); }
+    }
+}
+
+component lamp_head(lit: bool, shade: Block) -> Prop {
+    fn build(box: Box) {
+        for y in 0..3 { box.set(0, y, 0, palette.post); }
+        box.set(0, 3, 0, if lit { shade } else { "smooth_stone" });
+    }
+}
+
+// Lamps across its plot, each standing where the ground is and knowing the one before it. The
+// plot's own carpet follows the ground between them.
+component lamp_row(every: int = 4) -> Prop {
+    <group layout="room" size={21x3}/>
+
+    fn build(box: Box, ground: Ground) {
+        let half = box.size.w / 2;
+        let last: ref Prop? = none;
+        for i in 0..=box.size.w / every {
+            last = place(<lamppost before={last}/>, vec(i * every - half, 0, 0));
+        }
+        for x in -half..=half {
+            if (x + half) % every != 0 {
+                box.set(x, ground.height(x, 1), 1, "gray_carpet");
+            }
+        }
+    }
+}
+
+// Posts out into a lake: each stands at the water's level, on supports down to the bed.
+component moorings() -> Prop {
+    <group layout="room" size={16x3}/>
+
+    fn build(box: Box, ground: Ground) {
+        for i in 0..4 {
+            place(<mooring/>, vec(i * 4 - 6, 0, 0));
+        }
+    }
+}
+
+component mooring() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, palette.frame);
+        box.set(0, 1, 0, palette.frame);
+        box.set(0, 2, 0, "lantern");
+    }
+}
+
+// A keeper, placed late, who talks.
+component keeper() {
+    <villager name="Keeper" ai={false} invulnerable={true} on:talk={greet}/>
+
+    pub state met: bool = false;
+
+    fn greet() {
+        met = true;
+        party.say("Mind the slope.");
+    }
+}
+
+// A yard on a slope: its shed is placed on the ground as it is, a keeper stands there while
+// the yard is open, and the last lamp has no room.
+component yard() -> Prop {
+    pub state open: bool = true;
+
+    pub fn toggle() { open = !open; }
+
+    fn build(box: Box) {
+        box.set(0, 0, 0, "stone_bricks");
+        box.set(0, 1, 0, if open { "lantern" } else { "soul_lantern" });
+        place(<shed/>, vec(0, 0, 9), size: 7x7);
+        place(<while_open open={open}><keeper/></while_open>, vec(3, 0, 0), facing: "south");
+        place(<lamppost/>, vec(-3, 0, 0));
+        // The shed is there.
+        place(<lamppost/>, vec(0, 0, 9));
+    }
+}
+
+component shed() {
+    <building walls="plain">
+        <floor><living_room door="street"/></floor>
+        <roof kind="gable"/>
+    </building>
+}
+
+component while_open(open: bool, children: [Entity]) -> Entity {
+    {% if open %}<group>{children}</group>{% endif %}
+}
+
+// Each vine places the next, until there are none left.
+component vine(n: int) -> Prop {
+    fn build(box: Box) {
+        for y in 0..=n { box.set(0, y, 0, "moss_block"); }
+        if n > 0 {
+            place(<vine n={n - 1}/>, vec(2, 0, 1), facing: "east");
+        }
+    }
+}
+
+component place_probe() {
+    <map title="Place Probe" edge="cliffs">
+        <area biome="meadow" length={110} roughness={0.8}>
+            <spawn side="right"/>
+            <hill rise={12} size={14x12} side="left">
+                <lamp_row id="row" at="slope"/>
+                <yard id="yard" at="slope"/>
+            </hill>
+            <lake side="right" size={34x24}>
+                <group layout="scatter"><moorings id="moorings"/></group>
+            </lake>
+            <vine id="vine" n={4} side="right"/>
+        </area>
+    </map>
+}

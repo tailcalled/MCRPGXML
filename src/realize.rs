@@ -279,6 +279,17 @@ pub fn realize_with(
         r.world_error(map, &e);
     }
     let nodes = layout.root.walk();
+    // Late elements after everything else, over what they override: but one in a reactive
+    // `{% if %}`, or inside another, is drawn with it.
+    let late = |p: &Placed<'_>| {
+        p.path.is_late()
+            && !switches.blocks.iter().any(|&i| {
+                let sw = &switches.list[i].inst.path;
+                !sw.is_late() && p.path.0.starts_with(&sw.0)
+            })
+    };
+    let (late, nodes): (Vec<_>, Vec<_>) = nodes.into_iter().partition(|p| late(p));
+    let nodes: Vec<&Placed<'_>> = nodes.into_iter().chain(late).collect();
     for p in &nodes {
         if p.thing == Thing::Area && !std::ptr::eq(*p, &layout.root) && !ground.paints_biomes() {
             r.biome(p);
@@ -788,6 +799,7 @@ impl Realizer<'_> {
         let Kind::Vanilla { id, .. } = &p.inst.kind else {
             return;
         };
+        self.supports(p);
         let state = match BlockState::parse(id) {
             Ok(s) => rotate(&s, p.turn),
             Err(e) => {
@@ -861,6 +873,24 @@ impl Realizer<'_> {
         crate::items::stack(self.initial, inst)
     }
 
+    /// What holds up a late element where the ground is lower, or under water
+    /// ([`crate::build::Support`]).
+    fn supports(&mut self, p: &Placed<'_>) {
+        let builds = self.builds;
+        for s in builds.supports.get(&p.path).into_iter().flatten() {
+            let water = self.ground.water_y(s.top.x, s.top.z);
+            let wet = crate::version::block_states::can_hold_water(&s.block)
+                .then(|| s.block.clone().with("waterlogged", "true"));
+            for y in s.bottom.max(s.top.y - crate::layout::ground::FOOTING_DEPTH)..s.top.y {
+                let state = match &wet {
+                    Some(b) if water.is_some_and(|w| y <= w) => b,
+                    _ => &s.block,
+                };
+                self.set(p.inst, BlockPos::new(s.top.x, y, s.top.z), state);
+            }
+        }
+    }
+
     fn built(&mut self, p: &Placed<'_>) {
         let builds = self.builds;
         if let Some(bx) = builds.boxes.get(&p.path) {
@@ -874,6 +904,8 @@ impl Realizer<'_> {
         let Some(frame) = self.builds.frame(&p.path, p.min, p.turn) else {
             return;
         };
+        // (In every variant: they are the same in all.)
+        self.supports(p);
         let at = |pos: (i32, i32, i32)| frame.world(pos);
         let mut top: Option<(BlockPos, BlockState)> = None;
         let clear = self.clear.get(&p.path).cloned().unwrap_or_default();
@@ -983,6 +1015,9 @@ impl Realizer<'_> {
         let stand = p.min.y + 1;
         let frame = Self::local_frame(p, plan.size, stand);
         let key = self.rng.fork_path(p.path.segments());
+        if p.path.is_late() {
+            self.clear_inside(p, &frame, plan);
+        }
         let chosen = self.attach_looks.clone();
         let pick = |a: &Attached| chosen.get(&a.path).copied();
         let attached: Vec<&Attached> = plan
@@ -1124,6 +1159,24 @@ impl Realizer<'_> {
             state: format!("building {}x{}", plan.body.w(), plan.body.d()),
             line: None,
         });
+    }
+
+    /// A late building isn't dug in: the ground stays as it is round it, but inside its walls
+    /// nothing of it stands above the floor.
+    fn clear_inside(&mut self, p: &Placed<'_>, frame: &Frame, plan: &crate::structure::plan::Plan) {
+        let Ok(air) = BlockState::parse("air") else {
+            return;
+        };
+        for b in plan.bodies() {
+            for (x, z) in b.body.cells().filter(|&(x, z)| b.in_body(x, z)) {
+                let (wx, wz) = frame.column(x, z);
+                let top = self.ground.surface_y(wx, wz);
+                let water = self.ground.water_y(wx, wz).unwrap_or(top);
+                for y in frame.min.y..=top.max(water) {
+                    self.set(p.inst, BlockPos::new(wx, y, wz), &air);
+                }
+            }
+        }
     }
 
     /// The units of a shell's reactive attachments outside every switch (docs/STRUCTURES.md,

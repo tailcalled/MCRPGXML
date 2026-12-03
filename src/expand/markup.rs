@@ -46,17 +46,27 @@ const MAX_EXTENDS: usize = 32;
 #[derive(Default)]
 pub(super) struct Siblings(BTreeMap<String, u32>);
 
+/// The segment of the `n`-th sibling called `name`: `name`, then `name#2`, ...
+pub(super) fn nth_name(name: &str, n: u32) -> String {
+    match n {
+        1 => name.to_string(),
+        n => format!("{name}#{n}"),
+    }
+}
+
 impl Siblings {
+    /// As after `n` siblings called `name`.
+    pub(super) fn starting(name: &str, n: u32) -> Siblings {
+        Siblings(BTreeMap::from([(name.to_string(), n)]))
+    }
+
     /// The segment for the next sibling called `name`: `name`, then `name#2`, ...
     fn next(&mut self, name: &str) -> String {
-        match self.nth(name) {
-            1 => name.to_string(),
-            n => format!("{name}#{n}"),
-        }
+        nth_name(name, self.nth(name))
     }
 
     /// Counts one more sibling called `name`; returns how many there are now.
-    fn nth(&mut self, name: &str) -> u32 {
+    pub(super) fn nth(&mut self, name: &str) -> u32 {
         let n = self.0.entry(name.to_string()).or_insert(0);
         *n += 1;
         *n
@@ -92,7 +102,7 @@ pub(super) struct Expander<'a> {
     /// Random draws of the expression being evaluated (taken by whoever records the value).
     pub picks: Vec<Pick>,
     pub(super) count: usize,
-    depth: usize,
+    pub(super) depth: usize,
     /// Every property's declared default.
     defaults: Props,
     /// Whether each user function can run at compile time (memo for `interp`).
@@ -107,7 +117,7 @@ pub(super) struct Expander<'a> {
     pub(super) in_build: bool,
     /// The initial values of `static state`, computed at the type's first instance and
     /// shared by every instance (LANGUAGE.md §5, "Static members").
-    static_inits: BTreeMap<(CompId, String), StateInit>,
+    pub(super) static_inits: BTreeMap<(CompId, String), StateInit>,
     /// The markup of every kept element value ([`super::value::Blueprint`]), by its id. Kept
     /// as long as the expander (the whole compile), so element values survive in plain
     /// [`Value`]s: properties, attributes, build locals, lists, function results.
@@ -115,6 +125,14 @@ pub(super) struct Expander<'a> {
     /// The instances a running `build` can reach through its refs (`items.children`;
     /// [`super::elements`]): `None` outside a build.
     pub(super) build_tree: Option<Rc<super::elements::BuildTree>>,
+    /// While a `build` runs: its frame as the build sees it (runtime values as the look has
+    /// them), and as its tree node has it, for the elements it writes ([`super::late`]).
+    pub(super) build_frames: Option<(Rc<Frame<'a>>, Rc<Frame<'a>>)>,
+    /// The `place` calls of the running `build`, and their names so far.
+    pub(super) requests: Vec<super::late::Request>,
+    pub(super) late_names: Siblings,
+    /// The late elements that were left out (their spot was taken).
+    pub(super) dropped: super::late::Dropped,
 }
 
 impl<'a> Expander<'a> {
@@ -136,6 +154,10 @@ impl<'a> Expander<'a> {
             static_inits: BTreeMap::new(),
             blueprints: Default::default(),
             build_tree: None,
+            build_frames: None,
+            requests: Vec::new(),
+            late_names: Siblings::default(),
+            dropped: Default::default(),
         };
         ex.defaults = ex.property_defaults();
         ex
@@ -175,6 +197,7 @@ impl<'a> Expander<'a> {
             rest: Vec::new(),
             srcs: Vec::new(),
             at: None,
+            ground: None,
         })
     }
 
@@ -411,7 +434,7 @@ impl<'a> Expander<'a> {
     }
 
     /// Places markup (`{children}`: the elements of a markup param, an element value).
-    fn thunks(
+    pub(super) fn thunks(
         &mut self,
         thunks: &[Rc<Thunk<'a>>],
         parent: &Path,
@@ -821,24 +844,7 @@ impl<'a> Expander<'a> {
             }
             return None;
         }
-        // The path segment: the element's `id` or `ref` if it has one (stable when siblings
-        // move), else its name. They share one counter, so two siblings never get one path.
-        let named = el
-            .attrs
-            .iter()
-            .find_map(|a| match self.ck.table(file).attrs.get(&a.id) {
-                Some(AttrTarget::Id(i)) => Some(i.clone()),
-                _ => None,
-            });
-        let named = named.or_else(|| {
-            el.attrs
-                .iter()
-                .find_map(|a| match self.ck.table(file).attrs.get(&a.id) {
-                    Some(AttrTarget::Ref(r)) => Some(r.clone()),
-                    _ => None,
-                })
-        });
-        let path = parent.child(sibs.next(named.as_deref().unwrap_or(&name)));
+        let path = parent.child(sibs.next(&self.segment_name(el)?));
         let placeholder = matches!(info.target, TagTarget::Placeholder(_));
 
         // Attributes, evaluated in the author's environment (its component's properties).
@@ -1155,6 +1161,29 @@ impl<'a> Expander<'a> {
         Some(inst)
     }
 
+    /// An element's path segment: its `id` or `ref` if it has one (stable when siblings
+    /// move), else its name. They share one counter, so two siblings never get one path.
+    pub(super) fn segment_name(&self, el: &ast::Element) -> Option<String> {
+        let tab = self.ck.table(el.span.file);
+        let named = |id: bool| {
+            el.attrs.iter().find_map(|a| match tab.attrs.get(&a.id) {
+                Some(AttrTarget::Id(i)) if id => Some(i.clone()),
+                Some(AttrTarget::Ref(r)) if !id => Some(r.clone()),
+                _ => None,
+            })
+        };
+        named(true)
+            .or_else(|| named(false))
+            .or_else(|| match &tab.elements.get(&el.id)?.target {
+                TagTarget::Component(c) | TagTarget::Native(c) => {
+                    Some(self.ck.env.comp(*c).name.clone())
+                }
+                TagTarget::Vanilla { id, .. } => Some(id.clone()),
+                TagTarget::Placeholder(n) => Some(n.clone()),
+                TagTarget::Error => None,
+            })
+    }
+
     /// An attribute's value: `"text"` (adapted as the checker decided), `{expr}`, or a bare
     /// flag (`true`). Returns the value and its span.
     fn attr_val(&mut self, a: &'a ast::Attr, env: &Env<'a>) -> (Val<'a>, Span) {
@@ -1285,16 +1314,21 @@ impl<'a> Expander<'a> {
                 _ => None,
             })
         });
+        let takes = |t: &str| {
+            build_fn.is_some_and(|f| {
+                f.params
+                    .iter()
+                    .any(|p| matches!(&p.ty.kind, ast::TypeKind::Named(n) if n.text() == t))
+            })
+        };
         let kind = Kind::Component {
             comp: c,
             name: comp.name.clone(),
-            build: build_fn.is_some(),
+            build: build_fn.is_some() && !takes("Ground"),
             // `fn build(box: Box, shell: Shell)`: an attachment of a building's shell.
-            attachment: build_fn.is_some_and(|f| {
-                f.params
-                    .iter()
-                    .any(|p| matches!(&p.ty.kind, ast::TypeKind::Named(n) if n.text() == "Shell"))
-            }),
+            attachment: takes("Shell"),
+            // `fn build(box: Box, ground: Ground)`: run on the finished ground (`crate::late`).
+            positioned: takes("Ground"),
         };
         let tag = comp.name.clone();
         let mut inst = self.leaf(path.clone(), kind, &tag, span, env, &props);
@@ -1389,6 +1423,7 @@ impl<'a> Expander<'a> {
                             rest: Vec::new(),
                             srcs: srcs.clone(),
                             at: Some(span),
+                            ground: None,
                         });
                         let cx = self.cx(&fenv);
                         let val = self.eval(&cx, d);
@@ -1451,6 +1486,7 @@ impl<'a> Expander<'a> {
             rest,
             srcs,
             at: Some(span),
+            ground: None,
         });
         for m in &decl.members {
             if let Member::State(s) = m {
