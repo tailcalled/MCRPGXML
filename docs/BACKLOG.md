@@ -265,8 +265,6 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
-- **Gull's Tooth, left over from the critique round** (2026-12-03, seen in renders): the headland runs
-  about 25 blocks past the end of the road as bare land.
 - **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
   each area's for its half). Three kinds of customization, each with its own mechanism:
   1. **material and shape: inherited properties** (style-bundled): width, a border block, the

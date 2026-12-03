@@ -618,6 +618,15 @@ road's reach at an underground area's ends; on a connecting road, the area's at 
 and 9 blocks around every site (5 either side of an access road). An area whose things are all on one side is narrow on the other,
 and the land there is scenery.
 
+**The map's end**: past the end of the road the land stops soon. The strip runs on 5 to 9
+blocks (`shape::END_REACH`, `END_WANDER`), as half an oval from its full width beside the road,
+and the band starts after 2 to 8 blocks there (`END_BAND`: elsewhere 6 to 20), so the sea, the
+mountains or the trees begin about 10 to 17 blocks past the road, along a curve. Sites, hills
+and lakes near the end keep their own room. A sea's shoreline beside the last area runs on the
+way the road was going. (It was as far as the area was wide, up to 60 blocks: Gull's Tooth's
+headland ended in a bare point some 35 blocks out, cut off straight along the road's line.)
+Test: `the_land_ends_soon_after_the_road`.
+
 **Between stretches that come back** (a switchback, a loop): the **ridge** is the line where
 neighbouring columns' nearest route points are far apart along the route (30 points or more)
 and head opposite ways (or 200 points or more apart). The strip keeps 5 blocks from it (the road
