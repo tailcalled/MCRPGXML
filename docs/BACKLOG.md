@@ -4,6 +4,17 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Runtime params in `give` and `spawn_near`** (decided, user 2026-12-03): `player.give(<x damage={n}/>)`, where
+  `n` is state or a local, is a build error today. It should work, using **the values at the time of the
+  call**: calling a function isn't reactive, and what a player holds isn't the map's any more.
+  - Shown in the name, lore or count: filled in when given (as re-applied values get their numbers).
+  - Read by the item's own handlers: the value travels in the stack's `custom_data` and is read back when
+    the event fires. Build on the instance id (which stack came from which instance).
+  - Deciding the item's structure (`{% if %}`): one prebuilt variant per value, so bool and enum only.
+  - With `state` as well: allowed. State belongs to the place the item is written (one `give` call in one
+    component instance), params to the stack, so two calls share the state, as a trade's results do.
+  - `spawn_near` follows the same rule; an entity keeps its values itself. Related: markup given to a user
+    function that runs in the game (Checker + script compiler).
 - **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick
   one element out of a compile-time-known set at runtime (`by.room`, a non-player's room, "the
   chest this player opened", "the shrine lit last"): every referable element type gets ids (as
