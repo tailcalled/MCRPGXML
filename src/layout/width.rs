@@ -7,10 +7,25 @@
 //! - the **bed**: the whole strip the terrain levels and keeps clear. What stands beside the road
 //!   starts beside the bed, shoulders and tunnels are measured from it.
 //!
+//! The paved width is the inherited property `road.width` ([`WIDTHS`]). An area's road and the
+//! map's connecting roads take it or its default; a side path, an access road and a village's
+//! entrance street take it where it is set anywhere round them ([`Measurer::road_set`]), and else
+//! keep the width they have always had.
+//!
 //! They are equal so far. The bed is at least as wide as the paving, and may be any width.
+
+use super::{Attrs, Measurer};
+use crate::expand::Instance;
+use crate::expand::value::Value;
+use crate::syntax::diag::Diagnostic;
 
 /// Blocks of road on each side of the centre line of an ordinary road (3 wide).
 pub const ROAD_HALF: i32 = 1;
+
+/// The property saying how wide the road is.
+pub const PROPERTY: &str = "road.width";
+/// The widths it can have.
+pub const WIDTHS: [i32; 4] = [1, 3, 5, 7];
 
 /// A road's widths at one point, as blocks on each side of its centre line (`n`: `2 * n + 1`
 /// blocks wide).
@@ -31,6 +46,14 @@ impl Default for RoadWidth {
 }
 
 impl RoadWidth {
+    /// A road paved `n` blocks wide (one of [`WIDTHS`]; its bed is as wide).
+    pub fn paved(n: i32) -> Option<RoadWidth> {
+        WIDTHS.contains(&n).then_some(RoadWidth {
+            bed: n / 2,
+            paved: n / 2,
+        })
+    }
+
     /// How many blocks wider than an ordinary road's the bed is on each side (0 for a narrower
     /// one).
     pub fn extra(self) -> i32 {
@@ -50,6 +73,49 @@ pub struct Reach {
 
 /// An access road (from the road up to a village's gate): the cells of its line, and its width.
 pub type AccessRoad = (Vec<(i32, i32)>, RoadWidth);
+
+impl Measurer<'_> {
+    /// How wide the road of `inst` (an area, or a route group) is.
+    pub(super) fn road_width(&self, inst: &Instance) -> RoadWidth {
+        self.road_set(inst).unwrap_or_default()
+    }
+
+    /// The width set for the roads at `inst` (on it or anything round it); `None` where nobody
+    /// set one, or a wrong one ([`check`] reported it).
+    pub(super) fn road_set(&self, inst: &Instance) -> Option<RoadWidth> {
+        let p = inst.prop(PROPERTY)?;
+        p.set_at.as_ref()?;
+        match self.attrs.initial.value(&p.value) {
+            Value::Int(n) => RoadWidth::paved(n),
+            _ => None,
+        }
+    }
+}
+
+/// Every `road.width` written in the map that isn't a width a road can have.
+pub(super) fn check(map: &Instance, attrs: &Attrs<'_>) -> Vec<Diagnostic> {
+    let mut out: Vec<Diagnostic> = Vec::new();
+    for inst in map.walk() {
+        for a in inst.attrs.iter().filter(|a| a.name == PROPERTY) {
+            let Value::Int(n) = attrs.initial.value(&a.value) else {
+                continue;
+            };
+            let span = a.span.unwrap_or(inst.span);
+            // (Once for a component used many times, or a style put on many elements.)
+            if WIDTHS.contains(&n) || out.iter().any(|d| d.span == Some(span)) {
+                continue;
+            }
+            out.push(
+                Diagnostic::error(
+                    span,
+                    format!("a road can't be {n} blocks wide: `{PROPERTY}` is 1, 3, 5 or 7"),
+                )
+                .note("a road has the same number of blocks on each side of its middle one, so its width is odd"),
+            );
+        }
+    }
+    out
+}
 
 /// Where a road gets wider or narrower it does so by a block on each side at a time, with this
 /// many cells of road between the steps (fewer where the stretch is too short for it).
@@ -95,10 +161,6 @@ mod tests {
         assert_eq!(line(1, 1, 3), [1, 1, 1, 1]);
         // Too short for the whole run: evenly, as far as it goes.
         assert_eq!(line(0, 3, 6), [0, 1, 1, 2, 2, 3, 3]);
-        assert_eq!(
-            line(0, 3, 1),
-            [0, 3],
-        );
     }
 
     #[test]

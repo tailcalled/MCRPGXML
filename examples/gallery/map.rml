@@ -35,6 +35,7 @@ component gallery() {
         <facings/>
         <diagonal_road/>
         <side_paths/>
+        <road_widths/>
         <villages/>
 
         // Buildings (buildings.rml)

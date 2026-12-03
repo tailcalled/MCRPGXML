@@ -44,7 +44,7 @@ mod route;
 pub mod spots;
 mod width;
 
-pub use width::{AccessRoad, ROAD_HALF, Reach, RoadWidth};
+pub use width::{AccessRoad, ROAD_HALF, Reach, RoadWidth, WIDTHS as ROAD_WIDTHS};
 
 #[cfg(test)]
 mod route_tests;
@@ -1588,6 +1588,7 @@ fn layout_passes<'t, 'c>(
     let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
     m.second_pass = second_pass;
     m.attach = attach;
+    m.diags = width::check(map, &m.attrs);
     let item = route::map(&mut m, map);
     m.finish();
     let base_y = ground.stand_y(0, 0);

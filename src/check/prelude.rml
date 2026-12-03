@@ -103,6 +103,9 @@ inherit property biome: Biome = "plains";
 // keeps players near the route beyond the playable strip.
 inherit property roughness: real = 0.3;
 inherit property edge: Edge = Edge.forest;
+// How many blocks wide the road is paved: 1, 3, 5 or 7 (docs/LAYOUT.md, "The road's width").
+// Where it isn't set, side paths, access roads and village streets have their own widths.
+inherit property road.width: int = 3;
 // Underground (`<area underground>`): whether a carved space has rough rock walls or worked
 // ones (`palette.wall`, `palette.stone` overhead).
 inherit property cave: Cave = Cave.natural;

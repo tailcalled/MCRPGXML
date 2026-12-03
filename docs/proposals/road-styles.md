@@ -95,3 +95,53 @@ everything, which spacing across a junction needs; the second is simpler to writ
 5. Lines for village streets.
 
 Step 1 doesn't depend on `place` and can start first.
+
+## Step 1 as built (2026-12-03)
+
+`road.width: int = 3`, inherited: 1, 3, 5 or 7, anything else is an error. What it does is in
+docs/LAYOUT.md, "The road's width"; a map that doesn't use it is byte-identical. Layout and terrain
+carry two numbers per point of the road, the bed and the paving (`layout::RoadWidth`), equal for now.
+
+**The uses of the old constant, sorted.**
+
+- **Bed:** the lanes beside the road, where loose things may stand, `at="center"`, an area's least
+  width (`route::leg`, `route::geometry`); a curve's radius; the self-intersection check and its
+  picture; the room an access road keeps on its hill (`landform`); the levelled strip and its
+  shoulders, the land the profile follows, the calm land beside the road, the playable strip and the
+  barrier, the ridge between two stretches, the shoreline, the strip held dry over shallows, the
+  strait cut round a sea stack and the first row of its bridge (`shape`); the tunnel's carving, its
+  cutting, the mouths' recess, forecourts (`cave`). Tree clearance follows the shoulders.
+- **Paving:** which columns get road blocks, slabs and steps; a river's bridge with its rails, and
+  how far the river runs straight and low under it; the road on a tunnel's floor; what a side path
+  and an access road join; a village's entrance street, its gap in the enclosure and `gate`; the road
+  on the flat test ground.
+- **Neither, quite:**
+  - `causeway_bed`, the causeway's stones, is a block wider than the *paving* on each side. A wider
+    bed would show as bare ground beside the stones (over shallows the bed is kept up). With
+    `road_bed` the causeway should be the road's own drawing, like a deck.
+  - A thing standing *on* the road (a gate, a portal) is recognised by the paving under it
+    (`level_sites`), so one standing on the bed beside the paving counts as beside the road.
+  - The tunnel mouth's arch (the lamplighter's `tunnel_mouth`) is a block wider than the paving on
+    each side, but the tunnel behind it follows the bed. With a wider bed the component has to know
+    the bed's width, and no property says it.
+
+**Roads that don't follow it yet.**
+
+- **A village's streets to its doors** are two blocks wide: a step and one block beside it. To take a
+  width they need (a) free room round each building (`cluster::GAP`, 2) at least as wide as the
+  street; (b) a search (`cluster::cheapest`) that goes where that width is free, as the entrance
+  street's does (`wide_free`), instead of cutting off what doesn't fit; (c) a way to ask for a lane
+  narrower than the entrance street: one property makes both as wide. Their lines are wanted for
+  things along them anyway (step 5).
+- **Side passages underground** are 3 wide (along a wider side path: the path and a block on each
+  side). The straight piece joining one to what it leads off needs the side path's width, which
+  `features::Underground` doesn't carry.
+- **The bridge to a sea stack** is 3 wide. It isn't the road, so it needs a width of its own, and
+  `shape::stack` has its lane and rails as numbers (`-1..=1`, `-2..=2`).
+- **A side path's own default** (one to two blocks, unevenly) can't be asked for where `road.width` is
+  set round it.
+
+**For step 2.** A property called `road` hides the namespace: with `inherit property road` declared
+too, the checker reads `road.width` as the member `width` of `road` and says it has none (tried).
+Either the element's property gets another name, or the checker looks for a property with the whole
+dotted name first.

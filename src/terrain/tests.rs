@@ -11,6 +11,8 @@ use crate::check::check_str;
 use crate::layout::ground::FlatGround;
 use crate::world::BlockId;
 
+mod widths;
+
 /// A map with a hill holding things (its top `plateau` above the sea), a lake, a marsh area, a
 /// river with a forest edge, and a coast with a sea stack.
 fn source(pillar: i32, plateau: i32) -> String {
@@ -53,6 +55,8 @@ type Shell = (String, Vec<(i32, i32)>, i32, Vec<(i32, i32)>);
 
 struct Out {
     terrain: Terrain,
+    /// How wide the road is at each route point (as laid out).
+    widths: Vec<crate::layout::RoadWidth>,
     world: crate::world::World,
     spawn: BlockPos,
     /// Leaves: path, kind, min corner.
@@ -167,7 +171,9 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
         })
         .map(|p| p.path.to_string())
         .collect();
+    let widths = layout.root.reach.iter().map(|r| r.width).collect();
     Ok(Out {
+        widths,
         terrain,
         world: r.world,
         spawn: layout.spawn,

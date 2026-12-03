@@ -152,7 +152,7 @@ pub(super) fn area<'t>(
     heading: Heading,
 ) -> Item<'t> {
     let fixed_len = m.attrs.int(inst, "length").filter(|n| *n > 0);
-    let width = RoadWidth::default();
+    let width = m.road_width(inst);
     let mut legs: Vec<Vec<Item<'t>>> = vec![Vec::new()];
     let mut turns: Vec<&'t Instance> = Vec::new();
     for k in kids {
@@ -970,7 +970,8 @@ const PATH_SWING: f64 = 5.0;
 /// starts at the front edge (z = 0, which the parent turns to face its road) and winds on
 /// towards +z. The last child stands at its end (where it leads); the ones before it stand
 /// beside it, alternating sides and facing it, unless they say `side` (`center`: on it).
-/// Underground everything stands on the path (a passage runs through it). `length` is the
+/// Underground everything stands on the path (a passage runs through it). The path is one or two
+/// blocks wide, unevenly, or as wide as `road.width` where that is set. `length` is the
 /// least length of the path. The path's cells are the item's `road` (so it turns with it);
 /// the parent joins it to its own road and draws it ([`join_side_paths`]).
 pub(super) fn side_path<'t>(
@@ -1054,6 +1055,10 @@ pub(super) fn side_path<'t>(
         xs.push(x);
     }
     let x_at = |zz: i32| xs[zz.clamp(0, path_end) as usize];
+    // How far it reaches to either side of its centre line: to higher x only here and there,
+    // unless its width is set.
+    let set = m.road_set(inst).map(|w| w.paved);
+    let (lower, upper) = set.map_or((0, 1), |h| (h, h));
     // Each thing's corner, relative to the path's start.
     let mut corners = Vec::with_capacity(n);
     for (i, (side, item)) in placed.iter().enumerate() {
@@ -1061,14 +1066,14 @@ pub(super) fn side_path<'t>(
         let z0 = zs[i];
         let span = (z0..z0 + d).map(x_at);
         let x = match side {
-            -1 => span.min().unwrap_or(0) - PATH_GAP - w,
-            1 => span.max().unwrap_or(0) + 1 + PATH_GAP + 1,
+            -1 => span.min().unwrap_or(0) - lower - PATH_GAP - w,
+            1 => span.max().unwrap_or(0) + upper + PATH_GAP + 1,
             _ => x_at(z0) - w / 2,
         };
         corners.push((x, z0));
     }
     // The path's cells: the centre line, joined where it steps sideways, and a second
-    // block beside it here and there, so it isn't a ruled line.
+    // block beside it here and there, so it isn't a ruled line; or its whole width, if set.
     let mut cells: Vec<(i32, i32)> = Vec::new();
     for zz in 0..=path_end {
         let x = x_at(zz);
@@ -1076,8 +1081,11 @@ pub(super) fn side_path<'t>(
             cells.push((x_at(zz - 1), zz));
         }
         cells.push((x, zz));
-        if rng.chance(0.45) {
-            cells.push((x + 1, zz));
+        let odd = rng.chance(0.45);
+        match set {
+            Some(h) => cells.extend((1..=h).flat_map(|o| [(x - o, zz), (x + o, zz)])),
+            None if odd => cells.push((x + 1, zz)),
+            None => {}
         }
     }
     // Into the footprint: a block of margin round everything.
@@ -1173,13 +1181,21 @@ fn join_side_paths<'t>(
         };
         let mut streets = cells.clone();
         let rz = road_at(sx);
+        // As wide as the path, if that is set: from the middle of its end.
+        let h = m.road_set(sp).map_or(0, |w| w.paved);
+        let sx = if h == 0 {
+            sx
+        } else {
+            let end = cells.iter().filter(|c| c.1 == sz).map(|c| c.0);
+            (sx + end.max().unwrap_or(sx)) / 2
+        };
         let dir = (rz - sz).signum();
         let mut z = sz;
         for _ in 0..width.max(1) {
             if (z - rz).abs() <= paved {
                 break;
             }
-            streets.push((sx, z));
+            streets.extend((-h..=h).map(|o| (sx + o, z)));
             z += dir;
         }
         streets.retain(|&(x, z)| (0..len).contains(&x) && (0..width).contains(&z));
@@ -1279,6 +1295,11 @@ fn join_access_roads<'t>(
         // Bending back from the way it came down the slope (its last bend), so it goes on
         // winding.
         let (came, _) = cells[cells.len().saturating_sub(LAST_BEND)];
+        // What it did past that point (down to its landform's foot, where that is further from the
+        // road) leads nowhere: the terrain would take its end for the gate if that is nearer.
+        if let Some(at) = cells.iter().position(|c| *c == (sx, sz)) {
+            cells.truncate(at + 1);
+        }
         let side = match (came - sx).signum() {
             0 if r.chance(0.5) => 1.0,
             0 => -1.0,
@@ -1606,7 +1627,8 @@ enum Entry<'t> {
 }
 
 /// The map's children in route order, each area measured knowing the heading the route has
-/// where it starts (`Measurer::route_heading`), through `contents` groups.
+/// where it starts (`Measurer::route_heading`), through `contents` groups and components rooted
+/// in one.
 fn route_entries<'t>(
     m: &mut Measurer<'_>,
     inst: &'t Instance,
@@ -1614,7 +1636,7 @@ fn route_entries<'t>(
     out: &mut Vec<Entry<'t>>,
 ) {
     for c in &inst.children {
-        if is_contents_group(m, c) {
+        if is_contents_group(m, c) || m.contents_root(c) {
             route_entries(m, c, heading, out);
             continue;
         }

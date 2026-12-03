@@ -18,7 +18,7 @@
 //! slope rules.
 
 use super::pack::Occupancy;
-use super::{Item, Kid, Measurer, RoadWidth, Size3, Thing, pack, route};
+use super::{Item, Kid, Measurer, Size3, Thing, pack, route};
 use crate::expand::Instance;
 use crate::rng::Rng;
 use crate::structure::paving::Paving;
@@ -126,7 +126,7 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
     let (tw, td) = (s.w, s.d);
     let (w, d) = (tw + 2 * skirt, td + 2 * skirt);
     // The access road: from a cluster's entrance on the top down the front skirt.
-    let road = RoadWidth::default();
+    let road = m.road_width(inst);
     let access = entrance(&kids).map(|gate| {
         let mut rng = m.rng.fork_path(inst.path.segments()).fork("access");
         access_road(&mut rng, gate, w, nominal_rise(m, inst, form), road.bed)

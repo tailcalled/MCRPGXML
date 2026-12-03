@@ -238,6 +238,7 @@ impl RoadDist {
     /// Of the road whose centre cells are labelled with their index, `width(k)` wide at point k.
     pub fn new(labels: &Grid<i32>, width: impl Fn(usize) -> RoadWidth) -> RoadDist {
         let (dist, near) = grid::distance_labelled(labels);
+        let n = labels.v.iter().max().map_or(0, |&k| (k + 1) as usize);
         let from = |half: fn(RoadWidth) -> i32| {
             let mut out = dist.clone();
             for (v, &k) in out.v.iter_mut().zip(&near.v) {
@@ -245,12 +246,43 @@ impl RoadDist {
                     *v = (*v - (half(width(k as usize)) as f32 - ROAD_HALF)).max(0.0);
                 }
             }
+            trim(&mut out, &near, n, &|k| half(width(k)));
             out
         };
         RoadDist {
             bed: from(|w| w.bed),
             paved: from(|w| w.paved),
             near,
+        }
+    }
+}
+
+/// Where a road changes width (`half(k)` blocks on each side at point k of `n`), one column alone may
+/// stick out of its edge or be missing from it, as the points' columns meet at an angle: puts
+/// those right. `dist` is the road's distances ([`RoadDist`]).
+fn trim(dist: &mut Grid<f32>, near: &Grid<i32>, n: usize, half: &dyn Fn(usize) -> i32) {
+    const REACH: usize = 4;
+    let edge = ROAD_HALF + 0.5;
+    let before = dist.clone();
+    for (i, v) in dist.v.iter_mut().enumerate() {
+        let k = near.v[i];
+        if k < 0 || before.v[i] > ROAD_HALF + 3.0 {
+            continue;
+        }
+        let k = k as usize;
+        let here = half(k);
+        let changes = (k.saturating_sub(REACH)..(k + REACH + 1).min(n)).any(|j| half(j) != here);
+        if !changes {
+            continue;
+        }
+        let on = before
+            .neighbours(i)
+            .filter(|&j| before.v[j] <= edge)
+            .count();
+        if before.v[i] <= edge && on <= 1 && here > 0 {
+            *v = ROAD_HALF + 1.0;
+        } else if before.v[i] > edge && on >= 3 {
+            *v = ROAD_HALF;
         }
     }
 }

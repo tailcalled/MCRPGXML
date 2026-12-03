@@ -106,7 +106,7 @@ against `layout::spots::default_layout` and the checker's allowed layouts, here 
 LANGUAGE.md §8.
 
 **An area** is `length` blocks along its road (x) by a width (z) that fits its children; the road
-(3 wide) runs through it, each side as wide as its own deepest lane (plus margins; at least 6
+(3 wide unless `road.width` says otherwise: "The road's width") runs through it, each side as wide as its own deepest lane (plus margins; at least 6
 blocks), so a village on one side doesn't widen the other (the terrain makes the unused side's
 land scenery). `layout` is `route` or `cluster`; other natives take only the layouts their code
 implements (a checker error lists them). Its children are:
@@ -150,6 +150,42 @@ opposite sides, overlapping along the road) move as one group; those at `road_en
   Underdelve puts `weight` on its last shrine, so the natural cave runs long either side of it).
 - An area without `length` has no spare length (room grown for loose props is left as it is).
 
+### The road's width
+
+`road.width` is an inherited property: how many blocks wide the road is **paved**, 1, 3, 5 or 7
+(3 by default). Any other number is an error where it is written (`layout/width.rs`): a road has a
+centre line of blocks with the same number on each side, so its width is odd.
+
+Every cell of a road carries its width next to the room beside it (`Reach`), as two numbers of
+blocks on each side of the centre line (`RoadWidth`):
+
+- the **paving** (`paved`): which columns get road blocks, slabs and steps, the width of a river's
+  bridge, what a side path or an access road joins;
+- the **bed** (`bed`): the strip the terrain levels and keeps clear. Everything that only needs to
+  know where the road is goes by it: what stands beside the road starts beside the bed, loose
+  things keep off it, the narrowest area is 5 blocks wider than it on each side, a curve keeps its
+  inner edge at least 5 blocks from its middle, and the self-intersection check (and its picture)
+  uses it.
+
+They are equal today; nothing may assume that, or that the bed is at most 7 wide
+(docs/proposals/road-styles.md).
+
+| Road | Its width |
+|---|---|
+| an area's road, and a `<group layout="route">`'s | `road.width` as the area has it, 3 if nobody set it |
+| the connecting road between two areas | each area's; where they differ it changes in the middle, a block on each side at a time with 4 cells of road between the steps (`width::between`) |
+| an access road up a hill | `road.width` where it is set on the hill or anything round it, else 3 |
+| a side path | `road.width` where it is set on the side `<area>` or anything round it, else one to two blocks, unevenly |
+| a village's entrance street, its gap in the enclosure, and the standard `gate` | `road.width` where it is set on the village or anything round it, else 3 |
+| a village's other streets | always 2 (docs/proposals/road-styles.md says what they need) |
+| the bridge to a sea stack, a side passage underground | always 3 (a passage along a wider side path: the path and a block on each side) |
+
+So setting it on `<map>` or an area reaches the side paths and villages in it too; set it again on
+one of them to give that one its own (`<village road.width={3}>`). A component that builds
+something as wide as the road reads `road.width` (std's `gate` and `causeway_bed`).
+`tests/maps/road_probe.rml` takes roads 7, 1 and 5 wide past all of these; tests:
+`terrain/tests/widths.rs`.
+
 ### Landforms: skirts and access roads (terrain v7)
 
 A `<hill>` or `<mountain>` with things on it packs them on its top (plus 2 blocks of margin,
@@ -184,7 +220,8 @@ from the road:
 - written facing forward like everything else: the path starts at its front edge (which the
   parent turns to face its road: a side path on the left heads north, on the right south) and
   winds on through control points every 6 to 10 blocks, up to 5 blocks sideways, never more
-  than one block sideways per block along; one or two blocks wide;
+  than one block sideways per block along; one or two blocks wide, or `road.width` where that is
+  set ("The road's width");
 - its children go along it in order, from 5 blocks in: each beside the path, alternating
   sides and turned to face it (`side="left"`, `"right"` or `"center"` say which; `center` is
   on it); the **last child stands at its end**, where it leads. Underground everything stands
@@ -238,7 +275,8 @@ its heading:
 - The **road** is each leg's centre line mapped and joined without gaps (8-connected), plus a
   curve between legs: a circular arc, its radius wide enough that the things on the inside of
   the turn near it don't run into each other (the deeper of them, plus 2; turning back, half the
-  the two depths plus the terrain's gap; 6 to 48 blocks).
+  the two depths plus the terrain's gap; 6 to 48 blocks, and at least as much more than 6 as the road's bed is wider
+  than an ordinary one's on each side).
 - An **access road** off the grid eases from its landform's frame (kept to the block grid) at
   the village's gate to the leg's at the road, so it arrives at both.
 - Each road cell carries its **reach** (the room to the area's edge on its left and right), so
@@ -253,7 +291,7 @@ rooms, side passages, forecourts and the mountain's mouths are carved along the 
 than east, an error.
 
 **Self-intersection** (`layout/crossing.rs`) is checked once the map is laid out: the road's
-corridor (in chunks of two cells, 2 blocks either side of the centre line) and every thing
+corridor (in chunks of two cells, a block past its bed on either side) and every thing
 along it are compared pairwise, each with the stretch of road abreast of it. It is an error when
 two things overlap, when a thing stands on another stretch's road, or when two pieces whose road
 *came back* toward each other (it turned 135 degrees or more between them, or 120 blocks of road

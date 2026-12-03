@@ -477,3 +477,110 @@ fn gaps_are_even_over_the_whole_road_of_a_turned_area() {
         });
     }
 }
+
+#[test]
+fn a_width_a_road_cant_have_is_an_error_saying_which_it_can() {
+    for n in [-3, 0, 2, 4, 9] {
+        let src = format!(
+            "style s {{ road.width: {n} }}\n\
+             component m() {{ <map title=\"t\">\
+             <area style={{s}}><post/></area><area style={{s}}><post/></area></map> }}"
+        );
+        with_layout(&src, true, |l| {
+            let errors: Vec<&Diagnostic> = l.diagnostics.iter().filter(|d| d.is_error()).collect();
+            assert_eq!(errors.len(), 1, "once, where it is written: {errors:?}");
+            assert_eq!(
+                errors[0].message,
+                format!("a road can't be {n} blocks wide: `road.width` is 1, 3, 5 or 7")
+            );
+            assert!(errors[0].notes[0].contains("odd"), "{:?}", errors[0].notes);
+        });
+    }
+}
+
+#[test]
+fn what_stands_beside_a_road_starts_beside_its_edge() {
+    for (w, half) in [(1, 0), (3, 1), (5, 2), (7, 3)] {
+        let src = format!(
+            "component m() {{ <map title=\"t\" road.width={{{w}}}><area>\
+             <shed side=\"left\"/><shed side=\"right\"/><post/><post/><post at=\"center\"/>\
+             </area></map> }}"
+        );
+        with_layout(&src, false, |l| {
+            let area = l.route_areas()[0];
+            assert!(area.reach.iter().all(|r| r.width.paved == half));
+            for p in l.leaves() {
+                let m = p.max();
+                let off = area
+                    .road
+                    .iter()
+                    .map(|c| {
+                        let dx = (p.min.x - c.x).max(c.x - m.x).max(0);
+                        let dz = (p.min.z - c.z).max(c.z - m.z).max(0);
+                        dx.max(dz)
+                    })
+                    .min()
+                    .expect("a road");
+                assert!(off > half, "{w} wide: {} is {off} from its middle", p.path);
+            }
+        });
+    }
+}
+
+/// Side paths keep their own width (one or two blocks, unevenly) where nobody sets one, and
+/// take `road.width` where it is set on them or on anything round them.
+#[test]
+fn a_side_path_takes_the_width_set_for_it() {
+    let map = |area: &str, side: &str| {
+        format!(
+            "component m() {{ <map title=\"t\"><area length={{40}} {area}>\
+             <area side=\"left\" length={{18}} {side}><post/><post/><chest/></area>\
+             </area></map> }}"
+        )
+    };
+    // How many cells wide the path is, row by row, and the main road's paving beside its middle.
+    let rows = |src: &str| -> (Vec<usize>, i32) {
+        let mut out = Vec::new();
+        let mut main = 0;
+        with_layout(src, false, |l| {
+            main = l.route_areas()[0].reach[0].width.paved;
+            let p = *by_tag(l, "area").last().expect("the side path");
+            let mut by_z: BTreeMap<i32, std::collections::BTreeSet<i32>> = BTreeMap::new();
+            for c in &p.road {
+                by_z.entry(c.z).or_default().insert(c.x);
+            }
+            out = by_z.values().map(|x| x.len()).collect();
+            // Nothing beside it stands on it.
+            for post in by_tag(l, "post") {
+                assert!(p.road.iter().all(|c| !post.contains_xz(c.x, c.z)));
+            }
+            // Joined to the road over its whole width.
+            let paving = p.path.child("path");
+            let pv = l.root.walk().into_iter().find(|q| q.path == paving);
+            let Some(Thing::Paving(pv)) = pv.map(|q| &q.thing) else {
+                panic!("a paving")
+            };
+            let end = pv.streets.iter().map(|c| c.1).max().expect("cells");
+            let wide = pv.streets.iter().filter(|c| c.1 == end).count();
+            assert!(wide >= out.iter().copied().min().unwrap_or(1), "{wide}");
+        });
+        (out, main)
+    };
+    let (own, main) = rows(&map("", ""));
+    assert_eq!(main, 1);
+    assert!(own.iter().all(|n| (1..=3).contains(n)) && own.contains(&1) && own.contains(&2));
+    for (area, side, want, main_want) in [
+        ("", "road.width={1}", 1, 1),
+        ("", "road.width={5}", 5, 1),
+        ("road.width={5}", "", 5, 2),
+        ("road.width={7}", "road.width={3}", 3, 3),
+    ] {
+        let (got, main) = rows(&map(area, side));
+        assert_eq!(main, main_want, "{area:?} {side:?}");
+        // (A block more where it steps sideways.)
+        assert!(
+            got.iter().all(|n| *n == want || *n == want + 1),
+            "{area:?} {side:?}: {got:?}"
+        );
+    }
+}
