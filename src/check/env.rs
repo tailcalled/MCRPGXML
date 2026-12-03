@@ -952,33 +952,7 @@ impl<'a> Checker<'a> {
                         t => v.push(t),
                     }
                 }
-                let u = Ty::Union(v);
-                // One or the other, except for a built-in (`Party.give` takes both).
-                if file != self.prelude && mixes_refs(&u) {
-                    let fixed: Vec<String> = alts
-                        .iter()
-                        .map(|a| match &a.kind {
-                            TypeKind::Ref(_) => a.show(),
-                            _ => format!("ref {}", a.show()),
-                        })
-                        .collect();
-                    self.error(
-                        Diagnostic::error(
-                            t.span,
-                            format!(
-                                "`{}` mixes markup to place with elements in the world",
-                                t.show()
-                            ),
-                        )
-                        .note(format!(
-                            "`ref` goes with one name; for elements in the world write `{}`",
-                            fixed.join(" | ")
-                        ))
-                        .note("a list or a param holds one or the other: use two for both"),
-                    );
-                    return Ty::Error;
-                }
-                u
+                Ty::Union(v)
             }
             TypeKind::Named(name) => self.resolve_type_name(name, file),
             TypeKind::Ref(inner) => {

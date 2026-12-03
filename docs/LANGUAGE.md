@@ -255,7 +255,9 @@ A component may also state it when its root is a vanilla name that is both a blo
     `x.children`, `here`. `ref T` is written only in declarations: params, lists, event params
     (`on hit(by: ref Entity)`). Neither side's params can be read from outside: expose a
     `pub let`.
-  - A type is one or the other, not both (`[ref step | ref reward]`, never `ref step | reward`).
+  - `ref` goes with one name: `ref step | ref reward`. A type may hold both (`Item | ref Item`;
+    user, 2026-12-03): test which it is (`x is ref Item`) before placing or reading it, or pass
+    it on to something that takes both (`party.give(x)`).
   - **`x.children`** is the elements placed directly in `x`, in order (without text and what is
     under a reactive `{% if %}`). A component reaches the elements placed from its own
     `children` through a `ref` on the element it puts them in, often its root:
@@ -1354,3 +1356,6 @@ reading a component's `children` as the elements they were placed as (runtime an
 - Decided here: `give` also takes an item in the world (`ref Item`: a copy of its stack), which
   is how std's `<reward>` gives its items (`for item in items.children { party.give(item); }`);
   `x is T` on markup in code that runs in the game is an error.
+- 2026-12-03 (user): the first version's rule that a type can't mix the two (`Item | ref Item`,
+  `[Prop | ref Prop]`) is **dropped**, for params, lists and record fields alike. A slip like `ref
+  Prop | Entity` is caught where the value is used, with "did you mean `ref Prop | ref Entity`?".

@@ -64,7 +64,9 @@ refs (accepted, user).
 
 ## Settled details
 
-- A list or record field holds one kind: blueprints or refs, not both.
+- ~~A list or record field holds one kind: blueprints or refs, not both.~~ Dropped (user,
+  2026-12-03): a param, a list or a record field may hold both (`Item | ref Item`); a slip is caught
+  where the value is used (CHECKER.md, "Blueprints and refs").
 - `ref` on a component's root (`<record ref="steps">`) is the spelling for "my own placed children"
   (`steps.children`).
 - No `x.tag`: `x is T` covers dispatch on a blueprint's type (one obvious way); revisit if a real need

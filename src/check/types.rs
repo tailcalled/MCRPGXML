@@ -140,9 +140,7 @@ impl KindTree {
             (Int, Real) | (Real, Int) => Some(Real),
             (NoneLit, t) | (t, NoneLit) => Some(Ty::opt(t.clone())),
             (Elem(x), Elem(y)) if x == y => Some(a.clone()),
-            // Markup and elements in the world have no common type.
-            _ if is_elements(a) && is_elements(b) && refs_of(a) != refs_of(b) => None,
-            (Elem(x), Elem(y)) if x.kind == y.kind => Some(Elem(ElemTy {
+            (Elem(x), Elem(y)) if x.kind == y.kind && x.is_ref == y.is_ref => Some(Elem(ElemTy {
                 kind: x.kind,
                 comp: if x.comp == y.comp { x.comp } else { None },
                 el: None,
@@ -150,6 +148,9 @@ impl KindTree {
             })),
             _ if self.fits(a, b) => Some(b.clone()),
             _ if self.fits(b, a) => Some(a.clone()),
+            // Markup and elements in the world have no common type of their own (one that was
+            // declared to hold both, `Item | ref Item`, holds each).
+            _ if is_elements(a) && is_elements(b) && refs_of(a) != refs_of(b) => None,
             _ if is_elements(a) && is_elements(b) => Some(self.element_union(a, b)),
             _ => None,
         }
@@ -199,8 +200,8 @@ impl KindTree {
     }
 }
 
-/// Whether `t` is an element type or a union of them.
-fn is_elements(t: &Ty) -> bool {
+/// Whether `t` is an element type or a union of them (nothing else).
+pub fn is_elements(t: &Ty) -> bool {
     !t.alternatives().is_empty() && t.alternatives().iter().all(|t| matches!(t, Ty::Elem(_)))
 }
 
@@ -220,14 +221,12 @@ pub fn refs_of(t: &Ty) -> Option<bool> {
     out
 }
 
-/// Whether `t` holds both blueprints and instances (`[lamp | ref lamp]`).
-pub fn mixes_refs(t: &Ty) -> bool {
-    let alts = t.alternatives();
-    let has = |r: bool| {
-        alts.iter()
-            .any(|a| matches!(a, Ty::Elem(e) if e.is_ref == r))
-    };
-    has(true) && has(false)
+/// Whether `t` may be an instance (`is_ref`) or a blueprint (not): some alternative is. A
+/// mixed type (`Item | ref Item`) may be either.
+pub fn may_be(t: &Ty, is_ref: bool) -> bool {
+    t.alternatives()
+        .iter()
+        .any(|a| matches!(a, Ty::Elem(e) if e.is_ref == is_ref))
 }
 
 /// `t` with every element type in it an instance (`is_ref`) or a blueprint, through lists

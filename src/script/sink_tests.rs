@@ -191,6 +191,51 @@ fn an_entitys_name_data_and_equipment_follow_the_state_and_catch_up_when_loaded(
     assert!(s.scheduled.is_empty(), "nothing left to retry");
 }
 
+#[test]
+fn a_param_that_may_be_markup_or_an_element() {
+    // `Item | ref Item` (user, 2026-12-03): a function passing the item on to `give`, and a
+    // component choosing by which it was given.
+    let c = build(
+        r#"component lamp() -> Prop { <group><bell/></group> pub state lit: bool = false; }
+component row(xs: [Prop | ref Prop], one: Prop | ref Prop) {
+    <group>{% for x in xs %}{% if x is Prop %}{x}{% endif %}{% endfor %}{% if one is lamp %}{one}{% endif %}</group>
+    state n: int = 0;
+    pub fn look() { if one is ref lamp && !one.lit { n = 5; } else { n = 6; } }
+}
+component m() {
+    <map title="T"><area>
+        <record><emerald count={2} ref="gem"/></record>
+        <lamp id="a"/>
+        <row xs={[<lamp/>, #a]} one={#a}/>
+        <row xs={[<lamp/>, #a]} one={<lamp/>}/>
+    </area></map>
+    fn grant(x: Item | ref Item) { party.give(x); }
+    pub fn go() { grant(gem); }
+}"#,
+    );
+    let bells = c
+        .report
+        .drawn
+        .iter()
+        .filter(|d| d.path.to_string().ends_with("/bell"))
+        .count();
+    assert_eq!(
+        bells, 4,
+        "#a, one in each row's list, the second row's `one`"
+    );
+    let mut s = loaded(&c);
+    s.call("m:m/map/area/row/look", None);
+    s.call("m:m/map/area/row-2/look", None);
+    assert_eq!(
+        st(&s, "#m/map/area/row.n"),
+        Some(5),
+        "an element in the world"
+    );
+    assert_eq!(st(&s, "#m/map/area/row#2.n"), Some(6), "markup");
+    s.call("m:m/go", None);
+    assert_eq!(s.count(0, "minecraft:emerald"), 2);
+}
+
 /// The map's blocks, entities and datapack commands, as text (for comparing two maps; without
 /// comments, which name source lines).
 fn output(c: &Compiled) -> (String, Vec<(String, String)>) {

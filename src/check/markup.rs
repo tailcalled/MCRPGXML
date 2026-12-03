@@ -1013,9 +1013,27 @@ impl<'a> Checker<'a> {
                 let t = self.check_expr(sc, e, None);
                 // `{x}` places markup; an element in the world stays where it is.
                 let items = t.slot_elem();
-                if super::types::refs_of(&items) == Some(true) {
+                if super::types::may_be(&items, true) {
                     let x = self.text_of(e.span);
                     let ts = self.env.show(&t);
+                    if super::types::may_be(&items, false) {
+                        let m = self.env.show(&self.either(&items, false));
+                        let test = if items == t {
+                            format!("{{% if {x} is {m} %}}{{{x}}}{{% endif %}}")
+                        } else {
+                            format!(
+                                "{{% for y in {x} %}}{{% if y is {m} %}}{{y}}{{% endif %}}{{% endfor %}}"
+                            )
+                        };
+                        self.error(
+                            Diagnostic::error(
+                                e.span,
+                                format!("`{x}` may be an element in the world (`{ts}`); only markup can be placed"),
+                            )
+                            .note(format!("test that it is markup first: `{test}`")),
+                        );
+                        return;
+                    }
                     self.error(
                         Diagnostic::error(
                             e.span,

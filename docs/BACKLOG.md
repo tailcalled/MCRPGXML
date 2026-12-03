@@ -48,6 +48,10 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
+- **Markup given to a function that runs in the game** (`fn grant(x: Item) { party.give(x); }`,
+  `grant(<emerald/>)`, found 2026-12-03): the statement is left out with a "not supported yet"
+  warning (`party.give(<emerald/>)` directly works, as does `grant(gem)` for an item in the world).
+  Needs the argument expanded at the call like `give`'s (`Expander::script_items`).
 - **Self-placement** (decided, user 2026-12-02): only *unconditional* self-placement in markup (not
   under an `{% if %}`, `{% pick %}`, or a `{% for %}` that may run zero times) is a "places itself"
   error; recursion under a condition or through element values (`<road post={<road/>}/>`) is

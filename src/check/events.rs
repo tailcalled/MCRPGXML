@@ -536,8 +536,8 @@ impl<'a> Checker<'a> {
     /// to declare the param, if that is all that is wrong with it.
     fn should_be_ref(&self, q: &ParamSig, from: &[Ty]) -> Option<String> {
         let as_ref = super::types::with_refs(&q.ty, true);
-        let only_ref = super::types::refs_of(&q.ty) == Some(false)
-            && from.iter().all(|t| self.env.fits(t, &as_ref));
+        let only_ref =
+            super::types::may_be(&q.ty, false) && from.iter().all(|t| self.env.fits(t, &as_ref));
         only_ref.then(|| {
             format!(
                 "the element is one in the world: declare `{}: {}`",

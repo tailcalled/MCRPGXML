@@ -98,6 +98,10 @@ where this file and the design disagree, the design wins and this file lists the
 - **Blueprints and refs** (user, 2026-12-02; docs/proposals/blueprints-and-refs.md). An element
   type is markup to place or, as `ref T`, an element in the world: `ElemTy::is_ref`, part of
   the type, so `fits` never takes one for the other and `join` has no common type for them.
+  A written type may hold both, anywhere (`Item | ref Item`, `[Prop | ref Prop]`; user,
+  2026-12-03): the declaration isn't checked, its uses are. Such a value is tested before it
+  is placed or read (`x is Prop`, `x is ref Prop`; the one it isn't is simply false), and can be
+  passed on to what takes both (`party.give`).
   - **Instances** come from refs and `#id`s (`Checker::element_ty`), `T.all`, `here` and the
     built-ins the prelude declares with `ref`, the element a handler is called with, and an
     event's `by`. Everything in markup (element values, slots, `children`) is a blueprint.
@@ -109,9 +113,10 @@ where this file and the design disagree, the design wins and this file lists the
     `{x}` placing a ref; any member of a blueprint ("`post` is markup to place, so it has no
     `lit` yet"); a `for` over blueprints in runtime code or a `build`
     (`Checker::markup_loop`; in a plain function, which may run either way, the script compiler
-    reports it when the function runs in the game); a type mixing the two (`[lamp | ref
-    lamp]`, `ref Prop | Entity`; only the built-in `Party.give` takes both); `ref` before
-    something that is no element type; `-> ref T`. A param read through an element says to
+    reports it when the function runs in the game); a value that may be either, placed, read
+    or given where only one goes, without a test; an element given to a type that has it on the
+    other side only (`ref Prop | Entity` given an entity in the world: "`ref` goes with one name;
+    did you mean `ref Prop | ref Entity`?", in `ref_mismatch`); `ref` before something that is no element type; `-> ref T`. A param read through an element says to
     expose a `pub let`.
 - **`x is T`, `x is ref T`**: `x` must be an element (or a union of element types), `T` a record
   type, a component (`x is lamppost`, `x is lib.lamppost`: `check::expr::component_type`, the
