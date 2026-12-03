@@ -349,7 +349,7 @@ fn an_area_inside_an_area_is_a_side_path_away_from_the_road() {
     let src = format!(
         "{POST}component m() {{ <map title=\"t\"><area length={{60}}>\
          <area side=\"left\" length={{18}}><post/><post/><chest/></area>\
-         <area side=\"right\"><barrel/></area>\
+         <area side=\"right\" length={{12}}><barrel/></area>\
          </area></map> }}"
     );
     for seed in 0..4 {

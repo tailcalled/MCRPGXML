@@ -87,9 +87,6 @@ it came from. Remove items when they're done (the commit message says so).
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
-- **`<spawn>` is spread along the road with everything else** (2026-12-03, side effect of spreading spare
-  length): Emberwick's spawn moved about 10 blocks in. A spawn should keep its place in the order without
-  taking a share of the spare length.
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
   `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.

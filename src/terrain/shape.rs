@@ -1772,7 +1772,17 @@ fn stack(
     } else {
         (lf.min.0, lf.max.0)
     };
-    let b_from = rb + sign * 2;
+    // (Past the road's own cells: where it bends there they reach further out, and a first row
+    // on them would be a step left out of the climb.)
+    let b_from = (2..6)
+        .map(|o| rb + sign * o)
+        .find(|&b| {
+            (-1..=1).all(|da| {
+                let (x, z) = to_world(ba + da, b);
+                road.get(x, z) != Some(1)
+            })
+        })
+        .unwrap_or(rb + sign * 2);
     let mut b_to = b_from;
     for step in 0..(lb1 - lb0 + 2 * reach) {
         let b = b_from + sign * step;
