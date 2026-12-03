@@ -57,6 +57,10 @@ pub fn padded(item: Item<'_>, skew: f64) -> Item<'_> {
     }
 }
 
+/// An access road off the grid runs with its landform for this many rows from the gate (the
+/// way through the enclosure and a little beyond).
+const GATE_ROWS: i32 = 6;
+
 /// Whether an item is a padding wrapper.
 pub fn is_pad(item: &Item<'_>) -> bool {
     item.path.0.last().is_some_and(|s| s == PAD)
@@ -145,9 +149,14 @@ impl<'t> Canvas<'t> {
         // Where each kid went, by path (for things at a sibling's mark).
         let mut placed: Vec<Spot> = Vec::new();
         let mut later: Vec<Kid<'t>> = Vec::new();
+        let mut access: Vec<Kid<'t>> = Vec::new();
         for k in item.kids {
             if let Thing::Paving(pv) = &k.item.thing {
-                self.put_paving(&k, pv, &map, h);
+                if pv.access && !h.on_grid() {
+                    access.push(k);
+                } else {
+                    self.put_paving(&k, pv, &map);
+                }
                 continue;
             }
             if k.item.at_owner.is_some() {
@@ -187,6 +196,54 @@ impl<'t> Canvas<'t> {
                 dz: wz,
                 item: k.item.turned(q),
             });
+        }
+        // Off the grid a landform keeps to the block grid while the road to it runs askew, so
+        // an access road eases from the one to the other: at the village's gate it goes where
+        // the landform went, at the road where the road did.
+        for k in access {
+            let Thing::Paving(pv) = &k.item.thing else {
+                continue;
+            };
+            let owner = placed
+                .iter()
+                .filter(|(p, _, _)| k.item.inst.path.0.starts_with(&p.0))
+                .max_by_key(|(p, _, _)| p.0.len())
+                .and_then(|(p, local, world)| {
+                    let it = self.kids.iter().find(|o| o.item.path == *p)?;
+                    let size = q.inverse().size(it.item.size.w, it.item.size.d);
+                    Some((*local, *world, size))
+                });
+            let Some((local, world, (ow, od))) = owner else {
+                self.put_paving(&k, pv, &map);
+                continue;
+            };
+            let frame = crate::world::Frame::new(
+                crate::world::BlockPos::new(k.dx, 0, k.dz),
+                k.item.turn,
+                pv.size,
+            );
+            let zs = || pv.streets.iter().map(|&(x, z)| frame.column(x, z).1);
+            let (lo, hi) = (zs().min().unwrap_or(0), zs().max().unwrap_or(0));
+            // The gate's end is the one on the landform's side.
+            let (gate, road) = if 2 * local.1 + od > lo + hi {
+                (hi, lo)
+            } else {
+                (lo, hi)
+            };
+            let ease = f64::from(((gate - road).abs() - GATE_ROWS).max(1));
+            let blend = |x: f64, z: f64| -> (f64, f64) {
+                let (cx, cz) = (x.floor() as i32 - local.0, z.floor() as i32 - local.1);
+                let (nx, nz) = q.cell(cx, cz, ow, od);
+                let there = (f64::from(world.0 + nx) + 0.5, f64::from(world.1 + nz) + 0.5);
+                let here = map(x, z);
+                let t = ((z - 0.5 - f64::from(road)).abs() / ease).clamp(0.0, 1.0);
+                let t = t * t * (3.0 - 2.0 * t);
+                (
+                    here.0 + (there.0 - here.0) * t,
+                    here.1 + (there.1 - here.1) * t,
+                )
+            };
+            self.put_paving(&k, pv, &blend);
         }
         // Things at a mark of a sibling build move with it exactly (a quarter turn about its
         // corner); anything else at its own centre.
@@ -247,28 +304,33 @@ impl<'t> Canvas<'t> {
         (last, h)
     }
 
-    /// A leg's side-path paving: its cells mapped one by one (exact on the grid).
-    fn put_paving(
-        &mut self,
-        k: &Kid<'t>,
-        pv: &Rc<Paving>,
-        map: &dyn Fn(f64, f64) -> (f64, f64),
-        h: Heading,
-    ) {
+    /// A leg's side-path paving: its cells mapped one by one (exact on the grid), joined side
+    /// to side.
+    fn put_paving(&mut self, k: &Kid<'t>, pv: &Rc<Paving>, map: &dyn Fn(f64, f64) -> (f64, f64)) {
         let frame = crate::world::Frame::new(
             crate::world::BlockPos::new(k.dx, 0, k.dz),
             k.item.turn,
             pv.size,
         );
-        let mut cells: Vec<(i32, i32)> = Vec::new();
-        for &(x, z) in &pv.streets {
+        let to_world = |x: i32, z: i32| -> (i32, i32) {
             let (lx, lz) = frame.column(x, z);
             let (wx, wz) = map(f64::from(lx) + 0.5, f64::from(lz) + 0.5);
-            let c = (wx.floor() as i32, wz.floor() as i32);
+            (wx.floor() as i32, wz.floor() as i32)
+        };
+        let set: std::collections::BTreeSet<(i32, i32)> = pv.streets.iter().copied().collect();
+        let mut cells: Vec<(i32, i32)> = Vec::new();
+        for &(x, z) in &set {
+            let c = to_world(x, z);
             cells.push(c);
-            // Off the grid, a diagonal step leaves a gap at a corner: fill it.
-            if !h.on_grid() {
-                cells.push(((wx - 0.5).round() as i32, (wz - 0.5).round() as i32));
+            // Off the grid, two cells side by side may land corner to corner, or a block apart:
+            // fill in between (an access road's cells are walked side by side).
+            for n in [(x + 1, z), (x, z + 1)] {
+                if set.contains(&n) {
+                    for w in frame::cells_between(c, to_world(n.0, n.1)).windows(2) {
+                        cells.push((w[0].0, w[1].1));
+                        cells.push(w[1]);
+                    }
+                }
             }
         }
         cells.sort_unstable();

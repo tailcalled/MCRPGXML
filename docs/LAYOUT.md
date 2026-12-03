@@ -128,6 +128,27 @@ this area's road need 11 blocks of length, but `length` is 6: 5 missing"), excep
 misfit involves a placeholder, whose size is only a stand-in: then it's a warning and the area
 grows. A final check reports any overlap of two leaves as a layout bug.
 
+**Spare length** (`route::spread`, user 2026-12-02): an area whose `length` is more than the
+things along its road need doesn't pack them at its start. Things abreast of each other (on
+opposite sides, overlapping along the road) move as one group; those at `road_entry` and
+`road_exit` keep to the ends.
+
+- **With weights**: children with a `weight` (the placement attribute rooms use to share a
+  floor) take all the spare length, each group in proportion to its largest weight. A
+  stretchable thing grows along the road to fill its share: a landform (a hill, a marsh, a
+  causeway's shallows), a placeholder's room, a plain container or a component around one
+  (its children keep to the middle). Anything else (a building, a `build` prop, a side path)
+  stands in the middle of its share, so `weight` on it gives it room either side.
+- **Without weights** the spare length becomes even gaps before, between and after the groups
+  (flexbox's `space-evenly`).
+- **The map's last area** drops the gap after its last group, so its road ends at its last
+  thing (plus the usual 2 blocks) and the map ends there (`Measurer::ends_route`: the map
+  marks its last child that holds an `<area>`, and the outermost area in it takes the mark).
+  Things at `road_exit` are its last thing when it has them.
+- Underground it is the same: the tunnel runs on between what stands on the road (the
+  Underdelve puts `weight` on its last shrine, so the natural cave runs long either side of it).
+- An area without `length` has no spare length (room grown for loose props is left as it is).
+
 ### Landforms: skirts and access roads (terrain v7)
 
 A `<hill>` or `<mountain>` with things on it packs them on its top (plus 2 blocks of margin,
@@ -139,11 +160,15 @@ the road, a little more often), turned to face downhill, clear of each other and
 access road. A childless hill or mountain is its `size` plus its skirt.
 
 If its top holds a cluster (a `<village>`), it gets an **access road**: from the middle of the
-cluster's entrance street (the front row of its streets) a few blocks straight out, then down
-the front skirt to the landform's front edge, slanting across it when going straight down
-would need more than a block of climb per 3 of road (with a third to spare). It is a `Paving`
-marked `access`; the area takes it out of the landform, carries it on straight across to its
-road (`route::join_access_roads`, like a side path's join) and the terrain lays it as a road
+cluster's entrance street (the front row of its streets) a few blocks straight out, then
+**winding** down the front skirt to the landform's front edge (`landform::access_road`): across
+the slope one way and back the other, a bend every ten rows or so, the sides and reaches keyed
+by the landform's path. The bends swing 4 to 6 blocks or more, as wide as it takes to make the road
+long enough for the climb (a block per 3 of road, with a third to spare); on a tall hill, where
+they would double back too sharply, the whole road slants across the slope as well. It is a
+`Paving` marked `access`; the area takes it out of the landform, carries it on to its road in a
+curve that turns along it (`route::join_access_roads`, in front of its landform, where nothing
+else stands) and the terrain lays it as a road
 (docs/TERRAIN.md, v7); realize draws it as paving only on ground that doesn't paint roads
 (`Ground::paints_roads`).
 
@@ -192,8 +217,11 @@ its road starts at, and an area tells the map the heading it leaves at.
 area without turns, running east in its own local frame (x along the road, z to its right), with
 its own random key (the first leg's is the area's, so an area without turns lays out as it always
 did). Unsided containers keep alternating sides across legs; things `at="road_entry"` go in the
-first leg and `at="road_exit"` in the last. `length` is the whole road's: the last leg grows to
-make it up, and a road that needs more is the usual error. A `Canvas` then puts each leg down at
+first leg and `at="road_exit"` in the last. `length` is the whole road's: the spare length is
+shared out among the legs (by the weights of their things, else by how many things each has,
+plus one), each leg spreads its share as above, and the curves are measured again from the
+re-laid legs (so the road may come out a block or two off `length`); a road that needs more is
+the usual error. A `Canvas` then puts each leg down at
 its heading:
 
 - **On the grid** (east, south, west, north) everything maps exactly: positions by integer
@@ -209,7 +237,9 @@ its heading:
 - The **road** is each leg's centre line mapped and joined without gaps (8-connected), plus a
   curve between legs: a circular arc, its radius wide enough that the things on the inside of
   the turn near it don't run into each other (the deeper of them, plus 2; turning back, half the
-  two depths plus the terrain's gap; 6 to 48 blocks).
+  the two depths plus the terrain's gap; 6 to 48 blocks).
+- An **access road** off the grid eases from its landform's frame (kept to the block grid) at
+  the village's gate to the leg's at the road, so it arrives at both.
 - Each road cell carries its **reach** (the room to the area's edge on its left and right), so
   the terrain's playable strip follows each side of each leg.
 

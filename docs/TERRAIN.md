@@ -102,8 +102,9 @@ v7 (the user's review of v6, the "Terrain v7" items):
   p90 12 → 4 (8530 → 1085).
 - **Access roads.** A village (a cluster) on a hill is reached by an access road from the road
   to its gate: layout runs it from the cluster's entrance down the hill's front skirt
-  (`layout::landform::access_road`, slanting across the slope when going straight down
-  would need more than a block of climb per 3 of road, with a third to spare) and the area
+  (`layout::landform::access_road`, winding across the slope and back, its bends as wide as a
+  block of climb per 3 of road needs, with a third to spare; a straight slant until the user's
+  critique of 2026-12-02; test `access_roads_wind_up_their_hills`) and the area
   joins it to its road (`route::join_access_roads`, a `Paving` marked `access`). The terrain
   lays it as a road after the main road (`shape::access_routes`): its centre line from the
   road to its far end, graded under the road's slope rules (`profile::grade`: exactly the
@@ -162,7 +163,7 @@ v8 (the terrain leftovers of v6 and v7):
   row that climbs (a stepped bridge, `palette.floor`'s stairs facing the stack); where even a
   stair per row isn't enough, up to 4 steps are cut into the stack's rim (short of anything
   standing on top), the rock either side as their walls. A taller stack stands further out
-  (`shape::stack_gap`: its height less 5, at least 8; the route layout reserves it), so its
+  (`shape::stack_gap`: its height less 2, at least 8; the route layout reserves it), so its
   bridge has the rows. The arch under the open span is rampant: each half drops as far below
   the deck as its own end allows. Measured (`terrain_report`, seed 0; road vs land along each
   area): the landforms' shore max 15 → 0 (earthwork 6930 → 423 blocks), its mountain area
@@ -243,7 +244,7 @@ the forms by those names, `terrain::features::Form`).
 | `shore(sea)` | sea | region (its edge is the shoreline curve) | the sea on one side of the road |
 | `ridge(height, toward)` | ridge | curve | a crest along its area's side, beyond the lanes |
 | `river(width, depth)` | channel | curve | a river across the road, under a bridge |
-| `shallows(depth, size?)` | flats | region (on the road) | tidal flats round the road, `depth` deep (1 by default: wadeable); the road crosses on what it holds |
+| `shallows(depth, size?)` | flats | region (on the road) | tidal flats across the map, `depth` deep (1 by default: wadeable); the road crosses on what it holds |
 
 The route itself is the fourth curve (below). How each is laid out (`src/layout/landform.rs`):
 
@@ -588,6 +589,18 @@ and swamps 0.8, deserts and savannas 2.0. Test: `no_water_freezes_and_no_snow_wh
 (Under these rules the lamplighter's `stony_shore` water (0.2) shouldn't freeze at sea level, so
 the ice seen in the play-test may have had another cause; the margin rules it out either way.)
 
+**Shallows** (`shape::flats`, `flats_out`; user 2026-12-02) span the map like a river: across
+the road they reach the edge of the near terrain on both sides, ending about 3 blocks before
+the band, so the treeline and the cliffs' foot stand on dry ground behind a shore at the
+water's level. Where the edge is the sea they run on 14 blocks into it (they used to reach 16
+blocks from the road, which left a thin gravel strip between Gull's Tooth's flats and the
+sea). Where the sea beside them is deeper already (a `shore`) they are a shelf for about 16
+blocks from the road and then its own floor. Along the road they keep their own length plus
+up to 20 blocks, more or less from place to place: the ends are bays and points, not a cut
+across the map. They stay 4 blocks off anything standing beside them. Test:
+`shallows_reach_the_near_terrain_on_both_sides` (forest, cliffs and sea edges: both sides
+reached, no strip of land, no tree in the water, still water, no way out).
+
 ## Boundaries and scenery
 
 **Where a column is** (`shape::RouteFrame`), for a route that may turn: its nearest route
@@ -602,7 +615,7 @@ belongs to, the sea's shoreline, a ridge's crest, the shallows' ends, the mounta
 The **playable strip** is the road's reach (9 blocks), the area's own room on that side of the
 road (its reach there, at most 32 blocks; opening into bays and narrowing by noise; only the
 road's reach at an underground area's ends; on a connecting road, the area's at its nearer end),
-and 9 blocks around every site. An area whose things are all on one side is narrow on the other,
+and 9 blocks around every site (5 either side of an access road). An area whose things are all on one side is narrow on the other,
 and the land there is scenery.
 
 **Between stretches that come back** (a switchback, a loop): the **ridge** is the line where
@@ -679,7 +692,7 @@ forest and cliff edges, an all-forest map (no barriers), and the lamplighter map
 
 ## Sea stacks
 
-A `pillar` beside the road stands out from its lane across water as wide as its height less 5,
+A `pillar` beside the road stands out from its lane across water as wide as its height less 2,
 at least 8 (`shape::stack_gap`, reserved by the route layout; v8: always 8). Its plan is a
 blob between a circle and a square, broken by noise at two scales into
 bays, buttresses and spurs; its faces drop 1.5 to 11.5 blocks per block (here sheer, there a
@@ -747,6 +760,7 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
   (else the mountain ends two blocks before the area's end in a plain opening).
 - **Shallows** are a block deep (sand, mud and clay showing through; sandbars breaking the
   surface; seagrass); they go on the road and hold the road a block above the sea along what they carry.
+  Their `size` across the road only reserves room: the water goes to the near terrain's edge.
 - **No `<scenery>`** element yet (features placed beyond the strip on purpose); the scenery is
   generated from the edge.
 - There is no override of the route's height and no explicit stairs.

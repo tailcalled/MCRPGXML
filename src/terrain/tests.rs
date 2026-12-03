@@ -348,16 +348,28 @@ fn things_stand_on_the_ground_and_on_landform_tops() {
             "{path} ({thing:?}) at {min:?} stands on {below}"
         );
     }
-    // The plateau's chest is on its top: 12 above the sea.
+    // The plateau's chest is on its top: 9 above the land round it.
     let chest = o
         .leaves
         .iter()
         .find(|(p, _, _)| p.contains("hill") && p.ends_with("chest"))
         .expect("the plateau's chest");
-    // (Its top swells a little toward the middle.)
+    let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("hill")).unwrap();
+    let ground = &o.terrain.shaped().surface;
+    let mut ring: Vec<i32> = (lo.1 - 14..=hi.1 + 14)
+        .flat_map(|z| (lo.0 - 14..=hi.0 + 14).map(move |x| (x, z)))
+        .filter(|&(x, z)| {
+            let out = (lo.0 - x).max(x - hi.0).max(lo.1 - z).max(z - hi.1);
+            (4..=14).contains(&out) && o.terrain.shaped().water.get(x, z) == Some(NO_WATER)
+        })
+        .filter_map(|(x, z)| ground.get(x, z))
+        .collect();
+    ring.sort_unstable();
+    let around = ring[ring.len() / 2];
+    // (It stands on the top's block, and the top swells a little toward the middle.)
     assert!(
-        (SEA_LEVEL + 12 + 1..=SEA_LEVEL + 12 + 3).contains(&chest.2.y),
-        "the hill's chest stands at {}",
+        (around + 9 + 1..=around + 9 + 3).contains(&chest.2.y),
+        "the hill's chest stands at {}, the land round the hill at {around}",
         chest.2.y
     );
     // The road beside the hill stays on the land (terrain v7: v6 ran it at the hill's top).
@@ -405,7 +417,96 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     the_road_keeps_to_the_land_beside_hills(&o);
     skirts_are_kept_clear(&o);
     the_access_road_climbs_to_the_gate(&o);
+    access_roads_wind(&o);
     hills_are_shaped_by_what_stands_on_them(&o);
+}
+
+/// Shallows span the map like a river (user, 2026-12-02): across the road they reach the edge
+/// of the near terrain on both sides, whatever the edge is (a thin strip of land ran beside
+/// Gull's Tooth's causeway); along it they keep their own length. Their water holds still and
+/// keeps off the treeline and off what stands beside them, and nobody gets out over it.
+#[test]
+fn shallows_reach_the_near_terrain_on_both_sides() {
+    for (edge, seed) in [("forest", 1), ("cliffs", 2), ("sea", 3)] {
+        let src = format!(
+            r#"
+component tmap() {{
+    <map title="T" edge="{edge}">
+        <area length={{60}}><chest side="left"/></area>
+        <area length={{90}}>
+            <shallows side="center" size={{5x34}}/>
+            <chest side="right"/>
+        </area>
+        <area length={{30}}><chest side="left"/></area>
+    </map>
+}}
+"#
+        );
+        let o = run(&src, seed).unwrap_or_else(|d| panic!("{d:?}"));
+        let s = o.terrain.shaped();
+        let (_, lo, hi) = o
+            .forms
+            .iter()
+            .find(|f| f.0.ends_with("shallows"))
+            .expect("the shallows");
+        // The stretch of road they are abreast of (the route runs east).
+        let on = |r: &(i32, i32, i32)| (lo.0..=hi.0).contains(&r.0);
+        let a = s.route.iter().position(on).expect("road on them") as f32;
+        let b = s.route.iter().rposition(on).expect("road on them") as f32;
+        assert!(b - a >= 30.0, "{edge}: a stretch of {}", b - a);
+        let inner = (a + 10.0)..=(b - 10.0);
+        let mut reached = [0usize; 2];
+        for i in 0..s.surface.v.len() {
+            let (x, z) = s.surface.xz(i);
+            let k = s.along.v[i];
+            let centre = s.route[(k.round() as usize).min(s.route.len() - 1)];
+            let off = z - centre.1;
+            if s.flats.v[i] {
+                // Along the road they keep their length (and wander a little).
+                assert!(
+                    k >= a - 26.0 && k <= b + 26.0,
+                    "{edge}: flats at ({x}, {z}), far along the road from the shallows"
+                );
+                assert!(
+                    !s.occupied.v[i],
+                    "{edge}: what stands at ({x}, {z}) is in the flats"
+                );
+            }
+            // Inside their stretch, from the road's shoulder out to the near terrain's edge.
+            let e = s.strip.v[i] - s.band_start.v[i];
+            if inner.contains(&k) && off.abs() > 4 && e < -6.0 {
+                assert!(
+                    s.flats.v[i],
+                    "{edge}: ({x}, {z}) is dry land beside the shallows, {off} from the road"
+                );
+                reached[usize::from(off > 0)] += 1;
+            }
+            // By the sea they run on into it.
+            if edge == "sea" && inner.contains(&k) && off.abs() > 4 && e < 12.0 {
+                assert!(
+                    s.flats.v[i] || s.water.v[i] != NO_WATER,
+                    "({x}, {z}): land between the flats and the sea"
+                );
+            }
+            // The treeline stands on dry ground.
+            if edge == "forest" && s.wall.v[i] != NO_WATER {
+                assert!(
+                    s.water.v[i] == NO_WATER,
+                    "a tree in the water at ({x}, {z}): e {e}, flats {}, water {}, ground {}",
+                    s.flats.v[i],
+                    s.water.v[i],
+                    s.surface.v[i]
+                );
+            }
+        }
+        assert!(
+            reached.iter().all(|&n| n > 60),
+            "{edge}: flats on both sides of the road: {reached:?}"
+        );
+        o.terrain.water_is_stable().unwrap();
+        water_is_a_fixed_point(&o);
+        no_way_out(&o);
+    }
 }
 
 /// Near and far terrain meet at the seam (terrain v6): the near land keeps its own gentle
@@ -985,7 +1086,18 @@ fn underground_holds(o: &Out) {
     }
     for &(k_in, k_out) in &caves.stretches_k {
         // Enclosed: from the middle of the road inside, the only ways out are at the mouths.
-        let (mx, mz, _) = s.route[(k_in + k_out) / 2];
+        // (The nearest point to the middle with nothing standing on it: inside what stands
+        // there, the lowest place to stand is up on the mountain.)
+        let mid = (k_in + k_out) / 2;
+        let (mx, mz, _) = (0..=(k_out - k_in))
+            .flat_map(|d| [mid + d, mid.saturating_sub(d)])
+            .filter(|&k| (k_in..=k_out).contains(&k))
+            .map(|k| s.route[k])
+            .find(|&(x, z, _)| {
+                let y = o.terrain.stand_y(x, z);
+                (y..y + 2).all(|y| !walk::solid(&id_at(&o.world, BlockPos::new(x, y, z))))
+            })
+            .expect("a free point on the road inside");
         let exits = walk::cave_exits(&o.terrain, &o.world, (mx, mz));
         assert!(!exits.is_empty(), "the way out through the mouths");
         for &(x, y, z) in &exits {
@@ -1223,11 +1335,68 @@ fn skirts_are_kept_clear(o: &Out) {
     assert!(seen > 0, "no hill");
 }
 
+/// Villages on low and tall hills, on either side of the road and beside a road off the grid:
+/// every access road winds up its hill and stays walkable (user, 2026-12-02: the path up
+/// Emberwick's hill was a straight line).
+#[test]
+fn access_roads_wind_up_their_hills() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/maps/access_probe.rml");
+    let checked = crate::check::check_path(&path);
+    for seed in 0..3 {
+        let o = run_checked(&checked, seed).unwrap_or_else(|d| panic!("{d:?}"));
+        let s = o.terrain.shaped();
+        assert_eq!(s.access.len(), 3, "an access road per hill");
+        access_roads_are_walkable(&o);
+        access_roads_wind(&o);
+        // Each gets to the top of its own hill, and a player can walk it there.
+        for (hill, top) in &s.outlines {
+            let ends = s.access.iter().map(|a| a[a.len() - 1]);
+            let (d, end) = ends
+                .map(|e| {
+                    let d = top
+                        .iter()
+                        .map(|c| (c.0 - e.0).abs().max((c.1 - e.1).abs()))
+                        .min()
+                        .expect("a top");
+                    (d, (e.0, e.1))
+                })
+                .min()
+                .expect("access roads");
+            assert!(d <= 4, "seed {seed}: no access road up to {hill} ({d} off)");
+            assert!(
+                walk::reaches(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), end),
+                "seed {seed}: can't walk up to {hill} at {end:?}"
+            );
+        }
+    }
+}
+
+/// No access road is a straight line: it swings at least 4 blocks off the line between its
+/// ends.
+fn access_roads_wind(o: &Out) {
+    for a in &o.terrain.shaped().access {
+        let (p, q) = (a[0], a[a.len() - 1]);
+        let (dx, dz) = (f64::from(q.0 - p.0), f64::from(q.1 - p.1));
+        let off = a
+            .iter()
+            .map(|c| (dx * f64::from(c.1 - p.1) - dz * f64::from(c.0 - p.0)).abs() / dx.hypot(dz))
+            .fold(0.0, f64::max);
+        assert!(
+            off >= 4.0,
+            "the access road from ({}, {}) to ({}, {}) keeps within {off:.1} of a straight line",
+            p.0,
+            p.1,
+            q.0,
+            q.1
+        );
+    }
+}
+
 /// Terrain v7: a village on a hill beside the road is reached by an access road from the
 /// road to its gate, walkable under the road's slope rules: a step of at most a half block
 /// (a slab) from one cell to the next, at most a block of climb in any 3 cells, from the
 /// road's level where it leaves the road to the gate's.
-fn the_access_road_climbs_to_the_gate(o: &Out) {
+fn access_roads_are_walkable(o: &Out) {
     let s = o.terrain.shaped();
     assert!(!s.access.is_empty(), "no access road");
     for a in &s.access {
@@ -1269,7 +1438,14 @@ fn the_access_road_climbs_to_the_gate(o: &Out) {
             assert_eq!(s.surface.v[i], h / 2, "({x}, {z}) of the access road");
             assert_eq!(s.slab.v[i], h % 2 != 0, "({x}, {z}): slab");
         }
-        // It ends at the gate, level with it.
+    }
+}
+
+/// ...and it ends at the village's gate, level with it.
+fn the_access_road_climbs_to_the_gate(o: &Out) {
+    access_roads_are_walkable(o);
+    let s = o.terrain.shaped();
+    for a in &s.access {
         let last = a[a.len() - 1];
         let (gp, gate) = s
             .sites

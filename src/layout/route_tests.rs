@@ -207,11 +207,11 @@ fn a_route_that_runs_into_itself_is_an_error_with_a_picture() {
     // East with sheds on the right, a short stretch south, then back west with sheds on its
     // right (north): they meet.
     let src = "component m() { <map title=\"t\">\
-        <area length={40}><shed side=\"right\" w={12} d={14}/> <shed side=\"right\" w={12} d={14}/></area>\
+        <area length={30}><shed side=\"right\" w={12} d={14}/> <shed side=\"right\" w={12} d={14}/></area>\
         <turn dir=\"right\"/>\
         <area length={8}/>\
         <turn dir=\"right\"/>\
-        <area length={40}><shed side=\"right\" w={12} d={14}/> <shed side=\"right\" w={12} d={14}/></area>\
+        <area length={30}><shed side=\"right\" w={12} d={14}/> <shed side=\"right\" w={12} d={14}/></area>\
         </map> }";
     with_layout(src, true, |l| {
         let errs: Vec<&Diagnostic> = l.diagnostics.iter().filter(|d| d.is_error()).collect();
@@ -279,7 +279,13 @@ fn a_spawn_is_where_the_players_start_facing_its_front() {
             .expect("the spawn");
         assert_eq!(l.spawn, sp.min);
         // Beside the road on the right (south), facing it (north: yaw 180).
-        assert!(sp.min.z > l.root.road[0].z);
+        let abreast = l
+            .root
+            .road
+            .iter()
+            .find(|p| p.x == sp.min.x)
+            .expect("the road passes the spawn");
+        assert!(sp.min.z > abreast.z);
         assert_eq!(l.spawn_yaw, 180.0);
         assert!(l.spawn_path.is_some());
     });
@@ -328,4 +334,116 @@ fn heading_maths_is_exact_on_the_grid() {
     // A south-running leg maps a local offset exactly (no rounding drift).
     assert_eq!(Heading(90.0).to_world(3.0, 2.0), (-2.0, 3.0));
     assert_eq!(Heading(180.0).to_world(3.0, 2.0), (-3.0, -2.0));
+}
+
+/// The placed things with tag `tag`, in route order (west to east on a road heading east).
+fn by_tag<'a, 't>(l: &'a Layout<'t>, tag: &str) -> Vec<&'a Placed<'t>> {
+    let mut v: Vec<&Placed<'t>> = l
+        .root
+        .walk()
+        .into_iter()
+        .filter(|p| p.inst.tag == tag)
+        .collect();
+    v.sort_by_key(|p| p.min.x);
+    v
+}
+
+#[test]
+fn spare_length_is_spread_as_even_gaps() {
+    // Three sheds in an area far longer than they need: even gaps before, between and after
+    // them (`space-evenly`), not packed at the start. A second area follows, so the first's
+    // road doesn't end the map.
+    let src = "component m() { <map title=\"t\">\
+        <area length={90}><shed side=\"left\"/><shed side=\"left\"/><shed side=\"left\"/></area>\
+        <area length={20}><post side=\"right\"/></area>\
+        </map> }";
+    with_layout(src, false, |l| {
+        let area = l.route_areas()[0];
+        let sheds = by_tag(l, "shed");
+        assert_eq!(sheds.len(), 3);
+        let (x0, x1) = (area.min.x, area.max().x);
+        let mut gaps = vec![sheds[0].min.x - x0];
+        for w in sheds.windows(2) {
+            gaps.push(w[1].min.x - w[0].max().x - 1);
+        }
+        gaps.push(x1 - sheds[2].max().x);
+        let (lo, hi) = (*gaps.iter().min().unwrap(), *gaps.iter().max().unwrap());
+        assert!(hi - lo <= 1, "uneven gaps {gaps:?}");
+        assert!(lo > 10, "the spare length wasn't spread: gaps {gaps:?}");
+    });
+}
+
+#[test]
+fn weighted_things_grow_along_the_road_in_proportion() {
+    // Three hills on one side: weights 1 and 3 share the spare length, the unweighted one
+    // keeps its size (it is the natural size of all three).
+    let src = "component m() { <map title=\"t\">\
+        <area length={120}>\
+        <hill side=\"left\" rise={2} weight={1}><post/></hill>\
+        <hill side=\"left\" rise={2}><post/></hill>\
+        <hill side=\"left\" rise={2} weight={3}><post/></hill>\
+        </area>\
+        <area length={20}/>\
+        </map> }";
+    with_layout(src, false, |l| {
+        let hills = by_tag(l, "hill");
+        assert_eq!(hills.len(), 3);
+        let natural = hills[1].size.w;
+        let (g1, g3) = (hills[0].size.w - natural, hills[2].size.w - natural);
+        assert!(g1 > 0, "the weighted hill didn't grow");
+        assert!((g3 - 3 * g1).abs() <= 2, "growth {g1} and {g3} not 1:3");
+        assert_eq!(hills[0].size.d, hills[1].size.d, "only along the road");
+        // The weighted ones took all the spare length: only the usual gaps are left.
+        let area = l.route_areas()[0];
+        let used: i32 = hills.iter().map(|h| h.size.w).sum::<i32>() + 2 * 2 + 2 * 2;
+        assert_eq!(used, area.size.w, "the area is {} long", area.size.w);
+    });
+}
+
+#[test]
+fn spare_length_is_shared_among_the_legs_of_a_turned_area() {
+    // A long area with a turn: both legs get some of the spare length (the first leg's shed
+    // isn't at its start), and the road stays whole.
+    let src = "component m() { <map title=\"t\">\
+        <area length={140}><shed side=\"left\"/><turn dir=\"right\"/><shed side=\"left\"/></area>\
+        <area length={20}/>\
+        </map> }";
+    with_layout(src, false, |l| {
+        let area = l.route_areas()[0];
+        assert_connected(&area.road);
+        let first = by_tag(l, "shed")
+            .into_iter()
+            .min_by_key(|p| (p.min.x, p.min.z))
+            .expect("a shed");
+        assert!(first.min.x - area.min.x > 10, "the first leg stays packed");
+        let len = area.road.len() as i32;
+        assert!((len - 140).abs() <= 8, "the road is {len} long");
+    });
+}
+
+#[test]
+fn the_last_area_s_road_ends_at_its_last_thing() {
+    // The map ends where its last area's last thing stands: no stretch of empty road after
+    // it, however long the area.
+    let src = "component m() { <map title=\"t\">\
+        <area length={20}><post side=\"right\"/></area>\
+        <area length={100}><shed side=\"left\"/><shed side=\"right\"/><post side=\"left\"/></area>\
+        </map> }";
+    with_layout(src, false, |l| {
+        let end = l.root.road.last().expect("a road").x;
+        let last = l.route_areas()[1];
+        let things: Vec<&Placed<'_>> = last
+            .walk()
+            .into_iter()
+            .filter(|p| p.thing.is_leaf())
+            .collect();
+        let far = things.iter().map(|p| p.max().x).max().expect("things");
+        assert!(
+            (0..=3).contains(&(end - far)),
+            "the road ends at x {end}, the last thing at {far}"
+        );
+        // ...and the spare length went before and between them.
+        let first = things.iter().map(|p| p.min.x).min().unwrap();
+        assert!(first - last.min.x > 10, "packed at the start");
+    });
 }

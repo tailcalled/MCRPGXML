@@ -463,6 +463,9 @@ pub(crate) struct Measurer<'c> {
     pub(super) route_heading: frame::Heading,
     /// The heading an area's road leaves it at (after its own turns), for the map.
     pub(super) exit_heading: Option<frame::Heading>,
+    /// Set by the map while it measures its last area: that area's road ends at its last
+    /// thing (no spare length after it), so the map ends there. The area takes it.
+    pub(super) ends_route: bool,
     /// While laying out a stretch of road that runs other than east: the quarter turn from its
     /// local frame to the world (compass `facing`s are in the world).
     pub(super) frame: Turn,
@@ -540,6 +543,7 @@ impl<'c> Measurer<'c> {
             in_area: false,
             route_heading: frame::Heading::EAST,
             exit_heading: None,
+            ends_route: false,
             frame: Turn::NONE,
             turn_ok: false,
             turn_marks: BTreeMap::new(),
@@ -718,11 +722,15 @@ impl<'c> Measurer<'c> {
                 self.underground |= route::is_underground(self, inst);
                 self.in_area = n == "area";
                 self.turn_ok = !side;
+                // The map's last area (the outermost area in the map's last child).
+                let ends = !side && std::mem::take(&mut self.ends_route);
                 let kids = self.children_items(inst);
                 let item = if side {
                     self.two_pass(inst, kids, |m, kids| route::side_path(m, inst, kids))
                 } else {
-                    self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids, heading))
+                    self.two_pass(inst, kids, |m, kids| {
+                        route::area(m, inst, kids, heading, ends)
+                    })
                 };
                 (self.underground, self.in_area) = (before, before_in);
                 vec![item]
@@ -749,7 +757,7 @@ impl<'c> Measurer<'c> {
                 if layout == "route" {
                     // Its children along a road of its own, as in an area.
                     return vec![self.two_pass(inst, kids, |m, kids| {
-                        route::area(m, inst, kids, frame::Heading::EAST)
+                        route::area(m, inst, kids, frame::Heading::EAST, false)
                     })];
                 }
                 vec![self.two_pass(inst, kids, |m, kids| m.arrange(inst, &layout, kids))]
@@ -1029,9 +1037,22 @@ impl<'c> Measurer<'c> {
     /// reactive `{% if %}`) with one child is that child's wrapper, so the attribute may sit
     /// on the child too: `<witch at="hearth">` as a component's root element.
     pub fn placement(&self, item: &Item<'_>, name: &str) -> Option<String> {
+        self.placement_with(item, |inst| self.attrs.text(inst, name))
+    }
+
+    /// [`Measurer::placement`] for a whole number (`weight`).
+    pub fn placement_int(&self, item: &Item<'_>, name: &str) -> Option<i32> {
+        self.placement_with(item, |inst| self.attrs.int(inst, name))
+    }
+
+    fn placement_with<T>(
+        &self,
+        item: &Item<'_>,
+        get: impl Fn(&Instance) -> Option<T>,
+    ) -> Option<T> {
         let mut it = item;
         for _ in 0..64 {
-            if let Some(t) = self.attrs.text(it.inst, name) {
+            if let Some(t) = get(it.inst) {
                 return Some(t);
             }
             match it.kids.as_slice() {
@@ -1042,7 +1063,7 @@ impl<'c> Measurer<'c> {
             }
         }
         // The `contents` group it came out of sets defaults.
-        item.defaults.iter().find_map(|g| self.attrs.text(g, name))
+        item.defaults.iter().find_map(|g| get(g))
     }
 
     /// The turn an item gets: `auto` (facing the road, or the parent's front), unless
