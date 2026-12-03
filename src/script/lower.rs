@@ -751,12 +751,13 @@ impl<'a> Compiler<'a> {
                 self.binary(*op, va, vb, e.span)
             }
             ExprKind::Is(x, t) => {
-                // A param that may be either (`Item | ref Item`) and is markup here.
+                // A param that may be either (`Item | ref Item`) and is markup here, or that was
+                // given nothing (`ref Prop?`).
                 let by_ref = matches!(t.kind, ast::TypeKind::Ref(_));
                 if by_ref
                     && let Some(NameRef::Param(_, p)) = self.name_ref(lx.file, strip_opt(x))
                     && let Some(a) = self.tree.node(lx.inst).and_then(|i| i.attr(p))
-                    && matches!(a.value, Value::Markup(_))
+                    && matches!(a.value, Value::Markup(_) | Value::None)
                 {
                     return Ok(RVal::Num(Ir::bool(false)));
                 }

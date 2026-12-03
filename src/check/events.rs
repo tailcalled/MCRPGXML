@@ -763,8 +763,11 @@ impl<'a> Checker<'a> {
         }
         let file = self.env.comp(c).file;
         let seen = self.markup_seen(c, false, cache);
+        let built = self.build_seen(c, cache);
+        let in_markup = seen.len();
+        let seen: Vec<Seen<'_>> = seen.into_iter().chain(built).collect();
         let mut items: Vec<(&Branches, Tally)> = Vec::new();
-        for s in &seen {
+        for (k, s) in seen.iter().enumerate() {
             let site = Site {
                 span: s.el.name.span,
                 local_many: s.why.is_some(),
@@ -778,7 +781,9 @@ impl<'a> Checker<'a> {
                     ..
                 }) => {
                     if stack.contains(&d) {
-                        if cycles.insert(d) {
+                        // (A `build` may place its own component under a condition; late
+                        // placement's caps stop one that never ends.)
+                        if k < in_markup && cycles.insert(d) {
                             let name = self.env.comp(d).name.clone();
                             self.error(
                                 Diagnostic::error(
@@ -888,7 +893,8 @@ impl<'a> Checker<'a> {
             let file = self.env.comp(c).file;
             // One report per id (both branches of an `{% if %}` in a loop set it twice).
             let mut reported: BTreeSet<String> = BTreeSet::new();
-            for s in self.markup_seen(c, false, cache) {
+            let seen = self.markup_seen(c, false, cache);
+            for s in seen.into_iter().chain(self.build_seen(c, cache)) {
                 let Seen {
                     el, why: Some(why), ..
                 } = s
@@ -931,17 +937,41 @@ impl<'a> Checker<'a> {
     /// `c` itself is placed more than once): elements of the markup and element values in its
     /// expressions, each with why it may be placed more than once.
     fn markup_seen(&self, c: CompId, many: bool, cache: &mut ParamCounts) -> Vec<Seen<'a>> {
-        let mut out = Vec::new();
         let Some(root) = self.comp_markup(c) else {
-            return out;
+            return Vec::new();
         };
+        let outer = many.then_some(Why::Outer);
+        self.seen_from(c, vec![(Work::Node(root), outer, None, Vec::new())], cache)
+    }
+
+    /// [`Self::markup_seen`] for what `c`'s `build` may place: the element values in it, each
+    /// counted once, wherever the call is (how often a loop in it runs is known only when it
+    /// runs: late placement finds an `#id` placed twice, [`crate::late`]).
+    fn build_seen(&self, c: CompId, cache: &mut ParamCounts) -> Vec<Seen<'a>> {
+        let mut els = Vec::new();
+        for e in self.build_exprs(c) {
+            super::markup::element_values(e, &mut els);
+        }
+        let todo = els
+            .into_iter()
+            .rev()
+            .map(|el| (Work::Elem(el), None, None, Vec::new()))
+            .collect();
+        self.seen_from(c, todo, cache)
+    }
+
+    /// The elements `todo` (a stack: what, why it repeats, the component whose params the
+    /// children of the enclosing element fill, the branches it is in) places.
+    #[allow(clippy::type_complexity)]
+    fn seen_from(
+        &self,
+        c: CompId,
+        mut todo: Vec<(Work<'a>, Option<Why>, Option<CompId>, Branches)>,
+        cache: &mut ParamCounts,
+    ) -> Vec<Seen<'a>> {
+        let mut out = Vec::new();
         let file = self.env.comp(c).file;
         let tab = &self.tables[file.0 as usize];
-        let outer = many.then_some(Why::Outer);
-        // (what, why it repeats, the component whose params the children of the enclosing
-        // element fill, the branches it is in).
-        let mut todo: Vec<(Work<'a>, Option<Why>, Option<CompId>, Branches)> =
-            vec![(Work::Node(root), outer, None, Vec::new())];
         while let Some((w, why, slots, path)) = todo.pop() {
             match w {
                 Work::Elem(el) => {

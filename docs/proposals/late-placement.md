@@ -73,6 +73,13 @@ Choosing your own footprint never happens late; only adding new children does (a
 - **`T.all`** read before the late phase doesn't include late instances; runtime code (compiled after
   the splice) sees them. Accepted and documented, not an error.
 
+**Stage 3 done (2026-12-03):** `place`, positioned builds, rounds, the splice, late buildings,
+hidden cases, the placement check and the probe test: docs/LAYOUT.md "Late placement", LANGUAGE.md
+§8 "Placing from a build", `src/late/`. A positioned build is `fn build(box: Box, ground: Ground)`:
+`box.size` and `ground.height(x, z)` are the whole interface so far. Not done: the measure and
+layout hooks (§3), road styles (§9), the Mirefen (§10). The probe test edits the example's source
+instead of hooking into the phase, so the compiler holds no test code.
+
 ## 5. Rounds, reactivity and the splice
 
 - **Rounds:** late elements may place more; rounds run until one places nothing, with a hard round cap

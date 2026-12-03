@@ -41,6 +41,7 @@ native type Player;     // the player who caused the current event
 native type Camera;     // cutscene camera
 native type Box;        // a component's own build box (fn build(box: Box))
 native type Shell;      // a building's shell, to an attachment (fn build(box: Box, shell: Shell))
+native type Ground;     // the real ground, to a positioned build (fn build(box: Box, ground: Ground))
 native type Mark;       // one of a shell's marks (a window, a wall, the ridge...)
 native type Effect;     // a mob effect instance: effect("speed", level: 1)
 native type Vec;        // an offset in blocks, known when the map is compiled: vec(0.0, 2.0, -1.5)
@@ -81,6 +82,8 @@ enum Corner { front_left, front_right, back_left, back_right }
 // block grid (`nearest`: the closest of north, east, south and west).
 enum TurnDir { left, right }
 enum Snap { left, nearest, right }
+// What `place` does when the spot is taken: leave it out, put it there anyway, or an error.
+enum Blocked { drop, override, error }
 
 // ===================== Placement properties =====================
 // Allowed on every element, read by the parent's layout or by the compiler. `ref`, `id`,
@@ -306,6 +309,16 @@ native fn particles(at: ref Element, id: Particle, count: int = 1, spread: real 
 native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
                  hidden: bool = false) -> Effect;
 native fn spawn_near(at: ref Element, what: Entity);
+// Late placement (docs/LANGUAGE.md §8, "Placing from a build"): in a `build`, asks for `what`
+// (markup: an element, or a param holding one) to be placed once the ground is there. `at` is
+// a spot in the build's own box (whole blocks); height 0 stands on the ground (or a deck) as it
+// is there, any other height is that height of the box. `facing` is the way it faces in the box
+// ("north": the same way as the placer). `size`: the room it gets (a building: its size).
+// `blocked`: what happens when something is there already. Gives the placed element, to pass to
+// later ones; a dropped one is `none` there.
+// (A component may hold records besides; a record alone takes no space and can't be placed.)
+native fn place(what: Prop | Entity | Building | Record, at: Vec, facing: text = "north",
+                size: Size? = none, blocked: Blocked = Blocked.drop) -> ref Element;
 native fn command(line: text);
 native fn assert(cond: bool);
 // A library's own compile-time checks (docs/EXPANSION.md, "Errors from library code"): an
@@ -387,6 +400,12 @@ native fn Shell.marks(name: text) -> [Mark];
 native fn Shell.mark(name: text) -> Mark?;
 native fn Shell.claim(mark: Mark?, from: int, to: int, height: int = 99);
 native fn Box.at(mark: Mark?) -> Box;
+// A positioned build (`fn build(box: Box, ground: Ground)`) runs once the ground is there.
+// Its markup is laid out as if it had no build, and `box` is the room that takes: `box.size`,
+// (0, 0, 0) its middle at the level things stand at there. `ground.height(x, z)`: the level
+// things stand at in that column of the box (on the ground, a deck, or the water), seen from
+// (0, 0, 0).
+native fn Ground.height(x: int, z: int) -> int;
 // A mark: `size.w` along it (a wall's length; 1 for a window or a door), `size.d` across it
 // (a floor edge: the building's depth; a roof's `slope`: the cells in to the ridge, which is
 // `height` higher), `height` up to the eaves above it, `round` for a

@@ -3784,7 +3784,7 @@ fn wall_rails(
 /// floor), plus its `lift`; on stilts, above the highest ground under it. Moves the building
 /// and everything in it. A ground-floor window on a wall whose cut would be deeper than
 /// [`DEEP_CUT`] is left out (it would look into the bank), with what was attached at it.
-pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
+pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground, dug: bool) {
     let shell = p
         .children
         .iter()
@@ -3819,10 +3819,12 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
             _ => hs[hs.len() / 2] + plan.lift,
         };
         if plan.foundation != Foundation::Stilts {
+            // Where nothing is dug, a window looks out only over ground below it.
+            let cut = if dug { DEEP_CUT } else { 1 };
             // The floor slab stands at `level - 1`.
             let depth = |w: &Window| {
                 let (dx, dz) = w.dir.step();
-                (1..=3)
+                (1..=if dug { 3 } else { 1 })
                     .map(|k| {
                         let (wx, wz) = at(w.x + k * dx, w.z + k * dz);
                         ground.natural_y(wx, wz) - (level - 1)
@@ -3833,7 +3835,7 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
             let buried = |pl: &Plan| -> Vec<Window> {
                 pl.windows
                     .iter()
-                    .filter(|w| w.floor == pl.cellars && depth(w) > DEEP_CUT)
+                    .filter(|w| w.floor == pl.cellars && depth(w) > cut)
                     .cloned()
                     .collect()
             };
@@ -3856,7 +3858,7 @@ pub(super) fn settle(p: &mut Placed<'_>, ground: &dyn Ground) {
     // The cases of a reactive `{% if %}` that the initial world doesn't show stand on the
     // ground too (their swap templates draw them there).
     for c in p.children.iter_mut().chain(p.cases.iter_mut().flatten()) {
-        settle(c, ground);
+        settle(c, ground, dug);
     }
 }
 

@@ -210,10 +210,21 @@ impl BuildBox {
     }
 }
 
+/// What a `build` runs in.
+#[derive(Clone, Debug)]
+pub enum RunsIn {
+    /// Its own box, before anything is laid out.
+    Box,
+    /// An attachment: its building's shell, while the building is laid out.
+    Shell(Rc<ShellCx>),
+    /// A positioned build: its laid-out box, on the finished ground.
+    Ground(Rc<super::late::GroundCx>),
+}
+
 /// Runs `build` functions. One per compilation: expansion's expander, kept, with its bags,
 /// property defaults and the markup of every element value ([`super::value::Blueprint`]).
 pub struct Builder<'a> {
-    ex: Expander<'a>,
+    pub(super) ex: Expander<'a>,
 }
 
 impl std::fmt::Debug for Builder<'_> {
@@ -313,21 +324,31 @@ impl<'a> Builder<'a> {
         inst: &Instance,
         initial: &dyn Fn(&Read) -> Option<Value>,
     ) -> (BuildBox, Vec<crate::syntax::diag::Diagnostic>) {
-        self.run_in(inst, initial, None)
+        self.run_in(inst, initial, &RunsIn::Box)
     }
 
-    /// [`Builder::run`] for an attachment, against a building's `shell`: `shell.marks(...)`
-    /// gives its marks, and blocks placed through `box.at(mark)` land at them (everything
-    /// in the building's frame).
+    /// [`Builder::run`] against what the build runs in. An attachment runs against a
+    /// building's shell: `shell.marks(...)` gives its marks, and blocks placed through
+    /// `box.at(mark)` land at them (everything in the building's frame). A positioned build
+    /// runs on the ground. What it asked to place is in [`Builder::take_requests`].
     pub fn run_in(
         &mut self,
         inst: &Instance,
         initial: &dyn Fn(&Read) -> Option<Value>,
-        shell: Option<Rc<ShellCx>>,
+        site: &RunsIn,
     ) -> (BuildBox, Vec<crate::syntax::diag::Diagnostic>) {
         let before = self.ex.diags.len();
-        self.ex.shell = shell;
-        let out = self.ex.run_build(inst, initial);
+        self.ex.requests.clear();
+        self.ex.late_names = Default::default();
+        let ground = match site {
+            RunsIn::Box => None,
+            RunsIn::Shell(s) => {
+                self.ex.shell = Some(s.clone());
+                None
+            }
+            RunsIn::Ground(g) => Some(g.clone()),
+        };
+        let out = self.ex.run_build(inst, initial, ground);
         self.ex.shell = None;
         let diags = self.ex.diags.split_off(before);
         (out, diags)
@@ -375,7 +396,12 @@ impl<'a> Expander<'a> {
         })
     }
 
-    fn run_build(&mut self, inst: &Instance, initial: &dyn Fn(&Read) -> Option<Value>) -> BuildBox {
+    fn run_build(
+        &mut self,
+        inst: &Instance,
+        initial: &dyn Fn(&Read) -> Option<Value>,
+        ground: Option<Rc<super::late::GroundCx>>,
+    ) -> BuildBox {
         let Kind::Component { comp, .. } = &inst.kind else {
             return BuildBox::default();
         };
@@ -421,6 +447,7 @@ impl<'a> Expander<'a> {
                     .filter_map(|a| Some((a.name.clone(), a.span?)))
                     .collect(),
                 at: Some(inst.span),
+                ground,
             }),
             props,
             scopes: vec![Vec::new()],
@@ -434,7 +461,7 @@ impl<'a> Expander<'a> {
         for p in &f.params {
             if let ast::TypeKind::Named(n) = &p.ty.kind {
                 let func = n.text();
-                if func == "Box" || func == "Shell" {
+                if func == "Box" || func == "Shell" || func == "Ground" {
                     run.scopes[0].push((
                         p.name.name.clone(),
                         Value::Native {
@@ -449,7 +476,10 @@ impl<'a> Expander<'a> {
         let tree = self
             .build_tree
             .replace(Rc::new(super::elements::BuildTree::of(inst)));
+        let own = Rc::new(super::late::own_frame(inst, &run.frame));
+        let frames = self.build_frames.replace((run.frame.clone(), own));
         self.block(&mut run, body);
+        self.build_frames = frames;
         self.build_tree = tree;
         self.in_build = was;
         // Stair corners and fence/pane joins the game computes on placement but not on load
@@ -584,6 +614,11 @@ impl<'a> Expander<'a> {
     /// Evaluates `e` to a known value, or reports why it can't be known here (in a function:
     /// gives up quietly, so the call stays runtime).
     fn run_eval(&mut self, run: &mut Run<'a, '_>, e: &'a Expr) -> Option<Value> {
+        if matches!(run.mode, Mode::Build { .. })
+            && let Some(call) = self.as_place(e)
+        {
+            return self.place_stmt(run, call);
+        }
         let locals: Vec<(String, Val<'a>)> = run
             .scopes
             .iter()
@@ -633,6 +668,25 @@ impl<'a> Expander<'a> {
             }
             v => Some(v),
         }
+    }
+
+    /// `place(...)`: each argument evaluated like any value of the build, then the request
+    /// ([`super::late`]).
+    fn place_stmt(&mut self, run: &mut Run<'a, '_>, e: &'a Expr) -> Option<Value> {
+        let ExprKind::Call(_, args) = &e.kind else {
+            return None;
+        };
+        let ck = self.ck;
+        let info = ck.table(e.span.file).calls.get(&e.id)?;
+        let mut vals: [Option<(Value, Span)>; 5] = Default::default();
+        for (a, p) in args.iter().zip(&info.args) {
+            let v = self.run_eval(run, &a.value)?;
+            if let Some(slot) = vals.get_mut(*p) {
+                *slot = Some((v, a.value.span));
+            }
+        }
+        let path = run.frame.path.clone();
+        self.place_call(&path, e, vals)
     }
 
     /// Whether a guarded call statement doesn't run here (`by?.f()` with `by` none).

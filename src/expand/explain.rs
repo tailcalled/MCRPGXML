@@ -178,6 +178,9 @@ pub fn render(root: &Instance, sources: &SourceMap) -> String {
 fn kind_text(n: &Instance) -> String {
     match &n.kind {
         Kind::Component { build: true, .. } => "component (build)".into(),
+        Kind::Component {
+            positioned: true, ..
+        } => "component (build on the ground)".into(),
         Kind::Component { .. } => "component".into(),
         Kind::Native(_) => "native".into(),
         Kind::Vanilla { registry, .. } => format!("vanilla {}", registry.prefix()),
@@ -457,6 +460,9 @@ impl Renderer<'_> {
             Kind::Component { build: true, .. } => {
                 notes.push("component; `fn build` runs in the build stage".into())
             }
+            Kind::Component {
+                positioned: true, ..
+            } => notes.push("component; `fn build` runs on the finished ground".into()),
             Kind::Component { .. } => notes.push("component".into()),
             Kind::Vanilla { registry, .. } => notes.push(format!("vanilla {}", registry.prefix())),
             Kind::Placeholder(_) => {

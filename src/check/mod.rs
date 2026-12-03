@@ -477,6 +477,8 @@ pub(crate) struct Checker<'a> {
     /// Later declarations of an `#id` (an error unless each is in a different branch of an
     /// `{% if %}`/`{% pick %}`; checked with placements, `events.rs`).
     dup_ids: Vec<(String, ElementRef, Span)>,
+    /// Checking an element value written in a `build` (what `place` is given).
+    in_build: bool,
     /// Every element in markup, by reference (filled while resolving markup).
     elements: BTreeMap<ElementRef, &'a ast::Element>,
     /// `on:x={f}` bindings, checked once every `emit` is known.
@@ -522,6 +524,7 @@ impl<'a> Checker<'a> {
             placeholders: BTreeMap::new(),
             ids: BTreeMap::new(),
             dup_ids: Vec::new(),
+            in_build: false,
             elements: BTreeMap::new(),
             pending_handlers: Vec::new(),
             lost_in_loop: BTreeMap::new(),

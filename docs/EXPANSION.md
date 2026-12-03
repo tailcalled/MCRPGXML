@@ -26,7 +26,8 @@ Each `Instance` has:
   instances are levels of their own (the component node, then its root element), so paths show
   which component made what. `explain` accepts a path or its last segments.
 - **`kind`**: `Component` (a user component; its expansion is its child; `build: true` if it
-  has `fn build`, which the build stage will run), `Native` (`map`, `area`, `room`, `group`,
+  has `fn build`, which the build stage will run; `positioned` if its build takes the ground and
+  runs in the late phase), `Native` (`map`, `area`, `room`, `group`,
   `quest`...), `Vanilla` (a block, item or entity id), `Placeholder` (not defined yet:
   attributes kept as written, children expanded in place), `Text`, `Switch`/`Case` (a reactive
   `{% if %}`), `Test`.
@@ -96,6 +97,15 @@ Each `Instance` has:
   - `x is ref T` on an element known only at runtime (`#id`, a ref) in compile-time code is an
     error saying when it is known; in a function, the call runs in the game instead. `T.all`,
     and `x.children` outside a build, stay runtime-only.
+- **Late placement** (`late.rs`; docs/LAYOUT.md, "Late placement"). `place(...)` in a `build`
+  keeps its element as a blueprint and gives `Value::Ref(Target::Placed(path))`, the element that
+  will be at that path; `reactive::Index` finds it once it is there. The templating around the
+  element is decided at the call (it must leave exactly one); the element is expanded in the late
+  phase, with its own draws. An element literal in a `build` captures the build's `let`s, but the
+  component's params and properties as the tree has them: the running build sees `lit` as the look
+  being drawn has it, the element keeps the runtime value. A reference to an element that was left
+  out reads as `none` (and leaves a list), which is an error for a component's param that isn't
+  optional. `place` is a statement, or the value of a `let` or an assignment.
 - **Element-typed params of native elements** (user, 2026-12-01: an attribute and a slot child
   are syntax sugar for each other). An entity's `head`, `mainhand`... and a trade's `cost`,
   `cost2`, `result` given as an attribute (`head={<iron_helmet/>}`, or `head={hat}` with a param,
@@ -323,7 +333,9 @@ statement of the same function reseeds the later ones. A bag's stream is
 4. Compile-time function calls draw when they are called, in their statement order.
 5. After expansion, the **build stage** continues the same bags, with the same expander, kept
    in `Expansion::builder`; then layout's attachments continue them (a dry run or a discarded
-   building attempt puts them back), then `{% pick %}`s in runtime text. Builds run
+   building attempt puts them back), then the late phase (each placer in tree order: its
+   positioned build, then each element it placed: its expansion, its builds, its attachments), then
+   `{% pick %}`s in runtime text. Builds run
    in pre-order of the instance tree (every case of a runtime `{% if %}` included), each in
    statement order. A reactive build's variants (docs/LAYOUT.md, "Reactive footprints") are
    measured from the bags as they were before its initial run and then restored, so they

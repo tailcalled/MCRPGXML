@@ -6,7 +6,8 @@
 #
 # Usage: scripts/play.sh [MAP] [--creative] [--debug]
 #   MAP          root .rml file (default: examples/tiny/map.rml)
-#   --creative   play in creative mode with peaceful difficulty, to fly around and inspect
+#   --creative   play in creative mode, to fly around and inspect (the map's own difficulty: peaceful
+#                would remove its hostile mobs, and mobs leave creative players alone)
 #   --debug      build with the debug book (teleports, events, state; docs/SCRIPT.md "Debug build")
 # Env:   SEED (default 42), JAVA (default: the launcher's bundled Java 25), PORT (default 25565).
 #
@@ -82,7 +83,6 @@ set_prop white-list false
 set_prop enable-rcon false
 if $CREATIVE; then
     set_prop gamemode creative
-    set_prop difficulty peaceful
     set_prop force-gamemode true
 fi
 

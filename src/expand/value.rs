@@ -89,6 +89,9 @@ pub enum Target {
     /// The element with `ref="find"` the author wrote inside another's markup:
     /// `#biscuit.find`.
     Inner { of: Box<Target>, name: String },
+    /// The element a `place(...)` gives back, by its path (docs/EXPANSION.md, "Late
+    /// placement").
+    Placed(String),
 }
 
 impl fmt::Display for Target {
@@ -97,6 +100,7 @@ impl fmt::Display for Target {
             Target::Id(i) => write!(f, "#{i}"),
             Target::Ref { name, .. } => write!(f, "{name}"),
             Target::Inner { of, name } => write!(f, "{of}.{name}"),
+            Target::Placed(p) => write!(f, "{p}"),
         }
     }
 }

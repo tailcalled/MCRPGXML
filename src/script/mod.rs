@@ -472,8 +472,9 @@ impl<'a> Compiler<'a> {
         for (p, b) in &switches.boxes {
             tree.boxes.entry(p.clone()).or_insert(*b);
         }
-        // Component types with `static` members: their first instance stands in for them.
-        let firsts: Vec<(Path, &'a Instance)> = tree
+        // Component types with `static` members: their first instance stands in for them (one
+        // placed late only if there is no other).
+        let mut firsts: Vec<(Path, &'a Instance)> = tree
             .nodes
             .values()
             .filter_map(|n| match &n.kind {
@@ -483,6 +484,7 @@ impl<'a> Compiler<'a> {
                 _ => None,
             })
             .collect();
+        firsts.sort_by_key(|(_, n)| n.path.is_late());
         for (p, n) in firsts {
             tree.statics.entry(p).or_insert(n);
         }
@@ -749,7 +751,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Every record of the record type `c` (a component rooted in `<record>`) in the map, in
-    /// source order; one written once but placed several times (a `{% for %}`) in path order.
+    /// source order; one written once but placed several times (a `{% for %}`) in path order;
+    /// the ones placed late last.
     pub fn records_of(&self, c: CompId) -> Vec<Path> {
         let mut rs: Vec<&Instance> = self
             .tree
@@ -759,7 +762,7 @@ impl<'a> Compiler<'a> {
             .filter(|n| matches!(&n.kind, Kind::Component { comp, .. } if *comp == c))
             .collect();
         // Stable: the nodes come in path order.
-        rs.sort_by_key(|n| (n.span.file.0, n.span.start));
+        rs.sort_by_key(|n| (n.path.is_late(), n.span.file.0, n.span.start));
         rs.into_iter().map(|n| n.path.clone()).collect()
     }
 

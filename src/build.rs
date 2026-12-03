@@ -41,7 +41,8 @@ use std::rc::Rc;
 use crate::check::Checked;
 use crate::expand::Bags;
 use crate::expand::bags::{Draw, DrawFrom};
-use crate::expand::interp::{BoxPos, BuildBox, Builder, Claim, ShellCx};
+use crate::expand::interp::{BoxPos, BuildBox, Builder, Claim, RunsIn, ShellCx};
+use crate::expand::late::Request;
 use crate::expand::value::{Read, Value};
 use crate::expand::{Instance, Kind, Path};
 use crate::reactive::Initial;
@@ -63,7 +64,30 @@ pub struct Builds {
     /// For reactive builds: the box of every combination of their runtime true/false and
     /// enum reads.
     pub variants: BTreeMap<Path, Variants>,
+    /// What each build asked to place (`place(...)`), for the late phase ([`crate::late`]).
+    pub places: BTreeMap<Path, Places>,
+    /// What the late phase put under late elements so they don't hang over a slope or the
+    /// water, by the element's path: world columns filled from the ground up to a block.
+    pub supports: BTreeMap<Path, Vec<Support>>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The `place` calls of one build.
+#[derive(Clone, Debug, Default)]
+pub struct Places {
+    /// In the initial state, in order.
+    pub initial: Vec<Request>,
+    /// For a reactive build: in each of its looks ([`Variants`], by combination).
+    pub looks: Vec<Vec<Request>>,
+}
+
+/// One column under a late element, filled from `bottom` (just above the ground) to just below `top` with `block`
+/// (as it stands in the world).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Support {
+    pub bottom: i32,
+    pub top: BlockPos,
+    pub block: crate::world::BlockState,
 }
 
 /// A reactive build in every state it can be in.
@@ -123,11 +147,11 @@ fn read_value(initial: &Initial, r: &Read, kept: &BTreeSet<Read>) -> Option<Valu
 /// Runs attachments' builds during layout, against their building's shell (its marks),
 /// with the builder the build stage used ([`run`]), drawing on from its bags
 /// ([`AttachmentBuilder`]; [`AttachmentBuilder::into_builder`] hands it on to the script).
-pub fn attachment_builder<'a>(
+pub fn attachment_builder<'a, 'i>(
     checked: &'a Checked,
     builder: Builder<'a>,
-    initial: &'a Initial,
-) -> AttachmentBuilder<'a> {
+    initial: &'i Initial,
+) -> AttachmentBuilder<'a, 'i> {
     AttachmentBuilder {
         builder,
         checked,
@@ -140,15 +164,15 @@ pub fn attachment_builder<'a>(
 /// [`build_job`] against its building's shell. A `dry` run (to collect its claims before the
 /// shell has windows) leaves the bags as they were; layout puts them back (and forgets the
 /// variants) when it throws a building's attempt away.
-pub struct AttachmentBuilder<'a> {
+pub struct AttachmentBuilder<'a, 'i> {
     builder: Builder<'a>,
     checked: &'a Checked,
-    initial: &'a Initial,
+    initial: &'i Initial,
     /// Every reactive attachment's variants (of its kept run), by its path.
     variants: BTreeMap<Path, Variants>,
 }
 
-impl<'a> AttachmentBuilder<'a> {
+impl<'a> AttachmentBuilder<'a, '_> {
     /// The builder, after layout: its bags go on to the script.
     pub fn into_builder(self) -> Builder<'a> {
         self.builder
@@ -167,7 +191,7 @@ pub struct AttachState {
     variants: BTreeMap<Path, Variants>,
 }
 
-impl crate::layout::AttachBuild for AttachmentBuilder<'_> {
+impl crate::layout::AttachBuild for AttachmentBuilder<'_, '_> {
     fn run(&mut self, inst: &Instance, shell: &Rc<ShellCx>, dry: bool) -> BuildJob {
         let before = dry.then(|| self.builder.snapshot());
         let job = build_job(
@@ -175,7 +199,7 @@ impl crate::layout::AttachBuild for AttachmentBuilder<'_> {
             self.checked,
             self.initial,
             inst,
-            Some(shell.clone()),
+            &RunsIn::Shell(shell.clone()),
         );
         match before {
             Some(b) => self.builder.restore(b),
@@ -202,6 +226,31 @@ impl crate::layout::AttachBuild for AttachmentBuilder<'_> {
 }
 
 impl Builds {
+    /// Keeps a build's output, under its instance's path.
+    pub fn add(&mut self, path: &Path, job: BuildJob) {
+        self.diagnostics.extend(job.diags);
+        if let Some(ext) = job.reserved {
+            self.reserved.insert(path.clone(), ext);
+        }
+        if let Some(variants) = job.variants {
+            self.variants.insert(path.clone(), variants);
+        }
+        if !job.places.initial.is_empty() || job.places.looks.iter().any(|l| !l.is_empty()) {
+            self.places.insert(path.clone(), job.places);
+        }
+        self.boxes.insert(path.clone(), job.bx);
+    }
+
+    /// Adds everything in `more` (the builds of a late element).
+    pub fn extend(&mut self, more: Builds) {
+        self.boxes.extend(more.boxes);
+        self.reserved.extend(more.reserved);
+        self.variants.extend(more.variants);
+        self.places.extend(more.places);
+        self.supports.extend(more.supports);
+        self.diagnostics.extend(more.diagnostics);
+    }
+
     pub fn errors(&self) -> usize {
         self.diagnostics.iter().filter(|d| d.is_error()).count()
     }
@@ -249,15 +298,8 @@ pub fn run(
             ..
         } = n.kind
         {
-            let job = build_job(builder, checked, initial, n, None);
-            out.diagnostics.extend(job.diags);
-            if let Some(ext) = job.reserved {
-                out.reserved.insert(n.path.clone(), ext);
-            }
-            if let Some(variants) = job.variants {
-                out.variants.insert(n.path.clone(), variants);
-            }
-            out.boxes.insert(n.path.clone(), job.bx);
+            let job = build_job(builder, checked, initial, n, &RunsIn::Box);
+            out.add(&n.path, job);
         }
         // Reverse, so builds run (and report) in tree order.
         stack.extend(n.children.iter().rev());
@@ -278,6 +320,8 @@ pub struct BuildJob {
     pub reserved: Option<(BoxPos, BoxPos)>,
     /// An attachment's claims on its building's walls (`shell.claim`), the same in every look.
     pub claims: Vec<Claim>,
+    /// What it asked to place.
+    pub places: Places,
     pub diags: Vec<Diagnostic>,
 }
 
@@ -295,26 +339,47 @@ pub fn build_job(
     checked: &Checked,
     initial: &Initial,
     inst: &Instance,
-    shell: Option<Rc<ShellCx>>,
+    site: &RunsIn,
 ) -> BuildJob {
     let kept = match inst.kind {
         Kind::Component { comp, .. } => checked.box_kept_reads(comp, &inst.whens),
         _ => BTreeSet::new(),
     };
-    let lookup = |r: &Read| read_value(initial, r, &kept);
+    // Reads of elements that aren't in the map (yet): a late one has no state before it is
+    // placed.
+    let missing = std::cell::RefCell::new(BTreeSet::new());
+    let lookup = |r: &Read| {
+        if let Read::Field { of, .. } = r
+            && initial.index.target(of).is_none()
+        {
+            missing.borrow_mut().insert((r.to_string(), of.to_string()));
+        }
+        read_value(initial, r, &kept)
+    };
     let reads = variant_reads(checked, inst, initial);
     // Only a reactive build runs again, so only it needs the bags kept and its draws noted.
     let before = (!reads.is_empty()).then(|| builder.snapshot());
     if before.is_some() {
         builder.record_draws();
     }
-    let (mut bx, mut diags) = builder.run_in(inst, &lookup, shell.clone());
+    let (mut bx, mut diags) = builder.run_in(inst, &lookup, site);
+    for (read, of) in missing.into_inner() {
+        for d in diags
+            .iter_mut()
+            .filter(|d| d.is_error() && d.message.contains(&read))
+        {
+            d.notes.push(format!(
+                "`{of}` isn't in the map when this build runs: what a `build` places (`place`) comes later, on the finished ground; read it in runtime code (a handler, a `when` block)"
+            ));
+        }
+    }
     let first_errors = diags.iter().any(Diagnostic::is_error);
     let mut job = BuildJob::default();
+    job.places.initial = builder.take_requests();
     if let Some(before) = before {
         let drawn = builder.take_draws();
         let after = builder.snapshot();
-        let (ext, variants) = run_variants(
+        let (ext, variants, looks) = run_variants(
             builder,
             checked,
             initial,
@@ -324,11 +389,12 @@ pub fn build_job(
             &bx,
             (&before, &drawn),
             !first_errors,
-            shell.as_ref(),
+            site,
             &mut diags,
         );
         builder.restore(after);
-        if shell.is_some() && variants.boxes.iter().any(|v| v.claims != bx.claims) {
+        if matches!(site, RunsIn::Shell(_)) && variants.boxes.iter().any(|v| v.claims != bx.claims)
+        {
             diags.push(
                 Diagnostic::error(
                     inst.span,
@@ -342,6 +408,7 @@ pub fn build_job(
         }
         job.reserved = ext;
         job.variants = Some(variants);
+        job.places.looks = looks;
     }
     job.claims = std::mem::take(&mut bx.claims);
     job.bx = bx;
@@ -402,9 +469,9 @@ fn run_variants(
     first: &BuildBox,
     (before, drawn): (&Bags, &[Draw]),
     check_draws: bool,
-    shell: Option<&Rc<ShellCx>>,
+    site: &RunsIn,
     diags: &mut Vec<Diagnostic>,
-) -> (Option<(BoxPos, BoxPos)>, Variants) {
+) -> (Option<(BoxPos, BoxPos)>, Variants, Vec<Vec<Request>>) {
     // Take reads in order while the combinations fit; the rest keep their initial value.
     let mut size = 1;
     let mut kept = 0;
@@ -444,6 +511,7 @@ fn run_variants(
     let mut ext = first.bounds();
     let mut errors: Vec<Diagnostic> = Vec::new();
     let mut diverged = !check_draws;
+    let mut looks = Vec::new();
     for combo in 0..size {
         let vals = variants.combination(combo);
         let set = |r: &Read| {
@@ -456,8 +524,9 @@ fn run_variants(
         };
         builder.restore(before.clone());
         builder.record_draws();
-        let (bx, ds) = builder.run_in(inst, &set, shell.cloned());
+        let (bx, ds) = builder.run_in(inst, &set, site);
         let mine = builder.take_draws();
+        looks.push(builder.take_requests());
         for d in ds.into_iter().filter(Diagnostic::is_error) {
             let seen = diags
                 .iter()
@@ -484,7 +553,7 @@ fn run_variants(
         variants.boxes.push(bx);
     }
     diags.extend(errors);
-    (ext.filter(|e| Some(*e) != first.bounds()), variants)
+    (ext.filter(|e| Some(*e) != first.bounds()), variants, looks)
 }
 /// The draw check (module docs): the first random operator that draws differently in
 /// combination `combo` (`mine`) than in the initial run (`initial`), as an error there.

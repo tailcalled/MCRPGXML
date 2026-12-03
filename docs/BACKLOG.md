@@ -4,6 +4,14 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **`on:use` swallows the block's own use** (user play-test, 2026-12-03; also in the Lamplighter): the click box
+  covers the block, so a lever never flips, a bell neither swings nor sounds, a trapdoor stays shut. Design with
+  the user: blocks that have a state of their own (lever, trapdoor, door, button, bell).
+- **`on:done` on a `<quest>` fires only when the quest is completed** (decided, user 2026-12-03), not for each step;
+  perhaps `on:progress` for the steps. Today a step's `done` bubbles out through the quest.
+- **Functions that wait must say what overlapping calls do** (user proposal, 2026-12-03, from conversations that two
+  players can start at once; also in the Lamplighter): running side by side becomes a fourth marked policy beside
+  `exclusive`, `queued` and `restarting`, and an unmarked function may not wait.
 - **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
   puts an element back as it was. State declared inside goes back to its initial value through ordinary
   assignments, so what depends on it follows; doors, levers, runtime `box` writes and mobs are put back;
@@ -86,6 +94,17 @@ it came from. Remove items when they're done (the commit message says so).
   defines (a loot table per name) or a vanilla table id.
 
 ## Coverage gallery (decided, user 2026-12-02)
+- **The gallery as a demo** (user play-test, 2026-12-03). Aspire to keep it up to date and to cover even
+  obscure features; error messages needn't be.
+  - It opens with obscure, unimpressive things. Lead with what impresses.
+  - Many exhibits can't be understood in the game without the code at hand. Each area should name its
+    source file, and each exhibit should say what its point is.
+  - One long road: it should branch into parts to choose between (a hub; needs the road-graph item).
+  - Levers that show reactivity should flip back too.
+  - The gongs (`events`) give no sign that they rang; `properties in scripts` shows nothing of what was read.
+  - The quest: things picked up on the way complete steps at once; "Tell the keeper" is a lever; nothing in
+    the game calls `give_up`.
+  - Fixed: hostile mobs were missing because `play.sh --creative` set peaceful difficulty.
 - **The gallery exists** (2026-12-03): `examples/gallery/` (and `tests/maps/gallery_south.rml`), one
   area per feature, each with its `// Smoke:` lines (docs/SCRIPT.md, "Testing"). It grows in the same
   commit as each feature. Separate from the planned playable showcase map.
@@ -124,8 +143,10 @@ it came from. Remove items when they're done (the commit message says so).
   (CHECKER.md, "`share`"). Markup only answers `x is T` (docs/proposals/blueprints-and-refs.md).
 - The placement graph (2026-12-01) follows element values in markup and param multiplicity, but
   not an element value passed into a compile-time function (`post={wrap(<lamppost id="x"/>)}`:
-  counted as placed once) nor what `build` scripts place; both wait for late placement
-  (docs/proposals/late-placement-audit.md).
+  counted as placed once). What a `build` places counts once wherever the call is; the late phase
+  finds an `#id` or `<spawn/>` placed twice.
+- `place` in an attachment (`fn build(box: Box, shell: Shell)`) is an error: its blocks belong to the
+  shell, and no node of the layout is its own to hang late elements under.
 
 ## Structures
 - From structures v5: the climb side of a spiral is open to the room below (a drop of up to a
@@ -309,6 +330,11 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
+- **Gallery play-test** (user, 2026-12-03), causes not looked into yet:
+  - `<mountain>` doesn't look like a mountain (perhaps only its low height).
+  - A sea stack's stairs run on far past the stack; the user's guess is that its height, the slope and its place
+    are overconstrained.
+  - The underground area begins with a sheer, artificially flat cliff instead of the Lamplighter's transition.
 - **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
   each area's for its half). Three kinds of customization, each with its own mechanism:
   1. **material and shape: inherited properties** (style-bundled): width, a border block, the

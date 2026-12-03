@@ -2401,6 +2401,20 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
   load; that a real player's hit makes `player` the attacker needs a client.
 
   ```sh
+  # Late placement (tests/maps/place_probe.rml): what `build`s placed on the finished ground works
+  # like anything else. The last lamp of the row lights, and the light runs back along the row
+  # through the neighbours each was given; the keeper, placed while the yard is open, answers
+  # and goes when it closes.
+  scripts/smoke-test.sh --map tests/maps/place_probe.rml --use \
+      --call place_probe:place_probe/map/area/hill/yard/late-/while_open/if/case1/group/keeper/greet \
+      --call place_probe:place_probe/map/area/hill/row/late-/lamppost-6/light \
+      --run 'execute store result score #keepers place_probe.var if entity @e[type=minecraft:villager,name="Keeper"]' \
+      --call place_probe:place_probe/map/area/hill/yard/toggle \
+      --expect 'if score #keepers place_probe.var matches 1' \
+      --expect 'if score #place_probe/map/area/hill/yard/late=/while_open/if/case1/group/keeper.met place_probe.state matches 1' \
+      --expect 'if block {swap:row/late=/lamppost#6/lamp_head} {swap:row/late=/lamppost#6/lamp_head:1}' \
+      --expect 'if block {swap:row/late=/lamppost#2/lamp_head} {swap:row/late=/lamppost#2/lamp_head:1}' \
+      --expect 'unless entity @e[type=minecraft:villager,name="Keeper"]'
   # Entities: events, methods, boss bars, spawners, spawn_near, drops (tests/maps/entity_probe.rml).
   scripts/smoke-test.sh --map tests/maps/entity_probe.rml --use \
       --call entity_probe:entity_probe/begin --call entity_probe:entity_probe/map/yard.enter \

@@ -230,7 +230,7 @@ impl<'a> Expander<'a> {
     }
 
     /// The one element markup is, as written: `None` unless it is exactly one element.
-    fn written_element(&self, ts: &[Rc<Thunk<'a>>]) -> Option<&'a ast::Element> {
+    pub(super) fn written_element(&self, ts: &[Rc<Thunk<'a>>]) -> Option<&'a ast::Element> {
         let mut pieces = ts.iter().flat_map(|t| t.pieces.iter());
         let one = pieces.next()?;
         if pieces.next().is_some() {
