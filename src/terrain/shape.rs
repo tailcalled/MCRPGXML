@@ -658,6 +658,33 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     }
 
     // --- Landforms, blended in locally.
+    // Shallows keep clear of what stands beside them (anything not on shallows).
+    let shallows: Vec<&Landform> = sk
+        .landforms
+        .iter()
+        .filter(|l| l.form == Form::Flats)
+        .collect();
+    let mut standing = base.like(false);
+    if !shallows.is_empty() {
+        for s in sites.iter().filter(|s| {
+            s.room.is_none() && !shallows.iter().any(|l| s.path.0.starts_with(&l.path.0))
+        }) {
+            for z in s.min.1..=s.max.1 {
+                for x in s.min.0..=s.max.0 {
+                    standing.set(x, z, true);
+                }
+            }
+        }
+    }
+    let dry = grid::distance(&standing);
+    let flats_frame = FlatsAt {
+        dr: &dr,
+        rf: &rf,
+        strip: &strip,
+        band_start: &band_start,
+        edges: &edges,
+        dry: &dry,
+    };
     let mut plan = base.like(NO_WATER); // the water level each column is meant to have
     let mut plan_kind = base.like(WaterKind::None);
     let mut tops = base.like(0.0f32); // how much a column is a landform's top (less detail)
@@ -745,8 +772,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                 &mut plan_kind,
                 &mut tops,
                 lf,
-                &dr,
-                &rf,
+                &flats_frame,
                 &base,
             ),
             Form::Sea | Form::Channel => {}
@@ -1059,12 +1085,14 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     // causeway's stones (what stands there builds them down to the bed).
     let mut flats_at = base.like(false);
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Flats) {
-        for_near(&base, lf, 26, |i, x, z| {
-            if road.v[i] == 1 || flats_out(lf, &dr, &rf, i, x, z) > 0.0 {
+        for_near(&base, lf, FLATS_SPAN, |i, x, z| {
+            if road.v[i] == 1 || flats_out(lf, &flats_frame, i, x, z) > 0.0 {
                 return;
             }
-            flats_at.v[i] = true;
-            hi.v[i] = hi.v[i].min(flats_bed(lf, x, z).round() as i32);
+            // (Where the sea beside them is deeper already, its own floor.)
+            let bed = flats_bed(lf, x, z).round() as i32;
+            flats_at.v[i] |= hi.v[i] >= bed;
+            hi.v[i] = hi.v[i].min(bed);
             plan.v[i] = plan.v[i].max(SEA_LEVEL);
             plan_kind.v[i] = WaterKind::Sea;
         });
@@ -2256,47 +2284,95 @@ fn basin(
 /// both sides sinks to `depth` under the sea's surface, with sandbars breaking it here and
 /// there, and the sea is planned over it; the road (laid later, a block above the water)
 /// runs across on its own embankment, its shoulders falling away into the water. The flats
-/// round off past the stretch's ends and fade out into the land away from the road.
-#[allow(clippy::too_many_arguments)]
+/// round off past the stretch's ends and fade out into the land at the edge of the playable
+/// strip, or round what stands beside them.
 fn flats(
     h: &mut Grid<f32>,
     plan: &mut Grid<i32>,
     plan_kind: &mut Grid<WaterKind>,
     tops: &mut Grid<f32>,
     lf: &Landform,
-    dr: &Grid<f32>,
-    rf: &RouteFrame,
+    at: &FlatsAt<'_>,
     base: &Grid<f32>,
 ) {
-    for_near(base, lf, FLATS_REACH as i32 + 8, |i, x, z| {
-        let out = flats_out(lf, dr, rf, i, x, z);
+    for_near(base, lf, FLATS_SPAN, |i, x, z| {
+        let out = flats_out(lf, at, i, x, z);
         if out > 8.0 {
             return;
         }
         let f = 1.0 - smoothstep(0.0, 8.0, out);
-        h.v[i] = lerp(h.v[i], flats_bed(lf, x, z), f);
+        let bed = flats_bed(lf, x, z);
+        // Round the road they are a shelf over the deeper sea; further out they only cut land
+        // down to them, never raise a sea floor that is deeper already (a straight-edged
+        // bank under the water).
+        let shelf = if h.v[i] < bed {
+            1.0 - smoothstep(FLATS_REACH - 4.0, FLATS_REACH + 8.0, at.dr.v[i])
+        } else {
+            1.0
+        };
+        let was = h.v[i];
+        h.v[i] = lerp(was, bed, f * shelf);
+        if out > 0.0 {
+            // Their shore: land eases down to the water's level, not under it.
+            h.v[i] = h.v[i].max(was.min(SEA_LEVEL as f32 + 0.5));
+        }
         tops.v[i] = tops.v[i].max(f);
-        if out <= 0.0 && dr.v[i] > ROAD_HALF + 2.0 {
+        if out <= 0.0 && at.dr.v[i] > ROAD_HALF + 2.0 {
             plan.v[i] = plan.v[i].max(SEA_LEVEL);
             plan_kind.v[i] = WaterKind::Sea;
         }
     });
 }
 
-/// How far the flats reach from the road.
+/// How far from the road the flats are a shelf over deeper water (a sea beside them).
 const FLATS_REACH: f32 = 16.0;
+/// The water ends this far short of where the band (the treeline, the cliffs' foot, the
+/// sea's edge) begins, so the band stands on dry ground.
+const FLATS_SHORE: f32 = 3.0;
+/// How far past the band's start the flats run where the edge is the sea (into its water).
+const FLATS_SEA: f32 = 14.0;
+/// Free ground the flats leave round what stands beside them (not on them).
+const FLATS_DRY: f32 = 4.0;
+/// How far from its footprint a shallows' columns are looked at: the widest playable strip,
+/// the band's start and the fade beyond.
+const FLATS_SPAN: i32 = 80;
 
-/// How far a column is outside a shallows' flats (negative inside): out from the road, and
-/// past the stretch's ends, where they round off; the outline wobbles.
-fn flats_out(lf: &Landform, dr: &Grid<f32>, rf: &RouteFrame, i: usize, x: i32, z: i32) -> f32 {
+/// What the flats' outline is measured against: the road, the edge of the playable land, and
+/// what stands beside them.
+struct FlatsAt<'a> {
+    dr: &'a Grid<f32>,
+    rf: &'a RouteFrame,
+    strip: &'a Grid<f32>,
+    band_start: &'a Grid<f32>,
+    edges: &'a Grid<[f32; 3]>,
+    /// Distance from the nearest site that isn't on shallows.
+    dry: &'a Grid<f32>,
+}
+
+/// How far a column is outside a shallows' flats (negative inside). Across the road they
+/// reach out to the near terrain on both sides, like a river: to the edge of the playable
+/// land, a little short of the band. Along it they keep to their own stretch, rounding off
+/// past its ends. They keep clear of what stands beside them, and the outline wobbles.
+fn flats_out(lf: &Landform, at: &FlatsAt<'_>, i: usize, x: i32, z: i32) -> f32 {
     // Past its stretch of road (along the route).
-    let k = rf.along.v[i];
+    let k = at.rf.along.v[i];
     let (a, b) = (lf.along.0 as f32, lf.along.1 as f32);
     let past = (a - k).max(k - b).max(0.0).round();
     let wob = wobble(lf, x, z, 4.0);
-    let across = dr.v[i] - (FLATS_REACH + wob - 0.6 * past);
-    let along = past - 6.0 - wob;
-    across.max(along)
+    // Where the edge is the sea they run on into it instead (no strip of land between).
+    let sea = at.edges.v[i][Edge::Sea.index()];
+    let edge = at.strip.v[i] - at.band_start.v[i] + FLATS_SHORE - 0.5 * wob - FLATS_SEA * sea;
+    let across = edge + 0.6 * past;
+    // Further from the road the ends wander: a ragged shore with bays and points, not a cut
+    // straight across the map.
+    let (fx, fz) = (x as f32, z as f32);
+    let n = noise::fbm(noise::sub(lf.key, "bays"), fx, fz, 26.0, 2);
+    // (-2 to 14 blocks past the end, with no plateau at either: it never eats into their own
+    // stretch.)
+    let bays = 6.0 + 8.0 * (3.0 * n / (1.0 + (3.0 * n).abs()));
+    let along = past - 6.0 - wob - bays * smoothstep(4.0, 20.0, at.dr.v[i]);
+    let dry = FLATS_DRY - at.dry.v[i];
+    across.max(along).max(dry)
 }
 
 /// The bed of the flats at a column: `depth` under the sea's surface, with sandbars (a few

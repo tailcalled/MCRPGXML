@@ -348,17 +348,28 @@ fn things_stand_on_the_ground_and_on_landform_tops() {
             "{path} ({thing:?}) at {min:?} stands on {below}"
         );
     }
-    // The plateau's chest is on its top: 12 above the sea.
+    // The plateau's chest is on its top: 9 above the land round it.
     let chest = o
         .leaves
         .iter()
         .find(|(p, _, _)| p.contains("hill") && p.ends_with("chest"))
         .expect("the plateau's chest");
-    // (Its top swells a little toward the middle, and it rises from the land round it, which
-    // may stand a block above the plain.)
+    let (_, lo, hi) = o.forms.iter().find(|f| f.0.ends_with("hill")).unwrap();
+    let ground = &o.terrain.shaped().surface;
+    let mut ring: Vec<i32> = (lo.1 - 14..=hi.1 + 14)
+        .flat_map(|z| (lo.0 - 14..=hi.0 + 14).map(move |x| (x, z)))
+        .filter(|&(x, z)| {
+            let out = (lo.0 - x).max(x - hi.0).max(lo.1 - z).max(z - hi.1);
+            (4..=14).contains(&out) && o.terrain.shaped().water.get(x, z) == Some(NO_WATER)
+        })
+        .filter_map(|(x, z)| ground.get(x, z))
+        .collect();
+    ring.sort_unstable();
+    let around = ring[ring.len() / 2];
+    // (It stands on the top's block, and the top swells a little toward the middle.)
     assert!(
-        (SEA_LEVEL + 12 + 1..=SEA_LEVEL + 12 + 4).contains(&chest.2.y),
-        "the hill's chest stands at {}",
+        (around + 9 + 1..=around + 9 + 3).contains(&chest.2.y),
+        "the hill's chest stands at {}, the land round the hill at {around}",
         chest.2.y
     );
     // The road beside the hill stays on the land (terrain v7: v6 ran it at the hill's top).
@@ -407,6 +418,94 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     skirts_are_kept_clear(&o);
     the_access_road_climbs_to_the_gate(&o);
     hills_are_shaped_by_what_stands_on_them(&o);
+}
+
+/// Shallows span the map like a river (user, 2026-12-02): across the road they reach the edge
+/// of the near terrain on both sides, whatever the edge is (a thin strip of land ran beside
+/// Gull's Tooth's causeway); along it they keep their own length. Their water holds still and
+/// keeps off the treeline and off what stands beside them, and nobody gets out over it.
+#[test]
+fn shallows_reach_the_near_terrain_on_both_sides() {
+    for (edge, seed) in [("forest", 1), ("cliffs", 2), ("sea", 3)] {
+        let src = format!(
+            r#"
+component tmap() {{
+    <map title="T" edge="{edge}">
+        <area length={{60}}><chest side="left"/></area>
+        <area length={{90}}>
+            <shallows side="center" size={{5x34}}/>
+            <chest side="right"/>
+        </area>
+        <area length={{30}}><chest side="left"/></area>
+    </map>
+}}
+"#
+        );
+        let o = run(&src, seed).unwrap_or_else(|d| panic!("{d:?}"));
+        let s = o.terrain.shaped();
+        let (_, lo, hi) = o
+            .forms
+            .iter()
+            .find(|f| f.0.ends_with("shallows"))
+            .expect("the shallows");
+        // The stretch of road they are abreast of (the route runs east).
+        let on = |r: &(i32, i32, i32)| (lo.0..=hi.0).contains(&r.0);
+        let a = s.route.iter().position(on).expect("road on them") as f32;
+        let b = s.route.iter().rposition(on).expect("road on them") as f32;
+        assert!(b - a >= 30.0, "{edge}: a stretch of {}", b - a);
+        let inner = (a + 10.0)..=(b - 10.0);
+        let mut reached = [0usize; 2];
+        for i in 0..s.surface.v.len() {
+            let (x, z) = s.surface.xz(i);
+            let k = s.along.v[i];
+            let centre = s.route[(k.round() as usize).min(s.route.len() - 1)];
+            let off = z - centre.1;
+            if s.flats.v[i] {
+                // Along the road they keep their length (and wander a little).
+                assert!(
+                    k >= a - 26.0 && k <= b + 26.0,
+                    "{edge}: flats at ({x}, {z}), far along the road from the shallows"
+                );
+                assert!(
+                    !s.occupied.v[i],
+                    "{edge}: what stands at ({x}, {z}) is in the flats"
+                );
+            }
+            // Inside their stretch, from the road's shoulder out to the near terrain's edge.
+            let e = s.strip.v[i] - s.band_start.v[i];
+            if inner.contains(&k) && off.abs() > 4 && e < -6.0 {
+                assert!(
+                    s.flats.v[i],
+                    "{edge}: ({x}, {z}) is dry land beside the shallows, {off} from the road"
+                );
+                reached[usize::from(off > 0)] += 1;
+            }
+            // By the sea they run on into it.
+            if edge == "sea" && inner.contains(&k) && off.abs() > 4 && e < 12.0 {
+                assert!(
+                    s.flats.v[i] || s.water.v[i] != NO_WATER,
+                    "({x}, {z}): land between the flats and the sea"
+                );
+            }
+            // The treeline stands on dry ground.
+            if edge == "forest" && s.wall.v[i] != NO_WATER {
+                assert!(
+                    s.water.v[i] == NO_WATER,
+                    "a tree in the water at ({x}, {z}): e {e}, flats {}, water {}, ground {}",
+                    s.flats.v[i],
+                    s.water.v[i],
+                    s.surface.v[i]
+                );
+            }
+        }
+        assert!(
+            reached.iter().all(|&n| n > 60),
+            "{edge}: flats on both sides of the road: {reached:?}"
+        );
+        o.terrain.water_is_stable().unwrap();
+        water_is_a_fixed_point(&o);
+        no_way_out(&o);
+    }
 }
 
 /// Near and far terrain meet at the seam (terrain v6): the near land keeps its own gentle

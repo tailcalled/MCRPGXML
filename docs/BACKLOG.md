@@ -236,10 +236,6 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
-- **Shallows span the map's width, like `<river>`** (decided, user 2026-12-02; found in Gull's
-  Tooth: a thin gravel strip runs beside the causeway because the shallows cover only their own
-  footprint): across the road, shallows reach out to the near terrain on both sides like a river;
-  along it they keep their own length.
 - **Access roads up landforms are unnaturally straight** (user play-test, 2026-12-02: the path up
   Emberwick's hill): on slopes they should wind (follow the contour or bend like the main road).
 - **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,

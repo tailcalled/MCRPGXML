@@ -239,7 +239,7 @@ the forms by those names, `terrain::features::Form`).
 | `shore(sea)` | sea | region (its edge is the shoreline curve) | the sea on one side of the road |
 | `ridge(height, toward)` | ridge | curve | a crest along its area's side, beyond the lanes |
 | `river(width, depth)` | channel | curve | a river across the road, under a bridge |
-| `shallows(depth, size?)` | flats | region (on the road) | tidal flats round the road, `depth` deep (1 by default: wadeable); the road crosses on what it holds |
+| `shallows(depth, size?)` | flats | region (on the road) | tidal flats across the map, `depth` deep (1 by default: wadeable); the road crosses on what it holds |
 
 The route itself is the fourth curve (below). How each is laid out (`src/layout/landform.rs`):
 
@@ -584,6 +584,18 @@ and swamps 0.8, deserts and savannas 2.0. Test: `no_water_freezes_and_no_snow_wh
 (Under these rules the lamplighter's `stony_shore` water (0.2) shouldn't freeze at sea level, so
 the ice seen in the play-test may have had another cause; the margin rules it out either way.)
 
+**Shallows** (`shape::flats`, `flats_out`; user 2026-12-02) span the map like a river: across
+the road they reach the edge of the near terrain on both sides, ending about 3 blocks before
+the band, so the treeline and the cliffs' foot stand on dry ground behind a shore at the
+water's level. Where the edge is the sea they run on 14 blocks into it (they used to reach 16
+blocks from the road, which left a thin gravel strip between Gull's Tooth's flats and the
+sea). Where the sea beside them is deeper already (a `shore`) they are a shelf for about 16
+blocks from the road and then its own floor. Along the road they keep their own length plus
+up to 20 blocks, more or less from place to place: the ends are bays and points, not a cut
+across the map. They stay 4 blocks off anything standing beside them. Test:
+`shallows_reach_the_near_terrain_on_both_sides` (forest, cliffs and sea edges: both sides
+reached, no strip of land, no tree in the water, still water, no way out).
+
 ## Boundaries and scenery
 
 **Where a column is** (`shape::RouteFrame`), for a route that may turn: its nearest route
@@ -743,6 +755,7 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
   (else the mountain ends two blocks before the area's end in a plain opening).
 - **Shallows** are a block deep (sand, mud and clay showing through; sandbars breaking the
   surface; seagrass); they go on the road and hold the road a block above the sea along what they carry.
+  Their `size` across the road only reserves room: the water goes to the near terrain's edge.
 - **No `<scenery>`** element yet (features placed beyond the strip on purpose); the scenery is
   generated from the edge.
 - There is no override of the route's height and no explicit stairs.
