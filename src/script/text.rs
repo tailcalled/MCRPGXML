@@ -400,6 +400,12 @@ fn with_conds(variants: &[Variant], conds: &[String]) -> Vec<Variant> {
 
 /// The holder and objective of a score holding `ir`.
 fn score(e: &mut Emitter<'_>, f: &mut Function, ir: &Ir) -> (String, String) {
+    // The text is shown after every piece is computed: a second call of the same function would
+    // replace this one's result.
+    if let Ir::Call(..) = ir {
+        let t = e.fresh(f, ir);
+        return (t.name, t.obj);
+    }
     match e.eval(f, ir) {
         Opnd::Score(h) => (h.name, h.obj),
         Opnd::Const(c) => {

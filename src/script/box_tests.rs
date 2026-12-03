@@ -432,3 +432,50 @@ fn a_mark_chosen_at_runtime_is_an_error() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn a_build_call_over_too_many_blocks_is_an_error_before_it_makes_them() {
+    let errors = |body: &str| {
+        build_errors(&format!(
+            "component prop() -> Prop {{ fn build(box: Box) {{ {body} }} }}
+            component m() {{ <map title=\"M\"><area><prop/></area></map> }}"
+        ))
+    };
+    // The message counts the whole call: known without placing a block. (The largest call would
+    // be 135 million blocks; these are small enough to survive without the check.)
+    assert_eq!(
+        errors("box.fill(60, 0, -59, -59, 119, 60, \"stone\");"),
+        ["`box.fill` of 1728000 blocks, but a `build` places at most 200000"]
+    );
+    assert_eq!(
+        errors("box.wall(0, 0, 99, 99, -5, 200, \"stone\");"),
+        ["`box.wall` of 2000000 blocks, but a `build` places at most 200000"]
+    );
+    // Calls that are small enough each still count together.
+    assert_eq!(
+        errors(
+            "box.fill(0, 0, 0, 99, 9, 99, \"stone\"); box.fill(0, 10, 0, 99, 20, 99, \"stone\");"
+        ),
+        ["`build` placed more than 200000 blocks"]
+    );
+}
+
+#[test]
+fn a_claim_reaches_no_further_than_the_build_box() {
+    let src = |to: &str| {
+        PORCH.replacen(
+            "let b = box.at(shell.mark(\"door\"));",
+            &format!(
+                "let b = box.at(shell.mark(\"door\")); shell.claim(shell.mark(\"door\"), 0, {to});"
+            ),
+            1,
+        )
+    };
+    build(&src("2"));
+    let e = build_errors(&src("100000"));
+    assert!(
+        e.iter()
+            .all(|e| e == "box coordinate 100000 is outside the build box"),
+        "{e:?}"
+    );
+}

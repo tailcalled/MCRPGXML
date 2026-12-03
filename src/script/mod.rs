@@ -45,6 +45,8 @@ mod events;
 mod frames;
 pub mod held;
 mod ir;
+#[cfg(test)]
+mod local_tests;
 mod locks;
 mod lower;
 pub mod names;
@@ -266,6 +268,9 @@ pub enum Slot {
     Ent(Holder),
     /// A number in a score.
     Var(Holder, Num),
+    /// A number that may be none (`n: int?`): its value, and a bool score that is 1 while it is
+    /// set.
+    OptVar(Holder, Holder, Num),
     /// A player (`p: Player`): the player the call runs as, so the argument must be `player`
     /// (or `player?`, which makes the call conditional).
     Player,
@@ -838,6 +843,19 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// How the runtime holds the number in a local that may be none, by its type: the one
+    /// written (`let x: int? = 5;`), else its value's. `None`: not an optional number.
+    pub fn opt_num(&self, file: FileId, ty: Option<&ast::Type>, value: &ast::Expr) -> Option<Num> {
+        let t = match ty {
+            Some(t) => self.ty(file, t),
+            None => self.ck.table(file).expr_types.get(&value.id)?.clone(),
+        };
+        match t {
+            Ty::Opt(t) => Self::num_of(&t),
+            _ => None,
+        }
+    }
+
     // --- units --------------------------------------------------------------------------------
 
     /// Whether member `m` of component `comp` is `static` (LANGUAGE.md §5).
@@ -912,6 +930,11 @@ impl<'a> Compiler<'a> {
                     _ => Slot::Elem,
                 },
                 (_, Some(num)) => Slot::Var(self.names.var(&path, &p.name.name), num),
+                (Ty::Opt(inner), _) if Self::num_of(inner).is_some() => Slot::OptVar(
+                    self.names.var(&path, &p.name.name),
+                    self.names.var(&path, &format!("{}.set", p.name.name)),
+                    Self::num_of(inner).unwrap_or(Num::Int),
+                ),
                 (Ty::Opt(inner), _) if matches!(**inner, Ty::Elem(_)) => {
                     Slot::AnyEnt(self.names.var(&path, &format!("{}.eid", p.name.name)))
                 }
@@ -951,11 +974,16 @@ impl<'a> Compiler<'a> {
         args.iter()
             .map(|(h, ir)| {
                 let name = unit.params.iter().find_map(|(n, s)| match s {
-                    Slot::Var(p, _) | Slot::Ent(p) | Slot::AnyEnt(p) if p == h => Some(n.as_str()),
+                    Slot::Var(p, _) | Slot::Ent(p) | Slot::AnyEnt(p) | Slot::OptVar(p, ..)
+                        if p == h =>
+                    {
+                        Some(n.clone())
+                    }
+                    Slot::OptVar(_, set, _) if set == h => Some(format!("{n}.set")),
                     _ => None,
                 });
                 match name {
-                    Some(n) => (self.names.arg(&unit.path, n), ir.clone()),
+                    Some(n) => (self.names.arg(&unit.path, &n), ir.clone()),
                     None => (h.clone(), ir.clone()),
                 }
             })

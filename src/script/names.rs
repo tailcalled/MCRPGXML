@@ -120,12 +120,13 @@ impl Names {
         }
     }
 
-    /// A temporary: `#t<n>`, or `#<fn path>.t<n>` when `scope` names a function (temporaries
-    /// that must survive a call made in the middle of an expression).
+    /// A temporary: `#t<n>`, or `#<fn path>.#t<n>` when `scope` names a function (temporaries
+    /// that must survive a call made in the middle of an expression). The second `#` keeps it
+    /// apart from a local called `t0`.
     pub fn temp(&self, scope: Option<&str>, n: usize) -> Holder {
         Holder {
             name: match scope {
-                Some(f) => format!("#{f}.t{n}"),
+                Some(f) => format!("#{f}.#t{n}"),
                 None => format!("#t{n}"),
             },
             obj: self.var_obj.clone(),

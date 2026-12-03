@@ -137,8 +137,8 @@ return run function tiny_hollow:static/quest_journal/open.body2
 tellraw @s ["",{"text":"== Quests ==","color":"gold"}]
 # if !any_started() { player.tell(<text><gray>"No quests yet."</gray></text>); }  (quests.rml:148)
 function tiny_hollow:static/quest_journal/any_started
-execute store success score #static/quest_journal/open.t0 tiny_hollow.var if score #static/quest_journal/any_started.ret tiny_hollow.var matches 1
-execute if score #static/quest_journal/open.t0 tiny_hollow.var matches 0 run return run function tiny_hollow:static/quest_journal/open.if1
+execute store success score #static/quest_journal/open.#t0 tiny_hollow.var if score #static/quest_journal/any_started.ret tiny_hollow.var matches 1
+execute if score #static/quest_journal/open.#t0 tiny_hollow.var matches 0 run return run function tiny_hollow:static/quest_journal/open.if1
 return run function tiny_hollow:static/quest_journal/open.k1
 === data/tiny_hollow/function/static/quest_journal/open.next1.mcfunction
 # for q in quest.all { ...  (quests.rml:152)

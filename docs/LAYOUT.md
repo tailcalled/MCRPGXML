@@ -49,6 +49,7 @@ attributes.
   component's own functions, assigning to params or state, values that can't be known at compile
   time, coordinates outside ±256.
 - Caps: 10 000 iterations per loop, 1 000 000 statements and 200 000 blocks per build.
+  A `box.fill` or `box.wall` over more blocks than that is an error before any is made.
 - Randomness: shuffle bags, like markup (docs/EXPANSION.md, "Randomness"). Each random
   expression in a `build` body has one bag for the whole map, shared by every placed instance
   and loop iteration, so ten lamps of `3~5` come out 3, 4 and 5 in shuffled rounds. Builds run

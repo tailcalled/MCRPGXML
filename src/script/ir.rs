@@ -637,7 +637,14 @@ impl<'n> Emitter<'n> {
     /// Computes arguments, then copies them into the callee's params (each copy under
     /// `guard`, an `execute` condition, when given).
     pub fn set_args(&mut self, f: &mut Function, args: &[(Holder, Ir)], guard: Option<&str>) {
-        let vals: Vec<Opnd> = args.iter().map(|(_, ir)| self.eval(f, ir)).collect();
+        let vals: Vec<Opnd> = args
+            .iter()
+            .enumerate()
+            .map(|(i, (_, ir))| {
+                let call_after = args[i + 1..].iter().any(|(_, later)| later.has_call());
+                self.eval_before(f, ir, call_after)
+            })
+            .collect();
         for ((h, _), v) in args.iter().zip(vals) {
             let line = match v {
                 Opnd::Const(c) => cmd::score_set(&h.name, &h.obj, c),
@@ -655,8 +662,18 @@ impl<'n> Emitter<'n> {
         }
     }
 
+    /// [`Emitter::eval`], kept while another value is computed: when that one makes a call
+    /// (`call_after`), a score the call may write (a function's result, which a second call of
+    /// it replaces, or a state) is copied first.
+    fn eval_before(&mut self, f: &mut Function, a: &Ir, call_after: bool) -> Opnd {
+        match a {
+            Ir::Call(..) | Ir::Score(..) if call_after => Opnd::Score(self.fresh(f, a)),
+            _ => self.eval(f, a),
+        }
+    }
+
     /// A temporary holding `a` (always a fresh one, safe to change).
-    fn fresh(&mut self, f: &mut Function, a: &Ir) -> Holder {
+    pub fn fresh(&mut self, f: &mut Function, a: &Ir) -> Holder {
         let v = self.eval(f, a);
         let t = self.temp();
         match v {
@@ -780,7 +797,7 @@ impl<'n> Emitter<'n> {
                 }
             },
             Ir::Cmp(op, a, b) => {
-                let x = self.eval(f, a);
+                let x = self.eval_before(f, a, b.has_call());
                 let y = self.eval(f, b);
                 self.compare(f, *op, x, y)
             }
