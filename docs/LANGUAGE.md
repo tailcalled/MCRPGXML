@@ -1372,6 +1372,7 @@ docs/SCRIPT.md "Which instance a stack came from"): each instance of an item com
 stack. Before, equal instances were one item and a use changed the first one's state. An item
 without state stays one item for equal params and properties, and nothing is tagged that doesn't
 need it. The identity isn't tied to `use`: any later item event (a likely one is `drop`) uses it.
+An item whose component `emit`s is one of its own too: the event must arrive where that item was written.
 
 2026-12-03, **how long a check on a reactive value holds** (user; **applied**, §3, docs/CHECKER.md "Until a
 side effect"): `if n != none` or `x is ref T` on a component's param holds until anything with a side

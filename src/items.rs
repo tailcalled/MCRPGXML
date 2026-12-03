@@ -177,8 +177,9 @@ pub fn has_handlers(inst: &Instance) -> bool {
 /// hashes the instance's params and the inherited properties its component reads, and those
 /// of the item components it wraps. A value following the state counts as the expression it
 /// is, not as what it is now. Where the item's markup was drawn at random or holds elements
-/// given to it, its look counts too. An instance with `state` of its own (not `static`; or with
-/// a component in its markup that has some) is always an item of its own, by its path.
+/// given to it, its look counts too. An instance with `state` of its own (not `static`), or whose
+/// component emits an event (which goes where it was placed), is always an item of its own, by
+/// its path; so is one with such a component in its markup.
 pub fn instance_id(inst: &Instance) -> Option<String> {
     if !ITEM_EVENTS
         .iter()
@@ -218,11 +219,11 @@ pub fn instance_id(inst: &Instance) -> Option<String> {
             }
         }
     }
-    let has_state = inst
+    let own = inst
         .walk()
         .iter()
-        .any(|n| n.states.iter().any(|s| s.static_at.is_none()));
-    if has_state {
+        .any(|n| n.emits || n.states.iter().any(|s| s.static_at.is_none()));
+    if own {
         key.push_str(&format!("instance {};", inst.path));
     }
     Some(format!("{:016x}", crate::rng::Rng::new(0).fork(&key).key()))

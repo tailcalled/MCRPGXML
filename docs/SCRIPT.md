@@ -1550,6 +1550,10 @@ list, `items::ITEM_EVENTS`, which holds only `use` so far; what only a right-cli
   reads it, reads it through a `let`, or changes it through another function needs its own
   instance's just as much, and which members a handler reaches would be a rule nobody could
   predict.
+- **So is an item that emits** (user, 2026-12-03): if its component has an `emit` anywhere (in the handler, in a
+  function it may call, in any other member: the same reasoning; `Instance::emits`), or such a component is inside
+  it. An event goes out where the instance was written, so of two `<horn on:blown={open_gate}/>` in
+  two rooms each opens its own gate, and they don't stack.
 
 So two `<charm n={1}/>` stack together and run the same handlers; two `<lantern/>`s with a
 `charge` don't stack, and each counts down its own. **An instance is an element as placed**: one
@@ -1560,9 +1564,7 @@ calls are two. Each id has its own advancement (`item/<name>`, then `item/<name>
 order of each id's first instance) matching it, which runs that instance's handlers and puts
 back its stack. `has`, `count`, `holds`, `take` and a trade's cost go by the type and take any.
 
-**Limits.** Two instances that share an id are one item, also to a handler that leaves it: an
-item without state whose handler `emit`s runs the first one's, so the event goes where that one
-was placed (see "Open questions"). A use puts back the first stack of its id: an item with only
+**Limits.** A use puts back the first stack of its id: an item with only
 `static` handlers whose look depends on its params, or one whose look follows the state, is put
 back with the first (initial) look (BACKLOG).
 
@@ -2008,7 +2010,8 @@ on its floor.
   per-instance item use (two charms with different params each running their own handler,
   equal params sharing an id, a static handler one per type, the restore per instance; a
   property the handler reads splitting the id, one it never reads not). `src/script/instance_tests.rs`:
-  which instance a stack came from (equal items with state apart, each use changing its own;
+  which instance a stack came from (equal items with state apart, each use changing its own; equal items
+  that emit apart, each event arriving where its item was written;
   one `give` call one instance; no id without an item event handler or with only `static` ones;
   state of a component inside the item; a wrapped item component; a param following the state; a
   random look; an item given by a given item; a usable or bound item as a trade's cost). More
@@ -2547,7 +2550,3 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
 10. **`spawn_near`'s mobs** belong to no spawner: only a reactive `{% if %}` in the spawned
    element removes them (when the case they were made under stops holding). `x.alive` for an
    element's only entity means "hasn't died", not "is loaded".
-11. **`emit` from an item without state** ("Which instance a stack came from"): two equal
-   `<horn/>`s in two rooms are one item, so whichever is blown, `emit blown;` reaches the room of
-   the first one (`<horn on:blown={open_gate}/>` in each). Should an item whose handler emits be an
-   item of its own per instance too, as one with state is? (Then equal ones no longer stack.)

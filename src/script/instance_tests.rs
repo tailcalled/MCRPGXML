@@ -379,3 +379,41 @@ fn a_trade_takes_any_stack_of_a_usable_item() {
     // The cost is no stack of its own: one detector, for the given one.
     assert_eq!(item_advancements(&c), ["item/lantern"]);
 }
+
+/// An `emit` goes where the item was written, so each is an item of its own (as one with state is),
+/// also when a function the handler calls emits, and for an item component wrapped in another.
+#[test]
+fn an_event_an_item_emits_arrives_where_that_item_was_written() {
+    let c = build(
+        "component horn() -> Item { <emerald name=\"Horn\" on:use={blow}/> fn blow() { call(); } fn call() { emit blown; } }
+         component war_horn() -> Item { <horn/> bubble blown; }
+         component post() {
+             <block:barrel><horn on:blown={hear}/><war_horn on:blown={hear_war}/></block:barrel>
+             pub state heard: int = 0;
+             pub state war: int = 0;
+             fn hear() { heard += 1; }
+             fn hear_war() { war += 1; }
+         }",
+        "fn go() { }",
+        "<post id=\"east\"/><post id=\"west\"/>",
+    );
+    let ids = ids(&c);
+    let id = |i: usize| ids[i].clone().expect("an id");
+    for i in 0..4 {
+        for j in 0..i {
+            assert_ne!(id(i), id(j), "{i} and {j}");
+        }
+    }
+    let mut s = loaded(&c);
+    let heard = |s: &Sim| {
+        ["east.heard", "east.war", "west.heard", "west.war"]
+            .map(|n| s.score(&format!("#m/map/area/{n}"), "m.state").unwrap_or(0))
+    };
+    // The second post's horns, which used to be the first one's.
+    use_stack(&c, &mut s, "horn", &id(2));
+    assert_eq!(heard(&s), [0, 0, 1, 0]);
+    use_stack(&c, &mut s, "war_horn", &id(3));
+    assert_eq!(heard(&s), [0, 0, 1, 1]);
+    use_stack(&c, &mut s, "horn", &id(0));
+    assert_eq!(heard(&s), [1, 0, 1, 1]);
+}

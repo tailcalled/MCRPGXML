@@ -10,9 +10,6 @@ it came from. Remove items when they're done (the commit message says so).
   functions of elements inside that are waiting are cancelled. The boundary is what is declared inside:
   effects elsewhere stay (a quest the boss's death completed). Whether containers are refilled is a
   parameter of the call. It needn't be 100% exact. Also the answer to "everyone died in the boss room".
-- **An item whose handler emits is told apart per instance** (decided, user 2026-12-03), as one with state is:
-  an `emit` must arrive where that item was written (two equal `<horn/>`s in two rooms). `instance_id` in
-  `src/items.rs`; docs/SCRIPT.md open question 11.
 - **Runtime params in `give` and `spawn_near`** (decided, user 2026-12-03): `player.give(<x damage={n}/>)`, where
   `n` is state or a local, is a build error today. It should work, using **the values at the time of the
   call**: calling a function isn't reactive, and what a player holds isn't the map's any more.

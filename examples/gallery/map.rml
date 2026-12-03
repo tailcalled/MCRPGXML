@@ -69,6 +69,7 @@ component gallery() {
         <books/>
         <trades/>
         <items_in_hand/>
+        <calling_items/>
         <keys/>
         <pickups/>
         <changing_containers/>
