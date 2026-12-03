@@ -147,6 +147,8 @@ The main session may commit freely to `master` (user-approved). Subagents may co
 - Commit only when tests pass (and clippy/fmt are clean, once there is code); small, focused commits.
 - Subagents work in their own worktree and commit to its branch; the main session merges into `master`.
 - Never rewrite history (no rebase/amend/force-push) and never merge; merges are the main session's job.
+- The main session pushes `master` to GitHub after each merge (user, 2026-12-03), normally once the tests
+  have passed. An accidental red push is no emergency: fix it with a new commit. Subagents never push.
 - End commit messages with the Co-Authored-By line used in this repo's history.
 
 ### Worktrees (user-approved policy)
