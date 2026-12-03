@@ -287,6 +287,15 @@ impl<'a> Compiler<'a> {
                 }
                 continue;
             }
+            // The same for an item component that another one wraps.
+            let parent = self.tree.parent.get(&n.path);
+            if parent
+                .and_then(|p| self.tree.node(p))
+                .and_then(crate::items::chain)
+                .is_some_and(|c| c[1].path == n.path)
+            {
+                continue;
+            }
             let mut clicks = Vec::new();
             for b in self.entity_events(n) {
                 if b.event == "use" || b.event == "talk" {

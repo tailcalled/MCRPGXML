@@ -1168,7 +1168,10 @@ read-only `javap -c -p` of the 26.3 server classes (`server/versions/26.3/server
 - **`ItemCost`** is `{id, count (positive int, default 1), components}` where `components` is a
   `DataComponentExactPredicate`: the paid stack must have each listed component with exactly that
   value; unlisted components don't matter. So `components:{"minecraft:custom_data":{rml:{item:
-  "x"}}}` accepts any stack carrying our identity tag, renamed or not.
+  "x"}}}` accepts any stack whose `custom_data` is just our identity tag, renamed or not. A stack
+  with more in it (`inst`, `bound`, `src`) doesn't match: a usable item's cost lists its
+  `minecraft:use_cooldown` instead, the same on every stack of the type [SERVER: the offer
+  loads and keeps it; UNVERIFIED in a client: paying].
 - **Offers are generated only when missing**: `AbstractVillager.getOffers` calls `updateTrades`
   (vanilla trades for the profession) only if `offers` is null, i.e. no `Offers` were loaded.
   `Villager.setVillagerData` sets `offers` to null when the profession changes. `ResetProfession`

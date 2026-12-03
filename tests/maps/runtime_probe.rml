@@ -28,6 +28,13 @@ component probe_charm(n: int) {
     fn rub() { rubs += n; }
 }
 
+// A usable item with its own state: each `<probe_wick/>` is an item of its own.
+component probe_wick() {
+    <stick name="Probe Wick" on:use={burn}/>
+    state left: int = 5;
+    fn burn() { left -= 1; }
+}
+
 // A written book with its text.
 component probe_page(n: int, children: text) {
     <written_book title="Probe Journal, p. {n}" author="Probe">
@@ -55,6 +62,8 @@ component runtime_probe() {
                 <probe_badge/>
                 <probe_charm n={1}/>
                 <probe_charm n={2}/>
+                <probe_wick/>
+                <probe_wick/>
                 <written_book title="Styled" author="Probe">
                     <page><text><gold>"A gold "</gold><b>"page"</b>"."</text></page>
                 </written_book>
@@ -62,6 +71,10 @@ component runtime_probe() {
             // A styled name on an entity.
             <villager name={<text><gold>"Styled "</gold><b>"Sam"</b></text>} ai={false} invulnerable/>
             <villager ref="mira" name="Mira" ai={false}/>
+            // Takes any wick, whichever instance it came from.
+            <villager name="Buyer" ai={false} invulnerable>
+                <trade><probe_wick slot="cost"/><emerald slot="result"/></trade>
+            </villager>
             <group on:pickup={picked}>
                 <pickup><emerald count={3}/></pickup>
             </group>

@@ -44,6 +44,8 @@ mod entity_tests;
 mod events;
 mod frames;
 pub mod held;
+#[cfg(test)]
+mod instance_tests;
 mod ir;
 #[cfg(test)]
 mod local_tests;

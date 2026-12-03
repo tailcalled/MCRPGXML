@@ -10,10 +10,9 @@
 //!   hidden `consume_item` advancement `<ns>:item/<name>` matching its identity, whose reward
 //!   (as the player) revokes it, starts the handlers and schedules `<ns>:sys/items/restore`
 //!   for the next tick, which swaps the spent copy `use_remainder` left in the hand for a full
-//!   one. Handlers run per instance: each distinct instance (by its params) of a usable item
-//!   component carries its own id in its stacks' `custom_data` (`use:"<id>"`,
-//!   `crate::items::use_id`) and gets its own advancement, which runs that instance's
-//!   handlers. An item whose `use` handlers are all `static` is one per type (no id).
+//!   one. Handlers run per instance: a stack says which one it came from, if it matters
+//!   (`crate::items::instance_id`), and each id gets its own advancement, which runs that
+//!   instance's handlers. An item whose `use` handlers are all `static` is one per type (no id).
 //! - **Bound items** (`bound={true}`): they can't be dropped and are kept on death. A bound
 //!   stack lying in the world is claimed for its player (`<ns>.pid` on the item entity, kept
 //!   from despawning and from being picked up): a thrown one by `<ns>:sys/bound/drops` (run
@@ -29,22 +28,23 @@ use super::ir::Ir;
 use super::names::Names;
 use super::{Compiler, HandlerInfo};
 use crate::datapack::{Function, ResourceId};
-use crate::expand::{Instance, Kind, Path};
+use crate::expand::{HandlerBinding, Instance, Kind, Path};
 use crate::version::commands as cmd;
 
 /// One usable item (see [`Compiler::usable_items`]).
 struct UsableItem<'t> {
     name: String,
-    use_id: Option<String>,
+    instance: Option<String>,
     inst: &'t Instance,
-    root: &'t Instance,
+    /// Its `use` handlers, each with the element it is on.
+    handlers: Vec<(Path, HandlerBinding)>,
 }
 
 /// How far from where a player died their dropped bound items are looked for (the game
 /// scatters a death's drops a little).
 pub const DEATH_DROP_RADIUS: u32 = 8;
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
     /// `on join`: every handler, on a player's first join (`first` true) and each rejoin.
     /// `poll`: the poll function, run after a join too (a party member more).
     pub fn join_event(&mut self, poll: Option<&ResourceId>) {
@@ -134,44 +134,47 @@ impl Compiler<'_> {
         }
     }
 
-    /// The usable items: every item component instance with a `use` handler on its root
-    /// item, grouped by what its stacks carry (the type, and the instance's [`use_id`] when a
-    /// handler runs per instance), each group with its first instance (path order) and that
-    /// instance's root. Instances with the same params share a group: their stacks are the
-    /// same item.
+    /// The usable items: every item component instance with a `use` handler, grouped by what
+    /// its stacks carry (the type, and the [instance id] when a handler runs per instance),
+    /// each group with its first instance (path order) and its `use` handlers. An instance
+    /// that another item component wraps is that one's stack, and a trade's cost is only
+    /// matched by type: neither makes stacks of its own.
     ///
-    /// [`use_id`]: crate::items::use_id
-    fn usable_items(&self) -> Vec<UsableItem<'_>> {
+    /// [instance id]: crate::items::instance_id
+    fn usable_items(&self) -> Vec<UsableItem<'a>> {
         let mut seen = std::collections::BTreeSet::new();
         let mut out = Vec::new();
-        for n in self.tree.nodes.values() {
+        for n in self.tree.nodes.values().copied() {
             let Kind::Component { name, .. } = &n.kind else {
                 continue;
             };
-            let Some(root) = n
-                .children
-                .iter()
-                .find(|c| c.handlers.iter().any(|h| h.event == "use"))
-            else {
-                continue;
-            };
-            if !matches!(
-                &root.kind,
-                Kind::Vanilla {
-                    registry: crate::syntax::ast::Registry::Item,
-                    ..
-                }
-            ) {
+            let handlers = crate::items::handlers(n, crate::items::USE);
+            if handlers.is_empty() {
                 continue;
             }
-            let use_id =
-                crate::items::uses_per_instance(n).then(|| crate::items::use_id(self.initial, n));
-            if seen.insert((name.clone(), use_id.clone())) {
+            let parent = self
+                .tree
+                .parent
+                .get(&n.path)
+                .and_then(|p| self.tree.node(p));
+            if let Some(p) = parent {
+                let wrapped = crate::items::chain(p).is_some_and(|c| c[1].path == n.path);
+                let cost = p.kind == Kind::Native("trade".into())
+                    && matches!(n.slot.as_deref(), Some("cost" | "cost2"));
+                if wrapped || cost {
+                    continue;
+                }
+            }
+            let instance = crate::items::instance_id(n);
+            if seen.insert((name.clone(), instance.clone())) {
                 out.push(UsableItem {
                     name: name.clone(),
-                    use_id,
+                    instance,
                     inst: n,
-                    root,
+                    handlers: handlers
+                        .into_iter()
+                        .map(|(e, h)| (e.path.clone(), h.clone()))
+                        .collect(),
                 });
             }
         }
@@ -181,11 +184,7 @@ impl Compiler<'_> {
     /// Items used by right-click: an advancement and a function per usable item (per type,
     /// or per distinct instance when a handler runs per instance), and the restore.
     pub fn item_uses(&mut self) {
-        let items: Vec<(String, Option<String>, Instance, Instance)> = self
-            .usable_items()
-            .into_iter()
-            .map(|u| (u.name, u.use_id, u.inst.clone(), u.root.clone()))
-            .collect();
+        let items: Vec<UsableItem<'a>> = self.usable_items();
         if items.is_empty() {
             return;
         }
@@ -199,7 +198,16 @@ impl Compiler<'_> {
         // Per type, how many detectors so far: the first is `item/<name>`, then `-2`, `-3`...
         let mut per_type: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
-        for (name, use_id, inst, root) in &items {
+        for UsableItem {
+            name,
+            instance,
+            inst,
+            handlers,
+        } in &items
+        {
+            let root = crate::items::chain(inst)
+                .and_then(|c| c.last().copied())
+                .unwrap_or(inst);
             let k = per_type.entry(name.clone()).or_insert(0);
             *k += 1;
             let adv = names.id(&if *k == 1 {
@@ -212,19 +220,19 @@ impl Compiler<'_> {
                 "A player used <{name}> (right-click; {}); runs as that player.",
                 self.loc(root.span)
             ));
-            if use_id.is_some() {
+            if instance.is_some() {
                 f.comment(&format!(
-                    "This instance's stacks (and those of every <{name}> with the same params): <{}>.",
+                    "The stacks of this instance, and of every <{name}> that is the same item: <{}>.",
                     inst.path
                 ));
             }
             f.cmd(cmd::advancement_revoke_self(&adv.to_string()));
             f.cmd(cmd::schedule_replace(&restore.to_string(), 1));
-            for b in root.handlers.iter().filter(|h| h.event == "use") {
+            for (elem, b) in handlers {
                 let r = Receiver::Bound {
                     owner: b.owner.clone(),
                     func: b.func.clone(),
-                    firing: root.path.clone(),
+                    firing: elem.clone(),
                     span: b.span,
                 };
                 match self.receiver_call(&r, &[], b.span) {
@@ -234,7 +242,7 @@ impl Compiler<'_> {
                         if let Some(u) = self.units.get(&key) {
                             self.handlers.push(HandlerInfo {
                                 event: "use".into(),
-                                element: root.path.clone(),
+                                element: elem.clone(),
                                 function: u.id.clone(),
                             });
                         }
@@ -252,13 +260,13 @@ impl Compiler<'_> {
             self.advancements.insert(
                 adv.clone(),
                 cmd::advancement_on_consume(
-                    &cmd::item_data_snbt(name, use_id.as_deref(), false),
+                    &cmd::item_data_snbt(name, instance.as_deref(), false),
                     &adv.to_string(),
                 ),
             );
             if let Some(stack) = crate::items::stack(self.initial, inst) {
                 let full = cmd::item_argument(&stack);
-                let spent = cmd::spent_predicate(name, use_id.as_deref());
+                let spent = cmd::spent_predicate(name, instance.as_deref());
                 for slot in ["weapon.mainhand", "weapon.offhand"] {
                     back.cmd(cmd::when(
                         &cmd::slot_holds(slot, &spent),

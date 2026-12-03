@@ -230,7 +230,7 @@ where this file and the design disagree, the design wins and this file lists the
   their values.
 - **Properties a component reads** (`FileTables::prop_reads`): every property its source names
   (bare, `gloom`, or dotted, `palette.wall`) in its markup, members and handlers. A usable
-  item's id hashes their values with its params (SCRIPT.md, "Using items").
+  item's id hashes their values with its params (SCRIPT.md, "Which instance a stack came from").
 - **`when` blocks** (`when value { }`, LANGUAGE.md §9): `value` is checked as a condition (a
   `bool`, or a `bool?` read counting none as false), the block like a handler in which `player`
   may be none. In `when value changes { }` the value is anything kept in a score: an `int`,

@@ -48,9 +48,9 @@ pub struct ItemStack {
     pub usable: bool,
     /// The spent copy a use leaves in the hand (it can't be used; it is swapped back).
     pub spent: bool,
-    /// Which instance of a usable item component this is (its params, hashed), when its
-    /// `use` handler runs per instance; `None` for one whose handlers are all `static`.
-    pub use_id: Option<String>,
+    /// Which instance of its item component this stack came from
+    /// (`crate::items::instance_id`), when one of its item event handlers runs per instance.
+    pub instance: Option<String>,
     /// The element of a reactive container this stack comes from, when that element comes and
     /// goes or changes with the state (docs/SCRIPT.md, "Containers"): its items are found by it
     /// (marked in its `custom_data`). `None` for everything else, so they stack as usual.
@@ -84,7 +84,7 @@ impl ItemStack {
             bound: false,
             usable: false,
             spent: false,
-            use_id: None,
+            instance: None,
             source: None,
         }
     }

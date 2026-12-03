@@ -245,8 +245,8 @@ pub struct FileTables {
     /// link of a chain after one of those. The chain's outermost node gives the optional.
     pub guarded: BTreeSet<NodeId>,
     /// For each component declared in this file, the properties its source reads by name
-    /// (`gloom`, `palette.wall`): in its markup, members and handlers. A usable item's id
-    /// includes their values (docs/SCRIPT.md, "Using items").
+    /// (`gloom`, `palette.wall`): in its markup, members and handlers. The id of an
+    /// item's instance includes their values (docs/SCRIPT.md, "Which instance a stack came from").
     pub prop_reads: BTreeMap<CompId, BTreeSet<PropId>>,
     /// Members (of components declared in this file) that call `box.set`, `box.fill` or
     /// `box.clear` on their build's box ([`Checked::when_writes_box`]).

@@ -236,8 +236,8 @@ fn each_distinct_instance_of_a_usable_item_runs_its_own_handler() {
     // params); one badge for its type (its handler is static).
     let paths: Vec<&str> = advs.iter().map(|a| a.split(' ').next().unwrap()).collect();
     assert_eq!(paths, vec!["item/badge", "item/charm", "item/charm-2"]);
-    assert!(!advs[0].contains("use:"), "{}", advs[0]);
-    assert!(advs[1].contains("use:"), "{}", advs[1]);
+    assert!(!advs[0].contains("inst:"), "{}", advs[0]);
+    assert!(advs[1].contains("inst:"), "{}", advs[1]);
     // The chest's stacks: charms say which instance they are, and the equal ones agree.
     let chest = c
         .world
@@ -248,7 +248,7 @@ fn each_distinct_instance_of_a_usable_item_runs_its_own_handler() {
             _ => None,
         })
         .expect("a chest");
-    let ids: Vec<Option<String>> = chest.iter().map(|(_, s)| s.use_id.clone()).collect();
+    let ids: Vec<Option<String>> = chest.iter().map(|(_, s)| s.instance.clone()).collect();
     assert!(ids[0].is_some() && ids[1].is_some() && ids[0] != ids[1]);
     assert_eq!(ids[0], ids[2]);
     assert_eq!(ids[3], None);
@@ -274,8 +274,8 @@ fn each_distinct_instance_of_a_usable_item_runs_its_own_handler() {
     assert!(
         restore
             .iter()
-            .any(|l| l.contains(&format!("use:\"{id2}\",spent:1b"))
-                && l.contains(&format!("use:\"{id2}\"}}"))),
+            .any(|l| l.contains(&format!("inst:\"{id2}\",spent:1b"))
+                && l.contains(&format!("inst:\"{id2}\"}}"))),
         "{restore:?}"
     );
 }
@@ -348,7 +348,7 @@ component m() {
             crate::world::BlockEntity::Container { items, .. } => Some(
                 items
                     .iter()
-                    .map(|(_, s)| s.use_id.clone())
+                    .map(|(_, s)| s.instance.clone())
                     .collect::<Vec<_>>(),
             ),
             _ => None,

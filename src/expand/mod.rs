@@ -276,8 +276,8 @@ pub struct Instance {
     /// `<instance>/spawn`: their entities are made at runtime.
     pub script_items: Vec<(crate::syntax::ast::NodeId, Instance)>,
     /// For a component instance: the properties its component's source reads by name, with
-    /// their values here (by property name, in declaration order). A usable item's id
-    /// includes them (docs/SCRIPT.md, "Using items").
+    /// their values here (by property name, in declaration order). The id of an
+    /// item's instance includes them (docs/SCRIPT.md, "Which instance a stack came from").
     pub read_props: Vec<(String, Value)>,
 }
 
