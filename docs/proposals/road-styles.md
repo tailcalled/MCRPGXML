@@ -1,6 +1,6 @@
 # Proposal: road styles (2026-12-03)
 
-Status: **under discussion** (user and main session). Replaces §9 and §10 of `late-placement.md`.
+Status: **decided** (user, 2026-12-03); details may still change while it is built. Replaces §9 and §10 of `late-placement.md`.
 Needs late placement stage 3 (`place`, positioned builds). Syntax in examples is a sketch.
 
 ## Three layers
@@ -9,14 +9,16 @@ Most roads should be *configured*, not implemented (user): drawing a road that b
 water and meets other roads is hard, so it is written once.
 
 1. **What the terrain needs to know** (native, `road_bed`): only what shapes the land and the route.
-   - `width`;
+   - `width`: the whole strip to level and keep clear. One number: how much of the strip is paved and how much
+     holds benches is the road's own business (user);
    - how much it winds;
-   - whether it is ground or a deck that crosses water (the land under a deck isn't held dry);
-   - the room it needs beside it for things like benches.
+   - whether it is ground or a deck that crosses water (the land under a deck isn't held dry).
 
    Not its blocks: the border and the paving are drawing (user).
 2. **The core road** (std, `road`): one flexible implementation in RML on top of `road_bed`. It draws the
-   surface, border and deck and places things along the road. Most designs are this component with other
+   surface, border, decks **and bridges** (as wide as it likes: where there is no ground, the strip and the paving
+   differ) and places things along the road. It computes the bed's width from its paved width and the room its
+   things need (each `along` record says how much). Most designs are this component with other
    values. It is powerful, and so somewhat verbose.
 3. **The default road** (std, `simple_road`): what an area gets if nothing is written. It reads inherited
    properties (`road.width`, `road.border`, `road.mix`, one thing to repeat and how often...) and
@@ -44,7 +46,8 @@ record says what happens when there's no room (`blocked`: drop by default).
 ## Width
 
 Part of the first version (user). `ROAD_HALF` is a constant in `layout/route.rs` and `terrain/shape.rs`, used
-in about 30 places in 5 files; it becomes a value per stretch of road.
+in about 30 places in 5 files; it becomes a value per stretch of road: two, the bed (what the terrain levels) and the paving. `road.width`, which
+map authors set, is the paved width.
 - Odd widths first (1, 3, 5, 7): the road has a centre line of blocks. Even widths need a different centre.
 - Where two areas' widths differ, the connecting road changes width over a few blocks.
 - To follow the width: bridges, tunnels, gates, the causeway's bed, slabs on slopes, the self-intersection
@@ -73,8 +76,8 @@ junctions, and only the core road has to handle them: which border stops where, 
 crossroads looks like, how far lampposts keep from it. Custom roads that only configure the core road get this for
 free.
 
-Open: whether one build draws a whole area's network, or is called per stretch and per junction. The first sees
-everything, which spacing across a junction needs; the second is simpler to write. The proposal is the first.
+One build draws the whole network (rather than one call per stretch and per junction): spacing things across a
+junction, and drawing the junction itself, need to see all of it.
 
 ## Decks and the Mirefen
 
