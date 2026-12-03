@@ -460,7 +460,9 @@ fn stretch(item: &mut Item<'_>, dw: i32) -> bool {
     }
     let old = item.size.w;
     item.size.w += dw;
-    let wrapper = matches!(item.kids.as_slice(), [k] if k.dx == 0 && k.item.size.w == old);
+    // (A padded thing on a road off the grid grows with the room it is padded to.)
+    let wrapper = canvas::is_pad(item)
+        || matches!(item.kids.as_slice(), [k] if k.dx == 0 && k.item.size.w == old);
     if !(wrapper && stretch(&mut item.kids[0].item, dw)) {
         for k in &mut item.kids {
             k.dx += dw / 2;
@@ -788,7 +790,7 @@ fn leg<'t>(
         });
     }
     join_side_paths(m, &mut kids, &road_at, (len, width));
-    join_access_roads(&mut kids, &road_at, (len, width));
+    join_access_roads(m, &mut kids, &road_at, (len, width));
     marks::place(
         m,
         inst,
@@ -1077,11 +1079,16 @@ fn join_side_paths<'t>(
     kids.extend(pavings);
 }
 
+/// Cells of an access road from its foot back to about the middle of its last bend.
+const LAST_BEND: usize = 12;
+
 /// Joins the access roads among an area's children (a hill's, from its village's gate down
 /// its front skirt: `landform::items`) to its road: each is taken out of its landform, carried
-/// on from its lower end straight across to the road, and laid in the area as one
+/// on from its lower end to the road, curving back along it (in front of its landform, where
+/// nothing else stands), and laid in the area as one
 /// [`Paving`](crate::structure::paving::Paving) marked `access` (the terrain lays it as a road).
 fn join_access_roads<'t>(
+    m: &Measurer<'_>,
     kids: &mut Vec<Kid<'t>>,
     road_at: &dyn Fn(i32) -> i32,
     (len, width): (i32, i32),
@@ -1133,27 +1140,48 @@ fn join_access_roads<'t>(
         if k.item.thing == Thing::Area {
             continue;
         }
-        take(&mut k.item, (k.dx, k.dz), &mut found, 0);
+        let mut taken = Vec::new();
+        take(&mut k.item, (k.dx, k.dz), &mut taken, 0);
+        let front = (k.dx + 2, k.dx + k.item.size.w - 3);
+        found.extend(taken.into_iter().map(|(c, i)| (c, i, front)));
     }
-    for (mut cells, inst) in found {
-        // From the end nearest the road straight across to it.
+    for (mut cells, inst, front) in found {
+        // From the end nearest the road across to it, turning along it more and more.
         let Some(&(sx, sz)) = cells
             .iter()
             .min_by_key(|&&(x, z)| ((z - road_at(x)).abs(), x, z))
         else {
             continue;
         };
-        let rz = road_at(sx);
-        let dir = (rz - sz).signum();
-        let mut z = sz + dir;
-        for _ in 0..width.max(1) {
-            if (z - rz).abs() < ROAD_HALF || dir == 0 {
+        let dir = (road_at(sx) - sz).signum();
+        let across = (road_at(sx) - sz).abs();
+        let mut r = m.rng.fork_path(inst.path.segments()).fork("access join");
+        // Bending back from the way it came down the slope (its last bend), so it goes on
+        // winding.
+        let (came, _) = cells[cells.len().saturating_sub(LAST_BEND)];
+        let side = match (came - sx).signum() {
+            0 if r.chance(0.5) => 1.0,
+            0 => -1.0,
+            s => f64::from(s),
+        };
+        let swing = side * f64::from(across) * r.range_f64(0.4, 0.8);
+        let mut x = sx;
+        for j in 1..=width.max(1) {
+            let z = sz + dir * j;
+            // (It is at the road where the road is at its x, not where it set out for.)
+            if dir == 0 || (z - road_at(x)) * dir > 0 {
                 break;
             }
-            cells.push((sx, z));
-            z += dir;
+            cells.push((x, z));
+            let t = f64::from(j) / f64::from(across.max(1));
+            let to = (f64::from(sx) + swing * t * t).round() as i32;
+            let to = to.clamp(front.0.min(sx), front.1.max(sx));
+            while x != to && (z - road_at(x)) * dir < 0 {
+                x += (to - x).signum();
+                cells.push((x, z));
+            }
         }
-        cells.push((sx, rz));
+        cells.push((x, road_at(x)));
         cells.retain(|&(x, z)| (0..len).contains(&x) && (0..width).contains(&z));
         cells.sort_unstable();
         cells.dedup();

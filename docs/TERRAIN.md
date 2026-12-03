@@ -102,8 +102,9 @@ v7 (the user's review of v6, the "Terrain v7" items):
   p90 12 → 4 (8530 → 1085).
 - **Access roads.** A village (a cluster) on a hill is reached by an access road from the road
   to its gate: layout runs it from the cluster's entrance down the hill's front skirt
-  (`layout::landform::access_road`, slanting across the slope when going straight down
-  would need more than a block of climb per 3 of road, with a third to spare) and the area
+  (`layout::landform::access_road`, winding across the slope and back, its bends as wide as a
+  block of climb per 3 of road needs, with a third to spare; a straight slant until the user's
+  critique of 2026-12-02; test `access_roads_wind_up_their_hills`) and the area
   joins it to its road (`route::join_access_roads`, a `Paving` marked `access`). The terrain
   lays it as a road after the main road (`shape::access_routes`): its centre line from the
   road to its far end, graded under the road's slope rules (`profile::grade`: exactly the
@@ -610,7 +611,7 @@ belongs to, the sea's shoreline, a ridge's crest, the shallows' ends, the mounta
 The **playable strip** is the road's reach (9 blocks), the area's own room on that side of the
 road (its reach there, at most 32 blocks; opening into bays and narrowing by noise; only the
 road's reach at an underground area's ends; on a connecting road, the area's at its nearer end),
-and 9 blocks around every site. An area whose things are all on one side is narrow on the other,
+and 9 blocks around every site (5 either side of an access road). An area whose things are all on one side is narrow on the other,
 and the land there is scenery.
 
 **Between stretches that come back** (a switchback, a loop): the **ridge** is the line where

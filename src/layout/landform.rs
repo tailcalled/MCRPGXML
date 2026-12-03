@@ -20,6 +20,7 @@
 use super::pack::Occupancy;
 use super::{Item, Kid, Measurer, Size3, Thing, pack, route};
 use crate::expand::Instance;
+use crate::rng::Rng;
 use crate::structure::paving::Paving;
 use crate::terrain::features::{self, Form};
 use crate::world::Turn;
@@ -125,8 +126,10 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
     let (tw, td) = (s.w, s.d);
     let (w, d) = (tw + 2 * skirt, td + 2 * skirt);
     // The access road: from a cluster's entrance on the top down the front skirt.
-    let access =
-        entrance(&kids).map(|gate| access_road(gate, (w, d), skirt, nominal_rise(m, inst, form)));
+    let access = entrance(&kids).map(|gate| {
+        let mut rng = m.rng.fork_path(inst.path.segments()).fork("access");
+        access_road(&mut rng, gate, w, nominal_rise(m, inst, form))
+    });
     // The flank: what stands there on purpose, round the top, clear of the access road.
     let mut occ = Occupancy::new(w, d);
     occ.mark(skirt, skirt, tw, td);
@@ -239,43 +242,87 @@ fn entrance(kids: &[Kid<'_>]) -> Option<(i32, i32)> {
     out
 }
 
-/// The access road's cells, from the gate down to the landform's front edge (z = 0), in
-/// order: a few blocks straight out of the gate, then on down the skirt, slanting across it
-/// where going straight down would be steeper than the road's limit (a block of climb per
-/// [`RUN`] of road, for about the rise and the top's swell).
-fn access_road(gate: (i32, i32), (w, _d): (i32, i32), _skirt: i32, rise: i32) -> Vec<(i32, i32)> {
+/// The access road's cells, from the gate down to the landform's front edge (z = 0), in order
+/// and 4-connected: a few blocks straight out of the gate, then winding down the skirt, across
+/// the slope one way and back the other (bends every ten rows or so, keyed by the landform's
+/// path). The bends are as wide as the climb needs ([`RUN`] blocks of road per block, and a
+/// third more to spare, so the road can follow the slope instead of cutting into it); where
+/// they would double back too sharply for that, the whole road slants across the slope too.
+fn access_road(rng: &mut Rng, gate: (i32, i32), w: i32, rise: i32) -> Vec<(i32, i32)> {
     let (gx, gz) = gate;
-    let straight_out = 3.min(gz);
-    // Climb to the main road: the rise and a little more for the top's swell; the road
-    // passes a few blocks beyond the front edge.
-    // (A third more than the limit needs, so it can follow the slope partly instead of
-    // cutting straight into it.)
-    let need = (RUN + 1) * (rise + 2) + 2;
-    let down = gz - straight_out + 3;
-    // (Steps along a slant count across and along: the terrain grades it cell by cell.)
-    let off = (need - down).max(0);
-    // Slant toward the side with more room.
-    let ex = if gx < w / 2 { gx + off } else { gx - off }.clamp(2, (w - 3).max(2));
-    let mut cells = Vec::new();
-    for z in (gz - straight_out..=gz).rev() {
-        cells.push((gx, z));
-    }
-    let (x0, z0) = (gx, gz - straight_out);
-    let steps = (z0.abs()).max((ex - x0).abs()).max(1);
-    for s in 1..=steps {
-        let x = x0 + ((ex - x0) * s + steps.signum() * steps / 2) / steps;
-        let z = z0 + (0 - z0) * s / steps;
-        let last = *cells.last().expect("one");
-        if last != (x, z) {
-            // 4-connected: a diagonal step fills its corner.
-            if last.0 != x && last.1 != z {
-                cells.push((x, last.1));
+    let out = 3.min(gz);
+    // For the rise and the top's swell.
+    let need = ((RUN + 1) * (rise + 2) + 2) as usize;
+    let rows = gz - out;
+    let bends = match (rows + BEND_ROWS / 2) / BEND_ROWS {
+        // (A short slope still has one each way.)
+        0 | 1 if rows >= BEND_ROWS => 2,
+        n => n,
+    };
+    // Each bend's reach, as a share of the widest (never the same twice), by turns left and
+    // right; the last point, at the foot, is nearer the middle.
+    let first = if rng.chance(0.5) { 1.0 } else { -1.0 };
+    let swings: Vec<f64> = (1..=bends)
+        .map(|i| {
+            let side = if i % 2 == 1 { first } else { -first };
+            let reach = rng.range_f64(0.65, 1.0);
+            side * if i == bends && bends > 1 {
+                0.5 * reach
+            } else {
+                reach
             }
+        })
+        .collect();
+    // Slanting, it drifts toward the side with more room.
+    let drift = if gx < w / 2 { 1.0 } else { -1.0 };
+    let line = |swing: f64, slant: f64| -> Vec<(i32, i32)> {
+        let at = |i: usize| -> f64 {
+            let t = i as f64 / swings.len().max(1) as f64;
+            let bend = if i == 0 { 0.0 } else { swings[i - 1] };
+            (f64::from(gx) + bend * swing + drift * slant * t)
+                .clamp(EDGE_ROOM, (f64::from(w - 1) - EDGE_ROOM).max(EDGE_ROOM))
+        };
+        let mut cells: Vec<(i32, i32)> = (gz - out..=gz).rev().map(|z| (gx, z)).collect();
+        let mut x = gx;
+        for s in 1..=rows {
+            let z = gz - out - s;
+            let t = f64::from(s) * swings.len() as f64 / f64::from(rows);
+            let i = (t as usize).min(swings.len().saturating_sub(1));
+            let f = t - i as f64;
+            let to = if swings.is_empty() {
+                gx
+            } else {
+                let ease = f * f * (3.0 - 2.0 * f);
+                (at(i) + (at(i + 1) - at(i)) * ease).round() as i32
+            };
             cells.push((x, z));
+            while x != to {
+                x += (to - x).signum();
+                cells.push((x, z));
+            }
         }
+        cells
+    };
+    // The widest bends that are still bends (across at most about two blocks per row).
+    let widest = 0.6 * f64::from(BEND_ROWS);
+    let mut best = line(MIN_SWING, 0.0);
+    for k in 1..=64 {
+        if best.len() >= need {
+            break;
+        }
+        let swing = (MIN_SWING + 0.5 * f64::from(k)).min(widest);
+        let slant = (MIN_SWING + 0.5 * f64::from(k) - widest).max(0.0) * 2.0;
+        best = line(swing, slant);
     }
-    cells
+    best
 }
+
+/// Rows of slope per bend of an access road, about.
+const BEND_ROWS: i32 = 10;
+/// The least an access road's bends swing to either side.
+const MIN_SWING: f64 = 6.0;
+/// An access road keeps this far from its landform's sides.
+const EDGE_ROOM: f64 = 3.0;
 
 /// Whether a native element is a landform.
 pub fn form(native: &str) -> Option<Form> {

@@ -68,6 +68,8 @@ const STRONG: f32 = 50.0;
 /// Free room around every site before the edge may start (so the land between a site and
 /// the mountains stays gentle).
 const SITE_ROOM: i32 = 9;
+/// ...and either side of an access road.
+const ACCESS_ROOM: i32 = 5;
 /// How far past the band's start (the seam between near and far terrain) the invisible
 /// barrier stands, per edge (`[cliffs, forest, sea]`): at the seam (nothing reachable lies in
 /// far terrain), a block into the treeline, out in the water.
@@ -413,6 +415,17 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         };
         for z in st.min.1 - pad..=st.max.1 + pad {
             for x in st.min.0 - pad..=st.max.0 + pad {
+                if !near_k(x, z).is_some_and(|k| under_k[k]) {
+                    inside.set(x, z, true);
+                }
+            }
+        }
+    }
+    // ...and the access roads, which wind across their hillsides (the barrier would cross one
+    // that swings out past the hill's own room).
+    for &(cx, cz) in sk.access.iter().flatten() {
+        for z in cz - ACCESS_ROOM..=cz + ACCESS_ROOM {
+            for x in cx - ACCESS_ROOM..=cx + ACCESS_ROOM {
                 if !near_k(x, z).is_some_and(|k| under_k[k]) {
                     inside.set(x, z, true);
                 }

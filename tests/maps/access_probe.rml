@@ -1,0 +1,26 @@
+// Villages on hills of different heights, on both sides of the road and beside a road that
+// runs off the block grid: each is reached by a winding access road (docs/TERRAIN.md).
+// Used by `terrain::tests::access_roads_wind_up_their_hills`.
+
+import "std/places.rml";
+import "std/buildings.rml";
+
+component access_probe() {
+    <map title="Access" edge="cliffs">
+        <area length={30}><chest side="left"/></area>
+        <area>
+            <hill side="left" rise={6}>
+                <village walls="palisade"><cottage/><cottage/></village>
+            </hill>
+            <hill side="right" rise={18}>
+                <village walls="palisade"><cottage/><cottage/><house/></village>
+            </hill>
+        </area>
+        <turn dir="left" angle={30}/>
+        <area>
+            <hill side="right" rise={12}>
+                <village walls="palisade"><cottage/><house/></village>
+            </hill>
+        </area>
+    </map>
+}

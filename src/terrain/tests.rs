@@ -417,6 +417,7 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     the_road_keeps_to_the_land_beside_hills(&o);
     skirts_are_kept_clear(&o);
     the_access_road_climbs_to_the_gate(&o);
+    access_roads_wind(&o);
     hills_are_shaped_by_what_stands_on_them(&o);
 }
 
@@ -1334,11 +1335,68 @@ fn skirts_are_kept_clear(o: &Out) {
     assert!(seen > 0, "no hill");
 }
 
+/// Villages on low and tall hills, on either side of the road and beside a road off the grid:
+/// every access road winds up its hill and stays walkable (user, 2026-12-02: the path up
+/// Emberwick's hill was a straight line).
+#[test]
+fn access_roads_wind_up_their_hills() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/maps/access_probe.rml");
+    let checked = crate::check::check_path(&path);
+    for seed in 0..3 {
+        let o = run_checked(&checked, seed).unwrap_or_else(|d| panic!("{d:?}"));
+        let s = o.terrain.shaped();
+        assert_eq!(s.access.len(), 3, "an access road per hill");
+        access_roads_are_walkable(&o);
+        access_roads_wind(&o);
+        // Each gets to the top of its own hill, and a player can walk it there.
+        for (hill, top) in &s.outlines {
+            let ends = s.access.iter().map(|a| a[a.len() - 1]);
+            let (d, end) = ends
+                .map(|e| {
+                    let d = top
+                        .iter()
+                        .map(|c| (c.0 - e.0).abs().max((c.1 - e.1).abs()))
+                        .min()
+                        .expect("a top");
+                    (d, (e.0, e.1))
+                })
+                .min()
+                .expect("access roads");
+            assert!(d <= 4, "seed {seed}: no access road up to {hill} ({d} off)");
+            assert!(
+                walk::reaches(&o.terrain, &o.world, (o.spawn.x, o.spawn.z), end),
+                "seed {seed}: can't walk up to {hill} at {end:?}"
+            );
+        }
+    }
+}
+
+/// No access road is a straight line: it swings at least 4 blocks off the line between its
+/// ends.
+fn access_roads_wind(o: &Out) {
+    for a in &o.terrain.shaped().access {
+        let (p, q) = (a[0], a[a.len() - 1]);
+        let (dx, dz) = (f64::from(q.0 - p.0), f64::from(q.1 - p.1));
+        let off = a
+            .iter()
+            .map(|c| (dx * f64::from(c.1 - p.1) - dz * f64::from(c.0 - p.0)).abs() / dx.hypot(dz))
+            .fold(0.0, f64::max);
+        assert!(
+            off >= 4.0,
+            "the access road from ({}, {}) to ({}, {}) keeps within {off:.1} of a straight line",
+            p.0,
+            p.1,
+            q.0,
+            q.1
+        );
+    }
+}
+
 /// Terrain v7: a village on a hill beside the road is reached by an access road from the
 /// road to its gate, walkable under the road's slope rules: a step of at most a half block
 /// (a slab) from one cell to the next, at most a block of climb in any 3 cells, from the
 /// road's level where it leaves the road to the gate's.
-fn the_access_road_climbs_to_the_gate(o: &Out) {
+fn access_roads_are_walkable(o: &Out) {
     let s = o.terrain.shaped();
     assert!(!s.access.is_empty(), "no access road");
     for a in &s.access {
@@ -1380,7 +1438,14 @@ fn the_access_road_climbs_to_the_gate(o: &Out) {
             assert_eq!(s.surface.v[i], h / 2, "({x}, {z}) of the access road");
             assert_eq!(s.slab.v[i], h % 2 != 0, "({x}, {z}): slab");
         }
-        // It ends at the gate, level with it.
+    }
+}
+
+/// ...and it ends at the village's gate, level with it.
+fn the_access_road_climbs_to_the_gate(o: &Out) {
+    access_roads_are_walkable(o);
+    let s = o.terrain.shaped();
+    for a in &s.access {
         let last = a[a.len() - 1];
         let (gp, gate) = s
             .sites

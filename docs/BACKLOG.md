@@ -236,8 +236,6 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
-- **Access roads up landforms are unnaturally straight** (user play-test, 2026-12-02: the path up
-  Emberwick's hill): on slopes they should wind (follow the contour or bend like the main road).
 - **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
   each area's for its half). Three kinds of customization, each with its own mechanism:
   1. **material and shape: inherited properties** (style-bundled): width, a border block, the

@@ -160,11 +160,15 @@ the road, a little more often), turned to face downhill, clear of each other and
 access road. A childless hill or mountain is its `size` plus its skirt.
 
 If its top holds a cluster (a `<village>`), it gets an **access road**: from the middle of the
-cluster's entrance street (the front row of its streets) a few blocks straight out, then down
-the front skirt to the landform's front edge, slanting across it when going straight down
-would need more than a block of climb per 3 of road (with a third to spare). It is a `Paving`
-marked `access`; the area takes it out of the landform, carries it on straight across to its
-road (`route::join_access_roads`, like a side path's join) and the terrain lays it as a road
+cluster's entrance street (the front row of its streets) a few blocks straight out, then
+**winding** down the front skirt to the landform's front edge (`landform::access_road`): across
+the slope one way and back the other, a bend every ten rows or so, the sides and reaches keyed
+by the landform's path. The bends swing 4 to 6 blocks or more, as wide as it takes to make the road
+long enough for the climb (a block per 3 of road, with a third to spare); on a tall hill, where
+they would double back too sharply, the whole road slants across the slope as well. It is a
+`Paving` marked `access`; the area takes it out of the landform, carries it on to its road in a
+curve that turns along it (`route::join_access_roads`, in front of its landform, where nothing
+else stands) and the terrain lays it as a road
 (docs/TERRAIN.md, v7); realize draws it as paving only on ground that doesn't paint roads
 (`Ground::paints_roads`).
 
@@ -233,7 +237,9 @@ its heading:
 - The **road** is each leg's centre line mapped and joined without gaps (8-connected), plus a
   curve between legs: a circular arc, its radius wide enough that the things on the inside of
   the turn near it don't run into each other (the deeper of them, plus 2; turning back, half the
-  two depths plus the terrain's gap; 6 to 48 blocks).
+  the two depths plus the terrain's gap; 6 to 48 blocks).
+- An **access road** off the grid eases from its landform's frame (kept to the block grid) at
+  the village's gate to the leg's at the road, so it arrives at both.
 - Each road cell carries its **reach** (the room to the area's edge on its left and right), so
   the terrain's playable strip follows each side of each leg.
 
