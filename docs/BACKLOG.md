@@ -4,14 +4,20 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **`on:use` swallows the block's own use** (user play-test, 2026-12-03; also in the Lamplighter): the click box
-  covers the block, so a lever never flips, a bell neither swings nor sounds, a trapdoor stays shut. Design with
-  the user: blocks that have a state of their own (lever, trapdoor, door, button, bell).
+- **Blocks with a state of their own** (decided, user 2026-12-03). `on:use` puts a click box over the block, so a lever
+  never flips, a bell neither swings nor sounds, a trapdoor stays shut (the gallery, the Lamplighter). Give such blocks
+  their state in the language, both ways and without redstone:
+  - a `<lever ref="valve"/>` flips when used, and `valve.on` is readable wherever state is (`{% if valve.on %}`,
+    `when`); scripts can set it. A button is pressed for a moment; a bell swings and sounds;
+  - `<iron_trapdoor open={opened}/>`, doors and the like follow a value;
+  - `on:use` on such a block still shows the block's own reaction.
+  Then: the gallery's levers flip back, its keyhole opens, its gongs sound; the Lamplighter's levers flip.
 - **`on:done` on a `<quest>` fires only when the quest is completed** (decided, user 2026-12-03), not for each step;
   perhaps `on:progress` for the steps. Today a step's `done` bubbles out through the quest.
-- **Functions that wait must say what overlapping calls do** (user proposal, 2026-12-03, from conversations that two
-  players can start at once; also in the Lamplighter): running side by side becomes a fourth marked policy beside
-  `exclusive`, `queued` and `restarting`, and an unmarked function may not wait.
+- **Functions that wait must say what overlapping calls do** (decided, user 2026-12-03, from conversations two players
+  can start at once): running side by side becomes a marked policy, `concurrent`, beside `exclusive`, `queued` and
+  `restarting`. A function or handler that can wait without one is an error that explains the four. One that can't wait
+  needs none. std, the examples (the Lamplighter's conversations mostly `exclusive`) and the docs follow.
 - **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
   puts an element back as it was. State declared inside goes back to its initial value through ordinary
   assignments, so what depends on it follows; doors, levers, runtime `box` writes and mobs are put back;
@@ -116,6 +122,11 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
+- **A type on a loop variable** (decided, user 2026-12-03): `{% for b: Block in ["stone", "dirt"] %}` (and in scripts)
+  checks the list as `[Block]`; without it a list written in place is text. Lists that have a type (a `[Block]`
+  param) already work.
+- **`length` on a component that doesn't take it is silently ignored** (decided, user 2026-12-03): an error; a component
+  that wraps an area passes it on with `..rest`. Check the other placement attributes for the same.
 - **Narrowing of reactive values ends at a side effect** (decided, user 2026-12-03; CHECKER.md open question 21):
   a component's param may follow something that changes, so `if n != none { wait 2s; y = n + 1; }` is unsound. A
   check on such a param holds until anything with a side effect: a wait, an assignment, an `emit`, a call that
@@ -170,12 +181,6 @@ it came from. Remove items when they're done (the commit message says so).
   `component post() -> Prop { fn build(box: Box) { for x in 0..3 { box.set(x, 0, 0, "stone"); box.set(x, 0, 1, "stone"); }
   box.mark("post", 1, 1, 1); } } component m() { <map title="M"><area length={20}><lantern/></area>
   <area><turn dir="left" angle={30}/><post side="left"/><cow at="post"/></area></map> }`
-- **`length` written on a component that wraps an `<area>` is ignored without a word** (gallery,
-  2026-12-03): `component stretch(children: [Prop] = []) { <area>{children}</area> }`,
-  `<stretch length={60}/>` is as long as its contents. `length` is a placement attribute, allowed on
-  any element, but only read on the `<area>` itself (`route::area`), while `side` and `weight` on the
-  use do count. Design question: let it through like `side`, or warn. (The gallery's `exhibit`
-  declares its own `length` param and passes it on.)
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
   `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.

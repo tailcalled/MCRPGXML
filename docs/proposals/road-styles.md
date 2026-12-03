@@ -67,6 +67,24 @@ Things *along* a road need more: a line to walk along, with a direction and a di
 A street or side path can have its own style, since `road` is inherited and the village can set it for what it
 holds.
 
+## Road trees (user, 2026-12-03)
+
+An `<area>` inside an area is a **branch**, written with nothing new: `<area side="left">`. Today it is a "side path":
+1 to 2 blocks wide, drawn as paving, meant for something short like the wisp trail. A long one builds, but the
+playable strip doesn't follow it: the treeline cuts across it, it runs on into the wild land, or it ends in a clearing
+of its own (tried with branches of 30 and 50 blocks).
+
+- A branch is a full area: its own road with the same three layers (width, style, things along it), spacing,
+  landforms, `edge`, biome and further branches.
+- The playable strip, the treeline and the barrier follow every branch to its end.
+- It stays simple because it is a tree: each branch is laid out on its own, as a box, and joins its parent's road, as
+  today. No cycles, so none of the road graph's questions about sizes and connections.
+- A short branch that should look like a trail sets its road (narrow, winding); it isn't another kind of thing.
+- A reminder for the checks: two branches mustn't overlap (the self-intersection check), and branches off a turned or
+  diagonal road.
+
+The coverage gallery wants this for its topics.
+
 ## Road graphs
 
 The hub and road-graph design (BACKLOG) comes later, and the core road must not stand in its way. So its build
@@ -94,7 +112,8 @@ junction, and drawing the junction itself, need to see all of it.
 1. Width as a value per stretch, with no change in looks (every map stays byte-identical at width 3).
 2. `road_bed`, the core road and `simple_road`: surface and border, on every kind of road.
 3. `along` with `place`, on the main road, side paths and access roads.
-4. Decks; the Mirefen.
-5. Lines for village streets.
+4. Road trees: branches as full areas, with the land following them.
+5. Decks; the Mirefen.
+6. Lines for village streets.
 
 Step 1 doesn't depend on `place` and can start first.
