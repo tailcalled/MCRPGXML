@@ -84,6 +84,7 @@ struct Gen<'g, 'a> {
     scope: Vec<(String, Local)>,
     blocks: Vec<(ResourceId, Function)>,
     counters: BTreeMap<&'static str, usize>,
+    /// How many names of each local are taken ([`Gen::local_name`]).
     lets: BTreeMap<String, usize>,
     /// Resume points, calls, `parallel`s and saved variables (units that wait).
     fr: UnitFrame,
@@ -113,9 +114,12 @@ impl<'a> Compiler<'a> {
         let mut scope = self.param_scope(key, &decl);
         let mut fr = UnitFrame::default();
         let mut elems = key.elems.iter();
+        // A param's score has its name, so a local of that name is the second.
+        let mut lets = BTreeMap::new();
         for (name, slot) in &unit.params {
             match slot {
                 Slot::Var(h, n) => {
+                    lets.insert(name.clone(), 1);
                     scope.push((name.clone(), Local::Var(h.clone(), *n)));
                     fr.regs.push(h.clone());
                 }
@@ -155,7 +159,7 @@ impl<'a> Compiler<'a> {
             scope,
             blocks: Vec::new(),
             counters: BTreeMap::new(),
-            lets: BTreeMap::new(),
+            lets,
             fr,
             par_mark: None,
             last_line: None,
@@ -373,17 +377,24 @@ impl<'g, 'a> Gen<'g, 'a> {
 
     // --- simple statements --------------------------------------------------------------------
 
+    /// The name of a new local's score or tag: `x`, then `x-2`... for further locals (and loop
+    /// variables) called `x`, so one declared in an inner block never writes over an outer one.
+    /// Everything that keeps a local at runtime takes its name from here.
+    fn local_name(&mut self, name: &str) -> String {
+        let n = self.lets.entry(name.to_string()).or_insert(0);
+        *n += 1;
+        if *n == 1 {
+            name.to_string()
+        } else {
+            format!("{name}-{n}")
+        }
+    }
+
     fn let_(&mut self, name: &str, value: &'a Expr, f: &mut Function) {
         let v = self.c.lower(&lx!(self), value);
         match v {
             Ok(RVal::Num(ir)) => {
-                let n = self.lets.entry(name.to_string()).or_insert(0);
-                *n += 1;
-                let var = if *n == 1 {
-                    name.to_string()
-                } else {
-                    format!("{name}-{n}")
-                };
+                let var = self.local_name(name);
                 let h = self.names.var(&self.unit.path, &var);
                 self.reg(&h);
                 let num = ir.num();
@@ -393,13 +404,7 @@ impl<'g, 'a> Gen<'g, 'a> {
             }
             // A number that may be none: its value and whether it is set.
             Ok(RVal::OptNum(present, ir)) => {
-                let n = self.lets.entry(name.to_string()).or_insert(0);
-                *n += 1;
-                let var = if *n == 1 {
-                    name.to_string()
-                } else {
-                    format!("{name}-{n}")
-                };
+                let var = self.local_name(name);
                 let h = self.names.var(&self.unit.path, &var);
                 let set = self.names.var(&self.unit.path, &format!("{var}.set"));
                 self.reg(&h);
@@ -412,8 +417,9 @@ impl<'g, 'a> Gen<'g, 'a> {
                     .push((name.to_string(), Local::OptVar(h, set, num)));
             }
             Ok(RVal::Const(Value::None)) => {
-                let set = self.names.var(&self.unit.path, &format!("{name}.set"));
-                let h = self.names.var(&self.unit.path, name);
+                let var = self.local_name(name);
+                let h = self.names.var(&self.unit.path, &var);
+                let set = self.names.var(&self.unit.path, &format!("{var}.set"));
                 self.reg(&h);
                 self.reg(&set);
                 let mut e = self.emitter(false);
@@ -441,11 +447,11 @@ impl<'g, 'a> Gen<'g, 'a> {
             Ok(RVal::Picked(pk)) => {
                 let local = match pk {
                     super::lower::Picked::Random if self.used_again(name, value) => {
+                        let var = self.local_name(name);
                         let tag = format!(
-                            "{}.r.{}.{}",
+                            "{}.r.{}.{var}",
                             self.names.ns,
                             self.unit.path.replace('/', "."),
-                            super::names::segment(name)
                         );
                         f.cmd(cmd::tag_remove(cmd::ALL_PLAYERS, &tag));
                         f.cmd(cmd::tag_add(cmd::RANDOM_PLAYER, &tag));
@@ -1015,13 +1021,7 @@ impl<'g, 'a> Gen<'g, 'a> {
                 return false;
             }
         };
-        let n = self.lets.entry(var.to_string()).or_insert(0);
-        *n += 1;
-        let vname = if *n == 1 {
-            var.to_string()
-        } else {
-            format!("{var}-{n}")
-        };
+        let vname = self.local_name(var);
         let v = self.names.var(&self.unit.path, &vname);
         let end = self.names.var(&self.unit.path, &format!("{vname}.end"));
         self.reg(&v);

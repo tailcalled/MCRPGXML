@@ -288,10 +288,9 @@ Nothing to do there.
 
 ## Suspected bugs found while reading
 Not fixed here.
-1. **A shadowed optional local overwrites the outer one.** In `let x = by.health; if a > 0 { let x: int? = none; ... }
-   a = x ?? 7;` the inner `let` sets the score `x.set` that the outer `x` uses, so the outer value is gone
-   after the branch. `let_` (script/stmt.rs:413) numbers repeated names for other values but not for
-   `none`. Confirmed in the generated functions.
+1. **Fixed.** A shadowed optional local overwrote the outer one (`let x: int? = none;` in a branch). The same
+   happened to a param shadowed by a local or loop variable, to a second `let p = party.random();`, and
+   to a local called `t0` in an expression with calls (`script/local_tests.rs`).
 2. **`??` on an optional local that was given a plain number is left out of the map.** `let x: int? =
    dummy.health; a = x ?? 7;` passes the checker, then the script compiler warns "`??` on a value that is never none
    isn't supported" and drops the whole assignment (`coalesce`, script/lower.rs:596). It should use the number.

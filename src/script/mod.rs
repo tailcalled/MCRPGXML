@@ -45,6 +45,8 @@ mod events;
 mod frames;
 pub mod held;
 mod ir;
+#[cfg(test)]
+mod local_tests;
 mod locks;
 mod lower;
 pub mod names;

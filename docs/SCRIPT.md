@@ -40,7 +40,7 @@ leads back to its source element, and the same sources always give the same name
 | Function variables | `#<function path>.<name>` in `<ns>.var` (`let`s, params, `ret`); `#<function path>.<param>.arg` (an argument on its way to a new frame) | |
 | Frame runtime variables | `#sys.<name>` in `<ns>.var` (`frames`, `now`, `status`, `pc`, `ticks`, `new`, `fids`, `pids`...) | `#sys.frames` |
 | Frame fields | objectives `<ns>.fid`, `.pid` (also on players), `.caller`, `.pc`, `.wake`, `.unit`, `.join`, `.r1`, `.r2`... (saved variables) | `tiny_hollow.wake` |
-| Temporaries | `#t<n>` in `<ns>.var` (`#<function path>.t<n>` inside an expression that calls a function) | |
+| Temporaries | `#t<n>` in `<ns>.var` (`#<function path>.#t<n>` inside an expression that calls a function; the `#` keeps it apart from a local called `t0`) | |
 | Tags | `<ns>.use.<element path with dots>` (click boxes); on frames `<ns>.frame`, `<ns>.new` (due at once), `<ns>.q` (in a `queued` line), `<ns>.u.<function path with dots>` (calls of a function with a policy) | |
 | Entities | tag `<ns>.e.<element path with dots>` on every entity of an element; `<ns>.dead`, `<ns>.mob` (made by the runtime), `<ns>.sp.<spawner>`, `<ns>.init` (to set up), `<ns>.fresh`; players inside an element `<ns>.in.<element>`; objectives `<ns>.eid`, `<ns>.hp`; `#<element>.dead`, `#<spawner>.done/.n/.next/.k` in `<ns>.state` | `tiny_hollow.e.tiny_hollow.map.cat` |
 | Entity functions | `<element>.on.<event>` (dispatch), `.watch`, `.died`, `.summon`, `.born`, `.init`, `.drop<n>`, `.enter`, `.leave`; `<spawner>.check`, `.fill`, `.one`, `.leash`; `<switch in a spawned element>.spawned`, `.gone<k>`; `sys/stand`; boss bars `<ns>:<element path>` | |
@@ -214,8 +214,10 @@ server by the smoke test below).
   100-character line waits 4.5 s (`stmt::read_ticks`; before the first play-test it was one
   second plus a tick per character, at most ten).
 - `choose { ... }`: see Choices.
-- `let x = e;` gives `x` a score (`#<fn>.x`, `#<fn>.x-2` for a second `x`); a `let` of an
-  element or of constant text is known at compile time instead.
+- `let x = e;` gives `x` a score (`#<fn>.x`); a `let` of an element or of constant text is
+  known at compile time instead. Every further local or loop variable called `x` in the function
+  has one of its own (`#<fn>.x-2`, also after a param `x`), so an inner block's `x` never changes
+  the outer one.
 - Assignments: `=`, `+=`, `-=` to state or `let`s.
 
 Recursion of functions that never wait (a call that leads back to its caller) isn't
