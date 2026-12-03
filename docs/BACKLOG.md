@@ -87,6 +87,9 @@ it came from. Remove items when they're done (the commit message says so).
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
+- **`<spawn>` is spread along the road with everything else** (2026-12-03, side effect of spreading spare
+  length): Emberwick's spawn moved about 10 blocks in. A spawn should keep its place in the order without
+  taking a share of the spare length.
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
   `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.
@@ -242,6 +245,9 @@ it came from. Remove items when they're done (the commit message says so).
     second?), and how the 705-block hall drain looks (one tick, all loaded chunks at once).
 
 ## Terrain
+- **Gull's Tooth, left over from the critique round** (2026-12-03, seen in renders): a thin rock spit joins
+  the beach to the lighthouse's sea stack, which may let players bypass the bridge; and the headland runs
+  about 25 blocks past the end of the road as bare land.
 - **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
   each area's for its half). Three kinds of customization, each with its own mechanism:
   1. **material and shape: inherited properties** (style-bundled): width, a border block, the
