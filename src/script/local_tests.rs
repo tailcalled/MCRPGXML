@@ -333,3 +333,30 @@ fn a_value_reading_an_optional_local_follows_both_sides() {
     s.run_ticks(2);
     assert_eq!(st(&s, "seen"), 8);
 }
+
+#[test]
+fn two_calls_of_one_function_keep_their_results_apart() {
+    // Both results are in the same score, so the first must be copied before the second call.
+    let mut s = loaded(
+        "state a: int = 0;
+    state b: bool = true;
+    state c: bool = false;
+    state n: int = 1;
+    state d: int = 0;
+    fn twice(x: int) -> int { return x * 2; }
+    fn bump() -> int { n += 10; return n; }
+    fn pair(x: int, y: int) { a = x * 100 + y; }
+    pub fn go() {
+        pair(twice(1), twice(2));
+        b = twice(1) == twice(2);
+        c = twice(1) < twice(2);
+        // A state read before the call that changes it.
+        if n < bump() { d = 1; }
+        player?.tell(\"{twice(3)} {twice(4)}\");
+    }",
+    );
+    s.call("m:m/go", Some(0));
+    assert_eq!(st(&s, "a"), 204);
+    assert_eq!((st(&s, "b"), st(&s, "c"), st(&s, "d")), (0, 1, 1));
+    assert!(s.said().iter().any(|l| l == "alex: 6 8"), "{:?}", s.said());
+}
