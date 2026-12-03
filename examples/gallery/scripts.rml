@@ -16,6 +16,7 @@ import "lib.rml";
 // Smoke: expect if score #gallery/map/numbers.half gallery.state matches 250
 // Smoke: expect if score #gallery/map/numbers.third gallery.state matches 33
 // Smoke: expect if score #gallery/map/numbers.ratio gallery.state matches 757
+// Smoke: expect if score #gallery/map/numbers.scaled gallery.state matches 3437
 // Smoke: expect if score #gallery/map/numbers.grade gallery.state matches 2
 // Smoke: expect if score #gallery/map/numbers.steps gallery.state matches 8
 component numbers() {
@@ -27,6 +28,7 @@ component numbers() {
     state grade: int = 0;
     state steps: int = 0;
     state ratio: real = 0.0;
+    state scaled: real = 0.0;
 
     fn go() {
         total = 0;
@@ -42,6 +44,7 @@ component numbers() {
         }
         // What isn't known when the map is compiled is worked out in the game.
         ratio = half / third;
+        scaled = half * total / 4;
         if ratio != half { steps = halvings(200); }
         party.say("The sum is {total}, half of five {half}, a third {third}. " + "Grade {grade}.");
     }
@@ -537,7 +540,12 @@ component effects() {
 component quests() {
     <exhibit title="Quests">
         <quest id="lamps" title="Nine lamps" main>
-            <step ref="oil" done={oiled} on:done={thank}><text>"Oil the lever "<b>"across the road"</b>" ({finished} quests done)."</text></step>
+            <step ref="oil" done={oiled} on:done={thank}>
+                <text>
+                    "Oil the lever "<hover text="{thanks} steps done so far"><b>"across the road"</b></hover>
+                    " ("<green>"{finished}"</green>" quests done)."
+                </text>
+            </step>
             <step ref="pay" done={party.count(emerald) >= 2}>"Carry two emeralds."</step>
             <step ref="tell">"Tell the keeper."</step>
             <reward share="one"><golden_apple/></reward>

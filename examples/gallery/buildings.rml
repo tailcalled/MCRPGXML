@@ -54,9 +54,8 @@ component stories() {
         <building>
             <floor>
                 <room door="street">
-                    {% for i in 0..8 %}<bookshelf at="wall"/>{% endfor %}
-                    <table at="center" chairs={2}/>
-                    <table at="center" chairs={2}/>
+                    {% for i in 0..14 %}<bookshelf at="wall"/>{% endfor %}
+                    {% for i in 0..6 %}<table chairs={2}/>{% endfor %}
                 </room>
             </floor>
         </building>

@@ -144,11 +144,13 @@ component fights() {
 // ===================== Spawners =====================
 
 // Look for: two husks and a stray that come again two seconds after they fall, each in its
-// own place (its slot). Once the alarm is raised the third comes back as a vindicator.
+// own place (its slot). Once the alarm is raised the third comes back as a vindicator
+// and the husks fall silent, the ones made later too.
 // Smoke: run function gallery:gallery/map/spawners/raise
 // Smoke: run kill @e[type=minecraft:stray,name="Third"]
 // Smoke: run kill @e[type=minecraft:husk,name="Husk"]
 // Smoke: expect if entity @e[type=minecraft:vindicator,name="Third"]
+// Smoke: expect if data entity @e[type=minecraft:husk,name="Husk",limit=1] {Silent:1b}
 // Smoke: expect unless entity @e[type=minecraft:silverfish,name="Pest"]
 // Smoke: expect if score #gallery/map/spawners.born gallery.state matches 4..
 // Smoke: expect if score #gallery/map/spawners.lost gallery.state matches 1..
@@ -157,7 +159,8 @@ component spawners() {
     <exhibit title="Spawners">
         <spawner respawn={2s} leash={12} side="left">
             {% for i in 0..2 %}
-                <husk name="Husk" max_health={10~30} speed={1.2} on:spawn={greet} on:death={mourn}/>
+                <husk name="Husk" max_health={10~30} speed={1.2} silent={alarm}
+                      on:spawn={greet} on:death={mourn}/>
             {% endfor %}
             {% if alarm %}
                 <vindicator name="Third" ai={false} on:spawn={greet}/>
@@ -263,7 +266,7 @@ component methods() {
 component people() {
     <exhibit title="People">
         <villager ref="keeper" name="Keeper" ai={false} invulnerable side="left" on:talk={hello}/>
-        <villager name="Wanderer" ai={true} invulnerable side="right" on:talk={hello}/>
+        <villager id="wanderer" name="Wanderer" ai={true} invulnerable side="right" on:talk={hello}/>
         <cat name="Purrer" sitting ai={false} tick={1s} on:tick={purr} side="right"/>
     </exhibit>
 
@@ -273,6 +276,7 @@ component people() {
     fn hello() {
         hellos += 1;
         keeper: "Hello." | "Good day." | "Still here.";
+        #wanderer: "Don't mind him.";
         "Voice from the well": <text><i>"Hello to you both."</i></text>;
         player?.tell("You two talked {hellos} times.");
     }
