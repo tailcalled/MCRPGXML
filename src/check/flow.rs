@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::Checker;
 use super::types::{CompId, FnRef};
 use crate::syntax::ast::{self, BinOp, Expr, ExprKind, Item, Member, Stmt, StmtKind, UnOp};
-use crate::syntax::source::FileId;
+use crate::syntax::source::{FileId, Span};
 
 /// Where an expression sits, for the rules about `x?` and optional chains.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,6 +92,59 @@ pub fn exits(stmts: &[Stmt]) -> bool {
         }) => branches.iter().all(|(_, b)| exits(&b.stmts)) && exits(&e.stmts),
         _ => false,
     }
+}
+
+/// The names `stmts` assign, at any depth (nested blocks and loops included), each with where
+/// first. A variable declared inside hides an outer one of its name from there on.
+pub fn assigned(stmts: &[Stmt]) -> BTreeMap<String, Span> {
+    fn walk(stmts: &[Stmt], mut own: BTreeSet<String>, out: &mut BTreeMap<String, Span>) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Let { name, .. } => {
+                    own.insert(name.name.clone());
+                }
+                StmtKind::Assign { target, .. } => {
+                    if let Some(n) = plain_name(target)
+                        && !own.contains(n)
+                    {
+                        out.entry(n.to_string()).or_insert(target.span);
+                    }
+                }
+                StmtKind::If {
+                    branches,
+                    else_body,
+                } => {
+                    for b in branches.iter().map(|(_, b)| b).chain(else_body) {
+                        walk(&b.stmts, own.clone(), out);
+                    }
+                }
+                StmtKind::For { var, body, .. } => {
+                    let mut own = own.clone();
+                    own.insert(var.name.clone());
+                    walk(&body.stmts, own, out);
+                }
+                StmtKind::While { body: b, .. } | StmtKind::Parallel(b) | StmtKind::Cutscene(b) => {
+                    walk(&b.stmts, own.clone(), out)
+                }
+                StmtKind::Choose(opts) => {
+                    for o in opts {
+                        walk(&o.body.stmts, own.clone(), out);
+                    }
+                }
+                StmtKind::Return(_)
+                | StmtKind::Wait(_)
+                | StmtKind::WaitUntil(_)
+                | StmtKind::Fork(_)
+                | StmtKind::Emit { .. }
+                | StmtKind::Say { .. }
+                | StmtKind::Expr(_)
+                | StmtKind::Error => {}
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(stmts, BTreeSet::new(), &mut out);
+    out
 }
 
 impl<'a> Checker<'a> {

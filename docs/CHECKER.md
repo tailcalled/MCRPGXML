@@ -126,8 +126,8 @@ where this file and the design disagree, the design wins and this file lists the
   The test is valid when the two types **overlap, either way round** (a `Region` may be an
   `Area`; else "`x` is a `[...]`, so it is never a `T`"), and a warning when it is always true
   (`x` is a `lamp`, so always a `Prop`); the result is a `bool`. Like `x != none` narrows
-  optionals, the test narrows `x` (a local or param) in the `then` branch of an `if`, inside a
-  markup `{% if x is T %}`, and on the right of `&&` (`Scope::types`, alongside the presence
+  optionals, the test narrows `x` (a local or param) in the `then` branch of an `if`, in the body of a
+  `while`, inside a markup `{% if x is T %}`, and on the right of `&&` (`Scope::types`, alongside the presence
   facts), so `s is ref step && s.ready` finds `ready` on `step`. It narrows to the **narrower**
   type (`FileTables::narrowed`): each alternative of `x`'s type that is a `T`, or `T` where it
   is the narrower (a `Region` becomes an `Area` after `is Area`; an `Entity` stays an `Entity`
@@ -407,8 +407,18 @@ may be none.
   narrowed when the other paths leave: every branch ends in `return` and there is no `else`
   (`if by == none { return; }`), or a single branch whose `else` returns. `while c` narrows its
   body. Only locals, params and `player` narrow (never `state`). Narrowing ends at an
-  assignment to the name or a new `let` of it (conservatively also an outer one of the same
-  name), and for `player` at the next wait.
+  assignment to the name (whose value is still checked with it: `if x != none { x = x + 1; }`)
+  or a new `let` of it (conservatively also an outer one of the same
+  name), and for `player` at the next wait. **A loop** comes back to its start, so a name its
+  body assigns, at any depth, loses what was proved about it where the loop starts: in the body, in
+  a `while`'s condition and after the loop (`flow::assigned`, `Checker::enter_loop`; `x is T` too). A
+  `while` whose condition proves it again narrows its body as always, and a name the body doesn't
+  assign stays narrowed. The error's note says which line assigns it. Of an `if`'s branches only
+  one runs, so an assignment in one doesn't end it in the others, but does after the `if` (unless the
+  branch returns).
+  **Waiting** needs nothing more for locals and function params: nobody else can change them (a
+  `parallel` branch has its own copies). See open question 21 for a component's param that follows
+  the state.
 - **`player` may be none** in: `on` handlers of `spawn`, `tick`, `start`, `started`, `done`
   (no player) and `hurt`, `death` (the attacker only when a player attacked); functions bound
   to those events (`on:tick={f}`); functions of the same component called (or forked) by name
@@ -580,3 +590,11 @@ Each lists the options seen and what is implemented now (the narrowest reading).
     (`spawn_near(boss, <murk_shade/>)`) has neither, since it is made at run time.
 20. **Durations** that aren't a whole number of ticks (`0.01s`) are a lexer error rather than
     rounded.
+21. **A component's param that follows the state stays narrowed over a wait.** Component state
+    is never narrowed, since others change it, but a param is, and a component's param may follow
+    something that changes: with `<gauge n={#boss.health}/>` and `component gauge(n: int?)`, `if n !=
+    none { wait 2s; y = n + 1; }` reads the health again after the wait; if the boss died, it
+    counts as 0. (Also possible without a wait, when the code in between changes it.) Options: such a
+    param loses its narrowing at a wait, like `player`; a component's params never narrow, like state
+    (`let m = n;` first); or a component's param that may be none can't follow the state. Function
+    params and locals are copies, so they aren't affected.

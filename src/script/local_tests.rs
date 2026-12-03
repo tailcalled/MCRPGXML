@@ -335,6 +335,24 @@ fn a_value_reading_an_optional_local_follows_both_sides() {
 }
 
 #[test]
+fn an_optional_checked_by_a_loop_s_condition_is_assigned_from_itself() {
+    let mut s = loaded(
+        "state sum: int = 0;
+    state left: int = 0;
+    pub fn go() {
+        let x: int? = 1;
+        while x != none {
+            sum += x;
+            if x >= 4 { x = none; } else { x = x + 1; }
+        }
+        left = x ?? 100;
+    }",
+    );
+    s.call("m:m/go", None);
+    assert_eq!((st(&s, "sum"), st(&s, "left")), (10, 100));
+}
+
+#[test]
 fn two_calls_of_one_function_keep_their_results_apart() {
     // Both results are in the same score, so the first must be copied before the second call.
     let mut s = loaded(

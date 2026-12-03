@@ -1546,6 +1546,117 @@ fn narrowing_stops_where_it_no_longer_holds() {
     }
 }
 
+/// `m` with two optional locals (`x`, `z`) and `body` in a function.
+fn with_optionals(body: &str) -> String {
+    format!(
+        "component m() {{
+    <map title=\"T\"/>
+    state y: int = 0;
+    state c: bool = false;
+    fn go(x0: int?) {{ let x: int? = x0; let z: int? = x0; let n = 0; {body} }}
+}}"
+    )
+}
+
+#[test]
+fn a_loop_that_assigns_a_name_ends_its_narrowing() {
+    // On the second pass `x` is what the body left there.
+    for body in [
+        "if x != none { while n < 2 { y = x + 1; x = none; n += 1; } }",
+        "if x != none { for i in 0..2 { y = x + 1; x = none; } }",
+        "if x == none { return; } while n < 2 { y = x + 1; x = none; n += 1; }",
+        // In the condition itself.
+        "if x != none { while x + 1 < 9 { x = none; } }",
+        // Assigned in a nested block or loop, `choose`, or only sometimes.
+        "if x != none { while n < 2 { y = x + 1; if c { x = none; } n += 1; } }",
+        "if x != none { while n < 2 { y = x + 1; for i in 0..2 { x = z; } n += 1; } }",
+        "if x != none { for i in 0..2 { while n < 2 { y = x + 1; n += 1; } x = none; } }",
+        "if x != none { for i in 0..2 { y = x + 1; choose { \"A\" => { x = none; }, } } }",
+        // The loop's condition narrows another name only.
+        "if x != none { while z != none { y = x + 1; x = none; } }",
+        // After the loop.
+        "if x != none { while n < 2 { x = none; n += 1; } y = x + 1; }",
+    ] {
+        let e = one_error(&with_optionals(body), &["can't combine `int?` and `int`"]);
+        assert!(
+            body.contains("y = x + 1; }") && body.ends_with("y = x + 1; }")
+                || e.contains("`x` was checked before the loop, but the loop assigns it (line 5)"),
+            "{body}\n{e}"
+        );
+    }
+    // An action on an element says so too.
+    one_error(
+        &on_hurt(
+            "let t: ref Entity? = by; if t != none { while n < 2 { t.wake(); t = none; n += 1; } }",
+        ),
+        &["`t` may be none, so calling `wake`", "the loop assigns it"],
+    );
+}
+
+#[test]
+fn a_loop_keeps_the_narrowing_it_proves_or_leaves_alone() {
+    for body in [
+        // The loop's own condition checks it on every pass.
+        "if x != none { while x != none { y = x + 1; x = none; } }",
+        "while x != none && n < 2 { y = x + 1; x = z; n += 1; }",
+        "if x != none { while n < 2 { if x != none { y = x + 1; } x = none; n += 1; } }",
+        // Not assigned in the loop.
+        "if x != none { while n < 2 { y = x + 1; n += 1; } y = x + 1; }",
+        "if x != none { for i in 0..2 { for j in 0..2 { y = x + 1; z = none; } } }",
+        // An inner variable of the same name is another one.
+        "if x != none { for i in 0..2 { if c { let z: int? = none; z = 2; } y = x + 1; } }",
+        "if x != none && z != none { for i in 0..2 { y = x + z; if c { let z = 1; z = 2; } } }",
+        // Assigned before the loop, checked after.
+        "x = none; if x != none { while n < 2 { y = x + 1; n += 1; } }",
+        // The value is computed before the name is assigned.
+        "if x != none { x = x + 1; }",
+        "while x != none && n < 2 { x = x + 1; n += 1; }",
+    ] {
+        no_errors(&with_optionals(body));
+    }
+}
+
+#[test]
+fn a_branch_that_assigns_a_name_proves_nothing_after_the_if() {
+    one_error(
+        &with_optionals("if x != none { if c { x = none; } y = x + 1; }"),
+        &["can't combine `int?` and `int`"],
+    );
+    // The other branches don't follow it, nor does the rest when it leaves.
+    no_errors(&with_optionals(
+        "if x != none { if c { x = none; } else if n > 0 { y = x + 1; } else { x = x + 1; } }",
+    ));
+    no_errors(&with_optionals(
+        "if x != none { if c { x = none; return; } y = x + 1; }",
+    ));
+    one_error(
+        &with_optionals("if x != none { x = none; } else { return; } y = x + 1;"),
+        &["can't combine `int?` and `int`"],
+    );
+    no_errors(&with_optionals(
+        "if x != none { z = none; } else { return; } y = x + 1;",
+    ));
+}
+
+#[test]
+fn a_loop_that_assigns_a_name_ends_what_is_proved() {
+    let with = |body: &str| {
+        format!(
+            "{STEPS}component z(children: [task | prize] = []) {{ <record ref=\"parts\">{{children}}</record> fn f() {{ for t in parts.children {{ let u = t; let n = 0; {body} }} }} }}"
+        )
+    };
+    no_errors(&with(
+        "if u is ref task { while n < 2 { if u.ready { } n += 1; } }",
+    ));
+    one_error(
+        &with("if u is ref task { while n < 2 { if u.ready { } u = t; n += 1; } }"),
+        &["has no member `ready`"],
+    );
+    no_errors(&with(
+        "while u is ref task && n < 2 { if u.ready { } u = t; n += 1; }",
+    ));
+}
+
 #[test]
 fn a_bool_read_in_a_condition_counts_none_as_false() {
     let c = no_errors(&on_hurt("if by.alive { } while by?.alive { wait 1s; }"));

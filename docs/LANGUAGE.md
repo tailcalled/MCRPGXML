@@ -1057,7 +1057,9 @@ docs/SCRIPT.md "Optional values", docs/GRAMMAR.md):
 - A read gives an optional without ceremony: `by.health` is `real?`.
 - A `?` after an argument makes the whole call conditional: `heal(by?, 4)` runs only if `by` is
   present (a value-returning call then gives an optional). `x ?? default` gives a fallback.
-- Flow narrowing: after `if x != none` (and similar checks) `x` counts as present in that branch.
+- Flow narrowing: after `if x != none` (and similar checks) `x` counts as present in that branch,
+  until it is assigned. In a loop whose body assigns it, that check must be in the loop (or its
+  `while` condition): the next pass starts with what the last one left (2026-12-03).
 - The error for passing an optional where it isn't accepted lists the three ways: `x?`, `x ?? d`,
   or check it first.
 - Quests move to std after optional values (docs/proposals/quests-in-std.md revision 2: records,

@@ -481,6 +481,9 @@ pub(crate) struct Checker<'a> {
     elements: BTreeMap<ElementRef, &'a ast::Element>,
     /// `on:x={f}` bindings, checked once every `emit` is known.
     pending_handlers: Vec<events::PendingHandler>,
+    /// In a loop: the names checked before it that its body assigns, with where, so they are no
+    /// longer known to be present (for the errors' notes).
+    lost_in_loop: BTreeMap<String, Span>,
     /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
     pending_events: Vec<(String, Span)>,
     /// Where the expression `synth` checks next sits (consumed by it): for `x?`, which only
@@ -521,6 +524,7 @@ impl<'a> Checker<'a> {
             dup_ids: Vec::new(),
             elements: BTreeMap::new(),
             pending_handlers: Vec::new(),
+            lost_in_loop: BTreeMap::new(),
             pending_events: Vec::new(),
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),
