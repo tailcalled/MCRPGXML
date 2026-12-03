@@ -4,10 +4,6 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **Three bugs found by the coverage measurement** (2026-12-03, `docs/COVERAGE.md` "Suspected bugs"; being
-  fixed): a shadowed optional local overwrites the outer one; `x ?? 7` on an optional local holding a
-  plain number is dropped with a warning; `box.fill`/`box.wall` in a `build` collect every block before
-  checking the limit.
 - **Equipment as attribute vs slot child must behave the same** (user, 2026-12-01: they are
   syntax sugar for each other): `head={<iron_helmet/>}` is treated as written-once while
   `<iron_helmet slot="head"/>` is re-applied, and realize may ignore the attribute form. Make both
@@ -52,8 +48,8 @@ it came from. Remove items when they're done (the commit message says so).
   commit as each feature. Separate from the planned playable showcase map.
 - **What it should show** is measured (2026-12-03): the gap list in docs/COVERAGE.md. Check a draft
   gallery with `scripts/coverage.sh maps --name gallery FILE`, then `gaps gallery`.
-- Three suspected bugs, with causes, and the dead code found while reading: docs/COVERAGE.md,
-  "Suspected bugs" and "Looks dead". Not fixed there because other agents were in those files.
+- The dead code found while reading: docs/COVERAGE.md, "Looks dead". Not removed there because other
+  agents were in those files.
 - **RML coverage** (`rmlc coverage <maps...>`): std components never placed, params never given a
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 

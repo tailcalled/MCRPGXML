@@ -287,14 +287,13 @@ compiler (several hundred lines in `script/`: features that aren't built, rather
 Nothing to do there.
 
 ## Suspected bugs found while reading
-Not fixed here.
-1. **Fixed.** A shadowed optional local overwrote the outer one (`let x: int? = none;` in a branch). The same
+All three are fixed (2026-12-03).
+1. A shadowed optional local overwrote the outer one (`let x: int? = none;` in a branch). The same
    happened to a param shadowed by a local or loop variable, to a second `let p = party.random();`, and
    to a local called `t0` in an expression with calls (`script/local_tests.rs`).
-2. **Fixed.** `x ?? 7` was left out of the map when `x` was an optional local given a plain number (`let x: int? =
+2. `x ?? 7` was left out of the map when `x` was an optional local given a plain number (`let x: int? =
    v.health;`). So were `x != none`, assigning to any optional local, passing one to an `int?` param, and a
    narrowed one in arithmetic or text (`script/local_tests.rs`).
-3. **`box.fill` and `box.wall` in a `build` can use up the memory.** `box_helper` (expand/interp.rs:1193) collects
-   all blocks before it checks the 200,000 limit. Coordinates reach from -256 to 256, so one call can make 135
-   million blocks. Measured: 1.5 million took 180 MB, so the largest would need about 16 GB. The volume should
-   be checked first, as runtime `box.fill` does.
+3. `box.fill` and `box.wall` in a `build` made every block before checking the 200,000 limit: up to 135 million,
+   about 16 GB. The volume is checked first now, and `shell.claim` takes only coordinates of the build box
+   (`script/box_tests.rs`).

@@ -966,19 +966,9 @@ impl<'a> Expander<'a> {
                     let Some(a) = arg(first + k) else {
                         return Flow::Abort;
                     };
-                    let Some(n) = self.eval_int(run, a, "a box coordinate") else {
+                    let Some(n) = self.box_coord(run, a) else {
                         return Flow::Abort;
                     };
-                    if !(-BOX_LIMIT..=BOX_LIMIT).contains(&n) {
-                        self.diags.push(
-                            Diagnostic::error(
-                                a.span,
-                                format!("box coordinate {n} is outside the build box"),
-                            )
-                            .note(format!("coordinates in `build` go from -{BOX_LIMIT} to {BOX_LIMIT}; (0, 0, 0) is the bottom centre of the component")),
-                        );
-                        return Flow::Abort;
-                    }
                     *slot = n;
                 }
                 let pos = place.pos((xyz[0], xyz[1], xyz[2]));
@@ -1085,6 +1075,19 @@ impl<'a> Expander<'a> {
         }
     }
 
+    /// A coordinate in the build box.
+    fn box_coord(&mut self, run: &mut Run<'a, '_>, a: &'a Expr) -> Option<i32> {
+        let n = self.eval_int(run, a, "a box coordinate")?;
+        if !(-BOX_LIMIT..=BOX_LIMIT).contains(&n) {
+            self.diags.push(
+                Diagnostic::error(a.span, format!("box coordinate {n} is outside the build box"))
+                    .note(format!("coordinates in `build` go from -{BOX_LIMIT} to {BOX_LIMIT}; (0, 0, 0) is the bottom centre of the component")),
+            );
+            return None;
+        }
+        Some(n)
+    }
+
     /// The box a `Box` call's receiver is: the build's own (`box`), one at a shell mark
     /// (`box.at(mark)`), or nowhere (`box.at(none)`). `None`: an error was reported.
     fn place_of(&mut self, run: &mut Run<'a, '_>, callee: &'a Expr) -> Option<Place> {
@@ -1117,7 +1120,7 @@ impl<'a> Expander<'a> {
         let mut ints = [0i32; 3];
         for (i, slot) in ints.iter_mut().enumerate() {
             *slot = match arg(i + 1) {
-                Some(a) => match self.eval_int(run, a, "a claim's extent") {
+                Some(a) => match self.box_coord(run, a) {
                     Some(n) => n,
                     None => return Flow::Abort,
                 },
@@ -1162,18 +1165,6 @@ impl<'a> Expander<'a> {
         place: &Place,
     ) -> Flow {
         use crate::structure::{self, Dir, brush};
-        let int = |me: &mut Self, run: &mut Run<'a, '_>, i: usize| -> Option<i32> {
-            let a = arg(i)?;
-            let n = me.eval_int(run, a, "a box coordinate")?;
-            if !(-BOX_LIMIT..=BOX_LIMIT).contains(&n) {
-                me.diags.push(
-                    Diagnostic::error(a.span, format!("box coordinate {n} is outside the build box"))
-                        .note(format!("coordinates in `build` go from -{BOX_LIMIT} to {BOX_LIMIT}; (0, 0, 0) is the bottom centre of the component")),
-                );
-                return None;
-            }
-            Some(n)
-        };
         let props = run.props.clone();
         let get = |name: &str| {
             props
@@ -1214,10 +1205,31 @@ impl<'a> Expander<'a> {
         };
         let first = usize::from(func == "Box.roof");
         for i in first..first + n_ints {
-            match int(self, run, i) {
+            match arg(i).and_then(|a| self.box_coord(run, a)) {
                 Some(n) => ints.push(n),
                 None => return Flow::Abort,
             }
+        }
+        // How many blocks the call covers, before any is made: the coordinates allow 135 million.
+        // (A roof puts at most two over each column, so half a million: the check below is
+        // enough.)
+        let len = |a: i32, b: i32| a.abs_diff(b) as usize + 1;
+        let covers = match (func, ints.as_slice()) {
+            ("Box.fill", &[x0, y0, z0, x1, y1, z1]) => len(x0, x1) * len(y0, y1) * len(z0, z1),
+            ("Box.wall", &[x0, z0, x1, z1, _, height]) => {
+                len(x0, x1) * len(z0, z1) * len(1, height.max(1))
+            }
+            _ => 0,
+        };
+        if covers > MAX_BLOCKS {
+            self.error(
+                e.span,
+                format!(
+                    "`box.{}` of {covers} blocks, but a `build` places at most {MAX_BLOCKS}",
+                    func.trim_start_matches("Box.")
+                ),
+            );
+            return Flow::Abort;
         }
         match func {
             "Box.fill" => {
