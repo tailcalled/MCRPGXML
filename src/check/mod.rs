@@ -253,6 +253,9 @@ pub struct FileTables {
     /// Members (of components declared in this file) that call `box.set`, `box.fill` or
     /// `box.clear` on their build's box ([`Checked::when_writes_box`]).
     pub box_writes: BTreeSet<(CompId, Body)>,
+    /// Component params that speak a dialogue line (`witness: "..."`): a speaker isn't an expression,
+    /// so `names` doesn't have it.
+    pub speakers: BTreeSet<(CompId, String)>,
     /// Calls from a member's body (a function, a `when` block) to a component's function.
     pub member_calls: BTreeSet<((CompId, Body), (CompId, Body))>,
 }

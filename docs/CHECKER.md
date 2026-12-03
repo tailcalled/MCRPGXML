@@ -493,7 +493,7 @@ built-ins.
 - **The lint** (`check::unread`, after every other pass): a param of a user or std component
   that nothing reads is a warning at its declaration, "`climb` is declared but `tunnel` never
   reads it", with a note to use or remove it. A param is read when any expression of the
-  component names it: its markup (attribute values, `{children}`, a slot's `{head}`, `{% if %}`
+  component names it, or it speaks a dialogue line (`witness: "...";`, `FileTables::speakers`): its markup (attribute values, `{children}`, a slot's `{head}`, `{% if %}`
   and `{% for %}`), string interpolations, its members (`build`, handlers, `let`s, state
   initialisers, `when` blocks) or another param's default. Each such name is a
   `NameRef::Param` in the tables (nothing reads a param from outside). `..rest` isn't a param here (a rest never spread is already an

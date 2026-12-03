@@ -198,14 +198,7 @@ impl<'a> Compiler<'a> {
                         ))
                     }
                 }
-                Some(NameRef::Param(_, p)) => match self.tree.node(lx.inst).and_then(|i| i.attr(p))
-                {
-                    Some(a) => match &a.value {
-                        Value::Ref(t) => self.tree.target(t).ok_or_else(not),
-                        _ => Err(not()),
-                    },
-                    None => Err(not()),
-                },
+                Some(NameRef::Param(_, p)) => self.param_elem(lx.inst, p).ok_or_else(not),
                 _ => Err(not()),
             },
             ExprKind::Id(i) => self.tree.id(&i.name).ok_or_else(not),
@@ -222,6 +215,14 @@ impl<'a> Compiler<'a> {
                 _ => Err(not()),
             },
             _ => Err(not()),
+        }
+    }
+
+    /// The element the param `name` of component instance `inst` was given.
+    pub fn param_elem(&self, inst: &Path, name: &str) -> Option<Path> {
+        match &self.tree.node(inst)?.attr(name)?.value {
+            Value::Ref(t) => self.tree.target(t),
+            _ => None,
         }
     }
 

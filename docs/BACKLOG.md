@@ -25,11 +25,6 @@ it came from. Remove items when they're done (the commit message says so).
     map still owns it (re-applied as it changes) and stays what it was when a player takes it.
   - `spawn_near` follows the same rule; an entity keeps its values itself. Related: markup given to a user
     function that runs in the game (Checker + script compiler).
-- **A speaker that is a param** (gallery, 2026-12-03): `component bell(witness: ref Entity) { <bell
-  on:use={ring}/> fn ring() { witness: "Who did that?"; } }` passes the checker but the line is left out
-  ("the speaker `witness` isn't supported at runtime yet": `say` in `stmt.rs` looks for locals and
-  refs only; `elem_of` already resolves such a param). The unread-param lint also says `witness` is
-  never read, because a speaker has no expression id for `check::unread` to find.
 - **An entity known only at runtime as an argument** (`z.look_at(by)`, the attacker): left out with a
   warning; `look_at`/`teleport_to`/`spawn_near` take elements placed in the map and the handler's own mob.
 - **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick

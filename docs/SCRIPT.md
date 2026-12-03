@@ -214,7 +214,9 @@ server by the smoke test below).
   function can't wait, the statements just run one after another.
 - `emit x(v);`: see Events.
 - `speaker: "line";` (dialogue) sends the line in chat to every player within 32 blocks of the
-  speaker (`[speaker name]: line`; the name is the element's `name`, else its ref or id; a quoted
+  speaker (`[speaker name]: line`; the speaker is a ref, an id, a local or function param, or a param of the
+  component (`witness: ref Entity`); the name is the element's `name`, or that of the entity its component is
+  around, else how the line calls it; a quoted
   speaker name speaks from the component's position), then waits for it to be read: half a
   second plus 4/5 of a tick per character (25 characters a second), at most eight seconds; a
   100-character line waits 4.5 s (`stmt::read_ticks`; before the first play-test it was one

@@ -4,7 +4,8 @@
 //! names it: its markup (an attribute value, `{children}`, a slot's `{head}`, an `{% if %}`
 //! or `{% for %}`), a string interpolation, its members (`fn build`, handlers, `let`s, `when`
 //! blocks, state initialisers) or the default of another param. Every such name resolves to
-//! `NameRef::Param(component, name)` in the checker's tables, so this pass only looks there.
+//! `NameRef::Param(component, name)` in the checker's tables, or is the speaker of a dialogue line
+//! (`FileTables::speakers`), so this pass only looks there.
 //! Nothing reads a param from outside (an element is read through its `pub` members). A param
 //! nobody reads is accepted at every use and changes nothing: a warning at its declaration,
 //! so an author doesn't believe it does something.
@@ -28,6 +29,11 @@ impl Checker<'_> {
                 NameRef::Param(c, p) => Some((c.0, p.as_str())),
                 _ => None,
             })
+            .chain(
+                self.tables
+                    .iter()
+                    .flat_map(|t| t.speakers.iter().map(|(c, p)| (c.0, p.as_str()))),
+            )
             .collect();
         let mut diags = Vec::new();
         for (i, comp) in self.env.comps.iter().enumerate() {

@@ -1277,9 +1277,14 @@ impl<'g, 'a> Gen<'g, 'a> {
         let r = (|| {
             let (name, at) = match speaker {
                 Speaker::Ref(id) => {
+                    // A local, else a param of the component, else a ref (as the checker looks).
                     let p = match self.scope.iter().rev().find(|(n, _)| n == &id.name) {
                         Some((_, Local::Elem(p) | Local::Ent(p, _))) => Some(p.clone()),
-                        _ => self.c.tree.ref_node(&self.key.inst, &id.name),
+                        Some(_) => None,
+                        None => self
+                            .c
+                            .param_elem(&self.key.inst, &id.name)
+                            .or_else(|| self.c.tree.ref_node(&self.key.inst, &id.name)),
                     }
                     .ok_or_else(|| Unsup::new(id.span, format!("the speaker `{}`", id.name)))?;
                     (self.speaker_name(&p, &id.name), p)
@@ -1365,17 +1370,19 @@ impl<'g, 'a> Gen<'g, 'a> {
         true
     }
 
-    /// What a speaker is called: its `name` attribute, else its ref or id.
+    /// What a speaker is called: its `name` attribute, else that of the entity it is a component
+    /// around, else its ref, id or param.
     fn speaker_name(&self, p: &crate::expand::Path, fallback: &str) -> String {
-        match self
-            .c
-            .tree
-            .node(p)
-            .and_then(|n| n.attr("name"))
-            .map(|a| &a.value)
-        {
-            Some(Value::Text(t)) => t.clone(),
-            _ => fallback.to_string(),
+        let name = |p: &crate::expand::Path| {
+            let n = self.c.tree.node(p)?;
+            match &n.attr("name")?.value {
+                Value::Text(t) => Some(t.clone()),
+                _ => None,
+            }
+        };
+        match name(p).or_else(|| name(&self.c.entity_of(p)?)) {
+            Some(t) => t,
+            None => fallback.to_string(),
         }
     }
 

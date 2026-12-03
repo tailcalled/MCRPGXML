@@ -97,7 +97,7 @@ tests reach and no map does:
 Left out because of a bug or a limit (docs/BACKLOG.md has each with a reduced example):
 - something `at` a sibling's mark, in a map with a `<turn>` (`put_leg`'s "at a mark" half): the
   road-crossing check takes it for an overlap;
-- a speaker that is a param; the attacker (`by`) as an argument of `look_at`.
+- the attacker (`by`) as an argument of `look_at`.
 
 Left out because hardly anyone would write it: a single word longer than a book page (`split_page`,
 items.rs) or a sign (`wrap_sign`, shell.rs); `x?.f()` where `x` is known to be none when the map is

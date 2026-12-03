@@ -872,6 +872,12 @@ impl<'a> Checker<'a> {
                 match speaker {
                     Speaker::Ref(id) => {
                         let t = self.name(sc, id, None, None);
+                        if let Some(c) = sc.owner
+                            && sc.lookup(&id.name).is_none()
+                            && self.env.comp(c).param(&id.name).is_some()
+                        {
+                            self.tab(sc.file).speakers.insert((c, id.name.clone()));
+                        }
                         self.check_speaker(&t, id.span);
                     }
                     Speaker::Id(id) => {

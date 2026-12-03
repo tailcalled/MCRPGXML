@@ -295,12 +295,15 @@ component belfry() {
 component remote(box: ref Prop, witness: ref Entity) -> Prop {
     <stone_button on:use={press}/>
     state pressed: int = 0;
+    state answered: int = 0;
     fn press() {
         pressed += 1;
         box.unlock();
         sound(box, "block.iron_trapdoor.open");
         witness.look_at(box);
         witness.effect("glowing", duration: 5s);
+        witness: "Who did that?";
+        answered += 1;
     }
 }
 
@@ -338,9 +341,10 @@ component changing_params() {
 }
 
 // Look for: a button that unlocks the chest at the other side of the road, and startles the
-// villager beside it.
+// villager beside it, who has something to say about it.
 // Smoke: run function gallery:gallery/map/refs_as_params/exhibit/area/remote/press
 // Smoke: expect unless data block {pos:far_chest} lock
+// Smoke: expect if score #gallery/map/refs_as_params/exhibit/area/remote.answered gallery.state matches 1
 component refs_as_params() {
     <exhibit title="Elements as params">
         <remote side="left" box={far} witness={#startled}/>

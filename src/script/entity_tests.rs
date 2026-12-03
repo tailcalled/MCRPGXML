@@ -1386,3 +1386,52 @@ fn set_max_health_scales_a_boss_with_the_party_size() {
             .any(|l| l.contains("matches 1025.. run scoreboard players set"))
     );
 }
+
+/// The speaker of a dialogue line may be a param of the component: the element it was given there,
+/// with its name, from where it is.
+#[test]
+fn a_param_speaks_as_the_element_it_was_given() {
+    let c = build(
+        &(map(
+            "",
+            "<villager ref=\"ann\" name=\"Ann\" ai={false}/><pal ref=\"bo\"/>
+         <bell witness={ann}/><bell witness={bo}/><bell/>",
+        ) + "component pal() { <villager name=\"Bo\" ai={false}/> }
+component bell(witness: ref Entity? = none) {
+    <block:bell on:use={ring}/>
+    fn ring() {
+        if witness != none { witness: \"Who did that?\"; } else { \"Nobody\": \"...\"; }
+    }
+}"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let h: Vec<String> = c
+        .report
+        .handlers
+        .iter()
+        .map(|h| h.function.to_string())
+        .collect();
+    assert_eq!(h.len(), 3);
+    for f in &h {
+        s.call(f, Some(0));
+    }
+    let said = s.said().join("\n");
+    for line in ["Ann: Who did that?", "Bo: Who did that?", "Nobody: ..."] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    // From where Ann is.
+    assert!(
+        all_functions(&c)
+            .contains("execute as @e[tag=m.e.m.map.area.ann,limit=1] at @s run tellraw"),
+        "{}",
+        all_functions(&c)
+    );
+}
+
+fn all_functions(c: &Compiled) -> String {
+    c.pack
+        .functions()
+        .map(|(id, f)| format!("# {id}\n{}\n", f.lines().join("\n")))
+        .collect()
+}
