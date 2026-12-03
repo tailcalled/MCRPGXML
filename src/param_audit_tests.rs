@@ -68,10 +68,26 @@ fn declared() -> BTreeSet<(String, String)> {
     out
 }
 
-/// Builds every map, recording what the compiler reads.
+/// Builds every map, recording what the compiler reads (the records are per thread: a few
+/// threads share the maps, or this one test would take as long as all of them together).
 fn reads() -> BTreeSet<(String, String)> {
+    let queue = std::sync::Mutex::new(maps());
+    std::thread::scope(|s| {
+        let workers: Vec<_> = (0..4).map(|_| s.spawn(|| reads_of(&queue))).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("a map that fails says so above"))
+            .collect()
+    })
+}
+
+/// Builds maps from the queue until it is empty.
+fn reads_of(queue: &std::sync::Mutex<Vec<std::path::PathBuf>>) -> BTreeSet<(String, String)> {
     crate::expand::reads::start();
-    for path in maps() {
+    loop {
+        // (A statement of its own, so that the lock isn't held while the map builds.)
+        let next = queue.lock().expect("no panic while locked").pop();
+        let Some(path) = next else { break };
         let ck = crate::check::check_path(&path);
         assert_eq!(ck.errors(), 0, "{} doesn't check", path.display());
         if let Err(d) = crate::compile::compile(&ck, 0) {
