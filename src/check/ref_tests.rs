@@ -220,7 +220,7 @@ component m() {{ <map title=\"m\"><area><lamp id=\"a\"/><row xs={{[<lamp/>, #a]}
     };
     ok(&row(
         "{% for x in xs %}{% if x is Prop %}{x}{% endif %}{% endfor %}",
-        "fn g(p: ref Prop) { } fn f() { if one is ref lamp && !one.lit { one.light(); g(one); } }",
+        "fn g(p: ref Prop) { } fn f() { if one is ref lamp && !one.lit { g(one); one.light(); } }",
     ));
     // Untested, it is neither placed, read nor passed on as one of them.
     one(

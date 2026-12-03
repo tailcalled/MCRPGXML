@@ -97,11 +97,6 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
-- **Narrowing of reactive values ends at a side effect** (decided, user 2026-12-03; CHECKER.md open question 21):
-  a component's param may follow something that changes, so `if n != none { wait 2s; y = n + 1; }` is unsound. A
-  check on such a param holds until anything with a side effect: a wait, an assignment, an `emit`, a call that
-  isn't pure. Same rule for `state`, which never narrows today (main session's extension; the user's rule was for
-  "reactive variables"). Locals and function params are copies and keep today's rules.
 - **`on:done` on a `<quest>` also hears each of its steps** (gallery, 2026-12-03; a design question):
   steps emit `done` too, and they are written inside the quest, so their events bubble through it
   (LANGUAGE.md §9, "Slotted children belong to their author"): `<quest on:done={f}>` with three steps

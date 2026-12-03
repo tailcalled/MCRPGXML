@@ -89,6 +89,7 @@ component gallery() {
         <countdown/>
         <conversation/>
         <events/>
+        <changing_params/>
         <refs_as_params/>
         <who_and_where/>
         <doors/>

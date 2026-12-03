@@ -60,6 +60,8 @@ pub(super) struct Scope {
     /// Code that runs in the game (a handler, a `when` block, a `let` member, a test), named
     /// for errors: it works on elements in the world, not on markup to place.
     pub runtime: Option<&'static str>,
+    /// A `build`, or a function it calls with its box: code that runs when the map is compiled.
+    building: bool,
 }
 
 impl Scope {
@@ -77,7 +79,36 @@ impl Scope {
             body: None,
             in_markup: false,
             runtime: None,
+            building: false,
         }
+    }
+
+    /// Code that runs when the map is compiled: markup and `build`s.
+    pub(super) fn compile_time(&self) -> bool {
+        self.in_markup || self.building
+    }
+
+    /// Whether `name` (one that was checked) is the component's param or state, which others may
+    /// change: a check on it holds until the next side effect ([`flow`]).
+    pub(super) fn followed(&self, name: &str) -> bool {
+        name != "player" && self.lookup(name).is_none() && !self.compile_time()
+    }
+
+    /// After a side effect: nothing is known about the names that others may change. Returns those
+    /// something was known about.
+    pub(super) fn unnarrow_followed(&mut self) -> Vec<String> {
+        let names: BTreeSet<String> = self
+            .narrow
+            .iter()
+            .flatten()
+            .chain(self.types.iter().flat_map(|f| f.keys()))
+            .filter(|n| self.followed(n))
+            .cloned()
+            .collect();
+        for n in &names {
+            self.unnarrow(n);
+        }
+        names.into_iter().collect()
     }
 
     pub fn push(&mut self) {
@@ -354,6 +385,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 for m in &comp.members {
+                    self.ended.clear();
                     match m {
                         Member::State(s) => {
                             let ty = self
@@ -387,6 +419,8 @@ impl<'a> Checker<'a> {
                             fsc.body = Some(super::Body::Fn(f.name.name.clone()));
                             fsc.player_none = player_none.get(&f.name.name).cloned();
                             fsc.ret = Some(sig.ret.clone());
+                            fsc.building = f.name.name == "build"
+                                || sig.params.iter().any(|p| self.env.show(&p.ty) == "Box");
                             for p in &sig.params {
                                 fsc.define(&p.name, p.ty.clone(), true);
                             }
@@ -507,6 +541,11 @@ impl<'a> Checker<'a> {
             if self.stmt_waits(sc.owner, sc.file, s) {
                 sc.after_wait();
             }
+            // An `if` sees to its own: a branch that returns ends nothing here.
+            if !matches!(s.kind, StmtKind::If { .. }) {
+                let by = self.stmt_effect(sc.file, s);
+                self.end_checks(sc, by, false);
+            }
         }
         sc.pop();
     }
@@ -523,9 +562,19 @@ impl<'a> Checker<'a> {
         names: Vec<String>,
         types: Vec<(String, Ty)>,
     ) {
+        let checked: Vec<String> = names
+            .iter()
+            .chain(types.iter().map(|(n, _)| n))
+            .filter(|n| !self.ended.contains_key(*n))
+            .cloned()
+            .collect();
         sc.push_narrow_typed(names, types);
         self.check_block(sc, b);
         sc.pop_narrow();
+        // What was checked for this block only is nothing to speak of after it.
+        for n in &checked {
+            self.ended.remove(n);
+        }
     }
 
     /// A condition (`if`, `while`, `wait until`, `&&`/`||` operands, `choose` options): a
@@ -574,7 +623,7 @@ impl<'a> Checker<'a> {
     ) {
         let player_before = sc.player_none.clone();
         // Only one branch runs: each starts from what is known here.
-        let known = (sc.narrow.clone(), sc.types.clone());
+        let mut known = (sc.narrow.clone(), sc.types.clone());
         let mut failed: Vec<String> = Vec::new();
         let mut first_true: Vec<String> = Vec::new();
         for (i, (c, b)) in branches.iter().enumerate() {
@@ -582,13 +631,20 @@ impl<'a> Checker<'a> {
             (sc.narrow, sc.types) = known.clone();
             sc.push_narrow(failed.clone());
             self.check_cond(sc, c);
-            let (t, f) = self.facts(sc.file, c);
+            let (t, f) = self.facts(sc, c);
             if i == 0 {
                 first_true = t.clone();
             }
-            let types = self.type_facts(sc.file, c);
+            let types = self.type_facts(sc, c);
             self.check_block_typed(sc, b, t, types);
             sc.pop_narrow();
+            // The other branches run after this condition, not after this branch.
+            if let Some(by) = self.expr_effect(sc.file, c) {
+                (sc.narrow, sc.types) = known;
+                self.end_checks(sc, Some(by), false);
+                known = (sc.narrow.clone(), sc.types.clone());
+                failed.retain(|n| !sc.followed(n));
+            }
             failed.extend(f);
         }
         if let Some(b) = else_body {
@@ -599,6 +655,10 @@ impl<'a> Checker<'a> {
         // What a branch assigns isn't known after the `if`, unless the branch leaves.
         (sc.narrow, sc.types) = known;
         for b in branches.iter().map(|(_, b)| b).chain(else_body) {
+            if let Some(by) = self.block_effect(sc.file, b) {
+                self.end_checks(sc, Some(by), false);
+                first_true.retain(|n| !sc.followed(n));
+            }
             if !flow::exits(&b.stmts) {
                 for n in flow::assigned(&b.stmts).into_keys() {
                     sc.unnarrow(&n);
@@ -621,8 +681,16 @@ impl<'a> Checker<'a> {
     /// Where a loop starts again: what its body assigns isn't what was checked before the
     /// loop, so it is no longer narrowed (nor after the loop). Returns what
     /// [`Checker::lost_in_loop`] was, to put back after the loop.
-    fn enter_loop(&mut self, sc: &mut Scope, body: &'a ast::Block) -> BTreeMap<String, Span> {
+    fn enter_loop(
+        &mut self,
+        sc: &mut Scope,
+        s: &'a ast::Stmt,
+        body: &'a ast::Block,
+    ) -> BTreeMap<String, Span> {
         let outer = self.lost_in_loop.clone();
+        // A side effect in it ends the checks on what others may change.
+        let by = self.stmt_effect(sc.file, s);
+        self.end_checks(sc, by, true);
         for (n, at) in flow::assigned(&body.stmts) {
             if sc.has_facts(&n) {
                 sc.unnarrow(&n);
@@ -694,7 +762,7 @@ impl<'a> Checker<'a> {
                         Ty::Error
                     }
                 };
-                let lost = self.enter_loop(sc, body);
+                let lost = self.enter_loop(sc, s, body);
                 sc.push();
                 sc.define(&var.name, vt, false);
                 // A body that waits runs again after waiting.
@@ -711,7 +779,7 @@ impl<'a> Checker<'a> {
             }
             StmtKind::While { cond, body } => {
                 // The condition is checked again on every pass: it may narrow them again.
-                let lost = self.enter_loop(sc, body);
+                let lost = self.enter_loop(sc, s, body);
                 if body
                     .stmts
                     .iter()
@@ -720,8 +788,8 @@ impl<'a> Checker<'a> {
                     sc.after_wait();
                 }
                 self.check_cond(sc, cond);
-                let (t, _) = self.facts(sc.file, cond);
-                let types = self.type_facts(sc.file, cond);
+                let (t, _) = self.facts(sc, cond);
+                let types = self.type_facts(sc, cond);
                 self.check_block_typed(sc, body, t, types);
                 self.lost_in_loop = lost;
             }
@@ -758,6 +826,7 @@ impl<'a> Checker<'a> {
             StmtKind::WaitUntil(e) => {
                 // Checked again every tick while it waits.
                 sc.after_wait();
+                self.end_checks(sc, Some(s.span), false);
                 self.check_cond(sc, e);
             }
             StmtKind::Fork(e) => {
@@ -822,11 +891,16 @@ impl<'a> Checker<'a> {
                         self.check_text_element(sc, el);
                     }
                     if let Some(c) = &o.cond {
+                        // Also checked when the answer comes.
+                        let known = (sc.narrow.clone(), sc.types.clone());
+                        self.end_checks(sc, Some(s.span), false);
                         self.check_cond(sc, c);
+                        (sc.narrow, sc.types) = known;
                     }
                 }
                 // The options run once one is chosen.
                 sc.after_wait();
+                self.end_checks(sc, Some(s.span), false);
                 for o in opts {
                     self.check_block(sc, &o.body);
                 }
@@ -848,10 +922,18 @@ impl<'a> Checker<'a> {
         let entity = with_refs(&self.env.kind_named("Entity"), true);
         if !self.env.fits(t, &entity) {
             let shown = self.env.show(t);
-            self.error(
-                Diagnostic::error(span, format!("a speaker must be an entity, found `{shown}`"))
-                    .note("speakers are refs or ids of entities (`mira: \"...\"`, `#bram: \"...\"`), or a quoted name with no body (`\"Oswin's Echo\": \"...\"`)"),
-            );
+            let mut d = Diagnostic::error(span, format!("a speaker must be an entity, found `{shown}`"))
+                .note("speakers are refs or ids of entities (`mira: \"...\"`, `#bram: \"...\"`), or a quoted name with no body (`\"Oswin's Echo\": \"...\"`)");
+            let x = self.text_of(span);
+            if matches!(t, Ty::Opt(_)) {
+                d = d.note(format!(
+                    "`{x}` may be none: check it first: `if {x} != none {{ ... }}`"
+                ));
+            }
+            for n in self.ended_notes(&x) {
+                d = d.note(n);
+            }
+            self.error(d);
         }
     }
 
@@ -1011,7 +1093,10 @@ impl<'a> Checker<'a> {
                 "`{x}` may be none: write `{x} ?? default` for a fallback, or {check}"
             )]
         };
-        notes.extend(self.loop_note(&x));
+        match self.loop_note(&x) {
+            Some(n) => notes.push(n),
+            None => notes.extend(self.ended_notes(&x)),
+        }
         notes
     }
 
@@ -1089,7 +1174,11 @@ impl<'a> Checker<'a> {
                     r.noun()
                 ))
             }
-            _ => {}
+            _ => {
+                for n in self.ended_notes(&self.text_of(span)) {
+                    d = d.note(n);
+                }
+            }
         }
         self.error(d);
         false
@@ -1642,9 +1731,9 @@ impl<'a> Checker<'a> {
             And | Or => {
                 // The right side runs only when the left decides nothing: narrowed by it.
                 self.check_cond(sc, a);
-                let (t, f) = self.facts(sc.file, a);
+                let (t, f) = self.facts(sc, a);
                 let types = if op == And {
-                    self.type_facts(sc.file, a)
+                    self.type_facts(sc, a)
                 } else {
                     Vec::new()
                 };
@@ -2090,7 +2179,7 @@ impl<'a> Checker<'a> {
                 return t;
             }
             if let Some(s) = comp.states.get(n) {
-                let (t, st) = (s.ty.clone(), s.is_static);
+                let (t, st) = (sc.seen(n, s.ty.clone()), s.is_static);
                 self.record(file, node, NameRef::State(c, n.to_string()));
                 if !st {
                     self.static_reads(sc, id, "state");
@@ -2580,7 +2669,15 @@ impl<'a> Checker<'a> {
             );
             return Ty::Error;
         }
+        let errors = self.diags.len();
         let t = self.member_of(sc, &bt, m, Some(e.id));
+        if self.diags.len() > errors
+            && let Some(n) = flow::plain_name(base)
+        {
+            // It may have been checked to be something that has the member.
+            let notes = self.ended_notes(n);
+            self.diags[errors].notes.extend(notes);
+        }
         let implicit = read_opt || base_guard == Some(Guard::Implicit);
         if implicit && base_guard != Some(Guard::Explicit) && matches!(t, Ty::Fn(_)) {
             let shown = self.text_of(base.span);
@@ -2612,8 +2709,15 @@ impl<'a> Checker<'a> {
             {
                 d = d.note(format!("`player` may be none here: {why}"));
             }
-            if let Some(n) = flow::plain_name(base).and_then(|n| self.loop_note(n)) {
-                d = d.note(n);
+            if let Some(n) = flow::plain_name(base) {
+                match self.loop_note(n) {
+                    Some(n) => d = d.note(n),
+                    None => {
+                        for n in self.ended_notes(n) {
+                            d = d.note(n);
+                        }
+                    }
+                }
             }
             self.error(d);
             // The arguments are still checked against the function.
@@ -3245,6 +3349,10 @@ impl<'a> Checker<'a> {
                 args: arg_params,
             },
         );
+        // What was checked before the call and is read after it, in the same expression.
+        if self.call_effect(sc.file, e) {
+            self.end_checks(sc, Some(e.span), false);
+        }
         sig.ret
     }
 

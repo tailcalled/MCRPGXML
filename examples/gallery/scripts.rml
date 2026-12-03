@@ -304,6 +304,39 @@ component remote(box: ref Prop, witness: ref Entity) -> Prop {
     }
 }
 
+// A param may follow something that changes, and may be none: a check on it holds until the next
+// side effect, so what is needed after a wait is copied first.
+component pulse(of: int?) -> Prop {
+    <block:target on:use={read}/>
+    state now: int = 0;
+    state later: int = 0;
+    fn read() {
+        if of != none && of > 1 { now = of * 10; }
+        let before = of;
+        if before != none {
+            wait 1s;
+            later = before;
+        }
+    }
+}
+
+// Look for: a target that shows the cow's health as it was a second ago.
+// Smoke: run function gallery:gallery/map/changing_params/exhibit/area/pulse/read
+// Smoke: run schedule function gallery:gallery/map/changing_params/wound 10t
+// Smoke: expect if score #gallery/map/changing_params/exhibit/area/pulse.now gallery.state matches 400
+// Smoke: expect if score #gallery/map/changing_params/exhibit/area/pulse.later gallery.state matches 40
+// Smoke: expect if score #gallery/map/changing_params.low gallery.state matches 1
+component changing_params() {
+    <exhibit title="Params that change">
+        <pulse of={cow.health} side="left"/>
+        <cow ref="cow" name="Dairy cow" max_health={40} ai={false} side="right"/>
+    </exhibit>
+
+    state low: int = 0;
+    fn wound() { cow.set_max_health(20); }
+    when cow.health < 30 { low += 1; }
+}
+
 // Look for: a button that unlocks the chest at the other side of the road, and startles the
 // villager beside it.
 // Smoke: run function gallery:gallery/map/refs_as_params/exhibit/area/remote/press

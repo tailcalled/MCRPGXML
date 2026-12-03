@@ -126,7 +126,7 @@ where this file and the design disagree, the design wins and this file lists the
   The test is valid when the two types **overlap, either way round** (a `Region` may be an
   `Area`; else "`x` is a `[...]`, so it is never a `T`"), and a warning when it is always true
   (`x` is a `lamp`, so always a `Prop`); the result is a `bool`. Like `x != none` narrows
-  optionals, the test narrows `x` (a local or param) in the `then` branch of an `if`, in the body of a
+  optionals, the test narrows `x` (a local, a param or the component's `state`) in the `then` branch of an `if`, in the body of a
   `while`, inside a markup `{% if x is T %}`, and on the right of `&&` (`Scope::types`, alongside the presence
   facts), so `s is ref step && s.ready` finds `ready` on `step`. It narrows to the **narrower**
   type (`FileTables::narrowed`): each alternative of `x`'s type that is a `T`, or `T` where it
@@ -407,9 +407,9 @@ may be none.
   narrowed when the other paths leave: every branch ends in `return` and there is no `else`
   (`if by == none { return; }`), or a single branch whose `else` returns. `while c` narrows its
   body. `{% if %}`/`{% elif %}`/`{% else %}` in markup narrow their branches the same way
-  (`{% if years != none %}<stone n={years}/>{% endif %}`). Only locals, params and `player` narrow
-  (never `state`). Narrowing ends at an
-  assignment to the name (whose value is still checked with it: `if x != none { x = x + 1; }`)
+  (`{% if years != none %}<stone n={years}/>{% endif %}`). Only plain names narrow:
+  locals, params, the component's own `state` (in code that runs in the game) and `player`. Narrowing
+  ends at an assignment to the name (whose value is still checked with it: `if x != none { x = x + 1; }`)
   or a new `let` of it (conservatively also an outer one of the same
   name), and for `player` at the next wait. **A loop** comes back to its start, so a name its
   body assigns, at any depth, loses what was proved about it where the loop starts: in the body, in
@@ -419,8 +419,28 @@ may be none.
   one runs, so an assignment in one doesn't end it in the others, but does after the `if` (unless the
   branch returns).
   **Waiting** needs nothing more for locals and function params: nobody else can change them (a
-  `parallel` branch has its own copies). See open question 21 for a component's param that follows
-  the state.
+  `parallel` branch has its own copies).
+- **Until a side effect** (user, 2026-12-03; `check::flow`, `Checker::stmt_effect`). A component's param may
+  follow something that changes (`<gauge n={#boss.health}/>`), and its `state` is assigned by other
+  functions, so a check on one (`!= none`, `is ref T`, a `bool?` read) holds only until the next side effect:
+  a wait (`wait`, `wait until`, a dialogue line, `choose`), an assignment to state, an `emit`, a `fork`, or a call
+  that isn't pure. Pure is the notion reactive values use (`FnReads`: a function that assigns state,
+  waits, emits, says or draws at random isn't, nor one that calls such a function); a built-in used as a statement
+  (`party.say(...)`, `sound(...)`) and `take` have side effects, other built-ins in an expression and a draw written
+  right there (`1~6`) don't; assigning a local doesn't. Every param counts, also one that could not
+  change in this map: what it is given is another file's business.
+  - It ends where it runs: later in the same expression or condition (`n != none && bump() > 1 && n > 2`
+    is an error, `bump() > 1 && n != none && n > 2` isn't), from the start of a loop whose body or
+    condition has one, and after an `if` with one in a condition or a branch that goes on (one that
+    returns ends nothing). `wait until`'s condition and a `choose` option's are checked again later, so they
+    start without.
+  - The error names what ended it and suggests the copy: "`n` was checked above, but `wait 2s;` (line 12)
+    came after the check ...; keep the value instead: `let m = n;`".
+  - Compile-time code has no such changes: in markup, in `build` and in functions with a `Box` param a
+    param stays narrowed, and `state` doesn't narrow there.
+  - Whether a call is pure may depend on functions checked later, so scripts with such a check are checked
+    twice (`Checker::check_scripts`): the first pass finds what every call is, the second starts over knowing it.
+  - Tests: `check::effect_tests`.
 - **`player` may be none** in: `on` handlers of `spawn`, `tick`, `start`, `started`, `done`
   (no player) and `hurt`, `death` (the attacker only when a player attacked); functions bound
   to those events (`on:tick={f}`); functions of the same component called (or forked) by name
@@ -592,11 +612,6 @@ Each lists the options seen and what is implemented now (the narrowest reading).
     (`spawn_near(boss, <murk_shade/>)`) has neither, since it is made at run time.
 20. **Durations** that aren't a whole number of ticks (`0.01s`) are a lexer error rather than
     rounded.
-21. **A component's param that follows the state stays narrowed over a wait.** Component state
-    is never narrowed, since others change it, but a param is, and a component's param may follow
-    something that changes: with `<gauge n={#boss.health}/>` and `component gauge(n: int?)`, `if n !=
-    none { wait 2s; y = n + 1; }` reads the health again after the wait; if the boss died, it
-    counts as 0. (Also possible without a wait, when the code in between changes it.) Options: such a
-    param loses its narrowing at a wait, like `player`; a component's params never narrow, like state
-    (`let m = n;` first); or a component's param that may be none can't follow the state. Function
-    params and locals are copies, so they aren't affected.
+21. **A component's param that follows the state stayed narrowed over a wait.** *Decided (user,
+    2026-12-03): a check on a component's param holds until the next side effect*, and the same for
+    its `state`, which never narrowed before. See "Optional values", "Until a side effect".
