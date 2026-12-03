@@ -1447,23 +1447,28 @@ fn the_kept_expander_still_knows_the_tree_s_element_values() {
     assert_eq!(e.builder.kept_len(&Value::Int(2)), None);
 }
 
-/// An element-valued param enters an item's id by its count only (the handle is left out of
-/// `Debug`): identical uses get one id, so their items stack.
+/// An element-valued param shows by its count only (the handle is left out of `Debug`), which
+/// is how it enters an item's instance id, with what the elements are: identical uses get one
+/// id, so their items stack, others their own.
 #[test]
 fn identical_element_valued_params_give_one_item_id() {
-    let decls = "component lamppost() -> Prop { <bell/> }\ncomponent bench() -> Prop { <bell/> }\ncomponent holder(x: [Prop]) { <group>{x}</group> }";
+    let decls = "component note(t: text = \"Hi\") -> Lore { <lore>{t}</lore> }
+component holder(x: [Lore]) -> Item { <emerald on:use={f}>{x}</emerald> fn f() {} }";
     let c = checked(&map_with(
         decls,
-        "<holder x={[<lamppost/>]}/><holder x={[<lamppost/>]}/>",
+        "<chest><holder x={[<note/>]}/><holder x={[<note/>]}/><holder x={[<note t=\"Ho\"/>]}/></chest>",
     ));
     let e = expand_map(&c, 0);
     let root = e.root.as_ref().expect("a root");
-    let a = node(root, "m/map/area/holder");
-    let b = node(root, "m/map/area/holder#2");
+    let a = node(root, "m/map/area/chest/holder");
+    let b = node(root, "m/map/area/chest/holder#2");
     assert_eq!(attr(a, "x"), attr(b, "x"));
-    assert_eq!(
-        crate::items::use_id(&e.initial, a),
-        crate::items::use_id(&e.initial, b)
+    assert!(crate::items::instance_id(a).is_some());
+    assert_eq!(crate::items::instance_id(a), crate::items::instance_id(b));
+    let other = node(root, "m/map/area/chest/holder#3");
+    assert_ne!(
+        crate::items::instance_id(a),
+        crate::items::instance_id(other)
     );
     assert_eq!(format!("{:?}", attr(a, "x")), "Markup(1)");
     assert_eq!(attr(a, "x").to_string(), "<1 element>");

@@ -787,7 +787,12 @@ fn runtime_probe_runs_like_the_smoke_test_expects() {
     s.call(&format!("{ns}:{ns}/map/area/group/pickup.click"), None);
     // The second charm's own detector runs its handler with its `n`.
     s.call(&format!("{ns}:item/probe_charm-2"), None);
+    // The second wick's burns that wick only.
+    s.call(&format!("{ns}:item/probe_wick-2"), None);
     s.run_ticks(40);
+    let wick = |n: &str| format!("#runtime_probe/map/area/chest/{n}.left");
+    assert_eq!(state(&s, &wick("probe_wick")), Some(5));
+    assert_eq!(state(&s, &wick("probe_wick#2")), Some(4));
     assert_eq!(state(&s, "#static/probe_charm.rubs"), Some(2));
     assert_eq!(state(&s, "#runtime_probe.asked"), Some(1));
     assert_eq!(state(&s, "#runtime_probe.chose"), Some(0));
@@ -881,7 +886,7 @@ fn an_item_component_with_a_use_handler_runs_it_when_used() {
         .map(|(_, a)| a.to_string())
         .expect("the lamp's advancement");
     // Its stacks say which instance they are (its handler isn't `static`).
-    assert!(adv.contains("{rml:{item:\\\"lamp\\\",use:\\\""), "{adv}");
+    assert!(adv.contains("{rml:{item:\\\"lamp\\\",inst:\\\""), "{adv}");
     // No click box for an item in a chest.
     assert!(
         c.report

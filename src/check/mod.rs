@@ -245,8 +245,8 @@ pub struct FileTables {
     /// link of a chain after one of those. The chain's outermost node gives the optional.
     pub guarded: BTreeSet<NodeId>,
     /// For each component declared in this file, the properties its source reads by name
-    /// (`gloom`, `palette.wall`): in its markup, members and handlers. A usable item's id
-    /// includes their values (docs/SCRIPT.md, "Using items").
+    /// (`gloom`, `palette.wall`): in its markup, members and handlers. The id of an
+    /// item's instance includes their values (docs/SCRIPT.md, "Which instance a stack came from").
     pub prop_reads: BTreeMap<CompId, BTreeSet<PropId>>,
     /// Members (of components declared in this file) that call `box.set`, `box.fill` or
     /// `box.clear` on their build's box ([`Checked::when_writes_box`]).
@@ -481,6 +481,9 @@ pub(crate) struct Checker<'a> {
     elements: BTreeMap<ElementRef, &'a ast::Element>,
     /// `on:x={f}` bindings, checked once every `emit` is known.
     pending_handlers: Vec<events::PendingHandler>,
+    /// In a loop: the names checked before it that its body assigns, with where, so they are no
+    /// longer known to be present (for the errors' notes).
+    lost_in_loop: BTreeMap<String, Span>,
     /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
     pending_events: Vec<(String, Span)>,
     /// Where the expression `synth` checks next sits (consumed by it): for `x?`, which only
@@ -521,6 +524,7 @@ impl<'a> Checker<'a> {
             dup_ids: Vec::new(),
             elements: BTreeMap::new(),
             pending_handlers: Vec::new(),
+            lost_in_loop: BTreeMap::new(),
             pending_events: Vec::new(),
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),

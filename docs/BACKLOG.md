@@ -43,6 +43,15 @@ it came from. Remove items when they're done (the commit message says so).
   runtime `for` over a compile-time list unrolled (today only element lists are); `kindle()`
   then runs `fork wave.play();`. Until decided, `ring:`/`disc:`/`wave:` stay in the engine
   (`src/script/particles.rs`).
+- **The spent copy's look** (found 2026-12-03): after a right-click an item is put back as the first
+  stack of its id in its initial look (`script::held`, `sys/items/restore_player`). Wrong for an
+  item with only `static` handlers whose name or lore depends on its params (`<ticket n={2}/>` comes
+  back as ticket 1; it has no id) and for one whose look follows the state. Needs one restore
+  line per look, matched by the spent copy's name and lore, or a spent copy that keeps them.
+- **A trade doesn't take an item from a reactive container** (found 2026-12-03, reading): such stacks
+  carry `src:"<element>"` in `custom_data` and a trade's cost is compared exactly
+  (`version::chunk::cost_nbt`), so only usable items (recognised by cooldown group) still pay. They also
+  don't stack with the same item from elsewhere. Perhaps the tag can go once a player has the item.
 
 - **Looted containers** (`<block loot>` warns at each use and the param audit allows it until
   then, `check::not_yet::NOT_YET`): `loot="marsh_trinkets"` needs a design first: loot the map

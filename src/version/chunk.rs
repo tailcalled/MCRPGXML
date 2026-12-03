@@ -181,10 +181,10 @@ pub fn item_identity(component: &str) -> Compound {
 /// a usable item leaves (`spent:1b`).
 pub const BOUND_FIELD: &str = "bound";
 pub const SPENT_FIELD: &str = "spent";
-/// The field telling apart the stacks of one instance of a usable item component from
-/// another's (`{rml:{item:"x",use:"<id>"}}`), so a use runs that instance's handler
-/// (docs/SCRIPT.md, "Using items").
-pub const USE_FIELD: &str = "use";
+/// The field saying which instance of its item component a stack came from
+/// (`{rml:{item:"x",inst:"<id>"}}`), so an item event runs that instance's handler
+/// (docs/SCRIPT.md, "Which instance a stack came from").
+pub const INSTANCE_FIELD: &str = "inst";
 /// The field naming the element of a reactive container a stack comes from
 /// (`{rml:{src:"<element path>"}}`; docs/SCRIPT.md, "Containers").
 pub const SOURCE_FIELD: &str = "src";
@@ -200,8 +200,8 @@ fn item_data(item: &ItemStack) -> Option<Compound> {
     if let Some(c) = &item.component {
         rml.insert(ITEM_FIELD, c.as_str());
     }
-    if let Some(u) = &item.use_id {
-        rml.insert(USE_FIELD, u.as_str());
+    if let Some(i) = &item.instance {
+        rml.insert(INSTANCE_FIELD, i.as_str());
     }
     if item.bound {
         rml.insert(BOUND_FIELD, true);
@@ -228,8 +228,18 @@ fn instant_consumable() -> Compound {
 
 /// The cooldown group of a usable item component (its own, so a held right-click runs it at
 /// most once a second) [JAR `UseCooldown` `seconds`, `cooldown_group`].
-pub fn use_cooldown_group(component: &str) -> String {
+fn use_cooldown_group(component: &str) -> String {
     format!("rml:{component}")
+}
+
+/// The component carrying a usable item component's cooldown.
+const USE_COOLDOWN: &str = "minecraft:use_cooldown";
+
+/// A usable item component's cooldown: the same on every stack of the type, and on no other.
+fn use_cooldown(component: &str) -> Compound {
+    Compound::new()
+        .with("seconds", 1.0f32)
+        .with("cooldown_group", use_cooldown_group(component))
 }
 
 /// An item stack's data components (26.3 names): `item_name`, `lore`, and `custom_data`
@@ -271,12 +281,7 @@ pub fn item_components(item: &ItemStack) -> Compound {
         && let Some(c) = &item.component
     {
         components.insert("minecraft:consumable", instant_consumable());
-        components.insert(
-            "minecraft:use_cooldown",
-            Compound::new()
-                .with("seconds", 1.0f32)
-                .with("cooldown_group", use_cooldown_group(c)),
-        );
+        components.insert(USE_COOLDOWN, use_cooldown(c));
         let mut spent = item.clone();
         spent.spent = true;
         spent.count = 1;
@@ -876,17 +881,25 @@ fn offers_nbt(offers: &[Offer]) -> Compound {
 /// What a trade costs: `{id, count, components?}`, an `ItemCost`: the paid stack must be that
 /// item with these exact components, other components don't matter [JAR `ItemCost.CODEC`,
 /// `DataComponentExactPredicate`]. Only an item component's identity is required, so a
-/// renamed stack still pays. A vanilla cost requires nothing more: any emerald pays, even an
+/// renamed stack still pays. "Exact" goes for the whole `custom_data`, which also says which
+/// instance a usable item's stack came from, so a usable item is recognised by its cooldown
+/// group instead, which every stack of the type has; a bound item's cost is marked bound. A vanilla cost requires nothing more: any emerald pays, even an
 /// item component's stack made of one (an exact predicate can't say "without `custom_data`").
 pub fn cost_nbt(item: &ItemStack) -> Compound {
     let mut c = Compound::new()
         .with("id", item.id.as_str())
         .with("count", i32::from(item.count));
     if let Some(comp) = &item.component {
-        c.insert(
-            "components",
-            Compound::new().with("minecraft:custom_data", item_identity(comp)),
-        );
+        let required = if item.usable {
+            Compound::new().with(USE_COOLDOWN, use_cooldown(comp))
+        } else {
+            let mut rml = Compound::new().with(ITEM_FIELD, comp.as_str());
+            if item.bound {
+                rml.insert(BOUND_FIELD, true);
+            }
+            Compound::new().with("minecraft:custom_data", Compound::new().with(DATA_KEY, rml))
+        };
+        c.insert("components", required);
     }
     c
 }

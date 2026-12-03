@@ -561,14 +561,16 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 - **Items in hand**: an item component whose root item has `on:use={f}` is used by
   right-clicking it in hand, which runs `f` (a function of the item component) as that player
   (`component quest_journal() { <book name="Quest Journal" on:use={open}/> static fn open() {...} }`).
-  `f` runs in the instance the item came from, with its params (instances with the same
-  params, and the same values of the inherited properties the item reads, are the same item); a
-  `static` `f` runs once for the type. **An item's `state` is per component instance, shared by
+  `f` runs in the instance the item came from, with its params and state; a
+  `static` `f` runs once for the type. Instances of an item without `state`, with the same
+  params and the same values of the inherited properties it reads, are the same item and stack
+  together; **each instance of an item that declares `state` (not `static`) is an item of its
+  own** and stacks only with itself (user, 2026-12-03). An item given by a script is one instance
+  per `give` call, however often it runs. `has`, `count` and `take` go by the type. **An item's `state` is per component instance, shared by
   the party, not per stack**: a "charged lantern" (`component lantern() { <lantern ...
   on:use={burn}/> state charge: int = 3; fn burn() { charge -= 1; } }`) has one `charge` for
   every stack that came from the same `<lantern/>` (two players each holding one, or a stack of
-  several, all count down the one score), and every stack of another `<lantern/>` instance
-  (different params) has its own. A stack can't carry its own number: per-stack state would
+  several, all count down the one score), and every stack of another `<lantern/>` has its own. A stack can't carry its own number: per-stack state would
   need item data rewritten on every use, which the game can't do in place. Give a player
   their own counter with player-keyed state when that is needed. `bound={true}` on an item:
   it can't be dropped (Q puts it back), is kept on death (given back on respawn), and put into a
@@ -1055,7 +1057,9 @@ docs/SCRIPT.md "Optional values", docs/GRAMMAR.md):
 - A read gives an optional without ceremony: `by.health` is `real?`.
 - A `?` after an argument makes the whole call conditional: `heal(by?, 4)` runs only if `by` is
   present (a value-returning call then gives an optional). `x ?? default` gives a fallback.
-- Flow narrowing: after `if x != none` (and similar checks) `x` counts as present in that branch.
+- Flow narrowing: after `if x != none` (and similar checks) `x` counts as present in that branch,
+  until it is assigned. In a loop whose body assigns it, that check must be in the loop (or its
+  `while` condition): the next pass starts with what the last one left (2026-12-03).
 - The error for passing an optional where it isn't accepted lists the three ways: `x?`, `x ?? d`,
   or check it first.
 - Quests move to std after optional values (docs/proposals/quests-in-std.md revision 2: records,
@@ -1359,3 +1363,10 @@ reading a component's `children` as the elements they were placed as (runtime an
 - 2026-12-03 (user): the first version's rule that a type can't mix the two (`Item | ref Item`,
   `[Prop | ref Prop]`) is **dropped**, for params, lists and record fields alike. A slip like `ref
   Prop | Entity` is caught where the value is used, with "did you mean `ref Prop | ref Entity`?".
+
+2026-12-03, **which instance an item came from** (user; **applied**, §9 "Items in hand",
+docs/SCRIPT.md "Which instance a stack came from"): each instance of an item component that declares
+`state` (not `static`) is an item of its own, so separate instances have separate state and don't
+stack. Before, equal instances were one item and a use changed the first one's state. An item
+without state stays one item for equal params and properties, and nothing is tagged that doesn't
+need it. The identity isn't tied to `use`: any later item event (a likely one is `drop`) uses it.

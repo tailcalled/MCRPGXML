@@ -1265,13 +1265,13 @@ pub fn schedule_replace_macro(function: &str, arg: &str) -> String {
 // later [JAR `Item.use` starts from `consumable`; `UseRemainder` holds an `ItemStackTemplate`
 // `{id, count, components}`; `UseCooldown` `seconds`, `cooldown_group`].
 
-/// The `custom_data` (SNBT) of an item component's stacks (of one instance, `use_id`, when
-/// its use is told apart per instance), or of their spent copies only.
-pub fn item_data_snbt(component: &str, use_id: Option<&str>, spent_only: bool) -> String {
-    use super::chunk::{DATA_KEY, ITEM_FIELD, SPENT_FIELD, USE_FIELD};
+/// The `custom_data` (SNBT) of an item component's stacks (of one instance, by its id,
+/// when they say which), or of their spent copies only.
+pub fn item_data_snbt(component: &str, instance: Option<&str>, spent_only: bool) -> String {
+    use super::chunk::{DATA_KEY, INSTANCE_FIELD, ITEM_FIELD, SPENT_FIELD};
     let mut rml = crate::nbt::Compound::new().with(ITEM_FIELD, component);
-    if let Some(u) = use_id {
-        rml.insert(USE_FIELD, u);
+    if let Some(i) = instance {
+        rml.insert(INSTANCE_FIELD, i);
     }
     if spent_only {
         rml.insert(SPENT_FIELD, true);
@@ -1280,11 +1280,11 @@ pub fn item_data_snbt(component: &str, use_id: Option<&str>, spent_only: bool) -
 }
 
 /// The item predicate matching an item component's spent copies (of one instance's, with
-/// `use_id`).
-pub fn spent_predicate(component: &str, use_id: Option<&str>) -> String {
+/// its id).
+pub fn spent_predicate(component: &str, instance: Option<&str>) -> String {
     format!(
         "*[minecraft:custom_data~{}]",
-        item_data_snbt(component, use_id, true)
+        item_data_snbt(component, instance, true)
     )
 }
 

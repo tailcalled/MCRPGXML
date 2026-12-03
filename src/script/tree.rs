@@ -69,19 +69,19 @@ impl<'t> Tree<'t> {
         // Elements scripts spawn (`spawn_near(at, <x/>)`, built under `<instance>/spawn`): their
         // entities' handlers and functions run like any other's.
         // Items scripts give that are used by right-click: their functions run too
-        // (`super::held`).
-        let spawned: Vec<(&'t Instance, Path)> = t
-            .nodes
-            .values()
-            .flat_map(|n| {
-                n.script_items
-                    .iter()
-                    .filter(|(_, i)| is_spawned(&i.path) || crate::items::is_usable(i))
-                    .map(|(_, i)| (i, n.path.clone()))
-            })
-            .collect();
-        for (i, parent) in spawned {
-            t.index(i, Some(&parent));
+        // (`super::held`). What those functions give or spawn in turn too.
+        let mut from: Vec<&'t Instance> = t.nodes.values().copied().collect();
+        while !from.is_empty() {
+            let mut next = Vec::new();
+            for n in from {
+                for (_, i) in &n.script_items {
+                    if is_spawned(&i.path) || crate::items::has_handlers(i) {
+                        t.index(i, Some(&n.path));
+                        next.extend(i.walk());
+                    }
+                }
+            }
+            from = next;
         }
         for p in layout.root.walk() {
             t.boxes.entry(p.path.clone()).or_insert((p.min, p.size));

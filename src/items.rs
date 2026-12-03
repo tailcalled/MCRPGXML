@@ -17,7 +17,7 @@
 //! into several at word boundaries, so its text fits).
 
 use crate::expand::value::Value;
-use crate::expand::{Instance, Kind};
+use crate::expand::{HandlerBinding, Instance, Kind, Role};
 use crate::reactive::Initial;
 use crate::syntax::ast::Registry;
 use crate::syntax::rich::{self, Rich, Style};
@@ -74,7 +74,7 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
             stack.bound = matches!(attr(inst, "bound"), Some(Value::Bool(true)));
             // A `use` handler on an item component's root (docs/SCRIPT.md, "Using items");
             // only an item component has the identity its use is recognised by.
-            stack.usable = inst.handlers.iter().any(|h| h.event == "use");
+            stack.usable = inst.handlers.iter().any(|h| h.event == USE);
             let mut pages = Vec::new();
             for c in initial.children(inst) {
                 if c.kind == Kind::Native("lore".into()) {
@@ -107,12 +107,8 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
                 .into_iter()
                 .find_map(|c| stack(initial, c))?;
             let mut s = root.of_component(name);
-            s.usable = s.usable || is_usable(inst);
-            // Its use runs this instance's handler: its stacks say which instance (one id per
-            // distinct set of params; docs/SCRIPT.md, "Using items").
-            if s.use_id.is_none() && uses_per_instance(inst) {
-                s.use_id = Some(use_id(initial, inst));
-            }
+            s.usable = !handlers(inst, USE).is_empty();
+            s.instance = instance_id(inst);
             if let Some(n) = count(inst) {
                 s.count = n;
             }
@@ -122,36 +118,114 @@ pub fn stack(initial: &Initial, inst: &Instance) -> Option<ItemStack> {
     }
 }
 
-/// Whether an item component instance has a `use` handler on its root item.
-pub fn is_usable(inst: &Instance) -> bool {
-    inst.children
-        .iter()
-        .any(|c| c.handlers.iter().any(|h| h.event == "use"))
+/// The event of an item used by right-click, the only item event so far. What only a
+/// right-click needs (an instantly consumable stack, its spent copy, the detector:
+/// `script::held`) goes by this one, not by [`ITEM_EVENTS`].
+pub const USE: &str = "use";
+
+/// The events of an item in a player's hands: each runs handlers of the component instance
+/// its stack came from ([`instance_id`]).
+pub const ITEM_EVENTS: &[&str] = &[USE];
+
+/// The item an item component instance is, from the instance down to its root item: the
+/// instance, the item components it wraps (`component gift() { <lantern/> }`), and the
+/// vanilla item last. `None` if it isn't an item component.
+pub fn chain(inst: &Instance) -> Option<Vec<&Instance>> {
+    let mut out = vec![inst];
+    let mut at = inst;
+    while let Kind::Component { .. } = at.kind {
+        at = at.children.iter().find(|c| {
+            matches!(
+                c.kind,
+                Kind::Component { .. }
+                    | Kind::Vanilla {
+                        registry: Registry::Item,
+                        ..
+                    }
+            )
+        })?;
+        out.push(at);
+    }
+    (out.len() > 1).then_some(out)
 }
 
-/// Whether a use of an item component instance runs a handler of that instance (one that
-/// isn't `static`), so its stacks must say which instance they are.
-pub fn uses_per_instance(inst: &Instance) -> bool {
-    inst.children
-        .iter()
-        .any(|c| c.handlers.iter().any(|h| h.event == "use" && !h.is_static))
+/// The handlers of item event `event` of an item component instance: those bound in its
+/// markup, on its root item (and, when it wraps another item component, those inside that
+/// one first), each with the element it is on.
+pub fn handlers<'i>(inst: &'i Instance, event: &str) -> Vec<(&'i Instance, &'i HandlerBinding)> {
+    chain(inst)
+        .unwrap_or_default()
+        .into_iter()
+        .skip(1)
+        .rev()
+        .flat_map(|n| n.handlers.iter().map(move |h| (n, h)))
+        .filter(|(_, h)| h.event == event)
+        .collect()
 }
 
-/// The id of a usable item component instance in its stacks' `custom_data`: its params and
-/// the inherited properties its component reads, as the initial world has them (not
-/// `count`), hashed, so instances that agree on all of them share one id (and one detector)
-/// and stack together. 16 hex digits.
-pub fn use_id(initial: &Initial, inst: &Instance) -> String {
+/// Whether an item component instance handles any item event.
+pub fn has_handlers(inst: &Instance) -> bool {
+    ITEM_EVENTS.iter().any(|e| !handlers(inst, e).is_empty())
+}
+
+/// The id saying which instance of an item component a stack came from, in its
+/// `custom_data`: 16 hex digits. `None` when nothing needs to know (docs/SCRIPT.md, "Which
+/// instance a stack came from"): the item has no handler of an item event, or only `static`
+/// ones, which run for the type.
+///
+/// Instances no handler could tell apart share an id, so their stacks are one item: it
+/// hashes the instance's params and the inherited properties its component reads, and those
+/// of the item components it wraps. A value following the state counts as the expression it
+/// is, not as what it is now. Where the item's markup was drawn at random or holds elements
+/// given to it, its look counts too. An instance with `state` of its own (not `static`; or with
+/// a component in its markup that has some) is always an item of its own, by its path.
+pub fn instance_id(inst: &Instance) -> Option<String> {
+    if !ITEM_EVENTS
+        .iter()
+        .any(|e| handlers(inst, e).iter().any(|(_, h)| !h.is_static))
+    {
+        return None;
+    }
+    let chain = chain(inst)?;
+    let (root, comps) = chain.split_last()?;
     let mut key = String::new();
-    for a in &inst.attrs {
-        if a.role == crate::expand::Role::Param && a.name != "count" {
-            key.push_str(&format!("{}={:?};", a.name, initial.value(&a.value)));
+    for (i, c) in comps.iter().enumerate() {
+        if i > 0 {
+            key.push_str(&format!("<{}>;", c.tag));
+        }
+        for a in &c.attrs {
+            if a.role == Role::Param && a.name != "count" {
+                key.push_str(&format!("{}={:?};", a.name, a.value));
+            }
+        }
+        for (name, v) in &c.read_props {
+            key.push_str(&format!("prop {name}={v:?};"));
         }
     }
-    for (name, v) in &inst.read_props {
-        key.push_str(&format!("prop {name}={:?};", initial.value(v)));
+    // What params don't decide: random draws, and elements given to the item (a param shows
+    // only how many it holds).
+    let look = root.walk();
+    let varies = |n: &&Instance| n.note.is_some() || n.attrs.iter().any(|a| !a.picks.is_empty());
+    let given = |c: &&Instance| c.attrs.iter().any(|a| matches!(a.value, Value::Markup(_)));
+    if look.iter().any(varies) || comps.iter().any(given) {
+        for n in look {
+            match &n.kind {
+                Kind::Text(v) => key.push_str(&format!("text {v:?};")),
+                _ => key.push_str(&format!("<{}>;", n.tag)),
+            }
+            for a in n.attrs.iter().filter(|a| a.name != "count") {
+                key.push_str(&format!("{}={:?};", a.name, a.value));
+            }
+        }
     }
-    format!("{:016x}", crate::rng::Rng::new(0).fork(&key).key())
+    let has_state = inst
+        .walk()
+        .iter()
+        .any(|n| n.states.iter().any(|s| s.static_at.is_none()));
+    if has_state {
+        key.push_str(&format!("instance {};", inst.path));
+    }
+    Some(format!("{:016x}", crate::rng::Rng::new(0).fork(&key).key()))
 }
 
 /// Splits a page's (styled) text into pages of at most `max` characters, at spaces. Plain

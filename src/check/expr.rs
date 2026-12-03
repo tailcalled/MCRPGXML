@@ -128,6 +128,11 @@ impl Scope {
         self.narrow.iter().any(|f| f.contains(name))
     }
 
+    /// Whether anything was proven about `name`: that it is present, or its type.
+    fn has_facts(&self, name: &str) -> bool {
+        self.narrowed(name) || self.types.iter().any(|f| f.contains_key(name))
+    }
+
     /// Assigned or rebound: no longer known to be present.
     fn unnarrow(&mut self, name: &str) {
         for f in &mut self.narrow {
@@ -568,10 +573,13 @@ impl<'a> Checker<'a> {
         else_body: Option<&'a ast::Block>,
     ) {
         let player_before = sc.player_none.clone();
+        // Only one branch runs: each starts from what is known here.
+        let known = (sc.narrow.clone(), sc.types.clone());
         let mut failed: Vec<String> = Vec::new();
         let mut first_true: Vec<String> = Vec::new();
         for (i, (c, b)) in branches.iter().enumerate() {
             sc.player_none = player_before.clone();
+            (sc.narrow, sc.types) = known.clone();
             sc.push_narrow(failed.clone());
             self.check_cond(sc, c);
             let (t, f) = self.facts(sc.file, c);
@@ -585,7 +593,18 @@ impl<'a> Checker<'a> {
         }
         if let Some(b) = else_body {
             sc.player_none = player_before.clone();
+            (sc.narrow, sc.types) = known.clone();
             self.check_block_narrowed(sc, b, failed.clone());
+        }
+        // What a branch assigns isn't known after the `if`, unless the branch leaves.
+        (sc.narrow, sc.types) = known;
+        for b in branches.iter().map(|(_, b)| b).chain(else_body) {
+            if !flow::exits(&b.stmts) {
+                for n in flow::assigned(&b.stmts).into_keys() {
+                    sc.unnarrow(&n);
+                    first_true.retain(|f| *f != n);
+                }
+            }
         }
         // The statement as a whole: `check_block` marks it waiting if any branch waits.
         sc.player_none = player_before;
@@ -597,6 +616,20 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
+    }
+
+    /// Where a loop starts again: what its body assigns isn't what was checked before the
+    /// loop, so it is no longer narrowed (nor after the loop). Returns what
+    /// [`Checker::lost_in_loop`] was, to put back after the loop.
+    fn enter_loop(&mut self, sc: &mut Scope, body: &'a ast::Block) -> BTreeMap<String, Span> {
+        let outer = self.lost_in_loop.clone();
+        for (n, at) in flow::assigned(&body.stmts) {
+            if sc.has_facts(&n) {
+                sc.unnarrow(&n);
+                self.lost_in_loop.insert(n, at);
+            }
+        }
+        outer
     }
 
     fn check_stmt(&mut self, sc: &mut Scope, s: &'a ast::Stmt) {
@@ -661,6 +694,7 @@ impl<'a> Checker<'a> {
                         Ty::Error
                     }
                 };
+                let lost = self.enter_loop(sc, body);
                 sc.push();
                 sc.define(&var.name, vt, false);
                 // A body that waits runs again after waiting.
@@ -673,8 +707,11 @@ impl<'a> Checker<'a> {
                 }
                 self.check_block(sc, body);
                 sc.pop();
+                self.lost_in_loop = lost;
             }
             StmtKind::While { cond, body } => {
+                // The condition is checked again on every pass: it may narrow them again.
+                let lost = self.enter_loop(sc, body);
                 if body
                     .stmts
                     .iter()
@@ -684,7 +721,9 @@ impl<'a> Checker<'a> {
                 }
                 self.check_cond(sc, cond);
                 let (t, _) = self.facts(sc.file, cond);
-                self.check_block_narrowed(sc, body, t);
+                let types = self.type_facts(sc.file, cond);
+                self.check_block_typed(sc, body, t, types);
+                self.lost_in_loop = lost;
             }
             StmtKind::Return(v) => {
                 let ret = sc.ret.clone().unwrap_or(Ty::Unit);
@@ -817,8 +856,11 @@ impl<'a> Checker<'a> {
     }
 
     fn check_assign(&mut self, sc: &mut Scope, target: &'a Expr, op: AssignOp, value: &'a Expr) {
-        if let Some(n) = flow::plain_name(target) {
-            // The declared type is what may be assigned, and afterwards it isn't known.
+        // The declared type is what may be assigned, and afterwards it isn't known. The value is
+        // computed before that, from what is known now (`if x != none { x = x + 1; }`).
+        let known = (sc.narrow.clone(), sc.types.clone());
+        let name = flow::plain_name(target);
+        if let Some(n) = name {
             sc.unnarrow(n);
         }
         let tt = self.check_expr(sc, target, None);
@@ -879,7 +921,11 @@ impl<'a> Checker<'a> {
         }
         match op {
             AssignOp::Set => {
+                (sc.narrow, sc.types) = known;
                 self.check_expr(sc, value, Some(&tt));
+                if let Some(n) = name {
+                    sc.unnarrow(n);
+                }
             }
             AssignOp::Add | AssignOp::Sub => {
                 if !(is_numeric(&tt) || tt == Ty::Duration || tt.is_lenient()) {
@@ -953,7 +999,7 @@ impl<'a> Checker<'a> {
             .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
         let x = if simple { x } else { format!("({x})") };
         let check = format!("check it first: `if {x} != none {{ ... }}`");
-        if arg {
+        let mut notes = if arg {
             vec![
                 format!("`{x}` may be none; there are three ways:"),
                 format!("`{x}?` makes the whole call run only when it is there"),
@@ -964,7 +1010,19 @@ impl<'a> Checker<'a> {
             vec![format!(
                 "`{x}` may be none: write `{x} ?? default` for a fallback, or {check}"
             )]
-        }
+        };
+        notes.extend(self.loop_note(&x));
+        notes
+    }
+
+    /// The note for a name checked before a loop that assigns it.
+    fn loop_note(&self, name: &str) -> Option<String> {
+        let at = self.lost_in_loop.get(name)?;
+        let f = self.prog.sources.get(at.file);
+        let (line, _) = f.line_col(at.start as usize);
+        Some(format!(
+            "`{name}` was checked before the loop, but the loop assigns it (line {line}), so on the next pass it may be none: check it inside the loop, or in a `while` condition"
+        ))
     }
 
     /// Reports `found` not fitting `expected`. Returns whether it fit.
@@ -2553,6 +2611,9 @@ impl<'a> Checker<'a> {
                 && let Some(why) = &sc.player_none
             {
                 d = d.note(format!("`player` may be none here: {why}"));
+            }
+            if let Some(n) = flow::plain_name(base).and_then(|n| self.loop_note(n)) {
+                d = d.note(n);
             }
             self.error(d);
             // The arguments are still checked against the function.

@@ -156,7 +156,7 @@ scratch map for this report and compile without errors.
 28. **A container whose `locked` follows the state** (`locks_watch`, script/locks.rs:54; `lock_runtime`:110).
 29. A written book with more text than a page holds, plain words too long for a line or styled text split
     over pages (`split_rich`, items.rs:160), and a book page with a click action (`styled_run`, chunk.rs:160).
-30. A usable item whose handler reads an inherited property (`use_id`, items.rs:152).
+30. A usable item whose handler reads an inherited property (`instance_id`, items.rs).
 31. A container item that changes with the state: one with a runtime number in its name or lore, and
     one with several looks of the same item (`container_functions`, sinks.rs:1157 and 1168).
 32. Entity settings that follow the state: `speed` (`field_commands`, sinks.rs:734), and re-applied

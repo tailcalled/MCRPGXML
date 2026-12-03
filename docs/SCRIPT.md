@@ -30,7 +30,7 @@ leads back to its source element, and the same sources always give the same name
 | `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise` (a `when ... changes` has no `.rise`); the last value `#<instance path>.when` in `<ns>.state` (for `changes`, the value itself); in a `for` member, per element `when-2.e1.check`, `.rise`, `#<instance>.when-2.e1` (numbered by position in the list) | `tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check` |
 | Quests (std code) | the quest's and steps' functions like any component's: `<quest path>/start`, `/advance`, `/complete`, `/next_step`...; `<step path>/begin`, `/finish` | `tiny_hollow:tiny_hollow/map/first_light/advance` |
 | Joining (`on join`) | `<ns>:sys/join/first` (from `player/place`), `sys/join/again`; objective `<ns>.left` (`leave_game`) | |
-| Using items | advancement and function `<ns>:item/<item component>` (`-2`, `-3`... for further distinct instances); `sys/items/restore`, `sys/items/restore_player`; `use:"<id>"` in the stacks' `custom_data` | `tiny_hollow:item/quest_journal` |
+| Using items | advancement and function `<ns>:item/<item component>` (`-2`, `-3`... for further distinct instances); `sys/items/restore`, `sys/items/restore_player`; `inst:"<id>"` in the stacks' `custom_data` | `tiny_hollow:item/quest_journal` |
 | Bound items | `<ns>:sys/bound/wait`, `/drops`, `/thrown`, `/claim`, `/back`, `/pid`, `/boxes`, `/again`, `/box`, `/unbox` (macro), `/ender`, `/unender` (macro); objective `<ns>.bound` (`deathCount`), `<ns>.pid` (also the frames'); tags `<ns>.kept` (item entities), `<ns>.bound_me`, `<ns>.inv` (players whose inventory changed), `<ns>.unbox`; `#sys.bound_pid`, `#sys.bound_n` | |
 | Watching inventories | `<ns>:sys/poll`; advancement and function `<ns>:sys/inventory` | |
 | Chosen players (`party.random()` in a `let` used twice) | tag `<ns>.r.<function path with dots>.<name>` | |
@@ -1313,7 +1313,12 @@ rooms); a building its outside doors. Stairs aren't doorways: a floor reached on
 `<trade>` children of an entity (a `cost`, an optional `cost2` and a `result` item, each as an
 attribute, `cost={<emerald/>}`, or as a child, `<emerald slot="cost"/>`: the same thing) become its offers (`Offers.Recipes` in entity NBT; minecraft-tech.md §19). An item
 component costs its identity: the paid stack must carry its `custom_data` tag and nothing else is
-checked; a vanilla cost takes any stack of that item. Results are the stacks `crate::items` makes
+checked; a vanilla cost takes any stack of that item. A cost is compared exactly, the whole
+`custom_data`, which for an item with item events also says which instance the stack came from
+("Which instance a stack came from"). So a usable item's cost is recognised by the cooldown group
+every stack of the type has (`use_cooldown:{cooldown_group:"rml:<name>"}`) instead, and any stack
+of the type pays, as with `take`; a bound item's cost is marked bound like its stacks.
+**Needs a client**: paying with one. Results are the stacks `crate::items` makes
 (name, lore and identity tag), as in chests. Every offer has `maxUses` 2147483647, so it never runs
 out and never needs a restock; it gives no trade experience (the villager never levels up and gains
 no vanilla trades) and its price never changes (`priceMultiplier` 0). A trading villager also gets
@@ -1507,24 +1512,54 @@ chat), `enchantable` removed, and `use_remainder`: a *spent* copy (`spent:1b` in
 `<ns>:item/<name>` (matching the item's identity), whose reward, as the player, revokes it,
 starts the `use` handlers and schedules `<ns>:sys/items/restore` for the next tick, which swaps
 a spent copy in either hand of every player for a full one (`item replace`). Nothing runs per
-tick. **Handlers run per instance** (user, 2026-11-30): every instance of the item component
-(placed, in a chest, given by a script: indexed under `<instance>/give/<name>`) whose params
-differ (as the initial world has them; `count` aside), or whose values of the inherited
-properties its component reads differ (`FileTables::prop_reads`, kept per instance in
-`Instance::read_props`: a charm whose handler reads `bless` is two items in two areas setting
-`bless` differently; a property it never names doesn't matter), is a distinct item: its stacks
-carry `use:"<id>"` in their `custom_data` (`crate::items::use_id`, a hash of those params and
-properties, so equal instances share it and stack together), and it gets its own advancement (`item/<name>`, then
-`item/<name>-2`... in path order of each id's first instance) matching that id, which runs
-that instance's handlers with its params and puts back its stack. An item whose `use` handlers
-are all `static` (std's journal) has no id and one advancement for its type. Lamplighter:
-before and after, one usable item (the journal), 23 advancements; functions 1338 -> 1272
-(the journal's `open` and the quests' `on join` are static now, compiled once instead of per
-quest). **State is per instance, not per stack**: an item component's `state` is one score
+tick. When an item component wraps another (`component gift() { <lantern/> }`), its stacks are
+gifts, and a use runs the lantern's handlers, then any bound where it is wrapped
+(`<lantern on:use={f}/>` as `gift`'s root).
+
+**Which instance a stack came from** (user, 2026-11-30 and 2026-12-03; `crate::items`).
+Handlers of item events run per component instance, with its params and state, so a stack must
+say which instance it came from: `inst:"<id>"` in its `custom_data`. The item events are in one
+list, `items::ITEM_EVENTS`, which holds only `use` so far; what only a right-click needs (the
+`consumable`, the advancement, the spent copy) goes by `use` itself. One function decides
+(`items::instance_id`):
+- **No id** for an item without a handler of an item event, even if it has state (nothing a
+  player does with a stack can reach the state), and for one whose handlers are all `static`
+  (std's journal: one advancement for the type).
+- Otherwise the id is a hash (16 hex digits) of what the handlers can tell apart: the instance's
+  params (`count` aside) and the inherited properties its component reads
+  (`FileTables::prop_reads`, kept per instance in `Instance::read_props`: a charm whose handler
+  reads `bless` is two items in two areas setting `bless` differently; a property it never names
+  doesn't matter), and the same of the item components it wraps. A param following the state
+  counts as its expression, not its value now: `<twin lit={a}/>` and `<twin lit={b}/>` are two
+  items even while `a` and `b` agree, and each stays one item when they change. If the item's
+  markup draws at random or holds elements given to it (`{children}`), its look counts too.
+- **An item with state is an item of its own**: if its component declares `state` that isn't
+  `static`, the path of the instance is hashed too. So does one with such a component inside it
+  (wrapped, or in its lore). It is enough that the state is declared: a handler that only
+  reads it, reads it through a `let`, or changes it through another function needs its own
+  instance's just as much, and which members a handler reaches would be a rule nobody could
+  predict.
+
+So two `<charm n={1}/>` stack together and run the same handlers; two `<lantern/>`s with a
+`charge` don't stack, and each counts down its own. **An instance is an element as placed**: one
+in a chest (with `count={3}`, all three), in each turn of a `{% for %}`, a trade's result, a mob's
+drop (every time that mob drops it), or a script's `give` call: one call in one component instance
+is one instance (`<instance>/give/<name>`), however often it runs and whoever gets it, and two
+calls are two. Each id has its own advancement (`item/<name>`, then `item/<name>-2`... in path
+order of each id's first instance) matching it, which runs that instance's handlers and puts
+back its stack. `has`, `count`, `holds`, `take` and a trade's cost go by the type and take any.
+
+**Limits.** Two instances that share an id are one item, also to a handler that leaves it: an
+item without state whose handler `emit`s runs the first one's, so the event goes where that one
+was placed (see "Open questions"). A use puts back the first stack of its id: an item with only
+`static` handlers whose look depends on its params, or one whose look follows the state, is put
+back with the first (initial) look (BACKLOG).
+
+**State is per instance, not per stack**: an item component's `state` is one score
 per component instance (one per map for `static state`), shared by the party and by every
 stack of that instance: a "charged lantern" with `state charge: int = 3` and `fn burn() {
 charge -= 1; }` counts down one `charge` however many players hold one of its stacks (and
-another `<lantern/>` instance with different params has its own). Stacks can't hold a score,
+every other `<lantern/>` has its own). Stacks can't hold a score,
 and rewriting a stack's data on each use (`item modify`) is per slot, so per-stack counters
 aren't offered. A base item with its own use (food, a bow) keeps none of it:
 the item's `consumable` is ours. [JAR `Item.use` starts from `consumable`; `UseRemainder`,
@@ -1961,7 +1996,12 @@ on its floor.
   state, nothing compiled for an unused component, one journal with three quests) and
   per-instance item use (two charms with different params each running their own handler,
   equal params sharing an id, a static handler one per type, the restore per instance; a
-  property the handler reads splitting the id, one it never reads not), members reached
+  property the handler reads splitting the id, one it never reads not). `src/script/instance_tests.rs`:
+  which instance a stack came from (equal items with state apart, each use changing its own;
+  one `give` call one instance; no id without an item event handler or with only `static` ones;
+  state of a component inside the item; a wrapped item component; a param following the state; a
+  random look; an item given by a given item; a usable or bound item as a trade's cost). More
+  `static`: members reached
   through the type name (`counter.sum()`, `counter.total`), a `static when` compiled once.
   `src/script/text_tests.rs`: `{% for %}`/`{% if %}`/`{% pick %}` inside `<text>` in runtime
   code and in markup (an item name and lore), a runtime `{% if %}` as cases, a hover text with
@@ -2282,7 +2322,7 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
       --run 'execute as @e[type=minecraft:item,tag=probe_bound] run function runtime_probe:sys/bound/claim' \
       --run 'scoreboard players set #sys.bound_pid runtime_probe.var 9' \
       --run 'execute positioned {chest} run function runtime_probe:sys/bound/box' \
-      --call runtime_probe:item/probe_charm-2 \
+      --call runtime_probe:item/probe_charm-2 --call runtime_probe:item/probe_wick-2 \
       --call runtime_probe:sys/poll \
       --expect 'if score #runtime_probe.asked runtime_probe.state matches 1' \
       --expect 'if score #runtime_probe.chose runtime_probe.state matches 0' \
@@ -2308,6 +2348,9 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
       --expect 'unless items block {chest} container.* *[minecraft:custom_data~{rml:{bound:1b}}]' \
       --expect 'if data block {chest} Items[{components:{"minecraft:item_name":"Probe Charm"}}]' \
       --expect 'if score #static/probe_charm.rubs runtime_probe.state matches 2' \
+      --expect 'if score #runtime_probe/map/area/chest/probe_wick.left runtime_probe.state matches 5' \
+      --expect 'if score #runtime_probe/map/area/chest/probe_wick#2.left runtime_probe.state matches 4' \
+      --expect 'if data entity @e[type=minecraft:villager,name="Buyer",limit=1] Offers.Recipes[0].buy.components."minecraft:use_cooldown"{cooldown_group:"rml:probe_wick"}' \
       --expect 'if function runtime_probe:runtime_probe/live_text' \
       --expect 'if data block {chest} Items[{id:"minecraft:written_book",components:{"minecraft:written_book_content":{author:"Probe",pages:[{raw:{extra:[{text:"A gold ",color:"gold"}]}}]}}}]' \
       --expect 'if data entity @e[type=minecraft:villager,limit=1,nbt={CustomName:{extra:[{text:"Styled ",color:"gold"}]}}] CustomName' \
@@ -2326,7 +2369,8 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
   thrown one whose thrower isn't online isn't; that a bound badge in the chest is moved out
   into an item entity kept for player id 9 (with its `item_name` as written); that the second
   charm's own detector runs its handler (`#static/probe_charm.rubs` is 2) and the charms'
-  names are `item_name`s; that runtime hover texts, click cases and `{% %}` in `<text>` load
+  names are `item_name`s; that the second of two equal `<probe_wick/>`s counts down its own
+  `left`, and that a trade costing a wick keeps its cooldown group as the cost; that runtime hover texts, click cases and `{% %}` in `<text>` load
   (`live_text`); that steps
   are sequential and `advance()` completes the active one; that a `choose` run from the
   console goes on without a choice; that a pickup's click removes its display and box, sets
@@ -2471,3 +2515,7 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
 10. **`spawn_near`'s mobs** belong to no spawner: only a reactive `{% if %}` in the spawned
    element removes them (when the case they were made under stops holding). `x.alive` for an
    element's only entity means "hasn't died", not "is loaded".
+11. **`emit` from an item without state** ("Which instance a stack came from"): two equal
+   `<horn/>`s in two rooms are one item, so whichever is blown, `emit blown;` reaches the room of
+   the first one (`<horn on:blown={open_gate}/>` in each). Should an item whose handler emits be an
+   item of its own per instance too, as one with state is? (Then equal ones no longer stack.)
