@@ -4,6 +4,15 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
+- **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
+  puts an element back as it was. State declared inside goes back to its initial value through ordinary
+  assignments, so what depends on it follows; doors, levers, runtime `box` writes and mobs are put back;
+  functions of elements inside that are waiting are cancelled. The boundary is what is declared inside:
+  effects elsewhere stay (a quest the boss's death completed). Whether containers are refilled is a
+  parameter of the call. It needn't be 100% exact. Also the answer to "everyone died in the boss room".
+- **An item whose handler emits is told apart per instance** (decided, user 2026-12-03), as one with state is:
+  an `emit` must arrive where that item was written (two equal `<horn/>`s in two rooms). `instance_id` in
+  `src/items.rs`; docs/SCRIPT.md open question 11.
 - **Runtime params in `give` and `spawn_near`** (decided, user 2026-12-03): `player.give(<x damage={n}/>)`, where
   `n` is state or a local, is a build error today. It should work, using **the values at the time of the
   call**: calling a function isn't reactive, and what a player holds isn't the map's any more.
@@ -13,6 +22,10 @@ it came from. Remove items when they're done (the commit message says so).
   - Deciding the item's structure (`{% if %}`): one prebuilt variant per value, so bool and enum only.
   - With `state` as well: allowed. State belongs to the place the item is written (one `give` call in one
     component instance), params to the stack, so two calls share the state, as a trade's results do.
+  - **The same for items not given by a call** (user, 2026-12-03: "it doesn't update after `n` has been
+    evaluated once"): today a chest's `<charm power={n}/>` whose handler reads `power` reads the live `n`,
+    even once a player holds it, against the ownership rule. The value is written into the stack while the
+    map still owns it (re-applied as it changes) and stays what it was when a player takes it.
   - `spawn_near` follows the same rule; an entity keeps its values itself. Related: markup given to a user
     function that runs in the game (Checker + script compiler).
 - **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick
