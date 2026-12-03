@@ -1512,6 +1512,55 @@ fn checking_for_none_narrows_an_optional() {
     }
 }
 
+/// `spacing` and `jitter` are params of `<group>` (docs/LAYOUT.md, the `grid` layout): no
+/// placeholder warning, the wrong type is an error, and they don't flow into what is inside.
+#[test]
+fn a_groups_grid_takes_spacing_and_jitter() {
+    let group = |attrs: &str| {
+        check_str(&format!(
+            "component g() {{ <group layout=\"grid\" {attrs}><stone/><stone/></group> }}"
+        ))
+    };
+    let ck = group("spacing={3} jitter={1}");
+    assert!(
+        ck.program.diagnostics.is_empty(),
+        "{}",
+        ck.program.render_diagnostics()
+    );
+    assert_eq!(group("spacing=\"wide\"").errors(), 1);
+}
+
+/// `{% if x != none %}` in markup narrows like `if` in a script: in its branch, and in the
+/// `{% elif %}`s and the `{% else %}` after an `{% if x == none %}`.
+#[test]
+fn checking_for_none_in_markup_narrows_an_optional() {
+    let src = |body: &str| {
+        format!(
+            r#"component grave(name: text? = none, years: int? = none) {{
+    <group>{body}</group>
+}}
+component stone(n: int, label: text = "") -> Prop {{
+    fn build(box: Box) {{ box.sign(0, n, 0, label); }}
+}}"#
+        )
+    };
+    for ok in [
+        r#"{% if years != none %}<stone n={years} label="{years} years"/>{% endif %}"#,
+        r#"{% if years == none %}<bell/>{% elif years > 3 %}<stone n={years}/>{% else %}<stone n={years}/>{% endif %}"#,
+        r#"{% if name != none && years != none %}<stone n={years} label={name}/>{% endif %}"#,
+    ] {
+        let ck = check_str(&src(ok));
+        assert_eq!(ck.errors(), 0, "{}", ck.program.render_diagnostics());
+    }
+    for bad in [
+        r#"{% if years == none %}<stone n={years}/>{% endif %}"#,
+        r#"{% if years != none %}<bell/>{% endif %}<stone n={years}/>"#,
+        r#"{% if name != none %}<stone n={years}/>{% endif %}"#,
+    ] {
+        assert_eq!(check_str(&src(bad)).errors(), 1, "{bad}");
+    }
+}
+
 #[test]
 fn narrowing_stops_where_it_no_longer_holds() {
     for (body, why) in [
