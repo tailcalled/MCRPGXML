@@ -653,6 +653,49 @@ fn a_containers_elements_come_and_go_one_by_one() {
     );
 }
 
+/// A container in a reactive `{% if %}` that holds other things changing on their own (the
+/// unit then numbers every combination, docs/SCRIPT.md "Nested") still follows the state: in
+/// every combination that shows it, and again whenever a change places its blocks anew.
+#[test]
+fn a_container_beside_a_nested_change_follows_the_state() {
+    let c = build(&format!(
+        "{}component stall() {{
+    <group>
+        {{% if open %}}
+            <chest>{{% if lit %}}<diamond/>{{% else %}}<coal/>{{% endif %}}</chest>
+            {{% if lit %}}<sea_lantern/>{{% endif %}}
+        {{% endif %}}
+    </group>
+    state open: bool = false;
+    state lit: bool = false;
+    pub fn flip() {{ open = !open; }}
+    pub fn light() {{ lit = !lit; }}
+}}
+",
+        map("<stall/>")
+    ));
+    let name = |f: &str| format!("m:m/map/area/stall/{f}");
+    // What the chest should show after each step: its content's look, written by `rone` only
+    // while the chest is there (the interpreter keeps the scores; `e0` is the diamond's
+    // variant, `e1` the coal's).
+    let shows = |s: &Sim| {
+        let e = |i: usize| st(s, &format!("#m/map/area/stall/group/if/case1/chest.e{i}"));
+        (e(0), e(1))
+    };
+    let mut s = loaded(&c);
+    s.call(&name("light"), None);
+    s.call(&name("flip"), None);
+    assert_eq!(
+        shows(&s),
+        (Some(1), Some(0)),
+        "opened while lit: the diamond"
+    );
+    s.call(&name("light"), None);
+    assert_eq!(shows(&s), (Some(0), Some(1)), "put out: the coal");
+    s.call(&name("light"), None);
+    assert_eq!(shows(&s), (Some(1), Some(0)), "lit again: the diamond");
+}
+
 /// `locked` writes a lock no item matches; `lock()`/`unlock()` set and remove it at runtime,
 /// waiting for the chunk; a reactive `locked` follows its state.
 #[test]
