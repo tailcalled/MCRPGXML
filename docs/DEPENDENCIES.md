@@ -31,6 +31,8 @@ and the first build ran `--offline` from the local cache: nothing new was downlo
 ### Dev tools (not crates): `cargo-llvm-cov` and the rustup component `llvm-tools-preview`
 - **Approved by the user (2026-12-02)** for Rust code coverage, if the coverage work goes ahead; the user
   waived the usual risk report as both are extremely widely used.
+- **Already installed** on the user's machine when checked on 2026-12-03 (`cargo-llvm-cov` 0.9.1 and the
+  `llvm-tools` component), so nothing was installed for this project.
 - **What:** `cargo install cargo-llvm-cov` (taiki-e; the standard coverage wrapper) and
   `rustup component add llvm-tools-preview` (the rust-lang project's own `llvm-profdata`/`llvm-cov`).
 - **Risk:** developer tools only, never linked into `rmlc`; `cargo install` builds them from crates.io
