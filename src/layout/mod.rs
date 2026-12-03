@@ -463,9 +463,6 @@ pub(crate) struct Measurer<'c> {
     pub(super) route_heading: frame::Heading,
     /// The heading an area's road leaves it at (after its own turns), for the map.
     pub(super) exit_heading: Option<frame::Heading>,
-    /// Set by the map while it measures its last area: that area's road ends at its last
-    /// thing (no spare length after it), so the map ends there. The area takes it.
-    pub(super) ends_route: bool,
     /// While laying out a stretch of road that runs other than east: the quarter turn from its
     /// local frame to the world (compass `facing`s are in the world).
     pub(super) frame: Turn,
@@ -543,7 +540,6 @@ impl<'c> Measurer<'c> {
             in_area: false,
             route_heading: frame::Heading::EAST,
             exit_heading: None,
-            ends_route: false,
             frame: Turn::NONE,
             turn_ok: false,
             turn_marks: BTreeMap::new(),
@@ -722,15 +718,11 @@ impl<'c> Measurer<'c> {
                 self.underground |= route::is_underground(self, inst);
                 self.in_area = n == "area";
                 self.turn_ok = !side;
-                // The map's last area (the outermost area in the map's last child).
-                let ends = !side && std::mem::take(&mut self.ends_route);
                 let kids = self.children_items(inst);
                 let item = if side {
                     self.two_pass(inst, kids, |m, kids| route::side_path(m, inst, kids))
                 } else {
-                    self.two_pass(inst, kids, |m, kids| {
-                        route::area(m, inst, kids, heading, ends)
-                    })
+                    self.two_pass(inst, kids, |m, kids| route::area(m, inst, kids, heading))
                 };
                 (self.underground, self.in_area) = (before, before_in);
                 vec![item]
@@ -757,7 +749,7 @@ impl<'c> Measurer<'c> {
                 if layout == "route" {
                     // Its children along a road of its own, as in an area.
                     return vec![self.two_pass(inst, kids, |m, kids| {
-                        route::area(m, inst, kids, frame::Heading::EAST, false)
+                        route::area(m, inst, kids, frame::Heading::EAST)
                     })];
                 }
                 vec![self.two_pass(inst, kids, |m, kids| m.arrange(inst, &layout, kids))]

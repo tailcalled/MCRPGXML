@@ -140,12 +140,12 @@ opposite sides, overlapping along the road) move as one group; those at `road_en
   causeway's shallows), a placeholder's room, a plain container or a component around one
   (its children keep to the middle). Anything else (a building, a `build` prop, a side path)
   stands in the middle of its share, so `weight` on it gives it room either side.
-- **Without weights** the spare length becomes even gaps before, between and after the groups
-  (flexbox's `space-evenly`).
-- **The map's last area** drops the gap after its last group, so its road ends at its last
-  thing (plus the usual 2 blocks) and the map ends there (`Measurer::ends_route`: the map
-  marks its last child that holds an `<area>`, and the outermost area in it takes the mark).
-  Things at `road_exit` are its last thing when it has them.
+- **Without weights** the spare length goes **between** the groups only, making their gaps
+  even (flexbox's `space-between`, `route::even_gaps`): no gap before the first group or after
+  the last, only the usual 2 blocks at the area's ends. Things at `road_entry` and `road_exit`
+  are the first and last groups, so there is a gap between them and their neighbours. A single
+  group stands in the middle of the road. With turns the gaps come out even over the whole
+  road: a gap may span a turn, its curve included.
 - Underground it is the same: the tunnel runs on between what stands on the road (the
   Underdelve puts `weight` on its last shrine, so the natural cave runs long either side of it).
 - An area without `length` has no spare length (room grown for loose props is left as it is).

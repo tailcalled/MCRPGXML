@@ -21,7 +21,7 @@
 //! Without `length`, the area grows until everything fits; with it, the width grows instead,
 //! and things along the road that need more length are an error saying how much is missing.
 //! A `length` longer than they need is spread out ([`spread`]): weighted things grow into it,
-//! else it becomes even gaps; the map's last area ends its road at its last thing.
+//! else it makes the gaps between them even.
 //!
 //! **Facing**: everything is written facing forward (front at -z) and turned to face the road:
 //! the left side (north) a half turn, the right side (south) not at all, `center` and
@@ -149,7 +149,6 @@ pub(super) fn area<'t>(
     inst: &'t Instance,
     kids: Vec<Item<'t>>,
     heading: Heading,
-    ends_route: bool,
 ) -> Item<'t> {
     let fixed_len = m.attrs.int(inst, "length").filter(|n| *n > 0);
     let mut legs: Vec<Vec<Item<'t>>> = vec![Vec::new()];
@@ -169,7 +168,8 @@ pub(super) fn area<'t>(
             key: String::new(),
             alternate: 0,
             skew: 0.0,
-            ends_route,
+            even: None,
+            slots: Vec::new(),
         };
         return leg(m, inst, legs.pop().expect("a leg"), &mut spec);
     }
@@ -203,7 +203,7 @@ pub(super) fn area<'t>(
     }
     m.exit_heading = headings.last().copied();
     // Each leg running east, in its own frame.
-    let lay = |m: &mut Measurer<'_>, i: usize, kids: Vec<Item<'t>>, fixed, alternate| {
+    let lay = |m: &mut Measurer<'_>, i: usize, kids: Vec<Item<'t>>, fixed, even, alternate| {
         let before = std::mem::replace(&mut m.frame, headings[i].quarter());
         let mut spec = LegSpec {
             fixed_len: fixed,
@@ -214,19 +214,22 @@ pub(super) fn area<'t>(
             },
             alternate,
             skew: headings[i].skew(),
-            ends_route: ends_route && i + 1 == n,
+            even,
+            slots: Vec::new(),
         };
         let it = leg(m, inst, kids, &mut spec);
         m.frame = before;
-        (it, spec.alternate)
+        (it, spec)
     };
     let mut items: Vec<Item<'t>> = Vec::with_capacity(n);
+    let mut slots: Vec<Vec<i32>> = Vec::with_capacity(n);
     let mut alternate = 0;
     let saved = m.checkpoint();
     let all = legs.clone();
     for (i, kids) in legs.into_iter().enumerate() {
-        let (item, a) = lay(m, i, kids, None, alternate);
-        alternate = a;
+        let (item, spec) = lay(m, i, kids, None, None, alternate);
+        alternate = spec.alternate;
+        slots.push(spec.slots);
         items.push(item);
     }
     let radii_of = |items: &[Item<'_>]| -> Vec<f64> {
@@ -240,15 +243,16 @@ pub(super) fn area<'t>(
             .collect()
     };
     let mut radii = radii_of(&items);
-    // `length` is the whole road's: the spare length is shared out among the legs (by the
-    // weights of their things, else by how many gaps each has between things), and each leg
-    // spreads its share along its road.
+    // `length` is the whole road's: the spare length is shared out among the legs by the
+    // weights of their things, and each leg spreads its share along its road; without weights
+    // it makes the gaps between things even over the whole road, turns included.
     if let Some(want) = fixed_len {
-        let arcs: f64 = radii
+        let curves: Vec<f64> = radii
             .iter()
             .zip(&deltas)
             .map(|(r, d)| r * d.abs() * std::f64::consts::PI / 180.0 + 1.0)
-            .sum();
+            .collect();
+        let arcs: f64 = curves.iter().sum();
         let have = items.iter().map(|i| i.size.w).sum::<i32>() + arcs.round() as i32;
         if have < want {
             let weights: Vec<i64> = all
@@ -261,21 +265,31 @@ pub(super) fn area<'t>(
                         .sum()
                 })
                 .collect();
-            let shares: Vec<i64> = if weights.iter().any(|w| *w > 0) {
-                weights
+            let weighted = weights.iter().any(|w| *w > 0);
+            let (grown, even): (Vec<i32>, Vec<Option<Vec<i32>>>) = if weighted {
+                (split(want - have, &weights), vec![None; n])
             } else {
-                all.iter()
-                    .map(|kids| kids.iter().filter(|k| !k.loose).count() as i64 + 1)
-                    .collect()
+                let pinned = |at: &str, kids: &[Item<'_>]| {
+                    kids.iter()
+                        .any(|k| m.placement(k, "at").as_deref() == Some(at))
+                };
+                let ends = (
+                    pinned("road_entry", &all[0]),
+                    pinned("road_exit", &all[n - 1]),
+                );
+                let curves: Vec<i32> = curves.iter().map(|c| c.round() as i32).collect();
+                let even = even_gaps(&slots, &curves, ends, want - have);
+                let grown = even.iter().map(|e| e.iter().sum()).collect();
+                (grown, even.into_iter().map(Some).collect())
             };
-            let grown = split(want - have, &shares);
             m.rewind(saved);
             let natural: Vec<i32> = items.iter().map(|i| i.size.w).collect();
             items.clear();
             alternate = 0;
-            for (i, kids) in all.into_iter().enumerate() {
-                let (item, a) = lay(m, i, kids, Some(natural[i] + grown[i]), alternate);
-                alternate = a;
+            for ((i, kids), even) in all.into_iter().enumerate().zip(even) {
+                let fixed = Some(natural[i] + grown[i]);
+                let (item, spec) = lay(m, i, kids, fixed, even, alternate);
+                alternate = spec.alternate;
                 items.push(item);
             }
             // Things may stand nearer a turn now: its curve keeps clear of them.
@@ -356,8 +370,12 @@ struct LegSpec {
     /// How far off the block grid the leg runs (degrees): its things are padded to the room
     /// their turned shapes need (`canvas::padded`).
     skew: f64,
-    /// The map's last stretch of road: it ends at its last thing (no spare length after it).
-    ends_route: bool,
+    /// For a leg of a turned area: the blocks to add before, between and after its groups of
+    /// things ([`even_gaps`]), worked out for the whole road. Otherwise the leg works them out.
+    even: Option<Vec<i32>>,
+    /// Out: the free blocks before, between and after the groups of things it laid out,
+    /// without those at `road_entry` and `road_exit`.
+    slots: Vec<i32>,
 }
 
 /// `total` shared out in proportion to `shares` (whole blocks, summing to `total`).
@@ -380,38 +398,120 @@ fn split(total: i32, shares: &[i64]) -> Vec<i32> {
         .collect()
 }
 
-/// Shares out `spare` blocks of an area's length among the things along its road between
-/// `range.0` and `range.1` (those at `road_entry` and `road_exit` keep to the ends).
+/// Things abreast of each other (on opposite sides, overlapping along the road) move along it
+/// as one *group*: the groups among the things `range.0..range.1`, as index ranges.
+fn groups_of(
+    along: &[(Side, Item<'_>)],
+    xs: &[i32],
+    (from, to): (usize, usize),
+) -> Vec<(usize, usize)> {
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut end_x = i32::MIN;
+    for i in from..to {
+        match groups.last_mut() {
+            Some(g) if xs[i] < end_x => g.1 = i + 1,
+            _ => groups.push((i, i + 1)),
+        }
+        end_x = end_x.max(xs[i] + along[i].1.size.w);
+    }
+    groups
+}
+
+/// The free blocks before, between and after the groups among the things `range.0..range.1`,
+/// on a road `len` long: from the end of what is at `road_entry` (else the road's start) to
+/// the start of what is at `road_exit` (else its end).
+fn free_slots(
+    along: &[(Side, Item<'_>)],
+    xs: &[i32],
+    (from, to): (usize, usize),
+    len: i32,
+) -> Vec<i32> {
+    let end = |a: usize, b: usize| (a..b).map(|i| xs[i] + along[i].1.size.w).max();
+    let mut at = end(0, from).unwrap_or(0);
+    let mut out = Vec::new();
+    for (a, b) in groups_of(along, xs, (from, to)) {
+        out.push(xs[a] - at);
+        at = end(a, b).unwrap_or(at);
+    }
+    out.push((to..xs.len()).map(|i| xs[i]).min().unwrap_or(len) - at);
+    out
+}
+
+/// How a road's `spare` length makes the gaps **between** its groups of things even
+/// (flexbox's `space-between`): per leg, the blocks to add to each of its `slots`
+/// ([`free_slots`]). A gap may span turns: the last slot of a leg, the curve (`curves`) and the
+/// first slot of the next are one gap. There is none before the first group or after the last
+/// (`ends`: whether things are at `road_entry` and `road_exit`, which are then the first and
+/// last groups); a single group stands in the middle of the road.
+fn even_gaps(slots: &[Vec<i32>], curves: &[i32], ends: (bool, bool), spare: i32) -> Vec<Vec<i32>> {
+    // The gaps: how long each is and the slots it is made of.
+    let mut gaps: Vec<(i32, Vec<(usize, usize)>)> = Vec::new();
+    for (l, leg) in slots.iter().enumerate() {
+        for (j, &free) in leg.iter().enumerate() {
+            match gaps.last_mut() {
+                Some(g) if l > 0 && j == 0 => {
+                    g.0 += curves[l - 1] + free;
+                    g.1.push((l, j));
+                }
+                _ => gaps.push((free, vec![(l, j)])),
+            }
+        }
+    }
+    let groups = gaps.len() - 1 + usize::from(ends.0) + usize::from(ends.1);
+    if groups > 1 {
+        if !ends.1 {
+            gaps.pop();
+        }
+        if !ends.0 {
+            gaps.remove(0);
+        }
+    }
+    // Fill the shorter ones up to one level (one past a turn may be longer already).
+    gaps.sort_by_key(|g| g.0);
+    let sum = |n: usize| gaps[..n].iter().map(|g| g.0).sum::<i32>();
+    let filled = (1..=gaps.len())
+        .rev()
+        .find(|&n| sum(n) + spare >= gaps[n - 1].0 * n as i32)
+        .unwrap_or(1);
+    let levels = split(sum(filled) + spare, &vec![1; filled]);
+    let mut out: Vec<Vec<i32>> = slots.iter().map(|l| vec![0; l.len()]).collect();
+    let mut left = spare;
+    for (k, ((free, parts), level)) in gaps.iter().zip(levels).enumerate() {
+        let add = if k + 1 == filled {
+            left
+        } else {
+            (level - free).clamp(0, left)
+        };
+        left -= add;
+        for (&(l, j), n) in parts.iter().zip(split(add, &vec![1; parts.len()])) {
+            out[l][j] = n;
+        }
+    }
+    out
+}
+
+/// Shares out an area's `spare` length among the groups of things along its road
+/// ([`groups_of`]) between `range.0` and `range.1` (those at `road_entry` and `road_exit` keep
+/// to the ends).
 ///
-/// Things abreast of each other (on opposite sides, overlapping along the road) move as one
-/// *group*. With weights (`weight`, as rooms share a floor), each group's stretch of road
-/// grows in proportion to its largest weight: a stretchable thing (a landform, a
-/// placeholder's room, a plain container) grows to fill it, anything else stands in its
-/// middle. Without weights the spare length becomes even gaps before, between and after the
-/// groups (flexbox's `space-evenly`); `ends` (the map's last stretch) drops the gap after
-/// the last, so the road ends there.
+/// With weights (`weight`, as rooms share a floor), each group's stretch of road grows in
+/// proportion to its largest weight: a stretchable thing (a landform, a placeholder's room, a
+/// plain container) grows to fill it, anything else stands in its middle. Without weights
+/// the spare length makes the gaps between the groups even ([`even_gaps`]; `even` if they were
+/// worked out already, for a road with turns).
 fn spread(
     m: &Measurer<'_>,
     along: &mut [(Side, Item<'_>)],
     lane_x: &mut [i32],
     range: (usize, usize),
-    spare: i32,
-    ends: bool,
+    (needed, spare): (i32, i32),
+    even: Option<Vec<i32>>,
 ) {
     let (from, to) = range;
     if from >= to || spare <= 0 {
         return;
     }
-    let mut groups: Vec<(usize, usize)> = Vec::new();
-    let mut end_x = i32::MIN;
-    for i in from..to {
-        let x = lane_x[i];
-        match groups.last_mut() {
-            Some(g) if x < end_x => g.1 = i + 1,
-            _ => groups.push((i, i + 1)),
-        }
-        end_x = end_x.max(x + along[i].1.size.w);
-    }
+    let groups = groups_of(along, lane_x, range);
     let weight = |item: &Item<'_>| m.placement_int(item, "weight").filter(|w| *w > 0);
     let group_w: Vec<i64> = groups
         .iter()
@@ -438,10 +538,12 @@ fn spread(
         // Things after the groups (at `road_exit`) are placed from the area's end.
         return;
     }
-    let gaps = groups.len() as i64 + i64::from(!ends);
-    let parts = split(spare, &vec![1; gaps as usize]);
-    for (g, &(a, b)) in groups.iter().enumerate() {
-        offset += parts[g];
+    let even = even.unwrap_or_else(|| {
+        let slots = [free_slots(along, lane_x, range, needed)];
+        even_gaps(&slots, &[], (from > 0, to < along.len()), spare).remove(0)
+    });
+    for (&(a, b), add) in groups.iter().zip(even) {
+        offset += add;
         for x in &mut lane_x[a..b] {
             *x += offset;
         }
@@ -654,15 +756,15 @@ fn leg<'t>(
         }
     };
     // A `length` longer than the things along the road need: weighted things grow into it,
-    // or it is spread as even gaps between them.
+    // or it makes the gaps between them even.
     if fixed_len.is_some() && len > needed {
         spread(
             m,
             &mut along,
             &mut lane_x,
             (n_entry, first_exit),
-            len - needed,
-            spec.ends_route && n_exit == 0,
+            (needed, len - needed),
+            spec.even.take(),
         );
     }
     // Anchors and scatter, growing the area until they fit (capped).
@@ -757,6 +859,7 @@ fn leg<'t>(
         }
     }
 
+    spec.slots = free_slots(&along, &geo.xs, (n_entry, first_exit), len);
     let width = geo.width;
     let road_at = |x: i32| geo.road[x.clamp(0, len - 1) as usize];
     let mut kids: Vec<Kid<'t>> = Vec::new();
@@ -1489,20 +1592,17 @@ fn route_entries<'t>(
     m: &mut Measurer<'_>,
     inst: &'t Instance,
     heading: &mut Heading,
-    last: Option<&Instance>,
     out: &mut Vec<Entry<'t>>,
 ) {
     for c in &inst.children {
         if is_contents_group(m, c) {
-            route_entries(m, c, heading, last, out);
+            route_entries(m, c, heading, out);
             continue;
         }
         m.route_heading = *heading;
         m.exit_heading = None;
         m.turn_ok = true;
-        m.ends_route = last.is_some_and(|l| std::ptr::eq(l, c));
         let items = m.items(c);
-        m.ends_route = false;
         m.turn_ok = false;
         m.route_heading = Heading::EAST;
         for it in items {
@@ -1526,8 +1626,7 @@ fn route_entries<'t>(
 pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
     let mut heading = Heading::EAST;
     let mut entries = Vec::new();
-    let last = last_area_child(m, inst);
-    route_entries(m, inst, &mut heading, last, &mut entries);
+    route_entries(m, inst, &mut heading, &mut entries);
     // Turns before the first area: the road starts that way.
     let mut start_heading = Heading::EAST;
     for e in &entries {
@@ -1648,25 +1747,6 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
 fn is_contents_group(m: &Measurer<'_>, c: &Instance) -> bool {
     matches!(&c.kind, crate::expand::Kind::Native(n) if n == "group")
         && m.attrs.text(c, "layout").is_none_or(|l| l == "contents")
-}
-
-/// The map's last child (through `contents` groups) that holds an `<area>`: its road is the
-/// last stretch of the map's, and ends at its last thing.
-fn last_area_child<'t>(m: &Measurer<'_>, inst: &'t Instance) -> Option<&'t Instance> {
-    fn holds_area(inst: &Instance, depth: usize) -> bool {
-        depth < 64
-            && (matches!(&inst.kind, crate::expand::Kind::Native(n) if n == "area")
-                || inst.children.iter().any(|c| holds_area(c, depth + 1)))
-    }
-    inst.children.iter().rev().find_map(|c| {
-        if is_contents_group(m, c) {
-            last_area_child(m, c)
-        } else if holds_area(c, 0) {
-            Some(c)
-        } else {
-            None
-        }
-    })
 }
 
 /// The turns inside an area (through wrappers): road index and span.

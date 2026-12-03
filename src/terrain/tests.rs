@@ -419,6 +419,7 @@ fn the_lamplighter_map_has_no_way_out_and_still_water() {
     the_access_road_climbs_to_the_gate(&o);
     access_roads_wind(&o);
     hills_are_shaped_by_what_stands_on_them(&o);
+    stacks_are_reached_only_by_their_bridges(&o);
 }
 
 /// Shallows span the map like a river (user, 2026-12-02): across the road they reach the edge
@@ -3414,5 +3415,89 @@ fn the_far_terrain_rises_from_the_seam_without_walls() {
                 );
             }
         }
+    }
+}
+
+/// A sea stack is reached by its bridge only: no dry ground joins it to the road, and nobody
+/// swimming up to its foot, or stepping onto it from anywhere but the bridge, gets to its top.
+/// Checked with the walker on the real blocks, for every sea stack of the map.
+fn stacks_are_reached_only_by_their_bridges(o: &Out) {
+    let s = o.terrain.shaped();
+    let g = &s.surface;
+    for (path, lo, hi) in o.forms.iter().filter(|f| f.0.ends_with("/sea_stack")) {
+        let (cx, cz) = ((lo.0 + hi.0) / 2, (lo.1 + hi.1) / 2);
+        let mid = g.idx(cx, cz).unwrap();
+        let top = g.v[mid];
+        // From the road abreast of it (a map's locked doors may be in the way from the spawn).
+        let start = s
+            .route
+            .iter()
+            .map(|&(x, z, _)| (x, z))
+            .min_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2))
+            .expect("a road");
+        let around = |i: usize, r: i32| {
+            let (x, z) = g.xz(i);
+            (lo.0 - r..=hi.0 + r).contains(&x) && (lo.1 - r..=hi.1 + r).contains(&z)
+        };
+        let bridge = |i: usize| s.deck.v[i] != NO_WATER && around(i, 40);
+        let on_top = |i: usize, y: i32| around(i, 0) && y >= top && !bridge(i);
+        // Walking and swimming, but not over the bridge; nor onto the part of it that is up in
+        // the air already.
+        let foot = (0..g.v.len())
+            .filter(|&i| bridge(i))
+            .map(|i| s.deck.v[i])
+            .min()
+            .expect("a bridge");
+        let up = |i: usize, y: i32| on_top(i, y) || (bridge(i) && y > foot + 3);
+        let climbed: Vec<(i32, i32, i32)> =
+            walk::reached(&o.terrain, &o.world, start, |i, y| bridge(i) || up(i, y))
+                .into_iter()
+                .filter(|&(x, y, z)| up(g.idx(x, z).unwrap(), y))
+                .collect();
+        assert!(
+            climbed.is_empty(),
+            "{path} (top {top}) climbed without its bridge, at {:?}",
+            &climbed[..climbed.len().min(5)]
+        );
+        // On dry ground: from the stack, however steep, never to the road.
+        let mut seen = vec![false; g.v.len()];
+        let mut queue = vec![mid];
+        seen[mid] = true;
+        while let Some(i) = queue.pop() {
+            assert!(
+                s.road.v[i] != 1,
+                "{path}: dry ground all the way from the stack to the road at {:?}",
+                g.xz(i)
+            );
+            for j in g.neighbours(i) {
+                if !seen[j] && s.water.v[j] == NO_WATER && !bridge(j) {
+                    seen[j] = true;
+                    queue.push(j);
+                }
+            }
+        }
+        // ...and its bridge does reach it.
+        let over: usize = walk::reached(&o.terrain, &o.world, start, on_top).len();
+        assert!(over > 0, "{path}: the bridge doesn't reach the stack's top");
+    }
+}
+
+#[test]
+fn a_sea_stack_is_reached_only_by_its_bridge() {
+    let src = r#"
+component tmap() {
+    <map title="T" edge="sea">
+        <shore sea="right">
+            <area length={60} biome="stony_shore" roughness={0.6}>
+                <sea_stack height={10} side="right" size={14x14}><chest/></sea_stack>
+            </area>
+        </shore>
+    </map>
+}
+"#;
+    // (Seeds where the shore ran out to the stack, or its face could be climbed, before the
+    // strait went all round it and its rim stood sheer.)
+    for seed in [0, 1, 8, 9, 11, 19] {
+        stacks_are_reached_only_by_their_bridges(&run(src, seed).unwrap());
     }
 }

@@ -701,8 +701,8 @@ the waterline the sea has cut a **notch** under it in stretches (the face's rock
 two-block gap above the water) nearly all round, and behind it a lower notch a block further
 in, so the stack leans out over the water, wider above than at the waterline (`\/`); fallen
 **rubble** lies around the foot, a few blocks breaking the surface, and its lip juts out here
-and there. By the sea, the strait between the stack and the road's shoulder (only on the
-stack's road side) drops to the sea floor and fills with sea, but the stack keeps its own
+and there. By the sea, the strait between the stack and the road's shoulder (round the half of
+the stack facing the road) drops to the sea floor and fills with sea, but the stack keeps its own
 ledged face on that side too (`shape::pillar_face`; v3 cut it sheer along the strait),
 and a **bridge** spans it straight out from the road at the stack's middle: a 3-wide deck
 (`palette.floor`) **climbing** from the road's level to the stack's top (v8,
@@ -713,7 +713,13 @@ into the stack's rim, short of what stands on top, where even that isn't enough)
 panes alike, the next row's deck where it climbs), and under the open span a **rampant
 arch** (`palette.frame`) whose crown is a block under the deck and whose feet bear on the rock
 faces of the headland and the stack, each half as deep as its end allows; where the rock
-reaches up under the deck, it is filled solid. The road beside it keeps to the land (v7 ran
+reaches up under the deck, it is filled solid. A stack is reached **only by its bridge**:
+round its other half too, land that comes within the strait's width of it (a point of the
+shore, a beach beside it) is cut down to the sea floor, easing off into the shore (it used to
+stay: on some seeds a spit joined the beach to the stack), and under its rim the face drops 3
+blocks at once all the way round (`shape::RIM`), so its ledges and talus can't be climbed from
+the water. Swimming up to its foot and standing on its ledges is possible. Tested on several
+seeds with the walker (`stacks_are_reached_only_by_their_bridges`). The road beside it keeps to the land (v7 ran
 it at the stack's top along its stretch, on a headland).
 
 ## The route (layout)
