@@ -37,6 +37,8 @@ struct Shape {
     z1: i32,
     s0: usize,
     s1: usize,
+    /// For a chunk of the road: how far it reaches beyond its cells, along the road too.
+    pad: usize,
     /// A thing along the road (`Some`: its tag, path and span), or a chunk of the road.
     thing: Option<(String, String, Span)>,
 }
@@ -96,6 +98,7 @@ pub(super) fn check(m: &mut Measurer<'_>, map: &Item<'_>, marks: &[TurnMark]) {
                 z1,
                 s0,
                 s1,
+                pad: 0,
                 thing: Some((t.inst.tag.clone(), t.path.to_string(), t.inst.span)),
             });
         }
@@ -113,6 +116,7 @@ pub(super) fn check(m: &mut Measurer<'_>, map: &Item<'_>, marks: &[TurnMark]) {
             z1: chunk.iter().map(|c| c.1).max().unwrap_or(0) + pad,
             s0,
             s1: s0 + chunk.len() - 1,
+            pad: pad as usize,
             thing: None,
         });
     }
@@ -144,7 +148,10 @@ pub(super) fn check(m: &mut Measurer<'_>, map: &Item<'_>, marks: &[TurnMark]) {
             let back = along > 6 && (turning(lo, hi) >= 135.0 || along > FAR_ALONG);
             if ox > 0 && oz > 0 {
                 let things = p.thing.is_some() && q.thing.is_some();
-                let on_road = (p.thing.is_some() != q.thing.is_some()) && along > 2;
+                // (A wide road's chunk reaches further along its own stretch, too; off the block grid
+                // the road leaves a thing on it behind more slowly.)
+                let own = 2.max((2 * p.pad.max(q.pad)).saturating_sub(2));
+                let on_road = (p.thing.is_some() != q.thing.is_some()) && along > own;
                 if things || on_road || back {
                     let want = if back { TERRAIN_GAP } else { 2 };
                     problems.push(Problem {

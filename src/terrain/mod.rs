@@ -579,17 +579,17 @@ impl Ground for Terrain {
         true
     }
 
-    fn paints_roads(&self) -> bool {
-        true
+    fn roads(&self) -> Option<&crate::roads::Columns> {
+        Some(&self.shaped.roads)
     }
 
     fn paint(
         &self,
         world: &mut World,
         _area: BlockBox,
-        _roads: &[Vec<(BlockPos, i32)>],
+        roads: &crate::layout::ground::RoadBlocks,
     ) -> Result<(), WorldError> {
-        paint::paint(&self.shaped, world)?;
+        paint::paint(&self.shaped, world, roads)?;
         paint::biomes(&self.shaped, world)
     }
 }

@@ -160,7 +160,7 @@ impl<'a> Expander<'a> {
             );
             return None;
         };
-        let at = self.spot(&at?)?;
+        let (at, along) = self.spot(&at?)?;
         let turn = match &facing {
             None => Turn::NONE,
             Some((v, span)) => {
@@ -180,6 +180,7 @@ impl<'a> Expander<'a> {
                 }
             }
         };
+        let turn = turn.then(along);
         let size = match size {
             Some((Value::Size(w, d), _)) => Some((w, d)),
             _ => None,
@@ -212,8 +213,21 @@ impl<'a> Expander<'a> {
         Some(Value::Ref(Target::Placed(path.to_string())))
     }
 
-    /// `at`: a `vec(x, y, z)` of whole blocks within the box's limits.
-    fn spot(&mut self, (v, span): &(Value, Span)) -> Option<BoxPos> {
+    /// `at`: a `vec(x, y, z)` of whole blocks within the box's limits; in a road's build, one of
+    /// its spots, and the way the road goes there.
+    fn spot(&mut self, (v, span): &(Value, Span)) -> Option<(BoxPos, Turn)> {
+        if self.roads.is_some() {
+            let spot = super::roads::index(v, "Spot")
+                .and_then(|i| self.road_spot(i))
+                .copied();
+            if spot.is_none() {
+                self.diags.push(
+                    Diagnostic::error(*span, "a road has no box of its own to place things in: `at` is a spot of it")
+                        .note("`stretch.at(distance, side: \"left\", out: 2)` is the second column beside the paving; `roads.cells` are all of them"),
+                );
+            }
+            return spot.map(|s| ((s.at.x, 0, s.at.z), s.turn()));
+        }
         let Value::Native { args, .. } = v else {
             self.error(*span, format!("`at` is a `vec(x, y, z)`, found `{v}`"));
             return None;
@@ -241,7 +255,7 @@ impl<'a> Expander<'a> {
             }
             *slot = n;
         }
-        Some((out[0], out[1], out[2]))
+        Some(((out[0], out[1], out[2]), Turn::NONE))
     }
 }
 

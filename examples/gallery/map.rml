@@ -36,6 +36,10 @@ component gallery() {
         <diagonal_road/>
         <side_paths/>
         <road_widths/>
+        <bordered_road/>
+        <lit_road/>
+        <trail/>
+        <avenue/>
         <villages/>
 
         // Buildings (buildings.rml)

@@ -112,6 +112,8 @@ pub(super) struct Expander<'a> {
     /// The building shell an attachment's build is run against (`shell.marks(...)`, `box.at`;
     /// docs/STRUCTURES.md, "Attachments"); `None` in other builds.
     pub(super) shell: Option<std::rc::Rc<super::interp::ShellCx>>,
+    /// The roads a road's build draws ([`super::roads`]); `None` in other builds.
+    pub(super) roads: Option<Rc<crate::roads::Network>>,
     /// Whether a `build` is running: `chance(...)` and `a~b` with a runtime argument are
     /// errors there (a build's blocks are drawn when the map is compiled).
     pub(super) in_build: bool,
@@ -150,6 +152,7 @@ impl<'a> Expander<'a> {
             compile_time_fns: BTreeMap::new(),
             call_depth: 0,
             shell: None,
+            roads: None,
             in_build: false,
             static_inits: BTreeMap::new(),
             blueprints: Default::default(),
@@ -338,6 +341,7 @@ impl<'a> Expander<'a> {
             whens: Vec::new(),
             note: None,
             children,
+            road: None,
             script_items: Vec::new(),
             read_props: Vec::new(),
             emits: false,
@@ -606,6 +610,7 @@ impl<'a> Expander<'a> {
             whens: Vec::new(),
             note: None,
             children: Vec::new(),
+            road: None,
             script_items: Vec::new(),
             read_props: Vec::new(),
             emits: false,
@@ -1150,6 +1155,9 @@ impl<'a> Expander<'a> {
                 let mut inst = self.leaf(path, kind, &el.name.text(), el.name.span, env, &here);
                 inst.attrs = attrs;
                 inst.children = kids;
+                if super::roads::has_road(&inst) {
+                    inst.road = self.road_of(&inst.path, &here, el.name.span);
+                }
                 inst
             }
         };
@@ -1326,11 +1334,13 @@ impl<'a> Expander<'a> {
         let kind = Kind::Component {
             comp: c,
             name: comp.name.clone(),
-            build: build_fn.is_some() && !takes("Ground"),
+            build: build_fn.is_some() && !takes("Ground") && !takes("Roads"),
             // `fn build(box: Box, shell: Shell)`: an attachment of a building's shell.
             attachment: takes("Shell"),
             // `fn build(box: Box, ground: Ground)`: run on the finished ground (`crate::late`).
             positioned: takes("Ground"),
+            // `fn build(box: Box, roads: Roads)`: draws an area's roads (`crate::roads`).
+            roads: takes("Roads"),
         };
         let tag = comp.name.clone();
         let mut inst = self.leaf(path.clone(), kind, &tag, span, env, &props);

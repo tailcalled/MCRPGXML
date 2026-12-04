@@ -149,6 +149,19 @@ component lamp_column(height: int = 3~5, lit: bool = false) -> Prop {
     }
 }
 
+// A lamp of the Old Lantern Road, put along it by the map (`road.thing`). The Murk drowned them: one
+// is cold while the gloom lies on its stretch of road, and burns again once that has lifted (`gloom`
+// is inherited from the area the road runs through, and changes with it).
+component road_lamp() -> Prop {
+    fn build(box: Box) {
+        box.set(0, 0, 0, wall_of(palette.stone));
+        for y in 1..4 {
+            box.set(0, y, 0, palette.post);
+        }
+        box.set(0, 4, 0, if gloom > 0.5 { "soul_lantern" } else { palette.lamp });
+    }
+}
+
 // A brazier: a fire pit on the paving, cold ash while `lit` is false. Lit, it burns as a
 // signal fire, its smoke a column that shows from far down the road. (One block high, so a
 // player can still step onto it where a shrine's corner meets a tunnel wall.)
@@ -424,7 +437,7 @@ component wrecked_cart(children: [Prop | Entity] = []) -> Prop {
 // least `length` long, wisps hanging over the reeds beside it, and what's inside at its end.
 // (An area inside an area is a side path: docs/LAYOUT.md, "Side paths".)
 component wisp_trail(length: int = 25, wisps: int = 4~6, children: [Prop | Entity | Region] = []) {
-    <area length={length} style={marsh_trail}>
+    <area length={length} style={marsh_trail} road.thing={none}>
         {% for i in 0..wisps %}
             <wisp/>
         {% endfor %}

@@ -12,13 +12,16 @@
 //!   ([`crate::layout::late`]), settled lightly ([`ground`]), and kept if the room is free
 //!   ([`spots`]; `blocked` says what happens else). What was placed may place more, in the next
 //!   round: at most [`MAX_ROUNDS`] rounds and [`MAX_LATE`] elements.
+//! - **Roads.** Every area's road has a design (`crate::roads`, [`Instance::road`]) whose build runs
+//!   here too, on the area's network, after the other placers of the first round: its blocks are kept
+//!   for realize ([`Builds::roads`]), and what it places stands along the road.
 //! - **The splice** ([`splice`]), once: the late elements go into the expanded and the laid-out
 //!   tree, under their placers. Everything after it sees them as ordinary elements.
 //!
 //! Numbering stays as it was without them: their paths have a level of their own, and what
 //! counts or lists elements puts the original ones first ([`Path::is_late`]).
 //!
-//! A map that places nothing late leaves here untouched.
+//! The tree of a map that places nothing late leaves here untouched.
 
 mod ground;
 pub mod splice;
@@ -40,7 +43,7 @@ use crate::layout::ground::Ground;
 use crate::layout::{Layout, Placed, Size3};
 use crate::reactive::Initial;
 use crate::syntax::diag::Diagnostic;
-use crate::world::{BlockPos, Frame};
+use crate::world::{BlockPos, Frame, Turn};
 
 pub use splice::Arena;
 use spots::{Cases, Spot, Spots};
@@ -70,6 +73,9 @@ pub struct Late<'x> {
     columns: BTreeSet<(i32, i32)>,
     /// Elements left out because their spot was taken, with why.
     pub dropped: Vec<(Path, String)>,
+    /// The road designs that go into the tree though they placed nothing: they have state,
+    /// handlers or the like.
+    live: BTreeSet<Path>,
     /// Whether a `<spawn/>` was placed.
     has_spawn: bool,
     pub diagnostics: Vec<Diagnostic>,
@@ -78,7 +84,7 @@ pub struct Late<'x> {
 impl Late<'_> {
     /// Whether the map is as it was.
     pub fn is_empty(&self) -> bool {
-        self.elems.is_empty() && self.drawn.is_empty()
+        self.elems.is_empty() && self.drawn.is_empty() && self.live.is_empty()
     }
 
     /// The footprints the late elements take, for the ground: nothing grows
@@ -102,6 +108,8 @@ struct Placer<'x> {
     depth: usize,
     /// The height of the `<stilts>` around it.
     stilts: Option<i32>,
+    /// For a road's design: the element whose road it draws.
+    road_of: Option<&'x Path>,
 }
 
 /// What the phase reads.
@@ -119,6 +127,8 @@ struct Phase<'c, 'a, 'x> {
     builds: &'c mut Builds,
     arena: &'x Arena,
     spots: Spots<'x>,
+    /// The roads each element with a road draws.
+    roads: BTreeMap<Path, Rc<crate::roads::Network>>,
     /// The painted ground: a late element stays on it.
     edge: (BlockPos, BlockPos),
     out: Late<'x>,
@@ -137,6 +147,7 @@ pub fn run<'a, 'x>(
 ) -> (Late<'x>, Builder<'a>) {
     let mut first = Vec::new();
     placers(root, builds, 0, None, &mut first);
+    road_placers(root, 0, &mut first);
     if first.is_empty() {
         return (Late::default(), builder);
     }
@@ -147,11 +158,17 @@ pub fn run<'a, 'x>(
         builds,
         arena,
         spots: Spots::default(),
+        roads: crate::roads::networks(layout, cx.ground),
         edge: layout.ground,
         out: Late::default(),
     };
-    let paths = first.iter().map(|p| p.inst.path.clone()).collect();
+    // (A road's design isn't laid out: what it places is in the cases its area is in.)
+    let paths = first
+        .iter()
+        .map(|p| p.road_of.unwrap_or(&p.inst.path).clone())
+        .collect();
     ph.spots.add(&layout.root, &paths, false, &Cases::default());
+    ph.out.live = live_roads(cx.checked, root);
     ph.rounds(first);
     if !ph.failed() {
         ph.early_reads(root);
@@ -177,6 +194,7 @@ fn placers<'x>(
                     inst: n,
                     depth: inner.0,
                     stilts,
+                    road_of: None,
                 });
             }
         }
@@ -192,6 +210,50 @@ fn placers<'x>(
     for c in &n.children {
         placers(c, builds, inner.0, inner.1, out);
     }
+}
+
+/// The road designs at and under `n` that draw something: components whose build takes the `Roads`.
+fn road_placers<'x>(n: &'x Instance, depth: usize, out: &mut Vec<Placer<'x>>) {
+    let component = |n: &Instance| usize::from(matches!(n.kind, Kind::Component { .. }));
+    fn design<'x>(n: &'x Instance, of: &'x Path, depth: usize, out: &mut Vec<Placer<'x>>) {
+        let component = matches!(n.kind, Kind::Component { .. });
+        let depth = depth + usize::from(component);
+        if let Kind::Component { roads: true, .. } = n.kind {
+            out.push(Placer {
+                inst: n,
+                depth,
+                stilts: None,
+                road_of: Some(of),
+            });
+        }
+        for c in &n.children {
+            design(c, of, depth, out);
+        }
+    }
+    let depth = depth + component(n);
+    if let Some(r) = &n.road {
+        design(r, &n.path, depth, out);
+    }
+    for c in &n.children {
+        road_placers(c, depth, out);
+    }
+}
+
+/// The road designs with anything the game runs: state, handlers, `when` blocks.
+fn live_roads(ck: &Checked, root: &Instance) -> BTreeSet<Path> {
+    let live = |n: &Instance| {
+        let on = match n.kind {
+            Kind::Component { comp, .. } => !ck.env.comp(comp).ons.is_empty(),
+            _ => false,
+        };
+        on || !(n.states.is_empty() && n.whens.is_empty() && n.handlers.is_empty())
+    };
+    root.walk()
+        .into_iter()
+        .filter_map(|n| n.road.as_deref())
+        .filter(|r| r.walk().into_iter().any(live))
+        .map(|r| r.path.clone())
+        .collect()
 }
 
 /// What a frame's local box of a late element takes, in words.
@@ -248,6 +310,10 @@ impl<'x> Phase<'_, '_, 'x> {
         let Kind::Component { positioned, .. } = p.inst.kind else {
             return;
         };
+        if let Some(of) = p.road_of {
+            self.road(p, of, next);
+            return;
+        }
         let spot = self.spots.placers.get(&p.inst.path).cloned();
         if positioned && contents_root(self.initial, p.inst) {
             self.out.diagnostics.push(
@@ -287,6 +353,80 @@ impl<'x> Phase<'_, '_, 'x> {
                 // A build that draws nothing has one block of room.
                 .unwrap_or_else(|| Frame::of_extent(min, turn, (0, 0, 0), (0, 0, 0)))
         };
+        self.requests(p, &spot, &frame, next);
+    }
+
+    /// Runs the build of a road's design on the roads of `of`, and places what it asked for.
+    fn road(&mut self, p: &Placer<'x>, of: &Path, next: &mut Vec<Placer<'x>>) {
+        // (An error in one design is an error in every area with it.)
+        if self.failed() {
+            return;
+        }
+        // (None: nothing of it is to be seen. A side area underground has a passage, no path.)
+        let Some(net) = self.roads.get(of).cloned() else {
+            return;
+        };
+        let Some(builder) = self.builder.as_mut() else {
+            return;
+        };
+        let site = RunsIn::Roads(net);
+        let job = crate::build::build_job(builder, self.cx.checked, self.initial, p.inst, &site);
+        // (The same design runs for every area: an error in it is one error.)
+        for d in job.diags {
+            let dup = |x: &Diagnostic| x.message == d.message && x.span == d.span;
+            if !self.out.diagnostics.iter().any(dup) {
+                self.out.diagnostics.push(d);
+            }
+        }
+        if let Some(v) = &job.variants
+            && v.boxes.iter().any(|b| b.blocks != job.bx.blocks)
+        {
+            self.out.diagnostics.push(
+                Diagnostic::error(
+                    p.inst.span,
+                    format!("the blocks `<{}>` draws follow the state, but a road is drawn once", p.inst.tag),
+                )
+                .note("what stands along a road can follow it (`<along every={12}><lamp lit={lit}/></along>`), or a component on the road whose `build` reads it"),
+            );
+        }
+        if self.failed() {
+            return;
+        }
+        let blocks = self.builds.roads.entry(of.clone()).or_default();
+        for (&(x, y, z), b) in &job.bx.blocks {
+            match crate::world::BlockState::parse(&b.block) {
+                Ok(s) => {
+                    // (Written out, as the terrain writes its own blocks.)
+                    let lower = s.id().ends_with("_slab")
+                        && !s.properties().iter().any(|(k, _)| k == "type");
+                    let s = if lower { s.with("type", "bottom") } else { s };
+                    blocks.push((BlockPos::new(x, y, z), s));
+                }
+                Err(e) => self.out.diagnostics.push(Diagnostic::error(b.span, e)),
+            }
+        }
+        // Its spots are columns of the world.
+        let frame = Frame::new(BlockPos::new(0, 0, 0), Turn::NONE, (1, 1));
+        let Some(spot) = self.spots.placers.get(of).cloned() else {
+            return;
+        };
+        let path = &p.inst.path;
+        if let Some(v) = job.variants {
+            self.builds.variants.insert(path.clone(), v);
+        }
+        self.builds.places.insert(path.clone(), job.places);
+        self.requests(p, &spot, &frame, next);
+        self.builds.variants.remove(path);
+    }
+
+    /// Places what a placer's build asked for, in its box (`frame`).
+    fn requests(
+        &mut self,
+        p: &Placer<'x>,
+        spot: &Spot<'x>,
+        frame: &Frame,
+        next: &mut Vec<Placer<'x>>,
+    ) {
         let Some(places) = self.builds.places.remove(&p.inst.path) else {
             return;
         };
@@ -305,7 +445,7 @@ impl<'x> Phase<'_, '_, 'x> {
                 );
                 return;
             }
-            self.request(p, &spot, &frame, r, next);
+            self.request(p, spot, frame, r, next);
             if self.failed() {
                 return;
             }

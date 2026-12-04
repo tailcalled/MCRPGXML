@@ -91,9 +91,11 @@ Each `Instance` has:
     through its refs and ids (`<group ref="items">{children}</group>`, then `for c in
     items.children`): `BuildTree` indexes the instance the build runs for, and each element is
     a `Value::Element(ElemView)` (its path and what it is). `c is ref T` tests it, `c.children`
-    goes further down; its state and `let`s are an error ("known only in the game"), and its
+    goes further down, and `c.x` is its `pub let` where that follows no state (worked out from its params
+    and properties in the tree; else, and for its state, an error: "known only in the game"); its
     params can't be read (the checker). A markup param in a build is markup like anywhere else
-    (it can be counted, `children.len()`, not looped over).
+    (it can be counted, `children.len()`, not looped over); markup such a `pub let` gives may be looped
+    over, one blueprint each, to be placed.
   - `x is ref T` on an element known only at runtime (`#id`, a ref) in compile-time code is an
     error saying when it is known; in a function, the call runs in the game instead. `T.all`,
     and `x.children` outside a build, stay runtime-only.
@@ -106,6 +108,11 @@ Each `Instance` has:
   being drawn has it, the element keeps the runtime value. A reference to an element that was left
   out reads as `none` (and leaves a list), which is an error for a component's param that isn't
   optional. `place` is a statement, or the value of a `let` or an assignment.
+- **Roads** (`roads.rs`; docs/LAYOUT.md, "Road styles"). An `<area>`, a landform and a `<group layout="route">` have
+  the inherited `road`, an element value, expanded at `<path>/road=/...` with the element's properties,
+  after its children. The instance is `Instance::road`, beside the children. A style or a property's
+  default may hold an element value (`road: <road border="stone"/>`): it belongs to no component, so it
+  has no `ref`, `id` or handlers of its own, and the properties it reads are those where it is placed.
 - **Element-typed params of native elements** (user, 2026-12-01: an attribute and a slot child
   are syntax sugar for each other). An entity's `head`, `mainhand`... and a trade's `cost`,
   `cost2`, `result` given as an attribute (`head={<iron_helmet/>}`, or `head={hat}` with a param,

@@ -267,7 +267,7 @@ road crosses on, a block wider than it on each side, its edges broken here and t
 
 **Ambience** comes from inherited properties of the areas: `biome`, `roughness` (0 smooth to 1
 rugged, default 0.3), `edge` (`forest`, `cliffs` or `sea`, default `forest`; set per area, e.g.
-mountains for the map and `forest` around a marsh), `road.width` (how wide the road is paved, 3 by default; "Its width" below), `palette.path` (the road's block; on the connecting road between two areas, each area's for
+mountains for the map and `forest` around a marsh), `road.width` (how wide the road is paved, 3 by default; "Its width" below), `palette.path` (the road's block, with the other `road.*` properties read by the road's design: docs/LAYOUT.md, "Road styles"; on the connecting road between two areas, each area's for
 its half, switching at the middle over a few dithered blocks) and, for
 bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (supports).
 
@@ -367,9 +367,9 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
     three layers of subsoil and a surface chosen from fields: rock where the land is steep (a
     smoothed 5×5 gradient with a noisy threshold, so slopes don't stripe), sand or gravel near
     water (mud in a marsh), stone then snow high up, else the biome's soil with patches (coarse
-    dirt, podzol, moss). Water, the road (`palette.path`, slabs on half steps: the block's own
-    slab from `version::families`, else a look-alike for gravel, dirt and sand), bridge decks
-    (their steps the deck's own slabs and stairs).
+    dirt, podzol, moss). Water, soil under the road, a sea stack's bridge
+    (its steps the deck's own slabs and stairs); then the blocks the roads' own builds drew
+    (docs/LAYOUT.md, "Road styles").
     Plants in drifts and patches, trees in groves (by biome, keeping off the road and site
     footprints but growing right up to them), lily pads on marsh water, vines in swamps.
     **Biomes** per 4×4 column cell from the areas, blended along the route: the border between
@@ -761,8 +761,10 @@ tunnel's vault and cutting, a mouth's recess) follows it. There are two such gri
   across the bed and a block more on each side), the strip kept up over shallows, the tunnel's
   carving (a block or two past the bed on each side), the first row of a sea stack's bridge, and
   everything else that keeps a distance;
-- **`paved`**: `Shaped::road` = 1 (road blocks, slabs on half steps), a river's deck with a rail on
-  each side, the road on a tunnel's floor, where an access road starts.
+- **`paved`**: `Shaped::road` = 1 (where the road's blocks go, half steps), a river's deck with a rail on
+  each side, the road on a tunnel's floor, where an access road starts. From it, every column of the
+  road's strip goes to what draws it (`Shaped::roads`, `shape::road_columns`; docs/LAYOUT.md, "Road
+  styles").
 
 Where the width changes, the columns of two widths meet at an angle and one may stick out of the
 edge or be missing from it: `shape::trim` puts those right.
@@ -818,9 +820,8 @@ grow on it, trees don't. Today the two are always equal and there is none.
   beside a diagonal road they are a little askew to it. The forest or mountains between two stretches that come back are only
   as wide as the layout's 10-block gap allows (a band, not a mountain range) unless the source
   leaves more.
-- The road is a strip of `palette.path`, `road.width` wide, with shoulders (between two areas, each
-  one's for its half); there are no other road styles (a boardwalk, a cliff path), and the
-  lamplighter's `path="boardwalk"` property is ignored.
+- The road is ground with shoulders (what is on it is its design's: docs/LAYOUT.md, "Road styles");
+  there are no decks over water yet, and the lamplighter's `path="boardwalk"` property is ignored.
 - Biomes switch at 4-block resolution with a dithered, wandering border; the `trees` property is
   ignored (density comes from the biome).
 - Sites are rigid units chosen by the rules in "How it works" §1; a large placeholder container

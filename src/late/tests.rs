@@ -50,7 +50,7 @@ impl Ground for Steps {
         &self,
         world: &mut World,
         area: BlockBox,
-        _roads: &[Vec<(BlockPos, i32)>],
+        _roads: &crate::layout::ground::RoadBlocks,
     ) -> Result<(), WorldError> {
         let dirt = world.block_str("dirt")?;
         let water = world.block_str("water")?;

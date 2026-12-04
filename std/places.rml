@@ -102,6 +102,16 @@ component bench(length: int = 2) -> Prop {
     }
 }
 
+// A light on a post (`road.thing={<lamppost/>}` puts them along a road).
+component lamppost(height: int = 3, light: Block = "lantern") -> Prop {
+    fn build(box: Box) {
+        for y in 0..height {
+            box.set(0, y, 0, palette.post);
+        }
+        box.set(0, height, 0, light);
+    }
+}
+
 // A post with a sign on top.
 component signpost(children: text) -> Prop {
     fn build(box: Box) {

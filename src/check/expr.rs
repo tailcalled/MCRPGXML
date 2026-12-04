@@ -328,6 +328,18 @@ impl<'a> Checker<'a> {
             }
             let ty = self.property_by_name(file, &key, e.key.span);
             self.check_expr(&mut sc, &e.value, Some(&ty));
+            self.check_road_width(&key, &e.value);
+        }
+    }
+
+    /// A `road.width` written as a number no road can have. (One worked out when the map is expanded
+    /// is layout's to check.)
+    pub(super) fn check_road_width(&mut self, property: &str, e: &Expr) {
+        if property == crate::layout::ROAD_WIDTH
+            && let ExprKind::Int(n) = &e.kind
+            && !crate::layout::ROAD_WIDTHS.contains(&(*n as i32))
+        {
+            self.error(crate::layout::road_width_error(*n, e.span));
         }
     }
 
@@ -740,7 +752,13 @@ impl<'a> Checker<'a> {
             StmtKind::For { var, iter, body } => {
                 let it = self.check_expr(sc, iter, None);
                 let in_build = sc.body == Some(super::Body::Fn("build".into()));
-                let ctx = sc.runtime.or(in_build.then_some("a `build`"));
+                // (Its own markup a `build` reaches where it was placed. What a record it holds says
+                // is to be placed, `a.things`, is there to be given to `place`.)
+                let own = matches!(
+                    self.tables[sc.file.0 as usize].names.get(&iter.id),
+                    Some(NameRef::Param(..))
+                );
+                let ctx = sc.runtime.or((in_build && own).then_some("a `build`"));
                 let markup = match (&it, ctx) {
                     (Ty::List(t), Some(ctx)) => self.markup_loop(iter, t, ctx),
                     _ => false,
@@ -1538,6 +1556,10 @@ impl<'a> Checker<'a> {
             ExprKind::Name(n) => self.name(sc, n, Some(e.id), hint),
             ExprKind::Id(n) => self.id_ref(sc, n, Some(e.id)),
             ExprKind::List(xs) => {
+                let hint = match hint {
+                    Some(Ty::Opt(t)) => Some(&**t),
+                    h => h,
+                };
                 let elem_hint = match hint {
                     Some(Ty::List(t)) => Some((**t).clone()),
                     Some(Ty::Union(ts)) => ts.iter().find_map(|t| match t {
@@ -2246,7 +2268,23 @@ impl<'a> Checker<'a> {
                 return t;
             }
         }
-        match self.lookup_decl(file, n, |d| !matches!(d, DeclRef::Enum(_))) {
+        // (`road` is std's component and the prelude's property: only the property is a value.)
+        let thing = |d: &DeclRef| {
+            matches!(d, DeclRef::Comp(c) if {
+                let k = &self.env.comp(*c).kind;
+                !k.is_lenient() && self.env.is_kind(k, "Road")
+            })
+        };
+        let found = match self.lookup_decl(file, n, |d| !matches!(d, DeclRef::Enum(_))) {
+            Ok(Some(d)) if thing(&d) => {
+                match self.lookup_decl(file, n, |d| matches!(d, DeclRef::Prop(_))) {
+                    Ok(Some(p)) => Ok(Some(p)),
+                    _ => Ok(Some(d)),
+                }
+            }
+            found => found,
+        };
+        match found {
             Ok(Some(d)) => {
                 if let (DeclRef::Prop(p), Some(c)) = (d, sc.owner) {
                     self.note_prop(file, c, p);
@@ -2440,19 +2478,44 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a plain name is a value here (so a dotted path starting with it is a member).
-    fn is_value_name(&self, sc: &Scope, n: &str) -> bool {
+    /// Whether a dotted name is a property of a namespace though its first segment names a
+    /// property too: `road.width`, with a property `road`. The whole dotted name comes first;
+    /// what is left is a member of `road`, unless that holds markup, which has none.
+    fn dotted_property(&self, sc: &Scope, path: &[&Ident]) -> bool {
+        let (file, root) = (sc.file, path[0].name.as_str());
+        if self.is_own_name(sc, root) || !self.is_property_namespace(file, root) {
+            return false;
+        }
+        let prop = |key: &str| match self.lookup_decl(file, key, |d| matches!(d, DeclRef::Prop(_)))
+        {
+            Ok(Some(DeclRef::Prop(p))) => Some(&self.env.props[p.0 as usize].ty),
+            _ => None,
+        };
+        prop(root).is_some_and(is_elements)
+            || prop(root).is_some()
+                && (2..=path.len()).any(|k| {
+                    let key: Vec<&str> = path[..k].iter().map(|p| p.name.as_str()).collect();
+                    prop(&key.join(".")).is_some()
+                })
+    }
+
+    /// Whether `n` is a local, or a member of the component the code is in.
+    fn is_own_name(&self, sc: &Scope, n: &str) -> bool {
         if sc.lookup(n).is_some() {
             return true;
         }
-        if let Some(c) = sc.owner {
+        sc.owner.is_some_and(|c| {
             let comp = self.env.comp(c);
-            if comp.param(n).is_some()
+            comp.param(n).is_some()
                 || comp.states.contains_key(n)
                 || comp.refs.contains_key(n)
                 || comp.fns.contains_key(n)
-            {
-                return true;
-            }
+        })
+    }
+
+    fn is_value_name(&self, sc: &Scope, n: &str) -> bool {
+        if self.is_own_name(sc, n) {
+            return true;
         }
         if matches!(
             self.lookup_decl(sc.file, n, |d| matches!(
@@ -2622,13 +2685,16 @@ impl<'a> Checker<'a> {
     }
 
     fn member_expr(&mut self, sc: &mut Scope, e: &'a Expr, base: &'a Expr, m: &Ident) -> Ty {
-        if let Some(c) = self.type_name(sc, base)
+        let path = static_path(e);
+        let dotted = path.as_ref().is_some_and(|p| self.dotted_property(sc, p));
+        if !dotted
+            && let Some(c) = self.type_name(sc, base)
             && let Some(t) = self.type_member(sc, e, base, c, m)
         {
             return t;
         }
-        if let Some(path) = static_path(e)
-            && !self.is_value_name(sc, &path[0].name)
+        if let Some(path) = path
+            && (dotted || !self.is_value_name(sc, &path[0].name))
             && let Some(t) = self.static_member(sc, e, &path)
         {
             return t;
@@ -2827,6 +2893,8 @@ impl<'a> Checker<'a> {
                 }
             }
             match found {
+                // A member of one (`road.things.len()`): the property is what is before it.
+                Some((_, k)) if k < path.len() => return None,
                 Some((p, k)) => {
                     self.record(file, Some(e.id), NameRef::Property(p));
                     if let Some(c) = sc.owner {
@@ -3396,11 +3464,10 @@ impl<'a> Checker<'a> {
     // ===================== element values =====================
 
     fn element_value(&mut self, sc: &mut Scope, el: &'a ast::Element, hint: Option<&Ty>) -> Ty {
-        let Some(owner) = sc.owner else {
-            self.error(Diagnostic::error(
-                el.span,
-                "an element value can only be written inside a component or test",
-            ));
+        // In a style or a property's default nobody writes it: it has no names of its own (no `ref`,
+        // `id` or handlers), so a built-in element that has none either stands for its writer.
+        let owner = sc.owner.or_else(|| self.env.native_comp("record"));
+        let Some(owner) = owner else {
             return Ty::Error;
         };
         if super::text::is_text_element(el) {

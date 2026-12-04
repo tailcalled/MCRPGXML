@@ -219,6 +219,8 @@ pub enum RunsIn {
     Shell(Rc<ShellCx>),
     /// A positioned build: its laid-out box, on the finished ground.
     Ground(Rc<super::late::GroundCx>),
+    /// A road's build: an area's roads, on the finished ground.
+    Roads(Rc<crate::roads::Network>),
 }
 
 /// Runs `build` functions. One per compilation: expansion's expander, kept, with its bags,
@@ -254,7 +256,11 @@ enum Mode<'i> {
 struct Run<'a, 'i> {
     frame: Rc<Frame<'a>>,
     props: Props,
-    scopes: Vec<Vec<(String, Value)>>,
+    /// Every `let` and loop variable in scope, the innermost last: shared with the environments
+    /// of the expressions evaluated (a list in one isn't copied for each).
+    locals: Rc<Vec<(String, Val<'a>)>>,
+    /// Where each open scope starts in `locals`.
+    scopes: Vec<usize>,
     steps: usize,
     mode: Mode<'i>,
     out: BuildBox,
@@ -262,6 +268,30 @@ struct Run<'a, 'i> {
     ret: Option<Value>,
     /// A function met a runtime value: the call stays runtime.
     gave_up: bool,
+}
+
+impl<'a> Run<'a, '_> {
+    fn open(&mut self) {
+        self.scopes.push(self.locals.len());
+    }
+
+    fn close(&mut self) {
+        if let Some(n) = self.scopes.pop() {
+            Rc::make_mut(&mut self.locals).truncate(n);
+        }
+    }
+
+    fn define(&mut self, name: &str, v: Value) {
+        Rc::make_mut(&mut self.locals).push((name.to_string(), Val::V(v)));
+    }
+
+    /// The environment of an expression here.
+    fn env(&self) -> Env<'a> {
+        Env {
+            frame: self.frame.clone(),
+            locals: self.locals.clone(),
+        }
+    }
 }
 
 impl<'a> Builder<'a> {
@@ -347,9 +377,14 @@ impl<'a> Builder<'a> {
                 None
             }
             RunsIn::Ground(g) => Some(g.clone()),
+            RunsIn::Roads(r) => {
+                self.ex.roads = Some(r.clone());
+                None
+            }
         };
         let out = self.ex.run_build(inst, initial, ground);
         self.ex.shell = None;
+        self.ex.roads = None;
         let diags = self.ex.diags.split_off(before);
         (out, diags)
     }
@@ -450,7 +485,8 @@ impl<'a> Expander<'a> {
                 ground,
             }),
             props,
-            scopes: vec![Vec::new()],
+            locals: Rc::default(),
+            scopes: Vec::new(),
             steps: 0,
             mode: Mode::Build { initial },
             out: BuildBox::default(),
@@ -461,14 +497,9 @@ impl<'a> Expander<'a> {
         for p in &f.params {
             if let ast::TypeKind::Named(n) = &p.ty.kind {
                 let func = n.text();
-                if func == "Box" || func == "Shell" || func == "Ground" {
-                    run.scopes[0].push((
-                        p.name.name.clone(),
-                        Value::Native {
-                            func,
-                            args: Vec::new(),
-                        },
-                    ));
+                if ["Box", "Shell", "Ground", "Roads"].contains(&func.as_str()) {
+                    let args = Vec::new();
+                    run.define(&p.name.name, Value::Native { func, args });
                 }
             }
         }
@@ -544,7 +575,8 @@ impl<'a> Expander<'a> {
         let mut run = Run {
             frame: cx.env.frame.clone(),
             props: cx.env.frame.props.clone(),
-            scopes: vec![Vec::new()],
+            locals: Rc::default(),
+            scopes: Vec::new(),
             steps: 0,
             mode: Mode::Fn,
             out: BuildBox::default(),
@@ -562,7 +594,7 @@ impl<'a> Expander<'a> {
                 },
             };
             match v {
-                Some(v) => run.scopes[0].push((p.name.name.clone(), v)),
+                Some(v) => run.define(&p.name.name, v),
                 None => {
                     ok = false;
                     break;
@@ -586,7 +618,7 @@ impl<'a> Expander<'a> {
     // ===================== statements =====================
 
     fn block(&mut self, run: &mut Run<'a, '_>, b: &'a Block) -> Flow {
-        run.scopes.push(Vec::new());
+        run.open();
         let mut flow = Flow::Next;
         for s in &b.stmts {
             run.steps += 1;
@@ -607,7 +639,7 @@ impl<'a> Expander<'a> {
                 break;
             }
         }
-        run.scopes.pop();
+        run.close();
         flow
     }
 
@@ -619,16 +651,7 @@ impl<'a> Expander<'a> {
         {
             return self.place_stmt(run, call);
         }
-        let locals: Vec<(String, Val<'a>)> = run
-            .scopes
-            .iter()
-            .flatten()
-            .map(|(n, v)| (n.clone(), Val::V(v.clone())))
-            .collect();
-        let env = Env {
-            frame: run.frame.clone(),
-            locals: Rc::new(locals),
-        };
+        let env = run.env();
         let cx = Cx {
             env: &env,
             props: &run.props,
@@ -691,16 +714,7 @@ impl<'a> Expander<'a> {
 
     /// Whether a guarded call statement doesn't run here (`by?.f()` with `by` none).
     fn run_absent(&mut self, run: &mut Run<'a, '_>, e: &'a Expr) -> bool {
-        let locals: Vec<(String, Val<'a>)> = run
-            .scopes
-            .iter()
-            .flatten()
-            .map(|(n, v)| (n.clone(), Val::V(v.clone())))
-            .collect();
-        let env = Env {
-            frame: run.frame.clone(),
-            locals: Rc::new(locals),
-        };
+        let env = run.env();
         let cx = Cx {
             env: &env,
             props: &run.props,
@@ -736,9 +750,7 @@ impl<'a> Expander<'a> {
                 let Some(v) = self.run_eval(run, value) else {
                     return Flow::Abort;
                 };
-                if let Some(scope) = run.scopes.last_mut() {
-                    scope.push((name.name.clone(), v));
-                }
+                run.define(&name.name, v);
                 Flow::Next
             }
             StmtKind::Assign { target, op, value } => self.assign(run, target, *op, value),
@@ -802,9 +814,10 @@ impl<'a> Expander<'a> {
                 };
                 let mut flow = Flow::Next;
                 for v in items {
-                    run.scopes.push(vec![(var.name.clone(), v)]);
+                    run.open();
+                    run.define(&var.name, v);
                     flow = self.block(run, body);
-                    run.scopes.pop();
+                    run.close();
                     if !matches!(flow, Flow::Next) {
                         break;
                     }
@@ -902,23 +915,18 @@ impl<'a> Expander<'a> {
         let Some(rhs) = self.run_eval(run, value) else {
             return Flow::Abort;
         };
-        let Some(slot) = run
-            .scopes
-            .iter_mut()
-            .rev()
-            .flat_map(|s| s.iter_mut().rev())
-            .find(|(n, _)| *n == id.name)
-        else {
+        let Some(slot) = run.locals.iter().rposition(|(n, _)| *n == id.name) else {
             return self.bad_target(run, target);
         };
+        let old = self.val_to_value(&run.locals[slot].1);
         let new = match op {
             AssignOp::Set => Ok(rhs),
-            AssignOp::Add => value::binary(BinOp::Add, &slot.1, &rhs),
-            AssignOp::Sub => value::binary(BinOp::Sub, &slot.1, &rhs),
+            AssignOp::Add => value::binary(BinOp::Add, &old, &rhs),
+            AssignOp::Sub => value::binary(BinOp::Sub, &old, &rhs),
         };
         match new {
             Ok(v) => {
-                slot.1 = v;
+                Rc::make_mut(&mut run.locals)[slot].1 = Val::V(v);
                 Flow::Next
             }
             Err(m) => {
@@ -987,6 +995,17 @@ impl<'a> Expander<'a> {
             }
             _ => return Flow::Abort,
         };
+        // A library's own check: reported (once), and the code goes on.
+        if func == "error" || func == "warning" {
+            let env = run.env();
+            let cx = Cx {
+                env: &env,
+                props: &run.props,
+            };
+            self.value(&cx, e);
+            self.picks.clear();
+            return Flow::Next;
+        }
         // Arguments by param index (named arguments may come in any order).
         let mut by_param: BTreeMap<usize, &'a Expr> = BTreeMap::new();
         if let Some(info) = &info {
@@ -1009,6 +1028,10 @@ impl<'a> Expander<'a> {
         if matches!(place, Place::Nowhere) {
             // `box.at(none)`: a mark the building doesn't have; nothing is placed.
             return Flow::Next;
+        }
+        if self.roads.is_some() && func.starts_with("Box.") && !self.draws_a_road(e, &func, &place)
+        {
+            return Flow::Abort;
         }
         match func.as_str() {
             "Shell.claim" if matches!(run.mode, Mode::Build { .. }) => self.claim(run, e, &arg),
@@ -1152,6 +1175,10 @@ impl<'a> Expander<'a> {
         Some(match mark_index(&v, "Box") {
             None => Place::Own,
             Some(k) if k < 0 => Place::Nowhere,
+            Some(k) if self.roads.is_some() => match self.road_spot(k) {
+                Some(s) => Place::At(Box::new(s.mark())),
+                None => Place::Nowhere,
+            },
             Some(k) => match self.shell.as_ref().and_then(|s| s.marks.get(k as usize)) {
                 Some(m) => Place::At(Box::new(m.clone())),
                 None => Place::Nowhere,
@@ -1476,10 +1503,10 @@ pub fn shaped(block: &str, facing: Option<&str>, form: Option<&str>) -> Result<S
                 extra.push(("half", "top"));
                 fam::stairs_of(base)
             }
-            "slab" => fam::slab_of(base),
+            "slab" => fam::slab_of(base).or_else(|| fam::slab_like(base).map(str::to_string)),
             "top_slab" => {
                 extra.push(("type", "top"));
-                fam::slab_of(base)
+                fam::slab_of(base).or_else(|| fam::slab_like(base).map(str::to_string))
             }
             "wall" => fam::wall_of(base),
             "log" => fam::wood_form(base, "log").map(|l| crate::structure::with_axis(&l, "y")),
@@ -1585,7 +1612,7 @@ pub fn resolve_initial(v: &Value, initial: &dyn Fn(&Read) -> Option<Value>) -> V
 }
 
 /// Where a `Box` call places its blocks.
-enum Place {
+pub(super) enum Place {
     /// The build's own box (for an attachment: the building's frame).
     Own,
     /// `box.at(mark)`: turned to face out of the mark, (0, 0, 0) the cell just outside it.

@@ -7,20 +7,25 @@
 //! - the **bed**: the whole strip the terrain levels and keeps clear. What stands beside the road
 //!   starts beside the bed, shoulders and tunnels are measured from it.
 //!
-//! The paved width is the inherited property `road.width` ([`WIDTHS`]). An area's road and the
-//! map's connecting roads take it or its default; a side path, an access road and a village's
-//! entrance street take it where it is set anywhere round them ([`Measurer::road_set`]), and else
-//! keep the width they have always had.
-//!
-//! They are equal so far. The bed is at least as wide as the paving, and may be any width.
+//! Both come from the road's design, the instance of the inherited `road` every element with a road
+//! has ([`Instance::road`]): the bed is its `<road_bed>`'s `width` and the widest `<verge>` in it,
+//! the paving is the inherited property `road.width` ([`WIDTHS`]) as it is at the `<road_bed>`. An
+//! area's road and the map's connecting roads take it or its default; a side path, an access road
+//! and a village's entrance street take it where it is set anywhere round them
+//! ([`Measurer::road_set`]), and else keep the width they have always had, with the same room
+//! beside it ([`RoadWidth::beside`]).
 
 use super::{Attrs, Measurer};
-use crate::expand::Instance;
 use crate::expand::value::Value;
+use crate::expand::{Instance, Kind};
 use crate::syntax::diag::Diagnostic;
+use crate::syntax::source::Span;
 
 /// Blocks of road on each side of the centre line of an ordinary road (3 wide).
 pub const ROAD_HALF: i32 = 1;
+
+/// The native element a road's design is rooted in.
+const BED: &str = "road_bed";
 
 /// The property saying how wide the road is.
 pub const PROPERTY: &str = "road.width";
@@ -45,7 +50,22 @@ impl Default for RoadWidth {
     }
 }
 
+/// What a road's design asks of layout and the terrain.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RoadDesign {
+    pub width: RoadWidth,
+    /// How much the road winds (1: as usual, 0: straight).
+    pub winding: f64,
+    /// Its width was set for this road, and isn't only the default.
+    pub set: bool,
+}
+
 impl RoadWidth {
+    /// The columns of the bed beside the paving, on each side.
+    pub fn beside(self) -> i32 {
+        (self.bed - self.paved).max(0)
+    }
+
     /// A road paved `n` blocks wide (one of [`WIDTHS`]; its bed is as wide).
     pub fn paved(n: i32) -> Option<RoadWidth> {
         WIDTHS.contains(&n).then_some(RoadWidth {
@@ -75,46 +95,162 @@ pub struct Reach {
 pub type AccessRoad = (Vec<(i32, i32)>, RoadWidth);
 
 impl Measurer<'_> {
-    /// How wide the road of `inst` (an area, or a route group) is.
-    pub(super) fn road_width(&self, inst: &Instance) -> RoadWidth {
-        self.road_set(inst).unwrap_or_default()
-    }
-
-    /// The width set for the roads at `inst` (on it or anything round it); `None` where nobody
-    /// set one, or a wrong one ([`check`] reported it).
-    pub(super) fn road_set(&self, inst: &Instance) -> Option<RoadWidth> {
-        let p = inst.prop(PROPERTY)?;
-        p.set_at.as_ref()?;
-        match self.attrs.initial.value(&p.value) {
-            Value::Int(n) => RoadWidth::paved(n),
+    /// `road.width` as it is at an element.
+    pub(super) fn width_at(&self, inst: &Instance) -> Option<i32> {
+        match inst
+            .prop(PROPERTY)
+            .map(|p| self.attrs.initial.value(&p.value))
+        {
+            Some(Value::Int(n)) => Some(n),
             _ => None,
         }
     }
+
+    /// What the road of `inst` (an area, a route group, a landform's access road) is like.
+    pub(super) fn road_design(&self, inst: &Instance) -> RoadDesign {
+        let here = self.width_at(inst);
+        let own = here.and_then(RoadWidth::paved);
+        let mut d = RoadDesign {
+            width: own.unwrap_or_default(),
+            winding: 1.0,
+            set: own.is_some() && inst.prop(PROPERTY).is_some_and(|p| p.set_at.is_some()),
+        };
+        let Some(road) = &inst.road else {
+            return d;
+        };
+        let nodes = road.walk();
+        let native = |n: &&&Instance, name: &str| matches!(&n.kind, Kind::Native(k) if k == name);
+        let Some(bed) = nodes.iter().find(|n| native(n, BED)) else {
+            return d;
+        };
+        // (Its design may give the road another width than `road.width` says round it.)
+        let drawn = self.width_at(bed).filter(|w| Some(*w) != here);
+        if let Some(w) = drawn.and_then(RoadWidth::paved) {
+            d.width = w;
+            d.set = true;
+        }
+        let verge = nodes
+            .iter()
+            .filter(|n| native(n, "verge"))
+            .filter_map(|n| self.attrs.int(n, "width"))
+            .max()
+            .unwrap_or(0);
+        let strip = self.attrs.int(bed, "width").unwrap_or(1) / 2 + verge.max(0);
+        d.width.bed = d.width.paved.max(strip);
+        if let Some(w) = self.attrs.real(bed, "winding") {
+            d.winding = w.clamp(0.0, 1.0);
+        }
+        d
+    }
+
+    /// How wide the road of `inst` is.
+    pub(super) fn road_width(&self, inst: &Instance) -> RoadWidth {
+        self.road_design(inst).width
+    }
+
+    /// The width set for the roads at `inst` (on it or anything round it, or by its design); `None`
+    /// where nobody set one, or a wrong one ([`check`] reported it).
+    pub(super) fn road_set(&self, inst: &Instance) -> Option<RoadWidth> {
+        let d = self.road_design(inst);
+        d.set.then_some(d.width)
+    }
+}
+
+/// A `road.width` no road can have.
+pub(crate) fn width_error(n: i64, span: Span) -> Diagnostic {
+    Diagnostic::error(
+        span,
+        format!("a road can't be {n} blocks wide: `{PROPERTY}` is 1, 3, 5 or 7"),
+    )
+    .note(
+        "a road has the same number of blocks on each side of its middle one, so its width is odd",
+    )
 }
 
 /// Every `road.width` written in the map that isn't a width a road can have.
 pub(super) fn check(map: &Instance, attrs: &Attrs<'_>) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = Vec::new();
-    for inst in map.walk() {
+    let nodes = map.walk();
+    let roads: Vec<&Instance> = nodes.iter().filter_map(|n| n.road.as_deref()).collect();
+    let in_roads: Vec<(&Instance, &Instance)> = roads
+        .iter()
+        .flat_map(|r| r.walk().into_iter().map(|n| (n, *r)))
+        .collect();
+    // (What a design only reads of the property is wrong where that was set.)
+    let round = |r: &Instance, n: i32| {
+        let p = r.prop(PROPERTY).map(|p| attrs.initial.value(&p.value));
+        p == Some(Value::Int(n)) && written_width(r, n).is_none()
+    };
+    let all = nodes.iter().map(|n| (*n, None));
+    for (inst, road) in all.chain(in_roads.iter().map(|&(n, r)| (n, Some(r)))) {
         for a in inst.attrs.iter().filter(|a| a.name == PROPERTY) {
             let Value::Int(n) = attrs.initial.value(&a.value) else {
                 continue;
             };
             let span = a.span.unwrap_or(inst.span);
+            // (A road's design passes its `width` on: the error is where it was written.)
+            let span = road.and_then(|r| written_width(r, n)).unwrap_or(span);
             // (Once for a component used many times, or a style put on many elements.)
-            if WIDTHS.contains(&n) || out.iter().any(|d| d.span == Some(span)) {
+            if road.is_some_and(|r| round(r, n))
+                || WIDTHS.contains(&n)
+                || out.iter().any(|d| d.span == Some(span))
+            {
                 continue;
             }
-            out.push(
-                Diagnostic::error(
-                    span,
-                    format!("a road can't be {n} blocks wide: `{PROPERTY}` is 1, 3, 5 or 7"),
-                )
-                .note("a road has the same number of blocks on each side of its middle one, so its width is odd"),
-            );
+            out.push(width_error(i64::from(n), span));
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    for (inst, _) in in_roads {
+        if let Some(d) = check_bed(inst, attrs)
+            && !out.iter().any(|o| o.span == d.span)
+        {
+            out.push(d);
         }
     }
     out
+}
+
+/// Where in a road's design a component was given the width `n`, outermost first.
+fn written_width(road: &Instance, n: i32) -> Option<Span> {
+    let given = |a: &&crate::expand::Attr| {
+        a.name == "width"
+            && a.value == Value::Int(n)
+            && a.from == crate::expand::Provenance::Written
+    };
+    road.walk()
+        .into_iter()
+        .filter(|i| matches!(i.kind, Kind::Component { .. }))
+        .find_map(|i| i.attrs.iter().find(given)?.span)
+}
+
+/// The widest strip a `<road_bed>` may ask for, and the widest `<verge>`.
+const MOST_BED: i32 = 31;
+const MOST_VERGE: i32 = 12;
+
+/// A `<road_bed>` or a `<verge>` of a width it can't have.
+fn check_bed(inst: &Instance, attrs: &Attrs<'_>) -> Option<Diagnostic> {
+    let Kind::Native(n) = &inst.kind else {
+        return None;
+    };
+    let w = attrs.int(inst, "width");
+    let span = inst.attr("width").and_then(|a| a.span).unwrap_or(inst.span);
+    match (n.as_str(), w?) {
+        (BED, w) if !(1..=MOST_BED).contains(&w) || w % 2 == 0 => Some(
+            Diagnostic::error(
+                span,
+                format!("a road's bed can't be {w} blocks wide: an odd number from 1 to {MOST_BED}"),
+            )
+            .note("it is the whole strip the terrain levels, with as much on each side of the road's middle; room for what stands beside the road is a `<verge>` in it"),
+        ),
+        ("verge", w) if !(0..=MOST_VERGE).contains(&w) => Some(Diagnostic::error(
+            span,
+            format!("a road's verge can't be {w} blocks wide: 0 to {MOST_VERGE} on each side"),
+        )),
+        _ => None,
+    }
 }
 
 /// Where a road gets wider or narrower it does so by a block on each side at a time, with this

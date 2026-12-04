@@ -1,0 +1,145 @@
+// std/roads.rml: what roads look like, and what stands along them (docs/LAYOUT.md, "Road styles").
+//
+// Most maps only set the inherited `road.*` properties, which need no import:
+//     <area road.width={5} road.border="stone_bricks" road.thing={<lamppost/>} road.every={14}>
+// A road with more to it is `<road>` as the inherited `road`, with any number of `<along>`s. And
+// a road unlike any of these is a component of its own around a `<road_bed>`, whose
+// `fn build(box: Box, roads: Roads)` draws it; `<road>` below is the example.
+//
+// This file is part of every map. Import it (`import "std/roads.rml";`) to write its components.
+
+// Something every `every` blocks along a `<road>`, beside it and facing it: on both sides, on one, or
+// left and right in turn (`side`). Several children take turns (`<lamppost/><bench/>`). `offset`
+// blocks from the road's edge; `room` is how many blocks deep it is (what the road keeps level and
+// clear for it). Where the road meets another, at a gate, a bridge or a tunnel's mouth it keeps
+// `clear` blocks away, and inside a mountain there is none; `blocked` says what happens where
+// something else stands. The distance counts on from area to area: `first` is where in it the first
+// one stands (halfway, if left out), so two kinds can share a road.
+component along(every: int, side: RoadSide = "both", offset: int = 0, room: int = 1,
+                clear: int = 4, first: int = every / 2, blocked: Blocked = "drop",
+                children: [Prop | Entity | Building]) {
+    <record><verge width={offset + room}/></record>
+
+    pub let things: [Prop | Entity | Building] = children;
+    pub let step: int = checked();
+    pub let phase: int = first;
+    pub let on_left: bool = side != RoadSide.right;
+    pub let on_right: bool = side != RoadSide.left;
+    pub let in_turn: bool = side == RoadSide.alternate;
+    // The column its middle stands in, counted from the road's edge.
+    pub let column: int = offset + 1 + room / 2;
+    pub let keep: int = clear;
+    pub let taken: Blocked = blocked;
+
+    fn checked() -> int {
+        if every < 1 {
+            error("things can't stand every {every} blocks along a road: `every` is 1 or more", at: every);
+            return 1;
+        }
+        return every;
+    }
+}
+
+// A road: `width` blocks (1, 3, 5 or 7) of `surface`, with `mix_share` of it other blocks (`mix`;
+// `path_mix` on side paths and village streets), a `border` along both edges, slabs (`step`) where
+// it climbs, bridges of `deck` with a `rail`; and what its `<along>`s put beside it.
+component road(width: int = road.width, winding: real = 1.0,
+               surface: Block = palette.path, step: Block = slab(surface),
+               mix: [Block] = [], path_mix: [Block] = mix, mix_share: real = 0.18,
+               border: Block? = none,
+               deck: Block = palette.floor, rail: Block = palette.post,
+               children: [along] = []) {
+    <road_bed ref="bed" road.width={width} width={if border == none { width } else { width + 2 }}
+              winding={winding}>{children}</road_bed>
+
+    fn build(box: Box, roads: Roads) {
+        let edge = border;
+        let border_width = if edge == none { 0 } else { 1 };
+        for c in roads.cells {
+            let here = box.at(c);
+            if c.bridge {
+                here.set(0, -1, 0, deck);
+                if c.out == 1 {
+                    here.set(0, 0, 0, rail);
+                }
+            } else if c.out == 0 {
+                // The paving: an odd block in it here and there.
+                let block = surface;
+                let others = if c.kind == RoadKind.path || c.kind == RoadKind.street { path_mix } else { mix };
+                if others.len() > 0 && chance(mix_share) {
+                    let n = 0~(others.len() - 1);
+                    for o in others {
+                        if n == 0 {
+                            block = o;
+                        }
+                        n -= 1;
+                    }
+                }
+                here.set(0, -1, 0, block);
+                if c.half {
+                    here.set(0, 0, 0, step);
+                }
+            } else if c.out == 1 && edge != none {
+                here.set(0, -1, 0, edge);
+                if c.half {
+                    here.set(0, 0, 0, slab(edge));
+                }
+            }
+        }
+        for a in bed.children {
+            // The first spot at or after the start of each stretch.
+            for s in roads.stretches {
+                let d = s.start + (a.phase - s.start % a.step + a.step) % a.step;
+                while d < s.end {
+                    let turn = d / a.step;
+                    // Whose turn it is.
+                    let many = 0;
+                    for t in a.things {
+                        many += 1;
+                    }
+                    let i = 0;
+                    for t in a.things {
+                        if i == turn % many {
+                            let l = s.at(d, side: "left", out: border_width + a.column);
+                            if l != none && a.on_left && (!a.in_turn || turn % 2 == 0)
+                                && !l.under && l.clear >= a.keep {
+                                place(t, at: l, facing: "east", blocked: a.taken);
+                            }
+                            let r = s.at(d, side: "right", out: border_width + a.column);
+                            if r != none && a.on_right && (!a.in_turn || turn % 2 == 1)
+                                && !r.under && r.clear >= a.keep {
+                                place(t, at: r, facing: "west", blocked: a.taken);
+                            }
+                        }
+                        i += 1;
+                    }
+                    d += a.step;
+                }
+            }
+        }
+    }
+}
+
+// The road everything has unless `road` says otherwise: the inherited `road.*` properties, and
+// `palette.path`. Side paths and village streets get a little of what suits their block, unless
+// `road.mix` says what (then every road gets it).
+component simple_road(thing: Prop? = road.thing) {
+    <road winding={road.winding} border={road.border} mix_share={road.mix_share}
+          mix={road.mix ?? []} path_mix={road.mix ?? worn(palette.path)}>
+        {% if thing != none %}<along every={road.every} side={road.side}>{thing}</along>{% endif %}
+    </road>
+
+    // What a trodden path of `path` has in it.
+    fn worn(path: Block) -> [Block] {
+        if path == "dirt_path" {
+            return ["coarse_dirt", "gravel"];
+        }
+        if path == "gravel" {
+            return ["cobblestone", "coarse_dirt"];
+        }
+        if path == "packed_mud" || path == "mud" {
+            return ["mud", "moss_block", "coarse_dirt"];
+        }
+        return ["gravel"];
+    }
+}

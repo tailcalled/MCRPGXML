@@ -61,6 +61,11 @@ impl Index {
     /// they belong to), then theirs, and so on.
     pub fn nodes(root: &Instance) -> Vec<&Instance> {
         let mut out = root.walk();
+        // (A road's design isn't among the children of what has the road.)
+        let roads: Vec<&Instance> = out.iter().filter_map(|n| n.road.as_deref()).collect();
+        for r in roads {
+            out.extend(r.walk());
+        }
         let mut next = 0;
         while next < out.len() {
             let end = out.len();

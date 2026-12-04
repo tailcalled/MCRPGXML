@@ -79,7 +79,8 @@ pub(super) fn cluster<'t>(
         .unwrap_or(Enclosure::None);
     let rng = m.rng.fork_path(inst.path.segments()).fork("cluster");
     // The entrance street (the others are two blocks wide: docs/LAYOUT.md, "The road's width").
-    let street = m.road_width(inst).paved;
+    let design = m.road_width(inst);
+    let street = design.paved;
 
     // The grid: room for everything several times over.
     let area: i64 = rest
@@ -427,6 +428,8 @@ pub(super) fn cluster<'t>(
         enclosure,
         ring: ring.into_iter().map(shift).collect(),
         access: None,
+        line: false,
+        beside: design.beside(),
     };
     let entrance_local = shift(ent);
     let mut all = vec![Kid {

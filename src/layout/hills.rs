@@ -38,12 +38,11 @@ impl Ground for Hills {
         &self,
         world: &mut World,
         area: BlockBox,
-        roads: &[Vec<(BlockPos, i32)>],
+        roads: &super::ground::RoadBlocks,
     ) -> Result<(), WorldError> {
         let stone = world.block_str("stone")?;
         let dirt = world.block_str("dirt")?;
         let grass = world.block_str("grass_block[snowy=false]")?;
-        let gravel = world.block_str("gravel")?;
         let base = FLAT_SURFACE_Y - (self.amplitude.ceil() as i32) - 6;
         for z in area.min.z..=area.max.z {
             for x in area.min.x..=area.max.x {
@@ -60,17 +59,9 @@ impl Ground for Hills {
                 }
             }
         }
-        for road in roads {
-            for &(p, half) in road {
-                for dz in -half..=half {
-                    let (x, z) = (p.x, p.z + dz);
-                    if (area.min.x..=area.max.x).contains(&x)
-                        && (area.min.z..=area.max.z).contains(&z)
-                    {
-                        world.set_block(BlockPos::new(x, self.surface(x, z), z), gravel)?;
-                    }
-                }
-            }
+        for (p, b) in roads {
+            let b = world.block(b);
+            world.set_block(*p, b)?;
         }
         Ok(())
     }

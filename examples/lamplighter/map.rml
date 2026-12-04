@@ -22,12 +22,14 @@ component last_lamplighter() {
     // a winding path, and the roads between them are implied (each area paves its half of a
     // road between with its `palette.path`). `edge` is what lies beyond the playable strip:
     // mountains here ("cliffs"), and areas change it ("forest", "sea"); the scenery blends
-    // where it changes. Where the land
+    // where it changes. `road.thing` is what stands along the roads, here the lamps of the Old
+    // Lantern Road: cold where the Murk lies, burning again behind the players. Where the land
     // alone wouldn't keep players in, the compiler adds invisible barriers. The land itself
     // comes from landforms (built in): the village's hill, the Mirefen's marsh, the
     // sea stack.
     <map title="The Last Lamplighter" difficulty="normal"
-         edge="cliffs" style={hollowmere} time="dusk">
+         edge="cliffs" style={hollowmere} time="dusk"
+         road.thing={<road_lamp/>} road.every={26} road.side="alternate">
 
         // The main quest (lib/quests.rml). It is placed once, here; the areas that talk about it
         // import its file and name it `#the_road_dark`.

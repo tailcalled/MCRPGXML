@@ -2221,6 +2221,7 @@ on its floor.
       --expect '{swaplook:fen_shrine/plaza/group/i=0/brazier:1}' \
       --expect '{swaplook:village_square/group/wayshrine/plaza/group/i=0/brazier:1}' \
       --expect 'if block {swap:i#2=0/murk_tangle} {swap:i#2=0/murk_tangle:1}' \
+      --expect '{swaplook:mirefen/marsh/area/road=/simple_road/road/late=/road_lamp:1}' \
       --expect 'if block {swap:great_hall/group/hall_floor} minecraft:air' \
       --expect 'if block {swap:beacon/beacon_lamp} {swap:beacon/beacon_lamp:1}' \
       --expect 'if block {swap:village_square/group/wayshrine/plaza/group/lamp} {swap:village_square/group/wayshrine/plaza/group/lamp:1}' \
@@ -2241,7 +2242,7 @@ on its floor.
       --expect '{swaplook:great_hall/group/hall_floor:1}'
   # Reactive blocks: lighting the Mirefen's shrine lights its lamp and braziers (cold campfires
   # to signal fires) and (through its `lit`, which lifts the gloom) turns the fen's cobwebs to
-  # flowers; three valves drain the Great
+  # flowers and lights the lamps along its road; three valves drain the Great
   # Hall; the beacon burns. The village's shrine, lit from the start, stays lit (lamp and braziers). The Mirefen's
   # shrine is lit 100 ticks in, once the chapel's three shades have spawned (`.n` is 3): lifting
   # the gloom removes them all, and none is left in the chapel. Pip lies on his bed (his feet

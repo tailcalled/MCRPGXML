@@ -28,6 +28,7 @@ pub mod reactive;
 pub mod realize;
 pub mod render;
 pub mod rng;
+pub mod roads;
 pub mod script;
 pub mod structure;
 pub mod swaps;

@@ -1860,6 +1860,9 @@ impl<'a> Checker<'a> {
                 self.tab(file).attrs.insert(a.id, AttrTarget::Property(p));
                 let t = self.env.props[p.0 as usize].ty.clone();
                 self.check_attr_value(sc, a, &t);
+                if let AttrValue::Expr(e) = &a.value {
+                    self.check_road_width(name, e);
+                }
                 return;
             }
             Err(c) => {

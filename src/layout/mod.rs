@@ -45,6 +45,7 @@ pub mod spots;
 mod width;
 
 pub use width::{AccessRoad, ROAD_HALF, Reach, RoadWidth, WIDTHS as ROAD_WIDTHS};
+pub(crate) use width::{PROPERTY as ROAD_WIDTH, width_error as road_width_error};
 
 #[cfg(test)]
 mod route_tests;
@@ -318,14 +319,6 @@ impl<'t> Placed<'t> {
         self.walk().into_iter().find(|p| &p.path == path)
     }
 
-    /// Its road's cells, each with the paved blocks on each side of it (a side path has no
-    /// width of its own here and counts as an ordinary road).
-    pub fn road_cells(&self) -> Vec<(BlockPos, i32)> {
-        let paved = |i: usize| self.reach.get(i).copied().unwrap_or_default().width.paved;
-        let cells = self.road.iter().enumerate();
-        cells.map(|(i, p)| (*p, paved(i))).collect()
-    }
-
     pub fn contains_xz(&self, x: i32, z: i32) -> bool {
         let m = self.max();
         (self.min.x..=m.x).contains(&x) && (self.min.z..=m.z).contains(&z)
@@ -362,6 +355,30 @@ impl<'t> Layout<'t> {
             .walk()
             .into_iter()
             .filter(|p| p.thing.is_leaf())
+            .collect()
+    }
+
+    /// Whose road the map's is abreast of each of [`Layout::route_areas`]: the area, or the landform
+    /// (a component's, perhaps) written directly in the map; what has a road of its own
+    /// ([`Instance::road`]).
+    pub fn route_roads(&self) -> Vec<Option<&Path>> {
+        self.root
+            .children
+            .iter()
+            .map(|c| {
+                let mut n = c;
+                while n.inst.road.is_none() && n.children.len() == 1 {
+                    n = &n.children[0];
+                }
+                let at_area = |n: &Placed<'t>| n.thing == Thing::Area || n.children.len() != 1;
+                // (A landform round an area: the area's.)
+                let mut m = n;
+                while !at_area(m) {
+                    m = &m.children[0];
+                }
+                let n = if m.thing == Thing::Area { m } else { n };
+                n.inst.road.as_ref().map(|_| &n.inst.path)
+            })
             .collect()
     }
 
@@ -415,6 +432,14 @@ impl Attrs<'_> {
     pub fn int(&self, inst: &Instance, name: &str) -> Option<i32> {
         match self.value(inst, name)? {
             Value::Int(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    pub fn real(&self, inst: &Instance, name: &str) -> Option<f64> {
+        match self.value(inst, name)? {
+            Value::Real(r) => Some(f64::from(r.0) / 100.0),
+            Value::Int(n) => Some(f64::from(n)),
             _ => None,
         }
     }
@@ -515,7 +540,7 @@ pub(super) struct Checkpoint {
 }
 
 /// The placement attributes a `contents` group passes on to its children as defaults.
-const PLACEMENT: [&str; 4] = ["at", "side", "facing", "along"];
+const PLACEMENT: [&str; 3] = ["at", "side", "facing"];
 
 /// Adds `from`'s placement attributes (a `contents` group's, or a component's rooted in one)
 /// to the defaults of the items that came out of it, after any inner ones.

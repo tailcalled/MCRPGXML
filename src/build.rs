@@ -47,7 +47,7 @@ use crate::expand::value::{Read, Value};
 use crate::expand::{Instance, Kind, Path};
 use crate::reactive::Initial;
 use crate::syntax::diag::Diagnostic;
-use crate::world::{BlockPos, Frame, Turn};
+use crate::world::{BlockPos, BlockState, Frame, Turn};
 
 /// The most variants (combinations of the runtime true/false and enum values it reads) one
 /// build is drawn in: 4 true/false reads, or an enum of up to 16 values.
@@ -69,6 +69,9 @@ pub struct Builds {
     /// What the late phase put under late elements so they don't hang over a slope or the
     /// water, by the element's path: world columns filled from the ground up to a block.
     pub supports: BTreeMap<Path, Vec<Support>>,
+    /// The blocks each area's roads are drawn with (the late phase ran its road's build), by the
+    /// path of the element whose road it is, in the order they are set.
+    pub roads: BTreeMap<Path, Vec<(BlockPos, BlockState)>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -87,7 +90,7 @@ pub struct Places {
 pub struct Support {
     pub bottom: i32,
     pub top: BlockPos,
-    pub block: crate::world::BlockState,
+    pub block: BlockState,
 }
 
 /// A reactive build in every state it can be in.
@@ -248,6 +251,7 @@ impl Builds {
         self.variants.extend(more.variants);
         self.places.extend(more.places);
         self.supports.extend(more.supports);
+        self.roads.extend(more.roads);
         self.diagnostics.extend(more.diagnostics);
     }
 

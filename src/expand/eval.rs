@@ -829,6 +829,18 @@ impl<'a> Expander<'a> {
                 })),
                 _ => self.unknown(e.span),
             },
+            Some(NameRef::Native(n))
+                if self.roads.is_some()
+                    && ["Roads.", "Stretch.", "Spot."]
+                        .iter()
+                        .any(|t| n.starts_with(t)) =>
+            {
+                let of = self.value(cx, base);
+                match self.road_member(&n, &of) {
+                    Some(v) => Val::V(v),
+                    None => self.unknown(e.span),
+                }
+            }
             // The build's mark (an attachment's): `box.size`, `box.height`, `box.round`.
             // A shell's mark (an attachment's), or a box at one: `mark.size`, `box.height`...
             Some(NameRef::Native(n)) if n.starts_with("Box.") || n.starts_with("Mark.") => {
@@ -889,8 +901,17 @@ impl<'a> Expander<'a> {
             }
             // Runtime fields: `#lens.started`, `boss.health`; public state and `let`s of
             // another component; tests reading inner state.
-            Some(NameRef::Native(_) | NameRef::State(..) | NameRef::Let(..) | NameRef::Ref(..)) => {
-                match self.value(cx, base) {
+            Some(
+                r @ (NameRef::Native(_) | NameRef::State(..) | NameRef::Let(..) | NameRef::Ref(..)),
+            ) => {
+                let of = self.value(cx, base);
+                // What a build's own placed element says of itself, known now.
+                if let (Value::Element(v), NameRef::Let(c, name)) = (&of, &r)
+                    && let Some(v) = self.placed_let(v, *c, name)
+                {
+                    return v;
+                }
+                match of {
                     // `size.w`, `size.d`: a Size's width and depth.
                     Value::Size(w, d) if m.name == "w" || m.name == "d" => {
                         Val::V(Value::Int(if m.name == "w" { w } else { d }))
@@ -907,8 +928,8 @@ impl<'a> Expander<'a> {
                                 e.span,
                                 format!("`{shown}` is known only in the game, but this code runs when the map is compiled"),
                             )
-                            .note("when compiled, a `build` can test the elements it reaches (`c is ref T`) and go down to their `children`")
-                            .note("read their state and `let`s in runtime code (a handler, a `when` block)"),
+                            .note("when compiled, a `build` can test the elements it reaches (`c is ref T`), go down to their `children`, and read their `pub let`s that are the same all through the game")
+                            .note("read their state, and what follows it, in runtime code (a handler, a `when` block)"),
                         );
                         self.unknown(e.span)
                     }
@@ -1114,6 +1135,11 @@ impl<'a> Expander<'a> {
         }
         if matches!(recv_val, Some(Value::Unknown(_))) {
             return self.unknown(e.span);
+        }
+        if self.roads.is_some()
+            && let Some(v) = self.road_call(&func, recv_val.as_ref(), &vals)
+        {
+            return Val::V(v);
         }
         if let Some(v) = self.shell_call(cx, e.span, &func, recv_val.as_ref(), &vals) {
             return Val::V(v);

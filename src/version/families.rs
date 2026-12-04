@@ -131,6 +131,19 @@ pub fn full_of(id: &str) -> Option<String> {
         .or_else(|| block(format!("{s}_block")))
 }
 
+/// The slab that looks like a ground block the game has none of: gravel's is andesite's, soil's is
+/// mud brick's, sand's is sandstone's.
+pub fn slab_like(id: &str) -> Option<&'static str> {
+    Some(match base(id) {
+        "gravel" | "andesite" => "andesite_slab",
+        "dirt_path" | "dirt" | "coarse_dirt" | "grass_block" | "rooted_dirt" | "mud" | "podzol"
+        | "mycelium" | "moss_block" | "clay" | "farmland" | "soul_soil" => "mud_brick_slab",
+        "sand" | "suspicious_sand" => "sandstone_slab",
+        "red_sand" => "red_sandstone_slab",
+        _ => return None,
+    })
+}
+
 /// The wall (`cobblestone_wall`) of a block's material.
 pub fn wall_of(id: &str) -> Option<String> {
     let s = stem(base(id));

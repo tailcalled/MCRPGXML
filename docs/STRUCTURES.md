@@ -395,7 +395,7 @@ courses are taken; a beam or a roof overhead takes nothing). `square`, `plaza`, 
 alone gets a square space that grows until its children fit. With `<group layout="stack">`
 the children stand on top of the build (`pedestal`).
 
-Placement attributes on a `contents` group (`at`, `side`, `facing`, `along`) are defaults for
+Placement attributes on a `contents` group (`at`, `side`, `facing`) are defaults for
 its children (LAYOUT.md, question 6): `counter` writes `<group at="behind">{children}</group>`,
 so whoever it holds stands behind it.
 

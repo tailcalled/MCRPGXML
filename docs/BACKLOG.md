@@ -196,17 +196,11 @@ it came from. Remove items when they're done (the commit message says so).
 - **Village streets use the main road system** (user, 2026-11-30): the same profile, slope rules,
   half-step slabs and paving, narrower by default; a village's streets are a small road graph
   inside a node. Do it with the road graph.
-  Today there are two systems: the main road is painted by the terrain (`terrain/paint.rs`: wide,
-  plain `palette.path`, slabs on half steps); offshoots (village streets, side paths) are
-  `Thing::Paving` from `structure/paving.rs` (1-2 wide, on the ground as it is, no slabs, and an
-  18% mix of other blocks). Unify them: one road system, width by kind.
-- **Hard-coded block mixes move into palettes** (user, 2026-11-30): the paving's "a little
-  variety" table (`structure/paving.rs`: packed mud gets mud/moss/coarse dirt, gravel gets
-  cobblestone/coarse dirt...) becomes `palette.path_mix: [Block]` (plus a share, ~18% default)
-  set by std's styles, so a style says it (`marsh_trail`) or turns it off (`[]`); applies to
-  the unified road system, main road included. Sweep the Rust code for other block-choice tables
-  a style should control (e.g. road half-step slab choice in `terrain/paint.rs`, stone mixes)
-  and move them into palette properties with std defaults.
+  Today every road is drawn by the same design (docs/LAYOUT.md, "Road styles"), but side paths and streets
+  lie on the ground as it is: no profile, no half steps.
+- **Block choices still in Rust** (user, 2026-11-30: a style should control them): the road's mixes and
+  slabs are style data now (`road.mix`, std/roads.rml). Left: the terrain's stone, soil and plant mixes
+  (`terrain/paint.rs`), a sea stack's bridge.
 - **`layout="hub"`** (user idea, 2026-11-30; after turns, which it builds on). **Build it as a
   general road graph** (areas with any number of exits, joined by connecting roads; terrain,
   barriers and the self-intersection check working on the graph), not a hub special case, so the
@@ -355,22 +349,14 @@ it came from. Remove items when they're done (the commit message says so).
   step meets a river's deck, which has no half steps (the bridge's first row is a block up).
   `shape::lay_road` gives each column its nearest route point's level; it could ease the few columns
   that differ by a block. Test: `terrain/tests/widths.rs`, `walks_without_a_jump` (at most 3 % of them).
-- **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
-  each area's for its half). Three kinds of customization, each with its own mechanism:
-  1. **material and shape: inherited properties** (style-bundled): width, a border block, the
-     block mix (`path_mix`, see the road-system item), straightness/winding, slabs or not;
-  2. **things along the road: a repeating child**, e.g. `<along every={12} side="both"><lamppost/>
-     </along>` in an area: ordinary elements, placed, faced and grounded by the normal machinery;
-  3. **structure: a road kind with its own build** (a boardwalk on posts, a plank bridge, a
-     causeway): a road style names a component whose `build` is called per stretch of road
-     (`road={boardwalk}`); the terrain asks it for its deck height and footprint (as `causeway`
-     builds its embankment today).
-  The lamplighter's `path="boardwalk"` (a placeholder property on the Mirefen) stays until 3 exists.
-  **User feedback (2026-12-01), to discuss further:** 1 is fine. 2 may be the way, but it makes
-  ordinary markup act as a loop (avoided elsewhere) and can't be set by a style. 3: a boardwalk
-  might not need it (a log border plus log pillars repeated along the road, like lampposts going
-  down), though scripting road styles in RML is attractive; the causeway is fixed to straight
-  today, while real roads bend, climb and turn.
+- **Road styles**: docs/proposals/road-styles.md has the order. Left: decks (the lamplighter's
+  `path="boardwalk"`, a placeholder property on the Mirefen, stays until then), road trees, lines for
+  village streets.
+- **A causeway is a block wider than the road's paving** (`causeway_bed`), not as wide as its bed: a road
+  with a border or things along it crosses on narrower stones than the strip it comes on, and nothing
+  stands along it there. With decks it becomes the road's own drawing.
+- **A tunnel's mouth doesn't know the bed's width**: the lamplighter's `tunnel_mouth` is a block wider than
+  the paving on each side; behind it the tunnel is as wide as the bed.
 - **The Mirefen isn't wet where it matters** (user, 2026-12-01): the wetland's pools come from
   noise, the road corridor is held dry, and nothing guarantees water round an islet, so the road
   never crosses water and the wisp trail's islet is a small hill. A marsh is wet round its road

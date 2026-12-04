@@ -3,12 +3,12 @@
 //! sees one tree, with the late elements as ordinary ones.
 
 use std::cell::{Cell, OnceCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Elem, Late};
-use crate::expand::{Instance, Path};
+use super::Late;
+use crate::expand::{Instance, Path, ROAD_SEG};
 use crate::layout::{Layout, Placed, Size3, Thing};
-use crate::world::BlockPos;
+use crate::world::{BlockPos, Turn};
 
 /// Expanded late elements, kept while later ones are placed: [`Arena::push`] gives a reference
 /// that stays good, so the laid-out copies can borrow the elements of every round.
@@ -48,25 +48,32 @@ impl Arena {
     }
 }
 
-/// The tree with every late element under its placer, after the placer's own children.
-pub fn tree(root: &Instance, elems: &[Elem<'_>]) -> Instance {
+/// The tree with every late element under its placer, after the placer's own children. A road's
+/// design that placed something, or has state or handlers, becomes a child of the element whose road
+/// it is.
+pub fn tree(root: &Instance, late: &Late<'_>) -> Instance {
     let mut by_placer: BTreeMap<&Path, Vec<&Instance>> = BTreeMap::new();
-    for e in elems {
+    for e in &late.elems {
         by_placer.entry(&e.placer).or_default().push(e.inst);
     }
     let mut out = root.clone();
-    fn insert(n: &mut Instance, late: &mut BTreeMap<&Path, Vec<&Instance>>) {
-        if late.is_empty() {
+    fn insert(n: &mut Instance, late: &mut BTreeMap<&Path, Vec<&Instance>>, live: &BTreeSet<Path>) {
+        if late.is_empty() && live.is_empty() {
             return;
+        }
+        if let Some(r) = &n.road
+            && (live.contains(&r.path) || late.keys().any(|p| p.0.starts_with(&r.path.0)))
+        {
+            n.children.extend(n.road.take().map(|r| *r));
         }
         if let Some(kids) = late.remove(&n.path) {
             n.children.extend(kids.into_iter().cloned());
         }
         for c in &mut n.children {
-            insert(c, late);
+            insert(c, late, live);
         }
     }
-    insert(&mut out, &mut by_placer);
+    insert(&mut out, &mut by_placer, &late.live);
     debug_assert!(by_placer.is_empty(), "every placer is in the tree");
     out
 }
@@ -110,6 +117,51 @@ struct Rebind<'b, 'x> {
 }
 
 impl<'b, 'x> Rebind<'b, 'x> {
+    /// What stands along the road of the element at `path`: a node for each of its road's designs
+    /// that placed something, which has no room of its own.
+    fn along_road(&mut self, path: &Path) -> Vec<Placed<'b>> {
+        let road = path.child(ROAD_SEG);
+        let designs: Vec<Path> = self
+            .late
+            .range(road.clone()..)
+            .take_while(|(p, _)| p.0.starts_with(&road.0))
+            .filter(|(p, _)| !p.is_late())
+            .map(|(p, _)| p.clone())
+            .collect();
+        let mut out = Vec::new();
+        for d in designs {
+            let things = self.late.remove(&d).unwrap_or_default();
+            let children: Vec<Placed<'b>> = things.into_iter().map(|t| self.node(t)).collect();
+            let fold = |f: fn(i32, i32) -> i32, of: &dyn Fn(&Placed<'b>) -> i32| {
+                children.iter().map(of).reduce(f).unwrap_or(0)
+            };
+            let min = BlockPos::new(
+                fold(i32::min, &|c| c.min.x),
+                fold(i32::min, &|c| c.min.y),
+                fold(i32::min, &|c| c.min.z),
+            );
+            let size = Size3 {
+                w: fold(i32::max, &|c| c.max().x) - min.x + 1,
+                h: fold(i32::max, &|c| c.max().y) - min.y + 1,
+                d: fold(i32::max, &|c| c.max().z) - min.z + 1,
+            };
+            out.push(Placed {
+                inst: self.nodes[&d],
+                path: d,
+                thing: Thing::Container,
+                min,
+                size,
+                road: Vec::new(),
+                reach: Vec::new(),
+                turn: Turn::NONE,
+                at_owner: None,
+                children,
+                cases: Vec::new(),
+            });
+        }
+        out
+    }
+
     /// The node `p` and everything below it. The first node of a path (a component's container,
     /// before the blocks of its build) takes what belongs to the path.
     fn node(&mut self, p: Placed<'x>) -> Placed<'b> {
@@ -143,6 +195,9 @@ impl<'b, 'x> Rebind<'b, 'x> {
         for c in p.children.into_iter().chain(late) {
             let c = self.node(c);
             children.push(c);
+        }
+        if p.path == inst.path {
+            children.extend(self.along_road(&p.path));
         }
         Placed {
             inst,

@@ -76,7 +76,18 @@ fn every_area_is_there(seed: u64, opts: &Options) {
 /// `terrain/tests/widths.rs`).
 #[test]
 fn the_road_probe_builds() {
-    let c = check_path(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/maps/road_probe.rml"));
+    road_map("tests/maps/road_probe.rml");
+}
+
+/// Borders, and things along the road, past everything a road meets (what comes out is tested in
+/// `src/roads/tests.rs`).
+#[test]
+fn the_road_styles_probe_builds() {
+    road_map("tests/maps/road_styles_probe.rml");
+}
+
+fn road_map(rel: &str) {
+    let c = check_path(&Path::new(env!("CARGO_MANIFEST_DIR")).join(rel));
     assert_eq!(c.errors(), 0, "{}", c.program.render_diagnostics());
     for seed in [0, 7] {
         let m = compile_opts(&c, seed, &Options::default()).unwrap_or_else(|d| panic!("{d:?}"));

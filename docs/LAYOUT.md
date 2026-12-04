@@ -47,6 +47,9 @@ attributes.
   `box.size` needs `stretch`, which layout doesn't support yet (an error says so). There is no
   `box.light` in the prelude yet.
 - `place(...)` asks for an element to be placed later ("Late placement", below).
+- Of the elements placed in its own markup, a build reads the `pub let`s that don't follow the state
+  (`for a in bed.children { ... a.every ... }`), and may loop over markup one of them says is to be
+  placed (`for t in a.things { place(t, ...); }`).
 - Errors: runtime-only statements (`wait`, `emit`, dialogue, `choose`, ...), calls to the
   component's own functions, assigning to params or state, values that can't be known at compile
   time, coordinates outside ±256.
@@ -169,8 +172,9 @@ blocks on each side of the centre line (`RoadWidth`):
   inner edge at least 5 blocks from its middle, and the self-intersection check (and its picture)
   uses it.
 
-They are equal today; nothing may assume that, or that the bed is at most 7 wide
-(docs/proposals/road-styles.md).
+Both come from the road's design ("Road styles", below): the bed is its `<road_bed>` with the widest
+`<verge>` in it, the paving `road.width` as it is there. Nothing may assume that they are equal (they
+are, unless the road has a border or things along it), or that the bed is at most 7 wide: at most 55.
 
 | Road | Its width |
 |---|---|
@@ -184,9 +188,102 @@ They are equal today; nothing may assume that, or that the bed is at most 7 wide
 
 So setting it on `<map>` or an area reaches the side paths and villages in it too; set it again on
 one of them to give that one its own (`<village road.width={3}>`). A component that builds
-something as wide as the road reads `road.width` (std's `gate` and `causeway_bed`).
-`tests/maps/road_probe.rml` takes roads 7, 1 and 5 wide past all of these; tests:
+something as wide as the road reads `road.width` (std's `gate` and `causeway_bed`). A design that gives
+its road another width than `road.width` says there (`<road width={5}/>`) counts as setting it, but
+only for the road: set `road.width` and everything goes along.
+
+What a design asks for beside the paving (`RoadWidth::beside`) goes on each side of side paths, access
+roads and streets too, whatever their own width. `tests/maps/road_probe.rml` takes roads 7, 1 and 5 wide past all of these; tests:
 `terrain/tests/widths.rs`.
+
+### Road styles
+
+What a road looks like, and what stands along it, is written in RML (`std/roads.rml`; the design and
+its reasons: docs/proposals/road-styles.md). Three ways to say it, from the usual one to the rare one:
+
+1. **Properties**, on an area, a map, a village, a style:
+   ```
+   <area road.width={5} road.border="stone_bricks" road.thing={<lamppost/>} road.every={14}>
+   ```
+   `road.width`, `road.border` (a block along both edges), `road.mix` and `road.mix_share` (other
+   blocks in the paving; unset, side paths and streets get a little of what suits `palette.path`),
+   `road.winding` (1 as usual, 0 straight), `road.thing` with `road.every` and `road.side`. They are
+   built in: no import.
+2. **`<road>`**, as the value of the inherited `road`: the same, and any number of `<along>`s.
+   ```
+   import "std/roads.rml";
+   style high_street {
+       road: <road width={5} border="stone_bricks">
+                 <along every={14}><lamppost/></along>
+                 <along every={14} first={0} side="alternate"><bench/></along>
+             </road>,
+   }
+   ```
+3. **A component of one's own** round a `<road_bed>`, whose `build` takes the area's roads. `<road>`
+   itself is one.
+   ```
+   component plank_road() {
+       <road_bed width={3} road.width={3}/>
+       fn build(box: Box, roads: Roads) {
+           for c in roads.cells { box.at(c).set(0, -1, 0, "spruce_planks"); }
+       }
+   }
+   ```
+
+**The design is an instance.** Every element with a road (an `<area>`, a `<group layout="route">`, a
+landform with its access road) has
+the inherited `road` expanded at `<area>/road=/...` (`expand::roads`, `Instance::road`), by default
+`<simple_road/>`, which reads the `road.*` properties as they are there. It is not one of the element's
+children: layout and the terrain read its `<road_bed>` (`Measurer::road_design`), the late phase runs its
+build and, if it placed something or has state or handlers, makes it a child. `rmlc explain MAP
+<area>/road=` shows it. `std/roads.rml` is part of every program (`check::check` adds it, the prelude
+imports it), imported or not.
+
+**`<road_bed width winding>`** is all the terrain needs: how wide a strip to level and keep clear (odd),
+and how much the road winds. Two things add to it: `<verge width>` in it is that many blocks more on each
+side (the widest counts; `<along>` is a record with one), and the paving is `road.width` at the
+`<road_bed>`, which is why `<road>` sets it there. (Decks will be a further param.)
+
+**The network** (`src/roads.rs`) is what a build sees. Each area draws **its own** roads, in one call:
+
+- an area along the map's road: its stretch, its half of the roads to its neighbours, and the access
+  roads off it; or a side path; or a village's streets (cells only: they have no line yet);
+- `roads.cells`: every column of the strip, along the road and from the middle out, each a `Spot`:
+  `out` (0 on the paving, 1 the first column beside it...), `half` (the road is half a block up: it
+  climbs), `bridge` (water under it: draw a deck; there is one column of it beside the paving whatever
+  the bed, for a rail), `under` (inside a mountain), `kind` (`road`, `access`, `path`, `street`) and
+  `clear`, the blocks along the road to the nearest thing that interrupts it: another road, something
+  standing on it, a bridge, a tunnel's mouth;
+- `roads.stretches`: its lines, with `kind`, `start` and `end` in blocks along them. The map's road
+  counts on from area to area, so `d % every` is evenly spaced across them. `s.at(d, side: "left",
+  out: 2)` is the spot abreast of a distance, `none` where there is none;
+- `box.at(spot)` is a box standing there with its front the way the road goes, to set blocks in (`y` -1
+  is the ground's top block), and `place(thing, at: spot, facing: "west")` places something there
+  (`north` is ahead, so `west` looks left).
+
+A column is one road's: the map's road goes before side paths and streets, paving before the strip beside
+another's paving. So a border is open where a path joins, without its design knowing about junctions.
+
+**What the terrain still decides**, because the land is shaped round it: how high the road is at every
+column and where the half steps are, where it crosses a river (and that it keeps the deck's level), and
+which of two areas a column of paving between them belongs to (each has its half, mixed over a few
+blocks in the middle; what is beside the paving changes over at once). The blocks are all the design's:
+paving, slabs on half steps, borders, a river bridge's deck and rails. Under a road the terrain puts soil;
+where a design draws nothing the land's own surface stays. The bridge to a sea stack isn't a road, and
+the terrain draws it.
+
+The blocks are drawn on the finished ground before plants and the barrier fallback (`Ground::paint`;
+fences and walls among them join their neighbours), a path's and a village's with the rest of them
+(`Realizer::paving`: they may be in a case of a reactive `{% if %}`). A road is drawn once: its blocks
+can't follow the state (an error), but what stands along it can.
+
+**Things along a road** are ordinary late elements ("Late placement", below) under
+`<area>/road=/.../late=/`: state, handlers, reactive blocks and all. `<along>` leaves out what has no
+room (`blocked`), keeps `clear` blocks (4) away from what interrupts the road, and places nothing inside
+a mountain. Off a road's edge by many blocks, things on the inside of a bend stand closer together: the
+distance is the road's.
+
+Tests: `src/roads/tests.rs`, `tests/maps/road_styles_probe.rml`.
 
 ### Landforms: skirts and access roads (terrain v7)
 
@@ -208,8 +305,8 @@ they would double back too sharply, the whole road slants across the slope as we
 `Paving` marked `access`; the area takes it out of the landform, carries it on to its road in a
 curve that turns along it (`route::join_access_roads`, in front of its landform, where nothing
 else stands) and the terrain lays it as a road
-(docs/TERRAIN.md, v7); realize draws it as paving only on ground that doesn't paint roads
-(`Ground::paints_roads`).
+(docs/TERRAIN.md, v7), which is drawn with the area's other roads ("Road styles"; flat test ground has
+none).
 
 ### Side paths
 
@@ -229,9 +326,9 @@ from the road:
   on it); the **last child stands at its end**, where it leads. Underground everything stands
   on the path. `length` is the least length of the path;
 - the path's cells are the area's `road` (they turn with it). The parent joins it to its own
-  road (from the path's cell nearest the road straight across) and draws path and join as a
-  `Thing::Paving` on the real ground, in the side area's `palette.path` (with a little
-  variety). The terrain keeps plants and trees off every paved cell (village streets too).
+  road (from the path's cell nearest the road straight across); path and join are a
+  `Thing::Paving` on the real ground, drawn by the side area's road ("Road styles": its
+  `palette.path`, with a little variety). The terrain keeps plants and trees off every paved cell (village streets too).
   Underground the tunnel's carving makes the passage instead (docs/TERRAIN.md).
 
 So the lamplighter's `wisp_trail` is plain markup, `<area length={length}>` holding its wisps
@@ -630,8 +727,8 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 
 ## Limits (v0)
 
-- The road between two areas is each one's `palette.path` for its half; there are no other road
-  styles (the terrain's limits: docs/TERRAIN.md). `underground`
+- Roads are on the ground or a river's bridge: no decks yet, and things stand along a village's streets
+  not at all (docs/proposals/road-styles.md). `underground`
   puts everything on the road (docs/TERRAIN.md, "Underground").
 - Things turn only in quarter steps (beside a diagonal road they stand a little askew). A
   thing facing a spot keeps the turn decided before its container's second pass, so it may
@@ -675,7 +772,7 @@ Each with the narrowest reading implemented now.
 6. **`side` on a `contents` group.** `<group side="left">...</group>` adds nothing to the world,
    so its children join the parent's layout; does its `side` (or `at`) apply to each of them?
    **Decided (user, 2026-11-29; docs/proposals/structures.md):** yes, they are defaults for its
-   children (`at`, `side`, `facing`, `along`; a child's own attribute wins). **Implemented**
+   children (`at`, `side`, `facing`; a child's own attribute wins). **Implemented**
    (`Item::defaults`, read by `Measurer::placement`): `counter` writes
    `<group at="behind">{children}</group>`.
 7. **`length` on things that aren't areas** (`<tunnel length=...>`, `<causeway length=...>`,

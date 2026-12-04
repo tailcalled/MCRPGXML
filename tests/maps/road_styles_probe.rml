@@ -1,0 +1,111 @@
+// Road styles past everything a road meets (docs/LAYOUT.md, "Road styles"): a border, and lampposts
+// and benches along it, round a bend, over a hill, across a river, through a tunnel and a gate, past a
+// side path and a village on a hill, and off the block grid; an avenue, a trail, and a road drawn
+// by a component of its own. `rmlc render tests/maps/road_styles_probe.rml`.
+
+import "std/buildings.rml";
+import "std/places.rml";
+import "std/roads.rml";
+import "../../examples/lamplighter/lib/lamplight.rml";
+
+// What stands along the road has state and handlers like anything else.
+component lamppost(height: int = 3) {
+    <group on:use={toggle}>
+        <lamp_column height={height} lit={lit}/>
+    </group>
+    pub state lit: bool = true;
+    fn toggle() { lit = !lit; }
+}
+
+component lamp_column(height: int, lit: bool) -> Prop {
+    fn build(box: Box) {
+        for y in 0..height {
+            box.set(0, y, 0, palette.post);
+        }
+        box.set(0, height, 0, if lit { "redstone_lamp[lit=true]" } else { "redstone_lamp[lit=false]" });
+    }
+}
+
+style paved_road {
+    road.width: 5,
+    road.border: "stone_bricks",
+    palette.path: "gravel",
+    road: <road border="stone_bricks" mix={["cobblestone", "andesite"]}>
+        <along every={14}><lamppost/></along>
+        <along every={14} first={0} side="alternate"><bench/></along>
+    </road>,
+}
+
+// A road of one's own: planks on the middle, a rail on the verge, posts now and then.
+component plank_road() {
+    <road_bed width={3} road.width={3}><verge width={1}/></road_bed>
+
+    fn build(box: Box, roads: Roads) {
+        for c in roads.cells {
+            if c.out == 0 {
+                box.at(c).set(0, -1, 0, "spruce_planks");
+            }
+        }
+        for s in roads.stretches {
+            for d in s.start..s.end {
+                let post = s.at(d, side: "left", out: 1);
+                if post != none && post.clear > 2 {
+                    box.at(post).set(0, 0, 0, "spruce_fence");
+                }
+            }
+        }
+    }
+}
+
+component road_styles_probe() {
+    <map title="Road styles probe">
+        <group style={paved_road}>
+            <area length={80} biome="plains">
+                <well side="left"/>
+                <area side="right" length={20}><bench/><chest/></area>
+                <turn dir="right" angle={50}/>
+                <barrel side="left"/>
+                <gate side="across"/>
+            </area>
+            <turn dir="left" angle={50}/>
+            <hill rise={6}>
+                <area length={60} biome="meadow"><signpost side="left">"Up and over"</signpost></area>
+            </hill>
+            <area length={60} biome="plains"><river width={6}/></area>
+            <area underground edge="cliffs" length={70}>
+                <tunnel_mouth/>
+                <chest side="left"/>
+                <tunnel_mouth exit at="road_exit"/>
+            </area>
+            <area biome="plains">
+                <hill rise={6} side="left">
+                    <village walls="palisade">
+                        <square size={9x9}><well at="center"/></square>
+                        <cottage/>
+                        <cottage/>
+                        <gate at="road_exit"/>
+                    </village>
+                </hill>
+                <village side="right">
+                    <square size={9x9}><well at="center"/></square>
+                    <cottage/>
+                    <cottage/>
+                </village>
+            </area>
+        </group>
+        <area length={50} road.width={1} road.winding={0.0} palette.path="coarse_dirt"
+              biome="forest">
+            <barrel side="left"/>
+            <area side="right" length={14}><chest/></area>
+        </area>
+        <area length={50} road={<plank_road/>} biome="plains">
+            <barrel side="left"/>
+            <area side="right" length={14}><chest/></area>
+        </area>
+        <area length={50} road.width={7} road.border="polished_andesite" palette.path="stone_bricks"
+              road.thing={<lamppost/>} road.every={10} road.side="alternate" biome="plains">
+            <turn dir="right" angle={90}/>
+            <barrel side="left"/>
+        </area>
+    </map>
+}

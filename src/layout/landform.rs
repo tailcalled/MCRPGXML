@@ -183,7 +183,7 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
             item: Item::paving(
                 inst,
                 inst.path.child("access"),
-                Paving::path((w, d), cells, Some(road)),
+                Paving::path((w, d), cells, Some(road), road.beside()),
             ),
         });
     }

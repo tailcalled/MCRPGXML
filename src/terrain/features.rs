@@ -202,9 +202,7 @@ pub struct AreaInfo {
     pub biome: String,
     pub roughness: f32,
     pub edge: Edge,
-    /// The road block (`palette.path`).
-    pub road_block: String,
-    /// Bridges: the deck (`palette.floor`), rails (`palette.post`) and supports
+    /// Bridges to sea stacks: the deck (`palette.floor`), rails (`palette.post`) and supports
     /// (`palette.frame`).
     pub deck_block: String,
     pub rail_block: String,
@@ -632,7 +630,6 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>, route: &[(i32, i32)]) -> AreaInf
                 .into()
         })
     };
-    let road_block = role("palette.path");
     let m = a.max();
     AreaInfo {
         path: a.path.clone(),
@@ -642,7 +639,6 @@ fn area_info(a: &Placed<'_>, attrs: &Attrs<'_>, route: &[(i32, i32)]) -> AreaInf
         biome,
         roughness,
         edge,
-        road_block,
         deck_block: role("palette.floor"),
         rail_block: role("palette.post"),
         support_block: role("palette.frame"),

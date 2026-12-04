@@ -3,6 +3,7 @@
 
 import "std/places.rml";
 import "std/buildings.rml";
+import "std/roads.rml";
 import "lib.rml";
 
 // Look for: you start here, beside the first pillar, facing the road.
@@ -219,6 +220,78 @@ component road_widths() {
             <area side="left" road.width={5}><barrel/><well/></area>
             <gate at="road_exit"/>
         </exhibit>
+    </group>
+}
+
+// Two areas of plain road for the next ones to dress: off the block grid and back, then over a hill.
+component stroll(title: text) {
+    <group>
+        <exhibit title={title} length={60}>
+            <turn dir="left" angle={40}/>
+            <area side="right" length={10}><chest/></area>
+            <turn align="nearest"/>
+        </exhibit>
+        <hill rise={5}>
+            <exhibit title="{title}, over a hill" length={40}><barrel side="left"/></exhibit>
+        </hill>
+    </group>
+}
+
+// Look for: a gravel road with a brick edge all the way, open only where a side path (with an edge
+// of its own) joins it; a slab of each where it climbs; stones among the gravel.
+component bordered_road() {
+    <group road.border="bricks" palette.path="gravel" road.mix={["cobblestone", "andesite"]}>
+        <stroll title="A road with a border"/>
+    </group>
+}
+
+// A street lamp that a click puts out and lights again.
+component street_lamp() {
+    <group on:use={toggle}><lamp_head lit={lit}/></group>
+
+    pub state lit: bool = true;
+    fn toggle() { lit = !lit; }
+}
+
+component lamp_head(lit: bool) -> Prop {
+    fn build(box: Box) {
+        for y in 0..3 {
+            box.set(0, y, 0, palette.post);
+        }
+        box.set(0, 3, 0, if lit { "glowstone" } else { "coal_block" });
+    }
+}
+
+// Look for: a pair of lamps every 16 blocks, round the bend, over the hill and from one area into the
+// next, but none where the side path joins; between them a bench, on the left and the right in
+// turn. Each lamp goes out when you click it.
+// Smoke: run function gallery:gallery/map/lit_road/group/stroll/group/exhibit/area/road-/road/late-/street_lamp/toggle
+// Smoke: expect {swaplook:lit_road/group/stroll/group/exhibit/area/road=/road/late=/street_lamp/group/lamp_head:0}
+component lit_road() {
+    <group road={<road border="cobblestone">
+                     <along every={16}><street_lamp/></along>
+                     <along every={16} first={0} side="alternate"><bench/></along>
+                 </road>} palette.path="stone_bricks">
+        <stroll title="A road with lamps and benches"/>
+    </group>
+}
+
+// Look for: a footpath a block wide, winding little, with a toadstool beside it now and then.
+component trail() {
+    <group road.width={1} road.winding={0.4} road.thing={<red_mushroom/>} road.every={7}
+           road.side="alternate" palette.path="coarse_dirt">
+        <stroll title="A trail"/>
+    </group>
+}
+
+// Look for: a straight road seven blocks wide with an edge and a line of trees on each side, which
+// stand two blocks back from it: the road leaves them room.
+component avenue() {
+    <group palette.path="polished_andesite"
+           road={<road width={7} winding={0.0} border="polished_deepslate">
+                     <along every={12} offset={2} room={5}><tree species="cherry"/></along>
+                 </road>}>
+        <stroll title="An avenue"/>
     </group>
 }
 

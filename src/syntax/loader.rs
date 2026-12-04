@@ -80,6 +80,10 @@ pub fn load_with(root: &Path, read: &mut dyn FnMut(&Path) -> io::Result<String>)
                     continue; // already reported
                 }
                 let target = resolve_import(&dir, &imp.path);
+                // (Part of every program, after the files it is made of: `crate::check` adds it.)
+                if target == roads_path() {
+                    continue;
+                }
                 if seen.insert(target.clone()) {
                     queue.push_back((target, Some(imp.path_span)));
                 }
@@ -97,6 +101,20 @@ pub fn std_dir() -> PathBuf {
         Some(d) => PathBuf::from(d),
         None => Path::new(env!("CARGO_MANIFEST_DIR")).join("std"),
     }
+}
+
+/// The road styles (std/roads.rml): the default of the prelude's `road` is declared there, so
+/// the file is part of every program, imported or not.
+pub fn roads_path() -> PathBuf {
+    normalize(&std_dir().join("roads.rml"))
+}
+
+/// [`roads_path`] and its text (the one this compiler was built with, if it can't be read).
+pub fn roads() -> (PathBuf, String) {
+    let path = roads_path();
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| include_str!("../../std/roads.rml").to_string());
+    (path, text)
 }
 
 /// Where an `import` written in a file in `dir` points. Paths starting with the reserved prefix
