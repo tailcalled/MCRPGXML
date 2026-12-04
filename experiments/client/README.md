@@ -155,10 +155,10 @@ fast, and whether it can start and stop gently (B can, A can't).
 
 | | Result |
 |---|---|
-| A | |
-| B | |
-| C | |
-| D | |
+| A | very floaty going up, very slightly choppy going down: no good |
+| B | claustrophobic going up, and too specialised |
+| C | one falls through the floor |
+| D | too loud and choppy |
 
 ## 7. Ferries
 
@@ -177,8 +177,8 @@ as B? Are the pushes really unseen and unheard? Do two people on A disturb each 
 
 | | Result |
 |---|---|
-| A | |
-| B | |
+| A | acceptable, though the view bobs as if walking; doubts about its robustness |
+| B | very smooth, but one has to sit: for cinematics. One can get off (put back at once?) |
 
 ## 8. Happy ghasts that go sideways
 
@@ -201,9 +201,9 @@ The ghast can be seen here. It goes 12 blocks away and comes back, while one sta
 
 | | Result |
 |---|---|
-| A | |
-| B | |
-| C | |
-| D | |
-| E | |
-| F | |
+| A | kind of hard to stay on |
+| B | extremely hard to stay on |
+| C | no movement |
+| D | no movement |
+| E | like 7A |
+| F | like 7A |

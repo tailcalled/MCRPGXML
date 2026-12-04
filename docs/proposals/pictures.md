@@ -47,6 +47,14 @@ warning and summons an **invisible** display, so a test that counts entities doe
 - Walking characters (small teleports every tick) animate properly; steps want a jump, corners a gradual turn. So
   `walk_to` along a route planned at compile time is feasible.
 
+## Platforms that carry players (user, 2026-12-04; stations 6 to 8)
+
+Tried: levitation, reversed gravity, shulkers, pistons, happy ghasts, pushing players along, seats. Nothing that lets
+people stand and walk on a moving platform was good enough to build on: the lifts were all rejected, and pushing players along
+over an invisible ghast was "acceptable" but fragile (and shows singleplayer's experimental warning). **So pictures aren't
+solid.** Seats are very smooth and fit cinematics. A lift might use the airship's trick: one stands still on real blocks
+while the shaft goes past as a picture. Background: `docs/research/rpg-runtime.md` section 6.
+
 ## Open
 
 - Paths without coordinates: the audit suggests a path that ends at an element, described in relative distances.
