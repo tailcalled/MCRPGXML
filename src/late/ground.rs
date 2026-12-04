@@ -17,12 +17,22 @@ use crate::world::{BlockPos, BlockState};
 
 /// Moves a measured late element (at stand level 0) onto `ground`: each rigid piece of it by
 /// itself, as the terrain settles sites ([`terrain::Terrain::settle`]). `builds` (the
-/// element's own) gets the supports it needs.
-pub fn settle(p: &mut Placed<'_>, builds: &mut Builds, ground: &dyn Ground) {
+/// element's own) gets the supports it needs. `up` is a level above the ground that things stand at on
+/// a column: beside a road's deck.
+pub fn settle(
+    p: &mut Placed<'_>,
+    builds: &mut Builds,
+    ground: &dyn Ground,
+    up: &dyn Fn(i32, i32) -> Option<i32>,
+) {
     let paved = terrain::paved(builds);
     let mut levels: Vec<(Path, Option<Path>, i32)> = Vec::new();
     pieces(p, &paved, &mut |u| {
-        levels.push((u.path.clone(), u.at_owner.clone(), level(u, builds, ground)));
+        levels.push((
+            u.path.clone(),
+            u.at_owner.clone(),
+            level(u, builds, ground, up),
+        ));
     });
     // Something at a mark of a build moves with it, unless that is only paving.
     let by_path: BTreeMap<Path, i32> = levels
@@ -112,7 +122,12 @@ pub fn all_nodes<'a, 't>(p: &'a Placed<'t>) -> Vec<&'a Placed<'t>> {
 
 /// Where a rigid piece stands: the highest ground under what it stands on (its whole footprint
 /// when that isn't known), so that nothing of it is buried.
-fn level(u: &Placed<'_>, builds: &Builds, ground: &dyn Ground) -> i32 {
+fn level(
+    u: &Placed<'_>,
+    builds: &Builds,
+    ground: &dyn Ground,
+    up: &dyn Fn(i32, i32) -> Option<i32>,
+) -> i32 {
     let feet = terrain::stand_columns(u, builds).filter(|c| !c.is_empty());
     let cols = feet.unwrap_or_else(|| {
         let m = u.max();
@@ -121,7 +136,7 @@ fn level(u: &Placed<'_>, builds: &Builds, ground: &dyn Ground) -> i32 {
             .collect()
     });
     cols.iter()
-        .map(|&(x, z)| ground.stand_y(x, z))
+        .map(|&(x, z)| up(x, z).unwrap_or_else(|| ground.stand_y(x, z)))
         .max()
         .unwrap_or_else(|| ground.stand_y(u.min.x, u.min.z))
 }

@@ -10,7 +10,7 @@ features and a few low-level `build` helpers are native (user, 2026-11-29). See 
 | `rooms.rml` | furniture (`bed`, `table`, `counter`, `hearth`...) and room kinds (`bedroom`, `storeroom`, `study`...) |
 | `places.rml` | `village`, `square`, `plaza`, `well`, `bench`, `lamppost`, `signpost`, `milestone`, `notice_board`, `gate`...; `tree`, `thicket`, `patch`, `fenced` |
 | `landforms.rml` | compositions of the native landforms: `islet`, `pool`, `beach` |
-| `roads.rml` | what roads look like: `road` (the flexible one), `along` (things repeated beside it), `simple_road` (what every road is unless `road` says otherwise). Part of every map; import it to write these components (docs/LAYOUT.md, "Road styles") |
+| `roads.rml` | what roads look like: `road` (the flexible one), `along` (things repeated beside it), `simple_road` (what every road is unless `road` says otherwise), `boardwalk` (the same as a deck over water). Part of every map; import it to write these components (docs/LAYOUT.md, "Road styles") |
 | `quests.rml` | `quest`, `step`, `reward` (records) and `quest_journal` (a usable, bound book every player gets on their first join, from `quest`'s `static on join`; right-clicking it runs its `static fn open`, which shows the quest log): docs/SCRIPT.md, "Quests" |
 
 How they work, and how to write your own building: `docs/STRUCTURES.md`.

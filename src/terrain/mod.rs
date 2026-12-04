@@ -39,6 +39,7 @@ use crate::expand::{Kind, Path};
 use crate::layout::ground::{Ground, SiteGround};
 use crate::layout::{Attrs, Layout, Placed, Thing};
 use crate::reactive::Initial;
+use crate::structure::plan::{Foundation, Plan};
 use crate::syntax::diag::Diagnostic;
 use crate::world::{BlockBox, BlockPos, World, WorldError};
 
@@ -76,6 +77,8 @@ pub enum Contact {
     /// A building: the ground stays as it is, and the building meets it (its plinth steps
     /// down the slope, steps lead from its doors; `layout::building::settle`).
     Building,
+    /// A building on stilts: the same, and over water too (other buildings get an islet there).
+    Stilts,
     /// Paving (`box.pave`: a square, a plaza): the ground under it is only eased, and the
     /// paving follows it.
     Paved,
@@ -144,7 +147,9 @@ pub fn build(
                 room,
                 contact: if paved.contains(&p.path) && p.thing == Thing::Built {
                     Contact::Paved
-                } else if has_shell(p) {
+                } else if has_shell(p, &|s| s.foundation == Foundation::Stilts) {
+                    Contact::Stilts
+                } else if has_shell(p, &|_| true) {
                     Contact::Building
                 } else if footed.contains(&p.path) && p.thing == Thing::Built {
                     Contact::Footed
@@ -213,9 +218,9 @@ pub(crate) fn stand_columns(p: &Placed<'_>, builds: &Builds) -> Option<Vec<(i32,
     Some(out.into_iter().collect())
 }
 
-/// Whether a piece holds a building's shell (it meets the ground by itself).
-fn has_shell(p: &Placed<'_>) -> bool {
-    matches!(p.thing, Thing::Shell(_)) || p.children.iter().any(has_shell)
+/// Whether a piece holds a building's shell like `what` (it meets the ground by itself).
+fn has_shell(p: &Placed<'_>, what: &dyn Fn(&Plan) -> bool) -> bool {
+    matches!(&p.thing, Thing::Shell(s) if what(s)) || p.children.iter().any(|c| has_shell(c, what))
 }
 
 /// Whether a placed node is split into its children for grounding (each child finds its own

@@ -910,8 +910,10 @@ fn draw_body(
                 b.set((lx, y, lz), frame_up.clone());
             }
             b.set((lx, -1, lz), style.floor.clone());
-            for y in gl.min(-1)..=-1 {
-                b.set((ax, y, az), format!("ladder[facing={}]", d.dir.name()));
+            // (Through water to its bed: one climbs out of it.)
+            for y in (surface(ax, az) + 1).clamp(gl - 4, gl).min(-1)..=-1 {
+                let wet = if y < gl { ",waterlogged=true" } else { "" };
+                b.set((ax, y, az), format!("ladder[facing={}{wet}]", d.dir.name()));
             }
             continue;
         }

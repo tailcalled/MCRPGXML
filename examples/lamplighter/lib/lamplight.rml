@@ -433,24 +433,42 @@ component wrecked_cart(children: [Prop | Entity] = []) -> Prop {
     }
 }
 
-// A trail of will-o'-wisps leading off the road into the marsh: a winding path of mud, at
-// least `length` long, wisps hanging over the reeds beside it, and what's inside at its end.
-// (An area inside an area is a side path: docs/LAYOUT.md, "Side paths".)
-component wisp_trail(length: int = 25, wisps: int = 4~6, children: [Prop | Entity | Region] = []) {
-    <area length={length} style={marsh_trail} road.thing={none}>
-        {% for i in 0..wisps %}
-            <wisp/>
-        {% endfor %}
-        {children}
-    </area>
+// A trail of will-o'-wisps leading off the road into the marsh. There is no path: whoever wants to
+// know where they go wades from one light to the next, at least `length` blocks, to what's inside.
+// (An area inside an area is a side path, docs/LAYOUT.md; this one's road draws only its wisps.)
+component wisp_trail(length: int = 25, children: [Prop | Entity | Region] = []) {
+    <area length={length} road={<wisps_way/>}>{children}</area>
 }
 
-style marsh_trail { palette.path: "packed_mud" }
+// A road nobody built: a wisp every `every` blocks along it, the first near where it sets out.
+component wisps_way(every: int = 7) {
+    <road_bed width={1} road.width={1} winding={0.7}/>
 
-// A will-o'-wisp: a cold light hanging in the air over the marsh.
+    fn build(box: Box, roads: Roads) {
+        for way in roads.stretches {
+            let d = way.start + 4;
+            while d < way.end {
+                let spot = way.at(d, side: "center");
+                if spot != none {
+                    place(<wisp/>, at: spot, blocked: "override");
+                }
+                d += every;
+            }
+        }
+    }
+}
+
+// A will-o'-wisp: a cold light hanging in the air over a tussock of moss and mud.
 component wisp() -> Prop {
     fn build(box: Box) {
-        box.set(0, 2, 0, "soul_lantern[hanging=false]");
+        for x in -1..2 {
+            for z in -1..2 {
+                if x == 0 && z == 0 || chance(if x == 0 || z == 0 { 0.7 } else { 0.25 }) {
+                    box.footing(x, -1, z, if chance(0.6) { "moss_block" } else { "mud" });
+                }
+            }
+        }
+        box.set(0, 2 | 3, 0, "soul_lantern[hanging=false]");
     }
 }
 

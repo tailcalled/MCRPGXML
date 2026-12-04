@@ -349,19 +349,19 @@ it came from. Remove items when they're done (the commit message says so).
   step meets a river's deck, which has no half steps (the bridge's first row is a block up).
   `shape::lay_road` gives each column its nearest route point's level; it could ease the few columns
   that differ by a block. Test: `terrain/tests/widths.rs`, `walks_without_a_jump` (at most 3 % of them).
-- **Road styles**: docs/proposals/road-styles.md has the order. Left: decks (the lamplighter's
-  `path="boardwalk"`, a placeholder property on the Mirefen, stays until then), road trees, lines for
-  village streets.
+- **A swimmer can't climb out of a lake** (found 2026-12-04 with the careful walker of `terrain/tests/player.rs`): `shape::basin`
+  eases the shore to a block above the water, two blocks above a swimmer's feet, all round; the shore of shallows the
+  same. Water that a deck crosses and marshes are put right (`shape::free_the_stuck`); running it on every lake
+  would do it for the rest, and changes every map with one, so it waits for a change that does that anyway.
+- **An unlucky seed makes the Underdelve too long** (lamplighter, seed 101: 123 blocks needed, `length` drew 121 of `{120~150}`): its lower end
+  is too low for the largest chambers it can draw.
+- **Road styles**: docs/proposals/road-styles.md has the order. Left: road trees, lines for village streets.
 - **A causeway is a block wider than the road's paving** (`causeway_bed`), not as wide as its bed: a road
   with a border or things along it crosses on narrower stones than the strip it comes on, and nothing
-  stands along it there. With decks it becomes the road's own drawing.
+  stands along it there. A deck across shallows has neither problem; an embankment could become the core road's
+  own drawing the same way.
 - **A tunnel's mouth doesn't know the bed's width**: the lamplighter's `tunnel_mouth` is a block wider than
   the paving on each side; behind it the tunnel is as wide as the bed.
-- **The Mirefen isn't wet where it matters** (user, 2026-12-01): the wetland's pools come from
-  noise, the road corridor is held dry, and nothing guarantees water round an islet, so the road
-  never crosses water and the wisp trail's islet is a small hill. A marsh is wet round its road
-  (crossed on a boardwalk, road style kind 3, or short causeways between pools); an islet keeps a
-  ring of shallow water a few blocks wide. After road styles. Maps shouldn't become boring.
 - **Emeralds past Emberwick have nowhere to go** (lamplighter content, 2026-12-01): the road's
   chests, each relit shrine and Hesper's lens pay a few emeralds, but the only traders are in
   Emberwick, so spending them means walking back. A design question for the user: a trader

@@ -62,6 +62,9 @@ pub const NATIVES: [(&str, Form); 9] = [
     ("shallows", Form::Flats),
 ];
 
+/// How much of a marsh is under water (the prelude's default for `wet`).
+pub const WET: f64 = 0.75;
+
 /// The landform a native element name stands for.
 pub fn form(native: &str) -> Option<Form> {
     NATIVES.iter().find(|(n, _)| *n == native).map(|(_, f)| *f)
@@ -168,6 +171,8 @@ pub struct Landform {
     pub toward: Toward,
     /// Channel: water width.
     pub width: i32,
+    /// Wetland: how much of it is under water (0..1).
+    pub wet: f32,
     /// Seed for its own noise (keyed by its path).
     pub key: u64,
     /// The stretch of route alongside it (route indices, inclusive): its area's whole road
@@ -283,6 +288,8 @@ pub struct Skeleton {
     pub extent: ((i32, i32), (i32, i32)),
     /// Paved cells (a village's streets, side paths): nothing grows on them or near them.
     pub paths: Vec<(i32, i32)>,
+    /// Those of the side paths that are decks where they meet water.
+    pub decked: Vec<(i32, i32)>,
     /// Access roads (a hill's, from the road up to its village's gate): their cells, in no
     /// particular order (the terrain finds the line from the road to the far end), and how
     /// wide it is.
@@ -348,6 +355,7 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
         .collect();
     let (lo, hi) = (layout.root.min, layout.root.max());
     let mut paths = Vec::new();
+    let mut decked = Vec::new();
     let mut access = Vec::new();
     for p in layout.root.walk() {
         if let crate::layout::Thing::Paving(pv) = &p.thing {
@@ -358,6 +366,9 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
                 .map(|&(x, z)| frame.column(x, z))
                 .collect();
             paths.extend(&cells);
+            if pv.deck {
+                decked.extend(&cells);
+            }
             if let Some(road) = pv.access {
                 access.push((cells, road));
             }
@@ -376,6 +387,7 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
         reach,
         extent: ((lo.x, lo.z), (hi.x, hi.z)),
         paths,
+        decked,
         access,
     }
 }
@@ -594,6 +606,7 @@ fn landform(inst: &Instance, f: Form, attrs: &Attrs<'_>, seed: u64) -> Landform 
         water,
         toward,
         width: int_attr(attrs, inst, "width", 5).clamp(1, 32),
+        wet: attrs.real(inst, "wet").unwrap_or(WET).clamp(0.0, 1.0) as f32,
         key: path_key(seed, &inst.path),
         along: (0, 0),
         skirt: 0,

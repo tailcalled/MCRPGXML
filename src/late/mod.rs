@@ -369,7 +369,7 @@ impl<'x> Phase<'_, '_, 'x> {
         let Some(builder) = self.builder.as_mut() else {
             return;
         };
-        let site = RunsIn::Roads(net);
+        let site = RunsIn::Roads(net.clone());
         let job = crate::build::build_job(builder, self.cx.checked, self.initial, p.inst, &site);
         // (The same design runs for every area: an error in it is one error.)
         for d in job.diags {
@@ -393,6 +393,7 @@ impl<'x> Phase<'_, '_, 'x> {
             return;
         }
         let blocks = self.builds.roads.entry(of.clone()).or_default();
+        let ground = self.cx.ground;
         for (&(x, y, z), b) in &job.bx.blocks {
             match crate::world::BlockState::parse(&b.block) {
                 Ok(s) => {
@@ -400,7 +401,21 @@ impl<'x> Phase<'_, '_, 'x> {
                     let lower = s.id().ends_with("_slab")
                         && !s.properties().iter().any(|(k, _)| k == "type");
                     let s = if lower { s.with("type", "bottom") } else { s };
-                    blocks.push((BlockPos::new(x, y, z), s));
+                    // What stands in water holds it (a pile, a step up from a marsh), if it can.
+                    let wet = |y: i32| ground.water_y(x, z).is_some_and(|w| y <= w);
+                    let mut push = |y: i32| {
+                        let s = if wet(y) && crate::version::block_states::can_hold_water(&s) {
+                            s.clone().with("waterlogged", "true")
+                        } else {
+                            s.clone()
+                        };
+                        blocks.push((BlockPos::new(x, y, z), s));
+                    };
+                    push(y);
+                    if job.bx.footings.get(&(x, z)).is_some_and(|f| f.0 == y) {
+                        let bed = ground.surface_y(x, z);
+                        crate::layout::ground::fill_footing(y, bed, push);
+                    }
                 }
                 Err(e) => self.out.diagnostics.push(Diagnostic::error(b.span, e)),
             }
@@ -688,7 +703,10 @@ impl<'x> Phase<'_, '_, 'x> {
         let (x, z) = frame.column(r.at.0, r.at.2);
         translate(&mut placed, x - m.anchor.0, 0, z - m.anchor.1);
         if r.at.1 == 0 && !spot.inside && !self.own_floor(&p.inst.path, r) {
-            ground::settle(&mut placed, &mut more, self.cx.ground);
+            // (Beside a deck: at its level, on posts.)
+            let net = p.road_of.and_then(|of| self.roads.get(of)).cloned();
+            let up = |x: i32, z: i32| net.as_ref().and_then(|n| n.beside_deck(x, z));
+            ground::settle(&mut placed, &mut more, self.cx.ground, &up);
         } else {
             let y = frame.world(r.at).y;
             translate(&mut placed, 0, y, 0);

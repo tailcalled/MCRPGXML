@@ -42,28 +42,38 @@ component along(every: int, side: RoadSide = "both", offset: int = 0, room: int 
 
 // A road: `width` blocks (1, 3, 5 or 7) of `surface`, with `mix_share` of it other blocks (`mix`;
 // `path_mix` on side paths and village streets), a `border` along both edges, slabs (`step`) where
-// it climbs, bridges of `deck` with a `rail`; and what its `<along>`s put beside it.
+// it climbs, bridges of `planks` with a `rail` over rivers; and what its `<along>`s put beside it.
+//
+// With `deck` it crosses any other water on a deck, a block above it: `planks`, `patch_share` of them
+// other boards (`patches`), on `pile`s down to the bed, with steps up out of the water on both
+// sides every `steps` blocks or so (0: none). `worn` of 0 to 1: boards that have sunk half a block,
+// or broken off and lie in the water (one can always step over or through). On land it is a road
+// like any other.
 component road(width: int = road.width, winding: real = 1.0,
                surface: Block = palette.path, step: Block = slab(surface),
                mix: [Block] = [], path_mix: [Block] = mix, mix_share: real = 0.18,
                border: Block? = none,
-               deck: Block = palette.floor, rail: Block = palette.post,
+               planks: Block = palette.floor, rail: Block = palette.post,
+               deck: bool = false, pile: Block = palette.frame, steps: int = 11,
+               patches: [Block] = [], patch_share: real = 0.2, worn: real = 0.0,
                children: [along] = []) {
     <road_bed ref="bed" road.width={width} width={if border == none { width } else { width + 2 }}
-              winding={winding}>{children}</road_bed>
+              winding={winding} deck={deck}>{children}</road_bed>
 
     fn build(box: Box, roads: Roads) {
         let edge = border;
-        let border_width = if edge == none { 0 } else { 1 };
+        let row = -1;
+        let board = planks;
+        let sunk = false;
         for c in roads.cells {
             let here = box.at(c);
             if c.bridge {
-                here.set(0, -1, 0, deck);
+                here.set(0, -1, 0, planks);
                 if c.out == 1 {
                     here.set(0, 0, 0, rail);
                 }
-            } else if c.out == 0 {
-                // The paving: an odd block in it here and there.
+            } else if c.out == 0 && !c.deck {
+                // The paving, mixed.
                 let block = surface;
                 let others = if c.kind == RoadKind.path || c.kind == RoadKind.street { path_mix } else { mix };
                 if others.len() > 0 && chance(mix_share) {
@@ -79,10 +89,86 @@ component road(width: int = road.width, winding: real = 1.0,
                 if c.half {
                     here.set(0, 0, 0, step);
                 }
+            } else if c.out == 0 {
+                // A deck's boards lie across it: the next one is perhaps another wood's, or sunk. Here and
+                // there a piece of one has broken off and lies in the water.
+                if c.distance != row {
+                    row = c.distance;
+                    board = if patches.len() > 0 && chance(patch_share) { one_of(patches, planks) } else { planks };
+                    sunk = chance(worn * 0.25);
+                }
+                if c.half {
+                    here.set(0, -1, 0, board);
+                    here.set(0, 0, 0, slab(board));
+                } else if chance(worn * 0.1) {
+                    here.set(0, -2, 0, slab(board, top: true));
+                } else {
+                    here.set(0, -1, 0, if sunk { slab(board) } else { board });
+                }
             } else if c.out == 1 && edge != none {
                 here.set(0, -1, 0, edge);
                 if c.half {
                     here.set(0, 0, 0, slab(edge));
+                }
+            }
+        }
+        let border_width = if edge == none { 0 } else { 1 };
+        // What a deck stands on, and the steps up to it: all a few blocks apart, and from what stands
+        // along it, so that nobody who falls in ends up between two posts.
+        for s in roads.stretches {
+            let left_since = steps / 2;
+            let right_since = 0;
+            for d in s.start..s.end {
+                left_since += 1;
+                right_since += 1;
+                let middle = s.at(d, side: "center");
+                if middle != none && middle.deck {
+                    if d % 4 == 1 && width != 3 {
+                        box.at(middle).footing(0, -2, 0, pile);
+                    }
+                    // How far along the road the nearest thing is that stands along it.
+                    let room = 9;
+                    for a in bed.children {
+                        let past = ((d - a.phase) % a.step + a.step) % a.step;
+                        let gap = if past < a.step - past { past } else { a.step - past };
+                        if gap < room {
+                            room = gap;
+                        }
+                    }
+                    for side in [Side.left, Side.right] {
+                        let left = side == Side.left;
+                        let since = if left { left_since } else { right_since };
+                        let top = s.at(d, side: side, out: border_width + 1);
+                        let foot = s.at(d, side: side, out: border_width + 2);
+                        // (Near its ends one goes ashore.)
+                        let before = s.at(d - 4, side: side, out: border_width + 1);
+                        let after = s.at(d + 4, side: side, out: border_width + 1);
+                        let open = before != none && before.deck && after != none && after.deck;
+                        if top != none && top.deck {
+                            if steps > 0 && since >= steps && d % 2 == 1 && room > 2 && open && foot != none && foot.deck {
+                                let up = if left { "east" } else { "west" };
+                                // (Beside them a board at the water, not a corner to be stuck in.)
+                                for e in [-1, 1] {
+                                    let by = s.at(d + e, side: side, out: border_width + 1);
+                                    if by != none && by.deck {
+                                        box.at(by).set(0, -2, 0, slab(planks, top: true));
+                                    }
+                                }
+                                box.at(top).footing(0, -2, 0, pile);
+                                box.at(top).set(0, -1, 0, stairs(planks), facing: up);
+                                box.at(foot).footing(0, -3, 0, pile);
+                                box.at(foot).set(0, -2, 0, stairs(planks), facing: up);
+                                if left {
+                                    left_since = 0;
+                                } else {
+                                    right_since = 0;
+                                }
+                            } else if d % 4 == 1 && room > 4 && since > 4 && (steps < 1 || since < steps - 2) && !chance(worn * 0.3) {
+                                // (Some piles stand up above the boards.)
+                                box.at(top).footing(0, if chance(0.35) { 0 } else { -1 }, 0, pile);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -118,6 +204,31 @@ component road(width: int = road.width, winding: real = 1.0,
             }
         }
     }
+
+    // One of `blocks` (`or` if there are none).
+    fn one_of(blocks: [Block], or: Block) -> Block {
+        let n = 0~(if blocks.len() > 0 { blocks.len() - 1 } else { 0 });
+        for b in blocks {
+            if n == 0 {
+                return b;
+            }
+            n -= 1;
+        }
+        return or;
+    }
+}
+
+// A boardwalk: a deck wherever there is water, else a road like any other (docs/LAYOUT.md, "Decks").
+// It takes the same `road.*` properties as the default road, so what stands along the map's roads stands
+// along it too: `<area road={<boardwalk/>}>`.
+component boardwalk(planks: Block = palette.floor, pile: Block = palette.frame, steps: int = 11,
+                    patches: [Block] = [], patch_share: real = 0.2, worn: real = wear,
+                    thing: Prop? = road.thing) {
+    <road deck winding={road.winding} border={road.border} mix={road.mix ?? []} mix_share={road.mix_share}
+          planks={planks} pile={pile} steps={steps}
+          patches={patches} patch_share={patch_share} worn={worn}>
+        {% if thing != none %}<along every={road.every} side={road.side}>{thing}</along>{% endif %}
+    </road>
 }
 
 // The road everything has unless `road` says otherwise: the inherited `road.*` properties, and

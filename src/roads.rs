@@ -64,12 +64,16 @@ pub struct Cell {
     pub out: i32,
     /// The road is half a block higher here (it climbs).
     pub half: bool,
-    /// Over water: there is no ground.
+    /// Over a river: there is no ground.
     pub bridge: bool,
+    /// The road is a deck here: there is nothing under it, or (beside it) at its level.
+    pub deck: bool,
     /// Inside a mountain.
     pub under: bool,
     /// How far along the road the nearest thing that interrupts it is.
     pub clear: i32,
+    /// How far along the road it is itself (0 in a village's streets).
+    pub distance: i32,
     /// Its line in the network, and the nearest point of it.
     line: usize,
     point: usize,
@@ -191,6 +195,12 @@ pub struct Network {
 }
 
 impl Network {
+    /// The level things stand at on a column beside a deck.
+    pub fn beside_deck(&self, x: i32, z: i32) -> Option<i32> {
+        let c = &self.cells[*self.by_column.get(&(x, z))?];
+        (c.deck && c.out > 0).then_some(c.at.y)
+    }
+
     /// The cell abreast of `distance` along line `line`: the middle of the road (`side` 0), or
     /// the `out`-th column beside the paving on its left (-1) or right (1). Not one of another
     /// road's, nor where the strip has none.
@@ -244,6 +254,8 @@ pub struct Column {
     pub out: i32,
     pub half: bool,
     pub bridge: bool,
+    /// On a deck, or beside one over water or lower ground: the deck's level.
+    pub deck: Option<i32>,
     pub under: bool,
     /// The area whose road it is ([`Layout::route_roads`]).
     pub area: usize,
@@ -353,6 +365,7 @@ fn flat(layout: &Layout<'_>) -> Columns {
                 out: beside,
                 half: false,
                 bridge: false,
+                deck: None,
                 under: false,
                 area: area_at(&out.areas, k),
             });
@@ -360,6 +373,10 @@ fn flat(layout: &Layout<'_>) -> Columns {
     }
     out
 }
+
+/// The columns beside a deck that belong to it, at least, whatever its bed: for piles, and steps up
+/// from the water.
+pub const DECK_SIDE: i32 = 3;
 
 /// How near the paving of another road interrupts one (blocks between them).
 const MEET: i32 = 2;
@@ -464,7 +481,7 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
     // Side paths and streets: the cells layout drew that aren't those roads' already.
     let mut nodes = Vec::new();
     every_node(&layout.root, &mut nodes);
-    let mut drawn: Vec<(Path, i32, Cells)> = Vec::new();
+    let mut drawn: Vec<(Path, i32, bool, Cells)> = Vec::new();
     let mut paths: Vec<(Path, usize)> = Vec::new();
     for p in nodes {
         let Thing::Paving(pv) = &p.thing else {
@@ -502,7 +519,7 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
             };
             paved.insert(c, p);
         }
-        drawn.push((owner.clone(), pv.beside, cells));
+        drawn.push((owner.clone(), pv.beside, pv.deck, cells));
     }
 
     // What interrupts them: each other,
@@ -595,6 +612,7 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         if let Some((l, k)) = at {
             c.dir = dir_of(tangent(&lines[l].points, k));
             c.clear = along[l].clear[k];
+            c.distance = along[l].dist[k];
             c.point = k;
             c.line = local
                 .get(&(l, owner.clone()))
@@ -610,8 +628,10 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         out,
         half: false,
         bridge: false,
+        deck: false,
         under: false,
         clear: 0,
+        distance: 0,
         line: usize::MAX,
         point: 0,
     };
@@ -620,34 +640,46 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         if c.out > 0 && (paved.contains_key(&(c.x, c.z)) || !taken.insert((c.x, c.z))) {
             continue;
         }
-        let y = if c.bridge {
-            ground.stand_y(c.x, c.z)
-        } else {
-            ground.surface_y(c.x, c.z) + 1
+        let y = match c.deck {
+            Some(y) => y + 1,
+            None if c.bridge => ground.stand_y(c.x, c.z),
+            None => ground.surface_y(c.x, c.z) + 1,
         };
         let cell = Cell {
             half: c.half,
             bridge: c.bridge,
+            deck: c.deck.is_some(),
             under: c.under,
             ..plain(BlockPos::new(c.x, y, c.z), c.out)
         };
         let at = Some((c.line, c.point));
         add(&area(c.area), lines[c.line].kind, at, cell);
     }
-    for (owner, beside, own) in &drawn {
+    for (owner, beside, deck, own) in &drawn {
         // Rings round the paving: each column belongs to the paved one it was reached from.
         let mut ring: Vec<((i32, i32), (i32, i32))> = own.iter().map(|&c| (c, c)).collect();
-        for out in 0..=*beside {
+        let on_deck = |c: (i32, i32)| *deck && ground.deck(c.0, c.1);
+        let least = if *deck { DECK_SIDE } else { 0 };
+        for out in 0..=(*beside).max(least) {
             for &((x, z), from) in &ring {
                 let p = &paved[&from];
-                let at = BlockPos::new(x, ground.stand_y(x, z), z);
-                add(owner, p.kind, p.line, plain(at, out));
+                // (Beside a deck: at its level.)
+                let up = on_deck(from).then(|| ground.stand_y(from.0, from.1));
+                let here = ground.stand_y(x, z);
+                let cell = Cell {
+                    deck: up.is_some_and(|y| out == 0 || here < y),
+                    ..plain(BlockPos::new(x, up.unwrap_or(here).max(here), z), out)
+                };
+                if cell.deck || out <= *beside {
+                    add(owner, p.kind, p.line, cell);
+                }
             }
             let mut next = Vec::new();
             for &((x, z), from) in &ring {
                 for (dx, dz) in AROUND {
                     let q = (x + dx, z + dz);
                     let dry = ground.water_y(q.0, q.1).is_none() && !ground.deck(q.0, q.1);
+                    let dry = dry || on_deck(from) && !ground.deck(q.0, q.1);
                     if !paved.contains_key(&q) && dry && taken.insert(q) {
                         next.push((q, from));
                     }

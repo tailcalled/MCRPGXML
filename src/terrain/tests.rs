@@ -11,6 +11,8 @@ use crate::check::check_str;
 use crate::layout::ground::FlatGround;
 use crate::world::BlockId;
 
+mod decks;
+mod player;
 mod widths;
 
 /// A map with a hill holding things (its top `plateau` above the sea), a lake, a marsh area, a
@@ -342,7 +344,12 @@ fn water_never_spills() {
         let (x, z) = s.water.xz(i);
         for y in s.surface.v[i] + 1..=top {
             let p = BlockPos::new(x, y, z);
-            assert_eq!(id_at(w, p), "minecraft:water", "water at {p:?}");
+            let id = id_at(w, p);
+            let dead = id.ends_with("_log") || id == "minecraft:mangrove_roots";
+            if s.water_kind.v[i] == WaterKind::Marsh && dead {
+                continue; // (Dead wood in a marsh.)
+            }
+            assert_eq!(id, "minecraft:water", "water at {p:?}");
             for q in [
                 p.offset(1, 0, 0),
                 p.offset(-1, 0, 0),
@@ -1929,7 +1936,13 @@ fn hills_stand_out(o: &Out, rise: i32) {
             cells.iter().map(|c| c.0).max().unwrap_or(0),
             cells.iter().map(|c| c.1).max().unwrap_or(0),
         );
-        if hi.0 - lo.0 < 8 || hi.1 - lo.1 < 8 {
+        // (An islet in a marsh is a hummock.)
+        let marsh = cells.iter().any(|&(x, z)| {
+            [(-8, 0), (8, 0), (0, -8), (0, 8)]
+                .iter()
+                .any(|d| s.water_kind.get(x + d.0, z + d.1) == Some(WaterKind::Marsh))
+        });
+        if hi.0 - lo.0 < 8 || hi.1 - lo.1 < 8 || marsh {
             continue;
         }
         seen += 1;
@@ -2147,6 +2160,7 @@ fn level_on_slope_sized(
         &hi,
         &plan,
         &road,
+        &channel,
         &channel,
         &mut occ,
         std::slice::from_ref(&site),

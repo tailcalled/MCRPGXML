@@ -124,7 +124,7 @@ junction, and drawing the junction itself, need to see all of it.
 1. Width as a value per stretch, with no change in looks (every map stays byte-identical at width 3). **Done.**
 2. `road_bed`, the core road and `simple_road`: surface and border, on every kind of road. **Done.**
 3. `along` with `place`, on the main road, side paths and access roads. **Done.**
-4. Decks; the Mirefen (before the road trees since 2026-12-04: independent of them, and long awaited).
+4. Decks; the Mirefen (before the road trees since 2026-12-04: independent of them, and long awaited). **Done.**
 5. Road trees: branches as full areas, with the land following them.
 6. Lines for village streets.
 
@@ -219,3 +219,26 @@ rock where the road goes up a step.
 **Villages** take a border on their streets, and things along the access road up to them, not along the
 streets.
 
+## Step 4 as built (2026-12-04)
+
+How to write a deck and what it does: docs/LAYOUT.md, "Decks"; the marsh: docs/TERRAIN.md, "Marshes".
+
+**Spelling.** `<road deck>` is a flag on the core road, and `<boardwalk>` the one to use, next to `simple_road`. The core road had a
+param `deck` for the blocks of its river bridges; that is `planks` now, for decks and bridges alike. Considered: a separate core component
+for decks. But a road that crosses a lake is one road, on land and on water, with the same things along it.
+
+**Water decides, column by column**, not the author and not whole stretches. So the same design works in a marsh, over
+a lake and on dry land, and a level that doesn't work out leaves ground there, never a gap.
+
+**A block above the water**, the deck's blocks resting on its surface: who steps off has two blocks to climb. That is
+what the stairs are for (`steps`); the shore and hummocks at the edge are ways up besides. Level with the water would
+need none, but would look like a raft and take the danger out of leaving it.
+
+**One thing more than planned:** side paths are decks too. The hut on stilts needed a way to its ladder that isn't wading,
+and a plank walk of its own is what one would build.
+
+**The Mirefen.** Enter from the old road: at the marsh's edge the cobbles end and the boardwalk begins, patched, sagging, boards missing. Left and right is water to the
+trees. Hesper's hut stands a plank walk away. The first wisp hangs a few blocks off the other side; from each one sees
+the next, and the way goes between hummocks and past shades to the islet's chest. The glowcaps grow on mossy ground beside the boards. The chapel, with its shades,
+stands on its own bit of land next to the boardwalk. The shrine is the last thing before the mountain, and lighting it clears the shades and drowned out of the water.
+Nothing in it is a new mechanic: wading is slow in the game itself, and shades and drowned only live off the boards.

@@ -137,8 +137,10 @@ impl<'a> Expander<'a> {
             "Spot.out" => Value::Int(c.out),
             "Spot.half" => Value::Bool(c.half),
             "Spot.bridge" => Value::Bool(c.bridge),
+            "Spot.deck" => Value::Bool(c.deck),
             "Spot.under" => Value::Bool(c.under),
             "Spot.clear" => Value::Int(c.clear),
+            "Spot.distance" => Value::Int(c.distance),
             _ => return None,
         })
     }
@@ -180,10 +182,10 @@ impl<'a> Expander<'a> {
     /// Whether a `Box` call in a road's build is one it can make: blocks set at a spot.
     pub(super) fn draws_a_road(&mut self, e: &Expr, func: &str, place: &Place) -> bool {
         let name = func.trim_start_matches("Box.");
-        if !matches!(name, "set" | "clear") {
+        if !matches!(name, "set" | "clear" | "footing") {
             self.diags.push(
                 Diagnostic::error(e.span, format!("a road's build can't use `box.{name}`"))
-                    .note("it sets blocks at the road's spots (`box.at(c).set(0, -1, 0, \"gravel\")`) and places things at them (`place(<lamppost/>, at: spot)`)"),
+                    .note("it sets blocks at the road's spots (`box.at(c).set(0, -1, 0, \"gravel\")`), posts down to the ground or the bed (`box.at(c).footing(0, -2, 0, \"oak_log\")`), and places things at them (`place(<lamppost/>, at: spot)`)"),
             );
             return false;
         }

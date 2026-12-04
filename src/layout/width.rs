@@ -58,6 +58,8 @@ pub struct RoadDesign {
     pub winding: f64,
     /// Its width was set for this road, and isn't only the default.
     pub set: bool,
+    /// Over water it is a deck: the water runs on under it (`<road_bed deck>`).
+    pub deck: bool,
 }
 
 impl RoadWidth {
@@ -89,6 +91,8 @@ pub struct Reach {
     pub left: i32,
     pub right: i32,
     pub width: RoadWidth,
+    /// The road is a deck here where it meets water. (The road between two areas never is.)
+    pub deck: bool,
 }
 
 /// An access road (from the road up to a village's gate): the cells of its line, and its width.
@@ -114,6 +118,7 @@ impl Measurer<'_> {
             width: own.unwrap_or_default(),
             winding: 1.0,
             set: own.is_some() && inst.prop(PROPERTY).is_some_and(|p| p.set_at.is_some()),
+            deck: false,
         };
         let Some(road) = &inst.road else {
             return d;
@@ -140,6 +145,7 @@ impl Measurer<'_> {
         if let Some(w) = self.attrs.real(bed, "winding") {
             d.winding = w.clamp(0.0, 1.0);
         }
+        d.deck = matches!(self.attrs.value(bed, "deck"), Some(Value::Bool(true)));
         d
     }
 

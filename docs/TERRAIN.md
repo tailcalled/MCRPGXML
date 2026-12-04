@@ -241,7 +241,7 @@ the forms by those names, `terrain::features::Form`).
 | `mountain(height, size?)` | peak | point | a summit pad with steep, concave slopes, above the land round it |
 | `sea_stack(height, size?)` | pillar | point | sheer sides and a short scree apron |
 | `lake(depth, water, size?)` | basin | region | an oval hollow; its water sits 2 below the road |
-| `marsh(level)` | wetland | region | ground at its water level, pools below and hummocks above |
+| `marsh(level, wet)` | wetland | region | `wet` of it (0.75) under a block of water, hummocks between |
 | `shore(sea)` | sea | region (its edge is the shoreline curve) | the sea on one side of the road |
 | `ridge(height, toward)` | ridge | curve | a crest along its area's side, beyond the lanes |
 | `river(width, depth)` | channel | curve | a river across the road, under a bridge |
@@ -336,7 +336,7 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
    swells gently toward the
    middle and rolls a little (not a table), peaks a concave one, pillars a broken superellipse
    outline with mostly sheer faces, ledges and a crumbling rim,
-   ridges a crest line, basins an oval bowl with a rim, wetlands pools from noise (a marsh's
+   ridges a crest line, basins an oval bowl with a rim, wetlands from noise (Marshes, below; a marsh's
    edge eases into the land over a width that grows with how far the land stands above it,
    `shape::ease_width`, v7). Outlines are
    rounded and wobble by a low-frequency noise keyed by the landform's path.
@@ -371,7 +371,8 @@ bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (sup
     (its steps the deck's own slabs and stairs); then the blocks the roads' own builds drew
     (docs/LAYOUT.md, "Road styles").
     Plants in drifts and patches, trees in groves (by biome, keeping off the road and site
-    footprints but growing right up to them), lily pads on marsh water, vines in swamps.
+    footprints but growing right up to them), vines in swamps; in a marsh reeds along the water, bushes with
+   fireflies, rafts of lily pads, and dead wood standing and lying in it.
     **Biomes** per 4×4 column cell from the areas, blended along the route: the border between
     two areas wanders by up to 44 blocks away from the road, so biomes and edges don't change
     along straight lines.
@@ -526,6 +527,8 @@ Each rigid piece (`terrain::units`) meets the ground by its `Contact`:
   causeway's bed; `Contact::Footed`, v5): the ground stays as it is; it stands at the upper
   quartile of the ground under it (on the road, the road's level) and its footings reach down.
   Test: `a_build_on_footings_meets_the_ground_as_it_is`.
+- **A building on stilts** (`Contact::Stilts`) leaves the ground as it is, under water too, and its ladder
+  goes down to the bed. (Other buildings over planned water get an islet.)
 - **Anything else** (a prop, a stand-in): its level is the one that disturbs least,
   the **median** of the ground under its footprint, never below water planned there (a site in
   a marsh or the sea gets an islet); on the road (a gate, a portal), the road's level. The
@@ -592,6 +595,18 @@ windswept hills 0.2, taiga 0.25, oceans, river and meadow 0.5, forests 0.6 to 0.
 and swamps 0.8, deserts and savannas 2.0. Test: `no_water_freezes_and_no_snow_where_players_walk`.
 (Under these rules the lamplighter's `stony_shore` water (0.2) shouldn't freeze at sea level, so
 the ice seen in the play-test may have had another cause; the margin rules it out either way.)
+
+**Marshes** (`shape::wetland`, 2026-12-04) are water a block deep over `wet` of their area, whatever the seed: the noise's
+heights over the playable part are sorted and the water's edge is put at that share (v1 to v8 had a fixed level,
+and were a third wet at best, with dry meadow round the road). What is above it is hummocks, up to two blocks over the water, with ragged edges, more of them in some stretches
+than in others. An eighth of the water is a block deeper, in pools away from a deck.
+
+- A road keeps a dry line through it, as anywhere. A **deck** (docs/LAYOUT.md, "Decks") doesn't: there the marsh is wettest, with few hummocks within a few blocks.
+- A **hill** in a marsh (std's `islet`) rises from the water, its `rise` above it, with at least 4 blocks of open water all round its foot.
+  A **lake** in one is a deeper pool at the marsh's level, without a rim.
+- **Nobody gets stuck** (`shape::free_the_stuck`): spots from which a player couldn't climb back to the road, stepping up a block at most,
+  get a shore: ground level with the water at the foot of what was too high. So does a lake or shallows that a deck crosses.
+- Toward the edge of the playable land it dries out (Boundaries).
 
 **Shallows** (`shape::flats`, `flats_out`; user 2026-12-02) span the map like a river: across
 the road they reach the edge of the near terrain on both sides, ending about 3 blocks before
@@ -660,7 +675,7 @@ blocks from everything placed.
   forest behind. Trees in front keep four blocks clear of it (their crowns would be a way up).
   Tests: `a_forest_treeline_alone_keeps_a_player_in` (no barriers at all), and the canopy
   dips at least two blocks under the crowns around in over a quarter of the band's columns.
-- **Marsh** areas dry out toward the edge: from 9 blocks before the band their ground rises a
+- **Marsh** areas dry out toward the edge: from 5 blocks before the band their ground rises a
   little above the water and no pool is planned, so the treeline stands on dry ground and no
   water runs out under it (v2 had pools reach into the band, walled in by cliffs).
 - **Sea**: the land runs down to a shore at the band and the sea floor deepens beyond it.
@@ -820,8 +835,8 @@ grow on it, trees don't. Today the two are always equal and there is none.
   beside a diagonal road they are a little askew to it. The forest or mountains between two stretches that come back are only
   as wide as the layout's 10-block gap allows (a band, not a mountain range) unless the source
   leaves more.
-- The road is ground with shoulders (what is on it is its design's: docs/LAYOUT.md, "Road styles");
-  there are no decks over water yet, and the lamplighter's `path="boardwalk"` property is ignored.
+- The road is ground with shoulders, or a deck (docs/LAYOUT.md, "Road styles", "Decks"); no deck over the open sea.
+- A marsh's reeds, lily pads and dead wood are the same in every biome, and there is no way to ask for more or fewer.
 - Biomes switch at 4-block resolution with a dithered, wandering border; the `trees` property is
   ignored (density comes from the biome).
 - Sites are rigid units chosen by the rules in "How it works" §1; a large placeholder container

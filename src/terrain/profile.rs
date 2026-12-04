@@ -28,6 +28,9 @@ pub const RUN: i32 = 3;
 /// Moving-average radius that rounds the corners of the profile.
 const SMOOTH: usize = 4;
 
+/// How far past a lake's footprint the road keeps the level of the deck across it.
+const SHORE: usize = 4;
+
 /// One requirement on a stretch of road: route indices `from..=to`, a surface level.
 #[derive(Clone, Debug)]
 struct Need {
@@ -41,11 +44,14 @@ struct Need {
 
 /// The road's surface, per route point, in half blocks (`2 * y`; odd values have a bottom slab
 /// on the block below). `ground`, if given, is the land's height along the road, wished for
-/// wherever no landform asks for a level. `Err` holds gradient errors.
+/// wherever no landform asks for a level. Where the road is a `deck` (per point; may be shorter) it
+/// wants to be a block above a marsh's water, and (with the `ground`, when its water's level is known)
+/// above a lake's it crosses. `Err` holds gradient errors.
 pub fn profile(
     route: &[(i32, i32)],
     landforms: &[Landform],
     ground: Option<&[f32]>,
+    deck: &[bool],
 ) -> Result<Vec<i32>, Vec<Diagnostic>> {
     let n = route.len();
     if n == 0 {
@@ -62,11 +68,20 @@ pub fn profile(
                 Some(r) => r,
                 None => continue,
             },
+            Form::Basin => {
+                let over = |r: &(usize, usize)| deck.get(r.0..=r.1.min(n - 1));
+                match crossed(route, lf).filter(|r| over(r).is_some_and(|d| d.contains(&true))) {
+                    // (Its shore wanders a little beyond its footprint.)
+                    Some((a, b)) => (a.saturating_sub(SHORE), b + SHORE),
+                    None => continue,
+                }
+            }
             _ => lf.along,
         };
         let (hard, level) = match lf.form {
             f if f.carries_road() => (true, lf.top as f32),
             Form::Wetland if lf.wraps_area => (false, lf.top as f32),
+            Form::Basin if lf.water && ground.is_some() => (false, lf.top as f32 + 1.0),
             Form::Sea if lf.wraps_area => (false, LAND as f32),
             _ => continue,
         };
@@ -132,8 +147,10 @@ pub fn profile(
     let mut want: Vec<Option<f32>> = vec![None; n];
     let mut fixed = vec![false; n];
     for r in needs.iter().filter(|r| !r.hard) {
-        for w in &mut want[r.from..=r.to] {
-            *w = Some(w.map_or(r.level, |v: f32| v.min(r.level)));
+        for (k, w) in want.iter_mut().enumerate().take(r.to + 1).skip(r.from) {
+            let over = r.form == Form::Wetland && deck.get(k) == Some(&true);
+            let level = r.level + f32::from(u8::from(over));
+            *w = Some(w.map_or(level, |v: f32| v.min(level)));
         }
     }
     for r in &hard {
@@ -408,6 +425,7 @@ mod tests {
             along: (x0.max(0) as usize, x1.max(0) as usize),
             skirt: 0,
             outline: None,
+            wet: 0.5,
         }
     }
 
@@ -434,7 +452,7 @@ mod tests {
     #[test]
     fn the_road_runs_at_the_top_of_a_hill_beside_it() {
         let r = route(200);
-        let p = profile(&r, &[lf(Form::Plateau, 100, 130, 75)], None).unwrap();
+        let p = profile(&r, &[lf(Form::Plateau, 100, 130, 75)], None, &[]).unwrap();
         assert_eq!(p[110], 150);
         assert_eq!(p[100], 150);
         assert_eq!(p[130], 150);
@@ -449,7 +467,7 @@ mod tests {
         let r = route(300);
         let hill = lf(Form::Plateau, 200, 220, 85);
         let marsh = lf(Form::Wetland, 0, 220, SEA_LEVEL + 1);
-        let p = profile(&r, &[hill, marsh], None).unwrap();
+        let p = profile(&r, &[hill, marsh], None, &[]).unwrap();
         assert_eq!(
             p[10],
             2 * (SEA_LEVEL + 1),
@@ -464,7 +482,7 @@ mod tests {
         let r = route(200);
         let a = lf(Form::Plateau, 10, 20, 70);
         let b = lf(Form::Pillar, 30, 40, 90);
-        let e = profile(&r, &[a, b], None).unwrap_err();
+        let e = profile(&r, &[a, b], None, &[]).unwrap_err();
         assert_eq!(e.len(), 1);
         assert!(e[0].message.contains("too steep"), "{}", e[0].message);
         assert!(e[0].message.contains("climb 20 blocks"), "{}", e[0].message);
@@ -484,17 +502,17 @@ mod tests {
         let mut hill = lf(Form::Plateau, 100, 130, 75);
         hill.min.1 = 14;
         hill.max.1 = 30;
-        let p = profile(&r, std::slice::from_ref(&hill), None).unwrap();
+        let p = profile(&r, std::slice::from_ref(&hill), None, &[]).unwrap();
         assert!(p.iter().all(|&h| h == 2 * LAND), "{p:?}");
         // Crossing it, the road runs at its top.
         hill.min.1 = 0;
-        let p = profile(&r, &[hill], None).unwrap();
+        let p = profile(&r, &[hill], None, &[]).unwrap();
         assert_eq!(p[110], 150);
     }
 
     #[test]
     fn nothing_beside_the_road_is_ordinary_land() {
-        let p = profile(&route(50), &[], None).unwrap();
+        let p = profile(&route(50), &[], None, &[]).unwrap();
         assert!(p.iter().all(|&h| h == 2 * LAND));
     }
 }

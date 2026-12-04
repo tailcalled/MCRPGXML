@@ -430,6 +430,7 @@ pub(super) fn cluster<'t>(
         access: None,
         line: false,
         beside: design.beside(),
+        deck: false,
     };
     let entrance_local = shift(ent);
     let mut all = vec![Kid {

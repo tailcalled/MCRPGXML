@@ -327,6 +327,8 @@ pub struct Shaped {
     pub roads: crate::roads::Columns,
     /// The decks the road's build draws: its own bridges. (The terrain draws a sea stack's.)
     pub own_bridge: Grid<bool>,
+    /// The columns of roads that are decks (`<road_bed deck>`), side paths' too: their build draws them.
+    pub on_posts: Grid<bool>,
     /// How a deck block is shaped where a bridge climbs ([`STEP_FLAT`], [`STEP_SLAB`]: a
     /// bottom slab on it, or a stair: [`STEP_SOUTH`] and the others).
     pub deck_step: Grid<u8>,
@@ -386,7 +388,9 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         .filter(|l| !matches!(l.form, Form::Plateau | Form::Peak | Form::Pillar))
         .cloned()
         .collect();
-    let half = super::profile::profile(&sk.route, &absolute, None)?;
+    // Where the road is a deck: over water it stands on posts, and the water runs on under it.
+    let deck_k: Vec<bool> = sk.reach.iter().map(|r| r.deck).collect();
+    let half = super::profile::profile(&sk.route, &absolute, None, &deck_k)?;
     let ((ex0, ez0), (ex1, ez1)) = sk.extent;
     let (x0, z0) = (ex0 - MARGIN, ez0 - MARGIN);
     let w = (ex1 - ex0 + 1 + 2 * MARGIN) as usize;
@@ -575,6 +579,21 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                     if !near_k(x, z).is_some_and(|k| under_k[k]) {
                         inside.set(x, z, true);
                     }
+                }
+            }
+        }
+    }
+    // ...and the side paths through a marsh, whose water would end at the treeline.
+    let marshes: Vec<&Landform> = sk
+        .landforms
+        .iter()
+        .filter(|l| l.form == Form::Wetland && l.wraps_area)
+        .collect();
+    for &(cx, cz) in &sk.paths {
+        if marshes.iter().any(|l| rect_sd(l, cx, cz) <= 0.0) {
+            for z in cz - SITE_ROOM..=cz + SITE_ROOM {
+                for x in cx - SITE_ROOM..=cx + SITE_ROOM {
+                    inside.set(x, z, true);
                 }
             }
         }
@@ -841,7 +860,9 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
     let dry = grid::distance(&standing);
+    let decked = |i: usize| near.v[i] >= 0 && deck_k.get(near.v[i] as usize) == Some(&true);
     let flats_frame = FlatsAt {
+        decked: &decked,
         dr,
         rf: &rf,
         strip: &strip,
@@ -883,7 +904,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut outlines: BTreeMap<Path, Vec<(i32, i32)>> = BTreeMap::new();
     for j in order {
         if forms[j].form == Form::Basin && lake_road.is_none() {
-            let half1 = super::profile::profile(&sk.route, &forms, None)?;
+            let half1 = super::profile::profile(&sk.route, &forms, None, &deck_k)?;
             lake_road = Some(
                 route
                     .iter()
@@ -899,6 +920,12 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
                     && sea_side.v[i] <= 0.0
                     && plan_kind.v[i] != WaterKind::Sea
             });
+            // One in a marsh rises from its water.
+            let (cx, cz) = forms[j].centre();
+            let around = match base.idx(cx as i32, cz as i32) {
+                Some(i) if plan_kind.v[i] == WaterKind::Marsh => around.max(plan.v[i] as f32),
+                _ => around,
+            };
             forms[j].top = around.round() as i32 + rise;
             raise(&mut h, &mut tops, &forms[j], around, &base);
             // Its top's outline (the columns inside it), for tests and reports.
@@ -923,12 +950,35 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             }
             Form::Ridge => ridge(&mut h, lf, &rf, &sk.reach, &reference, &base),
             Form::Wetland => {
-                let edge = (&strip, &band_start);
-                wetland(&mut h, &mut plan, &mut plan_kind, lf, &base, k_pool, edge)
+                let hills: Vec<&Landform> = sk
+                    .landforms
+                    .iter()
+                    .filter(|l| l.form.relative() && !l.wraps_area)
+                    .collect();
+                let at = MarshAt {
+                    strip: &strip,
+                    band_start: &band_start,
+                    dr,
+                    decked: &decked,
+                    hills: &hills,
+                };
+                wetland(&mut h, &mut plan, &mut plan_kind, lf, &base, k_pool, &at)
             }
             Form::Basin => {
                 let road = lake_road.as_deref().unwrap_or(&route);
-                basin(&mut h, &mut plan, &mut plan_kind, lf, road, near, &base)
+                let under = super::profile::crossed(&sk.route, lf)
+                    .is_some_and(|(a, b)| deck_k[a..=b].contains(&true));
+                let level = basin(
+                    &mut h,
+                    &mut plan,
+                    &mut plan_kind,
+                    lf,
+                    road,
+                    near,
+                    &base,
+                    under,
+                );
+                forms[j].top = level;
             }
             Form::Flats => flats(
                 &mut h,
@@ -1047,13 +1097,14 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             }
         }
     }
-    let half2 = super::profile::profile(&sk.route, &forms, Some(&along))?;
+    let half2 = super::profile::profile(&sk.route, &forms, Some(&along), &deck_k)?;
     for (r, &hh) in route.iter_mut().zip(&half2) {
         r.2 = hh;
     }
 
     // --- Rivers.
     let mut deck = base.like(NO_WATER);
+    let mut on_posts = base.like(false); // the road's own decks, not its bridges over rivers
     let mut channel = base.like(NO_WATER); // river water level per channel column
     for (lf, c) in &courses {
         let near_sea = (c.za..=c.zb).any(|z| {
@@ -1102,7 +1153,22 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut road = base.like(0u8);
     let mut slab = base.like(false);
     lay_road(
-        &mut h, &mut road, &mut slab, &mut deck, &channel, &main, &route, &under_k, None, None,
+        &mut h,
+        &mut road,
+        &mut slab,
+        &mut deck,
+        &channel,
+        &main,
+        &route,
+        &under_k,
+        None,
+        None,
+        Some(Decks {
+            at: &decked,
+            plan: &plan,
+            plan_kind: &plan_kind,
+            on_posts: &mut on_posts,
+        }),
     );
     // --- Access roads (a hill's, up to its village's gate), on the land as it is now.
     let (access, widths): (Vec<_>, Vec<RoadWidth>) = access_routes(&sk.access, &h, &route, &main)
@@ -1133,6 +1199,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             &flat,
             None,
             Some(&main_road),
+            None,
         );
     }
 
@@ -1152,6 +1219,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         &hi,
         &plan,
         &road,
+        &deck,
         &channel,
         &mut occupied,
         &surface_sites,
@@ -1200,6 +1268,12 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         &under_k,
         Some(&occupied),
         None,
+        Some(Decks {
+            at: &decked,
+            plan: &plan,
+            plan_kind: &plan_kind,
+            on_posts: &mut on_posts,
+        }),
     );
     for (a, dist) in access.iter().zip(&access_dist) {
         let flat = vec![false; a.len()];
@@ -1214,6 +1288,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
             &flat,
             Some(&occupied),
             Some(&main_road),
+            None,
         );
     }
     for (i, v) in hi.v.iter_mut().enumerate() {
@@ -1260,8 +1335,9 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut flats_at = base.like(false);
     for lf in sk.landforms.iter().filter(|l| l.form == Form::Flats) {
         for_near(&base, lf, FLATS_SPAN, |i, x, z| {
-            if road.v[i] == 1
-                || dr.v[i] <= ROAD_HALF + 0.5
+            let held = road.v[i] == 1 || dr.v[i] <= ROAD_HALF + 0.5;
+            if held && !decked(i)
+                || road.v[i] == 1 && deck.v[i] == NO_WATER
                 || flats_out(lf, &flats_frame, i, x, z) > 0.0
             {
                 return;
@@ -1281,7 +1357,9 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         z0,
         w,
         d,
-        v: deck.v.iter().map(|&y| y != NO_WATER).collect(),
+        v: (0..w * d)
+            .map(|i| deck.v[i] != NO_WATER && !on_posts.v[i])
+            .collect(),
     };
     // --- Sea stacks stand apart: water between them and the headland, a bridge across.
     let mut posts = base.like(NO_WATER);
@@ -1334,9 +1412,50 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
 
+    // --- Side paths that are decks: level with the main one, a block above the water.
+    for i in sk.decked.iter().filter_map(|&(x, z)| base.idx(x, z)) {
+        let water = plan.v[i] != NO_WATER && plan_kind.v[i] != WaterKind::River;
+        if !water || road.v[i] == 1 || deck.v[i] != NO_WATER {
+            continue;
+        }
+        hi.v[i] = hi.v[i].min(plan.v[i] + 1);
+        if hi.v[i] <= plan.v[i] {
+            deck.v[i] = plan.v[i] + 1;
+            on_posts.v[i] = true;
+        }
+    }
+
+    // Beside a deck the shore is level with the water, so that one can get ashore there whatever stands in
+    // the water beside the boards.
+    if on_posts.v.contains(&true) {
+        let to_deck = grid::distance(&on_posts);
+        let wet = |i: usize| {
+            plan.v[i] != NO_WATER && plan_kind.v[i] != WaterKind::River && deck.v[i] == NO_WATER
+        };
+        let beach: Vec<usize> = (0..w * d)
+            .filter(|&i| to_deck.v[i] <= BEACH && wet(i) && hi.v[i] < plan.v[i])
+            .filter(|&i| {
+                hi.neighbours(i)
+                    .any(|j| deck.v[j] == NO_WATER && hi.v[j] > plan.v[i])
+            })
+            .collect();
+        for i in beach {
+            hi.v[i] = plan.v[i];
+        }
+    }
+
     // --- Water.
     let (mut water, mut water_kind, mut fall) =
         super::water::fill(&mut hi, &plan, &plan_kind, &road, &deck);
+    // Nobody is stuck in a marsh, nor in water that a deck crosses.
+    free_the_stuck(&mut hi, &mut water, &mut water_kind, &deck, &road, &|i| {
+        let wet = match plan_kind.v[i] {
+            WaterKind::Marsh => true,
+            WaterKind::Lake | WaterKind::Sea => decked(i),
+            WaterKind::River | WaterKind::None => false,
+        };
+        wet && strip.v[i] <= 0.0 && !occupied.v[i]
+    });
 
     // Columns over a mountain's stretch of road (its foot included).
     let mut mountain = base.like(false);
@@ -1370,6 +1489,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
     let mut shaped = Shaped {
         roads: Default::default(),
         own_bridge,
+        on_posts,
         surface: hi,
         natural,
         land,
@@ -1407,9 +1527,70 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         Some(a) => widths[a],
     };
     let areas: Vec<(usize, usize)> = sk.areas.iter().map(|a| a.along).collect();
-    shaped.roads = road_columns(&shaped, &dists, &widths, &areas);
+    shaped.roads = road_columns(
+        &shaped,
+        &dists,
+        &widths,
+        &|k| deck_k.get(k) == Some(&true),
+        &areas,
+    );
     Ok(shaped)
 }
+
+/// Gives every spot in the water and the marsh (the columns `of`) a way back to the road, for a player who
+/// steps up a block at most: where the ground beside is too high to climb, a hole among hummocks or a lake's bank,
+/// the column at its foot is raised, a block a round.
+fn free_the_stuck(
+    hi: &mut Grid<i32>,
+    water: &mut Grid<i32>,
+    kind: &mut Grid<WaterKind>,
+    deck: &Grid<i32>,
+    road: &Grid<u8>,
+    of: &dyn Fn(usize) -> bool,
+) {
+    let n = hi.v.len();
+    if !(0..n).any(of) {
+        return;
+    }
+    for _ in 0..FREE_ROUNDS {
+        // Where a player's feet are: wading on the bed, or afloat in deeper water.
+        let feet: Vec<i32> = (0..n)
+            .map(|i| deck.v[i].max(hi.v[i]).max(water.v[i].saturating_sub(1)) + 1)
+            .collect();
+        // Backwards from the road: a step up is a block at most, a step down any.
+        let mut free: Vec<bool> = (0..n).map(|i| road.v[i] == 1).collect();
+        let mut queue: std::collections::VecDeque<usize> = (0..n).filter(|&i| free[i]).collect();
+        while let Some(i) = queue.pop_front() {
+            for j in hi.neighbours(i) {
+                if !free[j] && feet[i] <= feet[j] + 1 {
+                    free[j] = true;
+                    queue.push_back(j);
+                }
+            }
+        }
+        // Where the way out is too high to climb, the last column before it becomes ground (a beach).
+        let stuck = |i: usize| !free[i] && of(i) && deck.v[i] == NO_WATER;
+        let shore: Vec<usize> = (0..n)
+            .filter(|&i| stuck(i) && hi.neighbours(i).any(|j| free[j] && deck.v[j] == NO_WATER))
+            .collect();
+        if shore.is_empty() {
+            return;
+        }
+        for i in shore {
+            hi.v[i] = feet[i];
+            if water.v[i] != NO_WATER && water.v[i] <= hi.v[i] {
+                water.v[i] = NO_WATER;
+                kind.v[i] = WaterKind::None;
+            }
+        }
+    }
+}
+
+/// How near a deck its water's shore is level with the water.
+const BEACH: f32 = 6.0;
+
+/// See [`free_the_stuck`].
+const FREE_ROUNDS: usize = 8;
 
 /// Every column of the strips of the map's road (`dists[0]`) and the access roads ([`Shaped::access`]):
 /// the paving, and beside it as far as the bed goes.
@@ -1417,9 +1598,10 @@ fn road_columns(
     s: &Shaped,
     dists: &[&RoadDist],
     width: &dyn Fn(usize, usize) -> RoadWidth,
+    decked: &dyn Fn(usize) -> bool,
     areas: &[(usize, usize)],
 ) -> crate::roads::Columns {
-    use crate::roads::{Column, Columns, out_of};
+    use crate::roads::{Column, Columns, DECK_SIDE, out_of};
     let points = |r: &[(i32, i32, i32)]| r.iter().map(|&(x, z, _)| (x, z)).collect();
     let mut out = Columns {
         columns: Vec::new(),
@@ -1441,9 +1623,10 @@ fn road_columns(
             .filter_map(at)
             .find(|r| r.2 == 0);
         let Some((line, point, beside)) = on.or_else(|| {
-            (0..dists.len())
-                .filter_map(at)
-                .find(|&(l, k, o)| o <= width(l, k).beside() || o == 1 && s.own_bridge.v[i])
+            (0..dists.len()).filter_map(at).find(|&(l, k, o)| {
+                let least = if l == 0 && decked(k) { DECK_SIDE } else { 0 };
+                o <= width(l, k).beside().max(least) || o == 1 && s.own_bridge.v[i]
+            })
         }) else {
             continue;
         };
@@ -1455,7 +1638,22 @@ fn road_columns(
         };
         let cave = s.caves.at(i);
         let under = s.caves.under_k(point) && line == 0;
-        let there = if under {
+        // Beside a deck the land is lower than it, or under water.
+        let deck = if beside == 0 {
+            s.on_posts.v[i]
+        } else {
+            line == 0
+                && decked(point)
+                && !bridge
+                && s.deck.v[i] == NO_WATER
+                && s.surface.v[i] < half.div_euclid(2)
+                && s.barrier.v[i] == NO_WATER
+                && s.wall.v[i] == NO_WATER
+        };
+        let wide = beside <= width(line, point).beside();
+        let there = if deck {
+            true
+        } else if under {
             // On the tunnel's floor.
             cave.is_some_and(|c| {
                 c.road || beside > 0 && c.style == 0 && c.floor == half.div_euclid(2)
@@ -1464,7 +1662,8 @@ fn road_columns(
             s.road.v[i] == 1 && (bridge || s.deck.v[i] == NO_WATER)
         } else {
             bridge && beside == 1
-                || s.deck.v[i] == NO_WATER
+                || wide
+                    && s.deck.v[i] == NO_WATER
                     && s.road.v[i] != 1
                     && s.water.v[i] == NO_WATER
                     && s.barrier.v[i] == NO_WATER
@@ -1482,6 +1681,7 @@ fn road_columns(
                     _ => !bridge && half % 2 != 0,
                 },
                 bridge,
+                deck: deck.then_some(half.div_euclid(2)),
                 under,
                 // (The two areas' paving mixes where they meet; what is beside it changes over at
                 // once.)
@@ -2535,7 +2735,27 @@ fn sea_distance(lf: &Landform, rf: &RouteFrame, i: usize, x: i32, z: i32, n: usi
     s + wiggle * smoothstep(5.0, 12.0, far)
 }
 
-/// A wetland: ground at its water level with pools below it and hummocks above.
+/// What a marsh's shape goes by: the edge of the playable land, the road and the hills in it.
+struct MarshAt<'a> {
+    strip: &'a Grid<f32>,
+    band_start: &'a Grid<f32>,
+    dr: &'a Grid<f32>,
+    /// Whether the road abreast is a deck (the marsh is wet right up to it).
+    decked: &'a dyn Fn(usize) -> bool,
+    /// The hills that may stand in it: each has water all round.
+    hills: &'a [&'a Landform],
+}
+
+/// The water round a hill in a marsh, beyond its foot.
+const MOAT: f32 = 4.0;
+/// Near a deck there are fewer hummocks: hardly any within the first distance, as many as elsewhere
+/// beyond the second.
+const OPEN_WATER: (f32, f32) = (2.0, 7.0);
+/// How much of a marsh's water is deeper than a block, in pools that keep away from a deck.
+const POOLS: f32 = 0.12;
+
+/// A wetland: water a block deep, with the odd deeper pool, over `wet` of it, and hummocks between, a
+/// block or two above its level. A road that isn't a deck is laid through it as anywhere, dry.
 fn wetland(
     h: &mut Grid<f32>,
     plan: &mut Grid<i32>,
@@ -2543,27 +2763,77 @@ fn wetland(
     lf: &Landform,
     base: &Grid<f32>,
     k_pool: u64,
-    (strip, band_start): (&Grid<f32>, &Grid<f32>),
+    at: &MarshAt<'_>,
 ) {
     let level = lf.top as f32;
     // Around a whole area the marsh spreads well beyond it, into the land on either side.
     let (spread, wob) = if lf.wraps_area {
-        (22.0, 10.0)
+        (WETLAND_SPREAD, 10.0)
     } else {
         (0.0, 4.0)
     };
+    let deck_at = |i: usize| (at.decked)(i).then_some(at.dr.v[i]);
+    // Hummocks of a dozen blocks with ragged edges, small tussocks between, and stretches with more
+    // or fewer of them.
+    let lumps = |i: usize, x: i32, z: i32| {
+        let (fx, fz) = (x as f32, z as f32);
+        let near = deck_at(i).map_or(0.0, |d| 1.0 - smoothstep(OPEN_WATER.0, OPEN_WATER.1, d));
+        noise::fbm(k_pool, fx, fz, 11.0, 3)
+            + 0.45 * noise::fbm(k_pool ^ 1, fx, fz, 4.5, 2)
+            + 0.4 * noise::fbm(k_pool ^ 2, fx, fz, 42.0, 2)
+            - 0.4 * near
+    };
+    // Toward the edge of the playable land the marsh dries out: the ground rises a little
+    // above the water, soft and wooded, and no pool reaches into the treeline (where its
+    // water would be a way out, or a cliff to stop one).
+    let drying = |i: usize| smoothstep(-5.5, -1.5, at.strip.v[i] - at.band_start.v[i]);
+    let outline = |x: i32, z: i32| rect_sd(lf, x, z) - spread + wobble(lf, x, z, wob);
+    // How high the lumps are where the water ends, and where the deeper pools begin.
+    let mut all = Vec::new();
+    for_near(base, lf, spread as i32, |i, x, z| {
+        if at.strip.v[i] <= 0.0 && drying(i) < 0.5 && outline(x, z) <= 0.0 {
+            all.push(lumps(i, x, z));
+        }
+    });
+    all.sort_by(f32::total_cmp);
+    let share = |q: f32| {
+        let i = (q * all.len() as f32) as usize;
+        all.get(i.min(all.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let shore = if lf.wet >= 1.0 {
+        f32::MAX
+    } else {
+        share(lf.wet)
+    };
+    let deep = share(lf.wet * POOLS);
     for_near(
         base,
         lf,
         8 + spread as i32 + wob as i32 + EASE_MAX as i32,
         |i, x, z| {
-            let sd = rect_sd(lf, x, z) - spread + wobble(lf, x, z, wob);
-            let n = noise::fbm(k_pool, x as f32, z as f32, 11.0, 3);
-            // Toward the edge of the playable land the marsh dries out: the ground rises a little
-            // above the water, soft and wooded, and no pool reaches into the treeline (where its
-            // water would be a way out, or a cliff to stop one).
-            let dry = smoothstep(-9.0, -3.0, strip.v[i] - band_start.v[i]);
-            let ground = lerp(level - 0.2 + 2.2 * n, level + 1.3 + 1.2 * n.abs(), dry);
+            let sd = outline(x, z);
+            let n = lumps(i, x, z);
+            let dry = drying(i);
+            let moat = at
+                .hills
+                .iter()
+                .any(|l| top_sd(l, x, z) <= l.skirt as f32 - 2.0 + MOAT);
+            let ground = if moat {
+                level - 1.0
+            } else if n < shore {
+                let pool = n < deep && deck_at(i).is_none_or(|d| d > OPEN_WATER.1);
+                level - if pool { 2.0 } else { 1.0 }
+            } else {
+                level + (3.4 * (n - shore)).min(1.9)
+            };
+            let bank = level + 1.3 + 1.2 * noise::fbm(k_pool, x as f32, z as f32, 11.0, 3).abs();
+            let ground = if moat {
+                ground
+            } else {
+                lerp(ground, bank, dry)
+            };
             // Its edge eases into the land beyond over a width that grows with the climb: the
             // hills past the seam may stand 20 above the marsh (a foot slope, not a bank; it was
             // 10 blocks whatever the climb, a straight bare stone bank along the marsh's side).
@@ -2573,7 +2843,7 @@ fn wetland(
                 return;
             }
             h.v[i] = lerp(h.v[i], ground, f);
-            if sd <= 2.0 && dry < 0.5 {
+            if sd <= 2.0 && (dry < 0.5 || moat) {
                 plan.v[i] = plan.v[i].max(lf.top);
                 plan_kind.v[i] = WaterKind::Marsh;
             }
@@ -2581,7 +2851,9 @@ fn wetland(
     );
 }
 
-/// A basin beside the road: a bowl whose water sits two blocks below the road.
+/// A basin beside the road: a bowl whose water sits two blocks below the road; a block below where the
+/// road runs over it on a deck (`under`); in a marsh, at the marsh's level. Gives its water's level.
+#[allow(clippy::too_many_arguments)]
 fn basin(
     h: &mut Grid<f32>,
     plan: &mut Grid<i32>,
@@ -2590,14 +2862,19 @@ fn basin(
     route: &[(i32, i32, i32)],
     near: &Grid<i32>,
     base: &Grid<f32>,
-) {
+    under: bool,
+) -> i32 {
     let (cx, cz) = lf.centre();
+    let marsh = base
+        .idx(cx.round() as i32, cz.round() as i32)
+        .filter(|&i| plan_kind.v[i] == WaterKind::Marsh)
+        .map(|i| plan.v[i]);
     let road = near
         .get(cx.round() as i32, cz.round() as i32)
         .filter(|&k| k >= 0)
         .and_then(|k| route.get(k as usize))
         .map_or(LAND, |r| r.2 / 2);
-    let level = road - 2;
+    let level = marsh.unwrap_or(if under { road - 1 } else { road - 2 });
     let depth = lf.depth as f32;
     let half = ((lf.max.0 - lf.min.0).min(lf.max.1 - lf.min.1) as f32 / 2.0).max(2.0);
     // An oval with a wandering shore, not the footprint's rectangle.
@@ -2617,11 +2894,13 @@ fn basin(
                 plan.v[i] = plan.v[i].max(level);
                 plan_kind.v[i] = WaterKind::Lake;
             }
-        } else {
+        } else if marsh.is_none() || plan_kind.v[i] != WaterKind::Marsh {
+            // (A pool in a marsh has no rim: the marsh goes on.)
             let f = 1.0 - smoothstep(0.0, 8.0, sd);
             h.v[i] = lerp(h.v[i], level as f32 + 1.0, f);
         }
     });
+    level
 }
 
 /// Shallows round the road (tidal flats): along the landform's stretch of road, the land on
@@ -2661,7 +2940,7 @@ fn flats(
             h.v[i] = h.v[i].max(was.min(SEA_LEVEL as f32 + 0.5));
         }
         tops.v[i] = tops.v[i].max(f);
-        if out <= 0.0 && at.dr.v[i] > ROAD_HALF + 2.0 {
+        if out <= 0.0 && (at.dr.v[i] > ROAD_HALF + 2.0 || (at.decked)(i)) {
             plan.v[i] = plan.v[i].max(SEA_LEVEL);
             plan_kind.v[i] = WaterKind::Sea;
         }
@@ -2684,6 +2963,8 @@ const FLATS_SPAN: i32 = 80;
 /// What the flats' outline is measured against: the road, the edge of the playable land, and
 /// what stands beside them.
 struct FlatsAt<'a> {
+    /// Whether the road abreast is a deck (the water goes on under it).
+    decked: &'a dyn Fn(usize) -> bool,
     dr: &'a Grid<f32>,
     rf: &'a RouteFrame,
     strip: &'a Grid<f32>,
@@ -2961,6 +3242,26 @@ fn river(
 /// How far beside a river's channel its banks are shaped.
 const BANK: i32 = 4;
 
+/// What [`lay_road`] needs to know of a road that is a deck where it meets water.
+struct Decks<'a> {
+    /// Whether the road abreast of a column is a deck.
+    at: &'a dyn Fn(usize) -> bool,
+    /// The water a column is meant to have.
+    plan: &'a Grid<i32>,
+    plan_kind: &'a Grid<WaterKind>,
+    /// The road's columns that are decks.
+    on_posts: &'a mut Grid<bool>,
+}
+
+impl Decks<'_> {
+    /// Whether the road, its surface at `surf`, is a deck over a column: there is meant to be water under
+    /// it (a river has a bridge).
+    fn over_water(&self, i: usize, surf: i32) -> bool {
+        let w = self.plan.v[i];
+        w != NO_WATER && self.plan_kind.v[i] != WaterKind::River && surf > w && (self.at)(i)
+    }
+}
+
 /// Lays the road exactly: its bed at the profile's level (the paving with a slab on half
 /// steps), a deck over river columns, and shoulders easing into the land beside the bed.
 #[allow(clippy::too_many_arguments)]
@@ -2975,6 +3276,7 @@ fn lay_road(
     under: &[bool],
     keep: Option<&Grid<bool>>,
     other: Option<&Grid<u8>>,
+    mut decks: Option<Decks<'_>>,
 ) {
     for i in 0..h.v.len() {
         let k = at.near.v[i];
@@ -3001,6 +3303,23 @@ fn lay_road(
             if paved <= ROAD_HALF + 1.5 {
                 deck.v[i] = half / 2;
                 slab.v[i] = false;
+            }
+            continue;
+        }
+        if let Some(dk) = &mut decks
+            && dk.over_water(i, half.div_euclid(2))
+        {
+            // A deck: the water and its bed run on under it, no higher than the water beside it
+            // (what stands there needs the room).
+            if paved <= ROAD_HALF + 0.5 {
+                deck.v[i] = half.div_euclid(2);
+                dk.on_posts.v[i] = true;
+            }
+            if road.v[i] == 2 {
+                road.v[i] = 0;
+            }
+            if dist <= ROAD_HALF + 1.0 {
+                h.v[i] = h.v[i].min(dk.plan.v[i] as f32);
             }
             continue;
         }
@@ -3127,6 +3446,7 @@ pub(super) fn level_sites(
     hi: &Grid<i32>,
     plan: &Grid<i32>,
     road: &Grid<u8>,
+    deck: &Grid<i32>,
     channel: &Grid<i32>,
     occupied: &mut Grid<bool>,
     sites: &[SiteIn],
@@ -3144,7 +3464,7 @@ pub(super) fn level_sites(
                 if let Some(i) = hi.idx(x, z) {
                     under.push(hi.v[i]);
                     if road.v[i] == 1 {
-                        on_road.push(hi.v[i]);
+                        on_road.push(hi.v[i].max(deck.v[i]));
                     }
                     wet = wet.max(plan.v[i]);
                     occupied.v[i] = true;
@@ -3159,7 +3479,7 @@ pub(super) fn level_sites(
         // Something standing on the road (a gate, a portal) is level with it.
         on_road.sort_unstable();
         let median = match on_road.get(on_road.len() / 2) {
-            Some(&r) if s.contact != Contact::Building => r,
+            Some(&r) if !matches!(s.contact, Contact::Building | Contact::Stilts) => r,
             _ => under[under.len() / 2],
         };
         // A build on footings stands at the upper quartile (its footings reach down the rest
@@ -3184,8 +3504,14 @@ pub(super) fn level_sites(
         );
         // A building meets the ground as it is (its foundation, its steps): nothing moves.
         // So does a build standing on footings.
-        let meets = matches!(s.contact, Contact::Building | Contact::Footed);
-        if (s.single && floor == median) || (meets && wet == NO_WATER) {
+        let meets = matches!(
+            s.contact,
+            Contact::Building | Contact::Footed | Contact::Stilts
+        );
+        if (s.single && floor == median)
+            || (meets && wet == NO_WATER)
+            || s.contact == Contact::Stilts
+        {
             continue;
         }
         // Paving is eased toward its level, never flattened: it follows the ground gently; so
