@@ -3,6 +3,20 @@
 Small play-test findings and queued work, for the next agent in that area. Each item says where
 it came from. Remove items when they're done (the commit message says so).
 
+## The completeness pass (user's plan, 2026-12-04; some time later)
+- An agent goes through all of Minecraft for features the language lacks and adds them. The checklist comes from the
+  game: the data generator (`--reports`, as `scripts/gen-registries.sh` runs it) also dumps the tree of all commands.
+- The commands say little about what goes into them, so the checklist also needs: item components, entity types with their data and
+  attributes, block states, game rules, particles and sounds with options, and the kinds of datapack files (loot tables,
+  advancements, enchantments, dialogs...).
+- Every entry gets a verdict kept in the repo: covered by which language feature, planned, or left out on purpose with the
+  reason (`/ban`). A test fails for an entry without one, so a new Minecraft version shows up as a list of new entries.
+- Not one language feature per command: the language says what authors mean, the checklist only makes sure nothing is missed.
+- Then raw `command(...)` goes (only the gallery uses it).
+- After the script IR, if that is built, so that the many new built-ins are written against it. Popular needs first
+  (`docs/research/datapack-survey.md`: things done to a player, item stats, per-player state, death and respawn); a few
+  easy ones may come earlier.
+
 ## Runtime (script compiler)
 - **Blocks with a state of their own** (decided, user 2026-12-03). `on:use` puts a click box over the block, so a lever
   never flips, a bell neither swings nor sounds, a trapdoor stays shut (the gallery, the Lamplighter). Give such blocks
