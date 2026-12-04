@@ -78,6 +78,12 @@ pub trait Ground {
         false
     }
 
+    /// Whether a village's street or lane is half a block higher at a column of its strip than the ground:
+    /// it climbs there.
+    fn half_step(&self, _x: i32, _z: i32) -> bool {
+        false
+    }
+
     /// What the ground did for the site laid out at `path` (`None`: the ground knows no such
     /// site, e.g. the flat stand-in, where every floor is at [`Ground::stand_y`]).
     fn site(&self, _path: &Path) -> Option<SiteGround> {
@@ -95,8 +101,7 @@ pub trait Ground {
         None
     }
 
-    /// Paints the ground over `area` (x/z; y ignored), and the blocks the map's road and the access
-    /// roads are drawn with (`roads`) on it.
+    /// Paints the ground over `area` (x/z; y ignored), and the blocks roads are drawn with (`roads`) on it.
     fn paint(
         &self,
         world: &mut World,

@@ -6,16 +6,20 @@
 //!
 //! - an **area's own** network: its stretch of the map's road, its half of the roads to its
 //!   neighbours, and the access roads off it;
-//! - a **side path's** (an `<area>` inside an area), and a **village's streets** (cells only:
-//!   nobody knows yet which way a street goes).
+//! - a **side path's** (an `<area>` inside an area);
+//! - a **village's**: its street and its lanes.
 //!
-//! A column belongs to one road. Where two meet, paving goes before the strip beside another's
-//! paving (a border stops where a path joins), the map's road before everything else, and the points
-//! of both lines there are marked ([`Cell::clear`]), as they are at whatever stands on a road, at a
-//! bridge and at a tunnel's mouth.
+//! Each is lines (points one after another, with a direction, a distance and a width) and the columns
+//! round them. Lines meet at **junctions**: a column belongs to one road; paving goes before the strip
+//! beside another's paving (a border stops where a path joins), the map's road before everything else,
+//! a street before its lanes; and the points of both lines there are marked ([`Cell::clear`]), as they
+//! are at whatever stands on a road, at a bridge and at a tunnel's mouth.
 //!
-//! [`Columns`] is the map's road and the access roads, column by column, from the ground
-//! ([`Ground::roads`]: the terrain laid them) or, on a ground that lays no roads, worked out flat.
+//! Layout says which columns a side path and a village's roads have. The map's road and the access roads
+//! ([`Columns`]) come from the ground ([`Ground::roads`]: the terrain laid them, levelling the land for
+//! their whole width) or, on a ground that lays no roads, are worked out flat. From there on all roads
+//! are one thing: [`networks`] gives every column to its area, the area's design draws them
+//! (`crate::late`), and the blocks are put on the ground with it ([`Ground::paint`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -24,6 +28,7 @@ use crate::expand::Path;
 use crate::layout::ground::Ground;
 use crate::layout::{Layout, Placed, Thing};
 use crate::structure::Dir;
+use crate::structure::paving::{self, Paving};
 use crate::terrain::grid::Grid;
 use crate::terrain::shape::RoadDist;
 use crate::world::{BlockPos, Frame};
@@ -37,8 +42,10 @@ pub enum RoadKind {
     Access,
     /// A side path.
     Path,
-    /// A village's street.
+    /// A village's street, from its gate to its square.
     Street,
+    /// The way from a village's street or its square to a door.
+    Lane,
 }
 
 impl RoadKind {
@@ -48,6 +55,7 @@ impl RoadKind {
             RoadKind::Access => "access",
             RoadKind::Path => "path",
             RoadKind::Street => "street",
+            RoadKind::Lane => "lane",
         }
     }
 }
@@ -70,9 +78,9 @@ pub struct Cell {
     pub deck: bool,
     /// Inside a mountain.
     pub under: bool,
-    /// How far along the road the nearest thing that interrupts it is.
+    /// How far along the road the nearest thing that interrupts it is. (Beside the paving: on its side.)
     pub clear: i32,
-    /// How far along the road it is itself (0 in a village's streets).
+    /// How far along the road it is itself.
     pub distance: i32,
     /// Its line in the network, and the nearest point of it.
     line: usize,
@@ -149,14 +157,15 @@ fn dir_of((x, z): (f32, f32)) -> Dir {
 /// How far along a line each of its points is, and where they are interrupted.
 struct Along {
     dist: Vec<i32>,
-    clear: Vec<i32>,
+    /// On its left and on its right.
+    clear: [Vec<i32>; 2],
 }
 
 /// Nothing interrupts the road anywhere near.
 const FAR: i32 = 9999;
 
 impl Along {
-    fn new(points: &[(i32, i32)], breaks: &[bool]) -> Along {
+    fn new(points: &[(i32, i32)], breaks: &[Breaks]) -> Along {
         let mut dist = Vec::with_capacity(points.len());
         let mut sum = 0.0f32;
         for (i, p) in points.iter().enumerate() {
@@ -167,23 +176,35 @@ impl Along {
             }
             dist.push(sum.round() as i32);
         }
-        let mut clear = vec![FAR; points.len()];
-        let mut last = None;
-        for i in 0..points.len() {
-            if breaks[i] {
-                last = Some(dist[i]);
+        let clear = [0, 1].map(|side| {
+            let mut clear = vec![FAR; points.len()];
+            let mut last = None;
+            for i in 0..points.len() {
+                if breaks[i][side] {
+                    last = Some(dist[i]);
+                }
+                clear[i] = last.map_or(FAR, |l| dist[i] - l);
             }
-            clear[i] = last.map_or(FAR, |l| dist[i] - l);
-        }
-        last = None;
-        for i in (0..points.len()).rev() {
-            if breaks[i] {
-                last = Some(dist[i]);
+            last = None;
+            for i in (0..points.len()).rev() {
+                if breaks[i][side] {
+                    last = Some(dist[i]);
+                }
+                clear[i] = clear[i].min(last.map_or(FAR, |l| l - dist[i]));
             }
-            clear[i] = clear[i].min(last.map_or(FAR, |l| l - dist[i]));
-        }
+            clear
+        });
         Along { dist, clear }
     }
+}
+
+/// Whether a point of a road is interrupted on its left and on its right.
+type Breaks = [bool; 2];
+
+/// Which side of a line going `(tx, tz)` a column `by` from it is on: 0 left, 1 right, none on the line.
+fn side_of((tx, tz): (f32, f32), by: (i32, i32)) -> Option<usize> {
+    let s = tx * by.1 as f32 - tz * by.0 as f32;
+    (s.abs() > 1e-3).then_some(usize::from(s > 0.0))
 }
 
 /// The roads of one area.
@@ -378,16 +399,17 @@ fn flat(layout: &Layout<'_>) -> Columns {
 /// from the water.
 pub const DECK_SIDE: i32 = 3;
 
-/// How near the paving of another road interrupts one (blocks between them).
+/// How near the paving of another road interrupts one (blocks between them), and a lane's a street.
 const MEET: i32 = 2;
+const LANE_MEETS: i32 = 1;
 
 /// One column of paving, before the networks are put together.
 struct Paved {
     /// Whose road it is.
     area: Path,
     kind: RoadKind,
-    /// Its line and the nearest point of it (streets have no line).
-    line: Option<(usize, usize)>,
+    /// Its line and the nearest point of it.
+    line: (usize, usize),
 }
 
 /// Columns.
@@ -399,14 +421,23 @@ type PavedMap = BTreeMap<(i32, i32), Paved>;
 struct Draft {
     kind: RoadKind,
     points: Vec<(i32, i32)>,
-    breaks: Vec<bool>,
+    breaks: Vec<Breaks>,
 }
 
 impl Draft {
     fn new(kind: RoadKind, points: Vec<(i32, i32)>) -> Draft {
+        let mut breaks = vec![[false; 2]; points.len()];
+        // (A village's street and lanes don't go on at their ends.)
+        if matches!(kind, RoadKind::Street | RoadKind::Lane) {
+            for end in [0, points.len().saturating_sub(1)] {
+                if let Some(b) = breaks.get_mut(end) {
+                    *b = [true; 2];
+                }
+            }
+        }
         Draft {
             kind,
-            breaks: vec![false; points.len()],
+            breaks,
             points,
         }
     }
@@ -419,8 +450,60 @@ impl Draft {
     }
 }
 
+/// The strip of a side path, or of a village's street and lanes, as layout drew it.
+struct Strip {
+    /// Whose it is.
+    owner: Path,
+    /// Its paving that isn't another road's: each column's line and the nearest point of it.
+    paved: BTreeMap<(i32, i32), (usize, usize)>,
+    /// How many columns beside the paving belong to it, by line and point (a side path's line: everywhere).
+    beside: BTreeMap<usize, Vec<i32>>,
+    /// Those that were kept for it (a village's), in the world.
+    bed: Option<Cells>,
+    /// Over water it is a deck.
+    deck: bool,
+}
+
+/// The roads in a paving (not an access road's: the ground lays those): their lines, added to `lines`, and
+/// their strip.
+fn strip(p: &Placed<'_>, pv: &Paving, paved: &PavedMap, lines: &mut Vec<Draft>) -> Strip {
+    let frame = Frame::new(p.min, p.turn, pv.size);
+    let world = |c: &(i32, i32)| frame.column(c.0, c.1);
+    let first = lines.len();
+    let mut out = Strip {
+        owner: p.inst.path.clone(),
+        paved: BTreeMap::new(),
+        beside: BTreeMap::new(),
+        bed: None,
+        deck: pv.deck,
+    };
+    if pv.is_village() {
+        for (i, s) in pv.lines.iter().enumerate() {
+            lines.push(Draft::new(s.kind, s.points.iter().map(world).collect()));
+            let beside = s.width.iter().map(|w| w.beside()).collect();
+            out.beside.insert(first + i, beside);
+        }
+        out.bed = Some(pv.bed.iter().map(world).collect());
+        for (c, (l, k)) in paving::paved(&pv.lines) {
+            out.paved.insert(world(&c), (first + l, k));
+        }
+        out.paved.retain(|c, _| !paved.contains_key(c));
+        return out;
+    }
+    let mut cells: Cells = pv.streets.iter().map(world).collect();
+    cells.retain(|c| !paved.contains_key(c));
+    if let Some(start) = start_of(&cells, paved) {
+        let line = Draft::new(RoadKind::Path, trace(&cells, start));
+        let at = |c: &(i32, i32)| (*c, (first, line.nearest(*c)));
+        out.paved = cells.iter().map(at).collect();
+        out.beside.insert(first, vec![pv.beside; line.points.len()]);
+        lines.push(line);
+    }
+    out
+}
+
 /// Everything laid out, every case of a reactive `{% if %}` included.
-fn every_node<'a, 't>(p: &'a Placed<'t>, out: &mut Vec<&'a Placed<'t>>) {
+pub fn every_node<'a, 't>(p: &'a Placed<'t>, out: &mut Vec<&'a Placed<'t>>) {
     out.push(p);
     for c in p.children.iter().chain(p.cases.iter().flatten()) {
         every_node(c, out);
@@ -474,15 +557,14 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         let p = Paved {
             area: area(c.area),
             kind: lines[c.line].kind,
-            line: Some((c.line, c.point)),
+            line: (c.line, c.point),
         };
         paved.insert((c.x, c.z), p);
     }
-    // Side paths and streets: the cells layout drew that aren't those roads' already.
+    // Side paths and villages' roads: what layout drew that isn't those roads' already.
     let mut nodes = Vec::new();
     every_node(&layout.root, &mut nodes);
-    let mut drawn: Vec<(Path, i32, bool, Cells)> = Vec::new();
-    let mut paths: Vec<(Path, usize)> = Vec::new();
+    let mut strips: Vec<Strip> = Vec::new();
     for p in nodes {
         let Thing::Paving(pv) = &p.thing else {
             continue;
@@ -490,45 +572,38 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         if pv.access.is_some() {
             continue;
         }
-        let frame = Frame::new(p.min, p.turn, pv.size);
-        let cells: Cells = pv
-            .streets
-            .iter()
-            .map(|&(x, z)| frame.column(x, z))
-            .filter(|c| !paved.contains_key(c))
-            .collect();
-        let owner = &p.inst.path;
-        let kind = if pv.line {
-            RoadKind::Path
-        } else {
-            RoadKind::Street
-        };
-        let line = match start_of(&cells, &paved).filter(|_| pv.line) {
-            Some(start) => {
-                lines.push(Draft::new(kind, trace(&cells, start)));
-                paths.push((owner.clone(), lines.len() - 1));
-                Some(lines.len() - 1)
-            }
-            None => None,
-        };
-        for &c in &cells {
+        let s = strip(p, pv, &paved, &mut lines);
+        for (&c, &line) in &s.paved {
             let p = Paved {
-                area: owner.clone(),
-                kind,
-                line: line.map(|l| (l, lines[l].nearest(c))),
+                area: s.owner.clone(),
+                kind: lines[line.0].kind,
+                line,
             };
             paved.insert(c, p);
         }
-        drawn.push((owner.clone(), pv.beside, pv.deck, cells));
+        strips.push(s);
     }
 
     // What interrupts them: each other,
     for (&(x, z), p) in &paved {
-        let Some((l, k)) = p.line else { continue };
-        let other = |q: &Paved| q.line.map(|q| q.0) != Some(l);
-        let near = |dx: i32, dz: i32| paved.get(&(x + dx, z + dz)).is_some_and(other);
-        if (-MEET..=MEET).any(|dz| (-MEET..=MEET).any(|dx| near(dx, dz))) {
-            lines[l].breaks[k] = true;
+        let (l, k) = p.line;
+        let along = tangent(&lines[l].points, k);
+        let (px, pz) = lines[l].points[k];
+        for dz in -MEET..=MEET {
+            for dx in -MEET..=MEET {
+                let Some(q) = paved.get(&(x + dx, z + dz)).filter(|q| q.line.0 != l) else {
+                    continue;
+                };
+                // (A lane to a door only interrupts its own side of a street.)
+                if q.kind != RoadKind::Lane || p.kind == RoadKind::Lane {
+                    lines[l].breaks[k] = [true; 2];
+                } else if dx.abs().max(dz.abs()) <= LANE_MEETS {
+                    match side_of(along, (x + dx - px, z + dz - pz)) {
+                        Some(side) => lines[l].breaks[k][side] = true,
+                        None => lines[l].breaks[k] = [true; 2],
+                    }
+                }
+            }
         }
     }
     // ...what stands on them,
@@ -536,8 +611,8 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         let m = p.max();
         for z in p.min.z..=m.z {
             for x in p.min.x..=m.x {
-                if let Some((l, k)) = paved.get(&(x, z)).and_then(|p| p.line) {
-                    lines[l].breaks[k] = true;
+                if let Some(p) = paved.get(&(x, z)) {
+                    lines[p.line.0].breaks[p.line.1] = [true; 2];
                 }
             }
         }
@@ -545,7 +620,9 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
     // ...bridges and tunnel mouths.
     let mut under: BTreeSet<(usize, usize)> = BTreeSet::new();
     for c in laid.columns.iter().filter(|c| c.out == 0) {
-        lines[c.line].breaks[c.point] |= c.bridge;
+        if c.bridge {
+            lines[c.line].breaks[c.point] = [true; 2];
+        }
         if c.under {
             under.insert((c.line, c.point));
         }
@@ -554,14 +631,16 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
         let last = lines[l].points.len().saturating_sub(1);
         let mouth =
             k > 0 && !under.contains(&(l, k - 1)) || k < last && !under.contains(&(l, k + 1));
-        lines[l].breaks[k] |= mouth;
+        if mouth {
+            lines[l].breaks[k] = [true; 2];
+        }
     }
     let along: Vec<Along> = lines
         .iter()
         .map(|l| Along::new(&l.points, &l.breaks))
         .collect();
 
-    // Each area's lines: its stretch of the map's road, its access roads, or its path.
+    // Each area's lines: its stretch of the map's road, its access roads, or its path, its streets.
     let mut out: BTreeMap<Path, Network> = BTreeMap::new();
     let mut local: BTreeMap<(usize, Path), usize> = BTreeMap::new();
     let mut give = |l: usize, owner: Path, a: usize, b: usize| {
@@ -592,14 +671,14 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
                 if let Some(p) = line
                     .points
                     .iter()
-                    .find_map(|c| paved.get(c).filter(|p| p.line.is_some_and(|q| q.0 == l)))
+                    .find_map(|c| paved.get(c).filter(|p| p.line.0 == l))
                 {
                     give(l, p.area.clone(), 0, n);
                 }
             }
-            RoadKind::Path | RoadKind::Street => {
-                if let Some((owner, _)) = paths.iter().find(|p| p.1 == l) {
-                    give(l, owner.clone(), 0, n);
+            RoadKind::Path | RoadKind::Street | RoadKind::Lane => {
+                if let Some(s) = strips.iter().find(|s| s.beside.contains_key(&l)) {
+                    give(l, s.owner.clone(), 0, n);
                 }
             }
         }
@@ -607,19 +686,24 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
 
     // The cells.
     let mut cells: BTreeMap<Path, Vec<Cell>> = BTreeMap::new();
-    let mut add = |owner: &Path, kind: RoadKind, at: Option<(usize, usize)>, c: Cell| {
-        let mut c = Cell { kind, ..c };
-        if let Some((l, k)) = at {
-            c.dir = dir_of(tangent(&lines[l].points, k));
-            c.clear = along[l].clear[k];
-            c.distance = along[l].dist[k];
-            c.point = k;
-            c.line = local
-                .get(&(l, owner.clone()))
-                .copied()
-                .unwrap_or(usize::MAX);
-        }
-        cells.entry(owner.clone()).or_default().push(c);
+    let mut add = |owner: &Path, (l, k): (usize, usize), c: Cell| {
+        let (points, sides) = (&lines[l].points, &along[l].clear);
+        let way = tangent(points, k);
+        let by = (c.at.x - points[k].0, c.at.z - points[k].1);
+        let clear = match side_of(way, by).filter(|_| c.out > 0) {
+            Some(side) => sides[side][k],
+            None => sides[0][k].min(sides[1][k]),
+        };
+        let line = local.get(&(l, owner.clone())).copied();
+        cells.entry(owner.clone()).or_default().push(Cell {
+            kind: lines[l].kind,
+            dir: dir_of(way),
+            clear,
+            distance: along[l].dist[k],
+            point: k,
+            line: line.unwrap_or(usize::MAX),
+            ..c
+        });
     };
     let plain = |at: BlockPos, out: i32| Cell {
         at,
@@ -652,40 +736,38 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
             under: c.under,
             ..plain(BlockPos::new(c.x, y, c.z), c.out)
         };
-        let at = Some((c.line, c.point));
-        add(&area(c.area), lines[c.line].kind, at, cell);
+        add(&area(c.area), (c.line, c.point), cell);
     }
-    for (owner, beside, deck, own) in &drawn {
-        // Rings round the paving: each column belongs to the paved one it was reached from.
-        let mut ring: Vec<((i32, i32), (i32, i32))> = own.iter().map(|&c| (c, c)).collect();
-        let on_deck = |c: (i32, i32)| *deck && ground.deck(c.0, c.1);
-        let least = if *deck { DECK_SIDE } else { 0 };
-        for out in 0..=(*beside).max(least) {
-            for &((x, z), from) in &ring {
-                let p = &paved[&from];
-                // (Beside a deck: at its level.)
-                let up = on_deck(from).then(|| ground.stand_y(from.0, from.1));
-                let here = ground.stand_y(x, z);
-                let cell = Cell {
-                    deck: up.is_some_and(|y| out == 0 || here < y),
-                    ..plain(BlockPos::new(x, up.unwrap_or(here).max(here), z), out)
-                };
-                if cell.deck || out <= *beside {
-                    add(owner, p.kind, p.line, cell);
-                }
+    for s in &strips {
+        let on_deck = |c: (i32, i32)| s.deck && ground.deck(c.0, c.1);
+        let least = if s.deck { DECK_SIDE } else { 0 };
+        let beside = |c: (i32, i32)| {
+            let (l, k) = s.paved[&c];
+            s.beside[&l][k]
+        };
+        let free = |from, q: (i32, i32)| {
+            let dry = ground.water_y(q.0, q.1).is_none() && !ground.deck(q.0, q.1);
+            let dry = dry || on_deck(from) && !ground.deck(q.0, q.1);
+            let kept = s.bed.as_ref().is_none_or(|b| b.contains(&q));
+            kept && !paved.contains_key(&q) && dry && taken.insert(q)
+        };
+        let strip = paving::rings(s.paved.keys().copied(), |c| beside(c).max(least), free);
+        for ((x, z), from, out) in strip {
+            // (Beside a deck: at its level.)
+            let up = on_deck(from).then(|| ground.stand_y(from.0, from.1));
+            let half = ground.half_step(x, z);
+            let here = match half {
+                true => ground.surface_y(x, z) + 1,
+                false => ground.stand_y(x, z),
+            };
+            let cell = Cell {
+                half,
+                deck: up.is_some_and(|y| out == 0 || here < y),
+                ..plain(BlockPos::new(x, up.unwrap_or(here).max(here), z), out)
+            };
+            if cell.deck || out <= beside(from) {
+                add(&s.owner, s.paved[&from], cell);
             }
-            let mut next = Vec::new();
-            for &((x, z), from) in &ring {
-                for (dx, dz) in AROUND {
-                    let q = (x + dx, z + dz);
-                    let dry = ground.water_y(q.0, q.1).is_none() && !ground.deck(q.0, q.1);
-                    let dry = dry || on_deck(from) && !ground.deck(q.0, q.1);
-                    if !paved.contains_key(&q) && dry && taken.insert(q) {
-                        next.push((q, from));
-                    }
-                }
-            }
-            ring = next;
         }
     }
     for (owner, mut cells) in cells {
@@ -699,18 +781,6 @@ pub fn networks(layout: &Layout<'_>, ground: &dyn Ground) -> BTreeMap<Path, Rc<N
     }
     out.into_iter().map(|(p, n)| (p, Rc::new(n))).collect()
 }
-
-/// The columns round one.
-const AROUND: [(i32, i32); 8] = [
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-    (-1, 0),
-    (1, 0),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-];
 
 #[cfg(test)]
 mod tests;

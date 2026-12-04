@@ -273,12 +273,21 @@ pub fn realize_with(
         attach_looks: BTreeMap::new(),
     };
     let (lo, hi) = layout.ground;
-    // The map's road, with the access roads, is drawn with the ground.
-    let roads: Vec<(BlockPos, BlockState)> = layout
-        .route_roads()
-        .into_iter()
-        .filter_map(|p| builds.roads.get(p?))
-        .flatten()
+    // The reactive units, by the path of their node. Their outlines, paths and streets are drawn with
+    // their other blocks, so the unit's recording sees them.
+    let units = unit_paths(switches);
+    let in_unit = |path: &Path| {
+        units.iter().any(|(u, k)| match k {
+            Unit::Switch(_) => path.0.starts_with(&u.0),
+            Unit::Build(_) => path == u,
+        })
+    };
+    // Every other road is drawn with the ground.
+    let roads: Vec<(BlockPos, BlockState)> = builds
+        .roads
+        .iter()
+        .filter(|(of, _)| !in_unit(of))
+        .flat_map(|(_, blocks)| blocks)
         .cloned()
         .collect();
     if let Err(e) = ground.paint(&mut r.world, BlockBox::new(lo, hi), &roads) {
@@ -301,17 +310,8 @@ pub fn realize_with(
             r.biome(p);
         }
     }
-    // The reactive units, by the path of their node. Their outlines and paving are drawn with
-    // their other blocks, so the unit's recording sees them.
-    let units = unit_paths(switches);
-    let in_unit = |p: &Placed<'_>| {
-        units.iter().any(|(u, k)| match k {
-            Unit::Switch(_) => p.path.0.starts_with(&u.0),
-            Unit::Build(_) => p.path == *u,
-        })
-    };
     for p in &nodes {
-        if !in_unit(p) {
+        if !in_unit(&p.path) {
             r.ground_work(p);
         }
     }
@@ -489,12 +489,17 @@ impl Realizer<'_> {
         }
     }
 
-    /// What is drawn on the ground before the leaves: placeholder outlines and paving.
+    /// What is drawn on the ground before the leaves: placeholder outlines, a village's enclosure, and the
+    /// roads in a reactive unit.
     fn ground_work(&mut self, p: &Placed<'_>) {
         match &p.thing {
             Thing::Reserved { name } => self.outline(p, name),
-            Thing::Paving(pv) if pv.access.is_some() => {}
-            Thing::Paving(pv) => self.paving(p, pv),
+            Thing::Paving(pv) => {
+                if self.rec.is_some() && pv.access.is_none() {
+                    self.roads(p);
+                }
+                self.enclosure(p, pv);
+            }
             _ => {}
         }
     }
@@ -1277,9 +1282,16 @@ impl Realizer<'_> {
         }
     }
 
-    /// A side path, or a cluster's streets and its enclosure, on the ground: the streets as their
-    /// road's build drew them.
-    fn paving(&mut self, p: &Placed<'_>, pv: &crate::structure::paving::Paving) {
+    /// The roads of an element in a reactive unit, as their design's build drew them.
+    fn roads(&mut self, p: &Placed<'_>) {
+        let builds = self.builds;
+        for (pos, state) in builds.roads.get(&p.inst.path).into_iter().flatten() {
+            self.set(p.inst, *pos, state);
+        }
+    }
+
+    /// What rings a village, on the ground as it is.
+    fn enclosure(&mut self, p: &Placed<'_>, pv: &crate::structure::paving::Paving) {
         let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
         let frame = Self::local_frame(p, pv.size, p.min.y + 1);
         let key = self.rng.fork_path(p.path.segments());
@@ -1287,10 +1299,6 @@ impl Realizer<'_> {
             let g = self.local_ground(frame);
             crate::structure::paving::draw_ring(pv, &style, &g, &key)
         };
-        let builds = self.builds;
-        for (pos, state) in builds.roads.get(&p.inst.path).into_iter().flatten() {
-            self.set(p.inst, *pos, state);
-        }
         self.draw_local(p, &frame, &blocks);
     }
 

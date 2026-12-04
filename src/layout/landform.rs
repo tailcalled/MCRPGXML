@@ -127,9 +127,12 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
     let (w, d) = (tw + 2 * skirt, td + 2 * skirt);
     // The access road: from a cluster's entrance on the top down the front skirt.
     let road = m.road_width(inst);
-    let access = entrance(&kids).map(|gate| {
+    let gate = kids.iter().find_map(|k| entrance(&k.item, (k.dx, k.dz)));
+    let access = gate.map(|e| {
         let mut rng = m.rng.fork_path(inst.path.segments()).fork("access");
-        access_road(&mut rng, gate, w, nominal_rise(m, inst, form), road.bed)
+        // (Its end reaches the village's street, which goes on from there.)
+        let at = (e.at.0, e.at.1 - road.paved);
+        access_road(&mut rng, at, w, nominal_rise(m, inst, form), road.bed)
     });
     // The flank: what stands there on purpose, round the top, clear of the access road.
     let mut occ = Occupancy::new(w, d);
@@ -197,33 +200,40 @@ pub(super) fn items<'t>(m: &mut Measurer<'_>, inst: &'t Instance, form: Form) ->
     vec![item]
 }
 
-/// Where a cluster among `kids` (on a landform's top) is entered: the middle of its streets'
-/// front row (the entrance street runs out to the cluster's front edge, toward the road).
-fn entrance(kids: &[Kid<'_>]) -> Option<(i32, i32)> {
-    fn walk(item: &Item<'_>, o: (i32, i32), out: &mut Option<(i32, i32)>) {
+/// Where a village is entered.
+pub(super) struct Entrance<'t> {
+    /// Where its street starts, at its front edge.
+    pub at: (i32, i32),
+    /// The way out of it.
+    pub out: (i32, i32),
+    /// The cluster.
+    pub inst: &'t Instance,
+}
+
+/// Where the first cluster in an item at `o` is entered.
+pub(super) fn entrance<'t>(item: &Item<'t>, o: (i32, i32)) -> Option<Entrance<'t>> {
+    fn walk<'t>(item: &Item<'t>, o: (i32, i32), out: &mut Option<Entrance<'t>>) {
         if out.is_some() {
             return;
         }
-        // (A cluster's streets: the only paving on a landform's top.)
         if let Thing::Paving(pv) = &item.thing
-            && pv.access.is_none()
+            && let Some(street) = pv.lines.first()
         {
             let frame = crate::world::Frame::new(
                 crate::world::BlockPos::new(o.0, 0, o.1),
                 item.turn,
                 pv.size,
             );
-            let cells: Vec<(i32, i32)> = pv
-                .streets
-                .iter()
-                .map(|&(x, z)| frame.column(x, z))
-                .collect();
-            let Some(front) = cells.iter().map(|c| c.1).min() else {
+            let Some(&(x, z)) = street.points.first() else {
                 return;
             };
-            let mut xs: Vec<i32> = cells.iter().filter(|c| c.1 == front).map(|c| c.0).collect();
-            xs.sort_unstable();
-            *out = Some((xs[xs.len() / 2], front));
+            let at = frame.column(x, z);
+            let ahead = frame.column(x, z - 1);
+            *out = Some(Entrance {
+                at,
+                out: (ahead.0 - at.0, ahead.1 - at.1),
+                inst: item.inst,
+            });
             return;
         }
         // (A reactive `{% if %}`'s hidden cases too: the terrain is laid once, so a village
@@ -233,9 +243,7 @@ fn entrance(kids: &[Kid<'_>]) -> Option<(i32, i32)> {
         }
     }
     let mut out = None;
-    for k in kids {
-        walk(&k.item, (k.dx, k.dz), &mut out);
-    }
+    walk(item, o, &mut out);
     out
 }
 

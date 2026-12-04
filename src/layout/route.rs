@@ -795,7 +795,13 @@ fn leg<'t>(
             occ.mark(x as i32, z - road.bed, 1, 2 * road.bed + 1);
         }
         for (i, (_, item)) in along.iter().enumerate() {
-            occ.mark(geo.xs[i], geo.zs[i], item.size.w, item.size.d);
+            let (x, z, w, d) = (geo.xs[i], geo.zs[i], item.size.w, item.size.d);
+            occ.mark(x, z, w, d);
+            // A village's way to the road is kept free.
+            if let Some(e) = super::landform::entrance(item, (x, z)) {
+                let rz = geo.road[e.at.0.clamp(0, len - 1) as usize];
+                occ.mark(x, z.min(rz), w, (z + d - rz).max(rz - z));
+            }
         }
         spots.clear();
         for (at, item) in &free_items {
@@ -900,7 +906,7 @@ fn leg<'t>(
         });
     }
     join_side_paths(m, &mut kids, &road_at, road.paved, (len, width));
-    join_access_roads(m, &mut kids, &road_at, (len, width));
+    join_access_roads(m, &mut kids, &road_at, road.paved, (len, width));
     marks::place(
         m,
         inst,
@@ -1232,11 +1238,13 @@ const LAST_BEND: usize = 12;
 /// its front skirt: `landform::items`) to its road: each is taken out of its landform, carried
 /// on from its lower end to the road, curving back along it (in front of its landform, where
 /// nothing else stands), and laid in the area as one
-/// [`Paving`](crate::structure::paving::Paving) marked `access` (the terrain lays it as a road).
+/// [`Paving`](crate::structure::paving::Paving) marked `access` (the terrain lays it as a road). A village
+/// that stands right beside the road is joined to it the same way, from its gate on.
 fn join_access_roads<'t>(
     m: &Measurer<'_>,
     kids: &mut Vec<Kid<'t>>,
     road_at: &dyn Fn(i32) -> i32,
+    paved: i32,
     (len, width): (i32, i32),
 ) {
     /// Takes the access pavings out of `item` (at `o` in the area's frame): their cells in
@@ -1289,6 +1297,19 @@ fn join_access_roads<'t>(
         let mut taken = Vec::new();
         take(&mut k.item, (k.dx, k.dz), &mut taken, 0);
         let front = (k.dx + 2, k.dx + k.item.size.w - 3);
+        if taken.is_empty()
+            && !m.underground
+            && let Some(e) = super::landform::entrance(&k.item, (k.dx, k.dz))
+            && e.out.0 == 0
+            && (road_at(e.at.0) - e.at.1) * e.out.1 > 0
+        {
+            // (From where its street ends, a few blocks straight on.)
+            let road = m.road_width(e.inst);
+            let room = (road_at(e.at.0) - e.at.1).abs() - paved;
+            let cells = (road.paved..=(road.paved + 3).min(room).max(road.paved))
+                .map(|j| (e.at.0, e.at.1 + e.out.1 * j));
+            taken.push(((cells.collect(), road), e.inst));
+        }
         found.extend(taken.into_iter().map(|(a, i)| (a, i, front)));
     }
     for ((mut cells, road), inst, front) in found {

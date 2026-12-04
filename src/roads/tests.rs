@@ -85,7 +85,9 @@ fn on_terrain<R>(
     let initial = Initial::new(&root);
     let builds = crate::build::run(&c, &mut exp.builder, &root, &initial);
     let flat = crate::layout::ground::FlatGround;
-    let mut l = crate::layout::layout(&root, &builds, &initial, &flat, seed).expect("a map");
+    let mut attach = crate::build::attachment_builder(&c, exp.builder, &initial);
+    let mut l = crate::layout::layout_with(&root, &builds, &initial, &flat, seed, &mut attach)
+        .expect("a map");
     assert_eq!(l.errors(), 0, "{:?}", l.diagnostics);
     let mut t = crate::terrain::build(&l, &builds, &initial, seed).expect("terrain");
     t.settle(&mut l);
@@ -364,6 +366,149 @@ fn a_road_with_things_along_it_is_still_drawn() {
     );
 }
 
+/// A village on a hill and one beside the road, `road` on the area round them.
+fn villages(road: &str) -> String {
+    let homes = r#"<square size={11x11}/><gate at="road_exit"/>
+        {% for i in 0..6 %}<cottage size={7x7}/>{% endfor %}"#;
+    format!(
+        r#"import "std/places.rml"; import "std/buildings.rml"; import "std/landforms.rml";
+        component m() {{ <map title="T"><area biome="plains" palette.path="gold_block" {road}>
+            <village side="left">{homes}</village>
+            <hill rise={{6}} side="right"><village walls="fence">{homes}</village></hill>
+            <area side="left" length={{18}}><chest/></area>
+        </area></map> }}"#
+    )
+}
+
+/// Every kind of road is there with things along it: the map's road, the ways up to villages and to their
+/// gates, side paths, streets and lanes are all drawn by one design, from one list of columns.
+#[test]
+fn every_kind_of_road_is_drawn_with_things_along_it() {
+    let along = r#"road={<road width={3} border="bricks" lane_border="iron_block">
+        <along every={9}><post/></along><along every={5} lanes side="left"><lamp/></along></road>}"#;
+    for (road, things) in [("", false), (along, true)] {
+        let src = villages(road);
+        let m = built(&src, 6);
+        assert_eq!(!placed(&m, "post").is_empty(), things);
+        assert_eq!(!placed(&m, "lamp").is_empty(), things);
+        on_terrain(&src, 6, |nets, _| {
+            let mut paving: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut border: BTreeMap<&str, usize> = BTreeMap::new();
+            for c in nets.values().flat_map(|n| &n.cells) {
+                let b = block(&m, c.at.offset(0, -1, 0));
+                let on = block(&m, c.at);
+                if c.out == 0 {
+                    assert!(
+                        b == "gold_block" || b == "gravel",
+                        "{:?}: {b} at {}",
+                        c.kind,
+                        c.at
+                    );
+                    if c.half {
+                        assert!(on.ends_with("slab"), "{:?}: {on} at {}", c.kind, c.at);
+                    }
+                    *paving.entry(c.kind.name()).or_default() += 1;
+                } else if c.out == 1 {
+                    let want = if c.kind == RoadKind::Lane {
+                        "iron_block"
+                    } else {
+                        "bricks"
+                    };
+                    assert_eq!(b, want, "{:?} at {}", c.kind, c.at);
+                    *border.entry(c.kind.name()).or_default() += 1;
+                }
+            }
+            let kinds = ["access", "lane", "path", "road", "street"];
+            assert_eq!(paving.keys().copied().collect::<Vec<_>>(), kinds);
+            assert!(paving.values().all(|n| *n > 20), "{paving:?}");
+            assert_eq!(border.len(), if things { 5 } else { 0 }, "{border:?}");
+        });
+    }
+}
+
+/// Lamps along a village's street: at even distances along it, on both sides, but not where a path to
+/// a door sets out on that side, at its ends or at the gate; and none along the lanes.
+#[test]
+fn street_lamps_stand_evenly_and_out_of_the_way() {
+    let mut all = 0;
+    for seed in 0..4 {
+        let src = villages("road.thing={<post/>} road.every={8} road.border=\"bricks\"");
+        let m = built(&src, seed);
+        let posts = placed(&m, "post");
+        on_terrain(&src, seed, |nets, _| {
+            let mut streets = 0;
+            for n in nets.values() {
+                let lane_cells: Vec<BlockPos> = n
+                    .cells
+                    .iter()
+                    .filter(|c| c.kind == RoadKind::Lane && c.out == 0)
+                    .map(|c| c.at)
+                    .collect();
+                let stands = |c: &Cell| posts.iter().any(|q| (q.x, q.z) == (c.at.x, c.at.z));
+                for (l, line) in n.lines.iter().enumerate() {
+                    if line.kind == RoadKind::Lane {
+                        let mine = n.cells.iter().filter(|c| c.line == l);
+                        assert!(mine.clone().all(|c| c.out == 0), "lanes have no border");
+                        assert!(!mine.clone().any(stands), "a lamp on a lane");
+                        continue;
+                    }
+                    if line.kind != RoadKind::Street {
+                        continue;
+                    }
+                    streets += 1;
+                    assert_eq!(line.start(), 0);
+                    for d in line.start()..line.end() {
+                        for side in [-1, 1] {
+                            let Some(i) = n.at(l, d, side, 2) else {
+                                continue;
+                            };
+                            let c = &n.cells[i];
+                            if d % 8 == 4 {
+                                assert_eq!(stands(c), c.clear >= 2, "seed {seed}: at {d}, {c:?}");
+                            }
+                            if stands(c) {
+                                all += 1;
+                                let gap = lane_cells
+                                    .iter()
+                                    .map(|q| (q.x - c.at.x).abs().max((q.z - c.at.z).abs()))
+                                    .min();
+                                assert!(gap >= Some(2), "seed {seed}: in the way at {}", c.at);
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(streets, 2);
+        });
+    }
+    assert!(all >= 20, "{all} lamps in 8 villages");
+}
+
+/// A path to a door interrupts only its own side of the street; a side path both sides of the road.
+#[test]
+fn a_lane_interrupts_its_own_side() {
+    let src = villages("road.border=\"bricks\"");
+    let mut one_sided = 0;
+    on_terrain(&src, 2, |nets, _| {
+        for n in nets.values() {
+            for (l, line) in n.lines.iter().enumerate() {
+                for d in line.start()..line.end() {
+                    let clear = |side| n.at(l, d, side, 1).map(|i| n.cells[i].clear);
+                    let (Some(a), Some(b)) = (clear(-1), clear(1)) else {
+                        continue;
+                    };
+                    match line.kind {
+                        RoadKind::Street => one_sided += usize::from(a != b),
+                        RoadKind::Road => assert_eq!(a, b, "at {d}"),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    });
+    assert!(one_sided > 5, "{one_sided}");
+}
+
 /// `side`, `first` and several children: they take turns.
 #[test]
 fn things_take_turns() {
@@ -463,6 +608,11 @@ fn errors_say_where_and_what() {
         assert!(m.contains(message), "{m}");
         assert_eq!(t, at, "{m}");
     };
+    one(
+        &map("<area road.lanes={2}/>"),
+        "a lane can't be 2 blocks wide: `road.lanes` is 1, 3, 5 or 7",
+        "2",
+    );
     // `rmlc check` sees a plain number; what is worked out waits for `rmlc build`.
     one(
         &map("<area road.width={4}/>"),

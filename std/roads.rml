@@ -12,19 +12,21 @@
 // left and right in turn (`side`). Several children take turns (`<lamppost/><bench/>`). `offset`
 // blocks from the road's edge; `room` is how many blocks deep it is (what the road keeps level and
 // clear for it). Where the road meets another, at a gate, a bridge or a tunnel's mouth it keeps
-// `clear` blocks away, and inside a mountain there is none; `blocked` says what happens where
-// something else stands. The distance counts on from area to area: `first` is where in it the first
+// `clear` blocks away (in a village half as many, also from where the paths to the doors set out), and
+// inside a mountain there is none; `blocked` says what happens where something else stands. With
+// `lanes` it stands along a village's lanes, which have nothing along them otherwise. The distance counts on from area to area: `first` is where in it the first
 // one stands (halfway, if left out), so two kinds can share a road.
 component along(every: int, side: RoadSide = "both", offset: int = 0, room: int = 1,
-                clear: int = 4, first: int = every / 2, blocked: Blocked = "drop",
+                clear: int = 4, first: int = every / 2, blocked: Blocked = "drop", lanes: bool = false,
                 children: [Prop | Entity | Building]) {
-    <record><verge width={offset + room}/></record>
+    <record><verge width={offset + room} lanes={lanes}/></record>
 
     pub let things: [Prop | Entity | Building] = children;
     pub let step: int = checked();
     pub let phase: int = first;
     pub let on_left: bool = side != RoadSide.right;
     pub let on_right: bool = side != RoadSide.left;
+    pub let on_lanes: bool = lanes;
     pub let in_turn: bool = side == RoadSide.alternate;
     // The column its middle stands in, counted from the road's edge.
     pub let column: int = offset + 1 + room / 2;
@@ -44,29 +46,35 @@ component along(every: int, side: RoadSide = "both", offset: int = 0, room: int 
 // `path_mix` on side paths and village streets), a `border` along both edges, slabs (`step`) where
 // it climbs, bridges of `planks` with a `rail` over rivers; and what its `<along>`s put beside it.
 //
+// A village's lanes are `lanes` blocks wide (left out: about half as wide as its street) and plain
+// paths, unless `lane_border` gives them an edge and an `<along lanes>` something to stand there.
+//
 // With `deck` it crosses any other water on a deck, a block above it: `planks`, `patch_share` of them
 // other boards (`patches`), on `pile`s down to the bed, with steps up out of the water on both
 // sides every `steps` blocks or so (0: none). `worn` of 0 to 1: boards that have sunk half a block,
 // or broken off and lie in the water (one can always step over or through). On land it is a road
 // like any other.
 component road(width: int = road.width, winding: real = 1.0,
+               lanes: int = road.lanes ?? (if width > 3 { 3 } else { 1 }),
                surface: Block = palette.path, step: Block = slab(surface),
                mix: [Block] = [], path_mix: [Block] = mix, mix_share: real = 0.18,
-               border: Block? = none,
+               border: Block? = none, lane_border: Block? = none,
                planks: Block = palette.floor, rail: Block = palette.post,
                deck: bool = false, pile: Block = palette.frame, steps: int = 11,
                patches: [Block] = [], patch_share: real = 0.2, worn: real = 0.0,
                children: [along] = []) {
     <road_bed ref="bed" road.width={width} width={if border == none { width } else { width + 2 }}
+              road.lanes={lanes} lane_width={if lane_border == none { lanes } else { lanes + 2 }}
               winding={winding} deck={deck}>{children}</road_bed>
 
     fn build(box: Box, roads: Roads) {
-        let edge = border;
         let row = -1;
         let board = planks;
         let sunk = false;
         for c in roads.cells {
             let here = box.at(c);
+            let edge = if c.kind == RoadKind.lane { lane_border } else { border };
+            let trodden = c.kind == RoadKind.path || c.kind == RoadKind.street || c.kind == RoadKind.lane;
             if c.bridge {
                 here.set(0, -1, 0, planks);
                 if c.out == 1 {
@@ -75,7 +83,7 @@ component road(width: int = road.width, winding: real = 1.0,
             } else if c.out == 0 && !c.deck {
                 // The paving, mixed.
                 let block = surface;
-                let others = if c.kind == RoadKind.path || c.kind == RoadKind.street { path_mix } else { mix };
+                let others = if trodden { path_mix } else { mix };
                 if others.len() > 0 && chance(mix_share) {
                     let n = 0~(others.len() - 1);
                     for o in others {
@@ -112,7 +120,7 @@ component road(width: int = road.width, winding: real = 1.0,
                 }
             }
         }
-        let border_width = if edge == none { 0 } else { 1 };
+        let border_width = if border == none { 0 } else { 1 };
         // What a deck stands on, and the steps up to it: all a few blocks apart, and from what stands
         // along it, so that nobody who falls in ends up between two posts.
         for s in roads.stretches {
@@ -175,8 +183,11 @@ component road(width: int = road.width, winding: real = 1.0,
         for a in bed.children {
             // The first spot at or after the start of each stretch.
             for s in roads.stretches {
+                let lane = s.kind == RoadKind.lane;
+                let inner = if lane { if lane_border == none { 0 } else { 1 } } else { border_width };
+                let keep = if lane || s.kind == RoadKind.street { (a.keep + 1) / 2 } else { a.keep };
                 let d = s.start + (a.phase - s.start % a.step + a.step) % a.step;
-                while d < s.end {
+                while d < s.end && lane == a.on_lanes {
                     let turn = d / a.step;
                     // Whose turn it is.
                     let many = 0;
@@ -186,14 +197,14 @@ component road(width: int = road.width, winding: real = 1.0,
                     let i = 0;
                     for t in a.things {
                         if i == turn % many {
-                            let l = s.at(d, side: "left", out: border_width + a.column);
+                            let l = s.at(d, side: "left", out: inner + a.column);
                             if l != none && a.on_left && (!a.in_turn || turn % 2 == 0)
-                                && !l.under && l.clear >= a.keep {
+                                && !l.under && l.clear >= keep {
                                 place(t, at: l, facing: "east", blocked: a.taken);
                             }
-                            let r = s.at(d, side: "right", out: border_width + a.column);
+                            let r = s.at(d, side: "right", out: inner + a.column);
                             if r != none && a.on_right && (!a.in_turn || turn % 2 == 1)
-                                && !r.under && r.clear >= a.keep {
+                                && !r.under && r.clear >= keep {
                                 place(t, at: r, facing: "west", blocked: a.taken);
                             }
                         }

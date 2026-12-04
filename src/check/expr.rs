@@ -332,14 +332,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A `road.width` written as a number no road can have. (One worked out when the map is expanded
+    /// A `road.width` or `road.lanes` written as a number no road can have. (One worked out when the map is expanded
     /// is layout's to check.)
     pub(super) fn check_road_width(&mut self, property: &str, e: &Expr) {
-        if property == crate::layout::ROAD_WIDTH
+        if (property == crate::layout::ROAD_WIDTH || property == crate::layout::ROAD_LANES)
             && let ExprKind::Int(n) = &e.kind
             && !crate::layout::ROAD_WIDTHS.contains(&(*n as i32))
         {
-            self.error(crate::layout::road_width_error(*n, e.span));
+            self.error(crate::layout::road_width_error(property, *n, e.span));
         }
     }
 

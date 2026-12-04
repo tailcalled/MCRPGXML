@@ -46,7 +46,9 @@ mod unread;
 mod width;
 
 pub use width::{AccessRoad, ROAD_HALF, Reach, RoadWidth, WIDTHS as ROAD_WIDTHS};
-pub(crate) use width::{PROPERTY as ROAD_WIDTH, width_error as road_width_error};
+pub(crate) use width::{
+    LANES as ROAD_LANES, PROPERTY as ROAD_WIDTH, width_error as road_width_error,
+};
 
 #[cfg(test)]
 mod route_tests;

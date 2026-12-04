@@ -325,6 +325,10 @@ pub struct Shaped {
     /// The map's road and the access roads, column by column, for what draws them
     /// ([`crate::roads`]).
     pub roads: crate::roads::Columns,
+    /// The villages' streets and lanes: their centre lines with their surface in half blocks; and the columns
+    /// of their strips that are half a block higher than their ground ([`super::streets`]).
+    pub streets: Vec<Vec<(i32, i32, i32)>>,
+    pub half_steps: std::collections::BTreeSet<(i32, i32)>,
     /// The decks the road's build draws: its own bridges. (The terrain draws a sea stack's.)
     pub own_bridge: Grid<bool>,
     /// The columns of roads that are decks (`<road_bed deck>`), side paths' too: their build draws them.
@@ -1226,7 +1230,7 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         seed,
     );
     // Paths (streets, side paths) are kept clear like the sites: plants and trees keep off.
-    for &(x, z) in &sk.paths {
+    for &(x, z) in sk.paths.iter().chain(&sk.verges) {
         if let Some(i) = occupied.idx(x, z) {
             occupied.v[i] = true;
         }
@@ -1488,6 +1492,8 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
 
     let mut shaped = Shaped {
         roads: Default::default(),
+        streets: Vec::new(),
+        half_steps: Default::default(),
         own_bridge,
         on_posts,
         surface: hi,
@@ -1948,7 +1954,7 @@ pub fn edge_of(w: &[f32; 3]) -> Edge {
 }
 
 /// A moving average of radius `r` (the window shrinks at the ends).
-fn smooth_line(v: &[f32], r: usize) -> Vec<f32> {
+pub(super) fn smooth_line(v: &[f32], r: usize) -> Vec<f32> {
     let n = v.len();
     (0..n)
         .map(|i| {
