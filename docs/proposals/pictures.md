@@ -49,15 +49,19 @@ warning and summons an **invisible** display, so a test that counts entities doe
 - Walking characters (small teleports every tick) animate properly; steps want a jump, corners a gradual turn. So
   `walk_to` along a route planned at compile time is feasible.
 
-## Platforms that carry players (user, 2026-12-04; stations 6 to 8)
+## Platforms that carry players (user's tests, 2026-12-04; results in `experiments/client/README.md`)
 
-The lifts tried so far were all rejected. Pushing players along on an invisible ghast (7A, 8E, 8F) was **acceptable**: the view
-bobs as if one were walking, and the user wonders how robust it is, which nobody has tested. Seats are very smooth and fit cinematics.
+Two rounds of experiments. **Carry players, don't push them.** Everything that moves a player who stands freely has a flaw that can't be
+relied away: rising floors are floaty, choppy or let one through, and a fence that moves along can be walked through, because
+the game doesn't check moving solid things against players.
 
-**Solid pictures are still open, and probably worth having** (user), at least if singleplayer's "experimental settings" warning can be
-avoided. It comes from the home-made enchantment that does the pushing: any datapack with registry content causes it.
-A second round (stations 9 and 10) is built and **waits for the user**: there are two pushes without one, and a platform whose
-passengers ride but can walk about. How they work, what fails, and how well they hold: `docs/research/rpg-runtime.md` section 6.
+**What works is 9E: riding and walking.** The player rides an invisible seat, the server reads their movement keys and moves the seat about
+the deck. Very smooth, nobody falls off, and it climbs, turns and has walls, since the map decides where one may walk. It needs no
+registry content, so singleplayer doesn't warn. Its price: the keys take a round trip to the server (fine on a local network; sluggish over the
+internet), others see one sitting, and a jump must be imitated if it is wanted at all.
+
+So: first pictures nobody stands on (islands, gates, drawbridges); then pictures one can ride and walk about on, for ferries, lifts and
+decks, by this one technique. Background: `docs/research/rpg-runtime.md` section 6.
 
 ## Open
 

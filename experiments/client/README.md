@@ -212,6 +212,18 @@ would be something else: the world is made by 26.3 itself.)
 
 **Result:**
 
+## Results of the second round (user, 2026-12-04)
+
+| | Result |
+|---|---|
+| 9A shoved along, straight | works. The camel was visible, see-through: it is in the passenger's team, and teams show their invisible members (now switched off with `seeFriendlyInvisibles false`; not looked at again). Worries: multiplayer, and the speed |
+| 9B with a fence | one can walk right through the fence |
+| 9C corner, down, up | slightly choppy downhill; uphill one can hardly move except along with the platform (floaty, slow) |
+| 9D blasts | one slides a bit, and it is a bit choppy |
+| 9E ride and walk | **works fine, very smooth** (on the same computer as the server). No jumping, which may be fine. The game's message about dismounting shows in the action bar |
+| 10A, 10B teleported up with the ghast | one gets kind of stuck, choppy and stuttery, but doesn't fall through |
+| 10C reversed gravity | floaty, and one fell through the floor at the end |
+
 # The first round of platforms (stations 6 to 8; removed)
 
 The techniques, and what was learnt from them: `docs/research/rpg-runtime.md`, section 6. The stations are

@@ -1209,7 +1209,7 @@ def shoves(ride):
     boarding(ride, FLOOR_UP, "function xp:ride/steer", *places, "function xp:ride/set_attributes", begin=slots)
     for s in range(1, SLOTS + 1):
         # The rule is called "pushOtherTeams", but what it means is: members push only members.
-        fn("setup/teams", f"team add xp_{ride}_{s}", f"team modify xp_{ride}_{s} collisionRule pushOtherTeams", f"team modify xp_{ride}_{s} friendlyFire false")
+        fn("setup/teams", f"team add xp_{ride}_{s}", f"team modify xp_{ride}_{s} collisionRule pushOtherTeams", f"team modify xp_{ride}_{s} friendlyFire false", f"team modify xp_{ride}_{s} seeFriendlyInvisibles false")
         camel = mob("camel", [f"xp{ride}_solid", f"xp{ride}_camel", f"xp{ride}_camel{s}"], CAMEL)
         fn(
             f"s{ride}/begin_{s}",
