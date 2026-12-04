@@ -173,6 +173,50 @@ fn quest_steps_are_done_in_order_and_watched_only_while_active() {
 }
 
 #[test]
+fn a_quest_given_up_can_be_started_again() {
+    let c = build(&map(
+        "state a: int = 0;
+    state left: int = 0;
+    fn go() { #q.abandon(); }
+    pub fn begin() { #q.start(); }
+    pub fn act() { a = 1; }
+    pub fn next() { #q.advance(); }
+    fn given_up() { left += 1; a = 0; }",
+        "<quest id=\"q\" title=\"Q\" on:abandoned={given_up}>
+            <step ref=\"one\" done={a >= 1}>\"Do A.\"</step>
+            <step ref=\"two\">\"Two.\"</step>
+        </quest>",
+    ));
+    let mut s = loaded(&c);
+    // Not running: nothing to give up.
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(st(&s, "left"), Some(0));
+    for round in 1..=2 {
+        s.call("m:m/begin", Some(0));
+        assert_eq!(progress(&c, &s, Some(0), "active"), Some(1));
+        s.call("m:m/act", Some(0));
+        assert_eq!(progress(&c, &s, Some(0), "completed"), Some(1));
+        assert_eq!(progress(&c, &s, Some(1), "active"), Some(1));
+        fire(&c, &mut s, "use", 0);
+        assert_eq!(st(&s, "left"), Some(round));
+        assert_eq!(progress(&c, &s, None, "started"), Some(0));
+        for step in [0, 1] {
+            assert_eq!(progress(&c, &s, Some(step), "active"), Some(0));
+            assert_eq!(progress(&c, &s, Some(step), "completed"), Some(0));
+        }
+    }
+    assert!(s.said().iter().any(|l| l.contains("Quest given up: Q")));
+    // Done, it is past giving up.
+    s.call("m:m/begin", Some(0));
+    s.call("m:m/act", Some(0));
+    s.call("m:m/next", Some(0));
+    assert_eq!(progress(&c, &s, None, "completed"), Some(1));
+    fire(&c, &mut s, "use", 0);
+    assert_eq!(st(&s, "left"), Some(2));
+    assert_eq!(progress(&c, &s, None, "completed"), Some(1));
+}
+
+#[test]
 fn advance_completes_the_active_step_and_complete_finishes_the_quest() {
     let c = build(&map(
         "fn go() { #q.advance(); }

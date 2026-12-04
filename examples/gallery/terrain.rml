@@ -12,7 +12,9 @@ import "lib.rml";
 // Look for: a cottage and a tree on a low hill, with things on its slope; two bare hills; and a
 // lantern on a mountain's summit.
 component heights() {
-    <exhibit title="Hills and mountains">
+    <exhibit title="Hills and mountains" file="terrain.rml"
+             shows="A hill is an element like any other: it has a height, and things may stand on it or on its slope. The land round it follows."
+             todo="Look for the cottage on its hill, the tree on the slope, and the lantern on the summit.">
         <hill rise={8} side="left">
             <cottage/>
             <tree at="slope"/>
@@ -27,7 +29,9 @@ component heights() {
 // Look for: a lake with a boat's worth of barrels on an islet, a small deep pool, and a dell
 // without water.
 component waters() {
-    <exhibit title="Lakes" biome="meadow">
+    <exhibit title="Lakes" file="terrain.rml" biome="meadow"
+             shows="A lake with an islet, a small deep pool, and a dell that stayed dry."
+             todo="Swim out to the barrel.">
         <lake size={22x16} depth={4} side="left"><islet><barrel/></islet></lake>
         <pool side="right"/>
         <lake water={false} size={14x12} side="right"><hay_block/></lake>
@@ -36,7 +40,9 @@ component waters() {
 
 // Look for: a village on a hill with a road winding up to it.
 component hill_village() {
-    <exhibit title="A village on a hill">
+    <exhibit title="A village on a hill" file="terrain.rml"
+             shows="A village put on a hill: the hill grows as broad as the village needs, and a road winds up to its gate."
+             todo="Walk up.">
         <hill rise={9} side="left">
             <village>
                 <square size={9x9}><well at="center"/></square>
@@ -56,26 +62,34 @@ component hill_village() {
 // (They are low: the road climbs a block in three, and the areas stand close together.)
 component over_the_hill() {
     <hill rise={4} palette.path="red_sand">
-        <exhibit title="Over the hill" length={40}><barrel side="left"/></exhibit>
+        <exhibit title="Over the hill" file="terrain.rml" length={40}
+                 shows="A hill round a stretch of road: the road goes over its top, not past it."
+                 todo="Look at the half steps where it climbs: red sandstone, like the road."><barrel side="left"/></exhibit>
     </hill>
 }
 
 component over_the_pass() {
     <mountain height={8} palette.path="spruce_planks">
-        <exhibit title="Over the pass" length={40}><barrel side="left"/></exhibit>
+        <exhibit title="Over the pass" file="terrain.rml" length={40}
+                 shows="The same with a mountain round the road, and planks for paving."
+                 todo="Walk over it."><barrel side="left"/></exhibit>
     </mountain>
 }
 
 component over_the_dune() {
     <hill rise={3} palette.path="sand" biome="desert" roughness={0.6}>
-        <exhibit title="Over the dune" length={40}><cactus side="left"/></exhibit>
+        <exhibit title="Over the dune" file="terrain.rml" length={40}
+                 shows="A low hill, the word `desert`, and rougher land: a dune."
+                 todo="Mind the cactus."><cactus side="left"/></exhibit>
     </hill>
 }
 
 // Look for: reeds and pools on both sides of the road, and an islet of firm ground.
 component marshland() {
     <marsh>
-        <exhibit title="Marsh" length={50} biome="swamp" roughness={0.1}>
+        <exhibit title="A marsh" file="terrain.rml" length={50} biome="swamp" roughness={0.1}
+                 shows="A marsh round the road: pools, reeds, dead wood, and a dry line for the road to follow."
+                 todo="Look for the lantern on an islet of firm ground.">
             <islet side="left"><lantern/></islet>
         </exhibit>
     </marsh>
@@ -85,7 +99,9 @@ component marshland() {
 // the road crosses on a broken causeway.
 component coast() {
     <shore sea="left">
-        <exhibit title="Coast" biome="stony_shore" edge="sea">
+        <exhibit title="A coast" file="terrain.rml" biome="stony_shore" edge="sea"
+                 shows="The sea on one side of the road: a rock out in it with a bridge, a beach, and flats the road crosses on a broken causeway."
+                 todo="Cross the bridge to the lantern.">
             <sea_stack height={16} side="left"><lantern/></sea_stack>
             <beach side="left"><barrel/></beach>
             <causeway length={24} broken={0.5}/>
@@ -97,7 +113,9 @@ component coast() {
 // into the land on both sides; tests/maps/gallery_south.rml has the same area on a road
 // heading south.)
 component river_crossing() {
-    <exhibit title="River" length={50} biome="plains">
+    <exhibit title="A river" file="terrain.rml" length={50} biome="plains"
+             shows="A river across the road. It winds down a valley it has cut for itself, and the road gets a bridge."
+             todo="Stop on the bridge and look both ways.">
         <river width={6}/>
     </exhibit>
 }
@@ -107,7 +125,9 @@ component river_crossing() {
 // Look for: the road going into the mountain; a cave with a pool of light round each lantern;
 // a side passage to a chest; then a worked stone hall; then daylight again.
 component tunnel() {
-    <exhibit title="Underground" underground edge="cliffs">
+    <exhibit title="Underground" file="terrain.rml" underground edge="cliffs"
+             shows="One word on an area puts it inside a mountain: the road goes in, halls and side passages are dug for what stands there."
+             todo="Follow the lanterns. Look for the chest in the side passage and the hall of worked stone.">
         <lantern side="left"/>
         <stacked_room side="right"/>
         <area side="left" length={12}>
@@ -130,13 +150,19 @@ component stacked_room() {
 // Look for: forest, mountains and open sea beyond the road, one after the other: what keeps
 // players near the route (`edge`).
 component edge_forest() {
-    <exhibit title="Edge: forest" edge="forest" biome="dark_forest" length={30}/>
+    <exhibit title="Walled in by forest" file="terrain.rml" edge="forest" biome="dark_forest" length={30}
+             shows="What keeps you near the road is the land itself. Here it is a wood too dense to pass."
+             todo="Try to leave the road."/>
 }
 component edge_cliffs() {
-    <exhibit title="Edge: cliffs" edge="cliffs" biome="stony_peaks" roughness={0.9} length={30}/>
+    <exhibit title="Walled in by mountains" file="terrain.rml" edge="cliffs" biome="stony_peaks" roughness={0.9} length={30}
+             shows="Here it is mountains."
+             todo="Try to climb out."/>
 }
 component edge_sea() {
-    <exhibit title="Edge: sea" edge="sea" biome="beach" length={30}/>
+    <exhibit title="Walled in by the sea" file="terrain.rml" edge="sea" biome="beach" length={30}
+             shows="And here it is open sea, right and left."
+             todo="You could swim for it. It is a long way."/>
 }
 
 // ===================== Boardwalks =====================
@@ -146,7 +172,9 @@ component edge_sea() {
 // boards are patched, and some are missing. Wade to the barrel on its islet: no dry way goes there.
 component marsh_boardwalk() {
     <marsh wet={0.85}>
-        <exhibit title="A boardwalk in a marsh" length={60} biome="swamp" roughness={0.1}
+        <exhibit title="A boardwalk" file="terrain.rml" length={60} biome="swamp" roughness={0.1}
+                 shows="The same road as on land, on piles where there is water. The boards are patched, some have sunk, lamps stand beside them and steps lead up out of the water."
+                 todo="Take the plank walk to the hut on stilts. Fall in, if you like: you can climb out."
                  road={<boardwalk worn={0.6} patches={["dark_oak_planks"]}/>}
                  road.thing={<lamppost/>} road.every={14} road.side="alternate">
             <islet side="left"><barrel/></islet>
@@ -160,7 +188,9 @@ component marsh_boardwalk() {
 // Look for: a wide gravel road that runs on over the lake as a new deck with an edge of stone, and is
 // gravel again on the far shore.
 component lake_deck() {
-    <exhibit title="A deck over a lake" length={50} biome="meadow"
+    <exhibit title="A deck over a lake" file="terrain.rml" length={50} biome="meadow"
+             shows="A gravel road runs on over the lake as a deck with an edge of stone, and is gravel again on the far shore."
+             todo="Look down at the piles."
              road={<road deck width={5} surface="gravel" border="stone_bricks" pile="stone_bricks"
                          planks="oak_planks"/>}>
         <lake side="center" size={26x30} depth={4}/>

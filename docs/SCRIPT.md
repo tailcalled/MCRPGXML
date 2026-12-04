@@ -1911,7 +1911,8 @@ writes its own on the same features. **The compiler knows nothing about quests.*
   early completes its step as soon as it becomes active. `advance()` completes the active step
   ("Done:", then the next is active, "Next:", or the quest completes); `complete()` completes
   the quest ("Quest complete:", its rewards, `emit done`), leaving the steps that weren't done
-  as they are. `start()` says "New quest: ... (right-click your Quest Journal)" and the first
+  as they are. `abandon()` gives a running quest up ("Quest given up:", `emit abandoned`): none of it counts as done and it can be
+  started again; what the map changed along the way is the map's to put back (`on:abandoned`). `start()` says "New quest: ... (right-click your Quest Journal)" and the first
   step's "Next:", and emits `started`.
 - **Watching**: each step's `when` is checked on every assignment to what its `done` reads
   (nothing per tick), and a step reading inventories after inventory changes (Items,
@@ -2197,7 +2198,7 @@ on its floor.
   `EXPECT_TIMEOUT` seconds) and the others are still checked. With nobody online, handlers that
   ask about `player` run as a villager (`execute as @e[...] run function ...`); what needs a
   client (clicks, inventories, chat links) is listed below for the probes. A new runtime feature
-  adds its area to the gallery with its `// Smoke:` lines.
+  adds its area to the gallery with its `// Smoke:` lines (docs/COVERAGE.md, "A new exhibit").
 - On the real server (`scripts/smoke-test.sh`; `--use` runs the first `use`/`talk` handler
   from the console, `--call` a function, `--expect` waits for a condition):
 

@@ -1,5 +1,7 @@
 // Items, and what holds them: containers, books, trades, pickups, items used in the hand.
 
+import "std/places.rml";
+import "std/rooms.rml";
 import "lib.rml";
 
 // ===================== Item components =====================
@@ -20,23 +22,47 @@ component crown() {
     </golden_helmet>
 }
 
+// What a visitor gets on arriving: the gallery is one long road. (The language can't send a player
+// anywhere or give one player an effect yet, so a raw command does it: docs/BACKLOG.md.)
+component travellers_feather() {
+    <feather name="Traveller's Feather" stack={1} glint bound on:use={run}>
+        <lore>"Right-click: run like the wind for a minute"</lore>
+    </feather>
+
+    static fn run() {
+        command("effect give @s minecraft:speed 60 5 true");
+        player.actionbar("You run like the wind.");
+    }
+}
+
 // Look for: a chest with lamp oil (it stacks to 8 and can't be drunk), a shining crown with
 // plain and styled lines of lore, a trident that is there only sometimes; a chest that is
-// locked for good; and one on a lining.
+// locked for good; one on a lining; and an assayer who knows lamp oil from honey.
 // Smoke: expect if data block {pos:item_chest} Items[{id:"minecraft:honey_bottle",count:3,components:{"minecraft:max_stack_size":8}}]
 // Smoke: expect if data block {pos:item_chest} Items[{id:"minecraft:golden_helmet",components:{"minecraft:rarity":"epic"}}].components."minecraft:lore"[1]
 // Smoke: expect if data block {pos:shut_chest} lock
 component custom_items() {
-    <exhibit title="Custom items">
-        <chest id="item_chest" side="left">
+    <exhibit title="Items of your own" file="items.rml"
+             shows="Lamp oil is a honey bottle by its looks, but an item of its own: it can't be drunk, and the map never takes honey for it."
+             todo="Take oil and honey from the chest. Hold one, then the other, and ask the assayer.">
+        <chest id="item_chest">
             <lamp_oil count={3}/>
+            <honey_bottle/>
             <crown/>
             {% if chance(0.5) %}<trident/>{% endif %}
             <emerald count={1~5}/>
         </chest>
-        <chest id="shut_chest" side="right" locked><crown/></chest>
-        <display_case side="right" lining="gilt"><crown/></display_case>
+        <villager ref="assayer" name="Assayer" profession="toolsmith" ai={false} invulnerable on:talk={assay}/>
+        <labelled text="Locked for good: it belongs to the fen"><chest id="shut_chest" locked><crown/></chest></labelled>
+        <display_case lining="gilt"><crown/></display_case>
     </exhibit>
+
+    exclusive fn assay() {
+        if player.holds(lamp_oil) { assayer: "Lamp oil, and good oil too."; }
+        else if player.holds(honey_bottle) { assayer: "That is honey. You won't light a lamp with it."; }
+        else if player.holds(crown) { assayer: "The Crown of the Fen! Don't wear it. You can't, in fact."; }
+        else { assayer: "Show me something: hold it in your hand."; }
+    }
 }
 
 // ===================== Books =====================
@@ -50,8 +76,10 @@ component torn_page(n: int, children: text) {
 // Smoke: expect if data block {pos:books} Items[{components:{"minecraft:written_book_content":{title:{raw:"The Fen, p. 2"}}}}]
 // Smoke: expect if data block {pos:books} Items[{components:{"minecraft:written_book_content":{title:{raw:"The long one"}}}}].components."minecraft:written_book_content".pages[2]
 component books() {
-    <exhibit title="Books">
-        <chest id="books" side="left">
+    <exhibit title="Books" file="items.rml"
+             shows="A book is written in the source like any text. What is too long for a page runs on over the next ones."
+             todo="Take the three books and read them. In the bright one, point at `a certain keeper`.">
+        <chest id="books">
             <torn_page n={2}>"The fen was dry land once."</torn_page>
             <written_book title="The long one" author="Anon.">
                 <page>
@@ -76,6 +104,8 @@ component books() {
                 </page>
             </written_book>
         </chest>
+        {% for i in 0..3 %}<shelf/>{% endfor %}
+        <desk/>
     </exhibit>
 }
 
@@ -86,8 +116,13 @@ component books() {
 // Smoke: expect if data entity @e[type=minecraft:villager,name="Smith",limit=1] Offers.Recipes[{buy:{id:"minecraft:emerald",count:4},buyB:{id:"minecraft:stick"},sell:{id:"minecraft:iron_sword"}}]
 // Smoke: expect if data entity @e[type=minecraft:villager,name="Smith",limit=1] Offers.Recipes[{sell:{components:{"minecraft:custom_data":{rml:{item:"lamp_oil"}}}}}]
 component trades() {
-    <exhibit title="Trades">
-        <villager name="Smith" profession="weaponsmith" ai={false} invulnerable side="left">
+    <exhibit title="Trades" file="items.rml"
+             shows="A villager trades what is written inside him, also items of the map's own."
+             todo="Take emeralds and sticks from the purse. Right-click the smith: a sword, or lamp oil.">
+        <labelled text="A purse for you"><chest><emerald count={16}/><stick count={4}/></chest></labelled>
+        <smithing_table/>
+        <grindstone/>
+        <villager name="Smith" profession="weaponsmith" ai={false} invulnerable>
             <trade cost={<emerald count={4}/>} cost2={<stick/>} result={<iron_sword/>}/>
             <trade>
                 <emerald slot="cost"/>
@@ -106,21 +141,26 @@ inherit property magic: int = 1;
 // came from, with its params and the properties it inherits there. `state` belongs to the
 // instance, `static state` to the type.
 component wand(power: int) {
-    <blaze_rod name="Wand of {power}" on:use={wave}/>
+    <blaze_rod name="Wand of {power}" on:use={wave}>
+        <lore>"Right-click to wave it. Magic where it comes from: {magic}."</lore>
+    </blaze_rod>
     state waves: int = 0;
     static state all_waves: int = 0;
     fn wave() {
         waves += power * magic;
         all_waves += 1;
-        player.actionbar("This wand: {waves}. All wands: {all_waves}.");
+        player.actionbar("This wand has made {waves} magic. All wands together were waved {all_waves} times.");
     }
 }
 
 // `static`: one handler for the type. `bound`: the bell can't be dropped or lost.
 component hand_bell() -> Item {
-    <bell name="Hand Bell" bound on:use={ring}/>
+    <bell name="Hand Bell" bound on:use={ring}><lore>"Right-click to ring. Try to throw it away."</lore></bell>
     static state rings: int = 0;
-    static fn ring() { rings += 1; }
+    static fn ring() {
+        rings += 1;
+        player.actionbar("Ding! Hand bells were rung {rings} times.");
+    }
 }
 
 // Look for: two wands that count differently (the second comes from a magical chest), and a
@@ -130,9 +170,13 @@ component hand_bell() -> Item {
 // Smoke: expect if score #static/wand.all_waves gallery.state matches 1
 // Smoke: expect if score #static/hand_bell.rings gallery.state matches 1
 component items_in_hand() {
-    <exhibit title="Using items">
-        <chest side="left"><wand power={2}/><hand_bell/></chest>
-        <chest side="right" magic={10}><wand power={2}/></chest>
+    <exhibit title="Items that do something" file="items.rml"
+             shows="A right-click runs the item's own code. It knows where the item came from: two equal wands, one from a magical place."
+             todo="Take the wands and the bell, and right-click with each. Then try to drop the bell, or leave it in a chest.">
+        <labelled text="A wand from an ordinary place, and a bell"><chest><wand power={2}/><hand_bell/></chest></labelled>
+        <labelled text="The same wand, from where magic is ten"><chest magic={10}><wand power={2}/></chest></labelled>
+        <labelled text="To leave the bell in"><barrel/></labelled>
+        <enchanting_table/>
     </exhibit>
 }
 
@@ -144,22 +188,34 @@ component hunting_horn() -> Item {
     fn call() { emit blown; }
 }
 
-component kennel() {
-    <group><barrel><hunting_horn on:blown={answer}/></barrel></group>
+// A kennel whose dog answers the horn that comes from it.
+component kennel(dog: text) {
+    <group layout="grid">
+        <labelled text="{dog}'s kennel, with a horn"><barrel><hunting_horn on:blown={answer}/></barrel></labelled>
+        <wolf ref="hound" name={dog} sitting ai={false} invulnerable/>
+    </group>
     state answers: int = 0;
-    fn answer() { answers += 1; sound(here, "entity.wolf.ambient"); }
+    fn answer() {
+        answers += 1;
+        sound(hound, "entity.wolf.ambient", volume: 3.0);
+        hound.effect("glowing", duration: 3s);
+        particles(hound, "heart", count: 5, spread: 0.5);
+        party.say("{dog} answers his horn: woof! ({answers})");
+    }
 }
 
-// Look for: two barrels with a horn each; the kennel that answers is the one the horn came from.
+// Look for: two barrels with a horn each; the hound that answers is the one the horn came from.
 // Smoke: run function gallery:item/hunting_horn
 // Smoke: run function gallery:item/hunting_horn-2
 // Smoke: run function gallery:item/hunting_horn-2
-// Smoke: expect if score #gallery/map/calling_items/exhibit/area/kennel.answers gallery.state matches 1
-// Smoke: expect if score #gallery/map/calling_items/exhibit/area/kennel#2.answers gallery.state matches 2
+// Smoke: expect if score #gallery/map/bazaar/area/calling_items/exhibit/area/kennel.answers gallery.state matches 1
+// Smoke: expect if score #gallery/map/bazaar/area/calling_items/exhibit/area/kennel#2.answers gallery.state matches 2
 component calling_items() {
-    <exhibit title="Items that call">
-        <kennel side="left"/>
-        <kennel side="right"/>
+    <exhibit title="Horns that know their dog" file="items.rml"
+             shows="Both horns look the same in your bag. Blown, each calls out where it was written in the source, and only the dog there answers."
+             todo="Take a horn from each kennel and blow them in turn.">
+        <kennel dog="Argus"/>
+        <kennel dog="Bran"/>
     </exhibit>
 }
 
@@ -175,28 +231,41 @@ component keyhole(key: ItemType, spend: bool = false) -> Prop {
     state refused: int = 0;
 
     fn try_key() {
-        if !player.holds(key) {
-            refused += 1;
+        if opened {
+            opened = false;
+            sound(here, "block.iron_trapdoor.close");
             return;
         }
-        if spend { player.take(key); }
+        if !player.holds(key) {
+            refused += 1;
+            player.actionbar("Locked. You aren't holding what it wants.");
+            return;
+        }
+        if spend {
+            player.take(key);
+            player.actionbar("It opens, and keeps the key.");
+        } else {
+            player.actionbar("It opens.");
+        }
         opened = true;
         sound(here, "block.iron_trapdoor.open");
     }
 }
 
-// Look for: two trapdoors that open, one for the brass key in the chest (it keeps the key), one for
-// any emerald.
-// Smoke: run execute as @e[type=minecraft:villager,name="Smith",limit=1] run function gallery:gallery/map/keys/exhibit/area/brass/try_key
-// Smoke: expect if score #gallery/map/keys/exhibit/area/brass.refused gallery.state matches 1
+// Look for: two trapdoors that open, one for a brass key from the chest (it keeps the key), one for
+// any emerald. A click on an open one shuts it.
+// Smoke: run execute as @e[type=minecraft:villager,name="Smith",limit=1] run function gallery:gallery/map/bazaar/area/keys/exhibit/area/labelled-2/group/brass/try_key
+// Smoke: expect if score #gallery/map/bazaar/area/keys/exhibit/area/labelled#2/group/brass.refused gallery.state matches 1
 // Smoke: run item replace entity @e[type=minecraft:villager,name="Smith",limit=1] weapon.mainhand with minecraft:emerald
-// Smoke: run execute as @e[type=minecraft:villager,name="Smith",limit=1] run function gallery:gallery/map/keys/exhibit/area/gem_lock/try_key
+// Smoke: run execute as @e[type=minecraft:villager,name="Smith",limit=1] run function gallery:gallery/map/bazaar/area/keys/exhibit/area/labelled-3/group/gem_lock/try_key
 // Smoke: expect if block {pos:gem_lock} minecraft:iron_trapdoor[open=true]
 component keys() {
-    <exhibit title="Keys">
-        <chest side="left"><brass_key/><emerald/></chest>
-        <keyhole ref="brass" side="right" key={brass_key} spend/>
-        <keyhole id="gem_lock" side="right" key={emerald}/>
+    <exhibit title="Keys" file="items.rml"
+             shows="One lock, made once and used twice: what it opens for, and whether it keeps the key, is written on its tag."
+             todo="Take keys and the emerald. Click a hatch with empty hands, then with the right thing in your hand.">
+        <labelled text="Brass keys and an emerald"><chest><brass_key count={3}/><emerald/></chest></labelled>
+        <labelled text="Opens for a brass key, and keeps it"><keyhole ref="brass" key={brass_key} spend/></labelled>
+        <labelled text="Opens for an emerald. You keep it"><keyhole id="gem_lock" key={emerald}/></labelled>
     </exhibit>
 }
 
@@ -205,18 +274,20 @@ component keys() {
 // Look for: things lying about that a right-click picks up: emeralds everyone gets, a crown
 // for whoever is first, and an apple that is a golden one once the lever is thrown (its look
 // changes too: a pickup inside an `{% if %}` comes and goes with the state).
-// Smoke: run function gallery:gallery/map/pickups/ripen
-// Smoke: run function gallery:gallery/map/pickups/exhibit/area/fruit.click
-// Smoke: expect if score #gallery/map/pickups.taken gallery.state matches 1
+// Smoke: run function gallery:gallery/map/bazaar/area/pickups/ripen
+// Smoke: run function gallery:gallery/map/bazaar/area/pickups/exhibit/area/fruit.click
+// Smoke: expect if score #gallery/map/bazaar/area/pickups.taken gallery.state matches 1
 // Smoke: expect if entity @e[type=minecraft:item_display,nbt={item:{id:"minecraft:glow_berries"}}]
 // Smoke: expect unless entity @e[type=minecraft:item_display,nbt={item:{id:"minecraft:apple"}}]
 component pickups() {
-    <exhibit title="Pickups" on:pickup={count}>
-        <lever side="left" on:use={ripen}/>
-        <pickup side="left"><emerald count={3}/></pickup>
-        <pickup side="right" share="one" look="gold_block"><crown/></pickup>
+    <exhibit title="Things lying about" file="items.rml" on:pickup={count}
+             shows="Right-click what floats here to take it, once. The emeralds are for everyone, the crown is for whoever is first, the fruit depends on the season."
+             todo="Pull the lever before you take the apple: it is a golden one then, and berries come up beside it.">
+        <labelled text="Ripe, or not yet"><lever on:use={ripen}/></labelled>
+        <pickup><emerald count={3}/></pickup>
+        <pickup share="one" look="gold_block"><crown/></pickup>
         // One pickup whose content is decided when it is taken.
-        <pickup ref="fruit" side="right">
+        <pickup ref="fruit">
             {% if ripe %}<golden_apple/>{% else %}<apple/>{% endif %}
         </pickup>
         // One that is only there while the state says so.
@@ -226,8 +297,11 @@ component pickups() {
     state ripe: bool = false;
     state taken: int = 0;
 
-    fn ripen() { ripe = true; }
-    fn count() { taken += 1; }
+    fn ripen() { ripe = !ripe; }
+    fn count() {
+        taken += 1;
+        player.actionbar("The area counts {taken} things taken.");
+    }
 }
 
 // ===================== Containers that follow the state =====================
@@ -235,7 +309,7 @@ component pickups() {
 // A container belongs to the map, so its content may change with the state; what a player has
 // taken out is theirs. Look for: after the lever, the chest has iron for bread, a number of
 // emeralds that counts up, and a key with another name; the barrel is no longer locked.
-// Smoke: run function gallery:gallery/map/changing_containers/stock
+// Smoke: run function gallery:gallery/map/bazaar/area/changing_containers/stock
 // Smoke: expect if data block {pos:stock_chest} Items[{id:"minecraft:iron_ingot",count:8}]
 // Smoke: expect unless items block {pos:stock_chest} container.* minecraft:bread
 // Smoke: expect if data block {pos:stock_chest} Items[{id:"minecraft:emerald",count:5}]
@@ -244,15 +318,18 @@ component pickups() {
 // Smoke: expect unless data block {pos:stock_barrel} lock
 // Smoke: expect if data block {pos:case_chest} Items[{id:"minecraft:emerald",count:5}]
 component changing_containers() {
-    <exhibit title="Containers that change">
-        <lever side="left" on:use={stock}/>
-        <chest id="stock_chest" side="left">
+    <exhibit title="A shop that restocks" file="items.rml"
+             shows="What is in a chest may follow the state: which items, how many, their names, and whether it is locked. What you took out is yours."
+             todo="Look in the chest and try the barrel. Deliver goods, and look again. Then shut the shop.">
+        <labelled text="A delivery: four more emeralds"><stone_button on:use={stock}/></labelled>
+        <labelled text="Shut the shop"><stone_button on:use={shut}/></labelled>
+        <labelled text="The stock"><chest id="stock_chest">
             {% if open %}<iron_ingot count={8}/>{% else %}<bread/>{% endif %}
             <emerald count={stocked}/>
             <tripwire_hook name="Key no. {stocked}"><lore>"One of {stocked}"</lore></tripwire_hook>
             <paper name={if open { "Open" } else { "Closed" }}/>
-        </chest>
-        <barrel id="stock_barrel" side="right" locked={!open}><cookie count={8}/></barrel>
+        </chest></labelled>
+        <labelled text="Locked while the shop is shut"><barrel id="stock_barrel" locked={!open}><cookie count={8}/></barrel></labelled>
         // A chest that comes with the state and follows other state too.
         {% if open %}
             <chest id="case_chest"><emerald count={stocked}/></chest>
@@ -265,5 +342,14 @@ component changing_containers() {
     fn stock() {
         open = true;
         stocked += 4;
+        sound(here, "block.barrel.open");
+        player.actionbar("{stocked} emeralds in stock.");
+    }
+
+    fn shut() {
+        open = false;
+        stocked = 1;
+        sound(here, "block.barrel.close");
+        player.actionbar("The shop is shut.");
     }
 }

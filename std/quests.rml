@@ -10,10 +10,11 @@
 //         <reward share="each"><emerald count={3}/></reward>
 //     </quest>
 //
-// From outside: `#biscuit.start()`, `.advance()`, `.complete()`; read `#biscuit.started`,
+// From outside: `#biscuit.start()`, `.advance()`, `.complete()`, `.abandon()`; read `#biscuit.started`,
 // `.completed`, `.running`, and a step's `#biscuit.find.active` and `.completed`.
 // A quest emits `started`, `progress` each time one of its steps is completed, and `done` once it is
-// completed itself (`<quest on:done={f}>`); a step emits `completed` (`<step on:completed={f}>`).
+// completed itself (`<quest on:done={f}>`), `abandoned` if it is given up; a step emits `completed`
+// (`<step on:completed={f}>`).
 
 // A quest: its steps are done one after another (only the first one not completed is
 // active), then it completes and gives its rewards. `main` quests come first in the
@@ -79,6 +80,18 @@ component quest(title: text, main: bool = false, active: bool = false,
             if r is ref reward { r.grant(); }
         }
         emit done;
+    }
+
+    // Gives the quest up: nothing of it is done any more, and it can be started again. (What the map
+    // changed along the way is the map's: `<quest on:abandoned={f}>`.) Nothing if it isn't running.
+    pub fn abandon() {
+        if !started || completed { return; }
+        for s in parts.children {
+            if s is ref step { s.forget(); }
+        }
+        started = false;
+        party.say(<text><gold>"Quest given up: "</gold>{title}</text>);
+        emit abandoned;
     }
 
     // A hint for the party. Not shown yet: text passed to a function isn't supported at
@@ -180,6 +193,10 @@ component step(done: bool = false, children: text) {
 
     pub fn begin() { active = true; }
     pub fn stop() { active = false; }
+    pub fn forget() {
+        active = false;
+        completed = false;
+    }
     pub fn finish() {
         active = false;
         completed = true;

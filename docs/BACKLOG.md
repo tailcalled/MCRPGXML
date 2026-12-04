@@ -100,23 +100,19 @@ it came from. Remove items when they're done (the commit message says so).
   defines (a loot table per name) or a vanilla table id.
 
 ## Coverage gallery (decided, user 2026-12-02)
-- **The gallery as a demo** (user play-test, 2026-12-03). Aspire to keep it up to date and to cover even
-  obscure features; error messages needn't be.
-  - **The rule** (2026-12-04): whatever an exhibit does can be seen or heard where the player stands. Hidden counters are for
-    the smoke lines only. Still without feedback: "Events" (the bells ring now, but nothing shows that the area heard them, or
-    that the two bells reach it in different ways) and "Params that change". Go through all of them.
-  - Checked by hand (user, 2026-12-04): keys, "On and off", "Levers and doors" work; so do the Lamplighter's sluices and Mira.
-  - It opens with obscure, unimpressive things. Lead with what impresses.
-  - Many exhibits can't be understood in the game without the code at hand. Each area should name its
-    source file, and each exhibit should say what its point is.
-  - One long road: it should branch into parts to choose between (a hub; needs the road-graph item).
-  - `properties in scripts` shows nothing of what was read.
-  - The quest: things picked up on the way complete steps at once; "Tell the keeper" is a lever; nothing in
-    the game calls `give_up`.
-  - Fixed: hostile mobs were missing because `play.sh --creative` set peaceful difficulty.
-- **The gallery exists** (2026-12-03): `examples/gallery/` (and `tests/maps/gallery_south.rml`), one
-  area per feature, each with its `// Smoke:` lines (docs/SCRIPT.md, "Testing"). It grows in the same
-  commit as each feature. Separate from the planned playable showcase map.
+- **The gallery as a demo** (user play-test, 2026-12-03; rebuilt 2026-12-04). Keep it up to date and let it cover even obscure
+  features; error messages needn't be. It is a tour now: `<exhibit title shows todo file>` (`examples/gallery/lib.rml`) gives each
+  exhibit its name over the path and a board, `<topic>` an arch, a guide and side paths.
+  - **The rule**: whatever an exhibit does can be seen or heard where the player stands. Hidden counters are for
+    the smoke lines only. Levers and buttons stand on a `<labelled>` (a test checks it).
+  - Checked by hand (user, 2026-12-04, before the rebuild): keys, "On and off", "Levers and doors" work.
+  - **To a topic quickly**: with `--debug` the book's "Places" list every topic; without it there is only the feather every visitor gets
+    (a raw `effect give`). Missing: `player.teleport_to(#topic)` and `player.effect(...)` (the completeness pass has both); with
+    the first, each guide could send visitors on. Real branches need the road graph.
+  - **What can't be shown well with today's language**: a book to read on a lectern (`<lectern>` takes no book, so texts are cut to
+    what signs hold); floating text (no text displays); a number on a sign a `build` drew (only a building's `sign` follows the
+    state); the `error`/`warning` of a library and the choice of seed (nothing in the game).
+  - The `waiting` and `who_and_where` exhibits show more with two players.
 - **The probes it makes redundant**: proposal in docs/COVERAGE.md, "The probes"; nothing removed yet.
 - **What no map reaches**: docs/COVERAGE.md.
 - The dead code found while reading: docs/COVERAGE.md, "Looks dead" (deletion approved, user 2026-12-03:
@@ -165,6 +161,13 @@ it came from. Remove items when they're done (the commit message says so).
   (test renders only; the real map's terrain paints them properly).
 
 ## Layout
+- **The road may brush a deep side path at the head of an area** (found by the gallery, 2026-12-04, in a map with a `<turn>`; seed 7
+  before `road.winding` was halved there): "the route runs into itself: `<roofs>` and the road overlap by 3 x 1 blocks". The first side path
+  stands abreast of the arch at `road_entry`, and the connecting road, 5 wide, still bends as it comes in. Either layout keeps the road's
+  bed clear of what is at the very start of an area, or `layout/crossing.rs` lets a thing touch the stretch right before it.
+- **Two landforms of one straight area "run into each other"** (same place; the gallery with seed 10): `<hill>` and `<mountain>` on
+  the same side in `heights` are "2 block(s) apart; two stretches of road need 10 blocks of land between them", because their middles lie
+  more than 120 blocks apart along the road (`FAR_ALONG`). Things along one leg of one area can't have come back toward each other.
 - **Something `at` a sibling's mark fails in a map that has a `<turn>`** (found by the gallery,
   2026-12-03): "the route runs into itself: `<post>` and `<cow>` overlap by 1 x 1 blocks", in any area
   of such a map, also one before the turn. `layout/crossing.rs` (`check`) compares every two things

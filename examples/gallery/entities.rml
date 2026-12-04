@@ -5,6 +5,115 @@ import "std/buildings.rml";
 import "std/places.rml";
 import "lib.rml";
 
+// ===================== A boss =====================
+
+// A ring of old stones round a trodden floor, with fires that burn while `lit`. What is given stands in
+// the middle.
+component barrow_ring(lit: bool = false, children: [Entity] = []) {
+    <group at="throne">{children}</group>
+
+    fn build(box: Box) {
+        for x in -9..10 {
+            for z in -9..10 {
+                let r = x * x + z * z;
+                let n = (x * 7 + z * 13 + x * z + 400) % 9;
+                if r <= 78 && !(r > 60 && n < 4) {
+                    box.pave(x, z, if r <= 2 { "chiseled_stone_bricks" } else if n < 3 { "cracked_stone_bricks" } else if n < 5 { "mossy_stone_bricks" } else if n == 5 { "coarse_dirt" } else { "cobblestone" });
+                }
+            }
+        }
+        for i in 0..8 {
+            let a = i * 45.0 + 22.5;
+            let x = whole(8.0 * cos(a));
+            let z = whole(8.0 * sin(a));
+            // Some stand whole, some are broken off; one pair still has its lintel.
+            let h = if i == 1 || i == 2 { 4 } else if i % 3 == 0 { 2 } else { 3 };
+            for y in 0..h { box.set(x, y, z, if (y + i) % 3 == 0 { "mossy_cobblestone" } else { "stone_bricks" }); }
+            box.footing(x, -1, z, "cobblestone");
+            if i == 5 { box.set(x, h, z, slab("stone_bricks")); }
+        }
+        for i in 0..4 {
+            let x = if i % 2 == 0 { 5 } else { -5 };
+            let z = if i < 2 { 5 } else { -5 };
+            box.set(x, 0, z, "stone_bricks");
+            box.set(x, 1, z, if lit { "soul_campfire[lit=true]" } else { "soul_campfire[lit=false]" });
+        }
+        box.mark("throne", 0, 0, 0);
+    }
+
+    fn whole(v: real) -> int {
+        let n = 0;
+        while n + 0.5 <= v { n += 1; }
+        while n - 0.5 > v { n -= 1; }
+        return n;
+    }
+}
+
+component barrow_crown() {
+    <golden_helmet name={<text><gold>"The Barrow King's Crown"</gold></text>} rarity="epic" glint/>
+}
+
+// Look for: strike the bell, and the fires in the ring light up and the Barrow King stands in it, as
+// strong as the party is large. At half his strength worms come out of the ground. Once he falls, or
+// the bell sends him back, he can be called again.
+// Smoke: run function gallery:gallery/map/best/boss_fight/call
+// Smoke: expect if entity @e[type=minecraft:husk,name="The Barrow King"]
+// Smoke: expect if data entity @e[type=minecraft:husk,name="The Barrow King",limit=1] attributes[{id:"minecraft:max_health",base:40.0d}]
+// Smoke: expect {swaplook:boss_fight/exhibit/area/ring:1}
+component boss_fight() {
+    <exhibit title="A boss" file="entities.rml"
+             shows="A fight in a dozen lines: a boss with a bar, as strong as you are many, who calls for help at half his strength and leaves a crown for each of you."
+             todo="Arm yourself from the chest. Strike the bell to call him. Strike it again to send him back.">
+        <labelled side="left" text="A sword, a shield and something to eat"><chest><iron_sword/><iron_sword/><shield/><shield/><cooked_beef count={16}/></chest></labelled>
+        <barrow_ring ref="ring" side="left" lit={called}>
+            {% if called %}
+                <husk ref="king" name="The Barrow King" max_health={40} scale={1.6} speed={0.9}
+                      knockback_resistance={0.8} bossbar="red" head={<golden_helmet/>}
+                      mainhand={<bone/>} on:hurt={struck} on:death={fell}>
+                    <drop share="each"><barrow_crown/></drop>
+                </husk>
+            {% endif %}
+        </barrow_ring>
+        <bell ref="knell" side="left" on:use={call}/>
+    </exhibit>
+
+    state called: bool = false;
+    state strength: int = 40;
+    state worms: bool = false;
+    state falls: int = 0;
+
+    fn call() {
+        called = !called;
+        worms = false;
+        if called {
+            strength = 40;
+            if party.size() > 1 { strength = 15 + 25 * party.size(); }
+            king.set_max_health(strength);
+            sound(ring, "entity.wither.ambient", volume: 2.0, pitch: 0.6);
+            particles(ring, "soul_fire_flame", count: 200, ring: 8, wave: 1s);
+            party.near(ring, 40).title(<text><red>"The Barrow King"</red></text>, subtitle: "wakes under the hill");
+        } else {
+            party.say("The bell sends the king back under his hill.");
+        }
+    }
+
+    fn struck(k: ref Entity) {
+        if !worms && k.health * 2 <= strength {
+            worms = true;
+            party.say(<text><red>"The Barrow King: "</red>"Children! To me!"</text>);
+            for i in 0..3 { spawn_near(k, <silverfish name="Barrow worm"/>); }
+            particles(k, "large_smoke", count: 40, spread: 1.0);
+        }
+    }
+
+    fn fell() {
+        falls += 1;
+        called = false;
+        sound(ring, "ui.toast.challenge_complete");
+        party.say("The king is down, {falls} times now. The bell still hangs there.");
+    }
+}
+
 // ===================== As written =====================
 
 // Look for: a guard wearing something in every slot (some written as attributes, some as slot
@@ -15,20 +124,21 @@ import "lib.rml";
 // Smoke: expect if data entity @e[type=minecraft:pig,name="Beacon",limit=1] active_effects[{id:"minecraft:glowing"}]
 // Smoke: expect if data entity @e[type=minecraft:cat,name="Sitter",limit=1] {Sitting:1b,variant:"minecraft:calico"}
 component settings() {
-    <exhibit title="Entities">
-        <vindicator name="Guard" ai={false} invulnerable silent side="left"
+    <exhibit title="Anybody you like" file="entities.rml"
+             shows="Every creature of the game, dressed, named, scaled and tamed by a few words on its tag."
+             todo="Look at them: a guard with something in every slot, two sizes of chicken, a pig that glows, a cat that sits.">
+        <vindicator name="Guard" ai={false} invulnerable silent
                     head={<iron_helmet/>} chest={<iron_chestplate/>} legs={<iron_leggings/>}>
             <iron_boots slot="feet"/>
             <iron_axe slot="mainhand"/>
             <shield slot="offhand"/>
         </vindicator>
-        <chicken name="Giant" scale={3} ai={false} side="left"/>
-        <chicken name="Dwarf" scale={0.5} ai={false} side="left"/>
-        <villager name="Kid" baby ai={false} side="right"/>
-        <pig name="Beacon" ai={false} effects={[effect("glowing", hidden: true)]} side="right"/>
-        <cat name="Sitter" variant="calico" sitting ai={false} side="right"/>
-        <skeleton name="Statue" dormant max_health={30} knockback_resistance={0.5}
-                  side="right"/>
+        <chicken name="Giant" scale={3} ai={false}/>
+        <chicken name="Dwarf" scale={0.5} ai={false}/>
+        <villager name="Kid" baby ai={false}/>
+        <pig name="Beacon" ai={false} effects={[effect("glowing", hidden: true)]}/>
+        <cat name="Sitter" variant="calico" sitting ai={false}/>
+        <skeleton name="Statue" dormant max_health={30} knockback_resistance={0.5}/>
     </exhibit>
 }
 
@@ -37,26 +147,27 @@ component settings() {
 // Look for: a lever that wakes a den of sleepy animals. The wolf stands up, hurries and changes
 // its coat; the calf grows up; the golem is freed, larger and glowing; the dozing villager has bread. Each setting is written again only when its
 // own value changes.
-// Smoke: run function gallery:gallery/map/moods/wake
+// Smoke: run function gallery:gallery/map/creatures/area/moods/wake
 // Smoke: expect if data entity @e[type=minecraft:wolf,name="Awake",limit=1] {Sitting:0b,variant:"minecraft:black"}
 // Smoke: expect if data entity @e[type=minecraft:wolf,name="Awake",limit=1] attributes[{id:"minecraft:movement_speed",modifiers:[{id:"gallery:speed"}]}]
 // Smoke: expect if data entity @e[type=minecraft:cow,name="Calf",limit=1] {Age:0}
 // Smoke: expect if data entity @e[type=minecraft:iron_golem,name="Golem",limit=1] attributes[{id:"minecraft:max_health",base:60.0d}]
 // Smoke: expect if data entity @e[type=minecraft:fox,name="Newcomer",limit=1] {equipment:{mainhand:{id:"minecraft:sweet_berries"}}}
 component moods() {
-    <exhibit title="Settings that follow the state">
-        <lever side="left" on:use={wake}/>
+    <exhibit title="Waking the den" file="entities.rml"
+             shows="The same creatures, not new ones: name, coat, age, size, strength and what they hold follow the state too."
+             todo="Pull the lever and see who changes how. Pull it again, and they doze off.">
+        <labelled text="Wake them, or let them sleep"><lever on:use={wake}/></labelled>
         <wolf name={if awake { "Awake" } else { "Asleep" }} sitting={!awake} ai={false}
-              speed={if awake { 1.5 } else { none }} variant={if awake { "black" } else { "woods" }}
-              side="left"/>
-        <cow name="Calf" baby={!awake} ai={false} side="right"/>
+              speed={if awake { 1.5 } else { none }} variant={if awake { "black" } else { "woods" }}/>
+        <cow name="Calf" baby={!awake} ai={false}/>
         <iron_golem name="Golem" ai={awake} invulnerable={!awake}
                     max_health={if awake { 60 } else { 20 }} bossbar="white"
                     scale={if awake { 1.25 } else { none }}
                     effects={if awake { [effect("glowing")] } else { [effect("slowness", level: 2)] }}
-                    knockback_resistance={if awake { 1.0 } else { 0.0 }} side="right"/>
+                    knockback_resistance={if awake { 1.0 } else { 0.0 }}/>
         <villager name={<text>{% if awake %}<gold>"Wide awake"</gold>{% else %}"Dozing"{% endif %}</text>}
-                  ai={false} invulnerable side="right">
+                  ai={false} invulnerable>
             {% if awake %}<bread slot="mainhand" count={2}/>{% endif %}
         </villager>
         // It comes with the state, and what it carries follows other state.
@@ -69,8 +180,9 @@ component moods() {
     state hungry: bool = true;
 
     fn wake() {
-        awake = true;
-        hungry = false;
+        awake = !awake;
+        hungry = !awake;
+        if awake { player.actionbar("Good morning."); } else { player.actionbar("Good night."); }
     }
 }
 
@@ -84,35 +196,38 @@ component trophy() {
 // it turns red; who hit it glows; when it falls it drops a trophy for each of you.
 // The straw man drops wheat, or a hay bale once the dummy is gone.
 // Smoke: run damage @e[type=minecraft:zombie,name="Dummy",limit=1] 25
-// Smoke: expect if score #gallery/map/fights.hits gallery.state matches 1
-// Smoke: expect if score #gallery/map/fights.unknown gallery.state matches 1
-// Smoke: expect if block {swap:fights/exhibit/area/if} minecraft:red_concrete
+// Smoke: expect if score #gallery/map/creatures/area/fights.hits gallery.state matches 1
+// Smoke: expect if score #gallery/map/creatures/area/fights.unknown gallery.state matches 1
+// Smoke: expect if block {swap:fights/exhibit/area/labelled#2/group/if} minecraft:red_concrete
 // Smoke: run kill @e[type=minecraft:husk,name="Straw man"]
 // Smoke: run damage @e[type=minecraft:pillager,name="Rival",limit=1] 1 minecraft:mob_attack by @e[type=minecraft:iron_golem,name="Challenger",limit=1]
 // Smoke: expect at @e[type=minecraft:pillager,name="Rival"] if entity @e[type=minecraft:iron_golem,name="Challenger",distance=..1]
 // Smoke: expect if entity @e[type=minecraft:bat,name="Second"]
-// Smoke: expect if score #gallery/map/fights.felled gallery.state matches 1
+// Smoke: expect if score #gallery/map/creatures/area/fights.felled gallery.state matches 1
 component fights() {
-    <exhibit title="Fights">
-        <zombie ref="dummy" name="Dummy" max_health={40} ai={false} bossbar="yellow" side="left"
+    <exhibit title="The training yard" file="entities.rml"
+             shows="A blow tells the map who struck whom, how hard, and from which room. A death may ask what else is still alive."
+             todo="Hit the dummy, from here and from inside the hut. Hit the rival: he looks at you. What drops the straw man once the dummy is gone?">
+        <labelled text="To practise with"><chest><iron_sword/><iron_sword/></chest></labelled>
+        <zombie ref="dummy" name="Dummy" max_health={40} ai={false} bossbar="yellow"
                 burns_in_daylight={false} on:hurt={hit}>
             <leather_helmet slot="head"/>
             <drop share="each"><trophy/></drop>
             <drop share="one" chance={0.5}><emerald count={2}/></drop>
         </zombie>
-        {% if dummy.health < 20 %}<red_concrete/>{% else %}<lime_concrete/>{% endif %}
-        <husk name="Straw man" ai={false} side="right" on:death={fell}>
+        <labelled text="Red: the dummy is past half its health">{% if dummy.health < 20 %}<red_concrete/>{% else %}<lime_concrete/>{% endif %}</labelled>
+        <husk name="Straw man" max_health={8} ai={false} on:death={fell}>
             {% if dummy.alive %}
                 <drop share="one"><wheat/></drop>
             {% else %}
                 <drop share="one"><hay_block/></drop>
             {% endif %}
         </husk>
-        <building ref="hall" side="right">
+        <pillager name="Rival" ai={false} on:hurt={challenged}/>
+        <building ref="hall" size={8x8}>
             <floor><room ref="ring" door="street"/></floor>
         </building>
-        <pillager name="Rival" ai={false} side="left" on:hurt={challenged}/>
-        <iron_golem name="Challenger" ai={false} side="right"/>
+        <iron_golem name="Challenger" ai={false}/>
     </exhibit>
 
     state hits: int = 0;
@@ -128,11 +243,15 @@ component fights() {
         by?.effect("glowing", duration: 5s);
         let strength = by.health;
         last = strength ?? 0;
+        player?.tell("Blow no. {hits}: {amount} points of health. Whoever struck has {last}, and glows.");
         if strength == none { unknown += 1; }
-        if by.health == 20 { party.say("In the best of health."); }
+        if by.health == 20 { player?.tell("In the best of health!"); }
         if amount > 10.0 { mark(by); }
-        // Was it someone fighting from inside the ring?
-        if by?.room == ring { in_ring += 1; }
+        // Was it someone fighting from inside the hut?
+        if by?.room == ring {
+            in_ring += 1;
+            player?.tell("And from inside the hut.");
+        }
     }
 
     // The attacker isn't an element of the map: it is wherever it is now. The rival faces it, calls a bat
@@ -143,6 +262,7 @@ component fights() {
             spawn_near(by, <bat name="Second"/>);
             rival.teleport_to(by);
         }
+        player?.actionbar("The rival steps up to you, and a bat with him.");
     }
 
     // An optional may be passed on as it is.
@@ -161,18 +281,29 @@ component fights() {
 // Look for: two husks and a stray that come again two seconds after they fall, each in its
 // own place (its slot). Once the alarm is raised the third comes back as a vindicator
 // and the husks fall silent, the ones made later too.
-// Smoke: run function gallery:gallery/map/spawners/raise
+// Smoke: run function gallery:gallery/map/creatures/area/spawners/raise
 // Smoke: run kill @e[type=minecraft:stray,name="Third"]
 // Smoke: run kill @e[type=minecraft:husk,name="Husk"]
 // Smoke: expect if entity @e[type=minecraft:vindicator,name="Third"]
 // Smoke: expect if data entity @e[type=minecraft:husk,name="Husk",limit=1] {Silent:1b}
 // Smoke: expect unless entity @e[type=minecraft:silverfish,name="Pest"]
-// Smoke: expect if score #gallery/map/spawners.born gallery.state matches 4..
-// Smoke: expect if score #gallery/map/spawners.lost gallery.state matches 1..
-// Smoke: expect if score #gallery/map/spawners.third_up gallery.state matches 1
+// Smoke: expect if score #gallery/map/creatures/area/spawners.born gallery.state matches 4..
+// Smoke: expect if score #gallery/map/creatures/area/spawners.lost gallery.state matches 1..
+// Smoke: expect if score #gallery/map/creatures/area/spawners.third_up gallery.state matches 1
 component spawners() {
-    <exhibit title="Spawners">
-        <spawner respawn={2s} leash={12} side="left">
+    <exhibit title="They come back" file="entities.rml"
+             shows="A spawner has a place for each of its monsters and fills it again two seconds after they fall: with what the state asks for by then."
+             todo="Fell the stray. Raise the alarm and fell it again: a vindicator comes in its place.">
+        <labelled text="An iron sword"><chest><iron_sword/><shield/></chest></labelled>
+        <labelled text="Alarm!"><lever on:use={raise}/></labelled>
+        <labelled text="The alarm is raised"><bulb lit={alarm}/></labelled>
+        // A whole spawner that comes and goes with the state.
+        {% if !alarm %}
+            <spawner><silverfish name="Pest" ai={false}/></spawner>
+        {% endif %}
+        // Waits for someone to come near.
+        <spawner trigger="near" radius={8}><slime name="Shy"/></spawner>
+        <spawner respawn={2s} leash={12}>
             {% for i in 0..2 %}
                 <husk name="Husk" max_health={10~30} speed={1.2} silent={alarm}
                       on:spawn={greet} on:death={mourn}/>
@@ -183,12 +314,6 @@ component spawners() {
                 <stray name="Third" ai={false} on:spawn={greet}><leather_helmet slot="head"/></stray>
             {% endif %}
         </spawner>
-        // A whole spawner that comes and goes with the state.
-        {% if !alarm %}
-            <spawner><silverfish name="Pest" ai={false}/></spawner>
-        {% endif %}
-        // Waits for someone to come near.
-        <spawner trigger="near" radius={8} side="right"><slime name="Shy"/></spawner>
     </exhibit>
 
     state alarm: bool = false;
@@ -202,6 +327,7 @@ component spawners() {
         dress(m);
         if m.alive { third_up = 1; }
         party.near(m, 5).effect("night_vision", duration: 2s);
+        particles(m, "poof", count: 10, spread: 0.5);
     }
 
     fn dress(m: ref Entity) {
@@ -211,9 +337,10 @@ component spawners() {
     fn mourn(m: ref Entity) {
         lost += 1;
         particles(m, "soul", count: 5);
+        player?.actionbar("{lost} fallen, {born} risen.");
     }
 
-    fn raise() { alarm = true; }
+    fn raise() { alarm = !alarm; }
 }
 
 // ===================== What scripts do with them =====================
@@ -233,29 +360,35 @@ component shade(dark: bool) {
 // Look for: throw the lever and the sleeping ogre wakes, as strong as the party is large; two
 // wolves appear beside it, and a shade that goes when the second lever lets the light in; the
 // guide looks at it, then goes indoors. The rat turns up in some corner of its room.
-// Smoke: run function gallery:gallery/map/methods/go
-// Smoke: expect if score #gallery/map/methods/spawn/pack.howls gallery.state matches 2
+// Smoke: run function gallery:gallery/map/creatures/area/methods/go
+// Smoke: expect if score #gallery/map/creatures/area/methods/spawn/pack.howls gallery.state matches 2
 // Smoke: expect if data entity @e[type=minecraft:ravager,name="Ogre",limit=1] attributes[{id:"minecraft:max_health",base:50.0d}]
 // Smoke: expect unless data entity @e[type=minecraft:ravager,name="Ogre",limit=1] {NoAI:1b}
-// Smoke: expect if entity @e[type=minecraft:villager,name="Guide",{box:lodge}]
-// Smoke: run schedule function gallery:gallery/map/methods/dawn 40t
-// Smoke: expect if score #gallery/map/methods.dark gallery.state matches 0
+// Smoke: expect if entity @e[type=minecraft:villager,name="Watchman",{box:lodge}]
+// Smoke: run schedule function gallery:gallery/map/creatures/area/methods/dawn 40t
+// Smoke: expect if score #gallery/map/creatures/area/methods.dark gallery.state matches 0
 // Smoke: expect unless entity @e[type=minecraft:stray,name="Shade"]
 component methods() {
-    <exhibit title="What scripts do with entities">
-        <lever side="left" on:use={go}/>
-        <lever side="left" on:use={dawn}/>
-        <ravager ref="ogre" name="Ogre" dormant bossbar="red" side="left"/>
-        <villager ref="guide" name="Guide" ai={false} invulnerable side="right" on:talk={dawn}/>
-        <building size={8x8} side="right">
+    <exhibit title="What a script can do with them" file="entities.rml"
+             shows="One function wakes an ogre, calls wolves and a shade to it, turns the watchman's head, sends him home, and moves a rat about its cell."
+             todo="Take the sword first. Wake the ogre, and find the watchman. The other lever drives the shade off.">
+        <labelled text="You will need it"><chest><diamond_sword/><shield/><golden_apple count={2}/></chest></labelled>
+        <labelled text="Wake the ogre (only once)"><lever on:use={go}/></labelled>
+        <labelled text="Let the day in: no shade any more"><lever on:use={dawn}/></labelled>
+        <villager ref="guide" name="Watchman" ai={false} invulnerable on:talk={dawn}/>
+        <building size={8x8}>
             <floor><room ref="cell" door="street"><silverfish ref="rat" name="Rat" ai={false}/></room></floor>
         </building>
-        <cottage id="lodge" side="right"/>
+        <cottage id="lodge"/>
+        <ravager ref="ogre" name="Ogre" dormant bossbar="red"/>
     </exhibit>
 
     state dark: bool = true;
 
-    fn dawn() { dark = false; }
+    fn dawn() {
+        dark = !dark;
+        if dark { player.actionbar("It is night for shades."); } else { player.actionbar("It is day for shades: they turn to bats."); }
+    }
 
     exclusive fn go() {
         ogre.wake();
@@ -265,9 +398,10 @@ component methods() {
         spawn_near(ogre, <shade dark={dark}/>);
         rat.teleport_to(rat.room.random_edge());
         guide.look_at(ogre);
-        wait 10t;
+        party.say("Watchman: He is awake! I'm off home.");
+        wait 1s;
         guide.teleport_to(#lodge);
-        guide.show_name("Guide");
+        guide.show_name("Watchman");
     }
 }
 
@@ -275,14 +409,18 @@ component methods() {
 
 // Look for: a keeper who stands still and talks; a wanderer who walks about and can still be
 // talked to (the box a click has to hit goes with her); a cat that purrs every second.
-// Smoke: run function gallery:gallery/map/people/hello
-// Smoke: expect if score #gallery/map/people.hellos gallery.state matches 1
-// Smoke: expect if score #gallery/map/people.purrs gallery.state matches 1..
+// Smoke: run function gallery:gallery/map/creatures/area/people/hello
+// Smoke: expect if score #gallery/map/creatures/area/people.hellos gallery.state matches 1
+// Smoke: expect if score #gallery/map/creatures/area/people.purrs gallery.state matches 1..
 component people() {
-    <exhibit title="People">
-        <villager ref="keeper" name="Keeper" ai={false} invulnerable side="left" on:talk={hello}/>
-        <villager id="wanderer" name="Wanderer" ai={true} invulnerable side="right" on:talk={hello}/>
-        <cat name="Purrer" sitting ai={false} tick={1s} on:tick={purr} side="right"/>
+    <exhibit title="People" file="entities.rml"
+             shows="Whoever has something to say is an ordinary creature with a `talk` handler. Standing still and walking about are both fine."
+             todo="Right-click the keeper, or the wanderer, if you catch her. Listen to the cat: it purrs every second.">
+        <villager ref="keeper" name="Keeper" ai={false} invulnerable on:talk={hello}/>
+        <villager id="wanderer" name="Wanderer" ai={true} invulnerable on:talk={hello}/>
+        <bench/>
+        <cat name="Purrer" sitting ai={false} tick={1s} on:tick={purr}/>
+        <well/>
     </exhibit>
 
     state hellos: int = 0;
@@ -299,5 +437,6 @@ component people() {
     fn purr(cat: ref Entity) {
         purrs += 1;
         sound(cat, "entity.cat.purr", volume: 0.5);
+        particles(cat, "note");
     }
 }

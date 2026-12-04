@@ -1,6 +1,10 @@
-// The coverage gallery: one small area for each feature of the language and the compiler. It
-// isn't meant to be played. It is a tour of what `rmlc` can do, and a test that runs as much
-// of the compiler as a valid map can (docs/COVERAGE.md).
+// The coverage gallery: what the language and the compiler can do, to walk through. It is a tour, and
+// a test that runs as much of the compiler as a valid map can (docs/COVERAGE.md).
+//
+// It leads with what impresses most. Then come the topics, each behind an arch with a road and a land of its
+// own: its exhibits lie on side paths, those that need a road of their own follow it. The most technical
+// things come last. A new exhibit goes into the file and the topic it belongs to (`exhibit` in lib.rml).
+//     scripts/play.sh examples/gallery/map.rml --debug       (the debug book goes to every topic)
 
 import "lib.rml";
 import "syntax.rml";
@@ -11,59 +15,127 @@ import "items.rml";
 import "entities.rml";
 import "scripts.rml";
 import "reactive.rml";
+import "std/places.rml";
+
+// ===================== What the parts look like =====================
+
+style showground {
+    biome: "flower_forest", palette.path: "gravel", road.width: 5, road.border: "stone_bricks",
+    palette.stone: "stone_bricks", palette.post: "spruce_fence", palette.floor: "spruce_planks",
+    palette.frame: "spruce_log", palette.wall: "spruce_planks", palette.roof: "dark_oak_stairs",
+}
+
+style living_green {
+    biome: "forest", palette.path: "packed_mud", road.border: "moss_block", palette.stone: "mossy_cobblestone",
+    palette.floor: "cherry_planks", palette.post: "cherry_fence", palette.frame: "cherry_log", palette.wall: "white_terracotta",
+    palette.roof: "cherry_stairs",
+}
+
+style wild_wood {
+    biome: "dark_forest", palette.path: "coarse_dirt", palette.stone: "cobbled_deepslate",
+    palette.floor: "dark_oak_planks", palette.post: "dark_oak_fence", palette.frame: "dark_oak_log",
+    palette.wall: "dark_oak_planks", palette.roof: "dark_oak_stairs", road.mix: ["podzol", "gravel"],
+}
+
+style bazaar {
+    biome: "desert", edge: "cliffs", road.width: 5, palette.path: "cut_red_sandstone", road.border: "smooth_sandstone",
+    palette.stone: "sandstone", palette.floor: "acacia_planks", palette.post: "acacia_fence",
+    palette.frame: "stripped_acacia_log", palette.wall: "sandstone", palette.roof: "acacia_stairs", road.mix: ["red_sandstone"],
+}
+
+style old_town {
+    biome: "taiga", road.width: 5, road.winding: 0.5, palette.path: "cobblestone", road.border: "polished_andesite", road.mix: ["andesite", "gravel"],
+    palette.post: "spruce_fence", palette.frame: "spruce_log", palette.floor: "spruce_planks",
+}
+
+style workshop {
+    biome: "stony_peaks", edge: "cliffs", road.width: 5, palette.path: "tuff_bricks", road.border: "waxed_cut_copper",
+    palette.stone: "polished_tuff", palette.floor: "pale_oak_planks", palette.post: "pale_oak_fence",
+    palette.frame: "pale_oak_log", palette.wall: "tuff_bricks", palette.roof: "waxed_cut_copper_stairs",
+}
+
+style archive {
+    biome: "birch_forest", palette.path: "stone_bricks", road.border: "quartz_bricks", palette.stone: "quartz_bricks",
+    palette.floor: "birch_planks", palette.post: "birch_fence", palette.frame: "birch_log",
+}
 
 component gallery() {
     <map title="Gallery" difficulty="easy">
-        <entrance/>
+        // ----- The best of it -----
+        <group ref="best" style={showground} road.thing={<lamppost/>} road.every={22} road.side="alternate">
+            <welcome/>
+            <on_and_off/>
+            <seasons/>
+            <conversation/>
+            <quests/>
+            <drained/>
+            <whole_buildings/>
+            <boss_fight/>
+        </group>
+        <lit_road biome="flower_forest"/>
+        <marsh_boardwalk/>
+        <lake_deck/>
 
-        // Syntax and templating (syntax.rml)
-        <literals/>
-        <templating/>
-        <optional_params/>
-        <markup_values/>
-        <library_checks/>
-        <forwarding/>
-        <names/>
-        <styles/>
+        // ----- Things that follow the state -----
+        <topic id="living_places" style={living_green} title="Living places"
+               about="Nothing here is moved by code that moves it. Each thing says what it is while something else is so, and the map keeps it true.">
+            <levers_and_doors/>
+            <taking_turns/>
+            <nested/>
+            <written_blocks/>
+            <watching/>
+        </topic>
 
-        // Layout (layout.rml)
-        <grid_and_scatter/>
-        <stacks_and_rooms/>
-        <overlays/>
-        <spare_length/>
-        <weights/>
-        <facings/>
-        <diagonal_road/>
-        <side_paths/>
-        <road_widths/>
-        <bordered_road/>
-        <lit_road/>
-        <trail/>
-        <avenue/>
-        <villages/>
+        // ----- People and monsters -----
+        <topic id="creatures" style={wild_wood} title="People and monsters"
+               about="Some of these bite. There is a sword in a chest wherever you need one, and they leave you alone in creative mode.">
+            <settings/>
+            <people/>
+            <moods/>
+            <fights/>
+            <spawners/>
+            <who_and_where/>
+            <methods/>
+        </topic>
 
-        // Buildings (buildings.rml)
-        <roofs/>
-        <stories/>
-        <furniture/>
-        <walls/>
-        <stones/>
-        <wings/>
-        <towers/>
-        <outsides/>
-        <box_helpers/>
-        <woods/>
+        // ----- Items -----
+        <topic id="bazaar" style={bazaar} title="The bazaar"
+               about="Items of the map's own, and what holds them, sells them, opens for them. Take what you like: it is there to be taken.">
+            <custom_items/>
+            <keys/>
+            <calling_items/>
+            <items_in_hand/>
+            <changing_containers/>
+            <trades/>
+            <pickups/>
+            <books/>
+        </topic>
 
-        // Terrain (terrain.rml)
-        <heights/>
+        // ----- Buildings -----
+        <topic id="buildings" style={old_town} title="Buildings"
+               about="The source says which floors and rooms there are, and what the walls are like. Nobody placed a single wall block by hand. Go in wherever there is a door.">
+            <roofs/>
+            <walls/>
+            <stories/>
+            <towers/>
+            <wings/>
+            <outsides/>
+            <furniture/>
+            <stones/>
+            <box_helpers/>
+            <woods/>
+        </topic>
+
+        // ----- The land -----
+        <topic id="the_land" title="The land"
+               about="From here on it is the road itself that shows something: over hills, through a marsh, along the sea and through a mountain."/>
+        <heights biome="forest"/>
         <waters/>
         <hill_village/>
         <over_the_hill/>
         <over_the_pass/>
         <over_the_dune/>
         <marshland/>
-        <marsh_boardwalk/>
-        <lake_deck/>
         <coast/>
         <river_crossing/>
         <tunnel/>
@@ -71,51 +143,56 @@ component gallery() {
         <edge_cliffs/>
         <edge_sea/>
 
-        // Items (items.rml)
-        <custom_items/>
-        <books/>
-        <trades/>
-        <items_in_hand/>
-        <calling_items/>
-        <keys/>
-        <pickups/>
-        <changing_containers/>
+        // ----- Roads and villages -----
+        <topic id="roads" style={showground} title="Roads and villages"
+               about="Six roads in a row, each with a look of its own, and two villages at the end. What a road looks like is said once for a whole stretch of land."/>
+        <avenue biome="meadow"/>
+        <bordered_road biome="flower_forest"/>
+        <trail biome="dark_forest"/>
+        <road_widths biome="birch_forest"/>
+        <diagonal_road biome="forest"/>
+        <side_paths biome="taiga"/>
+        <villages/>
 
-        // Entities (entities.rml)
-        <settings/>
-        <moods/>
-        <fights/>
-        <spawners/>
-        <methods/>
-        <people/>
+        // ----- Where things go -----
+        <topic id="placing" biome="sunflower_plains" title="Where things go"
+               about="You will find no coordinates in the source of this map. Where a thing stands follows from where it is written, and a few words like these.">
+            <grid_and_scatter/>
+            <stacks_and_rooms/>
+            <overlays/>
+        </topic>
+        <spare_length/>
+        <weights/>
+        <facings/>
 
-        // Runtime scripts (scripts.rml)
-        <numbers/>
-        <random_choices/>
-        <texts/>
-        <waiting/>
-        <countdown/>
-        <conversation/>
-        <events/>
-        <changing_params/>
-        <refs_as_params/>
-        <who_and_where/>
-        <doors/>
-        <type_members/>
-        <properties_in_scripts/>
-        <effects/>
-        <quests/>
-        <arrivals/>
+        // ----- Scripts -----
+        <topic id="scripts" style={workshop} title="The workshop"
+               about="Here the code itself is on show: what hears what, what waits for what, what can be counted. The chat tells you what ran.">
+            <effects/>
+            <countdown/>
+            <events/>
+            <random_choices/>
+            <doors/>
+            <texts/>
+            <refs_as_params/>
+            <changing_params/>
+            <waiting/>
+            <properties_in_scripts/>
+            <type_members/>
+            <numbers/>
+        </topic>
 
-        // Reactive blocks, entities and text (reactive.rml)
-        <on_and_off/>
-        <levers_and_doors/>
-        <drained/>
-        <seasons/>
-        <nested/>
-        <whole_buildings/>
-        <taking_turns/>
-        <watching/>
-        <written_blocks/>
+        // ----- Syntax -----
+        <topic id="syntax" style={archive} title="The archive"
+               about="The small print: how things are written down. These were all settled when the map was made, and nothing moves. For those who want to write one themselves.">
+            <templating/>
+            <styles/>
+            <markup_values/>
+            <optional_params/>
+            <forwarding/>
+            <literals/>
+            <names/>
+            <library_checks/>
+        </topic>
     </map>
 }
