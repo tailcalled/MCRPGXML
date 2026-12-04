@@ -158,7 +158,9 @@ The main session may commit freely to `master` (user-approved). Subagents may co
 - **The main checkout is the user's** (user, 2026-12-04): they start the game from it at any time. The main session merges,
   compiles and tests in a worktree of its own (`.claude/worktrees/main-session`, on a branch `integration`) and only
   fast-forwards `master` in the main checkout to what has passed there. `scripts/play.sh` compiles into `target/play`,
-  which nobody else uses, so it never waits for another build. Builds by the main session and the agents run under `nice`.
+  which nobody else uses, so it never waits for another build. `scripts/hand-over.sh` (run in
+  that worktree) does the fast-forward and also puts a finished, optimized `rmlc` into `target/ready`, so the user doesn't have to
+  compile after an update. Builds by the main session and the agents run under `nice`.
 - The main session pushes `master` to GitHub after each merge (user, 2026-12-03), normally once the tests
   have passed. An accidental red push is no emergency: fix it with a new commit. Subagents never push.
 - End commit messages with the Co-Authored-By line used in this repo's history.

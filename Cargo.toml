@@ -20,5 +20,11 @@ flate2 = "1"
 [profile.test]
 opt-level = 2
 
+# Building a large map takes minutes with an unoptimized compiler (the gallery: 3.5 min against 0.5),
+# and play sessions, smoke tests and renders all do it.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2

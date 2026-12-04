@@ -234,6 +234,7 @@ grep -qx 'level-name=world' "$EXAMPLE" || { cat "$EXAMPLE"; fail "server.propert
 grep -qx 'gamemode=adventure' "$EXAMPLE" || { cat "$EXAMPLE"; fail "server.properties.example: gamemode is not adventure"; }
 TEST_ONLY="server-ip=127.0.0.1
 server-port=$PORT
+max-tick-time=-1
 online-mode=false
 enable-rcon=false
 enable-query=false

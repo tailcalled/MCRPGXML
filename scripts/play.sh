@@ -65,12 +65,18 @@ if [[ -z "$WORLD" ]]; then
     echo "== build $MAP (seed $SEED)"
     rm -rf "$BUILD_OUT"
     mkdir -p "$(dirname "$BUILD_OUT")"
-    # A build folder of its own: cargo lets only one build at a time use a folder, and a play session
-    # mustn't wait for anyone else's (user, 2026-12-04).
-    # (Compiling rmlc first shows cargo's progress: after an update it takes a few minutes.)
-    export CARGO_TARGET_DIR="$ROOT/target/play"
-    (cd "$ROOT" && cargo build --offline --bin rmlc)
-    (cd "$ROOT" && "$CARGO_TARGET_DIR/debug/rmlc" build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
+    # The compiler: the one handed over with this version (scripts/hand-over.sh) if its sources are as
+    # committed, else compiled here. In a build folder of its own: cargo lets only one build at a time
+    # use a folder, and a play session mustn't wait for anyone else's (user, 2026-12-04).
+    RMLC="$ROOT/target/ready/rmlc-$("$ROOT/scripts/source-id.sh" "$ROOT" || true)"
+    if [[ ! -x "$RMLC" ]]; then
+        echo "== compile rmlc (a few minutes after an update)"
+        export CARGO_TARGET_DIR="$ROOT/target/play"
+        (cd "$ROOT" && cargo build --offline --bin rmlc)
+        RMLC="$CARGO_TARGET_DIR/debug/rmlc"
+    fi
+    echo "== build the world"
+    (cd "$ROOT" && time RMLC_STD="$ROOT/std" "$RMLC" build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
     WORLD="$BUILD_OUT"
 fi
 
