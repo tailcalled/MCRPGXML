@@ -1484,25 +1484,34 @@ From the reactive sinks (docs/SCRIPT.md, "Re-applied values at runtime"), on the
 
 ## 28. Levers, doors and bells used by hand (2026-12-04) [JAR, SERVER]
 
-Read with `javap -p -c` in the 26.3 client jar (it holds the server classes); the parts about a click need a real client to
-confirm.
+Read with `javap -p -c` in the 26.3 client jar (it holds the server classes); the parts about a
+click need a real client to confirm.
 
-- **Nothing about the player is asked** by `useWithoutItem` of `LeverBlock`, `ButtonBlock`, `BellBlock`, `DoorBlock`, `TrapDoorBlock` and
-  `FenceGateBlock` (no `mayBuild`), so they work in adventure mode. Doors and trapdoors return `PASS` when their
-  `BlockSetType.canOpenByHand()` is false: iron only (copper opens by hand). `ServerGamePacketListenerImpl.handleUseItemOn` first
-  asks `isUnderSpawnProtection` (`spawn-protection=0` turns it off).
-- **How a click is noticed**: `ServerPlayerGameMode.useItemOn` runs `state.useItemOn` with what is in hand, then (main hand, and the block wants
-  to be tried with an empty hand: all of these do) `state.useWithoutItem`; if that consumes the action, it fires
-  **`CriteriaTriggers.DEFAULT_BLOCK_USE`** (`minecraft:default_block_use`) with the block's position. The block has changed by then. The trigger's
-  conditions are `player` and `location`, one loot condition each; `location` is tested at the block's centre with its state, so
-  `{"type":"minecraft:location_check","predicate":{"position":{...},"block":{"blocks":...}}}` names one block. [SERVER: such
-  an advancement loads, and the same predicate holds in `execute positioned <centre> if predicate`.] Sneaking with an item in either hand skips the block.
-- **A bell** rings only if hit on a proper side (`isProperHit`: not its top or bottom, not above 0.8124; standing on the floor, only the two
-  sides its `facing` axis goes through; on one wall, the other two); else `PASS`, and no trigger. No command rings one: a redstone signal,
-  a projectile or an explosion does.
-- **Pressed again while pressed**, a button consumes the click (`CONSUME`), so the trigger fires again.
-- **Setting the state** (`setblock ... strict`: no updates) sticks. Doors, trapdoors and gates only change by themselves in
-  `neighborChanged`, when the signal there differs from their `powered`; unpowered with no signal they stay as they are, open or
-  not. [SERVER: the gallery's `hatch`, `paddock` and `way_out`.] A lever set this way powers nothing, as no neighbour is told.
-- **Flipped by hand**, a lever updates its neighbours and the block it is fixed to: an iron door or trapdoor beside it moves.
-- **A fence gate** opened by a player facing its front turns round first (`facing` becomes the player's direction), to open away from them.
+- **Nothing about the player is asked** by `useWithoutItem` of `LeverBlock`, `ButtonBlock`,
+  `BellBlock`, `DoorBlock`, `TrapDoorBlock` and `FenceGateBlock` (no `mayBuild`), so they work in
+  adventure mode. Doors and trapdoors return `PASS` when their `BlockSetType.canOpenByHand()` is
+  false: iron only (copper opens by hand). `ServerGamePacketListenerImpl.handleUseItemOn` first asks
+  `isUnderSpawnProtection` (`spawn-protection=0` turns it off).
+- **How a click is noticed**: `ServerPlayerGameMode.useItemOn` runs `state.useItemOn` with what is
+  in hand, then (main hand, and the block wants to be tried with an empty hand: all of these do)
+  `state.useWithoutItem`; if that consumes the action, it fires
+  **`CriteriaTriggers.DEFAULT_BLOCK_USE`** (`minecraft:default_block_use`) with the block's
+  position. The block has changed by then. The trigger's conditions are `player` and `location`, one
+  loot condition each; `location` is tested at the block's centre with its state, so
+  `{"type":"minecraft:location_check","predicate":{"position":{...},"block":{"blocks":...}}}` names
+  one block. [SERVER: such an advancement loads, and the same predicate holds in `execute positioned
+  <centre> if predicate`.] Sneaking with an item in either hand skips the block.
+- **A bell** rings only if hit on a proper side (`isProperHit`: not its top or bottom, not above
+  0.8124; standing on the floor, only the two sides its `facing` axis goes through; on one wall, the
+  other two); else `PASS`, and no trigger. No command rings one: a redstone signal, a projectile or
+  an explosion does.
+- **Pressed again while pressed**, a button consumes the click (`CONSUME`), so the trigger fires
+  again.
+- **Setting the state** (`setblock ... strict`: no updates) sticks. Doors, trapdoors and gates only
+  change by themselves in `neighborChanged`, when the signal there differs from their `powered`;
+  unpowered with no signal they stay as they are, open or not. [SERVER: the gallery's `hatch`,
+  `paddock` and `way_out`.] A lever set this way powers nothing, as no neighbour is told.
+- **Flipped by hand**, a lever updates its neighbours and the block it is fixed to: an iron door or
+  trapdoor beside it moves.
+- **A fence gate** opened by a player facing its front turns round first (`facing` becomes the
+  player's direction), to open away from them.

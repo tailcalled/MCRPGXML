@@ -1283,54 +1283,64 @@ other `schedule` repeats.
 
 ## Blocks with a state of their own
 
-(User, 2026-12-03; LANGUAGE.md §9.) `src/script/moving.rs`, `src/version/moving.rs`. A lever, a door,
-a trapdoor and a fence gate have a state players see and change. The table in the version layer says, by
-block id, which state property it is (`powered`, `open`), what the language calls it (`on`, `open`), and
-whether a hand changes it (iron: no); buttons and bells are in it as blocks that answer a hand and have nothing to
-read. A block with another such property is another row.
+(User, 2026-12-03; LANGUAGE.md §9.) `src/script/moving.rs`, `src/version/moving.rs`. A lever, a
+door, a trapdoor and a fence gate have a state players see and change. The table in the version
+layer says, by block id, which state property it is (`powered`, `open`), what the language calls it
+(`on`, `open`), and whether a hand changes it (iron: no); buttons and bells are in it as blocks that
+answer a hand and have nothing to read. A block with another such property is another row.
 
-**The click is on the real block.** For a block that answers a hand there is no click box: the player
-uses the block, the game does what it does (flip, sound, swing, the client's own prediction included),
-and then fires the advancement trigger `default_block_use` [JAR `ServerPlayerGameMode.useItemOn`:
-after `useWithoutItem` succeeded]. One hidden advancement per such element names its place and its
-block (`cmd::advancement_on_block_use`) and runs `<element>.click` as the player, which revokes the advancement,
-reads the block (below) and starts the handlers, like a box's. The same click function serves a lever
-nothing handles but something reads. Nothing is polled. An adventure-mode player may do all this: none of these
-blocks ask whether the player may build [JAR]. A player sneaking with something in hand doesn't use blocks, in vanilla and here; the
-server's `spawn-protection` must be 0 (`server.properties` in the world folder says so). An element that isn't just
-the block (a `<group>` with a lever in it, a build that draws one) gets a box as before, and the lever under it
-can't be reached: put the lever in the markup (the Lamplighter's `valve_wheel`: its build marks a spot, and the
-`<lever at="handle"/>` stands there).
+**The click is on the real block.** For a block that answers a hand there is no click box: the
+player uses the block, the game does what it does (flip, sound, swing, the client's own prediction
+included), and then fires the advancement trigger `default_block_use` [JAR
+`ServerPlayerGameMode.useItemOn`: after `useWithoutItem` succeeded]. One hidden advancement per such
+element names its place and its block (`cmd::advancement_on_block_use`) and runs `<element>.click`
+as the player, which revokes the advancement, reads the block (below) and starts the handlers, like
+a box's. The same click function serves a lever nothing handles but something reads. Nothing is
+polled. An adventure-mode player may do all this: none of these blocks ask whether the player may
+build [JAR]. A player sneaking with something in hand doesn't use blocks, in vanilla and here; the
+server's `spawn-protection` must be 0 (`server.properties` in the world folder says so). An element
+that isn't just the block (a `<group>` with a lever in it, a build that draws one) gets a box as
+before, and the lever under it can't be reached: put the lever in the markup (the Lamplighter's
+`valve_wheel`: its build marks a spot, and the `<lever at="handle"/>` stands there).
 
-**The state is a score**, `#<block>.on` in `<ns>.state`, so everything that follows state follows it (the source
-is `Score`), without a second mechanism. The real block can't be the only copy: a command can't read a block in a chunk
-that isn't loaded, and a value must be told when to look. But each change goes through one door:
-- *a hand*: `<block>.on.hand` (from the click) reads the real block, `if block <at> lever[powered=true]`, and if the
-  score differs sets it and calls its watchers. So whatever the score said, after a click it is right;
+**The state is a score**, `#<block>.on` in `<ns>.state`, so everything that follows state follows it
+(the source is `Score`), without a second mechanism. The real block can't be the only copy: a
+command can't read a block in a chunk that isn't loaded, and a value must be told when to look. But
+each change goes through one door:
+- *a hand*: `<block>.on.hand` (from the click) reads the real block, `if block <at>
+  lever[powered=true]`, and if the score differs sets it and calls its watchers. So whatever the
+  score said, after a click it is right;
 - *a script*: an assignment like any other; `<block>.on.write` is one of the score's watchers;
-- *a value* (`open={x}`, a re-apply place): `<block>.open.follow` watches what `x` reads. When the value differs from the last one
-  (`#<block>.open.want`) it sets the score, writes the block and calls the watchers. A change that leaves the value as it
-  was touches nothing, so a player's hand stands until then (last writer wins, field by field, as for entities).
+- *a value* (`open={x}`, a re-apply place): `<block>.open.follow` watches what `x` reads. When the
+  value differs from the last one (`#<block>.open.want`) it sets the score, writes the block and
+  calls the watchers. A change that leaves the value as it was touches nothing, so a player's hand
+  stands until then (last writer wins, field by field, as for entities).
 
-`.write` sets the block where its chunk is loaded, else marks `#<block>.on.pending` and arms the retry. What to set is known
-only once realize drew the block (which way it faces, what it is fixed to), so the last step, `.set`, is written after it
-(`set_functions`): `setblock ... strict` with the block as drawn and the property changed, both halves of a door. It sticks, and
-wakes no neighbour [JAR: doors, trapdoors and gates move by themselves only when a neighbour changes while their
-`powered` differs from the signal]. A fence gate opens away from the player, so a hand may turn it round; `.set` keeps the way it faces.
+`.write` sets the block where its chunk is loaded, else marks `#<block>.on.pending` and arms the
+retry. What to set is known only once realize drew the block (which way it faces, what it is fixed
+to), so the last step, `.set`, is written after it (`set_functions`): `setblock ... strict` with the
+block as drawn and the property changed, both halves of a door. It sticks, and wakes no neighbour
+[JAR: doors, trapdoors and gates move by themselves only when a neighbour changes while their
+`powered` differs from the signal]. A fence gate opens away from the player, so a hand may turn it
+round; `.set` keeps the way it faces.
 
-**In a reactive `{% if %}`** the click and `.write` first check that the case shows (two cases may have a lever in the same
-place). When the case comes back, its template draws the block as built, and the switch's `place` runs `.write` after it:
-a lever comes back as it was left, as a component's `state` does.
+**In a reactive `{% if %}`** the click and `.write` first check that the case shows (two cases may
+have a lever in the same place). When the case comes back, its template draws the block as built,
+and the switch's `place` runs `.write` after it: a lever comes back as it was left, as a component's
+`state` does.
 
-**What isn't noticed**: a wind charge or an explosion flipping a lever, a villager with AI walking through a wooden door, redstone. The next
-click on the block puts the score right.
+**What isn't noticed**: a wind charge or an explosion flipping a lever, a villager with AI walking
+through a wooden door, redstone. The next click on the block puts the score right.
 
-**How they stand.** Levers, buttons and grindstones are fixed to something (`face`): realize puts them on the wall behind them if a
-full block is there, else on the floor (`moving::attached`); before, they hung in the air. A door element is two blocks high.
+**How they stand.** Levers, buttons and grindstones are fixed to something (`face`): realize puts
+them on the wall behind them if a full block is there, else on the floor (`moving::attached`);
+before, they hung in the air. A door element is two blocks high.
 
-Tests: `moving_tests` (the interpreter has the blocks, and `Sim::use_block` is a player's hand: it changes the block and fires
-the advancements by position and id, as read in the jar). [SERVER: the gallery's `levers_and_doors`, `on_and_off` and `keys`: a block set as a hand would leave
-it and `.click` run; the advancements load, and their condition holds at the block.] **Needs a client**: a real click.
+Tests: `moving_tests` (the interpreter has the blocks, and `Sim::use_block` is a player's hand: it
+changes the block and fires the advancements by position and id, as read in the jar). [SERVER: the
+gallery's `levers_and_doors`, `on_and_off` and `keys`: a block set as a hand would leave it and
+`.click` run; the advancements load, and their condition holds at the block.] **Needs a client**: a
+real click.
 
 ## Locked containers
 

@@ -507,13 +507,14 @@ markup and `build`, the main case marks are for.
 
 ### Placement attributes nothing reads
 
-(User, 2026-12-03; `src/layout/unread.rs`.) `side`, `at`, `facing` and `weight` may be written on any element, as the
-layout around it decides what they mean; a layout that has no use for one would ignore it silently.
-So layout notes each one it reads, and what was written and never read is a build error naming what reads
-that attribute ("nothing reads `side` on this `<signpost>`"). It goes by the place in the source: a component
-used in an area and in a room may set a `side` for the area. An `<area>`'s `length` counts too (a cluster has no road).
-`length` is not a placement but a param of `<area>`, so on anything that takes none it is a checker error.
-`along` is gone: nothing ever read it.
+(User, 2026-12-03; `src/layout/unread.rs`.) `side`, `at`, `facing` and `weight` may be written on
+any element, as the layout around it decides what they mean; a layout that has no use for one would
+ignore it silently. So layout notes each one it reads, and what was written and never read is a
+build error naming what reads that attribute ("nothing reads `side` on this `<signpost>`"). It goes
+by the place in the source: a component used in an area and in a room may set a `side` for the area.
+An `<area>`'s `length` counts too (a cluster has no road). `length` is not a placement but a param
+of `<area>`, so on anything that takes none it is a checker error. `along` is gone: nothing ever
+read it.
 
 ### Reactive footprints
 
