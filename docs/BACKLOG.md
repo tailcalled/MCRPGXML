@@ -122,6 +122,10 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
+- **A check on a `ref` param shouldn't end at a side effect** (2026-12-04, follows from the narrowing rule): `if witness
+  != none { witness: "A"; witness: "B"; }` is an error on the second line, since a dialogue line waits. A `ref` param can't
+  follow the state at runtime (the script compiler leaves it out), so the checker should refuse `w={if lit {a} else {b}}`
+  for one, and then a check on it holds like one on a local. Until runtime references exist.
 - **A type on a loop variable** (decided, user 2026-12-03): `{% for b: Block in ["stone", "dirt"] %}` (and in scripts)
   checks the list as `[Block]`; without it a list written in place is text. Lists that have a type (a `[Block]`
   param) already work.
