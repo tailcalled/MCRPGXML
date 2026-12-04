@@ -121,9 +121,9 @@ junction, and drawing the junction itself, need to see all of it.
 
 ## Order
 
-1. Width as a value per stretch, with no change in looks (every map stays byte-identical at width 3).
-2. `road_bed`, the core road and `simple_road`: surface and border, on every kind of road.
-3. `along` with `place`, on the main road, side paths and access roads.
+1. Width as a value per stretch, with no change in looks (every map stays byte-identical at width 3). **Done.**
+2. `road_bed`, the core road and `simple_road`: surface and border, on every kind of road. **Done.**
+3. `along` with `place`, on the main road, side paths and access roads. **Done.**
 4. Road trees: branches as full areas, with the land following them.
 5. Decks; the Mirefen.
 6. Lines for village streets.
@@ -179,3 +179,43 @@ carry two numbers per point of the road, the bed and the paving (`layout::RoadWi
 too, the checker reads `road.width` as the member `width` of `road` and says it has none (tried).
 Either the element's property gets another name, or the checker looks for a property with the whole
 dotted name first.
+
+## Steps 2 and 3 as built (2026-12-04)
+
+How it works and how to use it: docs/LAYOUT.md, "Road styles". Here are the choices and what was learned.
+
+**The interface of a road's build** is as small as `<road>` allows: the strip's columns (`roads.cells`)
+and its lines (`roads.stretches`), each column a *spot* with six facts (`kind`, `out`, `half`, `bridge`,
+`under`, `clear`), `stretch.at(distance, side, out)`, and the two things a build already had,
+`box.at(...)` and `place(...)`, which take a spot. No junctions as things of their own: a column belongs
+to one road and `clear` says how far the nearest interruption is, which is all a border and lampposts
+want. A road graph can add lines without changing a design. What a crossroads looks like in its middle
+may need more.
+
+**One number for the bed, and where the paving comes from.** `<road_bed width>` is one number, as decided.
+But the terrain needs the paving too (half steps are on it, rivers' rails beside it, side paths join it),
+so it reads the inherited `road.width` *at the `<road_bed>`*. That is also what `gate`, a tunnel's mouth
+and a causeway read, so there is one fact about a road's paving.
+
+**The room for what stands along it** can't be computed in RML from the records (a component can't read
+its markup while it is expanded), so it is a small native record, `<verge width>`, which `<along>` has and
+any other record can. The bed is as wide as its widest verge on both sides.
+
+**`along` is read in the build** (`for a in bed.children { ... a.step ... }`), which needed builds to read
+the `pub let`s of what is placed in them. The alternative, an `<along>` with a build of its own that places
+its things, needs no reading at all and would let others write such records; a record with a `Roads` build
+works today in a design of one's own. Kept as decided.
+
+**What moved out of the terrain:** road blocks, slabs, the look-alike slabs of ground blocks
+(`version::families::slab_like`, so `slab("gravel")` gives andesite everywhere), river bridges' decks and
+rails, the mixes of side paths and streets. **What stayed, and why:** heights and half steps (the land,
+water and barriers are shaped round them), where the deck is, and which area a column between two belongs
+to: that mixing is about two designs at once, and neither sees the other.
+
+**Looks:** a map that sets nothing is byte-identical, with two exceptions: which blocks of a side path or a
+village street are odd ones is another draw, and a road block in a tunnel is no longer overpainted with
+rock where the road goes up a step.
+
+**Villages** take a border on their streets, and things along the access road up to them, not along the
+streets.
+

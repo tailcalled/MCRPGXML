@@ -124,11 +124,11 @@ fn trees_of(biome: &str) -> (usize, f32) {
     }
 }
 
-/// How far (as a fraction of the connecting road) the switch between two areas' road blocks
+/// How far (as a fraction of the connecting road) the switch between two areas' roads
 /// is dithered round the middle.
 const ROAD_DITHER: f32 = 0.2;
 
-/// Whose `palette.path` a road column takes (an index into `areas`): its own area's; on the
+/// Whose road a road column is (an index into `areas`): its own area's; on the
 /// connecting road between two areas, each area's for its half, the switch at the middle
 /// dithered over a few blocks.
 pub fn road_area(s: &Shaped, i: usize) -> u8 {
@@ -191,29 +191,6 @@ pub fn slope(surface: &Grid<i32>, i: usize) -> i32 {
         .unwrap_or(0)
 }
 
-/// A slab for a road block: the block's own (`version::families`: `cobblestone` ->
-/// `cobblestone_slab`, `quartz_block` -> `quartz_slab`, `oak_log` -> `oak_slab`), else a
-/// look-alike for ground blocks that have none (gravel, dirt, sand), else mud brick.
-fn road_slab(block: &str) -> String {
-    let id = families::base(block);
-    if let Some(s) = families::slab_of(id) {
-        return s;
-    }
-    let alike = match id {
-        "gravel" | "andesite" => "andesite_slab",
-        "dirt_path" | "dirt" | "coarse_dirt" | "grass_block" | "rooted_dirt" | "mud" => {
-            "mud_brick_slab"
-        }
-        "sand" => "sandstone_slab",
-        "red_sand" => "red_sandstone_slab",
-        _ => "",
-    };
-    if !alike.is_empty() {
-        return alike.into();
-    }
-    shaped_like(id, "slab").unwrap_or_else(|| "mud_brick_slab".into())
-}
-
 /// The `kind` (`slab`, `stairs`) of a full block (`spruce_planks` -> `spruce_slab`,
 /// `stone_bricks` -> `stone_brick_stairs`), if the game has one: `version::families`' rule,
 /// then a plain guess at the name (`bricks` -> `brick_slab`).
@@ -237,8 +214,13 @@ fn shaped_like(block: &str, kind: &str) -> Option<String> {
         .find(|c| RegistryKind::Block.contains(c))
 }
 
-/// Paints the terrain into `world`.
-pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
+/// Paints the terrain into `world`, with the blocks its roads are drawn with (`roads`,
+/// [`crate::roads`]): on the finished ground, before plants and the barrier fallback.
+pub fn paint(
+    s: &Shaped,
+    world: &mut World,
+    roads: &crate::layout::ground::RoadBlocks,
+) -> Result<(), WorldError> {
     let b = Blocks::new(world)?;
     let g = &s.surface;
     let (w, d) = (g.w, g.d);
@@ -270,19 +252,7 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         }
     }
 
-    let road_blocks: Vec<(BlockId, BlockId)> = s
-        .areas
-        .iter()
-        .map(|a| {
-            let top = world.block_str(&a.road_block).unwrap_or(b.gravel);
-            let slab = world
-                .block_str(&format!("{}[type=bottom]", road_slab(&a.road_block)))
-                .unwrap_or(b.stone);
-            (top, slab)
-        })
-        .collect();
-    let fallback_road = (b.gravel, b.stone);
-    // Bridges, per area: deck, rails, supports (palette roles).
+    // Bridges to sea stacks, per area: deck, rails, supports (palette roles).
     let bridge_blocks: Vec<(BlockId, BlockId, BlockId)> = s
         .areas
         .iter()
@@ -360,15 +330,7 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         } else {
             b.stone
         };
-        let (surface, under) = if s.road.v[i] == 1 && s.deck.v[i] == NO_WATER {
-            let a = road_area(s, i);
-            let rb = road_blocks
-                .get(a as usize)
-                .copied()
-                .unwrap_or(fallback_road)
-                .0;
-            (rb, b.dirt)
-        } else if water != NO_WATER {
+        let (surface, under) = if water != NO_WATER {
             let bed = match kind {
                 WaterKind::Marsh => {
                     if patch > 0.0 {
@@ -509,6 +471,9 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 }
             }
         };
+        // Under a road, soil: whatever it is paved with.
+        let on_road = s.road.v[i] == 1 && s.deck.v[i] == NO_WATER;
+        let under = if on_road { b.dirt } else { under };
         // The column: rock, then three layers of subsoil, then the surface.
         let low = chunk_low[((i / w) / 16) * cw + (i % w) / 16];
         if low < top - 4 {
@@ -542,16 +507,7 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
                 world.set_block(BlockPos::new(x, f, z), b.lip)?;
             }
         }
-        if s.road.v[i] == 1 && s.slab.v[i] {
-            let a = road_area(s, i);
-            let sl = road_blocks
-                .get(a as usize)
-                .copied()
-                .unwrap_or(fallback_road)
-                .1;
-            world.set_block(BlockPos::new(x, top + 1, z), sl)?;
-        }
-        if s.deck.v[i] != NO_WATER {
+        if s.deck.v[i] != NO_WATER && !s.own_bridge.v[i] {
             let y = s.deck.v[i];
             let (deck, rail, _) = bridge_of(i);
             match s.deck_step.v[i] {
@@ -601,10 +557,18 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
         }
     }
     // Underground: tunnels, rooms and passages carved out of the mountain.
-    carve(s, world, &b, &road_blocks)?;
+    carve(s, world, &b)?;
+    // The roads; what they have of fences and walls joins the blocks beside it.
+    for (p, state) in roads {
+        let id = world.block(state);
+        world.set_block(*p, id)?;
+    }
+    for (p, _) in roads {
+        join(world, *p)?;
+    }
     // Bridge rails join each other and the solid blocks beside them.
     for i in 0..w * d {
-        if s.deck.v[i] != NO_WATER && s.road.v[i] != 1 {
+        if s.deck.v[i] != NO_WATER && s.road.v[i] != 1 && !s.own_bridge.v[i] {
             let (x, z) = g.xz(i);
             join(world, BlockPos::new(x, s.deck.v[i] + 1, z))?;
         }
@@ -739,16 +703,10 @@ pub fn paint(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
     Ok(())
 }
 
-/// Carves what is underground (`cave.rs`): air over each carved floor, the road on the
-/// tunnel's floor (a slab on a half step), hewn walls and vault in a mix of stones with glow
+/// Carves what is underground (`cave.rs`): air over each carved floor, hewn walls and vault in a mix of stones with glow
 /// lichen here and there, and dressed walls (`palette.wall`) and vault (`palette.stone`) where
 /// a site asked for them. The rock just over the air is stone (no subsoil in a ceiling).
-fn carve(
-    s: &Shaped,
-    world: &mut World,
-    b: &Blocks,
-    road_blocks: &[(BlockId, BlockId)],
-) -> Result<(), WorldError> {
+fn carve(s: &Shaped, world: &mut World, b: &Blocks) -> Result<(), WorldError> {
     let caves = &s.caves;
     if caves.stretches_k.is_empty() {
         return Ok(());
@@ -781,7 +739,7 @@ fn carve(
         )
     };
     let rock_at = |x: i32, y: i32, z: i32| rocks[(hash3(1, x, y, z) % rocks.len() as u64) as usize];
-    // Air, floors and the road.
+    // Air and floors.
     for i in 0..g.v.len() {
         let c = g.v[i];
         if !c.carved() {
@@ -795,17 +753,7 @@ fn carve(
             BlockBox::new(BlockPos::new(x, c.floor + 1, z), BlockPos::new(x, c.top, z)),
             BlockId::AIR,
         )?;
-        let floor = if c.road {
-            let a = road_area(s, i);
-            let (top, slab) = road_blocks
-                .get(a as usize)
-                .copied()
-                .unwrap_or((b.gravel, b.stone));
-            if c.slab {
-                world.set_block(BlockPos::new(x, c.floor + 1, z), slab)?;
-            }
-            top
-        } else if c.style > 0 {
+        let floor = if c.style > 0 {
             styles[c.style as usize - 1].1
         } else {
             match hash3(2, x, c.floor, z) % 6 {
@@ -1235,30 +1183,11 @@ pub fn biomes(s: &Shaped, world: &mut World) -> Result<(), WorldError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{road_half, road_slab, shaped_like};
+    use super::{road_half, shaped_like};
 
-    /// A road's slab is its block's own where the game has one (`version::families`), a
-    /// look-alike for ground blocks, mud brick otherwise (audit #5).
+    /// A bridge's steps are its deck's own.
     #[test]
-    fn road_slabs_and_steps_match_their_block() {
-        assert_eq!(road_slab("quartz_block"), "quartz_slab");
-        assert_eq!(road_slab("oak_log"), "oak_slab");
-        assert_eq!(road_slab("stripped_spruce_log[axis=x]"), "spruce_slab");
-        assert_eq!(road_slab("minecraft:cobblestone"), "cobblestone_slab");
-        assert_eq!(road_slab("stone_bricks"), "stone_brick_slab");
-        assert_eq!(road_slab("bricks"), "brick_slab");
-        assert_eq!(road_slab("gravel"), "andesite_slab");
-        assert_eq!(road_slab("dirt_path"), "mud_brick_slab");
-        assert_eq!(road_slab("sand"), "sandstone_slab");
-        assert_eq!(road_slab("packed_mud"), "mud_brick_slab");
-        assert_eq!(
-            shaped_like("oak_planks", "stairs").as_deref(),
-            Some("oak_stairs")
-        );
-        assert_eq!(
-            shaped_like("quartz_block", "stairs").as_deref(),
-            Some("quartz_stairs")
-        );
+    fn steps_match_their_block() {
         assert_eq!(
             shaped_like("dark_oak_log", "slab").as_deref(),
             Some("dark_oak_slab")

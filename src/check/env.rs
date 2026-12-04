@@ -1216,7 +1216,14 @@ impl<'a> Checker<'a> {
         // A build runs once, at one point: against its building's shell, or on the ground.
         if let Some(b) = fns.get("build") {
             let takes = |t: &str| b.sig.params.iter().any(|p| self.env.show(&p.ty) == t);
-            if takes("Shell") && takes("Ground") {
+            let (shell, ground, roads) = (takes("Shell"), takes("Ground"), takes("Roads"));
+            if roads && (shell || ground) {
+                self.error(
+                    Diagnostic::error(b.span, "a `build` that takes the `Roads` takes nothing else but the `Box`")
+                        .note("it draws an area's roads on the finished ground, column by column (`roads.cells`, `box.at(cell)`)"),
+                );
+            }
+            if shell && ground {
                 self.error(
                     Diagnostic::error(b.span, "a `build` takes the `Shell` or the `Ground`, not both")
                         .note("with a `Shell` it is an attachment, built while its building is laid out, before there is ground; with the `Ground` it runs after everything stands"),

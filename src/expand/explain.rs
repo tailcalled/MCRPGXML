@@ -150,11 +150,20 @@ fn select<'e>(exp: &'e Expansion, query: Option<&str>) -> Result<Vec<&'e Instanc
     Ok(found)
 }
 
-/// Nodes whose path ends with `want` (not descending into a match).
+/// Nodes whose path ends with `want` (not descending into a match). A road's design isn't part of
+/// the tree that is shown, but is found by its path: `<area>/road=`.
 fn collect_matches<'t>(n: &'t Instance, want: &[&str], out: &mut Vec<&'t Instance>) {
-    if n.path.0.len() >= want.len() && n.path.0[n.path.0.len() - want.len()..] == *want {
+    let ends = |p: &super::Path| p.0.len() >= want.len() && p.0[p.0.len() - want.len()..] == *want;
+    if ends(&n.path) {
         out.push(n);
         return;
+    }
+    if let Some(r) = &n.road {
+        if ends(&n.path.child(super::ROAD_SEG)) {
+            out.push(r);
+            return;
+        }
+        collect_matches(r, want, out);
     }
     for c in &n.children {
         collect_matches(c, want, out);

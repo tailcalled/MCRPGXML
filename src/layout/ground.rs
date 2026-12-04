@@ -2,11 +2,10 @@
 //! where things stand, realize asks it to paint itself.
 //!
 //! The real ground is the terrain engine (`crate::terrain::Terrain`, docs/TERRAIN.md), built
-//! from the laid-out tree. [`FlatGround`] is the stand-in tests use: one height, grass, a gravel
-//! road along the route, and a low wall around the edge so nobody walks off into the void.
+//! from the laid-out tree. [`FlatGround`] is the stand-in tests use: one height, grass, and a low wall around the edge so nobody walks off into the void.
 
 use crate::expand::Path;
-use crate::world::{BlockBox, BlockPos, World, WorldError};
+use crate::world::{BlockBox, BlockPos, BlockState, World, WorldError};
 
 /// The surface y of the flat stand-in ground (the grass layer). Things stand one above it.
 pub const FLAT_SURFACE_Y: i32 = 64;
@@ -50,6 +49,9 @@ pub struct SiteGround {
     pub wet: bool,
 }
 
+/// The blocks roads are drawn with, in the order they are set.
+pub type RoadBlocks = [(BlockPos, BlockState)];
+
 /// What layout, realize and structures need from the ground.
 pub trait Ground {
     /// The y where something placed at column `(x, z)` stands (one above the surface; on
@@ -87,26 +89,23 @@ pub trait Ground {
         false
     }
 
-    /// Whether [`Ground::paint`] lays access roads (a [`Paving`] marked `access`) itself, as
-    /// roads; realize then leaves them alone.
-    ///
-    /// [`Paving`]: crate::structure::paving::Paving
-    fn paints_roads(&self) -> bool {
-        false
+    /// The map's road and the access roads off it as the ground laid them, if it did
+    /// ([`crate::roads`]).
+    fn roads(&self) -> Option<&crate::roads::Columns> {
+        None
     }
 
-    /// Paints the ground over `area` (x/z; y ignored) and each road: its centre points, one
-    /// per step along it, at stand level, with the blocks of road to each side of them.
+    /// Paints the ground over `area` (x/z; y ignored), and the blocks the map's road and the access
+    /// roads are drawn with (`roads`) on it.
     fn paint(
         &self,
         world: &mut World,
         area: BlockBox,
-        roads: &[Vec<(BlockPos, i32)>],
+        roads: &RoadBlocks,
     ) -> Result<(), WorldError>;
 }
 
-/// Flat ground at [`FLAT_SURFACE_Y`]: grass on three layers of dirt on stone, a gravel road,
-/// and a two-block stone brick wall around the edge.
+/// Flat ground at [`FLAT_SURFACE_Y`]: grass on three layers of dirt on stone, and a two-block stone brick wall around the edge.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FlatGround;
 
@@ -119,7 +118,7 @@ impl Ground for FlatGround {
         &self,
         world: &mut World,
         area: BlockBox,
-        roads: &[Vec<(BlockPos, i32)>],
+        roads: &RoadBlocks,
     ) -> Result<(), WorldError> {
         let top = FLAT_SURFACE_Y;
         let (x0, z0, x1, z1) = (area.min.x, area.min.z, area.max.x, area.max.z);
@@ -127,26 +126,13 @@ impl Ground for FlatGround {
         let stone = world.block_str("stone")?;
         let dirt = world.block_str("dirt")?;
         let grass = world.block_str("grass_block[snowy=false]")?;
-        let gravel = world.block_str("gravel")?;
         let wall = world.block_str("stone_bricks")?;
         world.fill(BlockBox::new(at(top - 4).0, at(top - 4).1), stone)?;
         world.fill(BlockBox::new(at(top - 3).0, at(top - 1).1), dirt)?;
         world.fill(BlockBox::new(at(top).0, at(top).1), grass)?;
-        // Each road: a band around each centre point, joined across steps in z.
-        for road in roads {
-            let mut prev: Option<BlockPos> = None;
-            for &(p, half) in road {
-                let (lo, hi) = match prev {
-                    Some(q) if (p.x - q.x).abs() <= 1 => (q.z.min(p.z), q.z.max(p.z)),
-                    _ => (p.z, p.z),
-                };
-                let a = BlockPos::new(p.x, top, (lo - half).max(z0));
-                let b = BlockPos::new(p.x, top, (hi + half).min(z1));
-                if (x0..=x1).contains(&p.x) && a.z <= b.z {
-                    world.fill(BlockBox::new(a, b), gravel)?;
-                }
-                prev = Some(p);
-            }
+        for (p, b) in roads {
+            let b = world.block(b);
+            world.set_block(*p, b)?;
         }
         // The edge wall.
         for (a, b) in [

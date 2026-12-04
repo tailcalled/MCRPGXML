@@ -87,11 +87,17 @@ fn build(rel: &str, n: i32) -> Compiled {
     }
 }
 
-/// `late` is `base` with more at its end.
-fn only_appends<T: PartialEq + std::fmt::Debug>(what: &str, base: &[T], late: &[T]) {
+/// `late` is `base` with more at its end, or (`among`: a map that places things late itself) among the
+/// late ones there.
+fn only_appends<T: PartialEq + std::fmt::Debug>(what: &str, base: &[T], late: &[T], among: bool) {
     assert!(late.len() > base.len(), "{what}: the late ones are missing");
+    let mut rest = late.iter();
     for (i, x) in base.iter().enumerate() {
-        assert_eq!(*x, late[i], "{what}: the originals come first, unchanged");
+        if among {
+            assert!(rest.any(|y| y == x), "{what}: {x:?} is gone, or moved");
+        } else {
+            assert_eq!(*x, late[i], "{what}: the originals come first, unchanged");
+        }
     }
 }
 
@@ -99,12 +105,13 @@ fn probe(rel: &str) {
     let base = build(rel, 0);
     let late = build(rel, 1);
     let (b, l) = (&base.report, &late.report);
-    assert_eq!((b.late, l.late, l.dropped.len()), (0, 1, 0), "{rel}");
+    assert_eq!((l.late, &l.dropped), (b.late + 1, &b.dropped), "{rel}");
+    let among = b.late > 0;
     let at = format!("late_probe_placer/{LATE_SEG}/late_probe");
     let inside = |p: &str| p.contains(&at);
 
     // Realize: each thing is drawn, with its id and where the report says.
-    only_appends("drawn", &b.drawn, &l.drawn);
+    only_appends("drawn", &b.drawn, &l.drawn, among);
     for end in ["late_probe_lamp", "villager", "chest", "glass", "shell"] {
         let d = l
             .drawn
@@ -120,11 +127,11 @@ fn probe(rel: &str) {
     let id = l.ids.iter().find(|(id, ..)| id == "late_probe");
     let (_, lo, hi) = id.unwrap_or_else(|| panic!("{rel}: no box for the id"));
     assert!(lo.x < hi.x && lo.z < hi.z, "{rel}: its box spans it");
-    only_appends("ids", &b.ids, &l.ids);
-    only_appends("marks", &b.marks, &l.marks);
-    only_appends("sites", &b.sites, &l.sites);
-    only_appends("records", &b.records, &l.records);
-    only_appends("interactions", &b.interactions, &l.interactions);
+    only_appends("ids", &b.ids, &l.ids, among);
+    only_appends("marks", &b.marks, &l.marks, among);
+    only_appends("sites", &b.sites, &l.sites, among);
+    only_appends("records", &b.records, &l.records, among);
+    only_appends("interactions", &b.interactions, &l.interactions, among);
     let handlers = |c: &Compiled| -> Vec<String> {
         c.report
             .handlers
@@ -132,7 +139,7 @@ fn probe(rel: &str) {
             .map(|h| format!("{} {} {}", h.event, h.element, h.function))
             .collect()
     };
-    only_appends("handlers", &handlers(&base), &handlers(&late));
+    only_appends("handlers", &handlers(&base), &handlers(&late), among);
     let events: Vec<&str> = l
         .handlers
         .iter()
@@ -143,7 +150,7 @@ fn probe(rel: &str) {
         assert!(events.contains(&e), "{rel}: `on:{e}` in {events:?}");
     }
     // Builds and switches: the reactive build and the `{% if %}` change at runtime.
-    only_appends("swaps", &b.swaps, &l.swaps);
+    only_appends("swaps", &b.swaps, &l.swaps, among);
     for kind in ["build", "if"] {
         assert!(
             l.swaps.iter().any(|s| s.kind == kind && inside(&s.path)),

@@ -482,7 +482,7 @@ fn gaps_are_even_over_the_whole_road_of_a_turned_area() {
 fn a_width_a_road_cant_have_is_an_error_saying_which_it_can() {
     for n in [-3, 0, 2, 4, 9] {
         let src = format!(
-            "style s {{ road.width: {n} }}\n\
+            "style s {{ road.width: {n} + 0 }}\n\
              component m() {{ <map title=\"t\">\
              <area style={{s}}><post/></area><area style={{s}}><post/></area></map> }}"
         );

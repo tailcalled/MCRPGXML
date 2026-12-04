@@ -88,13 +88,32 @@ fn run_checked(checked: &crate::check::Checked, seed: u64) -> Result<Out, Vec<Di
     let mut exp = crate::expand::expand_map(checked, seed);
     assert_eq!(exp.errors(), 0, "{:?}", exp.diagnostics);
     let root = exp.root.expect("map");
-    let initial = Initial::new(&root);
-    let builds: Builds = crate::build::run(checked, &mut exp.builder, &root, &initial);
+    let mut initial = Initial::new(&root);
+    let mut builds: Builds = crate::build::run(checked, &mut exp.builder, &root, &initial);
     let mut layout =
         crate::layout::layout(&root, &builds, &initial, &FlatGround, seed).expect("a map");
     assert_eq!(layout.errors(), 0, "{:?}", layout.diagnostics);
     let mut terrain = build(&layout, &builds, &initial, seed)?;
     terrain.settle(&mut layout);
+    // (The roads' builds run in the late phase.)
+    {
+        let cx = crate::late::Cx {
+            checked,
+            ground: &terrain,
+            seed,
+        };
+        let arena = crate::late::Arena::default();
+        let (late, _) = crate::late::run(
+            &cx,
+            exp.builder,
+            &root,
+            &mut initial,
+            &mut builds,
+            &layout,
+            &arena,
+        );
+        assert!(late.diagnostics.is_empty(), "{:?}", late.diagnostics);
+    }
     let r = crate::realize::realize(&layout, &builds, &initial, &terrain, "m", "t", seed);
     assert!(
         r.diagnostics.iter().all(|d| !d.is_error()),

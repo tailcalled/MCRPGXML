@@ -34,6 +34,7 @@ mod markup;
 mod places;
 #[cfg(test)]
 pub(crate) mod reads;
+mod roads;
 pub mod value;
 
 #[cfg(test)]
@@ -78,6 +79,9 @@ impl Path {
 /// name and every loop level, in paths and in generated function names (`late-`).
 pub const LATE_SEG: &str = "late=";
 
+/// The path level above a road's design: `<area>/road=/simple_road` ([`Instance::road`]).
+pub const ROAD_SEG: &str = "road=";
+
 impl Path {
     /// Whether the element here was placed late (or is inside one that was).
     pub fn is_late(&self) -> bool {
@@ -107,6 +111,9 @@ pub enum Kind {
         /// the finished ground (`crate::late`). `build` is false: until then it is laid out as
         /// if it had none.
         positioned: bool,
+        /// Its build takes the `roads: Roads`: it draws an area's roads on the finished ground
+        /// (`crate::roads`, run by the late phase). `build` is false.
+        roads: bool,
     },
     /// A native element (`map`, `area`, `room`, `group`, `record`...).
     Native(String),
@@ -285,6 +292,11 @@ pub struct Instance {
     /// What expansion did here, in words (e.g. that a `{% pick %}` chose this node's branch).
     pub note: Option<String>,
     pub children: Vec<Instance>,
+    /// For an element with a road of its own: its road's design, the inherited `road` expanded
+    /// here ([`ROAD_SEG`]). Not one of the `children`: layout and the terrain read its
+    /// `<road_bed>`, and the late phase runs its build and puts it among the children if it
+    /// holds anything the game needs.
+    pub road: Option<Box<Instance>>,
     /// Items this component instance's scripts give (`player.give(<journal_page n={3}/>)`,
     /// `party.give(lamp_oil)` for an item component), built at compile time in the instance's
     /// scope: the node id of the call's item argument, and the item. Not part of the world
@@ -347,7 +359,8 @@ impl Instance {
         if !path.0.starts_with(&self.path.0) {
             return None;
         }
-        self.children.iter().find_map(|c| c.find(path))
+        let road = self.road.as_deref();
+        self.children.iter().chain(road).find_map(|c| c.find(path))
     }
 }
 
@@ -382,6 +395,16 @@ impl<'a> Expansion<'a> {
             .unwrap_or_default();
         if let Some(r) = &root {
             diagnostics.extend(places::check(ex.ck, r, &initial));
+            for road in r.walk().iter().filter_map(|n| n.road.as_deref()) {
+                for d in places::check(ex.ck, road, &initial) {
+                    if !diagnostics
+                        .iter()
+                        .any(|x| x.message == d.message && x.span == d.span)
+                    {
+                        diagnostics.push(d);
+                    }
+                }
+            }
         }
         let mut placeholders: BTreeMap<String, Vec<Path>> = BTreeMap::new();
         if let Some(r) = &root {

@@ -980,6 +980,7 @@ pub(super) fn side_path<'t>(
     kids: Vec<Item<'t>>,
 ) -> Item<'t> {
     let under = m.underground;
+    let design = m.road_design(inst);
     let (kids, at_marks) = marks::split(m, inst, kids, &spots::MIDDLE, None);
     let mut rng = m.rng.fork_path(inst.path.segments()).fork("side path");
     let n = kids.len();
@@ -1035,7 +1036,7 @@ pub(super) fn side_path<'t>(
     let mut ctrl = Vec::new();
     let mut at = 0;
     while at <= path_end + 12 {
-        ctrl.push((at, rng.range_f64(-PATH_SWING, PATH_SWING)));
+        ctrl.push((at, rng.range_f64(-PATH_SWING, PATH_SWING) * design.winding));
         at += rng.range_i32(6, 10);
     }
     ctrl[0].1 = 0.0;
@@ -1059,6 +1060,7 @@ pub(super) fn side_path<'t>(
     // unless its width is set.
     let set = m.road_set(inst).map(|w| w.paved);
     let (lower, upper) = set.map_or((0, 1), |h| (h, h));
+    let (lower, upper) = (lower + design.width.beside(), upper + design.width.beside());
     // Each thing's corner, relative to the path's start.
     let mut corners = Vec::with_capacity(n);
     for (i, (side, item)) in placed.iter().enumerate() {
@@ -1208,7 +1210,12 @@ fn join_side_paths<'t>(
             item: Item::paving(
                 sp,
                 sp.path.child("path"),
-                crate::structure::paving::Paving::path((len, width), streets, None),
+                crate::structure::paving::Paving::path(
+                    (len, width),
+                    streets,
+                    None,
+                    m.road_width(sp).beside(),
+                ),
             ),
         });
     }
@@ -1333,7 +1340,12 @@ fn join_access_roads<'t>(
             item: Item::paving(
                 inst,
                 inst.path.child("access"),
-                crate::structure::paving::Paving::path((len, width), cells, Some(road)),
+                crate::structure::paving::Paving::path(
+                    (len, width),
+                    cells,
+                    Some(road),
+                    road.beside(),
+                ),
             ),
         });
     }
@@ -1526,9 +1538,10 @@ fn bend(
         .rng
         .fork_path(inst.path.segments())
         .fork(&format!("bend{key}"));
-    let amp = (f64::from(len) / 8.0).min(SWING) * r.range_f64(0.6, 1.0);
+    let winding = m.road_design(inst).winding;
+    let amp = (f64::from(len) / 8.0).min(SWING) * r.range_f64(0.6, 1.0) * winding;
     let spacing = r.range_f64(28.0, 46.0);
-    let trend = r.range_f64(-0.12, 0.12);
+    let trend = r.range_f64(-0.12, 0.12) * winding;
     let mut sign = if r.chance(0.5) { 1.0 } else { -1.0 };
     let ctrl: Vec<f64> = (0..n / 20 + 3)
         .map(|_| {
@@ -1560,6 +1573,7 @@ fn bend(
         if a < 1.5 {
             continue;
         }
+        let a = a * winding;
         let (x0, x1) = (f64::from(x), f64::from(x + item.size.w - 1));
         let blocked = along.iter().zip(xs).enumerate().any(|(j, ((s, o), &ox))| {
             j != i

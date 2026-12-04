@@ -286,7 +286,9 @@ where this file and the design disagree, the design wins and this file lists the
   Using `rest` as a value (`{rest}`, `loot={rest}`) is an error: it can only be spread.
 - **Names**: locals, then the component's params, state, `let`s, refs and functions, then declarations,
   then built-ins. A dotted name's first segment decides: import alias, enum, property namespace,
-  or a value whose member follows; a first segment that is two of the first three is an error.
+  or a value whose member follows; a first segment that is two of the first three is an error. Where it
+  is the name of a property too (`road`, `road.width`), the longest dotted name that is a property comes
+  first.
 - **Expressions and statements**: bidirectional checking. See "Numbers" and "String literals".
 - **Events**: the custom events that can arrive at a component's markup are, for each component
   placed in it, that component's `emit`s plus what it `bubble`s (if that can arrive inside it).

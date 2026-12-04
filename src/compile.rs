@@ -674,7 +674,7 @@ fn compile_on(
         if let Some(t) = &mut terrain {
             t.occupy(&late.footprints());
         }
-        spliced = crate::late::splice::tree(&root, &late.elems);
+        spliced = crate::late::splice::tree(&root, &late);
         (
             &spliced,
             crate::late::splice::layout(layout, late, &spliced),

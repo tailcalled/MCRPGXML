@@ -320,8 +320,13 @@ pub struct Shaped {
     pub road: Grid<u8>,
     /// Road columns with a bottom slab on top of the surface (a half step).
     pub slab: Grid<bool>,
-    /// Bridge deck y (on road columns over a river), or [`NO_WATER`].
+    /// Bridge deck y (on road columns over a river, a sea stack's bridge), or [`NO_WATER`].
     pub deck: Grid<i32>,
+    /// The map's road and the access roads, column by column, for what draws them
+    /// ([`crate::roads`]).
+    pub roads: crate::roads::Columns,
+    /// The decks the road's build draws: its own bridges. (The terrain draws a sea stack's.)
+    pub own_bridge: Grid<bool>,
     /// How a deck block is shaped where a bridge climbs ([`STEP_FLAT`], [`STEP_SLAB`]: a
     /// bottom slab on it, or a stair: [`STEP_SOUTH`] and the others).
     pub deck_step: Grid<u8>,
@@ -1270,6 +1275,14 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         });
     }
 
+    // (The road's own bridges: a sea stack's isn't the road.)
+    let own_bridge = Grid {
+        x0,
+        z0,
+        w,
+        d,
+        v: deck.v.iter().map(|&y| y != NO_WATER).collect(),
+    };
     // --- Sea stacks stand apart: water between them and the headland, a bridge across.
     let mut posts = base.like(NO_WATER);
     let mut arch = base.like(NO_WATER);
@@ -1354,7 +1367,9 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         }
     }
 
-    Ok(Shaped {
+    let mut shaped = Shaped {
+        roads: Default::default(),
+        own_bridge,
         surface: hi,
         natural,
         land,
@@ -1385,7 +1400,100 @@ pub fn shape(sk: &Skeleton, sites: &[SiteIn], seed: u64) -> Result<Shaped, Vec<D
         access,
         outlines,
         seed,
-    })
+    };
+    let dists: Vec<&RoadDist> = std::iter::once(&main).chain(&access_dist).collect();
+    let widths = |line: usize, k: usize| match line.checked_sub(1) {
+        None => width_at(k),
+        Some(a) => widths[a],
+    };
+    let areas: Vec<(usize, usize)> = sk.areas.iter().map(|a| a.along).collect();
+    shaped.roads = road_columns(&shaped, &dists, &widths, &areas);
+    Ok(shaped)
+}
+
+/// Every column of the strips of the map's road (`dists[0]`) and the access roads ([`Shaped::access`]):
+/// the paving, and beside it as far as the bed goes.
+fn road_columns(
+    s: &Shaped,
+    dists: &[&RoadDist],
+    width: &dyn Fn(usize, usize) -> RoadWidth,
+    areas: &[(usize, usize)],
+) -> crate::roads::Columns {
+    use crate::roads::{Column, Columns, out_of};
+    let points = |r: &[(i32, i32, i32)]| r.iter().map(|&(x, z, _)| (x, z)).collect();
+    let mut out = Columns {
+        columns: Vec::new(),
+        lines: std::iter::once(&s.route)
+            .chain(&s.access)
+            .map(|r| points(r))
+            .collect(),
+        areas: areas.to_vec(),
+    };
+    let g = &s.surface;
+    for i in 0..g.v.len() {
+        // The map's road first; where access roads cross, the last one laid.
+        let at = |line: usize| {
+            let k = usize::try_from(dists[line].near.v[i]).ok()?;
+            Some((line, k, out_of(dists[line].paved.v[i])))
+        };
+        let on = std::iter::once(0)
+            .chain((1..dists.len()).rev())
+            .filter_map(at)
+            .find(|r| r.2 == 0);
+        let Some((line, point, beside)) = on.or_else(|| {
+            (0..dists.len())
+                .filter_map(at)
+                .find(|&(l, k, o)| o <= width(l, k).beside() || o == 1 && s.own_bridge.v[i])
+        }) else {
+            continue;
+        };
+        let (x, z) = g.xz(i);
+        let bridge = s.own_bridge.v[i];
+        let half = match line.checked_sub(1) {
+            None => s.route[point].2,
+            Some(a) => s.access[a][point].2,
+        };
+        let cave = s.caves.at(i);
+        let under = s.caves.under_k(point) && line == 0;
+        let there = if under {
+            // On the tunnel's floor.
+            cave.is_some_and(|c| {
+                c.road || beside > 0 && c.style == 0 && c.floor == half.div_euclid(2)
+            })
+        } else if beside == 0 {
+            s.road.v[i] == 1 && (bridge || s.deck.v[i] == NO_WATER)
+        } else {
+            bridge && beside == 1
+                || s.deck.v[i] == NO_WATER
+                    && s.road.v[i] != 1
+                    && s.water.v[i] == NO_WATER
+                    && s.barrier.v[i] == NO_WATER
+                    && s.wall.v[i] == NO_WATER
+        };
+        if there {
+            out.columns.push(Column {
+                x,
+                z,
+                line,
+                point,
+                out: beside,
+                half: match cave {
+                    Some(c) if under && beside == 0 => c.slab,
+                    _ => !bridge && half % 2 != 0,
+                },
+                bridge,
+                under,
+                // (The two areas' paving mixes where they meet; what is beside it changes over at
+                // once.)
+                area: if beside == 0 || line > 0 {
+                    usize::from(super::paint::road_area(s, i))
+                } else {
+                    crate::roads::area_at(areas, point)
+                },
+            });
+        }
+    }
+    out
 }
 
 /// Mountains above the near land, `e` blocks past the seam (terrain v6): rolling foothills
@@ -2931,7 +3039,7 @@ fn access_routes(
 ) -> Vec<AccessLine> {
     // It joins the road's paving.
     let (dr, near) = (&main.paved, &main.near);
-    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    use std::collections::BTreeSet;
     let mut out = Vec::new();
     for (cells, road) in access {
         let set: BTreeSet<(i32, i32)> = cells
@@ -2946,37 +3054,7 @@ fn access_routes(
         else {
             continue;
         };
-        // The longest of the shortest ways through the cells from the road (4-connected).
-        let mut prev: BTreeMap<(i32, i32), (i32, i32)> = BTreeMap::new();
-        let mut steps: BTreeMap<(i32, i32), usize> = BTreeMap::new();
-        steps.insert(start, 0);
-        let mut queue = VecDeque::from([start]);
-        while let Some(c) = queue.pop_front() {
-            let n = steps[&c];
-            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let q = (c.0 + dx, c.1 + dz);
-                if set.contains(&q) && !steps.contains_key(&q) {
-                    steps.insert(q, n + 1);
-                    prev.insert(q, c);
-                    queue.push_back(q);
-                }
-            }
-        }
-        let Some((&end, _)) = steps.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))) else {
-            continue;
-        };
-        let mut line = vec![end];
-        let mut c = end;
-        for _ in 0..set.len() {
-            match prev.get(&c) {
-                Some(&p) => {
-                    line.push(p);
-                    c = p;
-                }
-                None => break,
-            }
-        }
-        line.reverse();
+        let line = crate::roads::trace(&set, start);
         if line.len() < 2 {
             continue;
         }
@@ -3008,6 +3086,7 @@ fn access_routes(
             }
         }
         fixed[n - 1] = true;
+        let end = line[n - 1];
         wish[n - 1] = h.get(end.0, end.1).unwrap_or(LAND as f32).round();
         // Where it leaves the road (the cells beside the road are off its centre line).
         if !fixed[0] {

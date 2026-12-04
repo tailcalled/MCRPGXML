@@ -200,8 +200,8 @@ fn main() -> ExitCode {
             let checked = rml::check::check_path(&file);
             eprint!("{}", checked.program.render_diagnostics());
             let (errors, warnings) = (checked.errors(), checked.warnings());
-            // The prelude is not one of the user's files.
-            let files = checked.program.files.len() - 1;
+            // The road styles and the prelude are not the user's files.
+            let files = checked.program.files.len() - 2;
             eprintln!("checked {files} file(s): {errors} error(s), {warnings} warning(s)");
             if errors > 0 {
                 ExitCode::FAILURE

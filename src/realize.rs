@@ -267,12 +267,13 @@ pub fn realize_with(
         attach_looks: BTreeMap::new(),
     };
     let (lo, hi) = layout.ground;
-    let roads: Vec<Vec<(BlockPos, i32)>> = layout
-        .root
-        .walk()
+    // The map's road, with the access roads, is drawn with the ground.
+    let roads: Vec<(BlockPos, BlockState)> = layout
+        .route_roads()
         .into_iter()
-        .filter(|p| !p.road.is_empty())
-        .map(|p| p.road_cells())
+        .filter_map(|p| builds.roads.get(p?))
+        .flatten()
+        .cloned()
         .collect();
     if let Err(e) = ground.paint(&mut r.world, BlockBox::new(lo, hi), &roads) {
         r.world_error(map, &e);
@@ -485,7 +486,7 @@ impl Realizer<'_> {
     fn ground_work(&mut self, p: &Placed<'_>) {
         match &p.thing {
             Thing::Reserved { name } => self.outline(p, name),
-            Thing::Paving(pv) if pv.access.is_some() && self.ground.paints_roads() => {}
+            Thing::Paving(pv) if pv.access.is_some() => {}
             Thing::Paving(pv) => self.paving(p, pv),
             _ => {}
         }
@@ -1252,15 +1253,20 @@ impl Realizer<'_> {
         }
     }
 
-    /// A cluster's streets and enclosure, on the ground.
+    /// A side path, or a cluster's streets and its enclosure, on the ground: the streets as their
+    /// road's build drew them.
     fn paving(&mut self, p: &Placed<'_>, pv: &crate::structure::paving::Paving) {
         let style = crate::structure::style_of(p.inst, &|v| self.initial.value(v));
         let frame = Self::local_frame(p, pv.size, p.min.y + 1);
         let key = self.rng.fork_path(p.path.segments());
         let blocks = {
             let g = self.local_ground(frame);
-            crate::structure::paving::draw(pv, &style, &g, &key)
+            crate::structure::paving::draw_ring(pv, &style, &g, &key)
         };
+        let builds = self.builds;
+        for (pos, state) in builds.roads.get(&p.inst.path).into_iter().flatten() {
+            self.set(p.inst, *pos, state);
+        }
         self.draw_local(p, &frame, &blocks);
     }
 

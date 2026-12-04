@@ -374,8 +374,14 @@ pub struct Handler {
     pub func: FnRef,
 }
 
-/// Loads nothing: checks an already-loaded program (with the prelude added).
+/// Loads nothing: checks an already-loaded program (with the road styles and the prelude added).
 pub fn check(mut program: Program) -> Checked {
+    let (roads, text) = crate::syntax::loader::roads();
+    let id = FileId(program.sources.len() as u32);
+    let (roads_ast, diags) = crate::syntax::parse_source(id, &text);
+    program.sources.add(roads, text);
+    program.diagnostics.extend(diags);
+    program.files.push(roads_ast);
     let (prelude_ast, prelude_diags) = {
         let id = FileId(program.sources.len() as u32);
         let text = PRELUDE;

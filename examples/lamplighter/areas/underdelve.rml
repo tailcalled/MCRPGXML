@@ -102,7 +102,7 @@ component underdelve() {
 component valve_chamber(valve: int, key: ItemType? = none, children: [Prop | Entity] = []) {
     <chamber size={9x9} height={6}>
         <door at="wall" locked={key != none} key={key}/>
-        <pipe_run along="wall" count={2~3}/>
+        <pipe_run at="wall" count={2~3}/>
         <valve_wheel at="center" on:use={turn}/>
         <plaque at="wall">"SLUICE {valve}"</plaque>
         {children}

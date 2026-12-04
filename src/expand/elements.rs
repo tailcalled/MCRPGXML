@@ -22,7 +22,7 @@ use super::eval::{Cx, Piece, Thunk, Val};
 use super::markup::Expander;
 use super::value::{ElemView, Residual, Target, Value};
 use super::{Instance, Kind, Path};
-use crate::check::types::{KindId, Ty};
+use crate::check::types::{CompId, KindId, Ty};
 use crate::syntax::ast::{self, Expr, Node};
 use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::Span;
@@ -40,6 +40,18 @@ pub struct BuildTree {
     refs: BTreeMap<(String, String), Rc<ElemView>>,
     /// `#id` -> the element, for ids inside the component.
     ids: BTreeMap<String, Rc<ElemView>>,
+    /// Each component below it: its params, where they were written, its properties and where it
+    /// was written, for its `pub let`s.
+    frames: BTreeMap<Path, Placed>,
+}
+
+/// What a placed component's `pub let`s are worked out from.
+#[derive(Clone, Debug)]
+struct Placed {
+    params: Vec<(String, Value)>,
+    srcs: Vec<(String, Span)>,
+    props: super::Props,
+    at: Span,
 }
 
 impl BuildTree {
@@ -67,6 +79,22 @@ impl BuildTree {
             }
             t.children
                 .insert(n.path.clone(), n.placed_children().map(view).collect());
+            if let Kind::Component { .. } = n.kind {
+                let params = || n.attrs.iter().filter(|a| a.role == super::Role::Param);
+                let written = |a: &&super::Attr| a.from == super::Provenance::Written;
+                let placed = Placed {
+                    params: params()
+                        .map(|a| (a.name.clone(), a.value.clone()))
+                        .collect(),
+                    srcs: params()
+                        .filter(written)
+                        .filter_map(|a| Some((a.name.clone(), a.span?)))
+                        .collect(),
+                    props: n.props.clone(),
+                    at: n.span,
+                };
+                t.frames.insert(n.path.clone(), placed);
+            }
         }
         t
     }
@@ -327,6 +355,33 @@ impl<'a> Expander<'a> {
                 matches!(k, Some(k) if !k.is_lenient() && env.fits(&k, &Ty::kind(et.kind)))
             }
             _ => false,
+        }
+    }
+
+    /// `x.name` in a running `build`, `name` a `let` of component `c` and `x` one it placed:
+    /// its value, if it is known when the map is compiled (it follows no state).
+    pub(super) fn placed_let(&mut self, x: &ElemView, c: CompId, name: &str) -> Option<Val<'a>> {
+        let p = self.build_tree.as_ref()?.frames.get(&x.path)?.clone();
+        let l = crate::check::let_decl(self.ck, c, name)?;
+        let env = super::eval::Env::new(super::eval::Frame {
+            path: x.path.clone(),
+            params: p.params.into_iter().map(|(n, v)| (n, Val::V(v))).collect(),
+            props: p.props.clone(),
+            comp: Some(c),
+            rest: Vec::new(),
+            srcs: p.srcs,
+            at: Some(p.at),
+            ground: None,
+        });
+        let cx = Cx {
+            env: &env,
+            props: &p.props,
+        };
+        let v = self.eval(&cx, &l.value);
+        match &v {
+            // (One that can't be worked out was reported where it went wrong.)
+            Val::V(Value::Runtime(_)) => None,
+            _ => Some(v),
         }
     }
 

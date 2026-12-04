@@ -268,6 +268,8 @@ A component may also state it when its root is a vanilla name that is both a blo
     }
     ```
     `for s in children` in code that runs in the game, or in a `build`, is an error saying this.
+    A `build` also reads the `pub let`s of what is placed in it, where they don't follow the state; markup
+    one of them holds can be looped over and placed (`for t in a.things { place(t, ...); }`).
     (Through the component itself, `#q.children` is its root element.)
 - **Looping over children**: `{% for x in children %}` runs once per element the children hold,
   with their own `{% if %}`/`{% for %}`/`{% pick %}` decided where they were written
@@ -394,11 +396,11 @@ An attribute on an element is one of three things:
 
 - **A param** of that component, local to it (like a function argument).
 - **An inherited property**, declared once (`inherit property gloom: real = 0.0;`; the standard
-  library declares `wear`, `moss`, `light`, `clutter`, `biome`, `time`, `road.width`, `palette.*`...). Setting it
+  library declares `wear`, `moss`, `light`, `clutter`, `biome`, `time`, `road` and `road.*`, `palette.*`...). Setting it
   on any element sets it for the whole subtree, *including inside the components used there*
   (dynamic scope), until something closer sets it again. This is the mixin mechanism: the lamp
   doesn't know it's in a ruin, but it reads `wear` and loses its cap.
-- **A placement property** (`side`, `at`, `along`, `facing`, `weight`, `length`,
+- **A placement property** (`side`, `at`, `facing`, `weight`, `length`,
   `layout`, `ref`, `id`, `slot`, `style`, `on:*`): read by the parent's layout or
   by the compiler, and allowed on any element, including component uses.
 
@@ -407,6 +409,8 @@ to.
 
 `style=` is accepted on **every** element (native, vanilla, component, `<group>`) and is never
 a param (no component may declare one): it is dynamic scoping, not data.
+
+A property may hold an element (`road={<road border="bricks"/>}`), and a style may set it.
 
 `style={ruined}` / `style={[ruined, coastal]}` applies a bundle where it is written; attributes on
 the element win, and later styles win over earlier ones. `extends` copies another style first.
@@ -420,7 +424,8 @@ the instance's properties, including ones set on the use (`<lamp wear={0.9}/>`).
 
 **Properties can be namespaced**, and any library can add to a namespace: the standard library
 declares the block roles `palette.wall`, `palette.roof`, `palette.post`..., and the lamplighter
-library adds `inherit property palette.lamp: Block = "lantern";`. Attributes use the dotted name
+library adds `inherit property palette.lamp: Block = "lantern";`. A property may have the name of a
+namespace (`road` is the road's design, `road.width` its width): the whole dotted name is read first. Attributes use the dotted name
 (`<house palette.roof="mud_brick_stairs">`). A palette is therefore not a separate concept: it's a
 style that sets `palette.*` roles (`style fen_stilts extends hollowmere { palette.wall: ... }`).
 Components ask for roles (`palette.wall`), never block ids, so swapping the style reskins
@@ -495,6 +500,13 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   on them or round them, the side paths, access roads and villages' entrance streets in it, which
   otherwise have widths of their own. Where two areas differ, the road between them widens a block
   at a time.
+- **Road styles** (docs/LAYOUT.md, "Road styles"). What a road looks like is set with inherited
+  properties (`road.border="stone_bricks"`, `road.mix`, `road.winding`) and so is one thing repeated
+  along it (`road.thing={<lamppost/>} road.every={14} road.side="alternate"`). Behind them is the
+  inherited `road`, which holds the road's design, an element: `<simple_road/>` unless something else is
+  set. std's `<road>` takes any number of `<along every={14}><bench/></along>`; a component of its own
+  roots in `<road_bed>`, and its `fn build(box: Box, roads: Roads)` draws all the roads of one area in
+  the road's own terms (no coordinates): columns beside the paving, distances along the road.
 - **`<turn>`** changes the route's heading for everything after it, between the areas of a map
   or between the things along an area's road: `<turn dir="left"/>` (a quarter turn),
   `<turn dir="right" angle={30}/>` (any angle: the road runs diagonally, buildings beside it
@@ -535,6 +547,7 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
     (inside a building: on its floor; over a block the build itself put right under it: on that).
     Any other height is that height of the box: a candle on the post the build just made.
   - `facing` is a direction in the box (`north`: the same way as the placer).
+  - In a road's build `at` is one of the road's spots and `facing` is seen along the road.
   - `size` is a building's size; for anything else, room kept free round it.
   - `blocked` says what happens when something is already there (or it is beyond the map's
     edge, or bigger than `size`): `drop` leaves it out, `override` places it anyway, `error` stops.
@@ -1423,3 +1436,8 @@ need it. The identity isn't tied to `use`: any later item event (a likely one is
 2026-12-03, **late placement, stage 3** (docs/proposals/late-placement.md; **applied**, §8 "Placing
 from a build"): `place(...)`, positioned builds (`fn build(box: Box, ground: Ground)`) and the late
 phase.
+
+2026-12-04, **road styles** (docs/proposals/road-styles.md, "Steps 2 and 3 as built"; **applied**, §8).
+Implementer's choices: a `<verge>` in a `<road_bed>` is how what stands beside a road gets its room; `road.width` at
+the `<road_bed>` is the paving; a style or a property's default may hold an element value; a `build`
+reads the `pub let`s of the elements placed in it; `road.thing` is one `Prop`.
