@@ -9,14 +9,19 @@
 #   --creative   play in creative mode, to fly around and inspect (the map's own difficulty: peaceful
 #                would remove its hostile mobs, and mobs leave creative players alone)
 #   --debug      build with the debug book (teleports, events, state; docs/SCRIPT.md "Debug build")
-# Env:   SEED (default 42), JAVA (default: the launcher's bundled Java 25), PORT (default 25565).
+#   --world DIR  use this ready-made world folder instead of building a map (scripts/experiments.sh)
+# Env:   SEED (default 42), JAVA (default: the launcher's bundled Java 25), PORT (default 25565),
+#        SERVER_DIR  folder with server.jar and eula.txt (default: server/)
+#        RUN_DIR     folder the server runs in: its settings, logs and the world (default: SERVER_DIR)
+#        PLAY_LOCK   lock file that allows one session at a time (default: in the shared git folder)
 #
 # Needs server/server.jar and server/eula.txt (eula=true), both provided by the user by hand.
 # This script never downloads anything.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SERVER="$ROOT/server"
+SERVER="$(realpath -m "${SERVER_DIR:-$ROOT/server}")"
+RUN="$(realpath -m "${RUN_DIR:-$SERVER}")"
 SEED="${SEED:-42}"
 PORT="${PORT:-25565}"
 JAVA="${JAVA:-$HOME/.minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon/bin/java}"
@@ -26,13 +31,16 @@ BUILD_OUT="$ROOT/out/play/$LEVEL"
 MAP="examples/tiny/map.rml"
 CREATIVE=false
 DEBUG=
-for arg in "$@"; do
-    case "$arg" in
+WORLD=
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --creative) CREATIVE=true ;;
         --debug) DEBUG=--debug ;;
-        -*) echo "unknown option: $arg" >&2; exit 2 ;;
-        *) MAP="$arg" ;;
+        --world) WORLD="${2:?--world needs a folder}"; shift ;;
+        -*) echo "unknown option: $1" >&2; exit 2 ;;
+        *) MAP="$1" ;;
     esac
+    shift
 done
 
 fail() { echo "PLAY FAIL: $*" >&2; exit 1; }
@@ -40,28 +48,37 @@ fail() { echo "PLAY FAIL: $*" >&2; exit 1; }
 [[ -f "$SERVER/server.jar" ]] || fail "missing $SERVER/server.jar (the user provides it by hand)"
 grep -qx 'eula=true' "$SERVER/eula.txt" 2>/dev/null || fail "EULA not accepted in $SERVER/eula.txt"
 [[ -x "$JAVA" ]] || fail "Java 25 not found at $JAVA (set JAVA=...)"
-[[ -f "$ROOT/$MAP" || -f "$MAP" ]] || fail "no such map: $MAP"
+if [[ -n "$WORLD" ]]; then
+    [[ -d "$WORLD" ]] || fail "no such world folder: $WORLD"
+else
+    [[ -f "$ROOT/$MAP" || -f "$MAP" ]] || fail "no such map: $MAP"
+fi
 
-# One play session at a time (it owns server/ and port 25565). Smoke tests have their own lock,
+# One play session at a time (it owns its folder and port 25565). Smoke tests have their own lock,
 # scratch folder and port, so they can run alongside a play session (user, 2026-11-29).
 GIT_COMMON="$(cd "$ROOT" && git rev-parse --path-format=absolute --git-common-dir)"
-LOCK="$GIT_COMMON/play.lock"
+LOCK="${PLAY_LOCK:-$GIT_COMMON/play.lock}"
 exec 9>"$LOCK"
 flock -n 9 || fail "another play session is running; stop it first"
 
-echo "== build $MAP (seed $SEED)"
-rm -rf "$BUILD_OUT"
-mkdir -p "$(dirname "$BUILD_OUT")"
-(cd "$ROOT" && cargo run -q --offline -- build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
+if [[ -z "$WORLD" ]]; then
+    echo "== build $MAP (seed $SEED)"
+    rm -rf "$BUILD_OUT"
+    mkdir -p "$(dirname "$BUILD_OUT")"
+    (cd "$ROOT" && cargo run -q --offline -- build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
+    WORLD="$BUILD_OUT"
+fi
 
-echo "== copy world to server/$LEVEL"
-rm -rf "${SERVER:?}/$LEVEL"
-cp -r "$BUILD_OUT" "$SERVER/$LEVEL"
+echo "== copy world to $RUN/$LEVEL"
+mkdir -p "$RUN"
+[[ "$RUN" == "$SERVER" ]] || cp "$SERVER/eula.txt" "$RUN/eula.txt"
+rm -rf "${RUN:?}/$LEVEL"
+cp -r "$WORLD" "$RUN/$LEVEL"
 
 # server.properties: start from what the compiler recommends for this map
 # (server.properties.example in the world folder), then local play-test settings.
-# Other keys already in server/server.properties are kept.
-PROPS="$SERVER/server.properties"
+# Other keys already in that server.properties are kept.
+PROPS="$RUN/server.properties"
 touch "$PROPS"
 set_prop() {
     if grep -q "^$1=" "$PROPS"; then
@@ -73,7 +90,7 @@ set_prop() {
 while IFS='=' read -r key value; do
     [[ -z "$key" || "$key" == \#* ]] && continue
     set_prop "$key" "$value"
-done <"$BUILD_OUT/server.properties.example"
+done <"$WORLD/server.properties.example"
 set_prop level-name "$LEVEL"
 set_prop server-port "$PORT"
 set_prop server-ip 127.0.0.1
@@ -87,5 +104,5 @@ if $CREATIVE; then
 fi
 
 echo "== starting server; connect to localhost:$PORT, type 'stop' to quit"
-cd "$SERVER"
-exec "$JAVA" -Xmx2G -DbundlerRepoDir="$SERVER" -jar server.jar nogui
+cd "$RUN"
+exec "$JAVA" -Xmx2G -DbundlerRepoDir="$SERVER" -jar "$SERVER/server.jar" nogui

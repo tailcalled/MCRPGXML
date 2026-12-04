@@ -2,3 +2,4 @@
 /out/
 /server/
 /.claude/worktrees/
+__pycache__/
