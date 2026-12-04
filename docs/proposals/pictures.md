@@ -28,6 +28,12 @@ dock on arrival.
 
 **Lifts:** an enclosed cabin that teleports the players in it (needs `teleport_to` for players).
 
+## Known from building the experiments
+
+`scripts/experiments.sh` (stations and what depends on each: `experiments/client/README.md`). In 26.3 a block
+display's `block_state` is the plain block name or `{id, properties}`; the old `{Name, Properties}` form only logs a
+warning and summons an **invisible** display, so a test that counts entities doesn't notice.
+
 ## Open
 
 - Paths without coordinates: the audit suggests a path that ends at an element, described in relative distances.

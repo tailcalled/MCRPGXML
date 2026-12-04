@@ -94,6 +94,7 @@ scripts/coverage.sh [tests | maps [MAP...] | gaps]         # which compiler code
 scripts/smoke-test.sh --map examples/gallery/map.rml --steps   # the coverage gallery, with the checks written beside its areas
 scripts/coverage.sh [maps --name gallery examples/gallery/map.rml]   # which compiler code tests and maps reach (docs/COVERAGE.md)
 scripts/play.sh [MAP] [--creative]                         # user play-testing: build MAP (default tiny), run the server in the foreground; connect to localhost
+scripts/experiments.sh                                    # client experiments (how vanilla effects look), for the user to judge; experiments/client/README.md
 cargo run -- render examples/tiny/map.rml --out out/render/  # build a map in memory and draw it (top.png, oblique.png); or --demo; look with Read
 ```
 
