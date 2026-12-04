@@ -61,10 +61,10 @@ def floats(values):
 
 
 def state(block):
-    """`oak_log[axis=x]` as a block state in NBT (26.3 reads `id` and `properties`, not `Name`)."""
+    """`oak_log[axis=x]` as a block state in NBT (26.3 reads a name, or `id` and `properties`)."""
     name, _, props = block.partition("[")
     if not props:
-        return f'{{id:"minecraft:{name}"}}'
+        return f'"minecraft:{name}"'
     pairs = (p.split("=") for p in props.rstrip("]").split(","))
     return f'{{id:"minecraft:{name}",properties:{{' + ",".join(f'{k}:"{v}"' for k, v in pairs) + "}}"
 
@@ -228,7 +228,10 @@ def check_count(station, tick, name, selector, n):
 
 
 def check_looks(station, tick, label, tag, blocks):
-    """The displays with that tag show as many of each of these blocks as there should be."""
+    """The displays with that tag show as many of each of these blocks as there should be.
+
+    The game writes a block in its default state as its name alone, so `blocks` must do so too.
+    """
     for block in sorted(set(blocks)):
         name = re.sub("[^a-z0-9]+", "_", block).strip("_")
         shown_as = f"@e[tag={tag},nbt={{block_state:{state(block)}}}]"
@@ -322,7 +325,7 @@ def island():
         for i in range(3):
             b[hx - 3 + i, 3 + i, hz + z] = "spruce_stairs[facing=east]"
             b[hx + 3 - i, 3 + i, hz + z] = "spruce_stairs[facing=west]"
-        b[hx, 6, hz + z] = "spruce_slab[type=bottom]"
+        b[hx, 6, hz + z] = "spruce_slab"
 
     for tx, tz, high in ((4, -3, 5), (5, 3, 4)):
         b[tx, 0, tz] = "dirt"
