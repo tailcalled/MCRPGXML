@@ -206,6 +206,22 @@ component side_paths() {
     </exhibit>
 }
 
+// Look for: a road seven blocks wide to a gate as wide, getting narrower on the way to the next
+// area, where it is one block wide, with a side path of its own width (five) off it; then back to
+// the usual three. (tests/maps/road_probe.rml takes such roads past hills, rivers, tunnels...)
+component road_widths() {
+    <group>
+        <exhibit title="A wide road" road.width={7}>
+            <tree side="left"/>
+            <gate at="road_exit"/>
+        </exhibit>
+        <exhibit title="A narrow road" road.width={1}>
+            <area side="left" road.width={5}><barrel/><well/></area>
+            <gate at="road_exit"/>
+        </exhibit>
+    </group>
+}
+
 // ===================== Villages =====================
 
 // Look for: a small walled village: cottages round a square, streets from their doors, and

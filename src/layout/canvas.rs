@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use super::frame::{self, Heading};
-use super::{Item, Kid, Size3, Thing};
+use super::{Item, Kid, Reach, Size3, Thing, width};
 use crate::structure::paving::Paving;
 use crate::world::Turn;
 
@@ -73,9 +73,9 @@ pub struct Canvas<'t> {
     pub kids: Vec<Kid<'t>>,
     /// The road's cells, in order, each next to the one before.
     pub road: Vec<(i32, i32)>,
-    /// Room left and right of each road cell; `None` on curves and joins (filled in by
-    /// [`Canvas::finish`] between the known ones).
-    reach: Vec<Option<(i32, i32)>>,
+    /// The road's width and the room beside it at each road cell; `None` on curves and joins
+    /// (filled in by [`Canvas::finish`] between the known ones).
+    reach: Vec<Option<Reach>>,
     /// Corners of each leg's room (the footprint covers them).
     corners: Vec<(i32, i32)>,
 }
@@ -88,7 +88,7 @@ pub type Pen = ((f64, f64), Heading);
 
 impl<'t> Canvas<'t> {
     /// Adds road cells, joined to the road so far without gaps.
-    fn push_road(&mut self, cells: &[(i32, i32)], reach: &[Option<(i32, i32)>]) {
+    fn push_road(&mut self, cells: &[(i32, i32)], reach: &[Option<Reach>]) {
         for (k, &c) in cells.iter().enumerate() {
             let r = reach.get(k).copied().flatten();
             match self.road.last() {
@@ -152,7 +152,7 @@ impl<'t> Canvas<'t> {
         let mut access: Vec<Kid<'t>> = Vec::new();
         for k in item.kids {
             if let Thing::Paving(pv) = &k.item.thing {
-                if pv.access && !h.on_grid() {
+                if pv.access.is_some() && !h.on_grid() {
                     access.push(k);
                 } else {
                     self.put_paving(&k, pv, &map);
@@ -291,7 +291,7 @@ impl<'t> Canvas<'t> {
             .map(|&(x, z)| map(f64::from(x) + 0.5, f64::from(z) + 0.5))
             .collect();
         let mut cells: Vec<(i32, i32)> = Vec::with_capacity(points.len());
-        let mut reach: Vec<Option<(i32, i32)>> = Vec::with_capacity(points.len());
+        let mut reach: Vec<Option<Reach>> = Vec::with_capacity(points.len());
         for (k, p) in points.iter().enumerate() {
             let c = (p.0.floor() as i32, p.1.floor() as i32);
             if cells.last() != Some(&c) {
@@ -373,8 +373,7 @@ impl<'t> Canvas<'t> {
         } else {
             road.iter().map(|&(x, z)| (x + dx, z + dz)).collect()
         };
-        let reach: Vec<Option<(i32, i32)>> =
-            (0..cells.len()).map(|i| reach.get(i).copied()).collect();
+        let reach: Vec<Option<Reach>> = (0..cells.len()).map(|i| reach.get(i).copied()).collect();
         self.push_road(&cells, &reach);
         let last = *cells.last().unwrap_or(&cell);
         self.kids.push(Kid {
@@ -455,8 +454,8 @@ impl<'t> Canvas<'t> {
     }
 
     /// Shifts everything so the footprint's min corner is at (0, 0): the offset applied, and
-    /// the room left and right of every road cell (interpolated over curves and joins).
-    pub fn finish(&mut self) -> ((i32, i32), Vec<(i32, i32)>) {
+    /// the road's width and the room beside it at every road cell ([`fill_reach`]).
+    pub fn finish(&mut self) -> ((i32, i32), Vec<Reach>) {
         let xs = self
             .kids
             .iter()
@@ -503,15 +502,16 @@ impl<'t> Canvas<'t> {
     }
 }
 
-/// Room along a road with gaps: linear between the known values (the ends keep the nearest).
-pub fn fill_reach(r: &[Option<(i32, i32)>]) -> Vec<(i32, i32)> {
-    let known: Vec<(usize, (i32, i32))> = r
+/// A road's width and room with gaps: between the known values the room is linear and the width
+/// changes in the middle ([`width::between`]); the ends keep the nearest.
+pub fn fill_reach(r: &[Option<Reach>]) -> Vec<Reach> {
+    let known: Vec<(usize, Reach)> = r
         .iter()
         .enumerate()
         .filter_map(|(i, v)| v.map(|v| (i, v)))
         .collect();
     if known.is_empty() {
-        return vec![(0, 0); r.len()];
+        return vec![Reach::default(); r.len()];
     }
     let mut out = Vec::with_capacity(r.len());
     let mut j = 0;
@@ -526,7 +526,11 @@ pub fn fill_reach(r: &[Option<(i32, i32)>]) -> Vec<(i32, i32)> {
             let (b, vb) = known[j + 1];
             let t = (i - a) as f64 / (b - a) as f64;
             let lerp = |p: i32, q: i32| (f64::from(p) + t * f64::from(q - p)).round() as i32;
-            (lerp(va.0, vb.0), lerp(va.1, vb.1))
+            Reach {
+                left: lerp(va.left, vb.left),
+                right: lerp(va.right, vb.right),
+                width: width::between(va.width, vb.width, i - a, b - a),
+            }
         };
         out.push(v);
     }

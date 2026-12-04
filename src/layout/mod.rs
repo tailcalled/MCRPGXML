@@ -42,8 +42,9 @@ pub mod pack;
 mod room;
 mod route;
 pub mod spots;
+mod width;
 
-pub use route::ROAD_HALF;
+pub use width::{AccessRoad, ROAD_HALF, Reach, RoadWidth, WIDTHS as ROAD_WIDTHS};
 
 #[cfg(test)]
 mod route_tests;
@@ -143,9 +144,9 @@ pub struct Item<'t> {
     /// The road's centre line (local x, z), for areas and the map: cells in order along it,
     /// each next to the one before (8-connected).
     pub road: Vec<(i32, i32)>,
-    /// For each road cell: the room on its left and right (to the area's edges), for the
-    /// terrain's playable strip. Empty for side paths.
-    pub reach: Vec<(i32, i32)>,
+    /// For each road cell: how wide the road is there and the room beside it. Empty for side
+    /// paths.
+    pub reach: Vec<Reach>,
     /// Its size is (partly) a stand-in: it holds a placeholder component, whose real size is
     /// unknown until the component is defined. Misfits involving it are warnings.
     pub stand_in: bool,
@@ -283,8 +284,8 @@ pub struct Placed<'t> {
     pub size: Size3,
     /// For areas and the map: the road's centre line at stand level.
     pub road: Vec<BlockPos>,
-    /// For each road cell: the room on its left and right ([`Item::reach`]).
-    pub reach: Vec<(i32, i32)>,
+    /// For each road cell: how wide the road is there and the room beside it ([`Item::reach`]).
+    pub reach: Vec<Reach>,
     /// Its turn from "forward" in the world (front at -z = north when `Turn::NONE`).
     pub turn: Turn,
     /// Placed at a mark of this `build` prop (see [`Item::at_owner`]).
@@ -315,6 +316,14 @@ impl<'t> Placed<'t> {
     /// The placed node for an instance path (the first, for a path with a marker child).
     pub fn find(&self, path: &Path) -> Option<&Placed<'t>> {
         self.walk().into_iter().find(|p| &p.path == path)
+    }
+
+    /// Its road's cells, each with the paved blocks on each side of it (a side path has no
+    /// width of its own here and counts as an ordinary road).
+    pub fn road_cells(&self) -> Vec<(BlockPos, i32)> {
+        let paved = |i: usize| self.reach.get(i).copied().unwrap_or_default().width.paved;
+        let cells = self.road.iter().enumerate();
+        cells.map(|(i, p)| (*p, paved(i))).collect()
     }
 
     pub fn contains_xz(&self, x: i32, z: i32) -> bool {
@@ -1686,6 +1695,7 @@ fn layout_passes<'t, 'c>(
     let mut m = Measurer::new(initial, builds, Rng::new(seed).fork("layout"));
     m.second_pass = second_pass;
     m.attach = attach;
+    m.diags = width::check(map, &m.attrs);
     let item = route::map(&mut m, map);
     m.finish();
     let base_y = ground.stand_y(0, 0);

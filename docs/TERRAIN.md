@@ -109,7 +109,8 @@ v7 (the user's review of v6, the "Terrain v7" items):
   lays it as a road after the main road (`shape::access_routes`): its centre line from the
   road to its far end, graded under the road's slope rules (`profile::grade`: exactly the
   road's level where it leaves the road and the land's at the gate, the land between, cutting
-  bumps and filling dips by halves, a bottom slab on the row below each step), 3 wide in the
+  bumps and filling dips by halves, a bottom slab on the row below each step), 3 wide
+  (or `road.width` where that is set: docs/LAYOUT.md, "The road's width") in the
   area's `palette.path`, its shoulders easing into the hillside over wider banks than the
   main road's (a sunken lane, not a gully). The gate stands on it at its level.
   Emberwick's climbs from y 65 to y 75 over 50 cells, never more than a half block from one
@@ -261,12 +262,12 @@ The route itself is the fourth curve (below). How each is laid out (`src/layout/
 **`std/landforms.rml`** keeps only compositions of them: `islet` (a low hill in a marsh or a
 lake), `pool` (a small deep lake), `beach` (a dry hollow just above the water line) and
 `causeway(length, surface, broken)` (shallows on the road holding a raised stone embankment the
-road crosses on, its edges broken here and there; what's inside is anchored along it).
+road crosses on, a block wider than it on each side, its edges broken here and there; what's inside is anchored along it).
 `examples/landforms/map.rml` walks past all the natives (renders: `out/terrain-v3/`; v3 and v4 side by side: `out/terrain-v4/`; v4 and v5: `out/terrain-v5/`; v5 and v6: `out/terrain-v6/`). `examples/slope/map.rml` puts houses on a hill's flank on purpose (`at="slope"`; ground contact on a slope). v6 and v7 side by side: `out/terrain-v7/`.
 
 **Ambience** comes from inherited properties of the areas: `biome`, `roughness` (0 smooth to 1
 rugged, default 0.3), `edge` (`forest`, `cliffs` or `sea`, default `forest`; set per area, e.g.
-mountains for the map and `forest` around a marsh), `palette.path` (the road's block; on the connecting road between two areas, each area's for
+mountains for the map and `forest` around a marsh), `road.width` (how wide the road is paved, 3 by default; "Its width" below), `palette.path` (the road's block; on the connecting road between two areas, each area's for
 its half, switching at the middle over a few dithered blocks) and, for
 bridges, `palette.floor` (deck), `palette.post` (rails) and `palette.frame` (supports).
 
@@ -745,6 +746,30 @@ sideways per block), a slight drift in heading, and wider swings away from big t
 the road (a gate, a bridge). Things beside the road keep clear of it over their whole length.
 Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward the start line.
 
+### Its width
+
+Layout says how wide the road is at every route point (`Skeleton::reach`; docs/LAYOUT.md, "The
+road's width"): its **bed**, which the terrain levels and keeps clear, and its **paving**. Most of
+the terrain looks at neither number: `shape::RoadDist` gives every column's distance from the road
+**as if the road were an ordinary one, 3 wide** (the distance from its centre line less the blocks
+by which it is wider than that at the nearest route point). So `dist <= ROAD_HALF + 0.5` is the
+road's own columns whatever its width, and every rule written as a distance from the road (the
+shoulders, the calm land beside it, the playable strip, the barrier, the sea's shoreline, a
+tunnel's vault and cutting, a mouth's recess) follows it. There are two such grids:
+
+- **`bed`**: the level strip and its shoulders, the land the road's profile follows (averaged
+  across the bed and a block more on each side), the strip kept up over shallows, the tunnel's
+  carving (a block or two past the bed on each side), the first row of a sea stack's bridge, and
+  everything else that keeps a distance;
+- **`paved`**: `Shaped::road` = 1 (road blocks, slabs on half steps), a river's deck with a rail on
+  each side, the road on a tunnel's floor, where an access road starts.
+
+Where the width changes, the columns of two widths meet at an angle and one may stick out of the
+edge or be missing from it: `shape::trim` puts those right.
+
+A column of the bed that isn't paved would be level ground with the land's own surface: plants
+grow on it, trees don't. Today the two are always equal and there is none.
+
 ## Determinism, cost and locality
 
 - All randomness is noise keyed by the seed and a **position** (or a landform's tree path), never
@@ -793,8 +818,8 @@ Between areas, connectors of 12 to 24 blocks jog sideways, leaning back toward t
   beside a diagonal road they are a little askew to it. The forest or mountains between two stretches that come back are only
   as wide as the layout's 10-block gap allows (a band, not a mountain range) unless the source
   leaves more.
-- The road is a 3-wide strip of `palette.path` with shoulders (between two areas, each one's
-  for its half); there are no other road styles (a boardwalk, a cliff path), and the
+- The road is a strip of `palette.path`, `road.width` wide, with shoulders (between two areas, each
+  one's for its half); there are no other road styles (a boardwalk, a cliff path), and the
   lamplighter's `path="boardwalk"` property is ignored.
 - Biomes switch at 4-block resolution with a dithered, wandering border; the `trees` property is
   ignored (density comes from the biome).

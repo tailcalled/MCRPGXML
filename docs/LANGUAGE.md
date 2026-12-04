@@ -394,7 +394,7 @@ An attribute on an element is one of three things:
 
 - **A param** of that component, local to it (like a function argument).
 - **An inherited property**, declared once (`inherit property gloom: real = 0.0;`; the standard
-  library declares `wear`, `moss`, `light`, `clutter`, `biome`, `time`, `palette.*`...). Setting it
+  library declares `wear`, `moss`, `light`, `clutter`, `biome`, `time`, `road.width`, `palette.*`...). Setting it
   on any element sets it for the whole subtree, *including inside the components used there*
   (dynamic scope), until something closer sets it again. This is the mixin mechanism: the lamp
   doesn't know it's in a ruin, but it reads `wear` and loses its cap.
@@ -490,7 +490,11 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
 - **The map's route** never crosses itself, and everything off it is filled with the inherited
   `edge` terrain (`forest` or `cliffs`, never mixed in one place). That keeps the map linear without invisible walls.
   Roads between areas are implied: each area paves its half of the road between it and its
-  neighbour with its own `palette.path`, switching at the middle.
+  neighbour with its own `palette.path`, switching at the middle. The inherited `road.width` (1, 3,
+  5 or 7 blocks, 3 by default) says how wide the road is: an area's own road, and, where it is set
+  on them or round them, the side paths, access roads and villages' entrance streets in it, which
+  otherwise have widths of their own. Where two areas differ, the road between them widens a block
+  at a time.
 - **`<turn>`** changes the route's heading for everything after it, between the areas of a map
   or between the things along an area's road: `<turn dir="left"/>` (a quarter turn),
   `<turn dir="right" angle={30}/>` (any angle: the road runs diagonally, buildings beside it

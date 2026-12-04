@@ -21,17 +21,18 @@
 //! the walls and lays the road on the tunnel's floor (`paint.rs`).
 
 use crate::expand::Value;
-use crate::layout::{Attrs, Placed, Thing};
+use crate::layout::{Attrs, Placed, ROAD_HALF, Reach, Thing};
 
 use super::features::Underground;
 use super::grid::{Grid, lerp, smoothstep};
 use super::noise;
-use super::shape::NO_WATER;
+use super::shape::{NO_WATER, RoadDist};
 
 /// Solid blocks at least over every carved space (the surface is at least this far above
 /// the highest air).
 pub const COVER: i32 = 4;
-/// The tunnel's half-width beside the road's centre line (before noise).
+/// The half-width of an ordinary road's tunnel beside the centre line (before noise); a wider
+/// bed's is as much wider.
 const TUNNEL_HALF: i32 = 2;
 /// How steeply the land falls away from what must cover a carved space (blocks per block).
 const CONE: f32 = 2.2;
@@ -46,8 +47,8 @@ const MAX_PASSAGE: i32 = 120;
 /// The mountain over an underground stretch starts this far before each mouth, along the
 /// road (`shape`'s mountain target; the road climbs into it in a cutting).
 pub const MOUNTAIN_LEAD: i32 = 16;
-/// The farthest a building inside a mountain may stand from its road and still get a
-/// forecourt carved to it.
+/// The farthest a building inside a mountain may stand from its road's centre line and still
+/// get a forecourt carved to it (further beside a wider bed).
 const FORECOURT: i32 = 10;
 
 /// What a site standing underground needs carved.
@@ -189,16 +190,18 @@ pub fn grid_step(route: &[(i32, i32, i32)], k: usize) -> (i32, i32) {
     }
 }
 
-/// Plans the carved spaces. `route` is the road: (x, z, surface in half blocks); `near` and
-/// `dr` are each column's nearest route point and its distance from the road.
+/// Plans the carved spaces. `route` is the road: (x, z, surface in half blocks), `widths` how
+/// wide it is at each point, `main` each column's distance from it.
 pub fn plan<T: Copy>(
     like: &Grid<T>,
     unders: &[Underground],
     sites: &[Site<'_>],
     route: &[(i32, i32, i32)],
-    (near, dr): (&Grid<i32>, &Grid<f32>),
+    widths: &[Reach],
+    main: &RoadDist,
     seed: u64,
 ) -> Caves {
+    let (near, dr) = (&main.near, &main.bed);
     let mut caves = Caves::none(like);
     if unders.is_empty() || route.is_empty() {
         return caves;
@@ -212,6 +215,8 @@ pub fn plan<T: Copy>(
             .filter(|&k| k >= 0)
             .map_or(0, |k| (k as usize).min(n - 1))
     };
+    // How many blocks wider than an ordinary road's the bed is on each side.
+    let wider = |k: usize| widths.get(k).map_or(0, |r| r.width.bed - ROAD_HALF);
     let surface_at = |x: i32, z: i32| -> i32 { route[k_at(x, z)].2.div_euclid(2) };
     // Whether a column is between the mouths of some stretch (abreast of its road there).
     let inside = |x: i32, z: i32| -> bool {
@@ -245,8 +250,9 @@ pub fn plan<T: Copy>(
         let zs = route[a..=b].iter().map(|r| r.1);
         let (x0, x1) = (xs.clone().min().unwrap_or(0), xs.max().unwrap_or(0));
         let (z0, z1) = (zs.clone().min().unwrap_or(0), zs.max().unwrap_or(0));
-        for z in z0 - reach..=z1 + reach {
-            for x in x0 - reach..=x1 + reach {
+        let most = reach + (a..=b).map(wider).max().unwrap_or(0).max(0);
+        for z in z0 - most..=z1 + most {
+            for x in x0 - most..=x1 + most {
                 let Some(i) = dr.idx(x, z) else { continue };
                 let k = near.v[i];
                 if k < a as i32 || k > b as i32 {
@@ -271,7 +277,7 @@ pub fn plan<T: Copy>(
                 } else if off == w - 1 {
                     height -= 1;
                 }
-                let road = off <= 1;
+                let road = main.paved.v[i].round() as i32 <= ROAD_HALF;
                 let c = Cell {
                     floor,
                     top: floor + height.max(3) + i32::from(slab),
@@ -411,14 +417,14 @@ pub fn plan<T: Copy>(
     for s in sites {
         let roads = unders
             .iter()
-            .flat_map(|u| u.side_roads.iter().flatten().copied())
+            .flat_map(|u| u.side_roads.iter().flatten().map(|&(x, z)| (x, z, 0)))
             .chain(unders.iter().flat_map(|u| {
                 let (a, b) = (u.along.0, u.along.1.min(n - 1));
-                route[a.min(b)..=b].iter().map(|r| (r.0, r.1))
+                (a.min(b)..=b).map(|k| (route[k].0, route[k].1, wider(k)))
             }));
         // (across z or x, the gap: positive past the far side)
         let mut best: Option<(bool, i32)> = None;
-        for (x, z) in roads {
+        for (x, z, wider) in roads {
             let gap_of = |v: i32, lo: i32, hi: i32| {
                 if v > hi {
                     Some(v - hi)
@@ -436,7 +442,7 @@ pub fn plan<T: Copy>(
                 _ => None,
             };
             if let Some((across_z, gap)) = found
-                && gap.abs() <= FORECOURT
+                && gap.abs() <= FORECOURT + wider
                 && best.is_none_or(|(_, b)| gap.abs() < b.abs())
             {
                 best = Some((across_z, gap));

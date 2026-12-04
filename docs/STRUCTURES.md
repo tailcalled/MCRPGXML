@@ -408,7 +408,7 @@ face the square, with 2 or 3 free blocks around a building. Then the streets: fr
 building's door (in front of its steps) a cheapest path (turns and walls cost more, existing
 streets less) to the square or a street already laid, nearest buildings first, two blocks
 wide; and the entrance street from the network out through the front of the village, three
-wide: through the village to a cell as far from the enclosure as buildings are, then straight
+wide (or `road.width` where that is set: docs/LAYOUT.md, "The road's width"): through the village to a cell as far from the enclosure as buildings are, then straight
 out through it and on to the front edge clear of the hull, so it never runs along the fence
 (`entrance_street`). The village's outline is everything grown by a margin that wavers round it (a chamfer
 distance field, holes filled); `walls="palisade"` (or `fence`, `wall`) draws the enclosure on

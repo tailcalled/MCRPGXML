@@ -340,6 +340,12 @@ it came from. Remove items when they're done (the commit message says so).
   - A sea stack's stairs run on far past the stack; the user's guess is that its height, the slope and its place
     are overconstrained.
   - The underground area begins with a sheer, artificially flat cliff instead of the Lamplighter's transition.
+- **Full steps on the road** (found 2026-12-03 while testing widths; at width 3 too, so fixing it changes
+  every map): a road never needs a jump along its middle, but off it some neighbouring columns stand
+  a whole block apart: on the inside of a bend, where the rows of one step and the next meet, and where a half
+  step meets a river's deck, which has no half steps (the bridge's first row is a block up).
+  `shape::lay_road` gives each column its nearest route point's level; it could ease the few columns
+  that differ by a block. Test: `terrain/tests/widths.rs`, `walks_without_a_jump` (at most 3 % of them).
 - **Road styles** (designed with the user, 2026-12-01; the road is always `palette.path` today,
   each area's for its half). Three kinds of customization, each with its own mechanism:
   1. **material and shape: inherited properties** (style-bundled): width, a border block, the

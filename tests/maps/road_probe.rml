@@ -1,0 +1,55 @@
+// Roads 7, 1 and 5 blocks wide (`road.width`, docs/LAYOUT.md, "The road's width"), each past
+// everything that has to follow the width: a climb over a hill, a turn and a diagonal stretch, a
+// bridge, a tunnel with its mouths, a village up a hill with its gate, a side path, a causeway;
+// and the connecting roads where the width changes. `rmlc render tests/maps/road_probe.rml`.
+
+import "std/buildings.rml";
+import "std/landforms.rml";
+import "std/places.rml";
+import "../../examples/lamplighter/lib/lamplight.rml";
+
+component tour(width: int) {
+    <group road.width={width}>
+        <hill rise={5}>
+            <area length={50} biome="meadow"><signpost side="left">"{width} wide"</signpost></area>
+        </hill>
+
+        <turn dir="left" angle={40}/>
+        <area length={60} biome="plains">
+            <well side="left"/>
+            <turn dir="right" angle={80}/>
+            <area side="right"><bench/><chest/></area>
+        </area>
+        <turn dir="left" angle={40}/>
+
+        <area length={50} biome="plains" palette.path="gravel"><river width={6}/></area>
+
+        <area underground edge="cliffs" palette.path="cobblestone" length={70}>
+            <tunnel_mouth/>
+            <chest side="left"/>
+            <tunnel_mouth exit at="road_exit"/>
+        </area>
+
+        <area biome="plains">
+            <hill rise={6} side="left">
+                <village walls="palisade">
+                    <square size={9x9}><well at="center"/></square>
+                    <cottage/>
+                    <cottage/>
+                    <gate at="road_exit"/>
+                </village>
+            </hill>
+            <gate at="road_exit" locked/>
+        </area>
+
+        <area length={50} edge="sea" biome="beach"><causeway length={30}/></area>
+    </group>
+}
+
+component road_probe() {
+    <map title="Road probe">
+        <tour width={7}/>
+        <tour width={1}/>
+        <tour width={5}/>
+    </map>
+}

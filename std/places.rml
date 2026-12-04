@@ -147,8 +147,8 @@ component notice(children: text) -> Prop {
     }
 }
 
-// A gateway: two posts and a beam across, closed by gates while `locked`.
-component gate(locked: bool = false, width: int = 3) -> Prop {
+// A gateway: two posts and a beam across, as wide as the road, closed by gates while `locked`.
+component gate(locked: bool = false, width: int = road.width) -> Prop {
     fn build(box: Box) {
         for y in 0..4 {
             box.set(0, y, 0, palette.frame, facing: "y");

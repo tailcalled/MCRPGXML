@@ -38,8 +38,7 @@ impl Ground for Hills {
         &self,
         world: &mut World,
         area: BlockBox,
-        roads: &[Vec<BlockPos>],
-        half_width: i32,
+        roads: &[Vec<(BlockPos, i32)>],
     ) -> Result<(), WorldError> {
         let stone = world.block_str("stone")?;
         let dirt = world.block_str("dirt")?;
@@ -62,8 +61,8 @@ impl Ground for Hills {
             }
         }
         for road in roads {
-            for p in road {
-                for dz in -half_width..=half_width {
+            for &(p, half) in road {
+                for dz in -half..=half {
                     let (x, z) = (p.x, p.z + dz);
                     if (area.min.x..=area.max.x).contains(&x)
                         && (area.min.z..=area.max.z).contains(&z)

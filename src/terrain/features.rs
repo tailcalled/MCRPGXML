@@ -18,7 +18,7 @@
 
 use crate::expand::value::Value;
 use crate::expand::{Instance, Kind, Path};
-use crate::layout::{Attrs, Layout, Placed};
+use crate::layout::{AccessRoad, Attrs, Layout, Placed, Reach};
 use crate::syntax::source::Span;
 
 /// The water surface of the sea (the y of the top water block).
@@ -279,15 +279,16 @@ pub struct Skeleton {
     pub undergrounds: Vec<Underground>,
     /// The route's centre line (x, z), in order, each point next to the one before.
     pub route: Vec<(i32, i32)>,
-    /// The room left and right of each route point (to its area's edges).
-    pub reach: Vec<(i32, i32)>,
+    /// How wide the road is at each route point and the room beside it (to its area's edges).
+    pub reach: Vec<Reach>,
     /// Footprints of everything placed (x/z, inclusive), for the playable strip.
     pub extent: ((i32, i32), (i32, i32)),
     /// Paved cells (a village's streets, side paths): nothing grows on them or near them.
     pub paths: Vec<(i32, i32)>,
     /// Access roads (a hill's, from the road up to its village's gate): their cells, in no
-    /// particular order (the terrain finds the line from the road to the far end).
-    pub access: Vec<Vec<(i32, i32)>>,
+    /// particular order (the terrain finds the line from the road to the far end), and how
+    /// wide it is.
+    pub access: Vec<AccessRoad>,
 }
 
 fn path_key(seed: u64, path: &Path) -> u64 {
@@ -359,15 +360,15 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
                 .map(|&(x, z)| frame.column(x, z))
                 .collect();
             paths.extend(&cells);
-            if pv.access {
-                access.push(cells);
+            if let Some(road) = pv.access {
+                access.push((cells, road));
             }
         }
     }
     let reach = if layout.root.reach.len() == route.len() {
         layout.root.reach.clone()
     } else {
-        vec![(0, 0); route.len()]
+        vec![Reach::default(); route.len()]
     };
     Skeleton {
         landforms,
@@ -446,7 +447,7 @@ fn outline(p: &Placed<'_>, lf: &Landform) -> Option<std::rc::Rc<super::grid::Gri
     for c in p.children.iter().filter(|c| on_top(c)) {
         for n in c.walk() {
             match &n.thing {
-                crate::layout::Thing::Paving(pv) if !pv.access => {
+                crate::layout::Thing::Paving(pv) if pv.access.is_none() => {
                     let frame = crate::world::Frame::new(n.min, n.turn, pv.size);
                     for &(x, z) in pv.streets.iter().chain(&pv.ring) {
                         let (wx, wz) = frame.column(x, z);

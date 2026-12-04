@@ -455,34 +455,42 @@ component wisp() -> Prop {
 component tunnel_mouth(exit: bool = false, children: [Prop | Entity] = []) {
     <group layout="room">{children}</group>
 
+    // Across, from the road's middle: the arch reaches to `a` (a block past the road), its frame
+    // to `c`, the forecourt and the rock face to `d`.
+    pub let a: int = road.width / 2 + 1;
+    pub let b: int = a + 1;
+    pub let c: int = a + 2;
+    pub let d: int = a + 3;
+    pub let e: int = a + 4;
+
     fn build(box: Box) {
         // The portal's row and the forecourt's rows.
         let face = if exit { 1 } else { 4 };
         let inner = if exit { 0 } else { 5 };
         let court = if exit { 2 } else { 0 };
-        for x in -5..6 {
+        for x in -d..e {
             for z in court..court + 4 {
                 box.pave(x, z, if chance(0.3) { "gravel" } else { palette.path });
             }
         }
-        for x in -5..6 {
+        for x in -d..e {
             for y in 0..9 {
-                // The arch: 5 wide and 5 high, its corners cut.
-                let corner = (x == -2 || x == 2) && y == 4;
-                let inside = x > -3 && x < 3 && y < 5 && !corner;
+                // The arch: to `a` and 5 high, its corners cut.
+                let corner = (x == -a || x == a) && y == 4;
+                let inside = x > -b && x < b && y < 5 && !corner;
                 // The dressed stones: a frame two blocks round the arch, ragged at its edge
                 // where the rock takes over.
-                let frame = x > -5 && x < 5 && y < 7;
+                let frame = x > -d && x < d && y < 7;
                 if inside {
                     box.set(x, y, face, "air");
                     box.set(x, y, inner, "air");
-                } else if frame && (x > -4 && x < 4 && y < 6 || chance(0.6)) {
+                } else if frame && (x > -c && x < c && y < 6 || chance(0.6)) {
                     box.set(x, y, face, palette.stone);
                 }
             }
         }
         // The lintel and its keystone.
-        for x in -2..3 {
+        for x in -a..b {
             box.set(x, 5, face, palette.trim);
         }
         box.set(0, 6, face, palette.trim);

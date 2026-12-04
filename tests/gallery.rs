@@ -72,6 +72,18 @@ fn every_area_is_there(seed: u64, opts: &Options) {
     assert_eq!(signs, exhibits, "a sign in every area");
 }
 
+/// Roads 7, 1 and 5 wide past everything that follows `road.width` (what comes out is tested in
+/// `terrain/tests/widths.rs`).
+#[test]
+fn the_road_probe_builds() {
+    let c = check_path(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/maps/road_probe.rml"));
+    assert_eq!(c.errors(), 0, "{}", c.program.render_diagnostics());
+    for seed in [0, 7] {
+        let m = compile_opts(&c, seed, &Options::default()).unwrap_or_else(|d| panic!("{d:?}"));
+        assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+    }
+}
+
 /// The areas that need a road heading elsewhere, in a map of their own.
 #[test]
 fn the_southward_gallery_builds() {

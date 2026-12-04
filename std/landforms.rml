@@ -34,16 +34,20 @@ component causeway(length: int = 30, surface: Block = "cobblestone", broken: rea
     </shallows>
 }
 
-// The causeway's embankment, written along the road (front to back): five wide, the road in
-// the middle three, the outer stones stepping down to the ground beside it.
+// The causeway's embankment, written along the road (front to back): the road in the middle, the
+// outer stones on either side stepping down to the ground beside it.
 component causeway_bed(length: int = 30, surface: Block = "cobblestone", broken: real = 0.2,
                        children: [Prop | Entity] = []) -> Prop {
     <group layout="room">{children}</group>
 
+    // Its width, and the stones on its far side.
+    pub let w: int = road.width + 2;
+    pub let e: int = road.width + 1;
+
     fn build(box: Box) {
         for z in 0..length {
-            for x in 0..5 {
-                let edge = x == 0 || x == 4;
+            for x in 0..w {
+                let edge = x == 0 || x == e;
                 if !edge || !chance(broken) {
                     // The outer stones have settled unevenly: some a block lower.
                     let y = if edge && chance(0.3) { -2 } else { -1 };
@@ -53,11 +57,11 @@ component causeway_bed(length: int = 30, surface: Block = "cobblestone", broken:
             }
             // A stone fallen or set beside it, here and there.
             if chance(0.15) {
-                let x = if chance(0.5) { -1 } else { 5 };
+                let x = if chance(0.5) { -1 } else { w };
                 box.footing(x, -2, z, palette.stone);
             }
             if z % 7 == 3 && chance(0.5) {
-                box.set(if chance(0.5) { 0 } else { 4 }, 0, z, slab(palette.stone));
+                box.set(if chance(0.5) { 0 } else { e }, 0, z, slab(palette.stone));
             }
         }
     }

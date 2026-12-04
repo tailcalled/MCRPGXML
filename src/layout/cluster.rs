@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use super::pack::Occupancy;
 use super::spots::{self, Point, Spot};
-use super::{Item, Kid, Measurer, Thing, marks};
+use super::{Item, Kid, Measurer, ROAD_HALF, Thing, marks};
 use crate::expand::Instance;
 use crate::structure::paving::{Enclosure, Paving};
 use crate::structure::plan::Plan;
@@ -78,6 +78,8 @@ pub(super) fn cluster<'t>(
         })
         .unwrap_or(Enclosure::None);
     let rng = m.rng.fork_path(inst.path.segments()).fork("cluster");
+    // The entrance street (the others are two blocks wide: docs/LAYOUT.md, "The road's width").
+    let street = m.road_width(inst).paved;
 
     // The grid: room for everything several times over.
     let area: i64 = rest
@@ -305,19 +307,32 @@ pub(super) fn cluster<'t>(
     let fz = (z0 - 1).max(0);
     let mut entrance: Option<((i32, i32), (i32, i32))> = None; // the crossing, and the step out
     if !net.is_empty() {
-        let path =
-            entrance_street(side, &taken, &street_set, &net, &inside, (x0, x1, fz)).or_else(|| {
-                // No way with clearance (a tight village): straight to the front, anywhere.
-                let front_band = z0 + 2;
-                cheapest(
-                    side,
-                    &taken,
-                    &street_set,
-                    &net,
-                    |_| 0,
-                    |c| !is_in(c.0, c.1) && c.1 <= front_band && c.0 > x0 + 2 && c.0 < x1 - 2,
-                )
-            });
+        let path = entrance_street(
+            side,
+            &taken,
+            &street_set,
+            &net,
+            &inside,
+            (x0, x1, fz),
+            street,
+        )
+        .or_else(|| {
+            // No way with clearance (a tight village): straight to the front, anywhere.
+            let front_band = z0 + 2;
+            cheapest(
+                side,
+                &taken,
+                &street_set,
+                &net,
+                |_| 0,
+                |c| {
+                    !is_in(c.0, c.1)
+                        && c.1 <= front_band
+                        && c.0 > x0 + street + 1
+                        && c.0 < x1 - street - 1
+                },
+            )
+        });
         if let Some(mut path) = path {
             // The crossing: the first cell outside the hull.
             let out = path
@@ -346,7 +361,13 @@ pub(super) fn cluster<'t>(
                 path.push(c);
             }
             for &(x, z) in &path {
-                for cell in [(x, z), (x + 1, z), (x - 1, z)] {
+                let beside = (1..=street).flat_map(|o| [(x + o, z), (x - o, z)]);
+                // (A wide one where it runs across too, before it turns to the front.)
+                let turn = if street > ROAD_HALF { street } else { 0 };
+                let across = (1..=turn).flat_map(|p| {
+                    (-turn..=turn).flat_map(move |o| [(x + o, z + p), (x + o, z - p)])
+                });
+                for cell in std::iter::once((x, z)).chain(beside).chain(across) {
                     if free(&taken, cell) && street_set.insert(cell) {
                         streets.push(cell);
                     }
@@ -375,7 +396,7 @@ pub(super) fn cluster<'t>(
     let fz1 = (z1 + 1).min(side - 1);
     let mut ring: Vec<(i32, i32)> = Vec::new();
     if enclosure != Enclosure::None {
-        let gap = 2;
+        let gap = street + 1;
         for z in z0..=z1 {
             for x in x0..=x1 {
                 if !is_in(x, z) {
@@ -405,7 +426,7 @@ pub(super) fn cluster<'t>(
             .collect(),
         enclosure,
         ring: ring.into_iter().map(shift).collect(),
-        access: false,
+        access: None,
     };
     let entrance_local = shift(ent);
     let mut all = vec![Kid {
@@ -440,16 +461,19 @@ pub(super) fn cluster<'t>(
     item
 }
 
-/// Clearance of the entrance street from the enclosure, in thirds of a block from the hull's
-/// outside to the street's middle: its side cells keep [`MARGIN`] blocks from the ring (the
-/// least a building gets), so the street doesn't run along the palisade.
-const STREET_CLEAR: i32 = 3 * (MARGIN + 2) + 3;
+/// Clearance of an entrance street with `half` blocks on each side of its middle from the
+/// enclosure, in thirds of a block from the hull's outside to the street's middle: its side cells
+/// keep [`MARGIN`] blocks from the ring (the least a building gets), so the street doesn't run
+/// along the palisade.
+fn street_clear(half: i32) -> i32 {
+    3 * (MARGIN + 1 + half) + 3
+}
 /// Longest straight run out through the margin to the crossing.
 const CROSSING: i32 = 3 * MARGIN + 6;
 
 /// The entrance street: from the network to a cell well inside the hull (its side cells as far
 /// from the enclosure as buildings are) from which a straight run towards the front (-z), every
-/// cell three wide and free, leaves the hull within [`CROSSING`] cells and goes on to the front
+/// cell free over the street's width (`half` blocks on each side), leaves the hull within [`CROSSING`] cells and goes on to the front
 /// edge `fz` without passing close by the hull again; then that run, out to the first cell
 /// outside (the crossing). Near the hull's edge the search pays heavily, so it goes round
 /// through the village rather than along its fence; the enclosure is crossed square on.
@@ -461,14 +485,16 @@ fn entrance_street(
     net: &BTreeSet<(i32, i32)>,
     inside: &[bool],
     (x0, x1, fz): (i32, i32, i32),
+    half: i32,
 ) -> Option<Vec<(i32, i32)>> {
+    let clearance = street_clear(half);
     let at = |x: i32, z: i32| (z * side + x) as usize;
     let is_in = |x: i32, z: i32| in_grid(side, x, z) && inside[at(x, z)];
     let outside: Vec<bool> = inside.iter().map(|&i| !i).collect();
     let edge = chamfer(side, &outside);
-    let clear = |x: i32, z: i32| in_grid(side, x, z) && edge[at(x, z)] >= STREET_CLEAR;
+    let clear = |x: i32, z: i32| in_grid(side, x, z) && edge[at(x, z)] >= clearance;
     let wide_free =
-        |x: i32, z: i32| (x - 1..=x + 1).all(|xx| in_grid(side, xx, z) && !taken[at(xx, z)]);
+        |x: i32, z: i32| (x - half..=x + half).all(|xx| in_grid(side, xx, z) && !taken[at(xx, z)]);
     let near_hull = chamfer(side, inside);
     // The run out from `(x, z)`: its cells up to and including the first outside the hull,
     // which must come within [`CROSSING`] cells; and on to the front edge `fz`, free and
@@ -494,7 +520,7 @@ fn entrance_street(
                 Some(k0) => {
                     if !in_grid(side, c.0, c.1)
                         || taken[at(c.0, c.1)]
-                        || (k > k0 + STREET_CLEAR / 3 && near_hull[at(c.0, c.1)] < STREET_CLEAR - 3)
+                        || (k > k0 + clearance / 3 && near_hull[at(c.0, c.1)] < clearance - 3)
                     {
                         return None;
                     }
@@ -504,7 +530,11 @@ fn entrance_street(
         crossed.map(|_| out)
     };
     let goal = |(x, z): (i32, i32)| {
-        clear(x, z) && x > x0 + 2 && x < x1 - 2 && wide_free(x, z) && run(x, z).is_some()
+        clear(x, z)
+            && x > x0 + half + 1
+            && x < x1 - half - 1
+            && wide_free(x, z)
+            && run(x, z).is_some()
     };
     let near_edge = |(x, z): (i32, i32)| if is_in(x, z) && !clear(x, z) { 40 } else { 0 };
     let mut path = cheapest(side, taken, streets, net, near_edge, goal)?;

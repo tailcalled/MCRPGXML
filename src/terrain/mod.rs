@@ -587,8 +587,7 @@ impl Ground for Terrain {
         &self,
         world: &mut World,
         _area: BlockBox,
-        _roads: &[Vec<BlockPos>],
-        _half_width: i32,
+        _roads: &[Vec<(BlockPos, i32)>],
     ) -> Result<(), WorldError> {
         paint::paint(&self.shaped, world)?;
         paint::biomes(&self.shaped, world)
