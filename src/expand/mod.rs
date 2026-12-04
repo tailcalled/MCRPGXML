@@ -87,6 +87,11 @@ impl Path {
     pub fn is_late(&self) -> bool {
         self.0.iter().any(|s| s == LATE_SEG)
     }
+
+    /// Whether the element here is a road's design, or in one.
+    pub fn is_road_design(&self) -> bool {
+        self.0.iter().any(|s| s == ROAD_SEG)
+    }
 }
 
 impl fmt::Display for Path {
@@ -335,6 +340,17 @@ impl Instance {
     /// A property in effect here, by name (`gloom`, `palette.wall`).
     pub fn prop(&self, name: &str) -> Option<&PropValue> {
         self.props.values().find(|p| p.name == name)
+    }
+
+    /// Whether it has a road of its own: in [`Instance::road`], or among its children if the late phase
+    /// moved it there.
+    pub fn has_road(&self) -> bool {
+        let design = |c: &Instance| {
+            c.path.0.len() > self.path.0.len()
+                && c.path.0.starts_with(&self.path.0)
+                && c.path.0[self.path.0.len()] == ROAD_SEG
+        };
+        self.road.is_some() || self.children.iter().any(design)
     }
 
     /// This node and everything below it, depth first.

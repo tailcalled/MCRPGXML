@@ -363,21 +363,21 @@ impl<'t> Layout<'t> {
     /// ([`Instance::road`]).
     pub fn route_roads(&self) -> Vec<Option<&Path>> {
         self.root
-            .children
-            .iter()
+            .laid_out()
             .map(|c| {
                 let mut n = c;
-                while n.inst.road.is_none() && n.children.len() == 1 {
-                    n = &n.children[0];
+                while !n.inst.has_road() {
+                    let Some(only) = n.only_child() else { break };
+                    n = only;
                 }
-                let at_area = |n: &Placed<'t>| n.thing == Thing::Area || n.children.len() != 1;
                 // (A landform round an area: the area's.)
                 let mut m = n;
-                while !at_area(m) {
-                    m = &m.children[0];
+                while m.thing != Thing::Area {
+                    let Some(only) = m.only_child() else { break };
+                    m = only;
                 }
                 let n = if m.thing == Thing::Area { m } else { n };
-                n.inst.road.as_ref().map(|_| &n.inst.path)
+                n.inst.has_road().then_some(&n.inst.path)
             })
             .collect()
     }
@@ -385,16 +385,33 @@ impl<'t> Layout<'t> {
     /// The map's direct areas, in route order.
     pub fn route_areas(&self) -> Vec<&Placed<'t>> {
         self.root
-            .children
-            .iter()
+            .laid_out()
             .map(|c| {
                 let mut n = c;
-                while n.thing != Thing::Area && n.children.len() == 1 {
-                    n = &n.children[0];
+                while n.thing != Thing::Area {
+                    let Some(only) = n.only_child() else { break };
+                    n = only;
                 }
                 n
             })
             .collect()
+    }
+}
+
+impl<'t> Placed<'t> {
+    /// The children layout gave it: without what the late phase put in since (late elements, and
+    /// what stands along its road), so that a walk by them is the same before and after it.
+    fn laid_out(&self) -> impl Iterator<Item = &Placed<'t>> {
+        self.children
+            .iter()
+            .filter(|c| !c.path.is_late() && !c.path.is_road_design())
+    }
+
+    /// Its child, if layout gave it exactly one.
+    fn only_child(&self) -> Option<&Placed<'t>> {
+        let mut kids = self.laid_out();
+        let first = kids.next()?;
+        kids.next().is_none().then_some(first)
     }
 }
 
