@@ -25,13 +25,12 @@ it came from. Remove items when they're done (the commit message says so).
     map still owns it (re-applied as it changes) and stays what it was when a player takes it.
   - `spawn_near` follows the same rule; an entity keeps its values itself. Related: markup given to a user
     function that runs in the game (Checker + script compiler).
-- **An entity known only at runtime as an argument** (`z.look_at(by)`, the attacker): left out with a
-  warning; `look_at`/`teleport_to`/`spawn_near` take elements placed in the map and the handler's own mob.
 - **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick
   one element out of a compile-time-known set at runtime (`by.room`, a non-player's room, "the
   chest this player opened", "the shrine lit last"): every referable element type gets ids (as
   rooms did), a runtime reference is a score, and a method call on one compiles to a dispatch over
-  that type's instances (`by.room.lock_doors()`). Replaces the room-id special cases. Open: whether
+  that type's instances (`by.room.lock_doors()`). Replaces the room-id special cases. Also what an
+  attacker passed to a function taking an element needs (`greet(by)` with `who: ref Villager`). Open: whether
   to add an optimization pass over the script IR (`src/script/ir.rs`) so statically known cases
   compile to direct calls without separate code paths (user: maybe; might also make the
   simulator more realistic). Design before implementing.

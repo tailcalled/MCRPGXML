@@ -278,6 +278,14 @@ impl<'a> Compiler<'a> {
         Ok(EntRef::One(p))
     }
 
+    /// The entity an argument names when only the game knows which one it is: an attacker, one of
+    /// a spawner's mobs. (An element placed in the map is an element, with a place of its own.)
+    pub fn found_at_runtime(&self, lx: &Lx<'_>, e: &Expr) -> Option<EntRef> {
+        self.ent_ref(lx, e)
+            .ok()
+            .filter(|r| !matches!(r, EntRef::One(_)))
+    }
+
     /// Where an expression is: an entity's live position, else the element's spot.
     pub fn place_of(&self, lx: &Lx<'_>, e: &Expr) -> Result<Place, Unsup> {
         if let Ok(r) = self.ent_ref(lx, e) {
@@ -653,22 +661,33 @@ impl<'a> Compiler<'a> {
         id
     }
 
+    /// The click box over an entity, as a selector.
+    fn click_box(&self, r: &EntRef) -> Option<String> {
+        let EntRef::One(p) = r else {
+            return None;
+        };
+        let i = self.interactions.iter().find(|i| &i.path == p)?;
+        Some(format!("@e[type=minecraft:interaction,tag={}]", i.tag))
+    }
+
+    /// `x.teleport_to(e)` for an entity found at runtime: to where it is now, with `x`'s click box.
+    pub fn teleport_to_ent(&self, r: &EntRef, at: &EntRef) -> Vec<String> {
+        let at = format!("execute {} at @s", self.ent_context(at));
+        let mut v = vec![format!("{at} {} run tp @s ~ ~ ~", self.ent_context(r))];
+        if let Some(b) = self.click_box(r) {
+            v.push(format!("{at} as {b} run tp @s ~ ~ ~"));
+        }
+        v
+    }
+
     /// `x.teleport_to(...)` to one of `spots` (random among several), with its click box.
     pub fn teleport_cmds(&mut self, r: &EntRef, spots: &[[f64; 3]]) -> Vec<String> {
-        let click = match r {
-            EntRef::One(p) => self
-                .interactions
-                .iter()
-                .find(|i| &i.path == p)
-                .map(|i| i.tag.clone()),
-            EntRef::Many(..) | EntRef::Id(_) => None,
-        };
+        let click = self.click_box(r);
         let stand = cmd::call(&self.stand_fn().to_string());
         let one = |c: &Compiler<'_>, at: [f64; 3]| {
             let mut v = vec![c.ent_run(r, &cmd::tp("@s", at)), c.ent_run(r, &stand)];
-            if let Some(t) = &click {
-                let b = format!("@e[type=minecraft:interaction,tag={t}]");
-                v.push(cmd::tp(&b, at));
+            if let Some(b) = &click {
+                v.push(cmd::tp(b, at));
                 v.push(format!("execute as {b} at @s run {stand}"));
             }
             v

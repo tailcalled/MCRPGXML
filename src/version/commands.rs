@@ -715,6 +715,10 @@ pub fn face(at: [f64; 3]) -> String {
     format!("tp @s ~ ~ ~ facing {}", pos(at))
 }
 
+/// Turns the executor, where it stands, to face the middle of a body standing where the command
+/// runs (which may be elsewhere: `execute as <other> at @s as <executor> run ...`).
+pub const FACE_HERE: &str = "rotate @s facing ~ ~1 ~";
+
 /// Summons `e` where the command runs (`~ ~ ~`), with its data and no UUID (see [`summon`]).
 pub fn summon_here(e: &crate::world::Entity) -> String {
     format!(

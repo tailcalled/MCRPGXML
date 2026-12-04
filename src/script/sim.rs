@@ -575,6 +575,11 @@ impl Sim {
         }
     }
 
+    /// How `who` is called in the log.
+    pub fn name_of(&self, who: Who) -> String {
+        self.name(who)
+    }
+
     fn name(&self, who: Who) -> String {
         match who {
             Who::Server => "server".into(),
@@ -1101,8 +1106,8 @@ impl Sim {
             }
             ["execute", ..] => self.execute(&line["execute ".len()..], who),
             [
-                "tellraw" | "title" | "playsound" | "particle" | "spawnpoint" | "tp" | "dialog"
-                | "advancement" | "place" | "setblock" | "fill",
+                "tellraw" | "title" | "playsound" | "particle" | "spawnpoint" | "tp" | "rotate"
+                | "dialog" | "advancement" | "place" | "setblock" | "fill",
                 ..,
             ] => {
                 let who_name = self.name(who);

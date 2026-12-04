@@ -1103,7 +1103,10 @@ keeps that free). A thing in a room (a prop): the free cell of its room nearest 
 else (an area, a prop outside): the road beside it. To `room.random_edge()`, one of up to
 eight spots a block in from the room's walls, chosen at runtime. An entity with a click box takes the box along.
 `x.walk_to(e)` teleports too, with a warning (walking a path isn't built). `x.look_at(e)` turns
-it. `sound(x, ...)`, `particles(x, ...)` and dialogue (`boss: "..."`) play where the entity is
+it. **An entity only the game knows** (an attacker, `by`, also a player; one of a spawner's mobs, in its own
+handlers; `Compiler::found_at_runtime`) works as `e` in all three, and as the place of `spawn_near`: it is where it is
+at that moment (`execute as <e> at @s as <x> run tp @s ~ ~ ~`, or `rotate @s facing ~ ~1 ~`), and nothing
+happens if it isn't there any more. `sound(x, ...)`, `particles(x, ...)` and dialogue (`boss: "..."`) play where the entity is
 (dialogue to players within 32 blocks of it); a speaker that isn't loaded is heard by nobody.
 `party.near(x, r)` is the players within `r` blocks of `x` (an entity's position now, else the
 element's middle): `.say`, `.title`, `.effect` and `.size()` take it as their receiver.
