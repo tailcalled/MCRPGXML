@@ -1213,7 +1213,7 @@ impl<'a> Compiler<'a> {
     /// The score of the case of switch `s` whose blocks show. `#blocks` itself, unless other
     /// things in the switch change on their own: it then numbers every combination
     /// (docs/SCRIPT.md, "Nested"), and the switch's own case is its `#want`.
-    fn case_score(&self, s: usize) -> Holder {
+    pub(super) fn case_score(&self, s: usize) -> Holder {
         let what = if self.switches.dims.contains_key(&s) {
             "want"
         } else {

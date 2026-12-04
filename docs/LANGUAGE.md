@@ -101,7 +101,9 @@ an error suggesting `?.`. A `?` after a call argument makes the whole call condi
 `heal(by?, 4)` runs only if `by` is there (a call that returns a value then gives an
 optional). `x ?? d` is `x`, or `d` when it is none: `by.health ?? 0`. After a check the value
 counts as present: `if by != none { by.wake(); }`, `if by == none { return; }`, and `if
-by.alive { ... }` (a `bool?` read as a condition counts none as false). Passing an optional
+by.alive { ... }` (a `bool?` read as a condition counts none as false). A component's own param or
+`state` can change under the code, so a check on one holds until the next side effect (a wait, an
+assignment, an `emit`, a call that isn't pure): `let m = n;` and check `m` to keep it longer. Passing an optional
 where it isn't accepted is an error listing the three ways: `x?`, `x ?? d`, or check it first.
 
 **Styled text** (user, 2026-11-30; it replaced tags inside strings): a `<text>` element is a
@@ -1419,6 +1421,12 @@ docs/SCRIPT.md "Which instance a stack came from"): each instance of an item com
 stack. Before, equal instances were one item and a use changed the first one's state. An item
 without state stays one item for equal params and properties, and nothing is tagged that doesn't
 need it. The identity isn't tied to `use`: any later item event (a likely one is `drop`) uses it.
+An item whose component `emit`s is one of its own too: the event must arrive where that item was written.
+
+2026-12-03, **how long a check on a reactive value holds** (user; **applied**, §3, docs/CHECKER.md "Until a
+side effect"): `if n != none` or `x is ref T` on a component's param holds until anything with a side
+effect: a wait, an assignment, an `emit`, or a call that isn't pure. The same for `state`, which never
+narrowed. Locals and function params are copies and keep their checks; so does compile-time code.
 
 2026-12-03, **late placement, stage 3** (docs/proposals/late-placement.md; **applied**, §8 "Placing
 from a build"): `place(...)`, positioned builds (`fn build(box: Box, ground: Ground)`) and the late

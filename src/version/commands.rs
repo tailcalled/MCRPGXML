@@ -715,6 +715,10 @@ pub fn face(at: [f64; 3]) -> String {
     format!("tp @s ~ ~ ~ facing {}", pos(at))
 }
 
+/// Turns the executor, where it stands, to face the middle of a body standing where the command
+/// runs (which may be elsewhere: `execute as <other> at @s as <executor> run ...`).
+pub const FACE_HERE: &str = "rotate @s facing ~ ~1 ~";
+
 /// Summons `e` where the command runs (`~ ~ ~`), with its data and no UUID (see [`summon`]).
 pub fn summon_here(e: &crate::world::Entity) -> String {
     format!(
@@ -822,6 +826,11 @@ pub fn bossbar_add(id: &str, name: &str) -> String {
 /// `bossbar set <id> <field> <value>` (`color`, `max`, `visible`, `players`...).
 pub fn bossbar_set(id: &str, field: &str, value: &str) -> String {
     format!("bossbar set {id} {field} {value}")
+}
+
+/// Shows a boss bar to nobody (until its `players` are set again): `players` without targets.
+pub fn bossbar_hide(id: &str) -> String {
+    format!("bossbar set {id} players")
 }
 
 /// The `execute store` target "the executor's `max_health` attribute base" (a mob: `/data`

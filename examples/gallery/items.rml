@@ -136,6 +136,33 @@ component items_in_hand() {
     </exhibit>
 }
 
+// An item that calls out: the event arrives where that horn was written, so each horn is an item
+// of its own, though nothing else tells them apart.
+component hunting_horn() -> Item {
+    <goat_horn name="Hunting Horn" on:use={blow}/>
+    fn blow() { call(); }
+    fn call() { emit blown; }
+}
+
+component kennel() {
+    <group><barrel><hunting_horn on:blown={answer}/></barrel></group>
+    state answers: int = 0;
+    fn answer() { answers += 1; sound(here, "entity.wolf.ambient"); }
+}
+
+// Look for: two barrels with a horn each; the kennel that answers is the one the horn came from.
+// Smoke: run function gallery:item/hunting_horn
+// Smoke: run function gallery:item/hunting_horn-2
+// Smoke: run function gallery:item/hunting_horn-2
+// Smoke: expect if score #gallery/map/calling_items/exhibit/area/kennel.answers gallery.state matches 1
+// Smoke: expect if score #gallery/map/calling_items/exhibit/area/kennel#2.answers gallery.state matches 2
+component calling_items() {
+    <exhibit title="Items that call">
+        <kennel side="left"/>
+        <kennel side="right"/>
+    </exhibit>
+}
+
 // ===================== Keys =====================
 
 component brass_key() -> Item { <tripwire_hook name="Brass Key"/> }

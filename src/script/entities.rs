@@ -14,7 +14,7 @@
 //! - **`spawn`**: when the runtime makes the entity (a spawner, `spawn_near`), right after.
 //! - **`enter` / `leave`**: players stepping into or out of an element's box, checked every
 //!   [`REGION_TICKS`] ticks (`sys/regions`); a player inside carries `<ns>.in.<element>`. The
-//!   handlers run as that player.
+//!   handlers run as that player. Nobody is in an element while a reactive `{% if %}` hides it.
 //! - **Boss bars** (`bossbar="red"`): `/bossbar`, shown to players within [`BOSSBAR_RADIUS`]
 //!   blocks while the mob is awake, tracking its health.
 //!
@@ -276,6 +276,14 @@ impl<'a> Compiler<'a> {
             ));
         }
         Ok(EntRef::One(p))
+    }
+
+    /// The entity an argument names when only the game knows which one it is: an attacker, one of
+    /// a spawner's mobs. (An element placed in the map is an element, with a place of its own.)
+    pub fn found_at_runtime(&self, lx: &Lx<'_>, e: &Expr) -> Option<EntRef> {
+        self.ent_ref(lx, e)
+            .ok()
+            .filter(|r| !matches!(r, EntRef::One(_)))
     }
 
     /// Where an expression is: an entity's live position, else the element's spot.
@@ -653,22 +661,33 @@ impl<'a> Compiler<'a> {
         id
     }
 
+    /// The click box over an entity, as a selector.
+    fn click_box(&self, r: &EntRef) -> Option<String> {
+        let EntRef::One(p) = r else {
+            return None;
+        };
+        let i = self.interactions.iter().find(|i| &i.path == p)?;
+        Some(format!("@e[type=minecraft:interaction,tag={}]", i.tag))
+    }
+
+    /// `x.teleport_to(e)` for an entity found at runtime: to where it is now, with `x`'s click box.
+    pub fn teleport_to_ent(&self, r: &EntRef, at: &EntRef) -> Vec<String> {
+        let at = format!("execute {} at @s", self.ent_context(at));
+        let mut v = vec![format!("{at} {} run tp @s ~ ~ ~", self.ent_context(r))];
+        if let Some(b) = self.click_box(r) {
+            v.push(format!("{at} as {b} run tp @s ~ ~ ~"));
+        }
+        v
+    }
+
     /// `x.teleport_to(...)` to one of `spots` (random among several), with its click box.
     pub fn teleport_cmds(&mut self, r: &EntRef, spots: &[[f64; 3]]) -> Vec<String> {
-        let click = match r {
-            EntRef::One(p) => self
-                .interactions
-                .iter()
-                .find(|i| &i.path == p)
-                .map(|i| i.tag.clone()),
-            EntRef::Many(..) | EntRef::Id(_) => None,
-        };
+        let click = self.click_box(r);
         let stand = cmd::call(&self.stand_fn().to_string());
         let one = |c: &Compiler<'_>, at: [f64; 3]| {
             let mut v = vec![c.ent_run(r, &cmd::tp("@s", at)), c.ent_run(r, &stand)];
-            if let Some(t) = &click {
-                let b = format!("@e[type=minecraft:interaction,tag={t}]");
-                v.push(cmd::tp(&b, at));
+            if let Some(b) = &click {
+                v.push(cmd::tp(b, at));
                 v.push(format!("execute as {b} at @s run {stand}"));
             }
             v
@@ -1381,7 +1400,9 @@ impl<'a> Compiler<'a> {
     }
 
     /// `sys/regions`: players stepping into or out of the boxes of elements with `enter` /
-    /// `leave` handlers.
+    /// `leave` handlers. Nobody is in an element a reactive `{% if %}` hides
+    /// ([`Compiler::shown_cases`]): players in it leave when its case goes, and enter when it
+    /// comes back around them.
     fn region_poll(&mut self) {
         if self.ents.regions.is_empty() {
             return;
@@ -1389,6 +1410,10 @@ impl<'a> Compiler<'a> {
         let mut entries = Vec::new();
         for p in self.ents.regions.clone() {
             let Some((min, s)) = self.tree.region_box(&p) else {
+                continue;
+            };
+            // Hidden for good (its `{% if %}` can't be followed: an error said so).
+            let Some(cases) = self.shown_cases(&p) else {
                 continue;
             };
             let elem = names::fn_path(&p);
@@ -1433,9 +1458,13 @@ impl<'a> Compiler<'a> {
             };
             let enter = side(self, "enter", true);
             let leave = side(self, "leave", false);
-            entries.push(vec![
+            let shown: String = cases
+                .iter()
+                .map(|(h, k)| format!("{} ", cmd::matches(&h.name, &h.obj, &k.to_string())))
+                .collect();
+            let mut lines = vec![
                 format!(
-                    "execute {} as {} run {}",
+                    "execute {shown}{} as {} run {}",
                     cmd::IN_OVERWORLD,
                     cmd::players_in_box(lo, size, &format!(",tag=!{inside}")),
                     cmd::call(&enter.to_string())
@@ -1446,7 +1475,16 @@ impl<'a> Compiler<'a> {
                     box_args(lo, size),
                     cmd::call(&leave.to_string())
                 ),
-            ]);
+            ];
+            // Hidden: everyone in it leaves (whoever left already lost the tag).
+            for (h, k) in &cases {
+                lines.push(format!(
+                    "execute {} as @a[tag={inside}] run {}",
+                    cmd::not_matches(&h.name, &h.obj, &k.to_string()),
+                    cmd::call(&leave.to_string())
+                ));
+            }
+            entries.push(lines);
         }
         self.add_timer(
             "sys/regions",

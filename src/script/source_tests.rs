@@ -448,3 +448,65 @@ fn a_players_room_is_a_score_kept_by_the_region_poll() {
     assert_eq!(st(&s, "here"), Some(0));
     assert_eq!(st(&s, "nowhere"), Some(2));
 }
+
+/// `a() && b(n)` in a value that follows the state: both sides are computed (a pure function may
+/// be), and the left result survives a call of the same function on the right.
+#[test]
+fn pure_calls_on_the_right_of_and_and_or_are_followed() {
+    let c = build(&map(
+        "state n: int = 0;
+    state rose: int = 0;
+    fn a() -> int { return n; }
+    fn b(k: int) -> bool { return k > 1; }
+    fn up() { n += 1; }
+    when twice(n) > 6 && twice(n + 1) < 12 { rose += 1; }
+    fn twice(k: int) -> int { return k * 2; }
+    fn both() { if a() == 5 && b(n) && twice(n) == 10 { rose += 10; } }",
+        "",
+        "{% if a() > 2 && b(n) %}<cow name=\"And\" ai={false}/>{% endif %}
+         {% if a() > 3 || b(n) %}<pig name=\"Or\" ai={false}/>{% endif %}
+         {% if twice(n) > 3 && twice(0 - n) > 0 - 9 %}<fox name=\"Same\" ai={false}/>{% endif %}",
+    ));
+    let mut s = loaded(&c);
+    let shown = |s: &Sim| {
+        [
+            named(s, "minecraft:cow", "And"),
+            named(s, "minecraft:pig", "Or"),
+            named(s, "minecraft:fox", "Same"),
+            st(s, "rose").unwrap_or(0) as usize,
+        ]
+    };
+    for (n, want) in [
+        (0, [0, 0, 0, 0]),
+        (1, [0, 0, 0, 0]),
+        (2, [0, 1, 1, 0]),
+        (3, [1, 1, 1, 0]),
+        (4, [1, 1, 1, 1]),
+        (5, [1, 1, 0, 1]),
+    ] {
+        assert_eq!(st(&s, "n"), Some(n));
+        assert_eq!(shown(&s), want, "n is {n}");
+        s.call("m:m/up", None);
+    }
+    // In code that runs in the game, too.
+    s.set("#m.n", "m.state", 5);
+    s.call("m:m/both", None);
+    assert_eq!(st(&s, "rose"), Some(11));
+}
+
+/// A call that does something would have to run only when the left side doesn't decide.
+#[test]
+fn a_call_with_a_side_effect_on_the_right_of_and_is_left_out() {
+    let c = build(&map(
+        "state n: int = 0;
+    fn bump() -> int { n += 1; return n; }
+    fn go() { if n > 3 && bump() > 1 { n = 100; } }",
+        "<lever on:use={go}/>",
+        "",
+    ));
+    let w: Vec<&String> = c.diagnostics.iter().map(|d| &d.message).collect();
+    assert_eq!(
+        w,
+        ["a call that isn't pure on the right of `&&` isn't supported at runtime yet"]
+    );
+}

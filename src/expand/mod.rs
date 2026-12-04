@@ -296,6 +296,9 @@ pub struct Instance {
     /// their values here (by property name, in declaration order). The id of an
     /// item's instance includes them (docs/SCRIPT.md, "Which instance a stack came from").
     pub read_props: Vec<(String, Value)>,
+    /// For a component instance: its source has an `emit`, so where it was placed matters (the id
+    /// of an item's instance says it).
+    pub emits: bool,
 }
 
 impl Instance {

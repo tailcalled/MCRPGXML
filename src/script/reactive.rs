@@ -119,11 +119,52 @@ impl<'a> Compiler<'a> {
     }
 
     /// Whether switch `i` has anything the runtime changes (an entity, blocks, or a click box
-    /// on one of them).
+    /// on one of them), or a place players can be in (an empty room: who is in it depends on
+    /// whether it shows).
     pub(super) fn switch_live(&self, i: usize) -> bool {
         !self.switches.list[i].anchors.is_empty()
             || self.switches.has_blocks(i)
             || self.switches.outer_of(Dim::Switch(i)).is_some()
+            || self.switches.list[i].placed.iter().any(|c| !c.is_empty())
+    }
+
+    /// Whether switch `i` has entities or click boxes: they follow `#shown`, once the chunks
+    /// they stand in are loaded.
+    fn switch_has_entities(&self, i: usize) -> bool {
+        !self.switches.list[i].anchors.is_empty()
+            || self
+                .reactive_clicks
+                .iter()
+                .any(|(w, _)| w.iter().any(|&(s, _)| s == i))
+    }
+
+    /// When the element at `p` is there, as the reactive `{% if %}`s around it show it: while
+    /// each of these scores (a switch's case) is the number beside it. A switch with entities
+    /// counts by the case whose entities are there (`#shown`, as for its spawners), one
+    /// without by the case its blocks show. Empty for what is always there; `None` for what never
+    /// shows (a switch that can't be followed and starts with another case).
+    ///
+    /// For use once every click box is known ([`Self::reactive`] runs after them).
+    pub(super) fn shown_cases(&self, p: &Path) -> Option<Vec<(names::Holder, usize)>> {
+        let mut out = Vec::new();
+        for (s, k) in self.switches.within(p) {
+            let sw = &self.switches.list[s];
+            if self.switch_conds[s].is_none() {
+                if sw.initial != Some(k) {
+                    return None;
+                }
+                continue;
+            }
+            let score = if self.switch_has_entities(s) {
+                self.names.progress(&sw.inst.path, "shown")
+            } else if self.switches.has_blocks(s) {
+                self.case_score(s)
+            } else {
+                self.names.progress(&sw.inst.path, "want")
+            };
+            out.push((score, k));
+        }
+        Some(out)
     }
 
     fn nested_build_update(&self, b: usize) -> ResourceId {
@@ -343,7 +384,7 @@ impl<'a> Compiler<'a> {
                     }
                 }
             }
-            let entities = !anchors.is_empty();
+            let entities = self.switch_has_entities(i);
 
             // update
             let mut f = Function::new();
@@ -418,6 +459,18 @@ impl<'a> Compiler<'a> {
                 ));
                 for line in cmd::remove_tagged(&names.switch_tag(&sp)) {
                     f.cmd(line);
+                }
+                // A boss bar of a mob that goes is shown to nobody; the poll shows it again when
+                // the mob is there.
+                for p in self
+                    .switches
+                    .entities
+                    .iter()
+                    .filter_map(|(p, e)| e.within.iter().any(|&(s, _)| s == i).then_some(p))
+                {
+                    if let Some((bar, _)) = self.ents.bossbars.get(p) {
+                        f.cmd(cmd::bossbar_hide(bar));
+                    }
                 }
                 for line in self.spawner_resets(i) {
                     f.cmd(line);

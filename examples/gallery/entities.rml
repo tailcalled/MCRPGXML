@@ -88,6 +88,9 @@ component trophy() {
 // Smoke: expect if score #gallery/map/fights.unknown gallery.state matches 1
 // Smoke: expect if block {swap:fights/exhibit/area/if} minecraft:red_concrete
 // Smoke: run kill @e[type=minecraft:husk,name="Straw man"]
+// Smoke: run damage @e[type=minecraft:pillager,name="Rival",limit=1] 1 minecraft:mob_attack by @e[type=minecraft:iron_golem,name="Challenger",limit=1]
+// Smoke: expect at @e[type=minecraft:pillager,name="Rival"] if entity @e[type=minecraft:iron_golem,name="Challenger",distance=..1]
+// Smoke: expect if entity @e[type=minecraft:bat,name="Second"]
 // Smoke: expect if score #gallery/map/fights.felled gallery.state matches 1
 component fights() {
     <exhibit title="Fights">
@@ -108,6 +111,8 @@ component fights() {
         <building ref="hall" side="right">
             <floor><room ref="ring" door="street"/></floor>
         </building>
+        <pillager name="Rival" ai={false} side="left" on:hurt={challenged}/>
+        <iron_golem name="Challenger" ai={false} side="right"/>
     </exhibit>
 
     state hits: int = 0;
@@ -128,6 +133,16 @@ component fights() {
         if amount > 10.0 { mark(by); }
         // Was it someone fighting from inside the ring?
         if by?.room == ring { in_ring += 1; }
+    }
+
+    // The attacker isn't an element of the map: it is wherever it is now. The rival faces it, calls a bat
+    // to it and steps up to it.
+    fn challenged(rival: ref Entity, by: ref Entity?) {
+        rival.look_at(by?);
+        if by != none {
+            spawn_near(by, <bat name="Second"/>);
+            rival.teleport_to(by);
+        }
     }
 
     // An optional may be passed on as it is.

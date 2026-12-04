@@ -1386,3 +1386,118 @@ fn set_max_health_scales_a_boss_with_the_party_size() {
             .any(|l| l.contains("matches 1025.. run scoreboard players set"))
     );
 }
+
+/// The speaker of a dialogue line may be a param of the component: the element it was given there,
+/// with its name, from where it is.
+#[test]
+fn a_param_speaks_as_the_element_it_was_given() {
+    let c = build(
+        &(map(
+            "",
+            "<villager ref=\"ann\" name=\"Ann\" ai={false}/><pal ref=\"bo\"/>
+         <bell witness={ann}/><bell witness={bo}/><bell/>",
+        ) + "component pal() { <villager name=\"Bo\" ai={false}/> }
+component bell(witness: ref Entity? = none) {
+    <block:bell on:use={ring}/>
+    fn ring() {
+        if witness != none { witness: \"Who did that?\"; } else { \"Nobody\": \"...\"; }
+    }
+}"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let h: Vec<String> = c
+        .report
+        .handlers
+        .iter()
+        .map(|h| h.function.to_string())
+        .collect();
+    assert_eq!(h.len(), 3);
+    for f in &h {
+        s.call(f, Some(0));
+    }
+    let said = s.said().join("\n");
+    for line in ["Ann: Who did that?", "Bo: Who did that?", "Nobody: ..."] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    // From where Ann is.
+    assert!(
+        all_functions(&c)
+            .contains("execute as @e[tag=m.e.m.map.area.ann,limit=1] at @s run tellraw"),
+        "{}",
+        all_functions(&c)
+    );
+}
+
+fn all_functions(c: &Compiled) -> String {
+    c.pack
+        .functions()
+        .map(|(id, f)| format!("# {id}\n{}\n", f.lines().join("\n")))
+        .collect()
+}
+
+/// An entity only the game knows (the attacker, one of a spawner's mobs) as the argument of
+/// `look_at`, `teleport_to` and `spawn_near`: where it is now.
+#[test]
+fn an_entity_known_only_at_runtime_is_looked_at_gone_to_and_spawned_by() {
+    let c = build(&map(
+        "fn hit(z: ref Entity, by: ref Entity?) {
+        if by != none {
+            z.look_at(by);
+            z.teleport_to(by);
+            spawn_near(by, <bat name=\"Help\"/>);
+        }
+        guard.look_at(by?);
+    }
+    fn born(m: ref Entity) { guard.look_at(m); guard.teleport_to(m); }
+    fn greet() { }",
+        "<zombie ref=\"z\" name=\"Z\" max_health={20} on:hurt={hit}/>
+         <villager ref=\"guard\" name=\"G\" ai={false} invulnerable on:talk={greet}/>
+         <wolf ref=\"w\" name=\"W\"/>
+         <spawner><husk on:spawn={born}/></spawner>",
+    ));
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let (z, w) = (ent(&s, "z"), ent(&s, "w"));
+    let bats = |s: &Sim| s.living("minecraft:bat").len();
+    s.run_ticks(u64::from(WATCH_TICKS));
+    // Hurt by nobody: nothing to turn to.
+    s.health[z] = 15.0;
+    s.log.clear();
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(bats(&s), 0);
+    assert!(!s.log.iter().any(|l| l.contains("rotate")), "{:?}", s.log);
+    // By the wolf.
+    s.attackers.insert(z, super::sim::Who::Entity(w));
+    s.health[z] = 10.0;
+    s.run_ticks(u64::from(WATCH_TICKS));
+    assert_eq!(bats(&s), 1);
+    let guard = ent(&s, "guard");
+    for (e, line) in [
+        (z, "rotate @s facing ~ ~1 ~"),
+        (z, "tp @s ~ ~ ~"),
+        (guard, "rotate @s facing ~ ~1 ~"),
+    ] {
+        let n = s.name_of(super::sim::Who::Entity(e));
+        assert!(
+            s.log.contains(&format!("{n}: {line}")),
+            "{n}: {line}\n{:#?}",
+            s.log
+        );
+    }
+    // Turned and moved as one entity, at the place of the other.
+    let all = all_functions(&c);
+    assert!(
+        all.contains("at @s as @e[type=minecraft:marker,tag=m.watch.m.map.area.z,limit=1] on vehicle run rotate @s facing ~ ~1 ~"),
+        "{all}"
+    );
+    // The spawner's mob: the guard goes to it, his click box along.
+    s.run_ticks(u64::from(SPAWNER_TICKS));
+    let click = all
+        .lines()
+        .filter(|l| {
+            l.contains("as @e[tag=m.e.m.map.area.spawner.husk]") && l.ends_with("run tp @s ~ ~ ~")
+        })
+        .count();
+    assert_eq!(click, 2, "{all}");
+}

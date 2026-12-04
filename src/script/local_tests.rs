@@ -378,3 +378,65 @@ fn two_calls_of_one_function_keep_their_results_apart() {
     assert_eq!((st(&s, "b"), st(&s, "c"), st(&s, "d")), (0, 1, 1));
     assert!(s.said().iter().any(|l| l == "alex: 6 8"), "{:?}", s.said());
 }
+
+/// What the checker accepts of a param that follows the state (docs/CHECKER.md, "Until a side
+/// effect"): the value now while nothing has changed it, the copy after that.
+#[test]
+fn a_checked_param_that_changes_is_read_now_and_its_copy_stays() {
+    let c = check_str(
+        "component m() {
+    <map title=\"T\"><area length={20}><gauge ref=\"g\" n={level}/></area></map>
+    state level: int = 5;
+    pub fn go() { g.read(); level = 1; }
+}
+component gauge(n: int?) {
+    <block:lever/>
+    pub state now: int = 0;
+    pub state later: int = 0;
+    pub fn read() {
+        if n != none && n > 2 { now = n * 10; }
+        let m = n;
+        if m != none { wait 1s; later = m; }
+    }
+}",
+    );
+    assert_eq!(c.errors(), 0, "{}", c.program.render_diagnostics());
+    let c = compile(&c, 0).unwrap_or_else(|d| panic!("{d:?}"));
+    assert!(c.diagnostics.is_empty(), "{:?}", c.diagnostics);
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    s.call("m:m/go", Some(0));
+    s.run_ticks(25);
+    let g = |s: &Sim, n: &str| s.score(&format!("#m/map/area/g.{n}"), "m.state");
+    assert_eq!(
+        (st(&s, "level"), g(&s, "now"), g(&s, "later")),
+        (1, Some(50), Some(5))
+    );
+}
+
+/// State that may be none is checked like any optional, but the runtime can't hold it yet: what
+/// reads it is left out with a warning, the rest runs.
+#[test]
+fn an_optional_state_is_left_out_with_a_warning() {
+    let c = build(
+        "state t: int? = none;
+    state y: int = 0;
+    state done: int = 0;
+    pub fn go() {
+        if t != none { y = t + 1; } else { y = 7; }
+        done += 1;
+    }",
+    );
+    let w: Vec<&String> = c.diagnostics.iter().map(|d| &d.message).collect();
+    assert!(
+        w.iter()
+            .any(|m| m.contains("isn't supported at runtime yet")),
+        "{w:?}"
+    );
+    let mut s = Sim::new(&c.pack);
+    s.join("alex");
+    s.call("m:load", None);
+    s.call("m:m/go", Some(0));
+    assert_eq!((st(&s, "y"), st(&s, "done")), (0, 1), "{w:?}");
+}

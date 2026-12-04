@@ -205,6 +205,42 @@ component whole_buildings() {
     }
 }
 
+// ===================== Places that take turns =====================
+
+// Look for: a market stall and a camp at one spot, whichever the lever sets up. Only the one that is
+// there has anyone in it: standing there as the lever is pulled is leaving the one and entering the
+// other.
+// Smoke: run function gallery:gallery/map/taking_turns/turn
+// Smoke: expect {swaplook:taking_turns/exhibit/area/if:1}
+// Smoke: expect if entity @e[type=minecraft:donkey,name="Pack donkey"]
+// Smoke: expect if score #gallery/map/taking_turns.visitors gallery.state matches 0
+component taking_turns() {
+    <exhibit title="Places that take turns">
+        <lever side="left" on:use={turn}/>
+        {% if market %}
+            <group layout="grid" ref="stall" on:enter={enter} on:leave={leave}>
+                <barrel/><hay_block/><barrel/><melon/>
+            </group>
+        {% else %}
+            <group layout="grid" ref="camp" on:enter={enter} on:leave={leave}>
+                <campfire/><donkey name="Pack donkey" ai={false}/><chest><bread/></chest>
+            </group>
+        {% endif %}
+    </exhibit>
+
+    state market: bool = true;
+    state visitors: int = 0;
+
+    fn turn() {
+        market = !market;
+        visitors = party.inside(stall).size() + party.inside(camp).size();
+    }
+    fn enter() {
+        if market { player.tell("Fresh melons!"); } else { player.tell("The fire is warm."); }
+    }
+    fn leave() { player.tell("You leave the place to whoever comes next."); }
+}
+
 // ===================== What a value may watch =====================
 
 // Look for: a value follows whatever tells of its changes. The target's death brings a
@@ -218,6 +254,8 @@ component whole_buildings() {
 // Smoke: expect if entity @e[type=minecraft:bat,name="Alone"]
 // Smoke: expect if entity @e[type=minecraft:goat,name="Crowned"]
 // Smoke: expect if entity @e[type=minecraft:llama,name="Bright"]
+// Smoke: expect if entity @e[type=minecraft:parrot,name="Both"]
+// Smoke: expect if entity @e[type=minecraft:rabbit,name="Either"]
 // Smoke: expect if entity @e[type=minecraft:chicken,name="Lucky 5"]
 // Smoke: expect if score #gallery/map/watching.ended gallery.state matches 1
 // Smoke: expect if score #gallery/map/watching.first_three gallery.state matches 1
@@ -227,10 +265,10 @@ component watching() {
         <husk ref="target" name="Watched" ai={false} side="left"/>
         {% if !target.alive %}<sheep name="Mourner" ai={false}/>{% endif %}
         {% if party.inside(yard).size() == 0 %}<bat name="Alone" ai={false}/>{% endif %}
-        // (Not `crown() > 2 && bright(...)`: a call on the right of `&&` can't be followed yet,
-        // docs/BACKLOG.md, "Runtime".)
         {% if crown() > 2 %}<goat name="Crowned" ai={false}/>{% endif %}
         {% if bright(sparks, 3) %}<llama name="Bright" ai={false}/>{% endif %}
+        {% if crown() > 2 && bright(sparks, 3) %}<parrot name="Both" ai={false}/>{% endif %}
+        {% if crown() > 5 || bright(sparks, 3) %}<rabbit name="Either" ai={false}/>{% endif %}
         // A range may end in a runtime number: its draw is made once, when the map is compiled.
         {% if 1~(sparks + 1) > 1 %}<frog name="Sparked" ai={false}/>{% endif %}
         {% if party.has(nether_star) %}<wither_skeleton name="Drawn by the star" ai={false}/>{% endif %}

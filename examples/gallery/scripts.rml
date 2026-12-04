@@ -295,19 +295,54 @@ component belfry() {
 component remote(box: ref Prop, witness: ref Entity) -> Prop {
     <stone_button on:use={press}/>
     state pressed: int = 0;
+    state answered: int = 0;
     fn press() {
         pressed += 1;
         box.unlock();
         sound(box, "block.iron_trapdoor.open");
         witness.look_at(box);
         witness.effect("glowing", duration: 5s);
+        witness: "Who did that?";
+        answered += 1;
     }
 }
 
+// A param may follow something that changes, and may be none: a check on it holds until the next
+// side effect, so what is needed after a wait is copied first.
+component pulse(of: int?) -> Prop {
+    <block:target on:use={read}/>
+    state now: int = 0;
+    state later: int = 0;
+    fn read() {
+        if of != none && of > 1 { now = of * 10; }
+        let before = of;
+        if before != none {
+            wait 1s;
+            later = before;
+        }
+    }
+}
+
+// Look for: a target that shows the cow's health as it was a second ago.
+// Smoke: run function gallery:gallery/map/changing_params/exhibit/area/pulse/read
+// Smoke: run schedule function gallery:gallery/map/changing_params/wound 10t
+// Smoke: expect if score #gallery/map/changing_params/exhibit/area/pulse.now gallery.state matches 400
+// Smoke: expect if score #gallery/map/changing_params/exhibit/area/pulse.later gallery.state matches 40
+// Smoke: expect if data entity @e[type=minecraft:cow,name="Dairy cow",limit=1] {Health:20.0f}
+component changing_params() {
+    <exhibit title="Params that change">
+        <pulse of={cow.health} side="left"/>
+        <cow ref="cow" name="Dairy cow" max_health={40} ai={false} side="right"/>
+    </exhibit>
+
+    fn wound() { cow.set_max_health(20); }
+}
+
 // Look for: a button that unlocks the chest at the other side of the road, and startles the
-// villager beside it.
+// villager beside it, who has something to say about it.
 // Smoke: run function gallery:gallery/map/refs_as_params/exhibit/area/remote/press
 // Smoke: expect unless data block {pos:far_chest} lock
+// Smoke: expect if score #gallery/map/refs_as_params/exhibit/area/remote.answered gallery.state matches 1
 component refs_as_params() {
     <exhibit title="Elements as params">
         <remote side="left" box={far} witness={#startled}/>

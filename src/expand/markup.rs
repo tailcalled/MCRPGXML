@@ -340,6 +340,7 @@ impl<'a> Expander<'a> {
             children,
             script_items: Vec::new(),
             read_props: Vec::new(),
+            emits: false,
         })
     }
 
@@ -607,6 +608,7 @@ impl<'a> Expander<'a> {
             children: Vec::new(),
             script_items: Vec::new(),
             read_props: Vec::new(),
+            emits: false,
         }
     }
 
@@ -1339,6 +1341,7 @@ impl<'a> Expander<'a> {
                 .map(|v| (v.name.clone(), v.value.clone()))
                 .collect();
         }
+        inst.emits = !comp.emits.is_empty();
         let Some(decl) = decl else {
             return inst;
         };

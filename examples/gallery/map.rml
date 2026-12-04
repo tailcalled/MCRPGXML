@@ -70,6 +70,7 @@ component gallery() {
         <books/>
         <trades/>
         <items_in_hand/>
+        <calling_items/>
         <keys/>
         <pickups/>
         <changing_containers/>
@@ -90,6 +91,7 @@ component gallery() {
         <countdown/>
         <conversation/>
         <events/>
+        <changing_params/>
         <refs_as_params/>
         <who_and_where/>
         <doors/>
@@ -105,6 +107,7 @@ component gallery() {
         <seasons/>
         <nested/>
         <whole_buildings/>
+        <taking_turns/>
         <watching/>
         <written_blocks/>
     </map>

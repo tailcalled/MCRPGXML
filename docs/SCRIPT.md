@@ -214,7 +214,9 @@ server by the smoke test below).
   function can't wait, the statements just run one after another.
 - `emit x(v);`: see Events.
 - `speaker: "line";` (dialogue) sends the line in chat to every player within 32 blocks of the
-  speaker (`[speaker name]: line`; the name is the element's `name`, else its ref or id; a quoted
+  speaker (`[speaker name]: line`; the speaker is a ref, an id, a local or function param, or a param of the
+  component (`witness: ref Entity`); the name is the element's `name`, or that of the entity its component is
+  around, else how the line calls it; a quoted
   speaker name speaks from the component's position), then waits for it to be read: half a
   second plus 4/5 of a tick per character (25 characters a second), at most eight seconds; a
   100-character line waits 4.5 s (`stmt::read_ticks`; before the first play-test it was one
@@ -320,7 +322,8 @@ the entities in each. `src/script/reactive.rs` makes them come and go:
 - If `want` differs from `shown` and every chunk the switch's entities stand in is loaded
   (`execute in minecraft:overworld if loaded ...`, one block per chunk), `<switch path>.apply`
   sets `shown`, removes every entity tagged `<ns>.case.<switch path with dots>` (moved 1000
-  blocks down, below the world, then `kill`ed, so neither the death puff nor its loot shows) and
+  blocks down, below the world, then `kill`ed, so neither the death puff nor its loot shows; a
+  boss bar of one of them is shown to nobody until its mob is back) and
   summons the entities and click boxes of the case now shown, each under `execute if score
   #<s>.shown ... matches <case>` for every switch around it (switches nest: an entity exists
   while each enclosing switch shows its case). Otherwise the switch is marked pending
@@ -1066,7 +1069,16 @@ player to `#sys.by_player`. `by` is that id (an `Entity?` is a score: `by == non
   area, a yard, anything not in a building) the box is the whole column over the element's
   footprint, from the world's bottom to its build limit (`version::OVERWORLD_MIN_Y`,
   `OVERWORLD_HEIGHT`; user, 2026-11-30): a player flying high above an area, or on a roof in
-  it, is in it. Cost: two player selectors per element every 10 ticks. A player can be
+  it, is in it.
+  **In a reactive `{% if %}`** an element that doesn't show behaves as if it weren't there
+  (`Compiler::shown_cases`): nobody enters it, whoever is in it leaves at the next check after its case
+  goes (`leave` runs, the tag and the room id are cleared), and whoever stands there when its
+  case comes enters it. "Shows" is every switch around it being at its case: `#shown` for a switch with
+  entities or click boxes, as for its spawners (so a case waiting for its chunks isn't there yet, and
+  the one before it still is), else `#blocks` (or `#want`, see "Nested"), which changes at once. A switch
+  with only places in it (an empty room) is followed for this alone. Places at one spot that
+  take turns thus change over like a step from one to the other.
+  Cost: two player selectors per element every 10 ticks, and one more per switch around it. A player can be
   up to half a second late, and one who dashes through a small room between two checks isn't
   seen.
 
@@ -1091,7 +1103,10 @@ keeps that free). A thing in a room (a prop): the free cell of its room nearest 
 else (an area, a prop outside): the road beside it. To `room.random_edge()`, one of up to
 eight spots a block in from the room's walls, chosen at runtime. An entity with a click box takes the box along.
 `x.walk_to(e)` teleports too, with a warning (walking a path isn't built). `x.look_at(e)` turns
-it. `sound(x, ...)`, `particles(x, ...)` and dialogue (`boss: "..."`) play where the entity is
+it. **An entity only the game knows** (an attacker, `by`, also a player; one of a spawner's mobs, in its own
+handlers; `Compiler::found_at_runtime`) works as `e` in all three, and as the place of `spawn_near`: it is where it is
+at that moment (`execute as <e> at @s as <x> run tp @s ~ ~ ~`, or `rotate @s facing ~ ~1 ~`), and nothing
+happens if it isn't there any more. `sound(x, ...)`, `particles(x, ...)` and dialogue (`boss: "..."`) play where the entity is
 (dialogue to players within 32 blocks of it); a speaker that isn't loaded is heard by nobody.
 `party.near(x, r)` is the players within `r` blocks of `x` (an entity's position now, else the
 element's middle): `.say`, `.title`, `.effect` and `.size()` take it as their receiver.
@@ -1337,8 +1352,11 @@ leaving the left operand, `int` widened to `real` (×100), `real * real` by the 
 `real / real` by quotient and remainder. Every operation computes into a temporary holding
 its left operand first. `real * int` and `real / int` multiply or divide the hundredths
 directly. `%` on reals is undefined (as in the evaluator). `a~b` with constant bounds is
-`random value`; `chance(p)` draws 0..99. `&&` and `||` evaluate both sides, so a function call
-on their right side is rejected (it would change when the call runs).
+`random value`; `chance(p)` draws 0..99. `&&` and `||` evaluate both sides, so on their right side
+only **pure** functions may be called (the checker's `FnReads`; `CallIr::pure`): calling one whose
+result isn't needed changes nothing but costs its commands. A call that isn't pure there is left
+out with a warning (it would run when it shouldn't). The left side is decided before a call on the right, which
+may write the same function's result (`twice(n) > 3 && twice(m) > 3`).
 
 `src/script/ir/tests.rs` runs the generated commands in a test interpreter with the server's
 scoreboard semantics and compares them with the evaluator on edge values and thousands of
@@ -1477,7 +1495,7 @@ turn (`execute as @a`), each giving what they can of what is still owed. A helpe
 (`<ns>:rml.take/<c|v>.<item>.<p>`, one per item and size) does one player's part; `clear` takes
 a literal count, so it removes the amount in powers of two (`p`, `p/2`, ... 1). `n` defaults to 1
 and must be known at compile time. Takes can be statements (`party.take(glowcap, 5);`) or
-conditions (`if party.take(glowcap, 5) { ... }`); like a call, a take can't sit on the right of
+conditions (`if party.take(glowcap, 5) { ... }`); like a call that isn't pure, a take can't sit on the right of
 `&&`/`||` or inside an `if` expression, since it changes something.
 
 **Watching inventories.** What reads inventories (`done={party.has(oswins_lantern)}`,
@@ -1540,6 +1558,10 @@ list, `items::ITEM_EVENTS`, which holds only `use` so far; what only a right-cli
   reads it, reads it through a `let`, or changes it through another function needs its own
   instance's just as much, and which members a handler reaches would be a rule nobody could
   predict.
+- **So is an item that emits** (user, 2026-12-03): if its component has an `emit` anywhere (in the handler, in a
+  function it may call, in any other member: the same reasoning; `Instance::emits`), or such a component is inside
+  it. An event goes out where the instance was written, so of two `<horn on:blown={open_gate}/>` in
+  two rooms each opens its own gate, and they don't stack.
 
 So two `<charm n={1}/>` stack together and run the same handlers; two `<lantern/>`s with a
 `charge` don't stack, and each counts down its own. **An instance is an element as placed**: one
@@ -1550,9 +1572,7 @@ calls are two. Each id has its own advancement (`item/<name>`, then `item/<name>
 order of each id's first instance) matching it, which runs that instance's handlers and puts
 back its stack. `has`, `count`, `holds`, `take` and a trade's cost go by the type and take any.
 
-**Limits.** Two instances that share an id are one item, also to a handler that leaves it: an
-item without state whose handler `emit`s runs the first one's, so the event goes where that one
-was placed (see "Open questions"). A use puts back the first stack of its id: an item with only
+**Limits.** A use puts back the first stack of its id: an item with only
 `static` handlers whose look depends on its params, or one whose look follows the state, is put
 back with the first (initial) look (BACKLOG).
 
@@ -1998,7 +2018,8 @@ on its floor.
   per-instance item use (two charms with different params each running their own handler,
   equal params sharing an id, a static handler one per type, the restore per instance; a
   property the handler reads splitting the id, one it never reads not). `src/script/instance_tests.rs`:
-  which instance a stack came from (equal items with state apart, each use changing its own;
+  which instance a stack came from (equal items with state apart, each use changing its own; equal items
+  that emit apart, each event arriving where its item was written;
   one `give` call one instance; no id without an item event handler or with only `static` ones;
   state of a component inside the item; a wrapped item component; a param following the state; a
   random look; an item given by a given item; a usable or bound item as a trade's cost). More
@@ -2063,6 +2084,9 @@ on its floor.
   wakes the warden, tuned for one; its phases, its summons, its fall leading to Oswin's echo,
   "Light the beacon." lighting it and the beacon ending's titles). The interpreter models entity health and `data
   merge`, and who attacked an entity (`Sim::attackers`, for `execute on attacker`).
+- `reactive_tests::a_hidden_place_has_nobody_in_it`, `a_hidden_room_is_nobodys_room`,
+  `a_hidden_boss_has_no_bar`: places in reactive `{% if %}`s (two taking turns at one spot, one with only
+  blocks in a nested `{% if %}`, a case waiting for its chunk).
 - `src/script/timer_tests.rs` and `timers::tests`: timers ("Timers"): splitting into buckets,
   placement (no two jobs starting on one tick, the peak), and the lamplighter's timers (every
   job armed, no two jobs' first buckets on one tick, no other repeating `schedule`, the most
@@ -2548,7 +2572,3 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
 10. **`spawn_near`'s mobs** belong to no spawner: only a reactive `{% if %}` in the spawned
    element removes them (when the case they were made under stops holding). `x.alive` for an
    element's only entity means "hasn't died", not "is loaded".
-11. **`emit` from an item without state** ("Which instance a stack came from"): two equal
-   `<horn/>`s in two rooms are one item, so whichever is blown, `emit blown;` reaches the room of
-   the first one (`<horn on:blown={open_gate}/>` in each). Should an item whose handler emits be an
-   item of its own per instance too, as one with state is? (Then equal ones no longer stack.)

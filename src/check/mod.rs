@@ -23,6 +23,8 @@
 //! `docs/CHECKER.md`.
 
 mod compile_time;
+#[cfg(test)]
+mod effect_tests;
 mod env;
 mod events;
 mod expr;
@@ -214,7 +216,7 @@ impl Checked {
 }
 
 /// What the checker decided, for one file, keyed by the AST's `NodeId`s.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FileTables {
     /// The type of every checked expression.
     pub expr_types: BTreeMap<NodeId, Ty>,
@@ -251,6 +253,9 @@ pub struct FileTables {
     /// Members (of components declared in this file) that call `box.set`, `box.fill` or
     /// `box.clear` on their build's box ([`Checked::when_writes_box`]).
     pub box_writes: BTreeSet<(CompId, Body)>,
+    /// Component params that speak a dialogue line (`witness: "..."`): a speaker isn't an expression,
+    /// so `names` doesn't have it.
+    pub speakers: BTreeSet<(CompId, String)>,
     /// Calls from a member's body (a function, a `when` block) to a component's function.
     pub member_calls: BTreeSet<((CompId, Body), (CompId, Body))>,
 }
@@ -459,12 +464,14 @@ struct Output {
 }
 
 /// One placeholder warning per name, at its first use; later uses are counted.
+#[derive(Clone)]
 struct Placeholder {
     index: usize,
     uses: usize,
 }
 
 /// The checker's working state. The passes live in the submodules as `impl` blocks.
+#[derive(Clone)]
 pub(crate) struct Checker<'a> {
     prog: &'a Program,
     prelude: FileId,
@@ -486,6 +493,14 @@ pub(crate) struct Checker<'a> {
     /// In a loop: the names checked before it that its body assigns, with where, so they are no
     /// longer known to be present (for the errors' notes).
     lost_in_loop: BTreeMap<String, Span>,
+    /// The scripts have a check on a value that others may change (`if n != none` on a component's
+    /// param or state), so what ends one must be known ([`Checker::check_scripts`]).
+    follows_checks: bool,
+    /// What every call in the scripts is and does, from a first pass over them; `None` in that
+    /// pass.
+    effects: Option<std::rc::Rc<flow::Effects>>,
+    /// Names whose check ended, and the side effect that ended it (for the errors' notes).
+    ended: BTreeMap<String, flow::Ended>,
     /// Event-name string literals (`sim.emitted(x, "lit")`), checked once every `emit` is known.
     pending_events: Vec<(String, Span)>,
     /// Where the expression `synth` checks next sits (consumed by it): for `x?`, which only
@@ -528,6 +543,9 @@ impl<'a> Checker<'a> {
             elements: BTreeMap::new(),
             pending_handlers: Vec::new(),
             lost_in_loop: BTreeMap::new(),
+            follows_checks: false,
+            effects: None,
+            ended: BTreeMap::new(),
             pending_events: Vec::new(),
             pos_next: flow::Pos::Plain,
             guard_kind: BTreeMap::new(),
@@ -545,13 +563,32 @@ impl<'a> Checker<'a> {
         self.resolve_all_markup();
         self.resolve_rests();
         self.check_all_markup();
-        self.check_all_scripts();
+        self.check_scripts();
         self.check_reactive_sources();
         self.check_events();
         self.check_policies();
         self.check_placements();
         self.check_unread_params();
         self.finish_placeholders();
+    }
+
+    /// Checks every script. A check on a value that others may change (a component's param or
+    /// state) ends at the next side effect, and whether a call has one depends on what it calls,
+    /// which may be checked later. So scripts with such checks are checked twice: the first pass
+    /// finds what every call is, the second starts over knowing it.
+    fn check_scripts(&mut self) {
+        let before = self.clone();
+        self.check_all_scripts();
+        if !self.follows_checks {
+            return;
+        }
+        let effects = flow::Effects {
+            fn_reads: self.compute_fn_reads(),
+            tables: std::mem::take(&mut self.tables),
+        };
+        *self = before;
+        self.effects = Some(std::rc::Rc::new(effects));
+        self.check_all_scripts();
     }
 
     fn finish(self) -> Output {

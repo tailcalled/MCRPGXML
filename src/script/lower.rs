@@ -198,14 +198,7 @@ impl<'a> Compiler<'a> {
                         ))
                     }
                 }
-                Some(NameRef::Param(_, p)) => match self.tree.node(lx.inst).and_then(|i| i.attr(p))
-                {
-                    Some(a) => match &a.value {
-                        Value::Ref(t) => self.tree.target(t).ok_or_else(not),
-                        _ => Err(not()),
-                    },
-                    None => Err(not()),
-                },
+                Some(NameRef::Param(_, p)) => self.param_elem(lx.inst, p).ok_or_else(not),
                 _ => Err(not()),
             },
             ExprKind::Id(i) => self.tree.id(&i.name).ok_or_else(not),
@@ -222,6 +215,14 @@ impl<'a> Compiler<'a> {
                 _ => Err(not()),
             },
             _ => Err(not()),
+        }
+    }
+
+    /// The element the param `name` of component instance `inst` was given.
+    pub fn param_elem(&self, inst: &Path, name: &str) -> Option<Path> {
+        match &self.tree.node(inst)?.attr(name)?.value {
+            Value::Ref(t) => self.tree.target(t),
+            _ => None,
         }
     }
 
@@ -1003,10 +1004,11 @@ impl<'a> Compiler<'a> {
                 }))
             }
             (RVal::Num(x), RVal::Num(y)) => {
-                if matches!(op, BinOp::And | BinOp::Or) && y.has_call() {
+                // Both sides are computed, so the right one may only call pure functions.
+                if matches!(op, BinOp::And | BinOp::Or) && y.has_effect() {
                     return Err(Unsup::new(
                         span,
-                        format!("a function call on the right of `{}`", op.text()),
+                        format!("a call that isn't pure on the right of `{}`", op.text()),
                     ));
                 }
                 ir::binary(op, x, y)
@@ -1375,6 +1377,7 @@ impl<'a> Compiler<'a> {
                         function: unit.id.clone(),
                         args,
                         ret: self.names.var(&unit.path, "ret"),
+                        pure: self.is_pure(&key),
                     }),
                     num,
                 )))
@@ -2033,6 +2036,7 @@ impl<'a> Compiler<'a> {
                 function: unit.id.clone(),
                 args: bound,
                 ret: self.names.var(&unit.path, "ret"),
+                pure: self.is_pure(&key),
             }),
             num,
         )))

@@ -1277,9 +1277,14 @@ impl<'g, 'a> Gen<'g, 'a> {
         let r = (|| {
             let (name, at) = match speaker {
                 Speaker::Ref(id) => {
+                    // A local, else a param of the component, else a ref (as the checker looks).
                     let p = match self.scope.iter().rev().find(|(n, _)| n == &id.name) {
                         Some((_, Local::Elem(p) | Local::Ent(p, _))) => Some(p.clone()),
-                        _ => self.c.tree.ref_node(&self.key.inst, &id.name),
+                        Some(_) => None,
+                        None => self
+                            .c
+                            .param_elem(&self.key.inst, &id.name)
+                            .or_else(|| self.c.tree.ref_node(&self.key.inst, &id.name)),
                     }
                     .ok_or_else(|| Unsup::new(id.span, format!("the speaker `{}`", id.name)))?;
                     (self.speaker_name(&p, &id.name), p)
@@ -1365,17 +1370,19 @@ impl<'g, 'a> Gen<'g, 'a> {
         true
     }
 
-    /// What a speaker is called: its `name` attribute, else its ref or id.
+    /// What a speaker is called: its `name` attribute, else that of the entity it is a component
+    /// around, else its ref, id or param.
     fn speaker_name(&self, p: &crate::expand::Path, fallback: &str) -> String {
-        match self
-            .c
-            .tree
-            .node(p)
-            .and_then(|n| n.attr("name"))
-            .map(|a| &a.value)
-        {
-            Some(Value::Text(t)) => t.clone(),
-            _ => fallback.to_string(),
+        let name = |p: &crate::expand::Path| {
+            let n = self.c.tree.node(p)?;
+            match &n.attr("name")?.value {
+                Value::Text(t) => Some(t.clone()),
+                _ => None,
+            }
+        };
+        match name(p).or_else(|| name(&self.c.entity_of(p)?)) {
+            Some(t) => t,
+            None => fallback.to_string(),
         }
     }
 
@@ -1872,18 +1879,24 @@ impl<'g, 'a> Gen<'g, 'a> {
             }
             "Entity.teleport_to" | "Entity.walk_to" => {
                 let to = need(0, "destination")?;
+                // Something only known in the game (the attacker, one of a spawner's mobs): where it
+                // is now.
+                if let Some(at) = self.c.found_at_runtime(&lx!(self), to) {
+                    if name == "Entity.walk_to" {
+                        self.walks_at_once(span);
+                    }
+                    for c in self.c.teleport_to_ent(r, &at) {
+                        f.cmd(c);
+                    }
+                    return Ok(());
+                }
                 let spots = match self.c.lower(&lx!(self), to)? {
                     RVal::Spots(s) => s,
                     RVal::Elem(p) => vec![self.c.stand_spot(&p)],
                     _ => return Err(Unsup::new(to.span, "this destination")),
                 };
                 if name == "Entity.walk_to" {
-                    self.c.warn(
-                        span,
-                        "not yet: `walk_to` moves the entity there at once (like `teleport_to`)"
-                            .into(),
-                        Some("walking along a path isn't built yet".into()),
-                    );
+                    self.walks_at_once(span);
                 }
                 for c in self.c.teleport_cmds(r, &spots) {
                     f.cmd(c);
@@ -1892,6 +1905,15 @@ impl<'g, 'a> Gen<'g, 'a> {
             }
             "Entity.look_at" => {
                 let to = need(0, "place")?;
+                if let Some(at) = self.c.found_at_runtime(&lx!(self), to) {
+                    f.cmd(format!(
+                        "execute {} at @s {} run {}",
+                        self.c.ent_context(&at),
+                        self.c.ent_context(r),
+                        cmd::FACE_HERE
+                    ));
+                    return Ok(());
+                }
                 let p = self.c.elem_of(&lx!(self), to)?;
                 let mut at = self.c.tree.center(&p);
                 at[1] += 1.0;
@@ -1906,6 +1928,14 @@ impl<'g, 'a> Gen<'g, 'a> {
                 Err(Unsup::new(span, format!("`{shown}`")))
             }
         }
+    }
+
+    fn walks_at_once(&mut self, span: crate::syntax::source::Span) {
+        self.c.warn(
+            span,
+            "not yet: `walk_to` moves the entity there at once (like `teleport_to`)".into(),
+            Some("walking along a path isn't built yet".into()),
+        );
     }
 
     fn registry_id(&mut self, e: &'a Expr, kind: RegistryKind) -> Result<String, Unsup> {

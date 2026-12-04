@@ -1121,8 +1121,8 @@ impl<'a> Checker<'a> {
                     }
                     // `{% if x is lamppost %}`: `x` is a `lamppost` inside; `{% if x != none %}`:
                     // `x` is there.
-                    let types = self.type_facts(sc.file, cond);
-                    let (present, absent) = self.facts(sc.file, cond);
+                    let types = self.type_facts(sc, cond);
+                    let (present, absent) = self.facts(sc, cond);
                     sc.push_narrow_typed(present, types);
                     for n in body {
                         self.check_node(sc, n, parent);

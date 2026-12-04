@@ -24,9 +24,6 @@ it came from. Remove items when they're done (the commit message says so).
   functions of elements inside that are waiting are cancelled. The boundary is what is declared inside:
   effects elsewhere stay (a quest the boss's death completed). Whether containers are refilled is a
   parameter of the call. It needn't be 100% exact. Also the answer to "everyone died in the boss room".
-- **An item whose handler emits is told apart per instance** (decided, user 2026-12-03), as one with state is:
-  an `emit` must arrive where that item was written (two equal `<horn/>`s in two rooms). `instance_id` in
-  `src/items.rs`; docs/SCRIPT.md open question 11.
 - **Runtime params in `give` and `spawn_near`** (decided, user 2026-12-03): `player.give(<x damage={n}/>)`, where
   `n` is state or a local, is a build error today. It should work, using **the values at the time of the
   call**: calling a function isn't reactive, and what a player holds isn't the map's any more.
@@ -42,26 +39,12 @@ it came from. Remove items when they're done (the commit message says so).
     map still owns it (re-applied as it changes) and stays what it was when a player takes it.
   - `spawn_near` follows the same rule; an entity keeps its values itself. Related: markup given to a user
     function that runs in the game (Checker + script compiler).
-- **A function call on the right of `&&` or `||` in a value that follows the state** (found by the
-  gallery, 2026-12-03): `{% if a() > 2 && b(n) %}` with two pure functions is an error, "this value
-  depends on a function call on the right of `&&`, whose changes the runtime can't observe", though
-  both are observable (docs/SCRIPT.md, "Reactive sources"). The IR can't evaluate the right side only
-  when needed (`lower.rs`), so either lift the calls out before the `&&` (they are pure) or give the
-  real reason. Workaround: one call per condition, or a function that does the `&&`.
-  Example: `component m() { <map title="M"><area length={20}>{% if a() > 2 && b(n) %}<cow ai={false}/>{% endif %}</area></map>
-  state n: int = 0; fn a() -> int { return n; } fn b(k: int) -> bool { return k > 1; } }`
-- **A speaker that is a param** (gallery, 2026-12-03): `component bell(witness: ref Entity) { <bell
-  on:use={ring}/> fn ring() { witness: "Who did that?"; } }` passes the checker but the line is left out
-  ("the speaker `witness` isn't supported at runtime yet": `say` in `stmt.rs` looks for locals and
-  refs only; `elem_of` already resolves such a param). The unread-param lint also says `witness` is
-  never read, because a speaker has no expression id for `check::unread` to find.
-- **An entity known only at runtime as an argument** (`z.look_at(by)`, the attacker): left out with a
-  warning; `look_at`/`teleport_to`/`spawn_near` take elements placed in the map and the handler's own mob.
 - **Runtime references to elements** (decided as a design item, user 2026-12-01): values that pick
   one element out of a compile-time-known set at runtime (`by.room`, a non-player's room, "the
   chest this player opened", "the shrine lit last"): every referable element type gets ids (as
   rooms did), a runtime reference is a score, and a method call on one compiles to a dispatch over
-  that type's instances (`by.room.lock_doors()`). Replaces the room-id special cases. Open: whether
+  that type's instances (`by.room.lock_doors()`). Replaces the room-id special cases. Also what an
+  attacker passed to a function taking an element needs (`greet(by)` with `who: ref Villager`). Open: whether
   to add an optimization pass over the script IR (`src/script/ir.rs`) so statically known cases
   compile to direct calls without separate code paths (user: maybe; might also make the
   simulator more realistic). Design before implementing.
@@ -85,6 +68,23 @@ it came from. Remove items when they're done (the commit message says so).
   runtime `for` over a compile-time list unrolled (today only element lists are); `kindle()`
   then runs `fork wave.play();`. Until decided, `ring:`/`disc:`/`wave:` stay in the engine
   (`src/script/particles.rs`).
+- **Two containers that take turns in a nested `{% if %}`** (found 2026-12-03 while making regions follow
+  their cases): a re-applied container checks only the outermost `{% if %}` around it
+  (`Compiler::block_guard_score`, `sinks.rs`), so with both chests of `{% if a %}<stone/>{% if b %}<chest>{% if c
+  %}<emerald/>{% endif %}</chest>{% else %}<chest>{% if c %}<diamond/>{% endif %}</chest>{% endif %}{% endif %}` at
+  one spot, turning `c` on puts the emerald *and* the diamond into the chest that is there. Every switch
+  around it should be at its case (`Compiler::shown_cases` does that for regions); signs and locks are
+  written through the same guard.
+- **A place that doesn't show still has a position** (found 2026-12-03, reading): `party.near(x, r)`, `party.any(near: x)`,
+  `mob.teleport_to(x)` and `look_at(x)` with `x` a block or a place in a hidden case go by where it would be, and dialogue
+  or sounds from it play there. (Entities, spawners, pickups, click boxes and who is inside a place
+  do follow their case.) Design question: nobody is near what isn't there, but sending someone to a
+  place and opening it in the same function reads naturally too.
+- **A building that doesn't show at first counts as outdoors** (found 2026-12-03 in the gallery's built
+  datapack, `whole_buildings`): `Tree` indexes the shells, roads and free cells of the initial case only (`tree.rs`,
+  `walk()`), so a room of a building in another case gets the whole column over its footprint as its region
+  (two floors of it are entered at once), and `teleport_to` its rooms and `lock_doors` don't find the
+  building (docs/proposals/moving-things-audit.md, "Existing gaps"). Index every case's placed tree (`Switches::list[i].placed`).
 - **The spent copy's look** (found 2026-12-03): after a right-click an item is put back as the first
   stack of its id in its initial look (`script::held`, `sys/items/restore_player`). Wrong for an
   item with only `static` handlers whose name or lore depends on its params (`<ticket n={2}/>` comes
@@ -127,11 +127,6 @@ it came from. Remove items when they're done (the commit message says so).
   param) already work.
 - **`length` on a component that doesn't take it is silently ignored** (decided, user 2026-12-03): an error; a component
   that wraps an area passes it on with `..rest`. Check the other placement attributes for the same.
-- **Narrowing of reactive values ends at a side effect** (decided, user 2026-12-03; CHECKER.md open question 21):
-  a component's param may follow something that changes, so `if n != none { wait 2s; y = n + 1; }` is unsound. A
-  check on such a param holds until anything with a side effect: a wait, an assignment, an `emit`, a call that
-  isn't pure. Same rule for `state`, which never narrows today (main session's extension; the user's rule was for
-  "reactive variables"). Locals and function params are copies and keep today's rules.
 - **`on:done` on a `<quest>` also hears each of its steps** (gallery, 2026-12-03; a design question):
   steps emit `done` too, and they are written inside the quest, so their events bubble through it
   (LANGUAGE.md §9, "Slotted children belong to their author"): `<quest on:done={f}>` with three steps
