@@ -1,6 +1,26 @@
 # An intermediate representation for the runtime script compiler: design and verdict (2026-12-04)
 
-Status: **proposal** by a design agent, read-only; for the user's decision (section 9).
+Status: **accepted** (user, 2026-12-04) with the changes under "Decisions" below, which override the rest. The design is
+by an agent that only read the code.
+
+## Decisions (user, 2026-12-04)
+
+- **Build it: a clean, complete implementation.** No legacy code stays in the repo: no second path, no switch between old and
+  new, nothing kept to test against. For comparisons while building, use a binary built from the old commit.
+- **Not in many small steps** (section 7 is superseded): one piece of work on one branch, which deletes the old path before it is
+  merged. Run the full test suite when it tells something, not after every step. The estimates in section 7 are too high.
+- **The safety net** (section 6.2): the reference interpreter over the syntax tree, the program generator with the shrinker, poison mode,
+  and the server run that calibrates the simulator. The bugs of section 1.2 aren't fixed in the old compiler; each becomes a
+  test of the new one.
+- **Order of evaluation:** strictly left to right, each thing read when it is reached. `x += f()` is exactly `x = x + f()`. `&&`, `||`, `??` and
+  `if` run only the side they need.
+- **Functions whose calls can overlap must say what happens** (extends `concurrent`/`exclusive`/`queued`/`restarting`): calls overlap when
+  the function waits, or when it can come back to itself while running (recursion, or through a `when` or an `emit`).
+  `concurrent`: each call has its own variables. `exclusive`: the inner call is ignored. `queued`: it runs afterwards. `restarting`: the
+  function starts over. A function with a result that comes back to itself can only be `concurrent`. No warnings for the old compiler.
+- **Raw `command(...)`** stays until the completeness pass and is an opaque step until then.
+- After the language batch (block states, `concurrent`) is merged.
+
 
 Everything is under `/home/carl/GitHub/MCRPGXML`; paths below are relative to `src/script/` unless they start with another folder. Line numbers are master at `41c66a1`. **[read]** = seen in the code or in the gallery datapack already built in `out/play/`. **[inferred]** = my reasoning. I ran no builds, so the bugs listed are found by reading; each needs a failing test first.
 
