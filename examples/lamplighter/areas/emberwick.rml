@@ -13,7 +13,8 @@ import "../lib/quests.rml";   // the gate and Mira talk about #the_road_dark
 component emberwick() {
     // An area's `layout` decides how its children are arranged. The default, "route", places them
     // in order along the road, like paragraphs down a page; `side` says which side each one is on.
-    <area biome="meadow" trees="sparse" length={110~140} gloom={0.0}>
+    // The village looks after its roads: they have a kerb (`road.border`).
+    <area biome="meadow" trees="sparse" length={110~140} gloom={0.0} road.border="cobblestone">
 
         <arrival>
             <spawn_point facing="road"/>
