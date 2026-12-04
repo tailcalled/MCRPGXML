@@ -289,7 +289,8 @@ pub struct Unit {
     pub is_async: bool,
     pub params: Vec<(String, Slot)>,
     pub ret: Option<Num>,
-    /// How overlapping calls behave (only for a unit that waits).
+    /// What overlapping calls do; `None`: they run side by side (`concurrent`), or the unit never
+    /// waits or runs once.
     pub policy: Option<ast::Policy>,
     /// The function path without the per-element suffix: a policy holds per function of an
     /// instance, whichever elements its calls were given.
@@ -743,7 +744,7 @@ impl<'a> Compiler<'a> {
                 params: &[],
                 body: &w.body,
                 ret: None,
-                policy: None,
+                policy: w.policy.map(|(p, _)| p),
                 span: w.kw,
                 each: each.map(|f| f.var.name.as_str()),
             }),
@@ -920,8 +921,16 @@ impl<'a> Compiler<'a> {
             .entry((key.inst.clone(), key.member.clone()))
             .or_insert(0);
         *n += 1;
-        let scope = base.clone();
-        let path = if *n == 1 { base } else { format!("{base}-{n}") };
+        let path = if *n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        // The `when`s of a `for` member are a block per element, not one called with each.
+        let scope = match key.member {
+            MemberRef::When(_) => path.clone(),
+            _ => base,
+        };
         let is_async = self.is_async(key);
         let mut params = Vec::new();
         let mut elems = key.elems.iter();
@@ -960,7 +969,9 @@ impl<'a> Compiler<'a> {
             is_async,
             params,
             ret,
-            policy: if is_async { decl.policy } else { None },
+            policy: decl
+                .policy
+                .filter(|p| is_async && *p != ast::Policy::Concurrent),
             scope,
             what: format!("{what} ({})", self.loc(decl.span)),
             frame: frames::UnitFrame::default(),

@@ -14,10 +14,6 @@ it came from. Remove items when they're done (the commit message says so).
   Then: the gallery's levers flip back, its keyhole opens, its gongs sound; the Lamplighter's levers flip.
 - **`on:done` on a `<quest>` fires only when the quest is completed** (decided, user 2026-12-03), not for each step;
   perhaps `on:progress` for the steps. Today a step's `done` bubbles out through the quest.
-- **Functions that wait must say what overlapping calls do** (decided, user 2026-12-03, from conversations two players
-  can start at once): running side by side becomes a marked policy, `concurrent`, beside `exclusive`, `queued` and
-  `restarting`. A function or handler that can wait without one is an error that explains the four. One that can't wait
-  needs none. std, the examples (the Lamplighter's conversations mostly `exclusive`) and the docs follow.
 - **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
   puts an element back as it was. State declared inside goes back to its initial value through ordinary
   assignments, so what depends on it follows; doors, levers, runtime `box` writes and mobs are put back;
@@ -122,10 +118,6 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
-- **A check on a `ref` param shouldn't end at a side effect** (2026-12-04, follows from the narrowing rule): `if witness
-  != none { witness: "A"; witness: "B"; }` is an error on the second line, since a dialogue line waits. A `ref` param can't
-  follow the state at runtime (the script compiler leaves it out), so the checker should refuse `w={if lit {a} else {b}}`
-  for one, and then a check on it holds like one on a local. Until runtime references exist.
 - **A type on a loop variable** (decided, user 2026-12-03): `{% for b: Block in ["stone", "dirt"] %}` (and in scripts)
   checks the list as `[Block]`; without it a list written in place is text. Lists that have a type (a `[Block]`
   param) already work.

@@ -15,7 +15,7 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
 - `word = [A-Za-z_][A-Za-z0-9_]*`. **Script keywords are reserved** (user decision, LANGUAGE.md
   §2): `import as component fn pub static state let if else for in is while return wait until fork
   parallel cutscene emit on bubble when test style extends enum inherit property choose true false
-  none native exclusive queued restarting` can't be a name in any script position:
+  none native exclusive queued restarting concurrent` can't be a name in any script position:
   declarations, params, state, functions, locals, loop variables, member names after `.`,
   named arguments, event names, speakers, types.
   The error says so and suggests a rename; the parser then goes on as if it were a name.
@@ -77,10 +77,10 @@ member    = "pub"? "static"? "state" word ":" type "=" expr ";"  // `pub`: reada
           | "pub"? "static"? "let" word ":" type "=" expr ";"    // a read-only value, computed when read
           | "pub"? "static"? policy? "fn" word params ("->" type)? block
           | "static"? policy? "on" word params? block
-          | "static"? when                               // a `when` block
-          | "for" word "in" expr "{" when* "}"           // one set of `when`s per element
+          | "static"? policy? when                       // a `when` block
+          | "for" word "in" expr "{" (policy? when)* "}" // one set of `when`s per element
           | "bubble" word ";"
-policy    = "exclusive" | "queued" | "restarting"        // how overlapping calls behave
+policy    = "exclusive" | "queued" | "restarting" | "concurrent"  // what overlapping calls do
 when      = "when" expr "changes"? block                // each time expr turns true / changes
 ```
 
@@ -92,9 +92,9 @@ watches a value named `changes`).
 only the unambiguous member starts as the end of a block missing its `}`: `state x:`, `fn f(`,
 `pub ...`, `on e {`, `bubble e;`, a policy word).
 
-A policy goes right before `fn` or `on` (after `pub`): `pub queued fn f() { }`,
-`exclusive on talk { }`. Anything else after a policy word is an error saying so. The checker
-warns when the function never waits (the policy changes nothing then).
+A policy goes right before `fn`, `on` or `when` (after `pub` and `static`): `pub queued fn f() { }`,
+`exclusive on talk { }`, `queued when lit { }`. Anything else after a policy word is an error
+saying so. The checker wants one exactly where the code can wait (docs/CHECKER.md).
 
 `static` (LANGUAGE.md §5, "Static members") goes after `pub` and before a policy:
 `pub static exclusive fn f() { }`, `static on join(first: bool) { }`, `static state n: int = 0;`.

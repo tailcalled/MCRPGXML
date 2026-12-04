@@ -11,7 +11,7 @@ component lamppost(before: ref Prop? = none, shade: Block = "sea_lantern") -> Pr
 
     pub state lit: bool = false;
 
-    pub fn light() {
+    pub exclusive fn light() {
         if lit { return; }
         lit = true;
         wait 1s;

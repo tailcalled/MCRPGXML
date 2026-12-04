@@ -247,7 +247,7 @@ fn hurt_and_death_are_noticed_by_the_health_poll() {
 #[test]
 fn a_dormant_boss_wakes_with_its_bar_and_handlers_run_as_it() {
     let c = build(&map(
-        "pub fn start() { boss.wake(); boss: \"Wake.\"; boss.effect(\"speed\", level: 1, duration: 3s); }
+        "pub concurrent fn start() { boss.wake(); boss: \"Wake.\"; boss.effect(\"speed\", level: 1, duration: 3s); }
     fn hurt() { party.near(boss, 8).effect(\"darkness\", duration: 2s); }",
         "<wither_skeleton ref=\"boss\" name=\"Boss\" max_health={50} dormant bossbar=\"red\"
              scale={1.5} knockback_resistance={0.5} effects={[effect(\"fire_resistance\", hidden: true)]}
@@ -1399,7 +1399,7 @@ fn a_param_speaks_as_the_element_it_was_given() {
         ) + "component pal() { <villager name=\"Bo\" ai={false}/> }
 component bell(witness: ref Entity? = none) {
     <block:bell on:use={ring}/>
-    fn ring() {
+    concurrent fn ring() {
         if witness != none { witness: \"Who did that?\"; } else { \"Nobody\": \"...\"; }
     }
 }"),

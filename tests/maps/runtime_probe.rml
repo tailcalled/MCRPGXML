@@ -90,7 +90,7 @@ component runtime_probe() {
 
     // Run from the console nobody chooses: the call goes on without a choice. Its dialog and
     // chat lines must still load.
-    pub fn ask() {
+    pub exclusive fn ask() {
         mira: "Well?";
         choose {
             "Yes." => { chose = 1; },

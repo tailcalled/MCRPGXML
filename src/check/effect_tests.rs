@@ -20,11 +20,11 @@ component gauge(n: int?, r: ref one | ref two) {{
     state s: int? = none;
     state y: int = 0;
     state c: bool = false;
-    pub fn go(f: int?) {{ let l: int? = f; let k = 0; {body} }}
+    pub concurrent fn go(f: int?) {{ let l: int? = f; let k = 0; {body} }}
     pub fn double(k: int) -> int {{ return twice(k) + y; }}
     fn bump() -> int {{ y += 1; return y; }}
     fn bump_deep() -> int {{ return 1 + bump(); }}
-    fn pause() {{ wait 1s; }}
+    concurrent fn pause() {{ wait 1s; }}
     // Declared after `go`, so its body is checked later.
     fn twice(k: int) -> int {{ let t = k; t = t * 2; return t; }}
 }}"

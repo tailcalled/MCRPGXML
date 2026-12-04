@@ -83,6 +83,7 @@ pub const SCRIPT_KEYWORDS: &[&str] = &[
     "exclusive",
     "queued",
     "restarting",
+    "concurrent",
 ];
 
 pub fn is_script_keyword(w: &str) -> bool {

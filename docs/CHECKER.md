@@ -242,8 +242,7 @@ where this file and the design disagree, the design wins and this file lists the
   every call from a member to a component's function. A `when` block writes the box when it or
   a function it reaches does. The build stage reads a build's runtime number at its initial
   value only if a `when ... changes` block writing the box watches it (SCRIPT.md, "What a build
-  may read"). Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`
-  and `on`).
+  may read").
 - **`error` / `warning`** (prelude `native fn error(message: text, at: Any = none, notes: [text]
   = [])`): `Any`, only in the prelude, takes any value. They run in expansion (EXPANSION.md,
   "Errors from library code"); called from runtime code they're unsupported there (a warning).
@@ -350,11 +349,15 @@ where this file and the design disagree, the design wins and this file lists the
   Element values in markup count where they are placed; element values made at run time
   (`spawn_near(boss, <x/>)`) aren't followed. One report per id
   and world.
-- **Concurrency policies** (`exclusive`/`queued`/`restarting` before `fn` or `on`,
-  `src/check/policy.rs`): a warning when the function never waits, since the policy only
-  changes how overlapping calls behave. "Waits" is the script compiler's rule: a `wait`, `wait
-  until`, dialogue line or `choose` (also inside `parallel`/`cutscene`/`if`/loops), or a call
-  statement of a user function that waits; `fork` and `emit` don't count.
+- **Concurrency policies** (`exclusive`/`queued`/`restarting`/`concurrent` before `fn`, `on` or
+  `when`, `src/check/policy.rs`; LANGUAGE.md §10): code that can wait must have one (an error with
+  a label at the statement that waits, through the calls to it, and a note per word); on code that
+  never waits, and on `on start` (once per world), one is a warning. "Waits" is the script
+  compiler's rule (`Checker::block_wait`): a `wait`, `wait until`, dialogue line or `choose` (also
+  inside `parallel`/`cutscene`/`if`/loops), or a call statement of a user function that waits;
+  `fork` and `emit` don't count. An `exclusive` or `queued` function that reaches a call statement
+  of itself, through its component's own functions, is an error at that call; another instance's
+  function of that name is another function.
 - **Leniency**: an unknown tag, attribute or built-in API member that isn't a near-miss of
   something defined is a *placeholder*: one warning per name (later uses are counted in a note),
   typed `Unknown`, which fits everything and has every member. A near-miss (edit distance 1, or 2

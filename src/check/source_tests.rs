@@ -147,7 +147,7 @@ fn an_impure_function_in_a_reactive_value_is_an_error_naming_the_statement() {
         ("emit lit_up; return lit;", "emits `lit_up`: `emit lit_up;`"),
     ] {
         one_error(
-            &format!("fn count() -> int {{ {body} }}"),
+            &format!("concurrent fn count() -> int {{ {body} }}"),
             "{% if count() > 1 %}<fox/>{% endif %}",
             &[
                 &format!("this value calls `count()`, which isn't pure: it {what}"),
@@ -157,7 +157,7 @@ fn an_impure_function_in_a_reactive_value_is_an_error_naming_the_statement() {
     }
     // Through a function it calls.
     one_error(
-        "fn count() -> int { return bump(); }
+        "concurrent fn count() -> int { return bump(); }
     fn bump() -> int { lit += 1; return lit; }",
         "{% if count() > 1 %}<fox/>{% endif %}",
         &[

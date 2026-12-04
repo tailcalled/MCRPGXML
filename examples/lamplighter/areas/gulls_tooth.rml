@@ -45,7 +45,7 @@ component gulls_tooth() {
 
     state laid_to_rest: bool = false;
 
-    fn after_fight() {
+    exclusive fn after_fight() {
         wait 4s;
         oswins_echo();
     }
@@ -56,7 +56,7 @@ component gulls_tooth() {
     }
 
     // A speaker doesn't have to be an entity: a quoted name speaks with no body.
-    fn oswins_echo() {
+    exclusive fn oswins_echo() {
         "Oswin's Echo": "Apprentices. You climbed all this way to find a fool.";
         "Oswin's Echo": "I thought if I fed the beacon enough of myself, it would burn the fog away. It did. It burned me with it.";
         "Oswin's Echo": "The beacon can still do it. Light it, and the Murk burns. All of it. Everyone in it.";
@@ -130,7 +130,7 @@ component lighthouse(floors: int = 4~5) {
         woken = true;
         // No `lamp_room.lock_doors()`: the lamp room is entered by stairs (no doors to lock),
         // and in multiplayer a lock would shut out players still on their way up.
-        warden.wake();
+        fork warden.wake();
     }
 
     fn warden_down() {
@@ -169,7 +169,7 @@ component drowned_bell() -> Prop {
 
     state has_clapper: bool = false;
 
-    fn ring() {
+    exclusive fn ring() {
         if !has_clapper {
             if !player.holds(bell_clapper) {
                 player.actionbar("The bell is silent. Something's missing inside.");
@@ -203,7 +203,7 @@ component murk_warden() {
     state max_hp: int = 120;    // set on waking, from the party's size
     state shades: int = 1;      // shades per summoning
 
-    pub fn wake() {
+    pub exclusive fn wake() {
         let players = party.size();
         if players < 1 { players = 1; }
         if players > 4 { players = 4; }
@@ -216,7 +216,9 @@ component murk_warden() {
         fork summoning();   // `fork` starts a function without waiting for it to finish
     }
 
-    fn hurt() {
+    // `concurrent`: a hit while the boss speaks still counts. (`phase` changes before each line,
+    // so no phase starts twice.)
+    concurrent fn hurt() {
         if phase == 1 && boss.health < max_hp * 2 / 3 {
             phase = 2;
             boss: "I gave it everything! EVERYTHING!";
@@ -229,7 +231,8 @@ component murk_warden() {
     }
 
     // A loop with waits compiles to a scheduled state machine. It ends when the boss dies.
-    fn summoning() {
+    // `exclusive`: however often the boss is woken, it calls the shades in one rhythm.
+    exclusive fn summoning() {
         while boss.alive {
             wait if phase == 3 { 15s } else { 25s };
             if boss.alive {

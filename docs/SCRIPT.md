@@ -233,8 +233,8 @@ supported: their variables are one score each. A warning, and the call is left o
 
 ## Frames
 
-Calls run truly concurrently, like coroutines (LANGUAGE.md §10): two players talking to the
-same NPC run two conversations, each with its own locals and its own `player`. `src/script/
+Calls run truly concurrently, like coroutines, unless their function's policy says otherwise
+(LANGUAGE.md §10): each has its own locals and its own `player`. `src/script/
 frames.rs` is the runtime; a function that never waits doesn't use it (no frame, no cost).
 
 **A frame is a `marker` entity** at the map's spawn block (centred), in the overworld. The load
@@ -278,8 +278,9 @@ game time and resumes each frame whose `wake` has come, once per tick (one selec
 re-checks `wake` before it runs, since an earlier one may have changed it, so it doesn't matter
 whether `execute` tests the condition for every frame before running any).
 
-**Policies**, per function of a component instance (whatever elements its calls were given;
-frames tagged `<ns>.u.<function path>`):
+**Policies**, per function, handler or `when` block of a component instance (whatever elements its
+calls were given; a `when` in a `for` member is a block per element; frames tagged `<ns>.u.<function path>`):
+- `concurrent fn`: nothing to do: every call gets a frame.
 - `exclusive fn`: a call while one runs is ignored; a caller waiting for it goes on at once.
 - `queued fn`: while one runs, a new frame waits in line (tag `<ns>.q`, no `wake`); when a call
   ends, the oldest in line (lowest id) is due.
@@ -287,7 +288,7 @@ frames tagged `<ns>.u.<function path>`):
   for (callees, `parallel` branches, recursively). A caller waiting for the cancelled call goes
   on as if it had ended. A call cancelled while its own piece runs (it restarted itself) stops
   when that piece yields.
-- The checker warns when the function never waits: the prefix would change nothing.
+- The checker wants a policy on whatever can wait, and warns about one on what can't.
 
 **Cost.** With no frames, the tick function tests one score. With `n` frames: `time query`,
 one `execute as @e[type=marker,tag=<ns>.frame,x=..,y=..,z=..,distance=..0.5]` (with a position

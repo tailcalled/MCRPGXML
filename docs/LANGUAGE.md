@@ -61,8 +61,8 @@ element values inside expressions (`spawn_near(boss, <murk_shade/>)`).
   - **Script keywords** can never be used as identifiers in script (variables, params, functions,
     state, refs used from script): `import as component fn pub static state let if else for in while
     return wait until fork parallel cutscene emit on bubble when test style extends enum inherit
-    property choose true false none exclusive queued restarting`. (`native` too, if the prelude
-    uses it.)
+    property choose true false none exclusive queued restarting concurrent`. (`native` too, if the
+    prelude uses it.)
   - **Markup names** (tags and attributes) are not affected by script keywords: `<area style={...}>`,
     `<test_dummy for="x">` are fine. Markup's own reserved words are the template keywords inside
     `{% %}` (`for in if elif else endif endfor pick or endpick`, and `weight` in a pick) and the attribute names the compiler gives a fixed
@@ -654,8 +654,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   `<gate open={pulled >= 3}/>`; `when party.has(key) { ... }`), watched like a reactive
   attribute: on each assignment to what it reads, or after an inventory changes for inventories. A value
   that holds on the first load counts as turning true then; `/reload` doesn't run a block again.
-  `player` is optional inside (a timer may be what noticed). Policies (`exclusive`...) don't
-  apply to `when` blocks.
+  `player` is optional inside (a timer may be what noticed). A block that waits says what happens
+  when its value turns true again meanwhile, like a function (`queued when lit { ... }`, §10).
 - **`when value changes { ... }`** runs its block each time `value` changes at all (a number,
   true/false or an enum), watched the same way. It doesn't run on load unless the value already
   differs from its initial value then. `on event(...)` stays for events from elements: `when` is
@@ -691,16 +691,41 @@ Statements: `let x = e;`, assignment (`=`, `+=`, `-=`), `if / else if / else`, `
 `parallel { a; b; }` (run together, continue when all finish), calls with positional then named
 arguments. `if` is also an expression: `if c { a } else { b }`.
 
-**Calls run concurrently**, like coroutines: a function that waits can be running several
-times at once (two players talking to the same NPC), each call with its own locals and its own
-`player`. Shared `state` is shared, as in any concurrent program. A one-word prefix picks
-another behaviour for overlapping calls, per component instance: `exclusive fn` (a call while
-one runs is ignored), `queued fn` (calls run one after another, in order), `restarting fn` (a
-new call cancels the running one, with whatever it waits for, and starts over). The prefixes
-also go on handlers: `exclusive on talk { }`. A prefix on a function that never waits changes
-nothing and is a warning. Each statement of a `parallel` is a branch with a copy of the
-function's locals, so a branch can read them but not change them. (Runtime details:
-docs/SCRIPT.md, "Frames".)
+**Code that waits says what overlapping calls do.** A function, handler or `when` block that can
+wait (`wait`, `wait until`, a dialogue line, `choose`, or a call of a function that waits) may be
+started again while it runs: two players talk to the same NPC. So it has one of four words before
+it, its *policy*, per component instance:
+
+| | A call while another one runs |
+|---|---|
+| `exclusive fn` | is ignored; a caller waiting for it goes on. Most conversations: two players can't run one twice |
+| `queued fn` | waits for the running one to end, then runs; calls keep their order. Announcements |
+| `restarting fn` | cancels the running one, with whatever it waits for, and starts over. An offer made again, a timer |
+| `concurrent fn` | runs at once, beside it, with its own locals and its own `player`. Something per player, events that must all count, and helpers |
+
+```
+exclusive fn talk() { mira: "Keep that flame close."; }
+exclusive on ending(choice: Ending) { wait 3s; ... }
+```
+
+- A missing policy is an error that names the statement that waits. Code that never waits can't
+  overlap and needs none; one written there is a warning. What was started with `fork` or `emit`
+  isn't waited for: `fork kindle();` as the last line leaves a function without a wait.
+- **`on start`** runs once per world, so it needs none either.
+- **Helpers** have one of their own, also when a single `exclusive` function is all that calls them:
+  whether a word is needed never depends on who else calls it. `concurrent` says "my caller decides".
+- **A function that waits for a call of itself** is `concurrent` (or `restarting`, when nothing
+  comes after the call); `exclusive` would ignore the inner call, `queued` would wait for ever: an error.
+- **`parallel { f(1); f(2); }`** makes two calls of `f` at once, so `f` is `concurrent`. A
+  `parallel` itself belongs to its function and needs no word. Each statement in one is a branch with a
+  copy of the function's locals: it can read them but not change them.
+- **A conversation that ends in a `choose`**: an `exclusive` function that waits for the answer
+  keeps the NPC busy until the player who asked answers, also when they have walked off. Let the
+  lines be `exclusive` and the question a `restarting` function of its own, started with `fork
+  offer();`: asked again, it replaces the open one.
+
+Shared `state` is shared, as in any concurrent program. (Runtime details: docs/SCRIPT.md, "Frames".)
+
 Operators: `+ - * / %`, `== != < <= > >=`, `! && ||`, `~`, `|`, and for optionals `x?.m()`, `f(x?)`, `x ?? d` (§3; precedence in docs/GRAMMAR.md).
 
 **Dialogue is ordinary code:**
@@ -974,6 +999,7 @@ see §8):
   They also go on handlers (`exclusive on lit { }`). The checker warns when the function never
   waits (the prefix would change nothing). Precedent: redux-saga's takeEvery/takeLeading/
   takeLatest and queued channels. A per-player variant can come later if a real case needs it.
+  (No longer a default: see 2026-12-04.)
 - `emit` doesn't wait for its handlers, and `on:x` bindings don't stop bubbling (as implemented).
   A way to stop further event processing (`stop()`) may come later, mostly useful for events
   with default behaviour, which we rarely have.
@@ -1431,3 +1457,12 @@ narrowed. Locals and function params are copies and keep their checks; so does c
 2026-12-03, **late placement, stage 3** (docs/proposals/late-placement.md; **applied**, §8 "Placing
 from a build"): `place(...)`, positioned builds (`fn build(box: Box, ground: Ground)`) and the late
 phase.
+
+2026-12-04, **code that waits says what overlapping calls do** (user; **applied**, §10, docs/CHECKER.md): running
+side by side is no longer a silent default but a fourth policy, `concurrent`, beside `exclusive`, `queued` and
+`restarting`. Code that can wait needs one; before, two players could start one conversation twice.
+- Decided here: `when` blocks take them too (they can turn true again while they wait), so there is one rule for all
+  code that waits; `on start` runs once, so it needs none; helpers always need one, whoever calls them; an `exclusive`
+  or `queued` function that waits for a call of itself is an error.
+- In std and the examples conversations are `exclusive`; a question (`choose`) is a `restarting` function of its own, as an
+  `exclusive` one would keep the NPC busy until that player answers.

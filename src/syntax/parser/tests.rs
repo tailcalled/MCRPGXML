@@ -502,6 +502,8 @@ fn policy_prefixes_go_on_functions_and_handlers() {
             pub queued fn b() { }
             restarting on lit { }
             fn d() { }
+            concurrent when x { }
+            for s in xs { queued when s.y { } when s.z { } }
         }",
     );
     let Item::Component(c) = &f.items[0] else {
@@ -510,6 +512,7 @@ fn policy_prefixes_go_on_functions_and_handlers() {
     let pol = |i: usize| match &c.members[i] {
         Member::Fn(f) => f.policy.map(|(p, _)| p),
         Member::On(o) => o.policy.map(|(p, _)| p),
+        Member::When(w) => w.policy.map(|(p, _)| p),
         _ => panic!(),
     };
     assert_eq!(pol(0), Some(Policy::Exclusive));
@@ -517,11 +520,17 @@ fn policy_prefixes_go_on_functions_and_handlers() {
     assert!(matches!(&c.members[1], Member::Fn(f) if f.public));
     assert_eq!(pol(2), Some(Policy::Restarting));
     assert_eq!(pol(3), None);
-    // A policy needs a `fn` or `on` after it, and the words are reserved.
+    assert_eq!(pol(4), Some(Policy::Concurrent));
+    let Member::For(f) = &c.members[5] else {
+        panic!()
+    };
+    let whens: Vec<_> = f.whens.iter().map(|w| w.policy.map(|(p, _)| p)).collect();
+    assert_eq!(whens, [Some(Policy::Queued), None]);
+    // A policy needs a `fn`, `on` or `when` after it, and the words are reserved.
     let e = errors("component c() { exclusive state x: int = 0; }");
     assert!(
         e.iter()
-            .any(|m| m.contains("`fn` or `on` after `exclusive`")),
+            .any(|m| m.contains("`fn`, `on` or `when` after `exclusive`")),
         "{e:?}"
     );
     let e = errors("component c() { fn f() { let queued = 1; } }");

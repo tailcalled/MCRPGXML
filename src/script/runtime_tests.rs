@@ -411,7 +411,7 @@ fn dialogue_lines_wait_half_a_second_plus_25_characters_a_second() {
 const CHOOSER: &str = "state picked: int = 0;
     state after: int = 0;
     state open: bool = false;
-    fn go() {
+    concurrent fn go() {
         mira: \"Well?\";
         choose {
             \"Yes.\" => { picked = 1; },
@@ -569,7 +569,7 @@ fn choose_offers_clickable_chat_lines_by_default() {
 #[test]
 fn a_styled_option_label_is_a_styled_link_and_a_styled_button() {
     let chooser = "state picked: int = 0;
-    fn go() {
+    concurrent fn go() {
         choose {
             <text><gold>\"Gold\"</gold>\" it is.\"</text> => { picked = 1; },
         }
@@ -610,7 +610,7 @@ fn choose_without_a_player_goes_on_at_once() {
     let c = build(&map(
         "state after: int = 0;
     fn go() { }
-    pub fn ask() {
+    pub concurrent fn ask() {
         choose { \"A\" => { after = 5; }, }
         after += 1;
     }",

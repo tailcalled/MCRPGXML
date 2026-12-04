@@ -103,7 +103,7 @@ fn a_param_that_only_speaks_is_read() {
     let src = r#"
     component bell(witness: ref Entity, other: ref Entity, quiet: ref Entity) {
         <block:bell on:use={ring}/>
-        fn ring() { witness: "Who did that?"; let other = witness; other: "Not me."; }
+        concurrent fn ring() { witness: "Who did that?"; let other = witness; other: "Not me."; }
     }
     component m() { <map title="t"><area><villager ref="v"/><bell witness={v} other={v} quiet={v}/></area></map> }
     "#;

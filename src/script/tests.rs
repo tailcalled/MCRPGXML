@@ -181,7 +181,7 @@ fn while_and_for_loops() {
 fn wait_resumes_later_as_the_player_who_started() {
     let c = build(&map(
         "state n: int = 0;
-    fn go() {
+    concurrent fn go() {
         n = 1;
         wait 1s;
         n = 2;
@@ -219,13 +219,13 @@ fn overlapping_calls_each_keep_their_own_locals_and_params() {
         "state calls: int = 0;
     state log: int = 0;
     state forked: int = 0;
-    fn go() {
+    concurrent fn go() {
         calls += 1;
         let mine = calls;
         wait 10t;
         log = log * 10 + mine;
     }
-    fn tagged(k: int) {
+    concurrent fn tagged(k: int) {
         wait 5t;
         forked = forked * 10 + k;
     }
@@ -263,7 +263,7 @@ fn exclusive_ignores_a_call_while_one_runs() {
         wait 10t;
         n += 10;
     }
-    pub fn outer() {
+    pub concurrent fn outer() {
         go();
         after = n;
     }",
@@ -351,11 +351,11 @@ fn restarting_cancels_the_running_call_and_what_it_waits_for() {
         slow();
         n += 100;
     }
-    fn slow() {
+    concurrent fn slow() {
         wait 10t;
         m += 1;
     }
-    pub fn outer() {
+    pub concurrent fn outer() {
         go();
         after += 1;
     }",
@@ -390,7 +390,7 @@ fn wait_until_rechecks_on_each_calls_frame() {
         "state n: int = 0;
     state calls: int = 0;
     state log: int = 0;
-    fn go() {
+    concurrent fn go() {
         calls += 1;
         let mine = calls;
         wait until n >= mine;
@@ -416,7 +416,7 @@ fn wait_until_rechecks_on_each_calls_frame() {
 fn a_call_goes_on_without_its_player_when_they_leave() {
     let c = build(&map(
         "state n: int = 0;
-    fn go() {
+    concurrent fn go() {
         wait 10t;
         player?.actionbar(\"still here\");
         n += 1;
@@ -442,7 +442,7 @@ fn parallel_runs_its_branches_together_and_goes_on_when_all_end() {
         "state x: int = 0;
     state y: int = 0;
     state n: int = 0;
-    fn go() {
+    concurrent fn go() {
         let k = 3;
         parallel {
             a(k);
@@ -450,11 +450,11 @@ fn parallel_runs_its_branches_together_and_goes_on_when_all_end() {
         }
         n = x + y;
     }
-    fn a(by: int) {
+    concurrent fn a(by: int) {
         wait 5t;
         x += by;
     }
-    fn b() {
+    concurrent fn b() {
         wait 10t;
         y += 1;
     }",
@@ -473,7 +473,7 @@ fn parallel_runs_its_branches_together_and_goes_on_when_all_end() {
 fn a_parallel_branch_cant_change_the_functions_locals() {
     let c = build(&map(
         "state n: int = 0;
-    fn go() {
+    concurrent fn go() {
         let k = 1;
         parallel {
             k = 2;
@@ -500,7 +500,7 @@ fn a_parallel_branch_cant_change_the_functions_locals() {
 fn a_function_that_waits_may_call_itself() {
     let c = build(&map(
         "state n: int = 0;
-    fn count(k: int) {
+    concurrent fn count(k: int) {
         if k > 0 {
             wait 1t;
             n += 1;
@@ -508,7 +508,7 @@ fn a_function_that_waits_may_call_itself() {
             n += 10;
         }
     }
-    fn go() {
+    concurrent fn go() {
         count(3);
     }",
         "",
@@ -526,11 +526,11 @@ fn calls_wait_for_waiting_functions_and_fork_does_not() {
     let c = build(&map(
         "state n: int = 0;
     state m: int = 0;
-    fn slow() {
+    concurrent fn slow() {
         wait 5t;
         n += 1;
     }
-    fn go() {
+    concurrent fn go() {
         slow();
         n = n * 10;
         fork slow();
@@ -630,7 +630,7 @@ fn reals_and_text_interpolation_print_like_the_compiler() {
 fn dialogue_lines_go_to_players_near_the_speaker_and_wait_to_be_read() {
     let c = build(&map(
         "state n: int = 0;
-    fn go() {
+    concurrent fn go() {
         mira: \"Hello there.\";
         n = 1;
     }",
@@ -789,7 +789,7 @@ fn checkpoints_move_the_respawn_point() {
 #[test]
 fn compiled_functions_are_identical_across_runs() {
     let src = map(
-        "state n: int = 0;\n    fn go() { if n < 3 { n += 1; wait 2t; } party.say(\"n {n}\"); }",
+        "state n: int = 0;\n    concurrent fn go() { if n < 3 { n += 1; wait 2t; } party.say(\"n {n}\"); }",
         "",
     );
     let a = build(&src).pack.render().unwrap();
@@ -802,8 +802,8 @@ fn every_generated_function_ends_in_a_return_when_run_by_return_run() {
     // The interpreter asserts the invariant; run a function with every kind of piece.
     let c = build(&map(
         "state n: int = 0;
-    fn inner() { if n > 100 { return; } wait 1t; n += 1; }
-    fn go() {
+    concurrent fn inner() { if n > 100 { return; } wait 1t; n += 1; }
+    concurrent fn go() {
         for i in 0..3 {
             inner();
             if i == 1 { n += 100; } else { n += 0; }
@@ -1177,9 +1177,9 @@ fn a_player_param_is_the_player_the_call_runs_as() {
     let c = build(&format!(
         "{}{GEM}",
         map(
-            "fn go() { gift(player); later(); }
+            "concurrent fn go() { gift(player); later(); }
     pub fn gift(p: Player) { p.give(gem, 2); }
-    fn later() { wait 1s; gift(player?); }",
+    concurrent fn later() { wait 1s; gift(player?); }",
             ""
         )
     ));
@@ -1332,7 +1332,7 @@ fn a_debug_build_adds_a_book_whose_lines_teleport_and_start_functions() {
     state lit: bool = false;
     state late: bool = false;
     pub fn light() { lit = true; }
-    pub fn later() { wait 1s; late = true; }
+    pub concurrent fn later() { wait 1s; late = true; }
     pub fn dim(n: int) { lit = n > 0; }
     fn hidden() { lit = false; }
 }

@@ -609,7 +609,7 @@ impl<'a> Compiler<'a> {
                     &format!("run {}", cmd::score_set(&rt.sys("q"), rt.var(), 1)),
                 ));
             }
-            None => {}
+            Some(Policy::Concurrent) | None => {}
         }
         f.cmd(cmd::summon_marker_run(rt.at, &rt.id(&format!("{p}.frame"))));
         f.cmd(ret1.clone());
