@@ -9,7 +9,10 @@
 | 3 gate | A: fine going up, a slight flicker when the bars are placed on the way down |
 | 4 drawbridge | A (one 90-degree turn) and B (3 degrees a tick): fine. C (each plank by itself): wrong, as expected |
 | 5 walking | **Good, the legs clearly walk.** The step looks a bit off (animate a jump), the sharp corner unnatural (a matter of the route) |
-| 6 cabin lift (gone) | As poor as a teleport can be expected to be. Not worth a feature; a map can script it. Wanted: a lift that really moves |
+| cabin lift (gone) | As poor as a teleport can be expected to be. Not worth a feature; a map can script it. Wanted: a lift that really moves |
+| 6 lifts that move (gone) | All rejected: floaty (levitation), claustrophobic (gravity and a ceiling), falls through (shulkers), loud and choppy (pistons) |
+| 7 and 8 ferries, ghasts (gone) | Being pushed along on a ghast: **acceptable**, though the view bobs. Seats: very smooth. Ghasts by themselves: no |
+| 9 ferries, 10 going up | *new, not tried yet* |
 
 A server can tell that a block or an entity is where it should be. It can't tell whether a moving
 picture is smooth, or whether you notice being moved. This world is for looking at that in a real
@@ -22,7 +25,7 @@ experiments/client/check.sh     # for us: pushes every button on a scratch serve
 ```
 
 The world is made anew every time and nothing done in it is kept. Each station has a board that says
-what to do and what to watch for. The new stations, 6 to 8, come first. The server runs in `out/experiments/server`, so the play world in
+what to do and what to watch for. The new stations, 9 and 10, come first: eight variants, about ten minutes. The server runs in `out/experiments/server`, so the play world in
 `server/` isn't touched, but it uses the same port: stop a play session first.
 
 | File | What it is |
@@ -131,6 +134,89 @@ entity to use, which speeds to allow, and whether paths must be rounded.
 
 **Result:**
 
+## 9. Ferries without the warning
+
+A platform of 3x3 planks, with a button at each end. The whole pack has no registry content any more, so
+singleplayer opens the world without "Experimental Settings" (how to see that: below).
+
+| | route | what moves you |
+|---|---|---|
+| A | 16 blocks straight, 9 s | an invisible camel shoves you, as mobs do that one bumps into. Your own game works that out |
+| B | the same, with a fence that goes along | the same |
+| C | a corner, 22 blocks, 4 blocks **down** on the way there and **up** on the way back | the same; on the way up also your gravity, turned round for a while |
+| D | as A | explosions that push you by a chosen amount, 1000 blocks away from everything |
+| E | a corner, 4 blocks **up** on the way there and down on the way back | nothing: you ride an invisible seat. The server reads your keys and moves the seat about on the platform |
+
+**What to try.** Standing still; walking, sprinting, sneaking, jumping; getting on late and off early; leaning on
+B's fence at the front, the back and a side; two people on one platform (they can't push each other); someone
+on the bank while it leaves.
+
+**What we want to know.**
+- A: does the shoving feel even? Do you keep your place, and drift back to it after a jump? Can you click everything as usual?
+- B: does a fence that moves shake you, or let you through?
+- C: do you fall through at the start or the end of the climb? How odd is walking on the way up (it is slow there)?
+- D: does your view ever flash? Is there anything to hear? It should be like A. It only works with a fast connection
+  (20 ms there and back still worked in a test, 40 ms didn't); singleplayer and localhost are fine.
+- E: how late does it follow your keys? Is it good enough to walk by? Does it bother you that others see you sit?
+- Is the bobbing in A to D bearable, and gone in E?
+
+**What depends on it.** Which technique a solid picture uses, if there is one: A's (real walking, limits on
+going up) or E's (any way it likes, but the walking is made up).
+
+**Result:**
+
+| | Result |
+|---|---|
+| A | |
+| B | |
+| C | |
+| D | |
+| E | |
+
+## 10. Going up
+
+12 blocks up and down again.
+
+| | up | down |
+|---|---|---|
+| A | in each tick, first you and then the ghast are teleported up by the same 0.1 blocks | the same, downwards |
+| B | first the ghast, then you | the same, downwards |
+| C | your gravity is turned round just so far that you rise at a chosen speed (3 blocks a second), with a gentle start and stop; the floor keeps 2 ticks behind | the floor sinks, and you stay on it |
+
+In A and B you can see the ghast, at its full size.
+
+**What we want to know.** A, B: the server can make it exact, but your game shows each teleport as a jump of
+0.1 blocks, 20 a second: is that what it looks like? Is there any difference between A and B? We expect none, as your
+game hears of your own teleport first either way. C: does it still float like the first round's levitation? Is walking on it
+better, now that the air slows you down twice as fast?
+
+**What depends on it.** Whether a lift can have people who stand on it, or must be ridden as in 9E.
+
+**Result:**
+
+| | Result |
+|---|---|
+| A | |
+| B | |
+| C | |
+
+## Seeing that singleplayer doesn't warn
+
+1. Run `scripts/experiments.sh`, wait for "The stations are ready", type `stop`.
+2. `cp -r out/experiments/server/play_world ~/.minecraft/saves/experiments`
+3. In Minecraft 26.3: Singleplayer, play "play_world" (or whatever the list calls it). It should open at once. The screen that must
+   **not** come says "Worlds using Experimental Settings are not supported".
+
+The stations work there too. Delete the folder in `saves` afterwards. (A backup question because of another game version
+would be something else: the world is made by 26.3 itself.)
+
+**Result:**
+
+# The first round of platforms (stations 6 to 8; removed)
+
+The techniques, and what was learnt from them: `docs/research/rpg-runtime.md`, section 6. The stations are
+in the repository's history, before the commit that added 9 and 10.
+
 ## 6. Lifts that really move
 
 Four glass towers. A platform of 3x3 planks goes up 12 blocks and down again; the button at each end
@@ -143,13 +229,6 @@ the floor under it.
 | B | gravity is reversed, and the passengers hang under an invisible ceiling that rises (7 s) | as A, with a shulker as the floor |
 | C | the lids of five shulkers push the passengers up, one after the other (4 s) | as B |
 | D | pistons push the real planks up, a block every 8 ticks (5 s) | the planks are put lower block by block |
-
-**What we want to know.** Is the view smooth, up and down? Can one walk about? (We expect: down, as on
-the ground; up, as on ice, because the game thinks one is in the air, and one can't jump.) Is there a
-jolt or a drop at the ends? In B: what happens when one sneaks, and then stops? In C: how much do the five strokes bother?
-
-**What depends on it.** Whether a script can move a platform with people on it, by which technique, how
-fast, and whether it can start and stop gently (B can, A can't).
 
 **Result:**
 
@@ -167,11 +246,6 @@ A platform of 3x3 planks goes 16 blocks sideways in 7 seconds, and back.
 - A: one stands on an invisible happy ghast and is pushed along a little every tick. After each ride
   the chat says by how much one's place on the planks has changed (stand still for that).
 - B: one sits on an invisible seat.
-
-**What we want to know.** Does one keep one's place in A, also after walking and jumping? Is it as smooth
-as B? Are the pushes really unseen and unheard? Do two people on A disturb each other?
-
-**What depends on it.** Whether platforms can go sideways with people who walk about on them, or only with seats.
 
 **Result:**
 
@@ -192,10 +266,6 @@ The ghast can be seen here. It goes 12 blocks away and comes back, while one sta
 | D | its own will (with a snowball as bait) | full | it stops when one steps on it |
 | E | teleports on a carrier, and one is pushed along | full | it takes one along |
 | F | the same | a block | it takes one along, if one can stand on it at all |
-
-**What we want to know.** Whether one sticks to it when standing still, walking, jumping.
-
-**What depends on it.** Whether ghasts can be used as they are, as rides; otherwise how they must be moved.
 
 **Result:**
 
