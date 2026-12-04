@@ -60,6 +60,12 @@ the deck. Very smooth, nobody falls off, and it climbs, turns and has walls, sin
 registry content, so singleplayer doesn't warn. Its price: the keys take a round trip to the server (fine on a local network; sluggish over the
 internet), others see one sitting, and a jump must be imitated if it is wanted at all.
 
+**Still to try: a fence of happy ghasts** (user's idea, 2026-12-04). The fence in 9B was made of shulkers, and `Shulker.push` is empty: they are
+solid but never shove, so whoever is inside one stays inside. `HappyGhast` doesn't override `push`, so it shoves who overlaps with it, and it is
+solid for everybody while it stays still (`canBeCollidedWith`: `isVehicle() || staysStill()`) [both read in the 26.3 client jar]. One
+mob adds 0.05 per tick, less than walking does; several add up. If such railings hold, flat rides with freely standing players
+(ferries, rafts, an airship that flies level) are possible after all. Going up and down was poor without any fence.
+
 So: first pictures nobody stands on (islands, gates, drawbridges); then pictures one can ride and walk about on, for ferries, lifts and
 decks, by this one technique. Background: `docs/research/rpg-runtime.md` section 6.
 
