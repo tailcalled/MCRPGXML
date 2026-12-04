@@ -1,5 +1,16 @@
 # Client experiments: how vanilla effects look
 
+## Results (user, 2026-12-04)
+
+| Station | Result |
+|---|---|
+| 1 island flies in | A: smooth, but a lag spike when the island spawns. **D (each piece moved by itself, a keyframe every tick): smooth and no spike.** The others weren't tried |
+| 2 picture into blocks | A: flickers briefly as the picture goes. **B (picture removed 2 ticks after the blocks appear): fine**, only subtle colour changes. E (night): the lantern on the picture doesn't shine, so it gets brighter on docking; acceptable |
+| 3 gate | A: fine going up, a slight flicker when the bars are placed on the way down |
+| 4 drawbridge | A (one 90-degree turn) and B (3 degrees a tick): fine. C (each plank by itself): wrong, as expected |
+| 5 walking | **Good, the legs clearly walk.** The step looks a bit off (animate a jump), the sharp corner unnatural (a matter of the route) |
+| 6 cabin lift | As poor as a teleport can be expected to be. Not worth a feature; a map can script it. Wanted: a lift that really moves |
+
 A server can tell that a block or an entity is where it should be. It can't tell whether a moving
 picture is smooth, or whether you notice being moved. This world is for looking at that in a real
 Minecraft 26.3 client, before we build `<picture>` (`docs/proposals/pictures.md`; the thinking behind

@@ -103,7 +103,7 @@ Verdict: **doable with tricks.** The display-entity interpolation is the part to
   [CODE-MEMORY], so 20 Hz updates look smooth (unlike for the player's own camera).
 - **Leg animation:** living entities compute their walk animation from how far they moved each tick, on the client.
   A `NoAI` mob that is teleported in small steps should therefore swing its legs as if walking [CODE-MEMORY].
-  Steps much over about 0.3 blocks per tick look like running. **UNVERIFIED**: test with a mannequin and a `NoAI` villager.
+  Steps much over about 0.3 blocks per tick look like running. **Verified in a 26.3 client** (2026-12-04, `scripts/experiments.sh` station 5): the legs clearly walk.
 - `NoAI:1b` turns off goals and pathfinding (nothing fights the teleports). Add `NoGravity:1b` only if the route
   leaves the ground. Add `Invulnerable:1b`, plus `PersistenceRequired:1b` for mobs that could despawn.
 

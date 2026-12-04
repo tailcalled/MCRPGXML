@@ -1,6 +1,6 @@
 # Proposal: `<picture>`, things that move (2026-12-03)
 
-Status: **direction accepted** (user), waiting for the experiments in a real client. Background:
+Status: **direction accepted** (user); the experiments in a real client worked (2026-12-04). Background:
 `moving-things-audit.md`. After the road styles and the Mirefen.
 
 ## The rule
@@ -26,7 +26,7 @@ markup is given once as real blocks under `{% if %}` and once in a hidden pictur
 **The static airship:** the ship stands still, islands are pictures that fly in, and the real island appears at the
 dock on arrival.
 
-**Lifts:** an enclosed cabin that teleports the players in it (needs `teleport_to` for players).
+**Lifts:** a cabin that teleports isn't worth a feature (user, after trying it). A lift that really moves is being looked into.
 
 ## Known from building the experiments
 
@@ -34,10 +34,19 @@ dock on arrival.
 display's `block_state` is the plain block name or `{id, properties}`; the old `{Name, Properties}` form only logs a
 warning and summons an **invisible** display, so a test that counts entities doesn't notice.
 
+## What the client showed (user, 2026-12-04; `experiments/client/README.md`)
+
+- Move each display by itself, a keyframe every tick: smooth, and without the lag spike that hundreds of riders on one
+  carrier cause when they spawn.
+- Swaps: the real blocks first, the picture removed 2 ticks later. Likewise in the other direction.
+- A hinge turns rigidly in one 90-degree turn.
+- Lanterns on a picture cast no light, and it gets brighter when it docks. Acceptable (user). Idea: the compiler works out
+  each block's light from the picture's own light sources and sets it as the display's `brightness`.
+- Walking characters (small teleports every tick) animate properly; steps want a jump, corners a gradual turn. So
+  `walk_to` along a route planned at compile time is feasible.
+
 ## Open
 
 - Paths without coordinates: the audit suggests a path that ends at an element, described in relative distances.
-- The swap between picture and blocks (a flicker, a jump in light or grass colour), how many display entities are
-  fine, and how an island first comes into view (at most 160 blocks away): the experiments.
 - Someone standing on a leaving bridge, or under an arriving one.
 - What a place keeps when it disappears and comes back: left as it is (user: low priority).
