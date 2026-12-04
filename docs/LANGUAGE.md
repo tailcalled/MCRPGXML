@@ -625,7 +625,7 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   `spawn_near`s is a runtime loop.
 - **Events**: elements fire `talk`, `use`, `enter`, `leave`, `spawn`, `hurt`, `death`, `tick`
   (period set by `tick={1s}`), and a `<pickup>` fires `pickup` when taken (it bubbles like an
-  `emit`); std's quests emit `started`, `progress` (a step of theirs was completed) and `done`,
+  `emit`); std's quests emit `started`, `progress` (a step of theirs was completed), `done` and `abandoned`,
   its steps `completed`. `start` is broadcast to
   every component with an `on start` (once per world); **`join`** to every component with an
   `on join(first: bool)`, as a player who joins the map: `first` on their first join, false each
