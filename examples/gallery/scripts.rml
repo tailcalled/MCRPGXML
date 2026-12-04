@@ -580,11 +580,12 @@ component effects() {
 // Smoke: run function gallery:gallery/map/quests/give_up
 // Smoke: expect if score #gallery/map/quests/exhibit/area/chores.completed gallery.state matches 1
 // Smoke: expect if score #gallery/map/quests.thanks gallery.state matches 1
+// Smoke: expect if score #gallery/map/quests.steps gallery.state matches 1
 // Smoke: expect if score #gallery/map/quests.finished gallery.state matches 1
 component quests() {
     <exhibit title="Quests">
-        <quest id="lamps" title="Nine lamps" main>
-            <step ref="oil" done={oiled} on:done={thank}>
+        <quest id="lamps" title="Nine lamps" main on:progress={step_up}>
+            <step ref="oil" done={oiled} on:completed={thank}>
                 <text>
                     "Oil the lever "<hover text="{thanks} steps done so far"><b>"across the road"</b></hover>
                     " ("<green>"{finished}"</green>" quests done)."
@@ -595,7 +596,7 @@ component quests() {
             <reward share="one"><golden_apple/></reward>
             <reward share="each"><bread count={3}/><torch count={8}/></reward>
         </quest>
-        <quest id="chores" title="Chores" active>
+        <quest id="chores" title="Chores" active on:done={finish}>
             <step>"Sweep."</step>
             <step>"Mop."</step>
         </quest>
@@ -607,6 +608,7 @@ component quests() {
     state oiled: bool = false;
     state finished: int = 0;
     state thanks: int = 0;
+    state steps: int = 0;
 
     fn report() {
         if !#lamps.started {
@@ -621,10 +623,10 @@ component quests() {
     // A quest can be finished whatever its steps say.
     fn give_up() { #chores.complete(); }
 
-    // A step tells when it is done. (So does a quest, but `on:done` on a quest hears its steps'
-    // too, since they are written inside it; `when` on its state is exact.)
+    // A step tells when it is completed; a quest tells of each of its steps, and when it is done.
     fn thank() { thanks += 1; }
-    when #chores.completed { finished += 1; }
+    fn step_up() { steps += 1; }
+    fn finish() { finished += 1; }
 }
 
 // ===================== Once, and on joining =====================

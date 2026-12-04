@@ -12,13 +12,13 @@
       children = <1 element>  // children
       state started = true  // initial value
       state completed = false  // initial value
-      <record ref="parts">  // tiny_hollow/map/first_light/parts · quests.rml:21
+      <record ref="parts">  // tiny_hollow/map/first_light/parts · quests.rml:23
         <step ref="lamp">  // tiny_hollow/map/first_light/parts/lamp · map.rml:62 · component
           done = lamp_lit  // written · reactive: reads state `lamp_lit` of tiny_hollow
           children = "Light the lamp in the garden."  // children
           state active = false  // initial value
           state completed = false  // initial value
-          <record>  // tiny_hollow/map/first_light/parts/lamp/record · quests.rml:170
+          <record>  // tiny_hollow/map/first_light/parts/lamp/record · quests.rml:173
     <garden>  // tiny_hollow/map/garden · map.rml:67 · component
       beds = 3  // default · `2~4` picked 3
       children = <3 elements>  // children

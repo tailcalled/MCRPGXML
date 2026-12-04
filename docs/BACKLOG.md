@@ -4,8 +4,6 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **`on:done` on a `<quest>` fires only when the quest is completed** (decided, user 2026-12-03), not for each step;
-  perhaps `on:progress` for the steps. Today a step's `done` bubbles out through the quest.
 - **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
   puts an element back as it was. State declared inside goes back to its initial value through ordinary
   assignments, so what depends on it follows; doors, levers, runtime `box` writes and mobs are put back;
@@ -111,11 +109,11 @@ it came from. Remove items when they're done (the commit message says so).
 ## Checker + script compiler
 - **`length` on a component that doesn't take it is silently ignored** (decided, user 2026-12-03): an error; a component
   that wraps an area passes it on with `..rest`. Check the other placement attributes for the same.
-- **`on:done` on a `<quest>` also hears each of its steps** (gallery, 2026-12-03; a design question):
-  steps emit `done` too, and they are written inside the quest, so their events bubble through it
-  (LANGUAGE.md §9, "Slotted children belong to their author"): `<quest on:done={f}>` with three steps
-  runs `f` four times. docs/SCRIPT.md says it "runs when it completes". Options: std's events get
-  names of their own (`step_done`), or a binding on a component hears only what that component emits.
+- **A binding on a component also hears a same-named event of what is written inside it** (a design question, found with
+  `on:done` on `<quest>`, 2026-12-04): `<outer on:ping={f}><inner/></outer>` runs `f` for `inner`'s `ping` too if both emit one, though the
+  checker checks `f` only against `outer`'s values (and refuses the binding if `outer` emits none). std's quests and steps have
+  different names now, so nothing in the repo meets it. Options: a binding on a component hears only what that component
+  emits (what the checker already assumes), or the checker asks `f` to fit every event that can arrive.
 - **Markup given to a function that runs in the game** (`fn grant(x: Item) { party.give(x); }`,
   `grant(<emerald/>)`, found 2026-12-03): the statement is left out with a "not supported yet"
   warning (`party.give(<emerald/>)` directly works, as does `grant(gem)` for an item in the world).

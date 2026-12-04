@@ -606,7 +606,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   `spawn_near`s is a runtime loop.
 - **Events**: elements fire `talk`, `use`, `enter`, `leave`, `spawn`, `hurt`, `death`, `tick`
   (period set by `tick={1s}`), and a `<pickup>` fires `pickup` when taken (it bubbles like an
-  `emit`); std's quests emit `started` and `done`, its steps `done`. `start` is broadcast to
+  `emit`); std's quests emit `started`, `progress` (a step of theirs was completed) and `done`,
+  its steps `completed`. `start` is broadcast to
   every component with an `on start` (once per world); **`join`** to every component with an
   `on join(first: bool)`, as a player who joins the map: `first` on their first join, false each
   time they come back. Custom events: `emit name(value);`.
@@ -1505,3 +1506,7 @@ which still does what it does. No redstone.
 
 2026-12-04, **a type on a loop variable** (user; **applied**, §4, §10): `{% for b: Block in ["stone", "tuff"] %}` and
 `for b: Block in [...]`: the list is checked as a `[Block]`, as after `let` or for a param.
+
+2026-12-04, **what quests tell** (user; **applied**, std/quests.rml): `on:done` on a `<quest>` runs once, when the quest is
+completed. It ran for every step too, as a step emitted `done` itself and is written inside the quest. A step emits `completed`
+now, and the quest `progress` each time one of its steps is.

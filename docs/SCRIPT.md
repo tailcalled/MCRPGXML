@@ -126,7 +126,8 @@ are left out).
   own placement. Bindings don't stop the bubbling. Each receiver becomes a direct start of its
   function, with the emitted values computed once beforehand. A handler taking an element
   gets the element the event came from (the emitting component's placement).
-- **Quest `done`**: `on:done={f}` on a step or quest runs when it completes.
+- **Quests**: `on:done={f}` on a quest runs when it completes, `on:progress={f}` when one of its
+  steps does, `on:completed={f}` on a step when that step does (std code: `emit`s).
 - **`pickup`**: right-clicking a `<pickup>` picks it up (see Pickups); the event goes to
   `on:pickup` bindings on it and around it, and on outward like an `emit`.
 - **Entity events** `hurt`, `death`, `tick`, `spawn` and **region events** `enter`, `leave`:
@@ -140,7 +141,7 @@ ref Entity?, amount: real)`, `death(by: ref Entity?)`, `join(first: bool)`, the 
 who caused the event**: who clicked (`use`, `talk`, `pickup`), who entered or left, who
 joined (`join`); for `hurt`
 and `death` the attacker when it is a player (see Entities); nobody for `tick`, `spawn`,
-`start`, quest `done`.
+`start`, a quest's and a step's events.
 
 Events *start* their handlers: the event (or `emit`, or `fork`) doesn't wait for them.
 
@@ -2618,7 +2619,7 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
    `choose`; there is no timeout, and closing the screen moves the options to chat rather than
    ending the conversation. Should a `choose` with no answer end the whole call instead?
 7. **`quest.complete()`** leaves steps that weren't done as they are (no "Done" lines for
-   them, their `on:done` doesn't run). Narrowest reading.
+   them, their `on:completed` doesn't run, nor the quest's `on:progress`). Narrowest reading.
 8. **Entity events: narrowest readings** (see Entities). `hurt` is any loss of health the
    5-tick poll sees (several hits between polls are one, and `amount` is their total); `by` is
    `execute on attacker`, the last mob or player that hurt it (the game keeps that for a while,

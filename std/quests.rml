@@ -12,6 +12,8 @@
 //
 // From outside: `#biscuit.start()`, `.advance()`, `.complete()`; read `#biscuit.started`,
 // `.completed`, `.running`, and a step's `#biscuit.find.active` and `.completed`.
+// A quest emits `started`, `progress` each time one of its steps is completed, and `done` once it is
+// completed itself (`<quest on:done={f}>`); a step emits `completed` (`<step on:completed={f}>`).
 
 // A quest: its steps are done one after another (only the first one not completed is
 // active), then it completes and gives its rewards. `main` quests come first in the
@@ -58,6 +60,7 @@ component quest(title: text, main: bool = false, active: bool = false,
             if s is ref step && s.active {
                 party.say(<text><gold>"[{title}] "</gold><green>"Done: "</green>{s.text}</text>);
                 s.finish();
+                emit progress;
                 next_step();
                 return;
             }
@@ -180,7 +183,9 @@ component step(done: bool = false, children: text) {
     pub fn finish() {
         active = false;
         completed = true;
-        emit done;
+        // Not `done`: a step is written inside its quest, so what it emits passes the quest, and
+        // `<quest on:done={f}>` would run for every step.
+        emit completed;
     }
 }
 
