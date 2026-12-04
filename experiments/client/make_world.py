@@ -266,7 +266,7 @@ def tests():
             fn(f"test/s{station}", at("test", offset + t, line))
         offset += ticks
     # Every station has been reset: only the boards' texts may be left.
-    boards = sum(line.startswith("summon text_display") for line in FUNCTIONS["setup/build"])
+    boards = 1 + sum(line.startswith("summon text_display") for line in FUNCTIONS["setup/build"])  # (and the compass of 9E)
     CHECKS.append("only_boards_left")
     fn(
         "test/tick",
@@ -906,28 +906,46 @@ def station5(x0):
     return 27
 
 
-# ---- Stations 6 to 8: platforms that carry people ----------------------------------------------------------
+# ---- Stations 9 and 10: platforms that carry people ---------------------------------------------------------
 #
-# A platform at rest is real blocks. For a ride it becomes a picture on an invisible carrier (a
-# display), with an invisible mob riding on the same carrier that can be stood on: two kinds of mobs
-# are solid, shulkers and happy ghasts. What keeps the passengers on it differs by variant. How all
-# this works in the game's code: docs/research/rpg-runtime.md, "Carrying players".
+# The second round (what came out of the first, 6 to 8: README.md). A platform at rest is real blocks.
+# For a ride it becomes a picture on an invisible carrier (a display); mostly, an invisible happy ghast
+# rides along and is the solid floor. A solid thing that moves does nothing to whoever stands on it, so
+# each variant has its own way to move the passengers. How all this works in the game's code:
+# docs/research/rpg-runtime.md, "Carrying players".
+#
+# The platform's place in this tick is in scores (#x, #y, #z: the middle of its top), in thousandths of
+# a block; `ride/pose` sets them. So are the passengers' places on it.
 
-RISE = 12  # blocks between the two floors of a lift
 PLATFORM = "spruce_planks"
-CUBE = 3  # a shulker at scale 3 and a happy ghast at scale 0.75 are both cubes of this size
 STEP_ON = 30  # ticks from the button until the platform becomes a picture
 MOVE = STEP_ON + 6  # and until it moves
-# The solid mob of a lift starts a little under the blocks it replaces and ends a little above those
-# that replace it: feet that are inside something solid, however little, sink through it.
-UNDER = 0.02
+ABYSS = G - 12  # whoever falls this far beside the platforms is put back
+UNDER = 0.02  # feet that are inside something solid, however little, sink through it: so keep a little under them
 # Not air, but nothing to see or bump into. With nothing but air round them, the server thinks that
 # people who don't fall are flying, and throws them out.
 FILLER = "light[level=0]"
 RIDERS = "tag=xp_can_ride"  # players, and the mannequins of the test
-GLIDE = 0.125  # blocks per tick of what goes sideways
-KEPT = 0.6 * 0.91  # what is left of one's speed after a tick on the ground (on most blocks); in the air 0.91
-PUSH = GLIDE * (1 - KEPT)  # pushed this much every tick, one goes GLIDE blocks per tick
+GHAST = 0.75  # the scale at which a happy ghast is a cube of 3 blocks
+FLOOR_UP = 4.5 * GHAST  # from its carrier to its back: it sits half a block (at scale 1) over what it rides
+
+KEPT = 0.6 * 0.91  # what is left of one's speed after a tick on the ground (on most blocks)
+# Mobs that overlap with a player shove them: this much is added to the player's speed in each tick,
+# along the longer of the distances in x and z between the two middles, and in proportion along the
+# other. The player's own game does that. With one such mob, one ends up going CRUISE per tick.
+SHOVE = 0.05
+CRUISE = round(SHOVE / (1 - KEPT), 5)
+# The mob that shoves: an enormous camel, with its middle behind the passenger. It is in the ground, and
+# so high because the game looks for mobs only by where their feet are, and no more than 4 blocks down:
+# so nobody ever points at this one instead of what is behind it, or pushes back at it.
+CAMEL = 10.5  # its scale
+WIDE, HIGH = 1.7 * CAMEL, 2.375 * CAMEL
+BEHIND = 5.9
+assert WIDE / 2 - BEHIND > 3 and HIGH > 16 + 8
+# It reaches this far over the floor. Someone who jumps is shoved for one more tick (their feet are at
+# 0.42 then), as the ground still takes as much of their speed, and then not until they land.
+REACH = 0.45
+POSE = {"x": 1000, "y": 1000, "z": 1000, "ax": 1000, "az": 1000, "f": 1000, "d": 1000, "g": 100000}
 
 
 def cumulative(speeds):
@@ -939,94 +957,78 @@ def cumulative(speeds):
 
 
 def eased(total, fastest, ramp):
-    """Where something is after each tick that speeds up, goes evenly, slows down, and ends at `total`."""
-    up = [fastest * (i + 0.5) / ramp for i in range(ramp)]
-    even = round((total - 2 * sum(up)) / fastest)
-    places = cumulative(up + [fastest] * even + up[::-1])
-    return [p * total / places[-1] for p in places]
+    """Speeds per tick that go up, stay even, go down, and add up to `total`."""
+    up = [fastest * (i + 1) / (ramp + 1) for i in range(ramp)]  # (the game takes less than 0.003 for nothing)
+    even = round((abs(total) - 2 * sum(up)) / fastest)
+    speeds = up + [fastest] * even + up[::-1]
+    return [v * total / sum(speeds) for v in speeds]
 
 
-def levitated(total, level):
-    """Where a player with levitation of that level is after each tick, until `total`."""
-    places, p, v = [], 0, 0
-    while p < total:
-        p += v
-        places.append(p)
-        v = (v + (0.05 * level - v) * 0.2) * 0.98
-    return places
+def pose(ride, where, along=(0, 0), friction=1.0, drag=1.0, gravity=0.08):
+    """Tell a ride's functions where the platform is in this tick (the middle of its top), which way it
+    goes, and the passengers' friction, air drag and gravity (attributes that players' games obey)."""
+    values = dict(zip(POSE, (*where, *along, friction, drag, gravity)))
+    return f'function xp:ride/pose {{r:"{ride}",' + ",".join(f"{k}:{round(v * POSE[k])}" for k, v in values.items()) + "}"
 
 
-def pushed(ticks):
-    """Where a player on the ground is after each tick who is pushed for that many."""
-    places, p, v = [], 0, 0
-    for t in range(ticks + 12):
-        v += PUSH if t < ticks else 0
-        p += v
-        v *= KEPT
-        places.append(p)
-    return places
-
-
-def lid(ticks):
-    """How far the lid of a shulker at scale 3 is open after that many ticks. It opens by itself, in 20."""
-    return 3 * (1 - math.cos(math.pi * min(max(ticks, 0), 20) / 20)) / 2
-
-
-# The scale that makes it a CUBE, and how far over its vehicle it sits (at scale 1).
-SOLIDS = {"shulker": (3, 0), "happy_ghast": (0.75, 0.5)}
-
-
-def solid(kind, tags, scale=None, mind=False, seen=False):
-    """The NBT of a mob that people can stand on."""
-    scale = scale or SOLIDS[kind][0]
-    parts = [f'id:"minecraft:{kind}"', f"Tags:[{','.join(map(text, tags))}]", "Silent:1b,Invulnerable:1b,PersistenceRequired:1b"]
-    attributes = [f'{{id:"minecraft:scale",base:{num(scale)}d}}']
-    if not mind:
-        parts.append("NoAI:1b")
-        if kind == "happy_ghast":
-            parts.append("still_timeout:1000000000")  # it is solid for everybody only while it "keeps still"
-    if mind == "weak":
-        attributes.append('{id:"minecraft:flying_speed",base:0d}')
+def mob(kind, tags, scale, seen=False):
+    """The NBT of a mob without a will of its own that carries, stops or shoves people."""
+    parts = [f'id:"minecraft:{kind}"', f"Tags:[{','.join(map(text, tags))}]", "Silent:1b,Invulnerable:1b,PersistenceRequired:1b,NoAI:1b"]
+    if kind == "happy_ghast":
+        parts.append("still_timeout:1000000000")  # it is solid for everybody only while it "keeps still"
     if not seen:
         parts.append('active_effects:[{id:"minecraft:invisibility",duration:-1,amplifier:0,show_particles:0b}]')
-    parts += ['Team:"xp_solid"', 'DeathLootTable:"minecraft:empty"', f"attributes:[{','.join(attributes)}]"]
-    return "{" + ",".join(parts) + "}"
+    if kind != "camel":
+        parts.append('Team:"xp_solid"')
+    return "{" + ",".join([*parts, 'DeathLootTable:"minecraft:empty"', f'attributes:[{{id:"minecraft:scale",base:{num(scale)}d}}]']) + "}"
 
 
-def carry(ride, name, where, riders):
-    """Summon a carrier at `where`, with these entities riding on it."""
+def carry(ride, name, where, riders, smooth=1):
+    """Summon a carrier at `where` (or 24 blocks down), with these entities riding on it."""
     return (
-        f"summon block_display {pos(where)} {{Tags:[\"xp{ride}\",\"xp{ride}_{name}\"],view_range:3f,teleport_duration:1,"
+        f"summon block_display {pos(where) if where else '~ ~-24 ~'} {{Tags:[\"xp{ride}\",\"xp{ride}_{name}\"],view_range:3f,teleport_duration:{smooth},"
         f"Passengers:[{','.join(riders)}]}}"
     )
 
 
-def floor_picture(ride, up, block=PLATFORM, extra=()):
-    """Displays of a floor of 3 x 3 blocks, riding on a carrier `up` blocks under the floor's lower side."""
-    cells = [((x, 0, z), block) for x in range(3) for z in range(3)] + list(extra)
-    return [
-        f'{{id:"minecraft:block_display",{display(b, [f"xp{ride}"], (x - 1.5, up + y, z - 1.5), "brightness:{sky:15,block:0},")}}}'
-        for (x, y, z), b in cells
-    ]
+def riding(ride, block, offset):
+    """The NBT of a block's picture that rides on a carrier."""
+    return f'{{id:"minecraft:block_display",{display(block, [f"xp{ride}"], offset, "brightness:{sky:15,block:0},")}}}'
 
 
-def platform(station, letter, places, filler, ways):
+def floor_picture(ride, up):
+    """Displays of a floor of 3 x 3 blocks, riding on a carrier `up` blocks under the floor's top."""
+    return [riding(ride, PLATFORM, (x - 1.5, up - 1, z - 1.5)) for x in range(3) for z in range(3)]
+
+
+def ghast_floor(ride, where, scale=GHAST, seen=False, smooth=1):
+    """Summon a happy ghast whose back is at `where`, with a picture of planks on it."""
+    up = 4.5 * scale
+    riders = [mob("happy_ghast", [f"xp{ride}_solid"], scale, seen), *floor_picture(ride, up)]
+    return carry(ride, "floor", (where[0], where[1] - up, where[2]), riders, smooth)
+
+
+def top(place):
+    """The middle of the top of a platform whose low corner is at `place`."""
+    return place[0] + 1.5, place[1] + 1, place[2] + 1.5
+
+
+def plus(p, *offset):
+    return tuple(a + b for a, b in zip(p, offset))
+
+
+def platform(station, letter, places, ways):
     """A platform that goes between two resting places. Any of its buttons sends it to the other one.
 
-    places: the box of its 9 blocks at each, (x, y, z, x, y, z). filler: what is there without it.
-    ways[to]: a dict for the way to place `to`:
-      note, show (commands that make the picture), begin (commands for each passenger, as `@s`),
-      moves ([(tick, command)], tick 0 being MOVE), length (ticks of the move),
-      and optionally blocks_move (the moves take care of the real blocks).
+    places: the low corner of its 9 blocks at each.
+    ways[to]: a dict for the way to place `to`: note, show (commands that make the picture), moves
+      ([(tick, command)], tick 0 being MOVE), length (ticks of the move).
+    The function s<ride>/off lets a passenger go: call this after adding to it what they need first.
     Returns the tick of the clock at which a move is over, per way.
     """
     ride = f"{station}{letter.lower()}"
     rider = f"xp{ride}_rider"
-    sides = []
-    for x1, y1, z1, x2, y2, z2 in places:
-        box = f"{x1} {y1} {z1} {x2} {y2} {z2}"
-        aboard = f"{RIDERS},x={x1},y={y1 + 1},z={z1},dx={x2 - x1},dy=1,dz={z2 - z1}"
-        sides.append((box, aboard, y1 + 1, pos(((x1 + x2 + 1) / 2, y1 + 1.1, (z1 + z2 + 1) / 2))))
+    boxes = [f"{x} {y} {z} {x + 2} {y} {z + 2}" for x, y, z in places]
     clean_up = [
         f"execute as @e[tag=xp{ride}_solid] run tp @s ~ -100 ~",  # a killed mob turns to smoke: out of sight
         f"kill @e[tag=xp{ride}_solid]",
@@ -1042,22 +1044,19 @@ def platform(station, letter, places, filler, ways):
     clock(ride)
     # (a passenger who left the game on the way comes back as one)
     fn("tick", f"execute if score #{ride} xp matches -1 as @e[tag={rider}] run function xp:s{ride}/off")
-    fn(f"s{ride}/off", "function xp:release", f"tag @s remove {rider}")
+    fn(f"s{ride}/off", "function xp:ride/release", f"tag @s remove {rider}", "gamemode creative @s[type=player]")
     ends = {}
     for to in (0, 1):
-        way, (box, aboard, _, _), (box2, _, top, back) = ways[to], sides[1 - to], sides[to]
+        way, high = ways[to], places[to][1] + 1
         tick = f"s{ride}/to_{to}"
         end = ends[to] = MOVE + way["length"]
         fn(f"s{ride}/tick", f"execute if score #{ride}to xp matches {to} run function xp:{tick}")
-        fn(f"{tick}_begin", f"tag @s add {rider}", "gamemode adventure @s[type=player]", *way["begin"])
-        if not way.get("blocks_move"):
-            fn(f"{tick}_show", *way["show"])
-            fn(tick, at(ride, STEP_ON, f"function xp:{tick}_show"), at(ride, STEP_ON + 2, f"fill {box} {filler} strict"))
-        fn(tick, at(ride, MOVE, f"execute as @e[{aboard}] run function xp:{tick}_begin"))
+        fn(f"{tick}_show", *way["show"])
+        fn(tick, at(ride, STEP_ON, f"function xp:{tick}_show"), at(ride, STEP_ON + 2, f"fill {boxes[1 - to]} {FILLER} strict"))
         fn(tick, *(at(ride, MOVE + t, command) for t, command in way["moves"]))
         fn(
             tick,
-            at(ride, end, f"fill {box2} {PLATFORM} strict"),
+            at(ride, end, f"fill {boxes[to]} {PLATFORM} strict"),
             at(ride, end, f"tag @e[tag={rider}] add xp{ride}_landed"),
             at(ride, end, f"execute as @e[tag={rider}] run function xp:s{ride}/off"),
             *(at(ride, end + 2, c) for c in clean_up),
@@ -1068,8 +1067,8 @@ def platform(station, letter, places, filler, ways):
             f"{tick}_landed",
             f"tag @s remove xp{ride}_landed",
             "execute store result score @s xp run data get entity @s Pos[1] 100",
-            f"execute if score @s xp matches ..{top * 100 - 30} run tellraw @a {text(f'{station}{letter}: someone was no longer on the platform at the end, and was put back.')}",
-            f"execute if score @s xp matches ..{top * 100 - 30} run tp @s {back}",
+            f"execute if score @s xp matches ..{high * 100 - 30} run tellraw @a {text(f'{station}{letter}: someone was no longer on the platform at the end, and was put back.')}",
+            f"execute if score @s xp matches ..{high * 100 - 30} run tp @s {pos(plus(top(places[to]), 0, 0.1, 0))}",
         )
     fn(f"s{ride}/tick", f"scoreboard players add #{ride} xp 1")
     for to in (0, 1):
@@ -1079,219 +1078,777 @@ def platform(station, letter, places, filler, ways):
         f"execute as @e[tag={rider}] run function xp:s{ride}/off",
         f"tag @e[tag=xp{ride}_landed] remove xp{ride}_landed",
         *clean_up,
-        f"fill {sides[1][0]} {filler} strict",
-        f"fill {sides[0][0]} {PLATFORM} strict",
+        f"fill {boxes[1]} {FILLER} strict",
+        f"fill {boxes[0]} {PLATFORM} strict",
         f"scoreboard players set #{ride}at xp 0",
         stop(ride),
     )
     return ends
 
 
+def boarding(ride, up, *rider, begin=()):
+    """The function s<ride>/step, to be run in each tick of a ride, after its `pose`.
+
+    Whoever is on the platform becomes a passenger, and who has left it isn't one any more.
+    up: from the carrier to the platform's top. rider: commands for each passenger in each tick.
+    begin: commands for a new one, before those.
+    """
+    tag = f"xp{ride}_rider"
+    fn(
+        f"s{ride}/step",
+        *(f"scoreboard players operation #{v} xp = #{ride}{v} xp" for v in POSE),
+        f"execute as @e[tag={tag}] run function xp:s{ride}/rider",
+        f"execute at @e[tag=xp{ride}_floor] positioned ~-1.5 ~{num(up)} ~-1.5 as @e[{RIDERS},tag=!{tag},dx=2,dy=1,dz=2] run function xp:s{ride}/board",
+    )
+    # The box in the last line touches people beside the platform too. So look at where their middle is.
+    fn(f"s{ride}/board", "function xp:ride/measure", f"execute if score #on xp matches 1 if score @s xp_oy matches -500.. run function xp:s{ride}/begin")
+    fn(f"s{ride}/rider", "function xp:ride/measure", f"execute if score #on xp matches 0 run return run function xp:s{ride}/off", "execute if score @s xp_oy matches ..-700 run function xp:ride/catch", *rider)
+    fn(f"s{ride}/begin", f"tag @s add {tag}", "gamemode adventure @s[type=player]", "function xp:ride/begin", *begin, f"function xp:s{ride}/rider")
+
+
+def pressed(key):
+    return f'predicate {{type:"minecraft:entity_properties",entity:"this",predicate:{{"minecraft:type_specific/player":{{input:{{{key}:true}}}}}}}}'
+
+
+def dot(out, x, z):
+    """#out = the part of (x, z) that is along the way the platform goes."""
+    return [
+        f"scoreboard players operation {out} xp = {x} xp",
+        f"scoreboard players operation {out} xp *= #ax xp",
+        f"scoreboard players operation #t xp = {z} xp",
+        "scoreboard players operation #t xp *= #az xp",
+        f"scoreboard players operation {out} xp += #t xp",
+        f"scoreboard players operation {out} xp /= #c1000 xp",
+    ]
+
+
+def clamp(score, most):
+    return [f"execute if score {score} matches {most}.. run scoreboard players set {score} {most}", f"execute if score {score} matches ..-{most} run scoreboard players set {score} -{most}"]
+
+
+def ride_functions():
+    """What the rides share."""
+    fn("ride/pose", *(f"$scoreboard players set #$(r){v} xp $({v})" for v in POSE))
+    fn(
+        "ride/measure",  # where on the platform someone is, and whether that is on it at all (#on)
+        *(f"execute store result score @s xp_o{v} run data get entity @s Pos[{i}] 1000" for i, v in enumerate("xyz")),
+        *(f"scoreboard players operation @s xp_o{v} -= #{v} xp" for v in "xyz"),
+        "scoreboard players set #on xp 0",
+        "execute if score @s xp_ox matches -1600..1600 if score @s xp_oz matches -1600..1600 if score @s xp_oy matches -2500..2200 run scoreboard players set #on xp 1",
+    )
+    # The safety net: who has sunk into the floor after all is put back on it. (Less than 0.7 blocks may be
+    # what a slow connection makes of someone who is rising.)
+    fn(
+        "ride/catch",
+        "scoreboard players operation #t xp = #y xp",
+        "execute store result storage xp:ride y double 0.001 run scoreboard players add #t xp 200",
+        "function xp:ride/catch_at with storage xp:ride",
+        "scoreboard players add #caught xp 1",
+    )
+    fn("ride/catch_at", "$execute at @s run tp @s ~ $(y) ~")
+    fn(
+        "ride/begin",
+        "scoreboard players operation @s xp_rx = @s xp_ox",
+        "scoreboard players operation @s xp_rz = @s xp_oz",
+        *(f"scoreboard players set @s xp_{v} 0" for v in ("age", "free", "lag")),
+    )
+    # Keeping one's place: xp_rx, xp_rz is where on the platform a passenger was when they got on, or
+    # last walked to. #ex, #ez is how far they are from it, and #ahead how much of that is the way the
+    # platform goes. The server sees players late, so they always seem to be behind, the more so the
+    # slower their connection is. What they seem to be when they have got going (tick 25) is taken for
+    # that (xp_lag) and left alone.
+    fn(
+        "ride/error",
+        "scoreboard players add @s xp_age 1",
+        "execute if score @s xp_free matches 1.. run scoreboard players remove @s xp_free 1",
+        *(f"execute if entity @s[type=player] if {pressed(key)} run scoreboard players set @s xp_free 10" for key in ("forward", "backward", "left", "right")),
+        "execute if score @s xp_free matches 1.. run scoreboard players operation @s xp_rx = @s xp_ox",
+        "execute if score @s xp_free matches 1.. run scoreboard players operation @s xp_rz = @s xp_oz",
+        "execute if score @s xp_free matches 1.. if score @s xp_age matches 25.. run scoreboard players set @s xp_lag 0",
+        *(line for v in "xz" for line in (f"scoreboard players operation #e{v} xp = @s xp_o{v}", f"scoreboard players operation #e{v} xp -= @s xp_r{v}")),
+        *dot("#ahead", "#ex", "#ez"),
+        "execute if score @s xp_age matches 25 unless score @s xp_free matches 1.. run scoreboard players operation @s xp_lag = #ahead xp",
+        "scoreboard players operation #ahead xp -= @s xp_lag",
+        "execute if score @s xp_age matches ..24 run scoreboard players set #ahead xp 0",
+        *clamp("#ahead xp", 700),
+    )
+    fn("ride/attributes", *(f"$attribute @s {a} base set $({v})" for v, a in (("f", "friction_modifier"), ("d", "air_drag_modifier"), ("g", "gravity"))))
+    fn(
+        "ride/set_attributes",
+        *(f"execute store result storage xp:ride {v} double {num(1 / POSE[v])} run scoreboard players get #{score} xp" for v, score in (("f", "own"), ("d", "d"), ("g", "g"))),
+        "function xp:ride/attributes with storage xp:ride",
+    )
+    fn(
+        "ride/release",
+        *(f"attribute @s {a} base reset" for a in ("friction_modifier", "air_drag_modifier", "gravity", "explosion_knockback_resistance")),
+        "team leave @s",
+        "scoreboard players reset @s xp_slot",
+    )
+
+
+# ---- Passengers who are shoved ------------------------------------------------------------------------------
+
+SLOTS = 4  # passengers at a time: each has a camel and a team of their own
+
+
+def shoves(ride):
+    """The functions for passengers who are shoved along by a camel that nobody sees.
+
+    Each camel is in a team with its passenger, with the rule that members only bump into each other:
+    so it leaves everybody else alone, and passengers don't push each other aside. It is BEHIND blocks
+    behind the middle of the platform, and sideways where its passenger should be, or a bit further on
+    the side they have strayed to, which shoves them back. If they are ahead or behind, the ground gets
+    less or more slippery for them.
+    """
+    tag = f"xp{ride}_rider"
+    places = [f"execute if score @s xp_slot matches {s} as @e[tag=xp{ride}_push{s}] run function xp:ride/place" for s in range(1, SLOTS + 1)]
+    slots = [
+        f"execute unless score @s xp_slot matches 1.. unless entity @e[tag={tag},scores={{xp_slot={s}}}] run function xp:s{ride}/begin_{s}"
+        for s in range(1, SLOTS + 1)
+    ]
+    boarding(ride, FLOOR_UP, "function xp:ride/steer", *places, "function xp:ride/set_attributes", begin=slots)
+    for s in range(1, SLOTS + 1):
+        # The rule is called "pushOtherTeams", but what it means is: members push only members.
+        fn("setup/teams", f"team add xp_{ride}_{s}", f"team modify xp_{ride}_{s} collisionRule pushOtherTeams", f"team modify xp_{ride}_{s} friendlyFire false")
+        camel = mob("camel", [f"xp{ride}_solid", f"xp{ride}_camel", f"xp{ride}_camel{s}"], CAMEL)
+        fn(
+            f"s{ride}/begin_{s}",
+            f"scoreboard players set @s xp_slot {s}",
+            f"team join xp_{ride}_{s} @s",
+            "execute at @s run " + carry(ride, f"push{s}", None, [camel]),  # (`place` puts it in its place at once)
+            f"team join xp_{ride}_{s} @e[tag=xp{ride}_camel{s}]",
+        )
+        fn(f"s{ride}/off", f"execute if score @s xp_slot matches {s} run function xp:s{ride}/end_{s}")
+        fn(
+            f"s{ride}/end_{s}",
+            f"team join xp_solid @e[tag=xp{ride}_camel{s}]",
+            f"execute as @e[tag=xp{ride}_camel{s}] run tp @s ~ -100 ~",
+            f"kill @e[tag=xp{ride}_camel{s}]",
+            f"kill @e[tag=xp{ride}_push{s}]",
+        )
+
+
+def shove_functions():
+    fn(
+        "ride/steer",
+        "function xp:ride/error",
+        "scoreboard players operation #own xp = #f xp",  # the friction for this one
+        # A block ahead: 0.34 more friction, which makes them about 0.03 blocks per tick slower.
+        # (While they are lifted, #f is 0, and they aren't on the ground.)
+        "scoreboard players operation #ahead xp *= #c340 xp",
+        "scoreboard players operation #ahead xp /= #c1000 xp",
+        "execute unless score #f xp matches 0 run scoreboard players operation #own xp += #ahead xp",
+        # The camel's place: the passenger's, plus 3 times what they are off, without what is along the way.
+        *(line for v in "xz" for line in (f"scoreboard players operation #e{v} xp *= #c3 xp", f"scoreboard players operation #e{v} xp += @s xp_r{v}", *clamp(f"#e{v} xp", 2500))),
+        *dot("#along", "#ex", "#ez"),
+        f"scoreboard players add #along xp {round(BEHIND * 1000)}",
+        *(
+            line
+            for v in "xz"
+            for line in (
+                f"scoreboard players operation #t xp = #a{v} xp",
+                "scoreboard players operation #t xp *= #along xp",
+                "scoreboard players operation #t xp /= #c1000 xp",
+                f"scoreboard players operation #e{v} xp -= #t xp",
+                f"scoreboard players operation #e{v} xp += #{v} xp",
+            )
+        ),
+        "scoreboard players operation #ey xp = #y xp",
+        f"scoreboard players remove #ey xp {round((HIGH - REACH) * 1000)}",
+    )
+    fn("ride/place", *(f"execute store result entity @s Pos[{i}] double 0.001 run scoreboard players get #e{v} xp" for i, v in enumerate("xyz")))
+
+
+def straight(distance, way):
+    return [way] * round(distance / CRUISE)
+
+
+def bent(first, radius, second):
+    """Ways for `first` blocks north, a quarter turn to the east and `second` blocks east."""
+    quarter = round(radius * math.pi / 2 / CRUISE)
+    angles = [(i + 0.5) * math.pi / 2 / quarter for i in range(quarter)]
+    return straight(first, (0, -1)) + [(math.sin(a), -math.cos(a)) for a in angles] + straight(second, (1, 0))
+
+
+COAST = 14  # ticks until someone stands still who isn't shoved any more
+
+
+def shoved(ways):
+    """How someone goes who is shoved these ways, a unit vector per tick, and then coasts to a stop.
+
+    Returns (where they are after each tick, the share of their speed that ground or air must take in
+    each tick). With that share they go CRUISE per tick whichever way (a shove is stronger askew).
+    """
+    x = z = vx = vz = 0
+    places, shares = [], []
+    for ax, az in [*ways, *[(0, 0)] * COAST]:
+        most = max(abs(ax), abs(az)) or 1
+        share = SHOVE / most / CRUISE
+        x, z = x + vx, z + vz
+        vx, vz = vx * (1 - share) + SHOVE * ax / most, vz * (1 - share) + SHOVE * az / most
+        places.append((x, z))
+        shares.append(share)
+    return places, shares
+
+
+def friction(share):
+    """The value of `friction_modifier` with which the ground takes that share of one's speed per tick."""
+    return (1 - (1 - share) / 0.91) / 0.4
+
+
+def drag(share):
+    """The value of `air_drag_modifier` with which the air does."""
+    return share / 0.09
+
+
+def lifted(speeds, drags):
+    """Gravity per tick with which someone who stands rises at these speeds, and then hovers."""
+    out, before = [], 0
+    for v, d in zip([*speeds, 0], drags):
+        out.append(before - v / (1 - 0.02 * d))
+        before = v
+    return out
+
+
+def floor_behind(speeds):
+    """Heights of a floor, per tick, under someone who is `lifted` like this.
+
+    It keeps two ticks behind, as it must never get into their feet. In the end they drop on it, and
+    it settles 3 * UNDER lower than they have been lifted."""
+    end = sum(speeds)
+    return [0, 0, *(max(h - UNDER, 0) for h in cumulative([0, *speeds, 0])), end - 2 * UNDER, end - 3 * UNDER]
+
+
+# ---- The test of a ride --------------------------------------------------------------------------------------
+
 # A mannequin moves as a player does, but the server moves it.
-DOLL = 'Tags:["xp_test","xp_can_ride"],CustomName:"Passenger",Silent:1b,Invulnerable:1b,hide_description:1b'
+DOLL = 'CustomName:"Passenger",Silent:1b,hide_description:1b'
 
 
-def test_platform(station, letter, ends, places, filler, names, under_way=None, strays=0.3):
-    """A mannequin stands on the platform and rides there and back.
+def doll(where, tag="xp_test"):
+    return f'summon mannequin {pos(where)} {{Tags:["xp_dolls","{tag}","xp_can_ride"],{DOLL}}}'
 
-    names: of the buttons, at place 0 and at place 1. under_way[to](tick): (where the mannequin should
-    be `tick` ticks into the move, how exactly, and where the top of the solid mob is, or None).
-    strays: how far from the middle of the platform it may be at the end.
+
+SPOTS = {"xp_test": (0, 0, 0), "xp_test2": (-0.9, 0, 0.8)}
+
+
+def test_ride(station, letter, ends, places, names, under_way, within, extra=None):
+    """Two mannequins stand on the platform and ride there and back.
+
+    names: of the buttons, at place 0 and at place 1. under_way[to](tick): where the middle of the floor
+    is `tick` ticks into the move. within: how far from their place the dolls may be.
+    extra(to, t): more checks; t is when the ride to `to` begins to move.
     """
     ride = f"{station}{letter.lower()}"
-    middles = [((b[0] + b[3] + 1) / 2, b[1] + 1, (b[2] + b[5] + 1) / 2) for b in places]
-    cells = [[(x, b[1], z) for x in range(b[0], b[3] + 1) for z in range(b[2], b[5] + 1)] for b in places]
-    test(station, now(station), f"summon mannequin {pos(middles[0])} {{{DOLL}}}")
+    cells = [[(x + i, y, z + j) for i in range(3) for j in range(3)] for x, y, z in places]
+    for tag, spot in SPOTS.items():
+        test(station, now(station), doll(plus(top(places[0]), *spot), tag))
     idle(station, 20)
     for to in (1, 0):
         t, name, end = press(station, f"{letter}_{names[1 - to]}"), f"{letter}_{names[1 - to]}", ends[to]
         check(station, t + 5, f"{name}_clock", f"if score #{ride} xp matches 6")
-        check(station, t + STEP_ON + 4, f"{name}_passenger_stands_on_the_start", near(middles[1 - to], "xp_test", strays))
-        for part in (1, 2, 3) if under_way else ():
-            tick = (end - MOVE) * part // 4
-            place, within, floor = under_way[to](tick)
-            check(station, t + MOVE + tick, f"{name}_on_board_{part}", near(place, "xp_test", within))
-            if floor:
-                check(station, t + MOVE + tick, f"{name}_solid_{part}", near((floor[0], floor[1] - CUBE, floor[2]), f"xp{ride}_solid", 0.15))
+        for tag, spot in SPOTS.items():
+            for part in (1, 2, 3):
+                tick = (end - MOVE) * part // 4
+                # (functions run before mobs move: what they see of those is a tick old)
+                check(station, t + MOVE + tick, f"{name}_{tag}_on_board_{part}", near(plus(under_way[to](tick - 1), *spot), tag, within))
+            check(station, t + end + 9, f"{name}_{tag}_arrived", near(plus(top(places[to]), *spot), tag, within))
+            check(station, t + end + 14, f"{name}_{tag}_free", f"if entity @e[tag={tag},tag=!xp{ride}_rider,team=]")
+        if extra:
+            extra(to, t + MOVE)
+        else:  # nobody needs the safety net when all is well
+            test(station, t, "scoreboard players set #caught xp 0")
+            check(station, t + end, f"{name}_nobody_caught", "if score #caught xp matches 0")
         check(station, t + end, f"{name}_platform_there", all_blocks(cells[to], PLATFORM))
-        check(station, t + end, f"{name}_other_place_free", all_blocks(cells[1 - to], filler))
-        check(station, t + end + 4, f"{name}_no_entities", f"unless entity @e[tag=xp{ride}]")
-        check(station, t + end + 9, f"{name}_passenger_arrived", near(middles[to], "xp_test", strays))
-        check(station, t + end + 14, f"{name}_passenger_free", f"if entity @e[tag=xp_test,tag=!xp{ride}_rider]")
+        check(station, t + end, f"{name}_other_place_free", all_blocks(cells[1 - to], FILLER))
+        check(station, t + end + 4, f"{name}_no_entities", f"unless entity @e[tag=xp{ride}] unless entity @e[tag=xp{ride}_solid]")
         idle(station, end + 40)
     press(station, f"{letter}_{names[0]}")
     idle(station, MOVE + 30)  # in the middle of a move
     t = press(station, f"{letter}R")
     check(station, t + 5, f"{letter}_reset_no_entities", f"unless entity @e[tag=xp{ride}] unless entity @e[tag=xp{ride}_rider]")
     check(station, t + 5, f"{letter}_reset_platform", all_blocks(cells[0], PLATFORM))
-    check(station, t + 5, f"{letter}_reset_other_place", all_blocks(cells[1], filler))
-    test(station, t + 6, "kill @e[tag=xp_test]")
+    check(station, t + 5, f"{letter}_reset_other_place", all_blocks(cells[1], FILLER))
+    test(station, t + 6, "kill @e[tag=xp_dolls]")
     idle(station, 40)
 
 
-def station6(x0):
+# ---- Station 9: ferries ----------------------------------------------------------------------------------------
+
+AWAY = 16  # how far the straight ones go
+BEND = (8, 5, 6)  # the others: north, a quarter turn of this radius, east
+BEND_BY = (BEND[1] + BEND[2], -BEND[0] - BEND[1])
+
+
+def station9(x0):
     board(
         x0,
-        "6. Lifts that really move",
+        "9. Ferries without the warning",
         [
             (
                 "DO",
                 [
-                    "Four towers, A to D. Step on the planks, press the button on the post beside them, stay on the planks. "
-                    "After 1.5 seconds the lift goes up 12 blocks. The button upstairs sends it down. Each button also calls the lift. "
-                    "First stand still and look around. Next time walk about on the way, and jump.",
+                    "Five ferries, A to E. Step on the planks, press the button on the post beside them. The button over there "
+                    "sends it back; each button also calls it. First stand still. Then walk, sprint, sneak and jump on the way. "
+                    "Get on late, or off again. If you fall, you are put back here.",
                 ],
             ),
             (
                 "WATCH FOR",
                 [
-                    "- Is your view smooth, or does it shake or jump? The same up and down?",
-                    "- Are you carried, or do you float, sink in or fall through?",
-                    "- Can you walk about? We expect it to be like ice on the way up, and normal on the way down.",
-                    "- The start and the end: a jolt, a drop, a flicker of the planks?",
+                    "- A, standing: do you keep your place? Jumping: do you come down where you were, or drift back there?",
+                    "- A: do you feel anything that isn't there, or can you not click something?",
+                    "- B: lean on the fence, at the front, the back and a side, while it goes. Does it shake, stop you, or let you through?",
+                    "- C: goes round a corner and down, and on the way back up. Do you fall through? Is it odd to walk on the way up?",
+                    "- D: does your view ever flash, for the blink of an eye? Anything to hear or to see overhead?",
+                    "- E: walk about. How late does it follow your keys? (Jumping does nothing, and sneaking only shakes you.)",
+                    "- The view bobs in A to D (Options, Video Settings, View Bobbing). Not in E?",
                 ],
             ),
             (
-                "WITH SOMEONE ELSE",
-                ["Ride together. Do they glide, do their feet stay on the planks? Let one walk while the other stands still."],
-            ),
-            (
-                "ON THE WAY",
-                ["You are in adventure mode while you ride: you can't fly, and the server checks your moves as in a real map."],
+                "HOW",
+                [
+                    "A, B, C: an invisible mob shoves you along. D: the same by blasts far away that nobody sees. "
+                    "E: you ride an invisible seat that follows your keys. You look as if you sat, to others.",
+                ],
             ),
         ],
     )
-    notes = {
-        "A": ["levitation,", "a floor follows"],
-        "B": ["gravity reversed,", "a roof holds you"],
-        "C": ["the floor pushes,", "in five strokes"],
-        "D": ["pistons,", "block by block"],
-    }
-    for i, letter in enumerate("ABCD"):
-        cx, ride = x0 + 13 + 9 * i, f"6{letter.lower()}"
-        filler = "air" if letter == "D" else FILLER  # (pistons have blocks round them anyway)
-        low, high = G, G + RISE
+    for letter, left, notes in (
+        ("A", 13, ["shoved along"]),
+        ("B", 22, ["shoved along,", "with a fence"]),
+        ("C", 31, ["shoved round", "a corner, down", "and up again"]),
+        ("D", 49, ["pushed by", "hidden blasts"]),
+        ("E", 58, ["you ride,", "but you can", "walk about"]),
+    ):
+        ride, x = f"9{letter.lower()}", x0 + left
+        rise = {"C": -4, "E": 4}.get(letter, 0)
+        here = (x, G, -3)
+        if letter in "CE":
+            there = plus(here, BEND_BY[0], rise, BEND_BY[1])
+            fx, fy, fz = there
+            dock, over_there = (fx + 3, fz - 2, fx + 7, fz + 4), (fx + 4, fz - 1)
+        else:
+            there = plus(here, 0, 0, -AWAY)
+            dock, over_there = (x - 1, -AWAY - 8, x + 5, -AWAY - 4), (x + 4, -AWAY - 4)
         fn(
             "setup/build",
-            f"fill {cx - 2} {low - 3} 3 {cx + 2} {low} 7 smooth_stone",
-            f"fill {cx - 2} {low + 1} 3 {cx + 2} {high + 3} 7 glass",
-            f"fill {cx - 2} {low + 1} 3 {cx - 2} {high + 4} 3 stone_bricks",
-            f"fill {cx + 2} {low + 1} 3 {cx + 2} {high + 4} 3 stone_bricks",
-            f"fill {cx - 1} {low} 4 {cx + 1} {high + 4} 6 {filler}",
-            f"fill {cx - 1} {low + 1} 7 {cx + 1} {low + 3} 7 air",
-            f"fill {cx - 2} {high} 7 {cx + 3} {high} 11 smooth_stone",
-            f"fill {cx - 1} {high + 1} 7 {cx + 1} {high + 3} 7 air",
-            f"fill {cx - 2} {high + 1} 8 {cx + 3} {high + 1} 11 oak_fence",
-            f"fill {cx - 1} {high + 1} 8 {cx + 2} {high + 1} 10 air",
+            f"fill {dock[0]} {there[1] - 1} {dock[1]} {dock[2]} {there[1] - 1} {dock[3]} stone",
+            f"fill {dock[0]} {there[1]} {dock[1]} {dock[2]} {there[1]} {dock[3]} grass_block",
+        )
+        desk(x + 4, f"9{letter}_there", [letter, *notes], f"function xp:s{ride}/button", z=1)
+        desk(over_there[0], f"9{letter}_back", [letter, *notes], f"function xp:s{ride}/button", base=there[1], z=over_there[1])
+        desk(x + 2, f"9{letter}R", ["RESET", f"ferry {letter}"], f"function xp:s{ride}/reset", reset=True)
+        {"A": shove_ferry, "B": shove_ferry, "C": shove_ferry, "D": blast_ferry, "E": seat_ferry}[letter](letter, ride, [here, there])
+    put_back(9, x0 + 10, x0 + 78, -AWAY - 12, f"{x0 + 24}.5 {G + 1} 3.5")
+    return 80
+
+
+def shove_ferry(letter, ride, places):
+    shoves(ride)
+    rise = places[1][1] - places[0][1]
+    ways, under_way = {}, {}
+    for to in (0, 1):
+        begin, end = top(places[1 - to]), top(places[to])
+        goes = bent(*BEND) if rise else straight(AWAY, (0, -1))
+        if not to:
+            goes = [(-x, -z) for x, z in goes[::-1]]
+        path, shares = shoved(goes)
+        # What is missing to the exact place, a few hundredths, is spread over the whole way.
+        n, off = len(path), (end[0] - begin[0] - path[-1][0], end[2] - begin[2] - path[-1][1])
+        assert math.hypot(*off) < 0.12, off
+        path = [(x + off[0] * (t + 1) / n, z + off[1] * (t + 1) / n) for t, (x, z) in enumerate(path)]
+        height, gravity = [0.0] * n, [0.08] * n
+        frictions, drags = [friction(s) for s in shares], [1.0] * n
+        if rise and to:  # Down: one stays on the ground, as one falls faster than it sinks.
+            sinks = eased(rise, 0.06, 12)
+            height = [0.0] * 15 + cumulative(sinks)
+            height += [float(rise)] * (n - len(height))
+        elif rise:  # Up: one hovers, and the air must take as much of the speed as the ground else does.
+            first, speeds = 15, eased(-rise + 3 * UNDER, 0.07, 12)
+            for t, g in enumerate(lifted(speeds, [drag(s) for s in shares[first:]])):
+                gravity[first + t], frictions[first + t], drags[first + t] = g, 0.0, drag(shares[first + t])
+            height = [0.0] * first + floor_behind(speeds)
+            assert len(height) < len(goes)
+            height += [height[-1]] * (n - len(height))
+        floor = [plus(begin, x, h, z) for (x, z), h in zip(path, height)]
+        # The camels are summoned in the first tick and shove from the second one on.
+        goes, floor = goes[:1] + goes, [begin, *floor]
+        frictions, drags, gravity = frictions[:1] + frictions, drags[:1] + drags, gravity[:1] + gravity
+        show, moves = [ghast_floor(ride, begin)], []
+        if letter == "B":
+            show += [fence(ride, plus(begin, dx, 0, dz), block) for dx, dz, block in FENCE]
+        for t, p in enumerate(floor):
+            before = floor[t - 1] if t else begin
+            moves.append((t, pose(ride, p, goes[t] if t < len(goes) else (0, 0), frictions[t], drags[t], gravity[t])))
+            moves.append((t, f"tp @e[tag=xp{ride}_floor] {pos(plus(p, 0, -FLOOR_UP, 0))}"))
+            moves.append((t, f"function xp:s{ride}/step"))
+            if letter == "B":
+                by = " ".join("~" + num(a - b) for a, b in zip(p, before))
+                moves.append((t, f"execute as @e[tag=xp{ride}_fence] at @s run tp @s {by}"))
+        moves.append((len(goes), f"team join xp_solid @e[tag=xp{ride}_camel]"))  # no more shoves: everybody coasts to a stop
+        note = "a mob that nobody sees shoves you along" + ("; a fence moves with you" if letter == "B" else "")
+        ways[to] = {"note": note, "show": show, "moves": moves, "length": len(floor) + 1}
+        under_way[to] = lambda t, floor=floor: floor[t]
+    ends = platform(9, letter, places, ways)
+
+    def extra(to, t):
+        """What isn't ideal: a push, a jump, getting on and off under way, someone beside the platform."""
+        if not to:
+            return
+        start, late, middle = top(places[0]), 60, lambda t: under_way[1](t - 1)
+        test(9, t + 42, "execute as @e[tag=xp_test] at @s run tp @s ~0.3 ~ ~-0.35")
+        check(9, t + 43, "A_shifted", near(plus(middle(43), 0.3, 0, -0.35), "xp_test", 0.15))
+        check(9, t + 118, "A_back_at_its_place", near(middle(118), "xp_test", 0.15))
+        test(9, t + 84, "data modify entity @e[tag=xp_test2,limit=1] Motion[1] set value 0.42d")
+        check(9, t + 90, "A_jumps", near(plus(middle(90), -0.9, 1.25, 0.8), "xp_test2", 0.4))
+        check(9, t + 98, "A_lands_not_far_off", near(plus(middle(98), -0.9, 0, 0.8), "xp_test2", 0.45))
+        # Someone stands on the bank in the way of the camels.
+        test(9, t - 20, doll(plus(start, 0, 0, 2.2), "xp_test3"))
+        check(9, t + 40, "A_bystander_stands_still", near(plus(start, 0, 0, 2.2), "xp_test3", 0.01))
+        # They step on board under way, ride along and get off again.
+        test(9, t + late, f"tp @e[tag=xp_test3] {pos(plus(middle(late), 0.9, 0, 0.9))}")
+        test(9, t + late + 20, "execute as @e[tag=xp_test3] at @s run tp @s ~ ~-1 ~")  # into the floor
+        check(9, t + late + 40, "A_latecomer_rides_along", near(plus(middle(late + 40), 0.9, 0, 0.9), "xp_test3", 0.6))
+        test(9, t + late + 41, f"tp @e[tag=xp_test3] {pos(plus(start, 0, 0, 2.2))}")
+        check(9, t + late + 60, "A_who_gets_off_is_free", f"positioned {pos(plus(start, 0, 0, 2.2))} if entity @e[tag=xp_test3,team=,tag=!xp{ride}_rider,distance=..0.5]")
+        test(9, t + late + 61, "kill @e[tag=xp_test3]")
+
+    test_ride(9, letter, ends, places, ("there", "back"), under_way, 0.2, extra if letter == "A" else None)
+
+
+FENCE = [(side * 2, along, "oak_fence[north=true,south=true]") for side in (-1, 1) for along in (-1, 0, 1)]
+FENCE += [(along, side * 2, "oak_fence[east=true,west=true]") for side in (-1, 1) for along in (-1, 0, 1)]
+
+
+def fence(ride, where, block):
+    """Summon a piece of a fence: an invisible shulker, half a block up, so that nobody jumps over it."""
+    return carry(ride, "fence", plus(where, 0, 0.5, 0), [mob("shulker", [f"xp{ride}_solid"], 1), riding(ride, block, (-0.5, -0.5, -0.5))])
+
+
+# Passengers who are pushed by blasts. An explosion pushes everyone in its range away from its middle,
+# towards their eyes, and players' games add that to their speed. The push is 1 at the middle and 0 at
+# twice the power, by how far the feet are, less `explosion_knockback_resistance`. A minecart with TNT
+# has any power we like, goes off at once when a burning arrow hurts it (a command can say so), is
+# silent if the cart is, and doesn't hurt the cart's own team. To keep its smoke from sight, the
+# passenger is sent 1000 blocks up, pushed there and sent back, all in one tick: all that their game
+# sees in the end is the push.
+CART = 0.3  # from the cart to the eyes, which is level with them
+POWER = 64
+BLAST = 1 - math.hypot(1.62, CART) / (2 * POWER)  # its push without any resistance
+
+
+def blast_functions():
+    fn("setup/teams", "team add xp_mates", "team modify xp_mates friendlyFire false", "team modify xp_mates collisionRule never")
+    fn(
+        "ride/blast",  # pushes by #px, #pz hundred-thousandths of a block per tick
+        "execute at @s run tp @s ~ ~1000 ~",
+        *(f"execute unless score #p{v} xp matches -20..20 at @s run function xp:ride/blast_{v}" for v in "xz"),
+        "execute at @s run tp @s ~ ~-1000 ~",
+    )
+    for v, offset in (("x", "~{} ~ ~"), ("z", "~ ~ ~{}")):
+        fn(
+            f"ride/blast_{v}",
+            f"scoreboard players operation #p xp = #p{v} xp",
+            "execute if score #p xp matches ..-1 run scoreboard players operation #p xp *= #c-1 xp",
+            # The resistance is 1 - push / BLAST.
+            f"scoreboard players operation #p xp *= #c{round(-1000 / BLAST)} xp",
+            "execute store result storage xp:ride p double 0.00000001 run scoreboard players add #p xp 100000000",
+            "function xp:ride/resist with storage xp:ride",
+            *(
+                f"execute if score #p{v} xp matches {sign} anchored eyes positioned ^ ^ ^ positioned {offset.format(num(by))} "
+                f'run summon tnt_minecart ~ ~ ~ {{Tags:["xp_cart"],Silent:1b,NoGravity:1b,explosion_power:{POWER}f,explosion_speed_factor:0f,'
+                'Passengers:[{id:"minecraft:arrow",Tags:["xp_fuse"],Fire:100s,Silent:1b}]}'
+                for sign, by in (("1..", -CART), ("..-1", CART))
+            ),
+            "team join xp_mates @e[type=tnt_minecart,tag=xp_cart]",
+            "damage @e[type=tnt_minecart,tag=xp_cart,limit=1] 1 arrow by @e[type=arrow,tag=xp_fuse,limit=1]",
+            "kill @e[type=arrow,tag=xp_fuse]",
+        )
+    fn("ride/resist", "$attribute @s explosion_knockback_resistance base set $(p)")
+    on_ground = 'predicate {type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:flags":{is_on_ground:true}}}'
+    fn(
+        "ride/push",  # keeps a passenger going with the platform, and pushes them back to their place
+        "function xp:ride/error",
+        f"execute store success score #ground xp if {on_ground}",
+        # (mannequins never seem to be: a teleport stops their fall, and only a fall that is stopped counts)
+        "execute unless entity @s[type=player] run scoreboard players set #ground xp 1",
+        f"scoreboard players set #p xp {round(SHOVE * 100000)}",
+        f"execute if score #ground xp matches 0 run scoreboard players set #p xp {round(CRUISE * 0.09 * 100000)}",
+        "execute if score #ground xp matches 0 run scoreboard players set #ahead xp 0",
+        "execute if score #ground xp matches 0 run scoreboard players set #ex xp 0",
+        # 1.4 for each thousandth of a block: they come back by 3% of the way per tick.
+        *clamp("#ex xp", 700),
+        "scoreboard players operation #ahead xp *= #c14 xp",
+        "scoreboard players operation #ahead xp /= #c10 xp",
+        "scoreboard players operation #p xp -= #ahead xp",
+        "scoreboard players operation #pz xp = #p xp",
+        "scoreboard players operation #pz xp *= #az xp",
+        "scoreboard players operation #pz xp /= #c1000 xp",
+        # (across: this is only right for ways along z)
+        "scoreboard players operation #px xp = #ex xp",
+        "scoreboard players operation #px xp *= #c-14 xp",
+        "scoreboard players operation #px xp /= #c10 xp",
+        "execute unless score #az xp matches 0 run function xp:ride/blast",
+    )
+
+
+def blast_ferry(letter, ride, places):
+    boarding(ride, FLOOR_UP, "function xp:ride/push", begin=["team join xp_mates @s"])
+    ways, under_way = {}, {}
+    for to in (0, 1):
+        begin, end = top(places[1 - to]), top(places[to])
+        pushes = [SHOVE] * round(AWAY / CRUISE) + [0] * COAST
+        d = v = 0
+        gone = []
+        for p in pushes:
+            v += p
+            d += v
+            v *= KEPT
+            gone.append(d)
+        floor = [plus(begin, 0, 0, (end[2] - begin[2]) * d / gone[-1]) for d in gone]
+        moves = []
+        for t, p in enumerate(floor):
+            along = (0, (-1 if to else 1) if pushes[t] else 0)
+            moves += [(t, pose(ride, p, along)), (t, f"tp @e[tag=xp{ride}_floor] {pos(plus(p, 0, -FLOOR_UP, 0))}"), (t, f"function xp:s{ride}/step")]
+        ways[to] = {"note": "blasts far away push you along", "show": [ghast_floor(ride, begin)], "moves": moves, "length": len(floor) + 1}
+        under_way[to] = lambda t, floor=floor: floor[t]
+    ends = platform(9, letter, places, ways)
+
+    def extra(to, t):
+        if to:
+            test(9, t + 42, "execute as @e[tag=xp_test] at @s run tp @s ~0.3 ~ ~-0.35")
+            check(9, t + 118, f"{letter}_back_at_its_place", near(under_way[1](117), "xp_test", 0.15))
+        check_count(9, t + 150, f"{letter}_{to}_nobody_hurt", "@e[tag=xp_dolls,nbt={Health:20f}]", 2)
+
+    test_ride(9, letter, ends, places, ("there", "back"), under_way, 0.2, extra)
+
+
+# Passengers who ride, and walk. Each sits on a display of their own, which nobody sees. The server moves
+# it with the platform, reads which keys the passenger holds, and also moves it about on the platform as
+# they would walk. So the platform may go any way it likes, and nobody can get off it on the way.
+WALK, SPRINT = 216, 280  # thousandths of a block per tick, as on the ground
+SEAT = 0.6  # from the feet of someone who rides to what they ride
+COMPASS = (8.0, 0.0, 8.0)
+
+
+def seat_functions():
+    fn("setup/teams", f'summon marker {pos(COMPASS)} {{Tags:["xp_compass"]}}')
+    fn(
+        "ride/seat",  # as a seat, in every tick
+        "scoreboard players set #wx xp 0",
+        "scoreboard players set #wz xp 0",
+        "execute on passengers if entity @s[type=player] run function xp:ride/legs",
+        # They get going and stop as on the ground: half of the way to the new speed in each tick.
+        *(
+            line
+            for v in "xz"
+            for line in (
+                f"scoreboard players operation @s xp_v{v} += #w{v} xp",
+                f"scoreboard players operation @s xp_v{v} /= #c2 xp",
+                f"execute if score @s xp_v{v} matches -2..2 run scoreboard players set @s xp_v{v} 0",  # (it rounds down)
+                f"scoreboard players operation @s xp_o{v} += @s xp_v{v}",
+                *clamp(f"@s xp_o{v}", 1200),
+                f"scoreboard players operation #w{v} xp = #{v} xp",
+                f"scoreboard players operation #w{v} xp += @s xp_o{v}",
+            )
+        ),
+        "scoreboard players operation #wy xp = #y xp",
+        f"scoreboard players add #wy xp {round(SEAT * 1000)}",
+        *(f"execute store result entity @s Pos[{i}] double 0.001 run scoreboard players get #w{v} xp" for i, v in enumerate("xyz")),
+    )
+    keys = {"f": ("forward", "backward"), "s": ("left", "right")}
+    fn(
+        "ride/legs",  # as the passenger: #wx, #wz is how fast they want to go
+        *(f"execute store success score #{k}{i} xp if {pressed(key)}" for k, pair in keys.items() for i, key in enumerate(pair)),
+        *(f"scoreboard players operation #{k}0 xp -= #{k}1 xp" for k in keys),
+        "execute if score #f0 xp matches 0 if score #s0 xp matches 0 run return 0",
+        f"scoreboard players set #speed xp {WALK}",
+        f"execute if score #f0 xp matches 1 if {pressed('sprint')} run scoreboard players set #speed xp {SPRINT}",
+        f"execute rotated as @s rotated ~ 0 positioned {pos(COMPASS)} run function xp:ride/aim",
+        *(
+            line
+            for i, v in ((0, "x"), (2, "z"))
+            for line in (
+                f"execute store result score #w{v} xp run data get entity @e[type=marker,tag=xp_compass,limit=1] Pos[{i}] 1000",
+                f"scoreboard players remove #w{v} xp {round(COMPASS[i] * 1000)}",
+                f"scoreboard players operation #w{v} xp *= #speed xp",
+                f"scoreboard players operation #w{v} xp /= #c1000 xp",
+            )
+        ),
+    )
+    for f in (-1, 0, 1):
+        for s in (-1, 0, 1):
+            if f or s:
+                n = math.hypot(f, s)
+                fn("ride/aim", f"execute if score #f0 xp matches {f} if score #s0 xp matches {s} run tp @e[type=marker,tag=xp_compass] ^{num(s / n)} ^ ^{num(f / n)}")
+    fn("ride/get_up", "ride @s dismount", "tp @s ~ ~0.01 ~")  # at where their feet were
+
+
+def seat_ferry(letter, ride, places):
+    # (someone who sneaks gets off: they get a new seat where they are, in the same tick)
+    boarding(
+        ride,
+        3,
+        "scoreboard players set #on xp 0",
+        f"execute on vehicle if entity @s[tag=xp{ride}_seat] run scoreboard players set #on xp 1",
+        f"execute if score #on xp matches 0 run function xp:s{ride}/sit",
+    )
+    fn(
+        f"s{ride}/sit",
+        *(f"scoreboard players operation #s{v} xp = @s xp_o{v}" for v in "xz"),
+        f'execute at @s run summon block_display ~ ~{SEAT} ~ {{Tags:["xp{ride}","xp{ride}_seat","xp_new"],teleport_duration:1}}',
+        *(f"scoreboard players operation @e[tag=xp_new] xp_o{v} = #s{v} xp" for v in "xz"),
+        *(f"scoreboard players set @e[tag=xp_new] xp_v{v} 0" for v in "xz"),
+        "ride @s mount @e[tag=xp_new,limit=1]",
+        "tag @e[tag=xp_new] remove xp_new",
+    )
+    fn(
+        f"s{ride}/step",
+        f"tag @e[tag=xp{ride}_seat] add xp_empty",
+        f"execute as @e[tag=xp{ride}_seat] on passengers on vehicle run tag @s remove xp_empty",
+        "kill @e[tag=xp_empty]",
+        f"execute as @e[tag=xp{ride}_seat] run function xp:ride/seat",
+    )
+    fn(f"s{ride}/off", "execute at @s run function xp:ride/get_up")
+    # The same bend as C's, at an even speed, with a gentle start and stop. It also climbs, gently.
+    near_end, far_end = top(places[0]), top(places[1])
+    line = [(0, 0)]
+    for x, z in bent(*BEND):
+        line.append((line[-1][0] + x, line[-1][1] + z))
+    total = len(line) - 1
+    floor, gone = [near_end], 0
+    for v in eased(total, 1, 20):
+        gone += v
+        i = min(int(gone), total - 1)
+        x, z = (a + (b - a) * (gone - i) for a, b in zip(line[i], line[i + 1]))
+        part = gone / total
+        offsets = (x / line[-1][0] * (far_end[0] - near_end[0]), (far_end[1] - near_end[1]) * part * part * (3 - 2 * part), z / line[-1][1] * (far_end[2] - near_end[2]))
+        floor.append(plus(near_end, *offsets))
+    floor[-1] = far_end
+    ways, under_way = {}, {}
+    for to in (0, 1):
+        path = floor if to else floor[::-1]
+        show = [carry(ride, "floor", plus(path[0], 0, -3, 0), floor_picture(ride, 3))]
+        moves = []
+        # They take their seats a tick before the blocks go, as there is no other floor here.
+        for t, p in enumerate([path[0]] * 5 + path, -5):
+            moves += [(t, pose(ride, p)), (t, f"tp @e[tag=xp{ride}_floor] {pos(plus(p, 0, -3, 0))}"), (t, f"function xp:s{ride}/step")]
+        ways[to] = {"note": "you ride, but you can walk about", "show": show, "moves": moves, "length": len(path) + 1}
+        under_way[to] = lambda t, path=path: path[t]
+    ends = platform(9, letter, places, ways)
+    test_ride(9, letter, ends, places, ("there", "back"), under_way, 0.05)
+
+
+# ---- Station 10: going up ----------------------------------------------------------------------------------------
+
+RISE = 12
+
+
+def station10(x0):
+    board(
+        x0,
+        "10. Going up",
+        [
+            (
+                "DO",
+                [
+                    "Three lifts, A to C. Step on the planks, press the button on the post. After 1.5 seconds it goes up 12 blocks. "
+                    "The button upstairs sends it down. First stand still and look around, next time walk about, then jump.",
+                ],
+            ),
+            (
+                "WATCH FOR",
+                [
+                    "- A, B: you can see the ghast. Is your view smooth, or does it jump 20 times a second? Do you and the ghast shake against each other?",
+                    "- A against B: is there any difference? We expect none.",
+                    "- C: does it feel like a lift, or do you float? The start, the end?",
+                    "- C, walking on the way up: slow, but not as on ice?",
+                    "- Do you ever fall through?",
+                ],
+            ),
+            (
+                "HOW",
+                [
+                    "A: in each tick, first you and then the ghast are teleported up by the same 0.1 blocks. B: first the ghast, then you. "
+                    "C: your gravity is turned round just so far that you rise at a chosen speed, and the floor follows right behind.",
+                ],
+            ),
+        ],
+    )
+    for i, (letter, notes) in enumerate((("A", ["teleported:", "you, the ghast"]), ("B", ["teleported:", "the ghast, you"]), ("C", ["gravity turned", "round, gently"]))):
+        ride, x = f"10{letter.lower()}", x0 + 12 + 11 * i
+        low, high = G, G + RISE
+        seen = letter != "C"  # room for a whole ghast, which is 4 blocks wide, and nothing that hides it
+        fn(
+            "setup/build",
+            f"fill {x - 1} {low - 6} 3 {x + 3} {low} 7 smooth_stone",
+            f"fill {x - 1 + (not seen)} {low - 5} {3 + (not seen)} {x + 3 - (not seen)} {low} {7 - (not seen)} {FILLER}",
+            f"fill {x - 1} {low + 1} 3 {x + 3} {high + 3} 7 {FILLER if seen else 'glass'}",
+            f"fill {x} {low + 1} 4 {x + 2} {high + 3} 6 {FILLER}",
+            f"fill {x} {low + 1} 7 {x + 2} {low + 3} 7 {FILLER}",
+            # Upstairs, a landing south of the shaft. At both ends, a step from it to the planks.
+            f"fill {x - 1} {high} 8 {x + 4} {high} 11 smooth_stone",
+            f"fill {x - 1} {high + 1} 8 {x + 4} {high + 1} 11 oak_fence",
+            f"fill {x} {high + 1} 7 {x + 3} {high + 3} 10 air",
+            *(f"fill {a} {low + 1} 11 {a} {high - 1} 11 stone_bricks" for a in (x - 1, x + 4)),
+            *(f"fill {x} {y} 7 {x + 2} {y} 7 smooth_stone" for y in (low, high)),
         )
         for where, base in (("up", low), ("down", high)):
-            desk(cx + 2, f"6{letter}_{where}", [letter, *notes[letter]], f"function xp:s{ride}/button", base=base, z=9)
-        desk(cx, f"6{letter}R", ["RESET", f"lift {letter}"], f"function xp:s{ride}/reset", reset=True)
-        places = [(cx - 1, y, 4, cx + 1, y, 6) for y in (low, high)]
-        kind = "happy_ghast" if letter == "A" else "shulker"
-        up = CUBE + SOLIDS[kind][0] * SOLIDS[kind][1]  # from the carrier to the floor's top
-
-        def top(h, cx=cx):
-            """The middle of the floor's upper side when it is h over the lower floor."""
-            return (cx + 0.5, G + 1 + h, 5.5)
-
-        def follow(heights, ride=ride, up=up, top=top):
-            return [(t, f"tp @e[tag=xp{ride}_floor] {pos(top(h - up))}") for t, h in enumerate(heights)]
-
-        def show(h, ride=ride, up=up, top=top, kind=kind):
-            return carry(ride, "floor", top(h - up), [solid(kind, [f"xp{ride}_solid"]), *floor_picture(ride, up - 1 + UNDER)])
-
-        def finish(heights):
-            """From a little under to a little over, so that nobody's feet get into the floor."""
-            return [h - UNDER + 2 * UNDER * (t + 1) / len(heights) for t, h in enumerate(heights)]
-
-        gravity = "attribute @s minecraft:gravity modifier add xp:ride {} add_value".format
-        sink = finish([RISE - p for p in eased(RISE, 0.1, 15)])
-        down = {
-            "note": "going down: the floor sinks and you stay on it",
-            "show": [show(RISE - UNDER)],
-            # In its first tick a fall is 0.98 times the gravity: that must be more than the floor sinks.
-            "begin": [gravity("0.04")],
-            "moves": follow(sink),
-            "length": len(sink) + 1,
-        }
-        under_way = {0: lambda t, s=sink, top=top: (top(s[t]), 0.25, top(s[t]))}
-        if letter == "A":
-            rise = [-UNDER] * 2 + [min(p, RISE) - UNDER for p in levitated(RISE, 2)] + [RISE]
-            way = {
-                "note": "going up: levitation lifts you, the floor keeps 2 ticks behind",
-                "show": [show(-UNDER)],
-                "begin": ["effect give @s levitation infinite 1 true"],
-                "moves": follow(rise),
-                "length": len(rise),
-            }
-            under_way[1] = lambda t, r=rise, top=top: (top(r[t] + 0.2), 0.15, top(r[t]))
-        elif letter == "B":
-            rise = [-UNDER] * 4 + finish(eased(RISE, 0.1, 15))
-            gap = 2.0  # between floor and ceiling; a player is 1.8 tall
-            way = {
-                "note": "going up: gravity is reversed, and the ceiling holds you",
-                "show": [
-                    show(-UNDER),
-                    carry(ride, "roof", top(gap - UNDER), [solid(kind, [f"xp{ride}_solid"]), *floor_picture(ride, 0.02, "spruce_slab")]),
-                ],
-                "begin": [gravity("-0.23")],
-                "moves": follow(rise) + [(t, f"tp @e[tag=xp{ride}_roof] {pos(top(h + gap))}") for t, h in enumerate(rise)],
-                "length": len(rise) + 1,
-            }
-            under_way[1] = lambda t, r=rise, top=top: (top(r[t] + 0.2), 0.2, top(r[t]))
-        elif letter == "C":
-            # Each shulker opens right under the feet of the passengers, where the one before has
-            # brought them. It starts before that one is done, so that the pause is shorter.
-            starts = [0, 8, 25, 41, 56]
-            tops = [-UNDER]
-            for a, b in zip(starts, starts[1:]):
-                tops.append(tops[-1] + lid(b - a) - 0.01)
-            # The game looks for solid mobs no more than 4 blocks under the feet, by where their own
-            # feet are, but always in whole sections of 16 blocks. An open shulker is 6 high here.
-            for h in tops:
-                bottom = G + 1 + h - CUBE
-                assert (bottom + 6 - 0.08 - 4) // 16 == bottom // 16, f"the shulker at {bottom} would be missed"
-            rise = [max(h + lid(t + 1 - s) for s, h in zip(starts, tops) if t >= s) for t in range(starts[-1] + 20)]
-            assert RISE < rise[-1] < RISE + 0.1, rise[-1]
-            moves = [(t, f"tp @e[tag=xp{ride}_floor] {pos(top(h - UNDER))}") for t, h in enumerate(rise)]
-            for k, (s, h) in enumerate(zip(starts, tops)):
-                moves.append((s, f"tp @e[tag=xp{ride}_jack{k}] {pos(top(h - up))}"))
-                moves.append((s, f"data merge entity @e[tag=xp{ride}_opens{k},limit=1] {{Peek:100b}}"))
-            jacks = [carry(ride, f"jack{k}", top(-UNDER - up), [solid(kind, [f"xp{ride}_solid", f"xp{ride}_opens{k}"])]) for k in range(5)]
-            way = {
-                "note": "going up: the lids of five shulkers push you, one after the other",
-                "show": [carry(ride, "floor", top(-2 * UNDER), floor_picture(ride, -1 + UNDER)), *jacks],
-                "begin": [],
-                "moves": moves,
-                "length": len(rise) + 2,
-            }
-            under_way[1] = lambda t, r=rise, top=top: (top(r[t]), 0.3, None)
-        else:
-            every, done = 8, 8 * RISE  # ticks per block; a piston takes 2 of them
-            layers = f"fill {cx - 1} {{}} 4 {cx + 1} {{}} 6 {{}} strict".format
-            rising, lowering = [], []
-            for s in range(RISE):
-                y, t = G + s, every * s  # the planks are at y; pistons go under them, power under those
-                rising += [(t, layers(y - 1, y - 1, "piston[facing=up]")), (t, layers(y - 2, y - 2, "redstone_block").removesuffix(" strict"))]
-                if s:
-                    rising.append((t, layers(y - 3, y - 3, "air" if y - 3 >= G else "smooth_stone")))
-                y = G + RISE - s
-                lowering += [(t, layers(y - 1, y - 1, PLATFORM)), (t, layers(y, y, "air"))]
-            tidy = [layers(G, G + RISE - 1, "air"), layers(G - 2, G - 1, "smooth_stone")]
-            rising += [(done, c) for c in tidy]
-            common = {"begin": [], "length": done + 1, "blocks_move": True}
-            way = {"note": "going up: pistons, a block every 8 ticks", "moves": rising, **common}
-            down = {"note": "going down: the planks go down block by block", "moves": lowering, **common}
-            under_way = None
-        ends = platform(6, letter, places, filler, {0: down, 1: way})
-        if letter == "D":
-            fn(f"s{ride}/reset", layers(G + 1, G + RISE, "air"), tidy[1])
-        test_platform(6, letter, ends, places, filler, ("up", "down"), under_way)
-    return 13 + 9 * 4
+            desk(x + 3, f"10{letter}_{where}", [letter, *notes], f"function xp:s{ride}/button", base=base, z=9)
+        desk(x + 1, f"10{letter}R", ["RESET", f"lift {letter}"], f"function xp:s{ride}/reset", reset=True)
+        (teleport_lift if seen else gravity_lift)(letter, ride, [(x, low, 4), (x, high, 4)])
+    return 12 + 11 * 3
 
 
-ABYSS = G - 8  # whoever falls this far beside the platforms of stations 7 and 8 is put back
+def teleport_lift(letter, ride, places):
+    up = 4.5
+    boarding(ride, up)
+    ways, under_way = {}, {}
+    for to in (0, 1):
+        begin, end = top(places[1 - to]), top(places[to])
+        # From a little under the blocks it replaces to a little over those that replace it.
+        speeds = eased(end[1] - begin[1] + 2 * UNDER, 0.1, 15)
+        heights = [h - UNDER for h in cumulative(speeds)]
+        moves = []
+        for t, (v, h) in enumerate(zip(speeds, heights)):
+            # A hair more than the ghast, or rounding puts their feet a hair inside it, and they fall through.
+            people = f"execute as @e[tag=xp{ride}_rider] at @s run tp @s ~ ~{num(v + 0.0002)} ~"
+            ghast = f"tp @e[tag=xp{ride}_floor] {pos(plus(begin, 0, h - up, 0))}"
+            order = (people, ghast) if letter == "A" else (ghast, people)
+            moves += [(t, c) for c in (pose(ride, plus(begin, 0, h - v, 0)), f"function xp:s{ride}/step", *order)]
+        note = "teleported by 0.1 blocks a tick: " + ("you, then the ghast" if letter == "A" else "the ghast, then you")
+        show = [ghast_floor(ride, plus(begin, 0, -UNDER, 0), 1, seen=True, smooth=0)]
+        ways[to] = {"note": note, "show": show, "moves": moves, "length": len(speeds) + 1}
+        under_way[to] = lambda t, heights=heights, begin=begin: plus(begin, 0, heights[t], 0)
+    ends = platform(10, letter, places, ways)
+    test_ride(10, letter, ends, places, ("up", "down"), under_way, 0.15)
+
+
+def gravity_lift(letter, ride, places):
+    boarding(ride, FLOOR_UP, "scoreboard players operation #own xp = #f xp", "function xp:ride/set_attributes")
+    thick = 2.0  # twice the air drag: one walks at half the speed, but also stops in half the time
+    speeds = eased(RISE + 3 * UNDER, 0.15, 20)
+    gravities = lifted(speeds, [thick] * (len(speeds) + 1))
+    up = [(h, *((gravities[t], thick) if t < len(gravities) else (0.08, 1.0))) for t, h in enumerate(floor_behind(speeds))]
+    # (a fall starts with 0.98 times the gravity: that must be more than the floor sinks)
+    down = [(h, 0.12, 1.0) for h in cumulative(eased(-RISE, 0.1, 15))]
+    ways, under_way = {}, {}
+    for to, ticks in ((1, up), (0, down)):
+        begin = top(places[1 - to])
+        moves = []
+        for t, (h, g, d) in enumerate(ticks):
+            p = plus(begin, 0, h, 0)
+            moves += [
+                (t, pose(ride, p, drag=d, gravity=g, friction=1.0 if d == 1 else 0.0)),
+                (t, f"tp @e[tag=xp{ride}_floor] {pos(plus(p, 0, -FLOOR_UP, 0))}"),
+                (t, f"function xp:s{ride}/step"),
+            ]
+        note = "your gravity is turned round, the floor follows" if to else "the floor sinks, and you stay on it"
+        ways[to] = {"note": note, "show": [ghast_floor(ride, begin)], "moves": moves, "length": len(ticks) + 1}
+        under_way[to] = lambda t, ticks=ticks, begin=begin: plus(begin, 0, ticks[t][0], 0)
+    ends = platform(10, letter, places, ways)
+    test_ride(10, letter, ends, places, ("up", "down"), under_way, 0.4)
 
 
 def put_back(station, x1, x2, z1, home):
@@ -1300,284 +1857,6 @@ def put_back(station, x1, x2, z1, home):
         f"execute as @a[x={x1},y={LAND + 1},z={z1},dx={x2 - x1},dy={ABYSS - LAND - 2},dz={-2 - z1}] run function xp:s{station}/put_back",
     )
     fn(f"s{station}/put_back", "effect give @s slow_falling 1 0 true", f"tp @s {home} 180 0")
-
-
-def station7(x0):
-    board(
-        x0,
-        "7. Ferries",
-        [
-            (
-                "DO",
-                [
-                    "Two ferries, A and B, 16 blocks in 7 seconds. Step on the planks and press the button on the post beside them. "
-                    "The button over there sends it back, and each button also calls it. If you fall off, you are put back here.",
-                ],
-            ),
-            (
-                "WATCH FOR",
-                [
-                    "- A, standing still: do you keep your place on the planks? After each ride the chat says by how much you were off.",
-                    "- A, walking about: does it feel as on the ground?",
-                    "- A, jumping: do you land where you started? We expect you a bit too far ahead.",
-                    "- B: you sit. Is it smoother than A? Can you look all round? Sneaking makes you get up, and the ferry leaves without you.",
-                    "- Does your view shake? Does anything crackle, smoke or blink? (In A there are explosions nobody should see or hear.)",
-                ],
-            ),
-            ("WITH SOMEONE ELSE", ["Ride A together, once close together and once apart: does one push the other away?"]),
-            ("HOW", ["A: an invisible happy ghast is the floor, and you are pushed along a little every tick. B: invisible seats."]),
-        ],
-    )
-    away, ticks = 16, round(16 / GLIDE)
-    up = CUBE + SOLIDS["happy_ghast"][0] * SOLIDS["happy_ghast"][1]
-    for letter, cx in (("A", x0 + 14), ("B", x0 + 23)):
-        ride = f"7{letter.lower()}"
-        fn(
-            "setup/build",
-            f"fill {cx - 2} {G - 1} {-away - 8} {cx + 4} {G - 1} {-away - 4} stone",
-            f"fill {cx - 2} {G} {-away - 8} {cx + 4} {G} {-away - 4} grass_block",
-        )
-        notes = {"A": ["you stand, and", "are pushed along"], "B": ["you sit"]}[letter]
-        desk(cx + 3, f"7{letter}_there", [letter, *notes], f"function xp:s{ride}/button", z=1)
-        desk(cx + 3, f"7{letter}_back", [letter, *notes], f"function xp:s{ride}/button", z=-away - 4)
-        desk(cx + 1, f"7{letter}R", ["RESET", f"ferry {letter}"], f"function xp:s{ride}/reset", reset=True)
-        places = [(cx - 1, G, z - 3, cx + 1, G, z - 1) for z in (0, -away)]
-
-        def top(d, h=0.0, cx=cx):
-            """The middle of the floor's upper side when it is d blocks away."""
-            return (cx + 0.5, G + 1 + h, -1.5 - d)
-
-        glide = pushed(ticks) if letter == "A" else eased(away, GLIDE, 15)
-        ways, under_way = {}, {}
-        for to in (0, 1):
-            path = [p if to else away - p for p in glide]
-            stools = [((x, 1, z), "spruce_stairs[facing=south]") for x in (0, 2) for z in (0, 2)] if letter == "B" else []
-            picture = floor_picture(ride, up - 1, extra=stools)
-            # The solid top is exactly level with the blocks at both ends: a floor that rises under
-            # someone's feet, however little, lets them through.
-            show = [carry(ride, "floor", top(away * (1 - to), -up), [solid("happy_ghast", [f"xp{ride}_solid"]), *picture])]
-            moves = [(t, f"tp @e[tag=xp{ride}_floor] {pos(top(d, -up))}") for t, d in enumerate(path)]
-            if letter == "A":
-                begin = [
-                    pusher("@s", ("south", "north")[to]),
-                    "execute store result score @s xp_place run data get entity @s Pos[2] 100",
-                ]
-                moves.append((ticks, f"execute as @e[tag=xp{ride}_rider] run item replace entity @s armor.body with air"))
-            else:
-                for i, (x, z) in enumerate(((-1, -1), (1, -1), (-1, 1), (1, 1))):
-                    seat = [pos((a + x, y, b + z)) for a, y, b in (top(d, 0.5) for d in [away * (1 - to), *path])]
-                    show.append(f'summon block_display {seat[0]} {{Tags:["xp{ride}","xp{ride}_seat","xp{ride}_seat{i}"],teleport_duration:1}}')
-                    moves += [(t, f"tp @e[tag=xp{ride}_seat{i}] {p}") for t, p in enumerate(seat[1:])]
-                begin = [
-                    f"tag @e[tag=xp{ride}_seat] add xp_free",
-                    f"execute as @e[tag=xp{ride}_seat] on passengers on vehicle run tag @s remove xp_free",
-                    "ride @s mount @e[tag=xp_free,limit=1,sort=nearest]",
-                    "tag @e[tag=xp_free] remove xp_free",
-                ]
-            note = "you stand and are pushed along" if letter == "A" else "you sit"
-            ways[to] = {"note": note, "show": show, "begin": begin, "moves": moves, "length": len(path) + 1}
-            under_way[to] = lambda t, path=path, top=top: (top(path[t]), 0.25, top(path[t]))
-        ends = platform(7, letter, places, FILLER, ways)
-        if letter == "A":
-            for to in (0, 1):
-                fn(
-                    f"s7a/to_{to}_landed",
-                    "execute store result score @s xp run data get entity @s Pos[2] 100",
-                    "scoreboard players operation @s xp -= @s xp_place",
-                    f"scoreboard players {'add' if to else 'remove'} @s xp {100 * away}",
-                    *([] if to else ["scoreboard players operation @s xp *= #minus xp"]),
-                    'tellraw @a ["7A: ",{selector:"@s"}," ended ",{score:{name:"@s",objective:"xp"},color:"gold"},'
-                    '" hundredths of a block behind the place on the planks where the ride began (minus: ahead)."]',
-                )
-        else:
-            for part, to in ((0, 1), (1, 0)):  # test_platform presses after 20 ticks, and again `end + 40` later
-                t = now(7) + 20 + PUSHED + part * (ends[1] + 40) + MOVE + 60
-                check(7, t, f"B_passenger_sits_{part + 1}", "as @e[tag=xp_test] on vehicle if entity @s[tag=xp7b_seat]")
-        test_platform(7, letter, ends, places, FILLER, ("there", "back"), under_way if letter == "A" else None, 0.3 if letter == "A" else 1.5)
-    put_back(7, x0 + 10, x0 + 29, -away - 9, f"{x0 + 18}.5 {G + 1} 3.5")
-    return 31
-
-
-def station8(x0):
-    board(
-        x0,
-        "8. Happy ghasts that go sideways",
-        [
-            (
-                "DO",
-                [
-                    "Press a button: a happy ghast shows up at the edge, its back level with the ground. Step on it. "
-                    "After 4 seconds it goes 12 blocks away in 5 seconds, waits 2 seconds and comes back. If you fall, you are put back here.",
-                ],
-            ),
-            (
-                "WATCH FOR",
-                [
-                    "- Standing still: does it take you along, or slide away under you? We expect: A and B slide away, E and F take you along.",
-                    "- Walking on it, along and across: as on the ground?",
-                    "- Jumping: do you come down on the same spot of its back?",
-                    "- Does it glide or jerk? Is your own view smooth?",
-                    "- B and F: can you even stay on something as small as a block?",
-                ],
-            ),
-            (
-                "VARIANTS",
-                [
-                    "A, B: the server teleports it a bit every tick.",
-                    "C: it is given a speed (Motion) every tick. We expect it to stop as soon as you are on it.",
-                    "D: it flies as it likes. You get a snowball: hold it, and it comes. Then stand on it: we expect it to keep still. RESET takes it away.",
-                    "E, F: teleported, but riding on an invisible carrier, and whoever stands on it is pushed along a little every tick.",
-                ],
-            ),
-            ("WITH SOMEONE ELSE", ["Stand on E together, and one walks. Then one stands on it and the other in its way."]),
-        ],
-    )
-    edge = x0 + 18
-    away, wait, rest, ticks = 12, 80, 40, round(12 / GLIDE)
-    variants = [
-        ("A", "full size", "teleported", 1), ("B", "block size", "teleported", 0.25), ("C", "full size", "Motion", 1),
-        ("D", "full size", "flies by itself", 1), ("E", "full size", "carries you", 1), ("F", "block size", "carries you", 0.25),
-    ]
-    for i, (letter, size, how, scale) in enumerate(variants):
-        wide = 4 * scale
-        x, z = (edge, -2.0) if scale == 1 else (edge + 0.5, -0.5)  # it touches the terrace
-        back_y = G + 1 - UNDER
-        y = back_y - wide
-        carried = how == "carries you"
-        # On a carrier, it sits higher than that by half a block (at scale 1).
-        tag, seat = ("xp8_carrier", 0.5 * scale) if carried else ("xp8_ghast", 0)
-        go = f"s8/{letter.lower()}_go"
-        if carried:
-            fn(go, carry("8", "carrier", (x, y - seat, z), [solid("happy_ghast", ["xp8_ghast"], scale, seen=True)]))
-        else:
-            mind = {"Motion": "weak", "flies by itself": True}.get(how, False)
-            start_z = z - 6 if how == "flies by itself" else z
-            fn(go, f"summon happy_ghast {pos((x, y, start_z))} {solid('happy_ghast', ['xp8_ghast'], scale, mind, seen=True)}")
-        if how == "flies by itself":
-            fn(go, "give @p snowball")
-        start(8, letter, f"{size}, {how}", f"function xp:{go}", f"scoreboard players set #8how xp {i}")
-        tick = f"s8/tick_{letter.lower()}"
-        path = pushed(ticks) if carried else [GLIDE * (t + 1) for t in range(ticks)]
-        back = wait + len(path) + rest
-        end = back + len(path) + 20
-        if how != "flies by itself":
-            fn("s8/tick", f"execute if score #8how xp matches {i} run function xp:{tick}")
-        if carried:
-            # Whoever is on its back this tick gets the push: a box on it, as wide as it is.
-            corner, box = f"~-{num(wide / 2)} ~{num(wide)} ~-{num(wide / 2)}", f"dx={num(wide - 1)},dy=1,dz={num(wide - 1)}"
-            fn(tick, "item replace entity @e[tag=xp8_on] armor.body with air", "tag @e[tag=xp8_on] remove xp8_on")
-            for a, way in ((wait, "north"), (back, "south")):
-                span = f"{a}..{a + ticks - 1}"
-                fn(
-                    tick,
-                    at(8, span, f"execute at @e[tag=xp8_ghast] positioned {corner} run tag @e[{RIDERS},{box}] add xp8_on"),
-                    at(8, span, pusher("@e[tag=xp8_on]", way)),
-                )
-        if how == "Motion":
-            for a, speed in ((wait, -GLIDE), (back, GLIDE)):
-                fn(tick, at(8, f"{a}..{a + ticks - 1}", f"data modify entity @e[tag=xp8_ghast,limit=1] Motion set value [0d,0d,{num(speed)}d]"))
-                fn(tick, at(8, a + ticks, "data modify entity @e[tag=xp8_ghast,limit=1] Motion set value [0d,0d,0d]"))
-        elif how != "flies by itself":
-            for t, d in enumerate(path):
-                fn(tick, at(8, wait + t, f"tp @e[tag={tag}] {pos((x, y - seat, z - d))}"))
-                fn(tick, at(8, back + t, f"tp @e[tag={tag}] {pos((x, y - seat, z - path[-1] + d))}"))
-        if how != "flies by itself":
-            fn(tick, at(8, end, "function xp:s8/reset"))
-
-        # The test: a mannequin stands on its back.
-        t = press(8, letter)
-        if how == "flies by itself":
-            check(8, t + 100, f"{letter}_ghast", "if entity @e[tag=xp8_ghast]")
-            idle(8, 130)
-            continue
-        check(8, t + 5, f"{letter}_ghast", near((x, y, z), "xp8_ghast", 0.01))
-        check(8, t + wait + len(path) + 5, f"{letter}_ghast_there", near((x, y, z - path[-1]), "xp8_ghast", 0.2))
-        check(8, t + end - 4, f"{letter}_ghast_back", near((x, y, z), "xp8_ghast", 0.3))
-        if how != "Motion":
-            test(8, t + 5, f"summon mannequin {pos((x, G + 1, z))} {{{DOLL}}}")
-            check(8, t + wait - 2, f"{letter}_passenger_stands_on_it", near((x, back_y, z), "xp_test", 0.01))
-            early = 8 if scale == 1 else 3
-            if carried:
-                check(8, t + wait + early, f"{letter}_takes_the_passenger_along", near((x, back_y, z - path[early]), "xp_test", 0.2))
-                check(8, t + wait + len(path) + 5, f"{letter}_passenger_there", near((x, back_y, z - path[-1]), "xp_test", 0.2))
-                check(8, t + back + len(path) + 5, f"{letter}_passenger_back", near((x, back_y, z), "xp_test", 0.2))
-            else:
-                check(8, t + wait + early, f"{letter}_slides_away_under_the_passenger", near((x, back_y, z), "xp_test", 0.01))
-            test(8, t + end - 2, "kill @e[tag=xp_test]")
-        idle(8, end + 30)
-    desks(x0 + 11, 8, [(letter, [size, how]) for letter, size, how, _ in variants])
-    clock(8)
-    fn("s8/tick", "scoreboard players add #8 xp 1")
-    fn(
-        "s8/reset",
-        "item replace entity @e[tag=xp8_on] armor.body with air",
-        "tag @e[tag=xp8_on] remove xp8_on",
-        "execute as @e[tag=xp8_ghast] run tp @s ~ -100 ~",
-        "kill @e[tag=xp8_ghast]",
-        "kill @e[tag=xp8]",
-        "clear @a snowball",
-        stop(8),
-        NOON,
-    )
-    t = press(8, "R")
-    check(8, t + 5, "reset_no_entities", "unless entity @e[tag=xp8_ghast] unless entity @e[tag=xp8]")
-    put_back(8, x0 + 11, x0 + 26, -away - 10, f"{edge}.0 {G + 1} 3.5")
-    return 33
-
-
-def pusher(who, way):
-    """Make them be pushed along: by an item with that enchantment in the slot for an animal's armour.
-
-    Players have that slot too, but never see it. It takes nothing that isn't made for it.
-    """
-    made_for_it = 'equippable={slot:"body",equip_sound:"minecraft:intentionally_empty"}'
-    return f'item replace entity {who} armor.body with stick[{made_for_it},enchantments={{"xp:push_{way}":1}}]'
-
-
-def push_enchantment(way):
-    """An enchantment that pushes its bearer along, as if the ground moved.
-
-    Each tick an explosion without damage, noise or smoke goes off beside the bearer, level with the
-    eyes. Explosions push away from their middle, less so the further the feet are from it, and the
-    game adds that to the speed one has: one's own steps stay as they are. It reaches just as far as
-    the bearer's own feet, so that it leaves the others on the platform alone.
-    """
-    beside, reach = 0.3, 1.02
-    nothing = {"type": "minecraft:block", "block_state": "minecraft:air"}
-    effects = []
-    for sneaking, eyes in ((False, 1.62), (True, 1.27)):
-        for on_ground, kept in ((True, KEPT), (False, 0.91)):
-            effects.append(
-                {
-                    "effect": {
-                        "type": "minecraft:explode",
-                        "block_interaction": "none",
-                        "knockback_multiplier": round(GLIDE * (1 - kept) / (1 - 1 / reach), 6),
-                        "offset": [0.0, eyes, beside if way == "north" else -beside],
-                        "radius": round(math.hypot(beside, eyes) * reach / 2, 6),
-                        "small_particle": nothing,
-                        "large_particle": nothing,
-                        "sound": "minecraft:intentionally_empty",
-                    },
-                    "requirements": {
-                        "type": "minecraft:entity_properties",
-                        "entity": "this",
-                        "predicate": {"minecraft:flags": {"is_on_ground": on_ground, "is_sneaking": sneaking}},
-                    },
-                }
-            )
-    cost = {"base": 1, "per_level_above_first": 0}
-    return {
-        "description": "Pushed along",
-        "supported_items": "minecraft:stick",
-        "weight": 1,
-        "max_level": 1,
-        "min_cost": cost,
-        "max_cost": cost,
-        "anvil_cost": 1,
-        "slots": ["body"],
-        "effects": {"minecraft:tick": effects},
-    }
 
 
 # ---- The whole world ----------------------------------------------------------------------------------------
@@ -1608,19 +1887,22 @@ def setup(x1, flight, ferries, port):
     for a, b, c, d in areas:
         assert ((c >> 4) - (a >> 4) + 1) * ((d >> 4) - (b >> 4) + 1) <= 256  # as much as one `forceload` takes
     loaded = " ".join(f"if loaded {x << 4} {G} {z << 4}" for a, b, c, d in areas for x in range(a >> 4, (c >> 4) + 1) for z in range(b >> 4, (d >> 4) + 1))
-    fn("load", "scoreboard objectives add xp dummy", "scoreboard objectives add xp_place dummy", "execute unless score #built xp matches 1 run function xp:setup/start")
+    fn("load", "scoreboard objectives add xp dummy", *(f"scoreboard objectives add xp_{o} dummy" for o in ("ox", "oy", "oz", "rx", "rz", "vx", "vz", "age", "free", "lag", "slot")), "execute unless score #built xp matches 1 run function xp:setup/start")
+    constants = {int(n) for lines in FUNCTIONS.values() for line in lines for n in re.findall(r"[*/]= #c(-?\d+) xp", line)}
     fn(
         "setup/start",
         *(f"scoreboard players set #{s} xp -1" for s in (*CLOCKS, "test")),
-        "scoreboard players set #minus xp -1",
+        *(f"scoreboard players set #c{n} xp {n}" for n in sorted(constants)),
         # The mobs people stand on must not shove them aside, as mobs do.
         "team add xp_solid",
         "team modify xp_solid collisionRule never",
+        "function xp:setup/teams",
         "gamerule advance_time false",
         "gamerule advance_weather false",
         "gamerule spawn_mobs false",
         "gamerule command_block_output false",
         "gamerule respawn_radius 0",
+        "gamerule fall_damage false",
         NOON,
         "weather clear",
         *(f"forceload add {a} {b} {c} {d}" for a, b, c, d in areas),
@@ -1650,7 +1932,7 @@ def main():
                 [
                     "Stations in a row, to the right. Each has a board like this one, and buttons with signs on them. "
                     "Right-click a button to start. The red one clears up.",
-                    "New: platforms that carry people, 6 to 8, right here. After them 1 to 5, which you have judged already.",
+                    "New: platforms that carry people, 9 and 10, right here. After them 1 to 5, which you have judged already.",
                 ],
             ),
             (
@@ -1668,19 +1950,15 @@ def main():
         ],
     )
     fn("tick", "tag @a add xp_can_ride")
-    fn(
-        "release",  # for a passenger who isn't carried any more
-        "effect clear @s levitation",
-        "attribute @s minecraft:gravity modifier remove xp:ride",
-        "item replace entity @s armor.body with air",
-        "ride @s dismount",
-        "gamemode creative @s[type=player]",
-    )
+    ride_functions()
+    shove_functions()
+    blast_functions()
+    seat_functions()
     x, starts = 3, {}
-    for station in (station6, station7, station8, station1, station2, station3, station4, station5):
+    for station in (station9, station10, station1, station2, station3, station4, station5):
         starts[station] = x
         x += station(x)
-    setup(x + 2, (starts[station1], starts[station3] - 1), (starts[station7], starts[station1] - 1), port)
+    setup(x + 2, (starts[station1], starts[station3] - 1), (starts[station9], starts[station10] - 1), port)
     tests()
 
     pack = out / "datapacks" / "xp"
@@ -1689,8 +1967,6 @@ def main():
         files[f"data/minecraft/tags/function/{tag}.json"] = json.dumps({"values": [f"xp:{tag}"]}) + "\n"
     # The pack format of 26.3, as in src/version/mod.rs.
     files["pack.mcmeta"] = json.dumps({"pack": {"description": "Client experiments", "min_format": 121, "max_format": 121}}) + "\n"
-    for way in ("north", "south"):
-        files[f"data/xp/enchantment/push_{way}.json"] = json.dumps(push_enchantment(way), indent=2) + "\n"
     for name, content in files.items():
         path = pack / name
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -387,10 +387,13 @@ Verdict: **easy.**
 
 ## 6. Carrying players
 
-Researched 2026-12-04, for lifts and ferries that really move. In this section **[READ]** means read in the bytecode of the
+Researched 2026-12-04 (two rounds), for lifts and ferries that really move. In this section **[READ]** means read in the bytecode of the
 26.3 client jar (client and server share these classes), **[MEASURED]** means seen on a 26.3 server with a mannequin, which
-moves as a player does but is moved by the server, and **[BELIEVED]** is neither. A real player is moved by their own client,
-so nothing here is *seen* yet: that is what stations 6 to 8 of `experiments/client/` are for.
+moves as a player does but is moved by the server, and **[BELIEVED]** is neither. A real player is moved by their own client.
+**[BOT]** is in between: a throwaway program that logged in over the network like a player, with a delay on purpose, moved by the
+pushes it was sent, on flat ground, and had to be accepted by the server. (Shoves by a mob aren't sent: it took 0.05 per tick for granted while it was in
+the mob's team. That a real client shoves like that is [READ].) What the user saw of the first round is in
+`experiments/client/README.md`; the second round, stations 9 and 10, is described from "Pushes without registry content" on.
 
 **What can be stood on** [READ]. Only three kinds of entities are solid (`canBeCollidedWith`): shulkers, boats, and happy ghasts.
 
@@ -455,7 +458,104 @@ particle `block` of air (the client draws none), the sound `intentionally_empty`
 - The server learns a tick or two late that someone jumps, so a jump should carry them about half a block too far ahead [BELIEVED].
 - A small radius that just reaches the own feet leaves others alone, unless they stand right behind.
 - The item can be in the slot `armor.body`, the one for animal armour: players have it, but it isn't shown. It must be `equippable` there [MEASURED on a mannequin; READ for players].
-- **Cost:** an enchantment is registry content, so singleplayer shows the "Experimental Settings" warning (`minecraft-tech.md` section 2). Servers don't.
+- **Cost:** an enchantment is registry content, so singleplayer shows the "Experimental Settings" warning. Servers don't.
+
+**The warning can't be avoided with the enchantment kept** [READ]. Each time singleplayer opens a world it loads all registries anew. An
+entry whose file isn't from a pack the game knows (its own ones) is "experimental", even one that only replaces a vanilla file, and one such
+entry is enough for the question (`ResourceManagerRegistryLoadTask`, `LevelStorageSource`, `WorldOpenFlows`). Nothing is saved in the world that says it has been
+answered, so no saved state helps. An enchantment can't be written into an item instead either: items only name one. Functions, tags, predicates,
+loot tables and advancements aren't such entries.
+
+### Pushes without registry content
+
+| Candidate | How it works [READ] | Verdict |
+|---|---|---|
+| **A mob that shoves** | mobs push whoever overlaps with them. The player's *own client* does it, adding to their speed: 0.05 per tick along the longer of the distances in x and z between the two middles, the other in proportion; it doesn't matter how far away the middle is | the best for going along. No packets, no damage, no sound, every game mode. Below |
+| **Minecart with TNT** | `explosion_power` is any number, `explosion_speed_factor:0f` takes out the chance. `damage <cart> 1 arrow by <burning arrow>` sets it off *within the command*. `Silent` carts explode silently. Members of the cart's team aren't hurt if the team has `friendlyFire false` | the best for a given push at a given time, in any direction, also up. But its smoke is always drawn. Below |
+| End crystal | `damage` sets it off within the command, always with power 6 | the same push, but it hurts: it is out of its team before it explodes. Player Motion's older technique |
+| TNT | `explosion_power`, `fuse` | explodes in its own tick, when one's aim is a tick old. It leaves its team first, too |
+| Creeper | `ExplosionRadius` in whole blocks (0 and less: no push; some older versions had negative radiuses) | as TNT, and it needs `mob_griefing` off |
+| Wind charge, fireballs | the push is fixed for the first; fireballs have whole powers | gusts of particles, and the aim is a tick old |
+| `damage` command | `knockback` replaces the speed by the server's idea of it, and it hurts | no |
+| Vanilla enchantments | `wind_burst` explodes after a hit with a mace in a fall; `lunge` needs a stab with a spear, and replaces the speed | no |
+| `gravity`, `friction_modifier`, `air_drag_modifier` | attributes that the player's client obeys at once | no push, but exact control of a rise, and of how much of a push stays |
+
+The library [Player Motion](https://github.com/MulverineX/player_motion) (MIT; only its public pages were read, no code was taken) went from explosions to an enchantment with `apply_impulse`, with
+the warning as its known cost, and its author warns against using it every tick.
+
+**Explosions, in numbers** [READ, `ServerExplosion`; BOT]. Everybody within twice the power is pushed by
+`(1 - distance / (2 power)) * (1 - explosion_knockback_resistance) * (share of their body that has a free line to the middle)`, with the distance from the feet and the
+direction from the middle to the *eyes*. Clients add that to their speed. Not pushed are spectators and who is flying in creative. The attribute sets any strength exactly: 0.05 came out as 0.049998.
+- *Damage* and push are separate: no damage in a team as above, in peaceful, or in creative. Elsewhere at least 1 point. On difficulty hard, in adventure mode, the bot kept its 20.
+- *Smoke* is sent with the push, to everybody within 64 blocks, and drawn at any distance. There is no way to switch it off.
+- The trick: `tp @s ~ ~1000 ~`, explode beside them, `tp @s ~ ~-1000 ~`, in one function. Relative teleports don't touch the client's speed, and the two cancel out. The smoke is 1000 blocks up, and nobody
+  else is near. If the client draws a frame between the two, it shows the sky [BELIEVED: rare].
+- **Its limit** [READ, BOT]: until the client has answered the *last* teleport, the server ignores where it says it is. With a teleport in every tick, and a connection that takes
+  longer than about a tick there and back, the server loses track. In 9D, the bot kept within 0.12 blocks with 20 ms there and back; with 40 ms and more it was left behind after some seconds.
+  So this is for a single push (a jump pad), or for singleplayer and local networks.
+
+**The mob that shoves** [READ: `LivingEntity.pushEntities`, `Entity.push`, `EntitySelector.pushableBy`; MEASURED; BOT].
+- On ground that keeps 0.546 of one's speed per tick, one shove per tick makes 0.11 blocks per tick (2.2 per second). Two mobs: twice that. With `friction_modifier` the speed can be chosen between 0.05 and more for each player.
+- The middle must be far behind, or the push depends on where one stands. So the mob must be huge (`scale` goes to 16). What it costs is the number of blocks in its box, which the server goes through every tick.
+- **Whom it shoves** is a matter of teams: in a team with `collisionRule pushOtherTeams`, members push *only members* (the names of the rules are the wrong way round). One team for each passenger with their mob: so nobody else is touched, and passengers don't push each other.
+- **Trap:** a mob is found only by the section its feet are in (as above). Someone who looks at something through the mob would click the mob, and mannequins push back. With its feet more than 20 blocks down, neither happens. Hence the camel at scale 10.5: 18 blocks wide, 25 high, mostly in the ground.
+- The server adds the shoves to its own idea of the player's speed too, where nothing uses them up. A hit by a monster under way makes that speed real, and may throw them off [READ, not tried]. Fights don't belong on such a platform.
+- **A jump:** the ground takes as much of one's speed in the first tick of it as if one stood there, so the shove must reach 0.42 blocks over the floor. One then lands 0.38 blocks behind [MEASURED], 0.5 at most.
+
+**Keeping one's place.** The server measures each passenger's place on the platform every tick. Sideways, the mob is moved a bit further to the side they have strayed to. Along the way, their own
+`friction_modifier` is raised or lowered a little. Both take away 3% of the error per tick. A place is what one had when getting on or last pressing a movement key (the `input` predicate), so walking isn't fought.
+A slow connection makes everybody seem to be behind; what that is at first, is left alone. The results:
+
+| | off one's place |
+|---|---|
+| Mannequins, straight, round a corner, down, or up | up to 0.05; 0.12 in the corner while rising [MEASURED] |
+| Mannequin shifted by 0.46 on purpose | under 0.15 after 76 ticks [MEASURED] |
+| Bot, straight, at once / 100 ms there and back / 300 ms and up to 100 ms more by chance | up to 0.12 / 0.34 / 0.67, as the player sees it [BOT] |
+| Bot, when the server only manages 18 / 16 / 14 ticks per second | up to 0.6 / 1.5 / 1.8 ahead [BOT]: 3x3 planks are too small for the last two |
+
+**Going up while going along** [MEASURED]. Where the floor rises, `gravity` is set every tick so that one hovers up at the chosen speed: `g = v - next v / (1 - 0.02 d)`, with `d` the `air_drag_modifier`.
+`d = 5` makes the air take as much of one's speed as the ground does, so the shoves work unchanged. The floor follows two ticks behind. Speeds under 0.003 don't count, so a start must be quicker than that. Walking is slow meanwhile: 0.04 blocks per tick against 0.2.
+
+**A safety net.** Who is 0.7 blocks in the floor is teleported onto it. The mannequins never needed it. It can't be tighter: on a slow connection, someone who rises seems to be that low.
+
+### Riders who walk
+
+A passenger rides an invisible display (as in station 7), and a function reads their keys with the `input` predicate and their `Rotation`, and moves *the display* about on the platform.
+The platform can go any way: along, round corners, up, turning if one turns the places with it. Nothing drifts, nobody falls off or through, server lag and connection don't matter to where one is, and the view
+doesn't bob [READ: that is for players on the ground]. The costs: one's steps come a round trip and two ticks late; no jumping; others see one sitting; sneaking gets one off (one gets a new seat in the next tick [BOT]); things that
+need one's own feet (pressure plates, climbing) don't work; every possible step on board must be programmed, with the walls.
+A bot with 50 ms each way walked about, was stopped at the edges, sneaked, and arrived [BOT].
+
+### Teleporting the passengers and the floor up together
+
+[MEASURED; BOT] It works, at 0.1 blocks a tick, also with 50 ms each way. The player's step must be a hair bigger than the floor's (0.0002), or rounding puts their feet into it. The order of the two commands makes no difference to the client:
+a player's teleport is sent at once, an entity's at the end of the tick [READ]. But the client moves the place it draws from along with a teleport [READ], so nothing smooths the steps: 20 jumps of the view a second, as
+said above. And as long as it goes on, a player with a slow connection isn't seen walking by the others.
+
+**The view bobs** by the player's speed while on the ground, at most at 0.1 blocks per tick [READ: `AbstractClientPlayer.updateBob`]. Anything that really moves a standing player at 0.1 or more bobs them fully; half as fast,
+half as much. The video setting "View Bobbing" turns it off, a map can't.
+
+### What fails, and where
+
+| | shoved (9A to C) | blasts (9D) | riders who walk (9E) |
+|---|---|---|---|
+| slow connection | fine [BOT] | fails (above) | one walks late |
+| server under 20 ticks per second | the client shoves on at its own pace: 0.6 blocks ahead at 18, off the platform at 16 [BOT] | a push per tick of the platform: no drift | fine |
+| jump | 0.4 back, then drifts home | as that | there is none |
+| a fence that moves along | in the right order of things one keeps about a tick's way from it; seen by a real player only | | a limit in the script |
+| up | yes, but walking is slow | would need another push | fine |
+| a blow from a monster | may throw one off | the same | one stays |
+| more people than foreseen | they slide off: each needs a mob and a team | fine | fine |
+
+**What a mannequin could show, what the bot, and what only a player can.** Mannequins (`check.sh`, every time): the route, the hand-over at both ends, drifting and being brought back, a jump, two passengers,
+someone on the bank, getting on and off under way, down, up, a corner, the safety net. Bot (once, by hand): slow connections, a slow server, no damage, no sound, keys and sneaking in 9E, that the server accepts it all.
+Only a player: whether it is smooth and even, own steps on the way (walking, sprinting, sneaking), the fence, the view in the instant of a blast, falling through on a real client, how much one minds.
+
+**Cost** [MEASURED on a busy machine, so roughly]: a camel takes about 1 to 2 ms of the server's 50 ms per tick, so they are only there for passengers; a passenger pushed by blasts about 1 ms; a seat next to nothing.
+
+**Where a `solid` picture stands** (opinion, before the user has tried the second round). Going along, also round corners and gently down, can be a dependable feature with the shoving mob: few passengers (say 8), up to
+2 or 4 blocks per second, railings, no fights on board, a server that keeps up. Going up: only slowly, and with a floating feeling; a lift with standing people stays the weak point. Where it must always work (a story beat, a long ride,
+anything that climbs or turns), riding with walking by keys is the safer base, and the two can share the platform, the picture and the route.
 
 **Pistons from functions.** A step: the planks are at y; `fill` pistons at y-1 and redstone blocks at y-2; 2 ticks later the planks are at y+1.
 Then the same one higher, over the old pistons, and clean up [MEASURED]; nothing stays in the world. Functions can't make the moving state

@@ -54,8 +54,8 @@ bobs as if one were walking, and the user wonders how robust it is, which nobody
 
 **Solid pictures are still open, and probably worth having** (user), at least if singleplayer's "experimental settings" warning can be
 avoided. It comes from the home-made enchantment that does the pushing: any datapack with registry content causes it.
-A second round of experiments looks for a push without one, tests how robust it is, and tries going up by
-teleporting the ghast and the player together. Background: `docs/research/rpg-runtime.md` section 6.
+A second round (stations 9 and 10) is built and **waits for the user**: there are two pushes without one, and a platform whose
+passengers ride but can walk about. How they work, what fails, and how well they hold: `docs/research/rpg-runtime.md` section 6.
 
 ## Open
 
