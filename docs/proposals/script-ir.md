@@ -18,6 +18,16 @@ by an agent that only read the code.
   the function waits, or when it can come back to itself while running (recursion, or through a `when` or an `emit`).
   `concurrent`: each call has its own variables. `exclusive`: the inner call is ignored. `queued`: it runs afterwards. `restarting`: the
   function starts over. A function with a result that comes back to itself can only be `concurrent`. No warnings for the old compiler.
+- **A question inside a function that locks** (`choose` in an `exclusive` or `queued` fn; 2026-12-04). Calling one while it runs starts
+  nothing new (or waits its turn), as before; **if the running call is waiting for an answer, the question is shown again**, to
+  whoever called. The reason: the open question is what the lock is waiting for, so it must not get lost.
+  - It also holds when the question is asked in a function that the locking one waits for. `concurrent` and `restarting` don't lock, so
+    nothing changes for them.
+  - Everyone who was shown the question may answer, and the first answer counts. After the `choose`, `player` is who answered.
+  - The same player is shown it again after a second or so at the earliest.
+  - **The answer is shown like a spoken line**, with the player's name, to everyone who hears the conversation.
+  - Then a conversation with a question is one plain `exclusive fn` again: Mira's `talk` and `offer` become one, and so do the gallery's.
+  - Questions for one particular player only: not until a map needs them.
 - **Raw `command(...)`** stays until the completeness pass and is an opaque step until then.
 - After the language batch (block states, `concurrent`) is merged.
 
