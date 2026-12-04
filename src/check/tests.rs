@@ -1457,6 +1457,63 @@ fn a_function_that_ignores_or_awaits_a_call_of_itself_is_an_error() {
     }
 }
 
+#[test]
+fn a_loop_variable_may_have_a_type() {
+    let keep = "component keep(stone: Block = \"stone\", r: real = 1.0) -> Prop { fn build(box: Box) { box.set(0, 0, 0, stone); } }\n";
+    let markup = |m: &str| check_src(&format!("{keep}component m() {{ <area>{m}</area> }}"));
+    // Without a type a list written in place is text.
+    let e = errors(&markup(
+        "{% for s in [\"sandstone\", \"tuff\"] %}<keep stone={s}/>{% endfor %}",
+    ));
+    assert_eq!(e.len(), 1, "{e:#?}");
+    for ok in [
+        "{% for s: Block in [\"sandstone\", \"tuff\"] %}<keep stone={s}/>{% endfor %}",
+        "{% for c: Color in [\"red\", \"blue\"] %}<keep stone={dyed(\"white_wool\", c)}/>{% endfor %}",
+        "{% for r: real in [1, 2.5] %}<keep r={r}/>{% endfor %}",
+        "{% for i: int in 0..3 %}<keep r={i}/>{% endfor %}",
+        "{% for i: int in [1, 2] %}<keep r={i}/>{% endfor %}",
+    ] {
+        let c = markup(ok);
+        assert_eq!(c.errors(), 0, "{ok}\n{}", c.program.render_diagnostics());
+    }
+    for (bad, want) in [
+        (
+            "{% for s: Block in [\"sandstone\", \"tufff\"] %}<keep stone={s}/>{% endfor %}",
+            "did you mean `tuff`?",
+        ),
+        (
+            "{% for s: int in [\"a\"] %}<keep/>{% endfor %}",
+            "expected `int`, found this value of type `text`",
+        ),
+        (
+            "{% for s: Block in 0..3 %}<keep/>{% endfor %}",
+            "a range gives `int`s, not `Block`s",
+        ),
+        (
+            "{% for s: Blok in [\"stone\"] %}<keep/>{% endfor %}",
+            "`Blok`",
+        ),
+    ] {
+        let c = markup(bad);
+        let shown = c.program.render_diagnostics();
+        assert!(
+            c.errors() == 1 && shown.contains(want),
+            "{bad}: no {want:?} in\n{shown}"
+        );
+    }
+    // In scripts, and where the type of the list is known anyway.
+    no_errors(
+        "component tower(stones: [Block] = [\"stone\", \"tuff\"]) -> Prop {
+    fn build(box: Box) {
+        let y = 0;
+        for s: Block in [\"stone\", \"dirt\"] { box.set(0, y, 0, s); y += 1; }
+        for s: Block in stones { box.set(0, y, 0, s); y += 1; }
+        for i: int in 0..3 { box.set(i, 0, 1, \"stone\"); }
+    }
+}",
+    );
+}
+
 // ===================== optional values =====================
 
 /// A map whose zombie's `hurt` handler is `fn hit(z: ref Entity, by: ref Entity?) { body }`, with a

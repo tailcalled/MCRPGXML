@@ -82,7 +82,7 @@ impl<'a> Checker<'a> {
                     self.check_text_content(sc, &c.children);
                 }
                 Node::For(f) => {
-                    let it = self.check_expr(sc, &f.iter, None);
+                    let it = self.loop_list(sc, f.ty.as_ref(), &f.iter);
                     self.for_at_runtime(sc, &f.iter);
                     let var_ty = match it {
                         Ty::Range => Ty::Int,

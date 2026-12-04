@@ -132,12 +132,11 @@ component keep(stone: Block) {
 // comes from each stone's own family, as does the dressed stone at the corners.
 component stones() {
     <exhibit title="Families of stone">
-        <keep stone="sandstone"/>
-        <keep stone="red_sandstone"/>
-        <keep stone="tuff_bricks"/>
-        <keep stone="polished_blackstone_bricks"/>
-        <keep stone="deepslate_bricks"/>
-        <keep stone="stone_bricks"/>
+        // A type on the loop variable makes the names block ids.
+        {% for s: Block in ["sandstone", "red_sandstone", "tuff_bricks", "polished_blackstone_bricks",
+                            "deepslate_bricks", "stone_bricks"] %}
+            <keep stone={s}/>
+        {% endfor %}
     </exhibit>
 }
 

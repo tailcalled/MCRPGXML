@@ -125,7 +125,7 @@ attr      = attrname ("=" (string | "{" expr "}"))?    // no value = a flag (tru
 spread    = "{" ".." word "}"                           // forwards the component's `..word`
 attrname  = word (":" word)? ("." word)*                // on:use, palette.roof
 child     = element | string | "{" expr "}" | tmpl_for | tmpl_if | tmpl_pick
-tmpl_for  = "{%" "for" word "in" expr "%}" child* "{%" "endfor" "%}"
+tmpl_for  = "{%" "for" word (":" type)? "in" expr "%}" child* "{%" "endfor" "%}"
 tmpl_if   = "{%" "if" expr "%}" child*
             ("{%" "elif" expr "%}" child*)*
             ("{%" "else" "%}" child*)?
@@ -169,7 +169,7 @@ block     = "{" stmt* "}"
 stmt      = "let" word (":" type)? "=" expr ";"
           | expr ("=" | "+=" | "-=") expr ";"           // any expr as target, for now
           | "if" expr block ("else" "if" expr block)* ("else" block)?
-          | "for" word "in" expr block
+          | "for" word (":" type)? "in" expr block
           | "while" expr block
           | "return" expr? ";"
           | "wait" "until" expr ";"                      // from LANGUAGE.md §10

@@ -758,7 +758,9 @@ impl<'a> Expander<'a> {
                     None => Flow::Next,
                 }
             }
-            StmtKind::For { var, iter, body } => {
+            StmtKind::For {
+                var, iter, body, ..
+            } => {
                 let v = self.run_eval(run, iter);
                 // Elements: one blueprint each, their templating decided now
                 // ([`super::elements`]). The elements in the world a build reaches are a list.

@@ -238,6 +238,7 @@ A component may also state it when its root is a vanilla name that is both a blo
   layout as if the group weren't there. With another layout (`<group layout="scatter">`) it
   arranges them itself.
 - Templating is Jinja-style: `{% for i in 2..=floors %} ... {% endfor %}`,
+  `{% for b: Block in ["stone", "tuff"] %}` (a type makes a list of strings a list of blocks),
   `{% if c %} ... {% elif d %} ... {% else %} ... {% endif %}`, and
   `{% pick %} <storeroom/> {% or weight 3 %} <bedroom/> <chest/> {% or %} <study/> {% endpick %}`,
   which keeps one branch (any number of children each), chosen at compile time, seeded by tree
@@ -713,7 +714,7 @@ Imperative and event-driven, C-family syntax, explicit semicolons. One language,
   (`player`, `wait`, entities) works in both, with the same results (`real` is fixed-point in both).
 
 Statements: `let x = e;`, assignment (`=`, `+=`, `-=`), `if / else if / else`, `for x in a..b`
-(`..=` inclusive), `while`, `return`, `wait`, `emit`, `fork f();` (start without waiting),
+(`..=` inclusive) or over a list (`for b: Block in ["stone", "tuff"]`, the type as after `let`), `while`, `return`, `wait`, `emit`, `fork f();` (start without waiting),
 `parallel { a; b; }` (run together, continue when all finish), calls with positional then named
 arguments. `if` is also an expression: `if c { a } else { b }`.
 
@@ -1501,3 +1502,6 @@ which still does what it does. No redstone.
   a reactive `{% if %}` comes back as it was left; `on` is a name after `.` though it is a keyword; a bell is struck on the
   sides it swings to only, as in vanilla; levers and buttons are fixed to the wall behind them, else to the floor; a
   door written as an element is two blocks high.
+
+2026-12-04, **a type on a loop variable** (user; **applied**, §4, §10): `{% for b: Block in ["stone", "tuff"] %}` and
+`for b: Block in [...]`: the list is checked as a `[Block]`, as after `let` or for a param.

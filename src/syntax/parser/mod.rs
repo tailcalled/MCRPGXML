@@ -216,6 +216,24 @@ impl<'t, 'd> Parser<'t, 'd> {
         self.ident(what)
     }
 
+    /// A loop variable, its type if written (`b: Block`), and the `in` after them.
+    fn loop_var(&mut self, what: &str) -> PResult<(Ident, Option<Type>)> {
+        let var = self.ident(what)?;
+        let ty = if self.eat(Punct::Colon) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        if !self.eat_word("in") {
+            return Err(self.expected(if ty.is_some() {
+                "`in` after the loop variable's type"
+            } else {
+                "`in` after the loop variable (its type goes before that: `b: Block in ...`)"
+            }));
+        }
+        Ok((var, ty))
+    }
+
     /// Reports a script keyword used as a name.
     fn check_not_keyword(&mut self, id: &Ident) {
         if is_script_keyword(&id.name) {

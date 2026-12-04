@@ -737,8 +737,13 @@ impl<'a> Checker<'a> {
                 branches,
                 else_body,
             } => self.check_if(sc, branches, else_body.as_ref()),
-            StmtKind::For { var, iter, body } => {
-                let it = self.check_expr(sc, iter, None);
+            StmtKind::For {
+                var,
+                ty,
+                iter,
+                body,
+            } => {
+                let it = self.loop_list(sc, ty.as_ref(), iter);
                 let in_build = sc.body == Some(super::Body::Fn("build".into()));
                 let ctx = sc.runtime.or(in_build.then_some("a `build`"));
                 let markup = match (&it, ctx) {
@@ -941,6 +946,38 @@ impl<'a> Checker<'a> {
             }
             self.error(d);
         }
+    }
+
+    /// The type of what a loop runs over: with a type on the variable (`for b: Block in ["stone"]`),
+    /// a list of those, checked as a `let` or a param of that type is; else whatever it is.
+    pub(super) fn loop_list(
+        &mut self,
+        sc: &mut Scope,
+        ty: Option<&'a ast::Type>,
+        iter: &'a Expr,
+    ) -> Ty {
+        let Some(t) = ty else {
+            return self.check_expr(sc, iter, None);
+        };
+        let want = self.resolve_type(t, sc.file);
+        let mut e = iter;
+        while let ExprKind::Paren(x) = &e.kind {
+            e = x;
+        }
+        if !matches!(e.kind, ExprKind::Range { .. }) {
+            let list = Ty::List(Box::new(want));
+            self.check_expr(sc, iter, Some(&list));
+            return list;
+        }
+        let it = self.check_expr(sc, iter, None);
+        if want != Ty::Int && !want.is_lenient() {
+            let shown = self.env.show(&want);
+            self.error(Diagnostic::error(
+                t.span,
+                format!("a range gives `int`s, not `{shown}`s"),
+            ));
+        }
+        it
     }
 
     fn check_assign(&mut self, sc: &mut Scope, target: &'a Expr, op: AssignOp, value: &'a Expr) {

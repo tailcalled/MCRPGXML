@@ -335,7 +335,9 @@ impl<'g, 'a> Gen<'g, 'a> {
                         return;
                     }
                 }
-                StmtKind::For { var, iter, body } => {
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
                     if self.for_(&var.name, iter, body, rest, f, k) {
                         return;
                     }

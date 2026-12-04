@@ -460,10 +460,7 @@ impl Parser<'_, '_> {
         match word.as_str() {
             "for" => {
                 self.bump();
-                let var = self.ident("a loop variable after `{% for`")?;
-                if !self.eat_word("in") {
-                    return Err(self.expected("`in` after the loop variable"));
-                }
+                let (var, ty) = self.loop_var("a loop variable after `{% for`")?;
                 let iter = self.expr()?;
                 self.expect(Punct::RTmpl, "to end `{% for ... %}`")?;
                 let body = self.children();
@@ -471,6 +468,7 @@ impl Parser<'_, '_> {
                 Ok(Some(Node::For(ForNode {
                     id: self.id(),
                     var,
+                    ty,
                     iter,
                     body,
                     span: open.to(self.prev_span()),

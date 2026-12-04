@@ -569,6 +569,8 @@ pub enum AttrValue {
 pub struct ForNode {
     pub id: NodeId,
     pub var: Ident,
+    /// `for b: Block in [...]`
+    pub ty: Option<Type>,
     pub iter: Expr,
     pub body: Vec<Node>,
     pub span: Span,
@@ -642,9 +644,10 @@ pub enum StmtKind {
         branches: Vec<(Expr, Block)>,
         else_body: Option<Block>,
     },
-    /// `for var in iter { }`
+    /// `for var in iter { }`, `for var: Type in iter { }`
     For {
         var: Ident,
+        ty: Option<Type>,
         iter: Expr,
         body: Block,
     },

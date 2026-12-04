@@ -480,7 +480,10 @@ durations. `text + text` joins text.
 
 A string literal where an enum, a registry id (`Block`, `EntityType`, `Sound`, `Particle`,
 `EffectType`, `Biome`) or an `Event` is expected is checked as one and recorded as a
-conversion. With `{...}` interpolation it is an error there.
+conversion. With `{...}` interpolation it is an error there. A list written in place has no such
+expectation (`["stone", "tuff"]` is `[text]`) unless something says its type: a param, a `let x:
+[Block]`, or the loop over it (`for b: Block in ["stone", "tuff"]`, in markup, `<text>` and scripts:
+the list is checked as a `[Block]` by what checks a `let`, `Checker::loop_list`; a range gives `int`s).
 
 `ItemType` is the exception (user, 2026-11-29): a vanilla item is its bare name, like an item
 component (`p.count(emerald)`, `p.has(oswins_lantern)`), recorded as `NameRef::VanillaItem`. The

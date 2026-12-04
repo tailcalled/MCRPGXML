@@ -109,9 +109,6 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
-- **A type on a loop variable** (decided, user 2026-12-03): `{% for b: Block in ["stone", "dirt"] %}` (and in scripts)
-  checks the list as `[Block]`; without it a list written in place is text. Lists that have a type (a `[Block]`
-  param) already work.
 - **`length` on a component that doesn't take it is silently ignored** (decided, user 2026-12-03): an error; a component
   that wraps an area passes it on with `..rest`. Check the other placement attributes for the same.
 - **`on:done` on a `<quest>` also hears each of its steps** (gallery, 2026-12-03; a design question):
@@ -119,10 +116,6 @@ it came from. Remove items when they're done (the commit message says so).
   (LANGUAGE.md §9, "Slotted children belong to their author"): `<quest on:done={f}>` with three steps
   runs `f` four times. docs/SCRIPT.md says it "runs when it completes". Options: std's events get
   names of their own (`step_done`), or a binding on a component hears only what that component emits.
-- **A list of strings can't be looped over as block ids** (gallery, 2026-12-03; a design question):
-  `{% for s in ["sandstone", "tuff"] %}<keep stone={s}/>{% endfor %}` is an error (`s` is `text`, not a
-  `Block`), as a string literal adapts only where it is written. `let x: Block = ...` gives a type in
-  scripts; a `{% for %}` has no place to write one. Enums are fine (`[Walls.stone, Walls.plain]`).
 - **Markup given to a function that runs in the game** (`fn grant(x: Item) { party.give(x); }`,
   `grant(<emerald/>)`, found 2026-12-03): the statement is left out with a "not supported yet"
   warning (`party.give(<emerald/>)` directly works, as does `grant(gem)` for an item in the world).

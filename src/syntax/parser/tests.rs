@@ -539,6 +539,44 @@ fn policy_prefixes_go_on_functions_and_handlers() {
 }
 
 #[test]
+fn a_loop_variable_takes_a_type_before_in() {
+    let f = parse_ok(
+        "component c() { <area>{% for b: Block in xs %}<a/>{% endfor %}</area>
+            fn f() { for b: [int]? in xs { } for i in xs { } } }",
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    let Some(Node::Element(area)) = &c.markup else {
+        panic!()
+    };
+    let Node::For(l) = &area.children[0] else {
+        panic!()
+    };
+    assert_eq!(l.ty.as_ref().map(|t| t.show()).as_deref(), Some("Block"));
+    let Member::Fn(g) = &c.members[0] else {
+        panic!()
+    };
+    let tys: Vec<_> = g
+        .body
+        .stmts
+        .iter()
+        .map(|s| match &s.kind {
+            StmtKind::For { ty, .. } => ty.as_ref().map(|t| t.show()),
+            _ => panic!(),
+        })
+        .collect();
+    assert_eq!(tys, [Some("[int]?".to_string()), None]);
+    let e = errors("component c() { <area>{% for b in xs: Block %}<a/>{% endfor %}</area> }");
+    assert!(!e.is_empty());
+    let e = errors("component c() { <area/> fn f() { for b = xs { } } }");
+    assert!(
+        e.iter().any(|m| m.contains("`in` after the loop variable")),
+        "{e:?}"
+    );
+}
+
+#[test]
 fn pick_blocks_parse_with_weights() {
     let f = parse_ok(
         r#"component c() { <area>
