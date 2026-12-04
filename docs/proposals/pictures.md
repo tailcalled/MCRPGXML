@@ -49,11 +49,13 @@ warning and summons an **invisible** display, so a test that counts entities doe
 
 ## Platforms that carry players (user, 2026-12-04; stations 6 to 8)
 
-Tried: levitation, reversed gravity, shulkers, pistons, happy ghasts, pushing players along, seats. Nothing that lets
-people stand and walk on a moving platform was good enough to build on: the lifts were all rejected, and pushing players along
-over an invisible ghast was "acceptable" but fragile (and shows singleplayer's experimental warning). **So pictures aren't
-solid.** Seats are very smooth and fit cinematics. A lift might use the airship's trick: one stands still on real blocks
-while the shaft goes past as a picture. Background: `docs/research/rpg-runtime.md` section 6.
+The lifts tried so far were all rejected. Pushing players along on an invisible ghast (7A, 8E, 8F) was **acceptable**: the view
+bobs as if one were walking, and the user wonders how robust it is, which nobody has tested. Seats are very smooth and fit cinematics.
+
+**Solid pictures are still open, and probably worth having** (user), at least if singleplayer's "experimental settings" warning can be
+avoided. It comes from the home-made enchantment that does the pushing: any datapack with registry content causes it.
+A second round of experiments looks for a push without one, tests how robust it is, and tries going up by
+teleporting the ghast and the player together. Background: `docs/research/rpg-runtime.md` section 6.
 
 ## Open
 
