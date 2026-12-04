@@ -54,6 +54,23 @@ it came from. Remove items when they're done (the commit message says so).
   runtime `for` over a compile-time list unrolled (today only element lists are); `kindle()`
   then runs `fork wave.play();`. Until decided, `ring:`/`disc:`/`wave:` stay in the engine
   (`src/script/particles.rs`).
+- **Two containers that take turns in a nested `{% if %}`** (found 2026-12-03 while making regions follow
+  their cases): a re-applied container checks only the outermost `{% if %}` around it
+  (`Compiler::block_guard_score`, `sinks.rs`), so with both chests of `{% if a %}<stone/>{% if b %}<chest>{% if c
+  %}<emerald/>{% endif %}</chest>{% else %}<chest>{% if c %}<diamond/>{% endif %}</chest>{% endif %}{% endif %}` at
+  one spot, turning `c` on puts the emerald *and* the diamond into the chest that is there. Every switch
+  around it should be at its case (`Compiler::shown_cases` does that for regions); signs and locks are
+  written through the same guard.
+- **A place that doesn't show still has a position** (found 2026-12-03, reading): `party.near(x, r)`, `party.any(near: x)`,
+  `mob.teleport_to(x)` and `look_at(x)` with `x` a block or a place in a hidden case go by where it would be, and dialogue
+  or sounds from it play there. (Entities, spawners, pickups, click boxes and who is inside a place
+  do follow their case.) Design question: nobody is near what isn't there, but sending someone to a
+  place and opening it in the same function reads naturally too.
+- **A building that doesn't show at first counts as outdoors** (found 2026-12-03 in the gallery's built
+  datapack, `whole_buildings`): `Tree` indexes the shells, roads and free cells of the initial case only (`tree.rs`,
+  `walk()`), so a room of a building in another case gets the whole column over its footprint as its region
+  (two floors of it are entered at once), and `teleport_to` its rooms and `lock_doors` don't find the
+  building (docs/proposals/moving-things-audit.md, "Existing gaps"). Index every case's placed tree (`Switches::list[i].placed`).
 - **The spent copy's look** (found 2026-12-03): after a right-click an item is put back as the first
   stack of its id in its initial look (`script::held`, `sys/items/restore_player`). Wrong for an
   item with only `static` handlers whose name or lore depends on its params (`<ticket n={2}/>` comes

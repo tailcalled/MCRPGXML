@@ -328,16 +328,14 @@ component pulse(of: int?) -> Prop {
 // Smoke: run schedule function gallery:gallery/map/changing_params/wound 10t
 // Smoke: expect if score #gallery/map/changing_params/exhibit/area/pulse.now gallery.state matches 400
 // Smoke: expect if score #gallery/map/changing_params/exhibit/area/pulse.later gallery.state matches 40
-// Smoke: expect if score #gallery/map/changing_params.low gallery.state matches 1
+// Smoke: expect if data entity @e[type=minecraft:cow,name="Dairy cow",limit=1] {Health:20.0f}
 component changing_params() {
     <exhibit title="Params that change">
         <pulse of={cow.health} side="left"/>
         <cow ref="cow" name="Dairy cow" max_health={40} ai={false} side="right"/>
     </exhibit>
 
-    state low: int = 0;
     fn wound() { cow.set_max_health(20); }
-    when cow.health < 30 { low += 1; }
 }
 
 // Look for: a button that unlocks the chest at the other side of the road, and startles the
