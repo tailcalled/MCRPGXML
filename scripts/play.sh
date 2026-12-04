@@ -67,8 +67,10 @@ if [[ -z "$WORLD" ]]; then
     mkdir -p "$(dirname "$BUILD_OUT")"
     # A build folder of its own: cargo lets only one build at a time use a folder, and a play session
     # mustn't wait for anyone else's (user, 2026-12-04).
-    (cd "$ROOT" && CARGO_TARGET_DIR="$ROOT/target/play" \
-        cargo run -q --offline -- build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
+    # (Compiling rmlc first shows cargo's progress: after an update it takes a few minutes.)
+    export CARGO_TARGET_DIR="$ROOT/target/play"
+    (cd "$ROOT" && cargo build --offline --bin rmlc)
+    (cd "$ROOT" && "$CARGO_TARGET_DIR/debug/rmlc" build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
     WORLD="$BUILD_OUT"
 fi
 
