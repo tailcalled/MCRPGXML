@@ -331,6 +331,39 @@ fn things_stand_evenly_across_areas() {
     });
 }
 
+/// A road with things along it is still a road, in every area and between them (what was placed along it
+/// moves its design into the tree).
+#[test]
+fn a_road_with_things_along_it_is_still_drawn() {
+    let areas = |road: &str| {
+        map(&format!(
+            r#"<area length={{40}} palette.path="bricks" {road}><chest side="left"/></area>
+               <hill rise={{4}}><area length={{40}} palette.path="bricks" {road}><chest side="left"/></area></hill>"#
+        ))
+    };
+    let bricks = |src: &str| {
+        let m = built(src, 3);
+        on_terrain(src, 3, |nets, _| {
+            let mut n = Vec::new();
+            for net in nets.values() {
+                let paved = net.cells.iter().filter(|c| c.out == 0);
+                n.push(
+                    paved
+                        .filter(|c| block(&m, c.at.offset(0, -1, 0)) == "bricks")
+                        .count(),
+                );
+            }
+            n
+        })
+    };
+    let plain = bricks(&areas(""));
+    assert!(plain.iter().all(|n| *n > 60), "{plain:?}");
+    assert_eq!(
+        bricks(&areas("road.thing={<post/>} road.every={10}")),
+        plain
+    );
+}
+
 /// `side`, `first` and several children: they take turns.
 #[test]
 fn things_take_turns() {
