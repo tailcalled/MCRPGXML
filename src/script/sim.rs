@@ -76,8 +76,94 @@ pub struct Sim {
     /// Lists of compounds in command storage (the `box` queue): each element's fields, as
     /// written (numbers as digits, text unquoted).
     pub storage_lists: BTreeMap<(String, String), Vec<Compound>>,
-    /// Blocks set by `setblock` and `fill` (the world isn't modelled otherwise).
+    /// Blocks set by `setblock` and `fill`, and those a test put there ([`Sim::add_block`]); the
+    /// world isn't modelled otherwise.
     pub blocks: BTreeMap<(i32, i32, i32), String>,
+    /// The pack's advancements (JSON), for [`Sim::use_block`].
+    pub advancements: BTreeMap<String, String>,
+}
+
+/// Whether block `b` (`minecraft:lever[face=floor,powered=true]`) is what predicate `p` asks for: the
+/// id (or a tag, taken as matching no block here), and each property given. A property `b` doesn't
+/// say has the block's default.
+fn block_matches(b: &str, p: &str) -> bool {
+    use crate::world::BlockState;
+    let (Ok(b), Ok(p)) = (BlockState::parse(b), BlockState::parse(p)) else {
+        return false;
+    };
+    b.id() == p.id()
+        && p.properties()
+            .iter()
+            .all(|(k, v)| match b.properties().iter().find(|(n, _)| n == k) {
+                Some((_, x)) => x == v,
+                None => crate::version::block_states::properties(b.id())
+                    .and_then(|ps| ps.iter().find(|(n, _)| n == k))
+                    .is_some_and(|(_, vs)| vs[0] == v),
+            })
+}
+
+impl Sim {
+    /// Takes the block at `at` over from the built world.
+    pub fn add_block(&mut self, world: &crate::world::World, at: crate::world::BlockPos) {
+        let b = world.block_state(world.get_block(at)).to_string();
+        self.blocks.insert((at.x, at.y, at.z), b);
+    }
+
+    /// Player `who` right-clicks the block at `at` ([`Sim::add_block`]) with their hand, as the
+    /// game has it: a block that answers a hand changes (a lever flips, a door opens, a gate away
+    /// from the player if `away`), then the advancements about it fire (`default_block_use`).
+    /// Whether it answered.
+    pub fn use_block(&mut self, who: usize, at: crate::world::BlockPos, away: bool) -> bool {
+        use crate::version::moving;
+        use crate::world::BlockState;
+        let key = (at.x, at.y, at.z);
+        let b = BlockState::parse(&self.blocks[&key]).unwrap();
+        if !moving::answers_a_hand(b.id()) {
+            return false;
+        }
+        if let Some(m) = moving::moving(b.id()) {
+            let on = block_matches(
+                &b.to_string(),
+                &BlockState::new(b.id()).with(m.property, "true").to_string(),
+            );
+            let mut now = b
+                .clone()
+                .with(m.property, if on { "false" } else { "true" });
+            if m.turns && away && !on {
+                now = moving::turned_round(&now).1;
+            }
+            self.blocks.insert(key, now.to_string());
+        }
+        let id = format!("\"blocks\": \"{}\"", b.id());
+        let on_axis = |j: &str, axis: &str, v: i32| {
+            let i = j.find(&format!("\"{axis}\": {{\"min\": ")).unwrap();
+            let n = |what: &str| {
+                let s = &j[i + j[i..].find(what).unwrap() + what.len()..];
+                let end = s.find(|c: char| c != '-' && !c.is_ascii_digit()).unwrap();
+                s[..end].parse::<i32>().unwrap()
+            };
+            (n("\"min\": ")..n("\"max\": ")).contains(&v)
+        };
+        let fired: Vec<String> = self
+            .advancements
+            .values()
+            .filter(|j| {
+                j.contains("default_block_use")
+                    && j.contains(&id)
+                    && on_axis(j, "x", at.x)
+                    && on_axis(j, "y", at.y)
+                    && on_axis(j, "z", at.z)
+            })
+            .map(|j| {
+                let f = &j[j.find("\"rewards\": {\"function\": \"").unwrap() + 25..];
+                f[..f.find('"').unwrap()].to_string()
+            })
+            .collect();
+        for f in fired {
+            self.call(&f, Some(who));
+        }
+        true
+    }
 }
 
 /// A compound in storage: its fields in order.
@@ -244,6 +330,9 @@ impl Sim {
             if id.path == "sys/frames" {
                 s.tick_fns.push(id.to_string());
             }
+        }
+        for (id, a) in pack.advancements() {
+            s.advancements.insert(id.to_string(), a.clone());
         }
         for (id, t) in pack.loot_tables() {
             s.loot.insert(id.to_string(), t.clone());
@@ -957,7 +1046,7 @@ impl Sim {
                     _ => Flow::Next(None),
                 }
             }
-            ["setblock", x, y, z, block] => {
+            ["setblock", x, y, z, block] | ["setblock", x, y, z, block, "strict"] => {
                 let at = (x.parse().unwrap(), y.parse().unwrap(), z.parse().unwrap());
                 self.blocks.insert(at, block.to_string());
                 let who_name = self.name(who);
@@ -1189,7 +1278,7 @@ impl Sim {
                             args.push(toks.next().unwrap());
                             args.push(toks.next().unwrap());
                         }
-                        // `if block <x> <y> <z> <predicate>`: blocks aren't modelled (false).
+                        // `if block <x> <y> <z> <predicate>`: the blocks in [`Sim::blocks`].
                         "block" => {
                             for _ in 0..4 {
                                 args.push(toks.next().unwrap());
@@ -1405,7 +1494,15 @@ impl Sim {
                     }
                 }
             }
-            "data" | "block" => false,
+            "data" => false,
+            "block" => match [args[0], args[1], args[2]].map(|a| a.parse::<i32>()) {
+                [Ok(x), Ok(y), Ok(z)] => self
+                    .blocks
+                    .get(&(x, y, z))
+                    .is_some_and(|b| block_matches(b, args[3])),
+                // A block at a place known only at runtime isn't modelled.
+                _ => false,
+            },
             "items" => {
                 let key = item_key(args[2]);
                 let Some(i) = slot_index(args[1]) else {

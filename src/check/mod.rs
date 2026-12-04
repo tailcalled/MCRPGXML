@@ -22,6 +22,7 @@
 //! all reported in one run. Open language questions found while writing this are in
 //! `docs/CHECKER.md`.
 
+mod block_state;
 mod compile_time;
 #[cfg(test)]
 mod effect_tests;
@@ -65,6 +66,7 @@ use crate::version::registries::RegistryKind;
 
 pub use compile_time::CompileTime;
 pub use env::{Env, Origin};
+pub use flow::exits;
 pub use sources::{
     Finding, FnReads, PURE_NOTE, REACTIVE_SOURCES_NOTE, UnseenAt, impure, unobservable,
     unobservable_read,

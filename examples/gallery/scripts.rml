@@ -276,7 +276,8 @@ component conversation() {
 
 // ===================== Events =====================
 
-// A gong tells its surroundings how hard it was struck.
+// A gong tells its surroundings how hard it was struck. (It swings and sounds by itself, as a bell
+// does when struck on a side it swings to.)
 component gong(force: int = 1) -> Prop {
     <bell on:use={strike}/>
     state struck: int = 0;
@@ -545,7 +546,8 @@ component properties_in_scripts() {
 // Smoke: expect if score #gallery/map/effects.done gallery.state matches 1
 component effects() {
     <exhibit title="Particles and sounds">
-        <pillar ref="middle" side="left" height={2} top="lever[face=floor]" on:use={go}/>
+        <lever side="left" on:use={go}/>
+        <pillar ref="middle" side="left" height={2} top="chiseled_stone_bricks"/>
     </exhibit>
 
     state done: int = 0;

@@ -16,6 +16,7 @@ fn expr_with_diags(src: &str) -> (String, Vec<Diagnostic>) {
         diags: &mut diags,
         next_id: &mut next_id,
         open_tags: Vec::new(),
+        in_native: false,
     };
     let e = p.expr();
     let rest_ok = p.at_eof();

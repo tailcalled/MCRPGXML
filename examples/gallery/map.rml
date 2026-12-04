@@ -103,6 +103,7 @@ component gallery() {
 
         // Reactive blocks, entities and text (reactive.rml)
         <on_and_off/>
+        <levers_and_doors/>
         <drained/>
         <seasons/>
         <nested/>

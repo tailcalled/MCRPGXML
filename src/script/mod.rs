@@ -51,6 +51,9 @@ mod ir;
 mod local_tests;
 mod locks;
 mod lower;
+pub mod moving;
+#[cfg(test)]
+mod moving_tests;
 pub mod names;
 mod particles;
 mod pickup;
@@ -170,6 +173,9 @@ pub struct Script {
     /// Signs that follow the state: after realize, [`sinks::sign_functions`] writes them where
     /// realize drew them.
     pub signs: Vec<sinks::SignSink>,
+    /// Blocks with a state of their own the scripts know: after realize, [`moving::set_functions`]
+    /// writes their blocks.
+    pub moving: Vec<moving::MovingBlock>,
     /// Doorways scripts lock: after realize, [`doors::door_functions`] writes their looks.
     pub doors: Vec<doors::DoorSink>,
     pub state_objective: String,
@@ -394,6 +400,12 @@ pub struct Compiler<'a> {
     pub locks: BTreeMap<Path, crate::world::BlockPos>,
     /// Containers with a reactive `locked`: its condition.
     pub lock_watch: Vec<(Path, ir::Ir)>,
+    /// Blocks with a state of their own that something reads, writes or gives a value, and the
+    /// values given ([`moving`]).
+    pub moving: BTreeMap<Path, moving::MovingBlock>,
+    pub moving_values: BTreeMap<Path, ir::Ir>,
+    /// `use` handlers of blocks that answer a hand: no click box ([`moving`]).
+    pub hand_clicks: Vec<moving::HandClick>,
     /// Doorways `lock_doors()`/`unlock_doors()` change, in the order first met ([`doors`]).
     pub doors: Vec<doors::DoorSink>,
     /// Per reactive build ([`crate::switches::Switches::builds`]): its reads as IR, or `None`
@@ -518,6 +530,9 @@ impl<'a> Compiler<'a> {
             spawned_switches: BTreeMap::new(),
             locks: BTreeMap::new(),
             lock_watch: Vec::new(),
+            moving: BTreeMap::new(),
+            moving_values: BTreeMap::new(),
+            hand_clicks: Vec::new(),
             doors: Vec::new(),
             build_conds: Vec::new(),
             nested_build_conds: Vec::new(),
@@ -560,9 +575,11 @@ impl<'a> Compiler<'a> {
         self.reactive_watch();
         self.spawned_watch();
         self.locks_watch();
+        self.moving_watch();
         self.sinks_watch();
         self.whens();
         self.states();
+        self.moving_states();
         self.element_events();
         self.pickups();
         self.start_event();
@@ -588,6 +605,7 @@ impl<'a> Compiler<'a> {
         }
         self.frames();
         self.lock_runtime();
+        self.moving_runtime();
         self.box_runtime();
         self.door_runtime();
         self.retry_job();
@@ -638,6 +656,7 @@ impl<'a> Compiler<'a> {
             bound: self.bound_tag.is_some(),
             signs: std::mem::take(&mut self.signs),
             doors: std::mem::take(&mut self.doors),
+            moving: std::mem::take(&mut self.moving).into_values().collect(),
             state_objective: self.names.state_obj.clone(),
             var_objective: self.names.var_obj.clone(),
             debug: std::mem::take(&mut self.debug_entries),

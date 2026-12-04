@@ -62,7 +62,7 @@ element values inside expressions (`spawn_near(boss, <murk_shade/>)`).
     state, refs used from script): `import as component fn pub static state let if else for in while
     return wait until fork parallel cutscene emit on bubble when test style extends enum inherit
     property choose true false none exclusive queued restarting concurrent`. (`native` too, if the
-    prelude uses it.)
+    prelude uses it.) One exception: after a `.`, `on` is a name (`valve.on`).
   - **Markup names** (tags and attributes) are not affected by script keywords: `<area style={...}>`,
     `<test_dummy for="x">` are fine. Markup's own reserved words are the template keywords inside
     `{% %}` (`for in if elif else endif endfor pick or endpick`, and `weight` in a pick) and the attribute names the compiler gives a fixed
@@ -634,6 +634,32 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   The wayshrine's `lit` reaches the Mirefen; `bubble lit;` passes it on to the map.
 - **Slotted children belong to their author**: events from elements passed in as children bubble
   through the component that wrote them, not the one hosting the slot.
+- **Blocks with a state of their own**: a lever has `on`; a door, a trapdoor and a fence gate have `open`.
+  Written as an attribute it is how the block starts (`<lever on/>`, `<oak_door open/>`) or a value it
+  follows (`<iron_trapdoor open={valve.on}/>`). Read on a `ref` or `#id` it is how the block stands
+  now, whoever moved it, wherever state is read (`{% if valve.on %}`, `when gate.open { }`, scripts),
+  and a script may assign it (`valve.on = false;`). No copy of it is kept in a `state`:
+
+  ```
+  component sluice() {
+      <area>
+          <lever ref="valve"/>
+          <iron_trapdoor open={valve.on}/>
+          {% if valve.on %}<block:water/>{% endif %}
+      </area>
+      fn reset() { valve.on = false; }
+  }
+  ```
+  - **The last one to change it wins**: the player's hand, a script, or the value it follows when that
+    value changes. A player can open a wooden door that follows a value; iron ones open to no hand.
+  - **`on:use` on a block that answers a hand** (a lever, a button, a bell, a door that opens by hand)
+    runs after the block did what it does: the lever has flipped, and `valve.on` says so; the button is
+    pressed for a moment; the bell swings and sounds. It is the block itself that is used, so a bell is
+    struck only on a side it swings to, and not from above. The same goes for `on:use` on a component that is
+    nothing but such a block. Anything else is used through a box over it, as before.
+  - A component rooted in such a block has its state (`<sluice_handle ref="h"/>`, `h.on`).
+  - There is no redstone: a lever moves what follows it, by name. (Vanilla still powers the blocks right
+    beside a lever somebody flips: keep iron doors and lamps a block away, or let them follow it too.)
 - **Reactive attributes**: if an attribute expression reads runtime state
   (`gloom={if cleansed { 0.0 } else { 1.0 }}`, `lit={burning}`, `flooded={!drained}`,
   `locked={!#the_road_dark.lantern.completed}`, a step's `done={...}`), or an `{% if %}` condition
@@ -1466,3 +1492,12 @@ side by side is no longer a silent default but a fourth policy, `concurrent`, be
   or `queued` function that waits for a call of itself is an error.
 - In std and the examples conversations are `exclusive`; a question (`choose`) is a `restarting` function of its own, as an
   `exclusive` one would keep the NPC busy until that player answers.
+
+2026-12-04, **blocks with a state of their own** (user; **applied**, §9, docs/SCRIPT.md "Blocks with a state of their
+own"): a lever's `on`, the `open` of doors, trapdoors and fence gates: written as how it starts or as a value to follow,
+read where state is read, assigned by scripts. `on:use` on a block that answers a hand is the click on the block itself,
+which still does what it does. No redstone.
+- Decided here: the member is an assignment (`valve.on = false;`), not a method, as it is state; last writer wins; a lever in
+  a reactive `{% if %}` comes back as it was left; `on` is a name after `.` though it is a keyword; a bell is struck on the
+  sides it swings to only, as in vanilla; levers and buttons are fixed to the wall behind them, else to the floor; a
+  door written as an element is two blocks high.

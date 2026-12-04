@@ -4,14 +4,6 @@ Small play-test findings and queued work, for the next agent in that area. Each 
 it came from. Remove items when they're done (the commit message says so).
 
 ## Runtime (script compiler)
-- **Blocks with a state of their own** (decided, user 2026-12-03). `on:use` puts a click box over the block, so a lever
-  never flips, a bell neither swings nor sounds, a trapdoor stays shut (the gallery, the Lamplighter). Give such blocks
-  their state in the language, both ways and without redstone:
-  - a `<lever ref="valve"/>` flips when used, and `valve.on` is readable wherever state is (`{% if valve.on %}`,
-    `when`); scripts can set it. A button is pressed for a moment; a bell swings and sounds;
-  - `<iron_trapdoor open={opened}/>`, doors and the like follow a value;
-  - `on:use` on such a block still shows the block's own reaction.
-  Then: the gallery's levers flip back, its keyhole opens, its gongs sound; the Lamplighter's levers flip.
 - **`on:done` on a `<quest>` fires only when the quest is completed** (decided, user 2026-12-03), not for each step;
   perhaps `on:progress` for the steps. Today a step's `done` bubbles out through the quest.
 - **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
@@ -102,8 +94,7 @@ it came from. Remove items when they're done (the commit message says so).
   - Many exhibits can't be understood in the game without the code at hand. Each area should name its
     source file, and each exhibit should say what its point is.
   - One long road: it should branch into parts to choose between (a hub; needs the road-graph item).
-  - Levers that show reactivity should flip back too.
-  - The gongs (`events`) give no sign that they rang; `properties in scripts` shows nothing of what was read.
+  - `properties in scripts` shows nothing of what was read.
   - The quest: things picked up on the way complete steps at once; "Tell the keeper" is a lever; nothing in
     the game calls `give_up`.
   - Fixed: hostile mobs were missing because `play.sh --creative` set peaceful difficulty.

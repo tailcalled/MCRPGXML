@@ -979,6 +979,12 @@ impl<'a> Checker<'a> {
                 return;
             }
             (_, Some(NameRef::State(..))) => true,
+            // A block's own state: `valve.on = false;`.
+            (ExprKind::Member(..), Some(NameRef::Native(n)))
+                if super::fields::is_block_state(n) =>
+            {
+                true
+            }
             (_, Some(NameRef::Let(_, n))) => {
                 self.error(
                     Diagnostic::error(
@@ -1003,7 +1009,7 @@ impl<'a> Checker<'a> {
         if !ok {
             self.error(
                 Diagnostic::error(target.span, "this can't be assigned")
-                    .note("only `state` and `let` variables can be assigned"),
+                    .note("only `state`, `let` variables and a block's own state (`valve.on`, `hatch.open`) can be assigned"),
             );
             return;
         }
@@ -3018,6 +3024,9 @@ impl<'a> Checker<'a> {
                 {
                     t = Ty::List(Box::new(with_refs(&ct, true)));
                 }
+                if super::fields::is_block_state(&full) {
+                    self.has_block_state(bt, m);
+                }
                 self.record(file, node, NameRef::Native(full));
                 return t;
             }
@@ -3456,7 +3465,7 @@ fn static_ctx(m: &Member, what: &str) -> Option<(String, Span)> {
 /// The element a value is, when it is one: an element type, or a union of them that are all
 /// one component's element (a group-rooted `<hall>`: `Area | Prop | Entity`), whose members
 /// it has.
-fn one_element(t: &Ty) -> Option<ElemTy> {
+pub(super) fn one_element(t: &Ty) -> Option<ElemTy> {
     match t {
         Ty::Elem(e) => Some(e.clone()),
         Ty::Union(ts) => {

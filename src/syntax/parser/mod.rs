@@ -35,6 +35,7 @@ pub fn parse_tokens(file: FileId, toks: &[Token], diags: &mut Vec<Diagnostic>) -
             diags,
             next_id: &mut next_id,
             open_tags: Vec::new(),
+            in_native: false,
         };
         p.file()
     };
@@ -54,6 +55,8 @@ pub(crate) struct Parser<'t, 'd> {
     /// Names of the elements currently open, outermost first. A closing tag that names an outer
     /// element closes the inner ones too (error recovery for a forgotten close tag).
     open_tags: Vec<String>,
+    /// In a native declaration's params.
+    in_native: bool,
 }
 
 const ITEM_HELP: &str =
@@ -204,6 +207,15 @@ impl<'t, 'd> Parser<'t, 'd> {
         Ok(id)
     }
 
+    /// The name of a field: an identifier, or `on`, which is a keyword only where a member of a
+    /// component starts (`valve.on`).
+    fn field_ident(&mut self, what: &str) -> PResult<Ident> {
+        if self.at_word("on") {
+            return self.markup_ident(what);
+        }
+        self.ident(what)
+    }
+
     /// Reports a script keyword used as a name.
     fn check_not_keyword(&mut self, id: &Ident) {
         if is_script_keyword(&id.name) {
@@ -328,6 +340,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                             diags: &mut *self.diags,
                             next_id: &mut *self.next_id,
                             open_tags: Vec::new(),
+                            in_native: false,
                         };
                         if sub.at_eof() {
                             sub.error(Diagnostic::error(*sp, "empty `{}` in a string").note(
@@ -375,7 +388,7 @@ impl<'t, 'd> Parser<'t, 'd> {
         let mut parts = vec![self.ident(what)?];
         while self.at(Punct::Dot) && self.is_ident_at(1) {
             self.bump();
-            parts.push(self.ident(what)?);
+            parts.push(self.field_ident(what)?);
         }
         let span = parts[0].span.to(parts[parts.len() - 1].span);
         Ok(DottedName { parts, span })
@@ -508,7 +521,12 @@ impl<'t, 'd> Parser<'t, 'd> {
                 }
                 continue;
             }
-            let name = self.ident("a parameter name or `)`")?;
+            // A native element may have an attribute `on` (a lever).
+            let name = if self.in_native {
+                self.field_ident("a parameter name or `)`")?
+            } else {
+                self.ident("a parameter name or `)`")?
+            };
             if let Some(r) = &rest {
                 self.error(
                     Diagnostic::error(
@@ -640,7 +658,10 @@ impl<'t, 'd> Parser<'t, 'd> {
         let mut ty = None;
         match what {
             NativeKind::Component | NativeKind::Vanilla | NativeKind::Fn => {
-                params = self.params("after the name")?;
+                self.in_native = true;
+                let ps = self.params("after the name");
+                self.in_native = false;
+                params = ps?;
                 if self.eat(Punct::Arrow) {
                     ty = Some(self.ty()?);
                 }

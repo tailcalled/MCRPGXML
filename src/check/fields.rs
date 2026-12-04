@@ -207,6 +207,23 @@ const fn written(owner: Owner, name: &'static str, write: Write) -> Field {
     }
 }
 
+/// A state of a block: written by markup and scripts, read through `native`.
+const fn block_state(name: &'static str, native: &'static str) -> Field {
+    Field {
+        owner: Block,
+        name,
+        native: Some(native),
+        write: Attr(Sink::Reapply(Reapply::BlockState)),
+        observe: By(SourceKind::Score),
+        start: Start::Written,
+    }
+}
+
+/// Whether the prelude name `native` is a block's own state (`Prop.on`): scripts may assign it.
+pub fn is_block_state(native: &str) -> bool {
+    by_native(native).is_some_and(|f| f.write == Attr(Sink::Reapply(Reapply::BlockState)))
+}
+
 /// A field only the runtime keeps, read through `native`.
 const fn kept(owner: Owner, name: &'static str, native: &'static str, observe: Observe) -> Field {
     Field {
@@ -269,6 +286,10 @@ pub const FIELDS: &[Field] = &[
     // A block: the prelude's `block`.
     written(Block, "locked", Attr(Sink::Reapply(Reapply::Lock))),
     written(Block, "loot", Attr(Sink::Fixed(Fixed::Block))),
+    // A block's own state (`version::moving` says which block has which): a player's hand, a
+    // script or the markup changes it.
+    block_state("on", "Prop.on"),
+    block_state("open", "Prop.open"),
     written(
         Block,
         "children",

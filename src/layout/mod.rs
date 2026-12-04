@@ -612,7 +612,7 @@ impl<'c> Measurer<'c> {
                 // A test root is laid out by its child.
                 self.children_items(inst)
             }
-            Kind::Vanilla { registry, .. } => match registry {
+            Kind::Vanilla { registry, id, .. } => match registry {
                 Registry::Item => Vec::new(),
                 Registry::Entity => vec![Item::leaf(
                     inst,
@@ -625,7 +625,12 @@ impl<'c> Measurer<'c> {
                     inst,
                     inst.path.clone(),
                     Thing::Block,
-                    Size3 { w: 1, h: 1, d: 1 },
+                    // A door is two blocks high.
+                    Size3 {
+                        w: 1,
+                        h: crate::version::moving::height(id),
+                        d: 1,
+                    },
                     0,
                 )],
             },

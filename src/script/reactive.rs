@@ -88,7 +88,7 @@ fn place_fn(names: &Names, unit: &str, b: &BlockScores, after: &[String]) -> Fun
         return f;
     }
     f.cmd(blocks);
-    f.comment("Containers and signs in the case now shown were drawn in their initial look.");
+    f.comment("Containers, signs and blocks with a state of their own in the case now shown were drawn in their initial look.");
     for l in after {
         f.cmd(l.clone());
     }

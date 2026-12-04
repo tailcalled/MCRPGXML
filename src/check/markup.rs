@@ -1802,6 +1802,15 @@ impl<'a> Checker<'a> {
                     .attrs
                     .insert(a.id, AttrTarget::Param(name.to_string()));
                 self.check_attr_value(sc, a, &p.ty);
+                if let TagTarget::Vanilla {
+                    registry: Registry::Block,
+                    id,
+                    ..
+                } = &info.target
+                {
+                    let id = id.clone();
+                    self.block_has(&id, name, a.name.span);
+                }
                 let comp = self.env.comp(sig);
                 if let Some(n) = super::not_yet::lookup(comp, name) {
                     self.error(super::not_yet::warning(n, a.name.span));

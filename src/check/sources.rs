@@ -29,7 +29,7 @@ use crate::syntax::diag::Diagnostic;
 use crate::syntax::source::{FileId, Span};
 
 /// What every "can't observe" error says about what can be watched.
-pub const REACTIVE_SOURCES_NOTE: &str = "a value that follows the state (a reactive `{% if %}`, a `when`, a re-applied attribute) is computed again when what it reads changes: state, inventories (`party.has`, `party.count`), an entity's `alive` and `health`, who is in a place (`party.inside(room)`), and pure functions of those";
+pub const REACTIVE_SOURCES_NOTE: &str = "a value that follows the state (a reactive `{% if %}`, a `when`, a re-applied attribute) is computed again when what it reads changes: state, inventories (`party.has`, `party.count`), an entity's `alive` and `health`, a lever's `on`, whether a door is `open`, who is in a place (`party.inside(room)`), and pure functions of those";
 
 /// What every "isn't pure" error says.
 pub const PURE_NOTE: &str = "a function in a value that follows the state is called again whenever what it reads changes, so it may only read: no assignments to state, waits, dialogue, commands or draws at random";
@@ -190,6 +190,9 @@ impl<'a> Checker<'a> {
                         self.tables[w.file.0 as usize].names.get(&target.id)
                     {
                         w.impure(found(&format!("assigns the state `{n}`")));
+                    }
+                    if self.assigns_block(w.file, target) {
+                        w.impure(found("changes a block"));
                     }
                     self.walk_fn_expr(w, value);
                 }

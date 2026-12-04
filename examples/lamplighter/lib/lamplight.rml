@@ -313,12 +313,20 @@ component ruined_chapel(children: [Prop | Entity] = []) {
     </chapel>
 }
 
-// A valve wheel on a pipe.
+// A valve on a pipe. Its lever opens it for good (`spun`, each time somebody pulls at it): pulled
+// back, it springs open again.
 component valve_wheel() -> Prop {
+    <lever ref="handle" at="handle" on:use={pull}/>
+
     fn build(box: Box) {
         box.set(0, 0, 0, "copper_block");
         box.set(0, 1, 0, "lightning_rod[facing=up]");
-        box.set(0, 0, -1, "lever[face=wall,facing=north]");
+        box.mark("handle", 0, 0, -1);
+    }
+
+    fn pull() {
+        handle.on = true;
+        emit spun;
     }
 }
 

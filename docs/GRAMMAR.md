@@ -19,6 +19,7 @@ literal tokens. `,*` means a comma-separated list with an optional trailing comm
   declarations, params, state, functions, locals, loop variables, member names after `.`,
   named arguments, event names, speakers, types.
   The error says so and suggests a rename; the parser then goes on as if it were a name.
+  One exception: `on` is a member's name after `.` (`valve.on`: a handler never starts there).
   **Markup names are not affected**: tag names and attribute names may be any word
   (`<area style={...} for="x">`). The template words (`for in if elif else endif endfor pick
   or endpick`, and `weight` after `pick`/`or`) are only special inside `{% %}`.

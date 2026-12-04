@@ -546,7 +546,7 @@ impl<'g, 'a> Gen<'g, 'a> {
     /// The score an assignment writes, and the score that says it is set for a local that may be
     /// none.
     fn target_holder(
-        &self,
+        &mut self,
         target: &Expr,
     ) -> Result<(super::Holder, Num, Option<super::Holder>), Unsup> {
         let not = || {
@@ -555,6 +555,16 @@ impl<'g, 'a> Gen<'g, 'a> {
                 format!("assigning to `{}`", self.c.src(target.span)),
             )
         };
+        // A block's own state (`valve.on = false;`).
+        if let ExprKind::Member(base, m) = &target.kind
+            && let Some(NameRef::Native(full)) =
+                self.c.ck.table(self.decl.file).names.get(&target.id)
+            && crate::check::fields::is_block_state(full)
+        {
+            let p = self.c.elem_of(&lx!(self), base)?;
+            let h = self.c.moving_score(&p, &m.name, target.span)?;
+            return Ok((h, Num::Bool, None));
+        }
         let ExprKind::Name(n) = &target.kind else {
             return Err(not());
         };
@@ -919,6 +929,16 @@ impl<'g, 'a> Gen<'g, 'a> {
                 }
                 None => live.push((ir, b)),
             }
+        }
+        // `if x == none { return; }` with an `x` that is none: the rest never runs, and isn't
+        // compiled (there is no `x` to do it with).
+        if live.is_empty()
+            && self.par_mark.is_none()
+            && let Some(b) = otherwise
+            && crate::check::exits(&b.stmts)
+        {
+            self.block(&b.stmts, f, k);
+            return true;
         }
         let kr = self.rest_cont(rest, k, "after the `if`");
         for (ir, b) in live {

@@ -5,7 +5,9 @@
 //!   (`player_interacted_with_entity` with that tag) runs `<element>.click` as the clicking
 //!   player; it revokes the advancement (so it fires again) and starts every handler bound
 //!   to the element (research rpg-runtime.md §5). A villager with trades gets no box: the
-//!   advancement matches the villager itself, so its trade screen still opens.
+//!   advancement matches the villager itself, so its trade screen still opens. Nor does a block
+//!   that answers a hand (a lever, a bell, a wooden door): the click is on the block itself
+//!   ([`super::moving`]).
 //! - **`start`**: once per world, on the first tick with a player online (`#started`).
 //! - **Custom events** are resolved here at compile time (expansion knows the whole tree): an
 //!   `emit` leaves its component, arrives where the component was placed and bubbles through
@@ -335,6 +337,8 @@ impl<'a> Compiler<'a> {
                 }
                 continue;
             }
+            // A block that answers a hand (a lever flips) is used itself, without a box over it.
+            let hand = self.hand_block(&n.path);
             let elem = names::fn_path(&n.path);
             let tag = self.names.click_tag(&elem);
             let click = self.names.id(&format!("{elem}.click"));
@@ -345,7 +349,11 @@ impl<'a> Compiler<'a> {
                 n.tag,
                 self.loc(n.span)
             ));
-            f.cmd(cmd::advancement_revoke_self(&adv.to_string()));
+            if hand.is_none() {
+                f.cmd(cmd::advancement_revoke_self(&adv.to_string()));
+            } else {
+                f = Function::new();
+            }
             let names = self.names.clone();
             for b in &clicks {
                 let r = Receiver::Bound {
@@ -377,6 +385,14 @@ impl<'a> Compiler<'a> {
                         Some("this handler never runs in the compiled map".into()),
                     ),
                 }
+            }
+            if let Some(block) = hand {
+                self.hand_clicks.push(super::moving::HandClick {
+                    path: n.path.clone(),
+                    block,
+                    body: f,
+                });
+                continue;
             }
             f.cmd(cmd::return_value(1));
             self.emit_fn(click.clone(), f);

@@ -250,7 +250,12 @@ impl<'a> Checker<'a> {
         match &s.kind {
             StmtKind::Let { value, .. } => ex(value),
             StmtKind::Assign { target, value, .. } => ex(value).or_else(|| {
-                matches!(tables.names.get(&target.id), Some(NameRef::State(..))).then_some(s.span)
+                let state = match tables.names.get(&target.id) {
+                    Some(NameRef::State(..)) => true,
+                    Some(NameRef::Native(n)) => super::fields::is_block_state(n),
+                    _ => false,
+                };
+                state.then_some(s.span)
             }),
             StmtKind::If {
                 branches,

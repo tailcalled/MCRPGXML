@@ -260,6 +260,12 @@ pub fn if_loaded_at(x: &str, y: &str, z: &str) -> String {
     format!("{IN_OVERWORLD} if loaded {x} {y} {z}")
 }
 
+/// The `execute` condition "the block at `at` is `state`" (a partial match: only the properties
+/// given count), in the overworld.
+pub fn if_block(at: crate::world::BlockPos, state: &crate::world::BlockState) -> String {
+    format!("{IN_OVERWORLD} if block {} {} {} {state}", at.x, at.y, at.z)
+}
+
 /// Sets one block, with block updates (neighbours react as to a player's change), the
 /// coordinates as written [WIKI `setblock <pos> <block> [replace]`; SERVER: the reactive
 /// probe's gate, docs/SCRIPT.md "Testing"].
@@ -1464,6 +1470,40 @@ pub fn advancement_on_interact(tag: &str, function: &str) -> String {
         "{{\n  \"criteria\": {{\n    \"clicked\": {{\n      \"trigger\": \"minecraft:player_interacted_with_entity\",\n      \"conditions\": {{\n        \"entity\": {{\n          \"type\": \"minecraft:entity_properties\",\n          \"entity\": \"this\",\n          \"predicate\": {{\n            \"minecraft:entity_tags\": {{\"all_of\": [{}]}}\n          }}\n        }}\n      }}\n    }}\n  }},\n  \"requirements\": [[\"clicked\"]],\n  \"rewards\": {{\"function\": {}}}\n}}\n",
         json_string(tag),
         json_string(function)
+    )
+}
+
+/// A hidden advancement whose reward runs `function` as a player who used the block `id` in the
+/// box from `at` (`size` blocks) with their hand, and the block answered: a lever flipped, a bell
+/// rang. The block has changed by then. [JAR `ServerPlayerGameMode.useItemOn`: after
+/// `BlockState.useWithoutItem` succeeded, `DEFAULT_BLOCK_USE.trigger(player, pos)`
+/// (`default_block_use`), whose one condition `location` sees the block's centre and state
+/// (`DefaultBlockInteractionTrigger`). A player sneaking with something in hand doesn't use the
+/// block. SERVER: the JSON loads, and the condition holds at such a block's centre. That a
+/// client's click fires it is UNVERIFIED.] The function must revoke the advancement.
+pub fn advancement_on_block_use(
+    at: crate::world::BlockPos,
+    size: [i32; 3],
+    id: &str,
+    function: &str,
+) -> String {
+    format!(
+        "{{\n  \"criteria\": {{\n    \"used\": {{\n      \"trigger\": \"minecraft:default_block_use\",\n      \"conditions\": {{\n        \"location\": {}\n      }}\n    }}\n  }},\n  \"requirements\": [[\"used\"]],\n  \"rewards\": {{\"function\": {}}}\n}}\n",
+        block_at_predicate(at, size, id),
+        json_string(function)
+    )
+}
+
+/// The predicate (JSON, as `execute if predicate` takes it too) "here is block `id`, in the box
+/// from `at`".
+pub fn block_at_predicate(at: crate::world::BlockPos, size: [i32; 3], id: &str) -> String {
+    let range = |lo: i32, n: i32| format!("{{\"min\": {lo}, \"max\": {}}}", lo + n);
+    format!(
+        "{{\"type\": \"minecraft:location_check\", \"predicate\": {{\"position\": {{\"x\": {}, \"y\": {}, \"z\": {}}}, \"block\": {{\"blocks\": {}}}}}}}",
+        range(at.x, size[0]),
+        range(at.y, size[1]),
+        range(at.z, size[2]),
+        json_string(&crate::world::block::namespaced(id))
     )
 }
 

@@ -1429,6 +1429,60 @@ component bell(witness: ref Entity? = none) {
     );
 }
 
+/// What the error about a check that ended says to write: a copy of a param naming an element is
+/// the element, checked once for all the lines.
+#[test]
+fn a_copy_of_a_param_that_may_be_none_speaks_line_after_line() {
+    let c = build(
+        &(map(
+            "",
+            "<villager ref=\"ann\" name=\"Ann\" ai={false}/><pal ref=\"bo\"/>
+         <bell witness={ann}/><bell witness={bo}/><bell/>",
+        ) + "component pal() { <villager name=\"Bo\" ai={false}/> }
+component bell(witness: ref Entity? = none) {
+    <block:bell on:use={ring}/>
+    state after: int = 0;
+    exclusive fn ring() {
+        let w = witness;
+        if w != none {
+            w: \"Who did that?\";
+            w: \"Hm.\";
+            w.effect(\"glowing\", duration: 1s);
+            after += 1;
+        }
+        let x = witness;
+        if x == none { return; }
+        wait 1s;
+        x: \"Never mind.\";
+    }
+}"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let h: Vec<String> = c
+        .report
+        .handlers
+        .iter()
+        .map(|h| h.function.to_string())
+        .collect();
+    assert_eq!(h.len(), 3);
+    for f in &h {
+        s.call(f, Some(0));
+        s.run_ticks(200);
+    }
+    let said = s.said().join("\n");
+    for line in [
+        "Ann: Who did that?",
+        "Ann: Hm.",
+        "Ann: Never mind.",
+        "Bo: Who did that?",
+        "Bo: Hm.",
+        "Bo: Never mind.",
+    ] {
+        assert_eq!(said.matches(line).count(), 1, "{line}\n{said}");
+    }
+}
+
 fn all_functions(c: &Compiled) -> String {
     c.pack
         .functions()

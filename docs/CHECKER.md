@@ -303,6 +303,11 @@ where this file and the design disagree, the design wins and this file lists the
   it bubbles out), each `<pickup>` for `pickup`, and what placed components pass on with
   `bubble talk;` (`on talk(p: ref Prop)` over a `<zombie on:talk={f}/>` is an error: "the element
   that fired it (here a `Entity`)"). When nothing can fire it, any element type is accepted.
+- **A block's own state** (`on`, `open`; `src/check/block_state.rs`): an attribute of every vanilla block's signature and a
+  member of `Prop`, but an error on a block that hasn't got it, by the version layer's table ("`<chest>` has no `open`:
+  doors, trapdoors and fence gates have it"), also through a `ref` to a known element or to a component rooted in a block. For
+  a `ref Prop` param the script compiler says so, per element (a warning; the statement is left out). Assigning one (`valve.on = false;`) is a side effect like an assignment to state: a function
+  doing it isn't pure, and it ends checks. `on` is a keyword except after `.` and as an attribute.
 - **`share`** is a param of the container (user, 2026-11-30): `<drop share=...>` (required, no
   default), `<pickup share=...>` (`each` by default) and std's `<reward share=...>` (required);
   a missing one is the ordinary missing-param error. `share` written on an item is an error

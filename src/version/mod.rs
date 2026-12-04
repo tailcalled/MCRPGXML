@@ -12,6 +12,7 @@
 //! - [`looks`]: block colours and rough shapes for the map renderer (`crate::render`);
 //! - [`texture_colors`]: generates looks' colour table from the client jar's textures;
 //! - [`loot`]: loot tables (one stack each, for reactive containers);
+//! - [`moving`]: blocks with a state of their own (levers, doors) and those that answer a hand;
 //! - [`server`]: the recommended `server.properties` for dedicated servers;
 //! - [`structure`]: structure templates (`.nbt`) and the `place template` command;
 //! - [`registries`]: the vanilla block, item, entity, sound, particle, effect and biome ids.
@@ -24,6 +25,7 @@ pub mod families;
 pub mod level;
 pub mod looks;
 pub mod loot;
+pub mod moving;
 pub mod registries;
 pub mod server;
 pub mod structure;
