@@ -101,11 +101,11 @@ it came from. Remove items when they're done (the commit message says so).
 
 ## Coverage gallery (decided, user 2026-12-02)
 - **The gallery as a demo** (user play-test, 2026-12-03). Aspire to keep it up to date and to cover even
+  obscure features; error messages needn't be.
   - **The rule** (2026-12-04): whatever an exhibit does can be seen or heard where the player stands. Hidden counters are for
     the smoke lines only. Still without feedback: "Events" (the bells ring now, but nothing shows that the area heard them, or
     that the two bells reach it in different ways) and "Params that change". Go through all of them.
   - Checked by hand (user, 2026-12-04): keys, "On and off", "Levers and doors" work; so do the Lamplighter's sluices and Mira.
-  obscure features; error messages needn't be.
   - It opens with obscure, unimpressive things. Lead with what impresses.
   - Many exhibits can't be understood in the game without the code at hand. Each area should name its
     source file, and each exhibit should say what its point is.
