@@ -124,8 +124,8 @@ junction, and drawing the junction itself, need to see all of it.
 1. Width as a value per stretch, with no change in looks (every map stays byte-identical at width 3). **Done.**
 2. `road_bed`, the core road and `simple_road`: surface and border, on every kind of road. **Done.**
 3. `along` with `place`, on the main road, side paths and access roads. **Done.**
-4. Road trees: branches as full areas, with the land following them.
-5. Decks; the Mirefen.
+4. Decks; the Mirefen (before the road trees since 2026-12-04: independent of them, and long awaited).
+5. Road trees: branches as full areas, with the land following them.
 6. Lines for village streets.
 
 Step 1 doesn't depend on `place` and can start first.
