@@ -172,8 +172,11 @@ native component turn(dir: TurnDir? = none, angle: int = 90, align: Snap? = none
 // What the terrain needs to know of a road, the root of every road design (std/roads.rml):
 // `width` blocks of levelled, clear ground across (odd; at least the paving's, which is
 // `road.width` as it is here), wider by the widest `<verge>` in it on both sides; and how much it
-// winds (0 straight, 1 as usual). It has no blocks: a component's build draws them.
-native component road_bed(width: int, winding: real = 1.0, children: [Record] = []) -> Road;
+// winds (0 straight, 1 as usual). With `deck` it is a deck where it meets water (a marsh, a lake,
+// shallows): the water runs on under it and the road keeps a block above it. It has no blocks: a
+// component's build draws them.
+native component road_bed(width: int, winding: real = 1.0, deck: bool = false,
+                          children: [Record] = []) -> Road;
 // In a `<road_bed>`: `width` more blocks on each side of it, for things beside the road.
 native component verge(width: int) -> Record;
 // Where the players start (and face): a spot on the ground, turned like anything else. At most
@@ -265,9 +268,11 @@ native component sea_stack(height: int = 20, size: Size? = none, children: [Regi
 // A lake beside the road, its water two blocks below the road (`water={false}`: a dry dell).
 native component lake(depth: int = 3, water: bool = true, size: Size? = none,
                       children: [Region | Building | Prop | Entity] = []) -> Landform;
-// Marsh: low wet ground at the water's `level` above the sea, full of pools. Around an area
-// (or childless) it fills the area.
-native component marsh(level: int = 1, children: [Region | Building | Prop | Entity] = []) -> Landform;
+// Marsh: low ground at the water's `level` above the sea, `wet` of it (0 to 1) under a block of
+// water and the rest in hummocks, with reeds, lily pads and dead wood. Around an area
+// (or childless) it fills the area. The road runs through it on a dry line, or over it: a
+// `<boardwalk>` (std/roads.rml).
+native component marsh(level: int = 1, wet: real = 0.75, children: [Region | Building | Prop | Entity] = []) -> Landform;
 // A coast: the sea on one side of the road (`sea`), behind a wavering shoreline. Childless:
 // along the area.
 native component shore(sea: Side = Side.right, children: [Region | Building | Prop | Entity] = []) -> Landform;
@@ -466,11 +471,16 @@ native fn Stretch.at(distance: int, side: Side = Side.center, out: int = 1) -> S
 native let Spot.kind: RoadKind;
 native let Spot.out: int;       // 0 on the paving, 1 the first column beside it, ...
 native let Spot.half: bool;     // the road is half a block higher here (a slab's height): it climbs
-native let Spot.bridge: bool;   // there is water under the road, and no ground to replace
+native let Spot.bridge: bool;   // a river is under the road, and no ground to replace
+// The road is a deck here (`<road_bed deck>`): there is nothing under it but what its build draws, posts
+// (`box.footing`) down to the bed included. Beside the paving: at the deck's level, over water or low ground.
+native let Spot.deck: bool;
 native let Spot.under: bool;    // inside a mountain
 // How far along the road the nearest thing that interrupts it is: another road, something standing
 // on the road (a gate), a bridge, a tunnel's mouth. 0 at one.
 native let Spot.clear: int;
+// How far along its stretch it is, in blocks (`roads.cells` is in this order; 0 in a village's streets).
+native let Spot.distance: int;
 // A mark: `size.w` along it (a wall's length; 1 for a window or a door), `size.d` across it
 // (a floor edge: the building's depth; a roof's `slope`: the cells in to the ridge, which is
 // `height` higher), `height` up to the eaves above it, `round` for a

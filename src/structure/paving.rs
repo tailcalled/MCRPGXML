@@ -50,6 +50,8 @@ pub struct Paving {
     pub line: bool,
     /// Columns beside the cells that belong to the road too (its border, what stands beside it).
     pub beside: i32,
+    /// Over water it is a deck (`<road_bed deck>`).
+    pub deck: bool,
 }
 
 impl Paving {
@@ -69,7 +71,13 @@ impl Paving {
             enclosure: Enclosure::None,
             ring: Vec::new(),
             access,
+            deck: false,
         }
+    }
+
+    /// The same, as a deck where it meets water (or not).
+    pub fn decked(self, deck: bool) -> Paving {
+        Paving { deck, ..self }
     }
 }
 

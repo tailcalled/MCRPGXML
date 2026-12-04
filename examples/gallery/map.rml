@@ -62,6 +62,8 @@ component gallery() {
         <over_the_pass/>
         <over_the_dune/>
         <marshland/>
+        <marsh_boardwalk/>
+        <lake_deck/>
         <coast/>
         <river_crossing/>
         <tunnel/>

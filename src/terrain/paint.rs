@@ -47,6 +47,11 @@ struct Blocks {
     short_grass: BlockId,
     fern: BlockId,
     lily: BlockId,
+    reed: BlockId,
+    fireflies: BlockId,
+    /// Roots standing in water, and a dead trunk (upright, along x, along z).
+    roots: BlockId,
+    dead: [BlockId; 3],
     seagrass: BlockId,
     flowers: Vec<BlockId>,
     logs: Vec<BlockId>,
@@ -80,6 +85,14 @@ impl Blocks {
             short_grass: b("short_grass")?,
             fern: b("fern")?,
             lily: b("lily_pad")?,
+            reed: b("sugar_cane")?,
+            fireflies: b("firefly_bush")?,
+            roots: b("mangrove_roots[waterlogged=true]")?,
+            dead: [
+                b("dark_oak_log[axis=y]")?,
+                b("dark_oak_log[axis=x]")?,
+                b("dark_oak_log[axis=z]")?,
+            ],
             seagrass: b("seagrass")?,
             flowers: [
                 "dandelion",
@@ -507,7 +520,7 @@ pub fn paint(
                 world.set_block(BlockPos::new(x, f, z), b.lip)?;
             }
         }
-        if s.deck.v[i] != NO_WATER && !s.own_bridge.v[i] {
+        if s.deck.v[i] != NO_WATER && !s.own_bridge.v[i] && !s.on_posts.v[i] {
             let y = s.deck.v[i];
             let (deck, rail, _) = bridge_of(i);
             match s.deck_step.v[i] {
@@ -568,7 +581,7 @@ pub fn paint(
     }
     // Bridge rails join each other and the solid blocks beside them.
     for i in 0..w * d {
-        if s.deck.v[i] != NO_WATER && s.road.v[i] != 1 && !s.own_bridge.v[i] {
+        if s.deck.v[i] != NO_WATER && s.road.v[i] != 1 && !s.own_bridge.v[i] && !s.on_posts.v[i] {
             let (x, z) = g.xz(i);
             join(world, BlockPos::new(x, s.deck.v[i] + 1, z))?;
         }
@@ -592,6 +605,7 @@ pub fn paint(
         if s.flats.v[i]
             && s.water.v[i] == top + 1
             && s.fall.v[i] == NO_WATER
+            && world.get_block(BlockPos::new(x, top + 1, z)) == b.water
             && noise::fbm(k_plant ^ 0x5ea, x as f32, z as f32, 5.0, 2) > 0.15
             && noise::unit(k_plant, x, z) < 0.6
         {
@@ -599,12 +613,7 @@ pub fn paint(
             continue;
         }
         if s.water.v[i] != NO_WATER && s.water_kind.v[i] == WaterKind::Marsh {
-            let wy = s.water.v[i];
-            if noise::unit(k_plant, x, z) < 0.07
-                && world.get_block(BlockPos::new(x, wy + 1, z)) == BlockId::AIR
-            {
-                world.set_block(BlockPos::new(x, wy + 1, z), b.lily)?;
-            }
+            marsh_water(s, world, &b, i, k_plant)?;
             continue;
         }
         if !land || s.occupied.v[i] || s.barrier.v[i] != NO_WATER {
@@ -653,7 +662,8 @@ pub fn paint(
         // Ground cover.
         let biome = biome_at(s, i);
         let soil = world.get_block(BlockPos::new(x, top, z));
-        if soil != b.grass && soil != b.podzol && soil != b.moss {
+        let boggy = soil == b.mud && near_kind(s, x, z) == WaterKind::Marsh;
+        if soil != b.grass && soil != b.podzol && soil != b.moss && !boggy {
             continue;
         }
         let u = noise::unit(k_plant, x, z);
@@ -678,6 +688,21 @@ pub fn paint(
         };
         let (grass, flowers) = (grass * tufts, flowers * drift);
         let above = BlockPos::new(x, top + 1, z);
+        // Reeds along a marsh's water, and here and there a bush with fireflies.
+        if near_kind(s, x, z) == WaterKind::Marsh {
+            let shore = g.neighbours(i).any(|j| s.water.v[j] == top);
+            let reeds = noise::fbm(k_plant ^ 7, x as f32, z as f32, 7.0, 2) > -0.05;
+            if shore && reeds && noise::unit(k_plant ^ 8, x, z) < 0.5 {
+                for y in 1..=1 + (noise::hash(k_plant ^ 9, x, z) % 5 / 2) as i32 {
+                    world.set_block(BlockPos::new(x, top + y, z), b.reed)?;
+                }
+                continue;
+            }
+            if noise::unit(k_plant ^ 10, x, z) < 0.03 {
+                world.set_block(above, b.fireflies)?;
+                continue;
+            }
+        }
         if u < flowers {
             let f = b.flowers[(noise::hash(k_plant ^ 3, x, z) % b.flowers.len() as u64) as usize];
             world.set_block(above, f)?;
@@ -701,6 +726,92 @@ pub fn paint(
         super::walk::seal(s, world, (x, z))?;
     }
     Ok(())
+}
+
+/// What stands in a column of a marsh's water: rafts of lily pads, and dead wood sticking out where
+/// the water is a block deep: stumps, roots, fallen trunks, now and then a bare snag. None in the way of a
+/// deck, a path or what stands in the marsh.
+fn marsh_water(
+    s: &Shaped,
+    world: &mut World,
+    b: &Blocks,
+    i: usize,
+    k: u64,
+) -> Result<(), WorldError> {
+    let (x, z) = s.surface.xz(i);
+    let wy = s.water.v[i];
+    let at = |dx: i32, y: i32, dz: i32| BlockPos::new(x + dx, y, z + dz);
+    let raft = noise::fbm(k ^ 11, x as f32, z as f32, 6.0, 2) > 0.22;
+    let u = noise::unit(k, x, z);
+    let kept = |dx: i32, dz: i32, room: i32| {
+        (-room..=room).any(|ez| {
+            (-room..=room).any(|ex| {
+                let j = s.surface.idx(x + dx + ex, z + dz + ez);
+                j.is_none_or(|j| s.occupied.v[j] || s.deck.v[j] != NO_WATER || s.road.v[j] == 1)
+            })
+        })
+    };
+    let shallow = |world: &World, dx: i32, dz: i32| {
+        s.surface
+            .idx(x + dx, z + dz)
+            .is_some_and(|j| s.water.v[j] == wy && s.surface.v[j] == wy - 1)
+            && world.get_block(at(dx, wy, dz)) == b.water
+    };
+    let wood = noise::unit(k ^ 12, x, z);
+    // More of it in some corners of the marsh than in others.
+    let drift = 0.3 + 1.6 * smoothstep(-0.3, 0.4, noise::fbm(k ^ 13, x as f32, z as f32, 30.0, 2));
+    let h = noise::hash(k ^ 14, x, z);
+    if wood < 0.022 * drift && s.strip.v[i] <= 0.0 && shallow(world, 0, 0) && !kept(0, 0, 2) {
+        let kind = wood / (0.022 * drift);
+        if kind < 0.35 {
+            // A stump.
+            for y in 0..=(h % 2) as i32 {
+                world.set_block(at(0, wy + y, 0), b.dead[0])?;
+            }
+        } else if kind < 0.6 {
+            world.set_block(at(0, wy, 0), b.roots)?;
+            let (dx, dz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][(h >> 4) as usize % 4];
+            if shallow(world, dx, dz) && !kept(dx, dz, 1) {
+                world.set_block(at(dx, wy, dz), b.roots)?;
+            }
+        } else if kind < 0.9 {
+            // A fallen trunk, lying on the bed.
+            let (dx, dz, axis) = if h & 4 == 0 { (1, 0, 1) } else { (0, 1, 2) };
+            let len = 3 + (h >> 6) as i32 % 3;
+            if (0..len).all(|n| shallow(world, n * dx, n * dz) && !kept(n * dx, n * dz, 1)) {
+                for n in 0..len {
+                    world.set_block(at(n * dx, wy, n * dz), b.dead[axis])?;
+                }
+            }
+        } else {
+            // A snag: a bare trunk with the stub of a branch.
+            let top = 4 + (h >> 8) as i32 % 3;
+            for y in 0..top {
+                world.set_block(at(0, wy + y, 0), b.dead[0])?;
+            }
+            let (dx, dz, axis) =
+                [(1, 0, 1), (0, 1, 2), (-1, 0, 1), (0, -1, 2)][(h >> 12) as usize % 4];
+            world.set_block(at(dx, wy + top - 2, dz), b.dead[axis])?;
+        }
+    } else if u < (if raft { 0.3 } else { 0.015 })
+        && world.get_block(at(0, wy + 1, 0)) == BlockId::AIR
+        && world.get_block(at(0, wy, 0)) == b.water
+        // (A side path's deck and its steps are drawn later.)
+        && (s.road.v[i] == 1 || !near_path_deck(s, x, z))
+    {
+        world.set_block(at(0, wy + 1, 0), b.lily)?;
+    }
+    Ok(())
+}
+
+/// Whether a column is at a side path's deck.
+fn near_path_deck(s: &Shaped, x: i32, z: i32) -> bool {
+    (-2..=2).any(|dz| {
+        (-2..=2).any(|dx| {
+            let j = s.surface.idx(x + dx, z + dz);
+            j.is_some_and(|j| s.on_posts.v[j] && s.road.v[j] != 1)
+        })
+    })
 }
 
 /// Carves what is underground (`cave.rs`): air over each carved floor, hewn walls and vault in a mix of stones with glow

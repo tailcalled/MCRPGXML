@@ -48,6 +48,8 @@ pub fn solid(id: &str) -> bool {
         || id == "tall_grass"
         || id == "fern"
         || id == "large_fern"
+        || id == "sugar_cane"
+        || id == "firefly_bush"
         || id.ends_with("_carpet")
         || id.ends_with("sign")
         || id.ends_with("torch")

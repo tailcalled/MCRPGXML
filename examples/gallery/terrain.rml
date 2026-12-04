@@ -4,6 +4,7 @@
 import "std/landforms.rml";
 import "std/places.rml";
 import "std/buildings.rml";
+import "std/roads.rml";
 import "lib.rml";
 
 // ===================== Landforms beside the road =====================
@@ -136,4 +137,32 @@ component edge_cliffs() {
 }
 component edge_sea() {
     <exhibit title="Edge: sea" edge="sea" biome="beach" length={30}/>
+}
+
+// ===================== Boardwalks =====================
+
+// Look for: the marsh under the road and right up to it, a lamp on a post beside the boards every few
+// blocks, steps up out of the water on both sides, and a narrow plank walk to a hut on stilts. The
+// boards are patched, and some are missing. Wade to the barrel on its islet: no dry way goes there.
+component marsh_boardwalk() {
+    <marsh wet={0.85}>
+        <exhibit title="A boardwalk in a marsh" length={60} biome="swamp" roughness={0.1}
+                 road={<boardwalk worn={0.6} patches={["dark_oak_planks"]}/>}
+                 road.thing={<lamppost/>} road.every={14} road.side="alternate">
+            <islet side="left"><barrel/></islet>
+            <area side="right" length={8} road.width={1} road.thing={none}>
+                <stilt_hut height={2}/>
+            </area>
+        </exhibit>
+    </marsh>
+}
+
+// Look for: a wide gravel road that runs on over the lake as a new deck with an edge of stone, and is
+// gravel again on the far shore.
+component lake_deck() {
+    <exhibit title="A deck over a lake" length={50} biome="meadow"
+             road={<road deck width={5} surface="gravel" border="stone_bricks" pile="stone_bricks"
+                         planks="oak_planks"/>}>
+        <lake side="center" size={26x30} depth={4}/>
+    </exhibit>
 }

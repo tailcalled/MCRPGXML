@@ -455,8 +455,9 @@ impl<'t> Canvas<'t> {
     }
 
     /// Shifts everything so the footprint's min corner is at (0, 0): the offset applied, and
-    /// the road's width and the room beside it at every road cell ([`fill_reach`]).
-    pub fn finish(&mut self) -> ((i32, i32), Vec<Reach>) {
+    /// the road's width and the room beside it at every road cell ([`fill_reach`]). `one_area`: the
+    /// gaps are curves within one area, not the roads between two.
+    pub fn finish(&mut self, one_area: bool) -> ((i32, i32), Vec<Reach>) {
         let xs = self
             .kids
             .iter()
@@ -478,7 +479,7 @@ impl<'t> Canvas<'t> {
             c.0 -= mx;
             c.1 -= mz;
         }
-        ((-mx, -mz), fill_reach(&self.reach))
+        ((-mx, -mz), fill_reach(&self.reach, one_area))
     }
 
     /// The footprint (after [`Canvas::finish`]): width and depth.
@@ -504,8 +505,9 @@ impl<'t> Canvas<'t> {
 }
 
 /// A road's width and room with gaps: between the known values the room is linear and the width
-/// changes in the middle ([`width::between`]); the ends keep the nearest.
-pub fn fill_reach(r: &[Option<Reach>]) -> Vec<Reach> {
+/// changes in the middle ([`width::between`]); the ends keep the nearest. Between two decks of `one_area`
+/// the road is a deck too; between two areas it is always ground.
+pub fn fill_reach(r: &[Option<Reach>], one_area: bool) -> Vec<Reach> {
     let known: Vec<(usize, Reach)> = r
         .iter()
         .enumerate()
@@ -531,6 +533,11 @@ pub fn fill_reach(r: &[Option<Reach>]) -> Vec<Reach> {
                 left: lerp(va.left, vb.left),
                 right: lerp(va.right, vb.right),
                 width: width::between(va.width, vb.width, i - a, b - a),
+                deck: if i == b {
+                    vb.deck
+                } else {
+                    one_area && va.deck && vb.deck
+                },
             }
         };
         out.push(v);

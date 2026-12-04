@@ -337,7 +337,7 @@ pub(super) fn area<'t>(
         };
         pen = Some(cv.put_leg(item, start, headings[i]));
     }
-    let (_, reach) = cv.finish();
+    let (_, reach) = cv.finish(true);
     m.turn_marks.insert(inst.path.clone(), marks);
     let (w, d) = cv.extent();
     let kids = std::mem::take(&mut cv.kids);
@@ -921,6 +921,7 @@ fn leg<'t>(
     let points = spots::points(m, &kids, builtin);
     spots::face(m, inst, &mut kids, &spots::ROUTE, &points, None);
     let (s, y0) = bounds_of(&kids);
+    let deck = m.road_design(inst).deck;
     Item {
         inst,
         path: inst.path.clone(),
@@ -941,6 +942,7 @@ fn leg<'t>(
                 left: z,
                 right: width - 1 - z,
                 width: road,
+                deck,
             })
             .collect(),
         road: geo
@@ -1215,7 +1217,8 @@ fn join_side_paths<'t>(
                     streets,
                     None,
                     m.road_width(sp).beside(),
-                ),
+                )
+                .decked(m.road_design(sp).deck),
             ),
         });
     }
@@ -1773,7 +1776,7 @@ pub(super) fn map<'t>(m: &mut Measurer<'_>, inst: &'t Instance) -> Item<'t> {
                 .note("a turn in a map goes between two areas (or before the first, to start the road that way)"),
         );
     }
-    let (_, reach) = cv.finish();
+    let (_, reach) = cv.finish(false);
     let kids = std::mem::take(&mut cv.kids);
     let road = std::mem::take(&mut cv.road);
     let (size, y0) = bounds_of(&kids);

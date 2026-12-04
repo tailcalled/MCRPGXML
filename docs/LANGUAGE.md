@@ -514,6 +514,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   set. std's `<road>` takes any number of `<along every={14}><bench/></along>`; a component of its own
   roots in `<road_bed>`, and its `fn build(box: Box, roads: Roads)` draws all the roads of one area in
   the road's own terms (no coordinates): columns beside the paving, distances along the road.
+  `road={<boardwalk/>}` is a road that crosses water on a deck, with the water (a marsh, a lake) running on
+  under it (docs/LAYOUT.md, "Decks").
 - **`<turn>`** changes the route's heading for everything after it, between the areas of a map
   or between the things along an area's road: `<turn dir="left"/>` (a quarter turn),
   `<turn dir="right" angle={30}/>` (any angle: the road runs diagonally, buildings beside it

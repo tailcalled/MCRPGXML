@@ -4,6 +4,7 @@
 // The first cold wayshrine stands at the far end; lighting it lifts the area's gloom.
 
 import "std/landforms.rml";
+import "std/roads.rml";
 import "std/buildings.rml";
 import "std/places.rml";
 import "std/quests.rml";
@@ -13,15 +14,18 @@ component mirefen() {
     // `gloom` depends on runtime state, so this area is reactive: the compiler builds its decor
     // both ways and swaps it when `cleansed` flips. Terrain shape never depends on runtime state;
     // only decor, light, water, entities and spawners can.
-    // The whole area is a marsh: low wet ground at the water's level, full of pools. The road
-    // crosses it at the water's level. Drowned woods wall it in (`edge="forest"`): mountains
-    // can't rise out of a flat marsh.
+    // The whole area is a marsh: water a block deep, hummocks and dead wood sticking out, and the
+    // boardwalk the one dry way through. Who steps off it wades, slowly, where the shades and the
+    // drowned are. Drowned woods wall it in (`edge="forest"`): mountains can't rise out of a flat marsh.
     <marsh>
     <area biome="swamp" roughness={0.1} trees="willow" style={fen_stilts} edge="forest"
-          length={140~180} path="boardwalk" gloom={if cleansed { 0.0 } else { 1.0 }}>
+          length={140~180} road={<rotten_boardwalk/>}
+          gloom={if cleansed { 0.0 } else { 1.0 }}>
 
-        // Wisps drift off the road; following them leads to a small dead end with a reward.
-        <wisp_trail side="left" length={25~35}>
+        // Wisps drift off the boardwalk; following them leads through the shades' water to an islet
+        // with a reward.
+        <wisp_trail side="left" length={42~48}>
+            <murk_shade count={2} respawn={60s}/>
             <sunken_cache/>
         </wisp_trail>
 
@@ -29,9 +33,10 @@ component mirefen() {
             <drowned_lurkers count={2~3}/>
         </pool>
 
-        <stilt_hut side="right" height={4}>
-            <hesper/>
-        </stilt_hut>
+        // Hesper lives at the end of a plank walk of her own.
+        <area side="right" length={8} road.width={1} road.thing={none}>
+            <stilt_hut height={3}><hesper/></stilt_hut>
+        </area>
 
         {% for i in 0..4~5 %}
             <glowcap_patch side={"left" | "right"}/>
@@ -73,6 +78,12 @@ component mirefen() {
         cleansed = true;
         party.say("The fog thins. Frogs start singing somewhere in the reeds.");
     }
+}
+
+// Planks on spruce piles, patched with whatever there was, long past its best.
+component rotten_boardwalk() {
+    <boardwalk planks="spruce_planks" pile="spruce_log" worn={0.8}
+               patches={["dark_oak_planks", "oak_planks", "mangrove_planks"]} patch_share={0.3}/>
 }
 
 component sunken_cache() {

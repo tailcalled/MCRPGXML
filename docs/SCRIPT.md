@@ -2290,7 +2290,7 @@ on its floor.
       --expect '{swaplook:fen_shrine/plaza/group/i=0/brazier:1}' \
       --expect '{swaplook:village_square/group/wayshrine/plaza/group/i=0/brazier:1}' \
       --expect 'if block {swap:i#2=0/murk_tangle} {swap:i#2=0/murk_tangle:1}' \
-      --expect '{swaplook:mirefen/marsh/area/road=/simple_road/road/late=/road_lamp:1}' \
+      --expect '{swaplook:mirefen/marsh/area/road=/rotten_boardwalk/boardwalk/road/late=/road_lamp:1}' \
       --expect 'if block {swap:great_hall/group/hall_floor} minecraft:air' \
       --expect 'if block {swap:beacon/beacon_lamp} {swap:beacon/beacon_lamp:1}' \
       --expect 'if block {swap:village_square/group/wayshrine/plaza/group/lamp} {swap:village_square/group/wayshrine/plaza/group/lamp:1}' \

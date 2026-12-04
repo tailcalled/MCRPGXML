@@ -62,7 +62,7 @@ fn feet(s: &shape::Shaped, i: usize) -> i32 {
 /// The road can be walked from one end to the other without a jump (no step higher than half a
 /// block, but onto a river's bridge, whose deck has no half steps). Elsewhere over its width a step
 /// is at most a block, and full steps are rare (on the inside of a bend, where rows meet).
-fn walks_without_a_jump(o: &Out, what: &str) {
+pub(super) fn walks_without_a_jump(o: &Out, what: &str) {
     let s = o.terrain.shaped();
     let on_road = |i: &usize| s.road.v[*i] == 1;
     let (mut pairs, mut high) = (0, 0);

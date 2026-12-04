@@ -242,7 +242,7 @@ imports it), imported or not.
 **`<road_bed width winding>`** is all the terrain needs: how wide a strip to level and keep clear (odd),
 and how much the road winds. Two things add to it: `<verge width>` in it is that many blocks more on each
 side (the widest counts; `<along>` is a record with one), and the paving is `road.width` at the
-`<road_bed>`, which is why `<road>` sets it there. (Decks will be a further param.)
+`<road_bed>`, which is why `<road>` sets it there. `deck` is the third ("Decks", below).
 
 **The network** (`src/roads.rs`) is what a build sees. Each area draws **its own** roads, in one call:
 
@@ -250,8 +250,8 @@ side (the widest counts; `<along>` is a record with one), and the paving is `roa
   roads off it; or a side path; or a village's streets (cells only: they have no line yet);
 - `roads.cells`: every column of the strip, along the road and from the middle out, each a `Spot`:
   `out` (0 on the paving, 1 the first column beside it...), `half` (the road is half a block up: it
-  climbs), `bridge` (water under it: draw a deck; there is one column of it beside the paving whatever
-  the bed, for a rail), `under` (inside a mountain), `kind` (`road`, `access`, `path`, `street`) and
+  climbs), `bridge` (a river under it: draw its deck; there is one column of it beside the paving whatever
+  the bed, for a rail), `deck` ("Decks", below), `distance` (how far along its stretch), `under` (inside a mountain), `kind` (`road`, `access`, `path`, `street`) and
   `clear`, the blocks along the road to the nearest thing that interrupts it: another road, something
   standing on it, a bridge, a tunnel's mouth;
 - `roads.stretches`: its lines, with `kind`, `start` and `end` in blocks along them. The map's road
@@ -284,6 +284,49 @@ a mountain. Off a road's edge by many blocks, things on the inside of a bend sta
 distance is the road's.
 
 Tests: `src/roads/tests.rs`, `tests/maps/road_styles_probe.rml`.
+
+### Decks
+
+A road that crosses water on posts, with the water running on under it. Two ways to write one:
+
+```
+import "std/roads.rml";
+<marsh><area road={<boardwalk/>}> ... </area></marsh>
+<area road={<road deck width={5} planks="oak_planks" pile="stone_bricks" border="stone_bricks"/>}>
+    <lake side="center" size={26x30}/>
+</area>
+```
+
+- **`<boardwalk>`** is to `<road deck>` what `<simple_road>` is to `<road>`: it reads the same `road.*` properties, so
+  the lamps of a map stand along it as they do along its other roads. Its wood is `palette.floor` (`planks`), what it
+  stands on `palette.frame` (`pile`), its `worn` the inherited `wear`.
+- **`<road deck>`** has the same and everything else `<road>` has. `planks` (also the deck of a river's bridge), with
+  `patch_share` of the boards other woods (`patches`); `worn`, 0 to 1: boards sunk half a block, and pieces broken off, which
+  lie in the water a step down, so there is always a way over or through; `steps`: about every that many blocks, on each side,
+  stairs down into the water (0: none); a `border` is an edge beam on the deck.
+- Only water makes it a deck. On land the road is an ordinary one (`surface`...), and changes over at the shore. The road
+  *between* two areas is always ground, so a deck ends at its area's edge. A river has its bridge, as ever.
+
+**What the engine does** (`<road_bed deck>`, `Reach::deck`, `shape::Decks`). A column of the road is a deck where water is
+meant to be under it (a marsh, a lake the road crosses, shallows) and the road is above that water; everything else is
+laid as ground, so nothing can go wrong where a height doesn't fit. The road wants to run **a block above the water**: its
+deck's blocks are the layer on top of the water's surface. Where it meets higher ground it climbs like any road, half a block at a time. Nothing holds the land
+under it or beside it dry or level; it only never stands higher than the water's surface there. A lake that a deck
+crosses has its water one below the road instead of two.
+
+**What a design sees.** `c.deck` says that there is nothing under the column but what the build draws. Columns beside the paving have it too
+where the land is lower than the deck: three at least, whatever the bed. `box.at(c)` stands at the deck's
+level there, and `box.at(c).footing(0, -2, 0, pile)` is a post down to the bed, the one `box` function besides `set` and `clear`
+that a road's build has. What stands in water holds it (a post of fence, a stair), without being told.
+`place(thing, at: spot)` beside a deck stands it at the deck's level on posts down to the bed (its own block, if that can carry it).
+
+**Side paths** of an area whose road is a deck are decks too, level with it (`Paving::deck`): a short
+`<area side="right" length={8} road.width={1}>` with a hut in it is a hut with a plank walk. Access roads up hills are always ground.
+
+**A road that isn't there.** A side path whose design draws nothing is a way without a path: the lamplighter's
+`wisps_way` is a `<road_bed>` whose build only places a light every few blocks. Layout still puts what's in the area along it.
+
+Tests: `terrain/tests/decks.rs` (walked on the blocks by `terrain/tests/player.rs`).
 
 ### Landforms: skirts and access roads (terrain v7)
 
@@ -331,8 +374,8 @@ from the road:
   `palette.path`, with a little variety). The terrain keeps plants and trees off every paved cell (village streets too).
   Underground the tunnel's carving makes the passage instead (docs/TERRAIN.md).
 
-So the lamplighter's `wisp_trail` is plain markup, `<area length={length}>` holding its wisps
-and what's at its end, and its trail winds off the boardwalk into the marsh.
+So the lamplighter's `wisp_trail` is plain markup, `<area length={length}>` holding what's at its
+end, with a road that draws no path, only wisps ("Decks", above).
 
 ### Turns
 
@@ -738,7 +781,7 @@ it doesn't show). The ground runs 8 blocks past both. The lamplighter map builds
 
 ## Limits (v0)
 
-- Roads are on the ground or a river's bridge: no decks yet, and things stand along a village's streets
+- A deck stands over a marsh, a lake or shallows, not over the sea or a river (a bridge), and things stand along a village's streets
   not at all (docs/proposals/road-styles.md). `underground`
   puts everything on the road (docs/TERRAIN.md, "Underground").
 - Things turn only in quarter steps (beside a diagonal road they stand a little askew). A
