@@ -39,7 +39,7 @@ component probe_room() {
 
     state pulls: int = 0;
 
-    fn count(n: int) {
+    concurrent fn count(n: int) {
         pulls += n;
         mira: "Two more.";
         pulls += 100;
@@ -75,7 +75,7 @@ component script_probe() {
     }
 
     // Loops, real arithmetic, an if chain, text, and a call that waits.
-    pub fn go() {
+    pub exclusive fn go() {
         for i in 1..5 {
             total += i;
         }
@@ -92,7 +92,7 @@ component script_probe() {
         waited += 1;
     }
 
-    fn slow() {
+    concurrent fn slow() {
         wait 10t;
         waited = 10;
     }
@@ -133,7 +133,7 @@ component script_probe() {
     state par: int = 0;
 
     // Two calls run side by side, each with its own `mine`: both = 12.
-    fn side_by_side() {
+    concurrent fn side_by_side() {
         calls += 1;
         let mine = calls;
         wait 10t;
@@ -162,14 +162,14 @@ component script_probe() {
     }
 
     // Re-checked every tick on its frame until both calls of side_by_side are done.
-    fn gated() {
+    exclusive fn gated() {
         wait until both == 12;
         gate = 1;
     }
 
     // Both branches run at once (two calls of add_soon with their own `k`), then the rest:
     // par = 1 + 10 + 100 = 111, twice: 222.
-    fn together() {
+    concurrent fn together() {
         parallel {
             add_soon(1);
             add_soon(10);
@@ -177,7 +177,7 @@ component script_probe() {
         par += 100;
     }
 
-    fn add_soon(k: int) {
+    concurrent fn add_soon(k: int) {
         wait 5t;
         par += k;
     }

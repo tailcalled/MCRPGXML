@@ -134,13 +134,13 @@ fn starting_a_quest_brings_the_entities_of_the_case_it_turns_on() {
         "{world:?}"
     );
     assert!(!world.iter().any(|(id, _)| id == "minecraft:cat"));
-    // Only the lever's click box.
+    // No click box: the lever is pulled itself, and the cat isn't there yet.
     assert_eq!(
         world
             .iter()
             .filter(|(id, _)| id == "minecraft:interaction")
             .count(),
-        1
+        0
     );
     let mut s = loaded(&c);
     assert_eq!(named(&s, "minecraft:wolf", "Rex"), 1);
@@ -148,7 +148,7 @@ fn starting_a_quest_brings_the_entities_of_the_case_it_turns_on() {
     use_lever(&c, &mut s);
     assert_eq!(named(&s, "minecraft:cat", "Kit"), 1);
     assert_eq!(named(&s, "minecraft:wolf", "Rex"), 0);
-    // The cat's click box came with it (the lever's isn't in the interpreter).
+    // The cat's click box came with it (the lever has none).
     assert_eq!(s.living("minecraft:interaction").len(), 1);
     // Starting again changes nothing (no second cat).
     use_lever(&c, &mut s);

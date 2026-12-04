@@ -1083,7 +1083,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Node::For(f) => {
-                let it = self.check_expr(sc, &f.iter, None);
+                let it = self.loop_list(sc, f.ty.as_ref(), &f.iter);
                 self.for_at_runtime(sc, &f.iter);
                 let var_ty = match it {
                     Ty::Range => Ty::Int,
@@ -1802,6 +1802,15 @@ impl<'a> Checker<'a> {
                     .attrs
                     .insert(a.id, AttrTarget::Param(name.to_string()));
                 self.check_attr_value(sc, a, &p.ty);
+                if let TagTarget::Vanilla {
+                    registry: Registry::Block,
+                    id,
+                    ..
+                } = &info.target
+                {
+                    let id = id.clone();
+                    self.block_has(&id, name, a.name.span);
+                }
                 let comp = self.env.comp(sig);
                 if let Some(n) = super::not_yet::lookup(comp, name) {
                     self.error(super::not_yet::warning(n, a.name.span));
@@ -1913,6 +1922,23 @@ impl<'a> Checker<'a> {
             .insert(a.id, AttrTarget::Placeholder(name.to_string()));
         if placeholder {
             self.check_attr_value(sc, a, &Ty::Unknown);
+            return;
+        }
+        // Only an area has a length of road; the layout would never see it here.
+        if name == "length" {
+            let tag = el.name.text();
+            let mut d = Diagnostic::error(
+                a.name.span,
+                format!(
+                    "`<{tag}>` takes no `length`: only an `<area>` does (how many blocks of road it takes)"
+                ),
+            );
+            d = if matches!(info.target, TagTarget::Component(_)) {
+                d.note(format!("a component that wraps an area passes it on: `component {tag}(..rest) {{ <area {{..rest}}>...</area> }}`, or takes a `length` of its own"))
+            } else {
+                d.note("write it on the `<area>` around it")
+            };
+            self.error(d);
             return;
         }
         // `share` was once written per item (user, 2026-11-30: it moved to the container).

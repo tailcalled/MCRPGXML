@@ -746,7 +746,9 @@ fn sim_only_in_tests() {
 
 #[test]
 fn types_are_recorded_for_expressions() {
-    let c = no_errors(r#"component c(h: int = 3~5) { <area/> fn f() { wait (8~15) * 1s; } }"#);
+    let c = no_errors(
+        r#"component c(h: int = 3~5) { <area/> concurrent fn f() { wait (8~15) * 1s; } }"#,
+    );
     let shown: Vec<String> = c.tables[0]
         .expr_types
         .values()
@@ -1353,6 +1355,165 @@ fn a_policy_on_a_function_that_never_waits_is_a_warning() {
     assert!(w[2].contains("`queued` changes nothing here: `fn forks`"));
 }
 
+#[test]
+fn code_that_waits_must_say_what_overlapping_calls_do() {
+    let c = check_src(
+        "component m() {
+    <map title=\"M\"><area><other ref=\"o\"/></area></map>
+    state n: int = 0;
+    fn slow() { wait 1s; }
+    fn calls(k: int) { if k > 1 { o.talk(); } }
+    on talk { parallel { \"A\": \"Hello.\"; } }
+    when n > 2 { wait until n > 4; }
+    for q in note.all { when q.read { choose { \"A\" => {}, } } }
+    fn waits_in_a_loop() { while n < 3 { wait 1s; } }
+    // Not code that waits.
+    on start { wait 1s; o.talk(); }
+    fn forks() { fork slow(); emit gone; }
+    fn quick() { n += 1; }
+}
+component other() {
+    <block:stone/>
+    pub exclusive fn talk() { \"B\": \"Hello.\"; }
+}
+component note() { <record/> pub state read: bool = false; }",
+    );
+    let e: Vec<String> = errors(&c);
+    let what: Vec<&str> = e
+        .iter()
+        .map(|m| {
+            let m = m.split(": error: ").nth(1).unwrap();
+            m.split(" can wait, so it may be started again while it runs")
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        what,
+        [
+            "`fn slow`",
+            "`fn calls`",
+            "`on talk`",
+            "`when`",
+            "`when`",
+            "`fn waits_in_a_loop`"
+        ],
+        "{e:#?}"
+    );
+    // The statement that waits, through the calls, and the four words.
+    let shown = c.program.render_diagnostics();
+    for want in [
+        "main.rml:5:35: it waits for this call",
+        "main.rml:17:31: which waits here",
+        "`exclusive fn calls`: a call while one runs is ignored",
+        "`queued fn calls`: a call waits for the running one to end",
+        "`restarting fn calls`: a call cancels the running one",
+        "`concurrent fn calls`: every call runs at once",
+        "`exclusive when`:",
+    ] {
+        assert!(shown.contains(want), "no {want:?} in\n{shown}");
+    }
+}
+
+#[test]
+fn on_start_runs_once_so_a_policy_there_changes_nothing() {
+    let c = no_errors("component m() { <area/> exclusive on start { wait 1s; } }");
+    let w = warnings(&c);
+    assert!(
+        w.iter()
+            .any(|w| w.contains("changes nothing here: `on start` runs once per world")),
+        "{w:#?}"
+    );
+}
+
+#[test]
+fn a_function_that_ignores_or_awaits_a_call_of_itself_is_an_error() {
+    let go = |p: &str, body: &str| {
+        check_src(&format!(
+            "component m() {{ <area/> state n: int = 0; {p} fn go() {{ {body} }}
+    concurrent fn through() {{ wait 1s; go(); }} }}"
+        ))
+    };
+    for (p, body, what) in [
+        ("exclusive", "wait 1s; go();", "is always ignored"),
+        ("exclusive", "through();", "is always ignored"),
+        (
+            "queued",
+            "choose { \"A\" => { if n > 1 { go(); } }, }",
+            "waits for ever",
+        ),
+    ] {
+        let e = errors(&go(p, body));
+        assert_eq!(e.len(), 1, "{body}: {e:#?}");
+        assert!(e[0].contains(what), "{}", e[0]);
+    }
+    for (p, body) in [
+        ("concurrent", "wait 1s; go();"),
+        ("restarting", "wait 1s; go();"),
+        ("queued", "wait 1s; fork go();"),
+    ] {
+        let e = errors(&go(p, body));
+        assert!(e.is_empty(), "{body}: {e:#?}");
+    }
+}
+
+#[test]
+fn a_loop_variable_may_have_a_type() {
+    let keep = "component keep(stone: Block = \"stone\", r: real = 1.0) -> Prop { fn build(box: Box) { box.set(0, 0, 0, stone); } }\n";
+    let markup = |m: &str| check_src(&format!("{keep}component m() {{ <area>{m}</area> }}"));
+    // Without a type a list written in place is text.
+    let e = errors(&markup(
+        "{% for s in [\"sandstone\", \"tuff\"] %}<keep stone={s}/>{% endfor %}",
+    ));
+    assert_eq!(e.len(), 1, "{e:#?}");
+    for ok in [
+        "{% for s: Block in [\"sandstone\", \"tuff\"] %}<keep stone={s}/>{% endfor %}",
+        "{% for c: Color in [\"red\", \"blue\"] %}<keep stone={dyed(\"white_wool\", c)}/>{% endfor %}",
+        "{% for r: real in [1, 2.5] %}<keep r={r}/>{% endfor %}",
+        "{% for i: int in 0..3 %}<keep r={i}/>{% endfor %}",
+        "{% for i: int in [1, 2] %}<keep r={i}/>{% endfor %}",
+    ] {
+        let c = markup(ok);
+        assert_eq!(c.errors(), 0, "{ok}\n{}", c.program.render_diagnostics());
+    }
+    for (bad, want) in [
+        (
+            "{% for s: Block in [\"sandstone\", \"tufff\"] %}<keep stone={s}/>{% endfor %}",
+            "did you mean `tuff`?",
+        ),
+        (
+            "{% for s: int in [\"a\"] %}<keep/>{% endfor %}",
+            "expected `int`, found this value of type `text`",
+        ),
+        (
+            "{% for s: Block in 0..3 %}<keep/>{% endfor %}",
+            "a range gives `int`s, not `Block`s",
+        ),
+        (
+            "{% for s: Blok in [\"stone\"] %}<keep/>{% endfor %}",
+            "`Blok`",
+        ),
+    ] {
+        let c = markup(bad);
+        let shown = c.program.render_diagnostics();
+        assert!(
+            c.errors() == 1 && shown.contains(want),
+            "{bad}: no {want:?} in\n{shown}"
+        );
+    }
+    // In scripts, and where the type of the list is known anyway.
+    no_errors(
+        "component tower(stones: [Block] = [\"stone\", \"tuff\"]) -> Prop {
+    fn build(box: Box) {
+        let y = 0;
+        for s: Block in [\"stone\", \"dirt\"] { box.set(0, y, 0, s); y += 1; }
+        for s: Block in stones { box.set(0, y, 0, s); y += 1; }
+        for i: int in 0..3 { box.set(i, 0, 1, \"stone\"); }
+    }
+}",
+    );
+}
+
 // ===================== optional values =====================
 
 /// A map whose zombie's `hurt` handler is `fn hit(z: ref Entity, by: ref Entity?) { body }`, with a
@@ -1364,7 +1525,7 @@ fn on_hurt(body: &str) -> String {
     state n: int = 0;
     fn hurt_it(e: ref Entity) {{ }}
     fn count(k: int) -> int {{ return k; }}
-    fn hit(z: ref Entity, by: ref Entity?) {{ {body} }}
+    concurrent fn hit(z: ref Entity, by: ref Entity?) {{ {body} }}
 }}"#
     )
 }
@@ -1602,7 +1763,7 @@ fn with_optionals(body: &str) -> String {
     <map title=\"T\"/>
     state y: int = 0;
     state c: bool = false;
-    fn go(x0: int?) {{ let x: int? = x0; let z: int? = x0; let n = 0; {body} }}
+    concurrent fn go(x0: int?) {{ let x: int? = x0; let z: int? = x0; let n = 0; {body} }}
 }}"
     )
 }
@@ -1767,7 +1928,7 @@ fn player_may_be_none_without_a_triggering_player() {
         &["`helper` is called from `on start`, where `player` may be none"],
     );
     one_error(
-        &lever("fn go() { wait 1s; helper(); } fn helper() { player.give(emerald); }"),
+        &lever("concurrent fn go() { wait 1s; helper(); } fn helper() { player.give(emerald); }"),
         &["`helper` is called from `fn go`, where `player` may be none"],
     );
 }
@@ -1775,31 +1936,31 @@ fn player_may_be_none_without_a_triggering_player() {
 #[test]
 fn player_may_have_left_after_a_wait() {
     one_error(
-        &lever("fn go() { wait 1s; player.give(emerald); }"),
+        &lever("concurrent fn go() { wait 1s; player.give(emerald); }"),
         &[
             "`player` may be none, so calling `give` on it needs `?.`",
             "after a wait (`wait`, a dialogue line, `choose`, or a call that waits) the player who started this may have left",
         ],
     );
     for body in [
-        "fn go() { player.give(emerald); wait 1s; player?.give(emerald); }",
-        "fn go() { wait 1s; if player != none { player.give(emerald); } }",
-        "fn go() { wait 1s; if player == none { return; } player.give(emerald); }",
-        "fn go() { if n > 1 { player.give(emerald); } else { wait 1s; } }",
-        "fn go() { wait 1s; if player?.holds(emerald) { } }",
-        "fn go() { slow(); player?.actionbar(\"x\"); } fn slow() { wait 1s; }",
-        "fn go() { fork slow(); player.actionbar(\"x\"); } fn slow() { wait 1s; }",
+        "concurrent fn go() { player.give(emerald); wait 1s; player?.give(emerald); }",
+        "concurrent fn go() { wait 1s; if player != none { player.give(emerald); } }",
+        "concurrent fn go() { wait 1s; if player == none { return; } player.give(emerald); }",
+        "concurrent fn go() { if n > 1 { player.give(emerald); } else { wait 1s; } }",
+        "concurrent fn go() { wait 1s; if player?.holds(emerald) { } }",
+        "concurrent fn go() { slow(); player?.actionbar(\"x\"); } concurrent fn slow() { wait 1s; }",
+        "fn go() { fork slow(); player.actionbar(\"x\"); } concurrent fn slow() { wait 1s; }",
     ] {
         let src = format!("state n: int = 0; {body}");
         no_errors(&lever(&src));
     }
     for body in [
-        "fn go() { if n > 1 { wait 1s; } player.give(emerald); }",
-        "fn go() { if player != none { wait 1s; player.give(emerald); } }",
-        "fn go() { slow(); player.actionbar(\"x\"); } fn slow() { wait 1s; }",
-        "fn go() { for i in 0..3 { player.give(emerald); wait 1s; } }",
-        "fn go() { choose { \"a\" => player.give(emerald), } }",
-        "fn go() { while n < 3 { player.give(emerald); wait 1s; } }",
+        "concurrent fn go() { if n > 1 { wait 1s; } player.give(emerald); }",
+        "concurrent fn go() { if player != none { wait 1s; player.give(emerald); } }",
+        "concurrent fn go() { slow(); player.actionbar(\"x\"); } concurrent fn slow() { wait 1s; }",
+        "concurrent fn go() { for i in 0..3 { player.give(emerald); wait 1s; } }",
+        "concurrent fn go() { choose { \"a\" => player.give(emerald), } }",
+        "concurrent fn go() { while n < 3 { player.give(emerald); wait 1s; } }",
     ] {
         let src = format!("state n: int = 0; {body}");
         let c = check_src(&lever(&src));
@@ -1836,10 +1997,12 @@ component m() {
         "fn go() { gift(player); } pub fn gift(p: Player) { p.give(emerald); }",
     ));
     no_errors(&lever(
-        "fn go() { wait 1s; gift(player?); } pub fn gift(p: Player) { p.give(emerald); }",
+        "concurrent fn go() { wait 1s; gift(player?); } pub fn gift(p: Player) { p.give(emerald); }",
     ));
     one_error(
-        &lever("fn go() { wait 1s; gift(player); } pub fn gift(p: Player) { p.give(emerald); }"),
+        &lever(
+            "concurrent fn go() { wait 1s; gift(player); } pub fn gift(p: Player) { p.give(emerald); }",
+        ),
         &["`player` may be none"],
     );
 }

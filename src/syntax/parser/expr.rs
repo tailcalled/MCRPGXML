@@ -182,7 +182,7 @@ impl Parser<'_, '_> {
         loop {
             if self.at(Punct::Dot) {
                 self.bump();
-                let name = self.ident("a member name after `.`")?;
+                let name = self.field_ident("a member name after `.`")?;
                 let span = e.span.to(name.span);
                 e = Expr {
                     id: self.id(),

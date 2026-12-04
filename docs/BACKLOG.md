@@ -18,20 +18,6 @@ it came from. Remove items when they're done (the commit message says so).
   easy ones may come earlier.
 
 ## Runtime (script compiler)
-- **Blocks with a state of their own** (decided, user 2026-12-03). `on:use` puts a click box over the block, so a lever
-  never flips, a bell neither swings nor sounds, a trapdoor stays shut (the gallery, the Lamplighter). Give such blocks
-  their state in the language, both ways and without redstone:
-  - a `<lever ref="valve"/>` flips when used, and `valve.on` is readable wherever state is (`{% if valve.on %}`,
-    `when`); scripts can set it. A button is pressed for a moment; a bell swings and sounds;
-  - `<iron_trapdoor open={opened}/>`, doors and the like follow a value;
-  - `on:use` on such a block still shows the block's own reaction.
-  Then: the gallery's levers flip back, its keyhole opens, its gongs sound; the Lamplighter's levers flip.
-- **`on:done` on a `<quest>` fires only when the quest is completed** (decided, user 2026-12-03), not for each step;
-  perhaps `on:progress` for the steps. Today a step's `done` bubbles out through the quest.
-- **Functions that wait must say what overlapping calls do** (decided, user 2026-12-03, from conversations two players
-  can start at once): running side by side becomes a marked policy, `concurrent`, beside `exclusive`, `queued` and
-  `restarting`. A function or handler that can wait without one is an error that explains the four. One that can't wait
-  needs none. std, the examples (the Lamplighter's conversations mostly `exclusive`) and the docs follow.
 - **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
   puts an element back as it was. State declared inside goes back to its initial value through ordinary
   assignments, so what depends on it follows; doors, levers, runtime `box` writes and mobs are put back;
@@ -120,8 +106,7 @@ it came from. Remove items when they're done (the commit message says so).
   - Many exhibits can't be understood in the game without the code at hand. Each area should name its
     source file, and each exhibit should say what its point is.
   - One long road: it should branch into parts to choose between (a hub; needs the road-graph item).
-  - Levers that show reactivity should flip back too.
-  - The gongs (`events`) give no sign that they rang; `properties in scripts` shows nothing of what was read.
+  - `properties in scripts` shows nothing of what was read.
   - The quest: things picked up on the way complete steps at once; "Tell the keeper" is a lever; nothing in
     the game calls `give_up`.
   - Fixed: hostile mobs were missing because `play.sh --creative` set peaceful difficulty.
@@ -136,20 +121,11 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
-- **A type on a loop variable** (decided, user 2026-12-03): `{% for b: Block in ["stone", "dirt"] %}` (and in scripts)
-  checks the list as `[Block]`; without it a list written in place is text. Lists that have a type (a `[Block]`
-  param) already work.
-- **`length` on a component that doesn't take it is silently ignored** (decided, user 2026-12-03): an error; a component
-  that wraps an area passes it on with `..rest`. Check the other placement attributes for the same.
-- **`on:done` on a `<quest>` also hears each of its steps** (gallery, 2026-12-03; a design question):
-  steps emit `done` too, and they are written inside the quest, so their events bubble through it
-  (LANGUAGE.md §9, "Slotted children belong to their author"): `<quest on:done={f}>` with three steps
-  runs `f` four times. docs/SCRIPT.md says it "runs when it completes". Options: std's events get
-  names of their own (`step_done`), or a binding on a component hears only what that component emits.
-- **A list of strings can't be looped over as block ids** (gallery, 2026-12-03; a design question):
-  `{% for s in ["sandstone", "tuff"] %}<keep stone={s}/>{% endfor %}` is an error (`s` is `text`, not a
-  `Block`), as a string literal adapts only where it is written. `let x: Block = ...` gives a type in
-  scripts; a `{% for %}` has no place to write one. Enums are fine (`[Walls.stone, Walls.plain]`).
+- **A binding on a component also hears a same-named event of what is written inside it** (a design question, found with
+  `on:done` on `<quest>`, 2026-12-04): `<outer on:ping={f}><inner/></outer>` runs `f` for `inner`'s `ping` too if both emit one, though the
+  checker checks `f` only against `outer`'s values (and refuses the binding if `outer` emits none). std's quests and steps have
+  different names now, so nothing in the repo meets it. Options: a binding on a component hears only what that component
+  emits (what the checker already assumes), or the checker asks `f` to fit every event that can arrive.
 - **Markup given to a function that runs in the game** (`fn grant(x: Item) { party.give(x); }`,
   `grant(<emerald/>)`, found 2026-12-03): the statement is left out with a "not supported yet"
   warning (`party.give(<emerald/>)` directly works, as does `grant(gem)` for an item in the world).

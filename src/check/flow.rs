@@ -99,6 +99,40 @@ pub fn exits(stmts: &[Stmt]) -> bool {
     }
 }
 
+/// Every call statement of a plain name (`f();`) in `stmts`, at any depth: the calls a function waits
+/// for (`fork` starts one without waiting).
+pub fn call_stmts<'s>(stmts: &'s [Stmt], f: &mut dyn FnMut(&'s str, Span)) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Expr(e) => {
+                if let ExprKind::Call(callee, _) = &e.kind
+                    && let Some(n) = plain_name(callee)
+                {
+                    f(n, s.span);
+                }
+            }
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
+                for b in branches.iter().map(|(_, b)| b).chain(else_body) {
+                    call_stmts(&b.stmts, f);
+                }
+            }
+            StmtKind::For { body: b, .. }
+            | StmtKind::While { body: b, .. }
+            | StmtKind::Parallel(b)
+            | StmtKind::Cutscene(b) => call_stmts(&b.stmts, f),
+            StmtKind::Choose(opts) => {
+                for o in opts {
+                    call_stmts(&o.body.stmts, f);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The names `stmts` assign, at any depth (nested blocks and loops included), each with where
 /// first. A variable declared inside hides an outer one of its name from there on.
 pub fn assigned(stmts: &[Stmt]) -> BTreeMap<String, Span> {
@@ -216,7 +250,12 @@ impl<'a> Checker<'a> {
         match &s.kind {
             StmtKind::Let { value, .. } => ex(value),
             StmtKind::Assign { target, value, .. } => ex(value).or_else(|| {
-                matches!(tables.names.get(&target.id), Some(NameRef::State(..))).then_some(s.span)
+                let state = match tables.names.get(&target.id) {
+                    Some(NameRef::State(..)) => true,
+                    Some(NameRef::Native(n)) => super::fields::is_block_state(n),
+                    _ => false,
+                };
+                state.then_some(s.span)
             }),
             StmtKind::If {
                 branches,
@@ -432,43 +471,61 @@ impl<'a> Checker<'a> {
     // ----- waiting ---------------------------------------------------------------------------
 
     /// Whether a statement can wait: `wait`, `wait until`, a dialogue line, `choose`, or a
-    /// call statement of a user function that can (the script compiler's rule, as in
-    /// `policy`). A call not resolved yet (its function is checked later) is resolved by name
-    /// when it is the component's own function.
+    /// call statement of a user function that can (the script compiler's rule). A `parallel`
+    /// waits for what is in it; `fork` and `emit` start their targets without waiting. A call
+    /// not resolved yet (its function is checked later) is resolved by name when it is the
+    /// component's own function.
     pub(super) fn stmt_waits(&self, c: Option<CompId>, file: FileId, s: &Stmt) -> bool {
-        let mut visiting = BTreeSet::new();
-        self.stmt_waits_in(c, file, s, &mut visiting)
+        self.block_wait(c, file, std::slice::from_ref(s)).is_some()
     }
 
-    fn stmt_waits_in(
+    /// The first statement in `stmts` that can wait; a call is followed by the statement that
+    /// waits in what it calls, and so on.
+    pub(super) fn block_wait(
+        &self,
+        c: Option<CompId>,
+        file: FileId,
+        stmts: &[Stmt],
+    ) -> Option<Vec<Span>> {
+        let mut seen = BTreeSet::new();
+        stmts
+            .iter()
+            .find_map(|s| self.stmt_wait(c, file, s, &mut seen))
+    }
+
+    /// `seen`: functions looked into already (they don't wait, or are being looked into).
+    fn stmt_wait(
         &self,
         c: Option<CompId>,
         file: FileId,
         s: &Stmt,
-        visiting: &mut BTreeSet<(CompId, String)>,
-    ) -> bool {
+        seen: &mut BTreeSet<(CompId, String)>,
+    ) -> Option<Vec<Span>> {
         let block = |b: &ast::Block, v: &mut BTreeSet<(CompId, String)>| {
-            b.stmts.iter().any(|s| self.stmt_waits_in(c, file, s, v))
+            b.stmts.iter().find_map(|s| self.stmt_wait(c, file, s, v))
         };
         match &s.kind {
             StmtKind::Wait(_)
             | StmtKind::WaitUntil(_)
             | StmtKind::Say { .. }
-            | StmtKind::Choose(_) => true,
-            StmtKind::Parallel(b) | StmtKind::Cutscene(b) => block(b, visiting),
+            | StmtKind::Choose(_) => Some(vec![s.span]),
+            StmtKind::Parallel(b) | StmtKind::Cutscene(b) => block(b, seen),
             StmtKind::If {
                 branches,
                 else_body,
-            } => {
-                branches.iter().any(|(_, b)| block(b, visiting))
-                    || else_body.as_ref().is_some_and(|b| block(b, visiting))
+            } => branches
+                .iter()
+                .map(|(_, b)| b)
+                .chain(else_body)
+                .find_map(|b| block(b, seen)),
+            StmtKind::While { body, .. } | StmtKind::For { body, .. } => block(body, seen),
+            StmtKind::Expr(e) => {
+                let (cc, n) = self.callee_of(c, file, e)?;
+                let mut chain = self.fn_wait(cc, &n, seen)?;
+                chain.insert(0, s.span);
+                Some(chain)
             }
-            StmtKind::While { body, .. } | StmtKind::For { body, .. } => block(body, visiting),
-            StmtKind::Expr(e) => match self.callee_of(c, file, e) {
-                Some((cc, n)) => self.fn_waits_in(cc, &n, visiting),
-                None => false,
-            },
-            _ => false,
+            _ => None,
         }
     }
 
@@ -497,25 +554,23 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn fn_waits_in(
+    fn fn_wait(
         &self,
         c: CompId,
         name: &str,
-        visiting: &mut BTreeSet<(CompId, String)>,
-    ) -> bool {
-        if !visiting.insert((c, name.to_string())) {
-            return false;
+        seen: &mut BTreeSet<(CompId, String)>,
+    ) -> Option<Vec<Span>> {
+        if !seen.insert((c, name.to_string())) {
+            return None;
         }
-        let Some((file, members)) = self.comp_members(c) else {
-            return false;
-        };
-        members.iter().any(|m| match m {
+        let (file, members) = self.comp_members(c)?;
+        members.iter().find_map(|m| match m {
             Member::Fn(f) if f.name.name == name => f
                 .body
                 .stmts
                 .iter()
-                .any(|s| self.stmt_waits_in(Some(c), file, s, visiting)),
-            _ => false,
+                .find_map(|s| self.stmt_wait(Some(c), file, s, seen)),
+            _ => None,
         })
     }
 

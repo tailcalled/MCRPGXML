@@ -35,6 +35,7 @@ pub fn parse_tokens(file: FileId, toks: &[Token], diags: &mut Vec<Diagnostic>) -
             diags,
             next_id: &mut next_id,
             open_tags: Vec::new(),
+            in_native: false,
         };
         p.file()
     };
@@ -54,11 +55,13 @@ pub(crate) struct Parser<'t, 'd> {
     /// Names of the elements currently open, outermost first. A closing tag that names an outer
     /// element closes the inner ones too (error recovery for a forgotten close tag).
     open_tags: Vec<String>,
+    /// In a native declaration's params.
+    in_native: bool,
 }
 
 const ITEM_HELP: &str =
     "allowed at the top level: `import`, `component`, `inherit property`, `style`, `enum`, `test`";
-const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `pub state x: T = v;`, `pub let x: T = value;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `for x in list { when ... { } }`, `bubble event;`, with `exclusive`, `queued` or `restarting` before `fn` or `on`, and `static` (after `pub`) before `fn`, `on`, `when`, `state` or `let` for a member of the component type";
+const MEMBER_HELP: &str = "allowed in a component after its markup: `state x: T = v;`, `pub state x: T = v;`, `pub let x: T = value;`, `fn f() { }`, `pub fn f() { }`, `on event { }`, `when value { }`, `for x in list { when ... { } }`, `bubble event;`, with `exclusive`, `queued`, `restarting` or `concurrent` before an `fn`, `on` or `when` that waits, and `static` (after `pub`) before `fn`, `on`, `when`, `state` or `let` for a member of the component type";
 
 impl<'t, 'd> Parser<'t, 'd> {
     // ---------- token access ----------
@@ -204,6 +207,33 @@ impl<'t, 'd> Parser<'t, 'd> {
         Ok(id)
     }
 
+    /// The name of a field: an identifier, or `on`, which is a keyword only where a member of a
+    /// component starts (`valve.on`).
+    fn field_ident(&mut self, what: &str) -> PResult<Ident> {
+        if self.at_word("on") {
+            return self.markup_ident(what);
+        }
+        self.ident(what)
+    }
+
+    /// A loop variable, its type if written (`b: Block`), and the `in` after them.
+    fn loop_var(&mut self, what: &str) -> PResult<(Ident, Option<Type>)> {
+        let var = self.ident(what)?;
+        let ty = if self.eat(Punct::Colon) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        if !self.eat_word("in") {
+            return Err(self.expected(if ty.is_some() {
+                "`in` after the loop variable's type"
+            } else {
+                "`in` after the loop variable (its type goes before that: `b: Block in ...`)"
+            }));
+        }
+        Ok((var, ty))
+    }
+
     /// Reports a script keyword used as a name.
     fn check_not_keyword(&mut self, id: &Ident) {
         if is_script_keyword(&id.name) {
@@ -300,7 +330,9 @@ impl<'t, 'd> Parser<'t, 'd> {
             "static" => true,
             "let" => self.is_ident_at(1) && self.at_p(2, Punct::Colon),
             "for" => self.is_ident_at(1) && self.word_at(2, "in"),
-            w if Policy::from_word(w).is_some() => self.word_at(1, "fn") || self.word_at(1, "on"),
+            w if Policy::from_word(w).is_some() => {
+                self.word_at(1, "fn") || self.word_at(1, "on") || self.word_at(1, "when")
+            }
             "when" => true,
             "on" => {
                 self.is_ident_at(1) && (self.at_p(2, Punct::LBrace) || self.at_p(2, Punct::LParen))
@@ -326,6 +358,7 @@ impl<'t, 'd> Parser<'t, 'd> {
                             diags: &mut *self.diags,
                             next_id: &mut *self.next_id,
                             open_tags: Vec::new(),
+                            in_native: false,
                         };
                         if sub.at_eof() {
                             sub.error(Diagnostic::error(*sp, "empty `{}` in a string").note(
@@ -373,7 +406,7 @@ impl<'t, 'd> Parser<'t, 'd> {
         let mut parts = vec![self.ident(what)?];
         while self.at(Punct::Dot) && self.is_ident_at(1) {
             self.bump();
-            parts.push(self.ident(what)?);
+            parts.push(self.field_ident(what)?);
         }
         let span = parts[0].span.to(parts[parts.len() - 1].span);
         Ok(DottedName { parts, span })
@@ -506,7 +539,12 @@ impl<'t, 'd> Parser<'t, 'd> {
                 }
                 continue;
             }
-            let name = self.ident("a parameter name or `)`")?;
+            // A native element may have an attribute `on` (a lever).
+            let name = if self.in_native {
+                self.field_ident("a parameter name or `)`")?
+            } else {
+                self.ident("a parameter name or `)`")?
+            };
             if let Some(r) = &rest {
                 self.error(
                     Diagnostic::error(
@@ -638,7 +676,10 @@ impl<'t, 'd> Parser<'t, 'd> {
         let mut ty = None;
         match what {
             NativeKind::Component | NativeKind::Vanilla | NativeKind::Fn => {
-                params = self.params("after the name")?;
+                self.in_native = true;
+                let ps = self.params("after the name");
+                self.in_native = false;
+                params = ps?;
                 if self.eat(Punct::Arrow) {
                     ty = Some(self.ty()?);
                 }
@@ -980,15 +1021,20 @@ impl<'t, 'd> Parser<'t, 'd> {
         } else {
             None
         };
-        // `exclusive fn`, `queued on lit { }`: how overlapping calls behave.
+        // `exclusive fn`, `queued on lit { }`: what overlapping calls do.
         let policy = match Policy::from_word(self.word_ahead(0)) {
             Some(p) => {
                 let span = self.bump().span;
-                if !(self.at_word("fn") || (!public && self.at_word("on"))) {
-                    let what = if public { "`fn`" } else { "`fn` or `on`" };
+                let other = self.at_word("on") || self.at_word("when");
+                if !(self.at_word("fn") || (!public && other)) {
+                    let what = if public {
+                        "`fn`"
+                    } else {
+                        "`fn`, `on` or `when`"
+                    };
                     return Err(self.expected_with(
                         &format!("{what} after `{}`", p.word()),
-                        &["a policy goes right before `fn` or `on`: `exclusive fn f() { }`, `queued on talk { }`, `pub restarting fn f() { }`"],
+                        &["a policy goes right before `fn`, `on` or `when`: `exclusive fn f() { }`, `exclusive on talk { }`, `pub restarting fn f() { }`, `queued when lit { }`"],
                     ));
                 }
                 Some((p, span))
@@ -1073,9 +1119,10 @@ impl<'t, 'd> Parser<'t, 'd> {
                     body,
                 })))
             }
-            "when" if policy.is_none() && !public => {
+            "when" if !public => {
                 let mut w = self.when_decl()?;
                 w.static_kw = static_kw;
+                w.policy = policy;
                 Ok(Some(Member::When(w)))
             }
             "let" if policy.is_none() => {
@@ -1118,6 +1165,10 @@ impl<'t, 'd> Parser<'t, 'd> {
                 let open = self.expect(Punct::LBrace, "to start the `for` member's body")?;
                 let mut whens = Vec::new();
                 while !self.at(Punct::RBrace) {
+                    // `exclusive when s.ready { }`
+                    let policy = Policy::from_word(self.word_ahead(0))
+                        .filter(|_| self.word_at(1, "when"))
+                        .map(|p| (p, self.bump().span));
                     if !self.at_word("when") {
                         self.error(
                             Diagnostic::error(self.span(), format!("expected `when` or `}}` in a `for` member, found {}", self.found()))
@@ -1126,7 +1177,9 @@ impl<'t, 'd> Parser<'t, 'd> {
                         );
                         return Err(Reported);
                     }
-                    whens.push(self.when_decl()?);
+                    let mut w = self.when_decl()?;
+                    w.policy = policy;
+                    whens.push(w);
                 }
                 let end = self.bump().span;
                 Ok(Some(Member::For(ForWhens {
@@ -1166,6 +1219,7 @@ impl<'t, 'd> Parser<'t, 'd> {
         Ok(WhenDecl {
             id: self.id(),
             static_kw: None,
+            policy: None,
             cond,
             changes,
             kw,

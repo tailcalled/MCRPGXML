@@ -128,13 +128,16 @@ impl Parser<'_, '_> {
             Some("if") => return self.if_stmt(),
             Some("for") => {
                 self.bump();
-                let var = self.ident("a loop variable after `for`")?;
-                if !self.eat_word("in") {
-                    return Err(self.expected("`in` after the loop variable"));
-                }
+                let (var, ty) = self.loop_var("a loop variable after `for`")?;
                 let iter = self.expr()?;
                 let body = self.block("the loop body")?;
-                return Ok(self.mk(StmtKind::For { var, iter, body }, start));
+                let kind = StmtKind::For {
+                    var,
+                    ty,
+                    iter,
+                    body,
+                };
+                return Ok(self.mk(kind, start));
             }
             Some("while") => {
                 self.bump();

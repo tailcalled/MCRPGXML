@@ -764,6 +764,10 @@ fn compile_on(
     for (f_id, f) in crate::script::sinks::sign_functions(&names, &script.signs, &r.signs) {
         pack.add_function(f_id, f);
     }
+    // Blocks with a state of their own: as realize drew them, in either state.
+    for (f_id, f) in crate::script::moving::set_functions(&names, &script.moving, &r.moving) {
+        pack.add_function(f_id, f);
+    }
     // Locked doorways: their looks, from the doors realize built (docs/SCRIPT.md, "Locked
     // doors").
     let (door_fns, door_errs) =

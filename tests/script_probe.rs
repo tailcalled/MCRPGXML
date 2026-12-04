@@ -28,5 +28,6 @@ fn script_probe_builds_cleanly() {
         .filter(|h| !h.element.to_string().contains("quest_journal"))
         .count();
     assert_eq!(placed, 1, "the lever");
-    assert_eq!(c.report.interactions.len(), 1);
+    // It is the lever itself that is pulled: no click box.
+    assert!(c.report.interactions.is_empty());
 }

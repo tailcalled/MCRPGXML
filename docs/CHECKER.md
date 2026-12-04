@@ -242,8 +242,7 @@ where this file and the design disagree, the design wins and this file lists the
   every call from a member to a component's function. A `when` block writes the box when it or
   a function it reaches does. The build stage reads a build's runtime number at its initial
   value only if a `when ... changes` block writing the box watches it (SCRIPT.md, "What a build
-  may read"). Policies don't apply to them (the parser accepts `exclusive` etc. only before `fn`
-  and `on`).
+  may read").
 - **`error` / `warning`** (prelude `native fn error(message: text, at: Any = none, notes: [text]
   = [])`): `Any`, only in the prelude, takes any value. They run in expansion (EXPANSION.md,
   "Errors from library code"); called from runtime code they're unsupported there (a warning).
@@ -253,6 +252,9 @@ where this file and the design disagree, the design wins and this file lists the
   script must name can't be a script keyword. `style=` is accepted on every element (native,
   vanilla, component, `<group>`, placeholder); `style` is also a script keyword, so a param
   named `style` gets the parser's keyword error and the checker's fixed-attribute error.
+- **`length`** is a param of `<area>` (and of components that declare it or forward `..rest` to an area); anywhere else it is an error
+  saying how a component passes it on (user, 2026-12-03). The placements (`side`, `at`, `facing`, `weight`) fit any element here; one that no
+  layout reads is an error of the build (LAYOUT.md, "Placement attributes nothing reads").
 - **`layout=`** takes a prelude `Layout` (`route`, `cluster`, `building`, `floor`, `room`,
   `stack`, `contents`, `grid`, `scatter`, `overlay`; an unknown name is the ordinary enum error).
   A native element takes only the layouts its layout code implements (`native_layouts` in
@@ -306,6 +308,11 @@ where this file and the design disagree, the design wins and this file lists the
   it bubbles out), each `<pickup>` for `pickup`, and what placed components pass on with
   `bubble talk;` (`on talk(p: ref Prop)` over a `<zombie on:talk={f}/>` is an error: "the element
   that fired it (here a `Entity`)"). When nothing can fire it, any element type is accepted.
+- **A block's own state** (`on`, `open`; `src/check/block_state.rs`): an attribute of every vanilla block's signature and a
+  member of `Prop`, but an error on a block that hasn't got it, by the version layer's table ("`<chest>` has no `open`:
+  doors, trapdoors and fence gates have it"), also through a `ref` to a known element or to a component rooted in a block. For
+  a `ref Prop` param the script compiler says so, per element (a warning; the statement is left out). Assigning one (`valve.on = false;`) is a side effect like an assignment to state: a function
+  doing it isn't pure, and it ends checks. `on` is a keyword except after `.` and as an attribute.
 - **`share`** is a param of the container (user, 2026-11-30): `<drop share=...>` (required, no
   default), `<pickup share=...>` (`each` by default) and std's `<reward share=...>` (required);
   a missing one is the ordinary missing-param error. `share` written on an item is an error
@@ -352,11 +359,15 @@ where this file and the design disagree, the design wins and this file lists the
   Element values in markup count where they are placed; element values made at run time
   (`spawn_near(boss, <x/>)`) aren't followed. One report per id
   and world.
-- **Concurrency policies** (`exclusive`/`queued`/`restarting` before `fn` or `on`,
-  `src/check/policy.rs`): a warning when the function never waits, since the policy only
-  changes how overlapping calls behave. "Waits" is the script compiler's rule: a `wait`, `wait
-  until`, dialogue line or `choose` (also inside `parallel`/`cutscene`/`if`/loops), or a call
-  statement of a user function that waits; `fork` and `emit` don't count.
+- **Concurrency policies** (`exclusive`/`queued`/`restarting`/`concurrent` before `fn`, `on` or
+  `when`, `src/check/policy.rs`; LANGUAGE.md §10): code that can wait must have one (an error with
+  a label at the statement that waits, through the calls to it, and a note per word); on code that
+  never waits, and on `on start` (once per world), one is a warning. "Waits" is the script
+  compiler's rule (`Checker::block_wait`): a `wait`, `wait until`, dialogue line or `choose` (also
+  inside `parallel`/`cutscene`/`if`/loops), or a call statement of a user function that waits;
+  `fork` and `emit` don't count. An `exclusive` or `queued` function that reaches a call statement
+  of itself, through its component's own functions, is an error at that call; another instance's
+  function of that name is another function.
 - **Leniency**: an unknown tag, attribute or built-in API member that isn't a near-miss of
   something defined is a *placeholder*: one warning per name (later uses are counted in a note),
   typed `Unknown`, which fits everything and has every member. A near-miss (edit distance 1, or 2
@@ -474,7 +485,10 @@ durations. `text + text` joins text.
 
 A string literal where an enum, a registry id (`Block`, `EntityType`, `Sound`, `Particle`,
 `EffectType`, `Biome`) or an `Event` is expected is checked as one and recorded as a
-conversion. With `{...}` interpolation it is an error there.
+conversion. With `{...}` interpolation it is an error there. A list written in place has no such
+expectation (`["stone", "tuff"]` is `[text]`) unless something says its type: a param, a `let x:
+[Block]`, or the loop over it (`for b: Block in ["stone", "tuff"]`, in markup, `<text>` and scripts:
+the list is checked as a `[Block]` by what checks a `let`, `Checker::loop_list`; a range gives `int`s).
 
 `ItemType` is the exception (user, 2026-11-29): a vanilla item is its bare name, like an item
 component (`p.count(emerald)`, `p.has(oswins_lantern)`), recorded as `NameRef::VanillaItem`. The

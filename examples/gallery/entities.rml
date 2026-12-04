@@ -257,7 +257,7 @@ component methods() {
 
     fn dawn() { dark = false; }
 
-    fn go() {
+    exclusive fn go() {
         ogre.wake();
         ogre.set_max_health(50 + 20 * party.size());
         ogre.effect("glowing", duration: 10s);
@@ -288,7 +288,7 @@ component people() {
     state hellos: int = 0;
     state purrs: int = 0;
 
-    fn hello() {
+    exclusive fn hello() {
         hellos += 1;
         keeper: "Hello." | "Good day." | "Still here.";
         #wanderer: "Don't mind him.";

@@ -87,10 +87,10 @@ fn an_inner_name_keeps_a_param_of_the_same_name() {
     state a: int = 0;
     state b: int = 0;
     state c: int = 0;
-    pub fn go() { by_let(5); by_loop(5); by_wait(5); }
+    pub concurrent fn go() { by_let(5); by_loop(5); by_wait(5); }
     fn by_let(x: int) { if lit { let x = 9; a += x; } a += x; }
     fn by_loop(x: int) { for x in 0..2 { b += 10; } b += x; }
-    fn by_wait(x: int) { if lit { let x = 9; wait 1s; c += x; } c += x; }",
+    concurrent fn by_wait(x: int) { if lit { let x = 9; wait 1s; c += x; } c += x; }",
     );
     s.call("m:m/go", Some(0));
     s.run_ticks(25);
@@ -195,7 +195,7 @@ fn an_optional_local_is_assigned_from_optionals_and_kept_over_a_wait() {
     state c: int = 0;
     state gone: bool = false;
     state same: bool = false;
-    pub fn go() {
+    pub concurrent fn go() {
         let x: int? = none;
         let y: int? = 5;
         // Reads what it writes.
@@ -263,9 +263,9 @@ fn an_optional_number_is_passed_on() {
     fn plain(v: int) { a += v; }
     fn maybe(v: int?) { b = b * 10 + (v ?? 9); }
     fn value(v: int?) -> int { return v ?? 9; }
-    fn later(v: int?) { wait 1s; c = c * 10 + (v ?? 9); }
+    concurrent fn later(v: int?) { wait 1s; c = c * 10 + (v ?? 9); }
     fn shadows(v: int?, go: bool) { if go { let v: int? = none; e += v ?? 1; } e += v ?? 100; }
-    pub fn go() {
+    pub concurrent fn go() {
         let x: int? = n;
         let y: int? = none;
         plain(x?); plain(y?); plain(x ?? 1);
@@ -387,13 +387,13 @@ fn a_checked_param_that_changes_is_read_now_and_its_copy_stays() {
         "component m() {
     <map title=\"T\"><area length={20}><gauge ref=\"g\" n={level}/></area></map>
     state level: int = 5;
-    pub fn go() { g.read(); level = 1; }
+    pub concurrent fn go() { g.read(); level = 1; }
 }
 component gauge(n: int?) {
     <block:lever/>
     pub state now: int = 0;
     pub state later: int = 0;
-    pub fn read() {
+    pub concurrent fn read() {
         if n != none && n > 2 { now = n * 10; }
         let m = n;
         if m != none { wait 1s; later = m; }

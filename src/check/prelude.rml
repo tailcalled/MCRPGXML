@@ -104,7 +104,6 @@ native placement side: Side;
 native placement at: text;
 native placement facing: text;
 native placement weight: int;
-native placement length: int;
 
 // ===================== Standard inherited properties =====================
 // Named in LANGUAGE.md §6 with an obvious type; declared here so their values are checked.
@@ -160,7 +159,9 @@ native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Region | Turn] = []) -> Map;
 // `underground`: the road runs through a tunnel inside a mountain, and what stands along it
 // gets carved space (docs/TERRAIN.md, "Underground").
-native component area(walls: Enclosure = Enclosure.open, underground: bool = false,
+// `length`: how many blocks of road it takes (without it, as many as what is in it needs).
+native component area(length: int? = none,
+                      walls: Enclosure = Enclosure.open, underground: bool = false,
                       children: [Region | Building | Prop | Entity | Turn] = []) -> Area;
 // The route turns here: everything after it heads the new way (docs/LAYOUT.md, "Turns").
 // `dir` and `angle` (degrees, any angle: the road runs diagonally, buildings beside it stay on
@@ -284,7 +285,10 @@ native component shallows(depth: int = 1, size: Size? = none,
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 // An item's `count` is its stack size. One that is there only sometimes is `{% if
 // chance(0.2) %}<trident/>{% endif %}`. Several of a block: write several, or a `{% for %}`.
+// `on` (a lever) and `open` (doors, trapdoors, fence gates) are the block's own state: how it
+// starts, or a value it follows. `version::moving` says which block has which.
 native vanilla block(locked: bool = false, loot: text? = none,
+                     on: bool = false, open: bool = false,
                      children: [Item] = []) -> Prop;
 native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.common,
                     glint: bool = false, stack: int? = none,
@@ -506,6 +510,10 @@ native let Entity.room: ref Room;
 // `player.room == hall` and `by.room == hall` (an attacking player) are score checks.
 native let Player.room: ref Room?;
 
+// A block's own state as it is now, whoever changed it (a player, a script, the markup); a script
+// may assign it. A lever's `on`; a door's, a trapdoor's or a fence gate's `open`.
+native let Prop.on: bool;
+native let Prop.open: bool;
 native fn Prop.lock();
 native fn Prop.unlock();
 

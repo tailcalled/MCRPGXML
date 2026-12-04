@@ -39,6 +39,7 @@ use crate::switches::Switches;
 use crate::syntax::diag::Diagnostic;
 use crate::version::block_states::rotate;
 use crate::version::chunk::block_entity_slots;
+use crate::version::moving;
 use crate::world::{
     BlockBox, BlockEntity, BlockPos, BlockState, Entity, Frame, ItemStack, LevelSettings, Offer,
     SignSide, VillagerLook, World, WorldError,
@@ -119,6 +120,8 @@ pub struct Realized {
     /// (a sign that follows the state is rewritten there; docs/SCRIPT.md, "Re-applied values
     /// at runtime").
     pub signs: BTreeMap<Path, BlockPos>,
+    /// Every block with a state of its own (`version::moving`) as drawn, hidden cases included.
+    pub moving: BTreeMap<Path, BlockState>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -195,6 +198,8 @@ struct Realizer<'c> {
     lifts: BTreeMap<Path, f64>,
     /// Where each building's own sign (`<building sign=...>`) went.
     signs: BTreeMap<Path, BlockPos>,
+    /// [`Realized::moving`].
+    moving: BTreeMap<Path, BlockState>,
     /// While a switch's unit draws one combination: the look of each reactive attachment in
     /// it (by path), for the shells it draws.
     attach_looks: BTreeMap<Path, usize>,
@@ -264,6 +269,7 @@ pub fn realize_with(
         units: Vec::new(),
         lifts: BTreeMap::new(),
         signs: BTreeMap::new(),
+        moving: BTreeMap::new(),
         attach_looks: BTreeMap::new(),
     };
     let (lo, hi) = layout.ground;
@@ -381,6 +387,7 @@ pub fn realize_with(
         marks: r.marks,
         swaps,
         signs: r.signs,
+        moving: r.moving,
         diagnostics: r.diags,
     }
 }
@@ -807,6 +814,21 @@ impl Realizer<'_> {
                 return;
             }
         };
+        let state = moving::attached(state, |[x, y, z]| {
+            let b = self.world.get_block(p.min.offset(x, y, z));
+            crate::version::families::is_full_cube(self.world.block_state(b).id())
+        });
+        // `on`, `open` (as the initial state gives it, when it follows the state).
+        let state = match moving::moving(state.id()) {
+            Some(m) => {
+                let on = p.inst.attr(m.field).map(|a| self.initial.value(&a.value))
+                    == Some(crate::expand::Value::Bool(true));
+                let state = state.with(m.property, if on { "true" } else { "false" });
+                self.moving.insert(p.path.clone(), state.clone());
+                state
+            }
+            None => state,
+        };
         // Items of elements that come and go or change with the state carry their source
         // (docs/SCRIPT.md, "Containers"); the rest stack as usual.
         let tracked: Vec<Path> = crate::script::sinks::container_plan(self.initial, p.inst)
@@ -824,7 +846,9 @@ impl Realizer<'_> {
                 Some(s)
             })
             .collect();
-        self.set(p.inst, p.min, &state);
+        for (i, part) in moving::parts(&state).iter().enumerate() {
+            self.set(p.inst, p.min.offset(0, i as i32, 0), part);
+        }
         let mut kind = DrawnKind::Block;
         match block_entity_slots(state.id()) {
             Some(slots) if slots > 0 => {

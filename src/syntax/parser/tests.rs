@@ -16,6 +16,7 @@ fn expr_with_diags(src: &str) -> (String, Vec<Diagnostic>) {
         diags: &mut diags,
         next_id: &mut next_id,
         open_tags: Vec::new(),
+        in_native: false,
     };
     let e = p.expr();
     let rest_ok = p.at_eof();
@@ -502,6 +503,8 @@ fn policy_prefixes_go_on_functions_and_handlers() {
             pub queued fn b() { }
             restarting on lit { }
             fn d() { }
+            concurrent when x { }
+            for s in xs { queued when s.y { } when s.z { } }
         }",
     );
     let Item::Component(c) = &f.items[0] else {
@@ -510,6 +513,7 @@ fn policy_prefixes_go_on_functions_and_handlers() {
     let pol = |i: usize| match &c.members[i] {
         Member::Fn(f) => f.policy.map(|(p, _)| p),
         Member::On(o) => o.policy.map(|(p, _)| p),
+        Member::When(w) => w.policy.map(|(p, _)| p),
         _ => panic!(),
     };
     assert_eq!(pol(0), Some(Policy::Exclusive));
@@ -517,15 +521,59 @@ fn policy_prefixes_go_on_functions_and_handlers() {
     assert!(matches!(&c.members[1], Member::Fn(f) if f.public));
     assert_eq!(pol(2), Some(Policy::Restarting));
     assert_eq!(pol(3), None);
-    // A policy needs a `fn` or `on` after it, and the words are reserved.
+    assert_eq!(pol(4), Some(Policy::Concurrent));
+    let Member::For(f) = &c.members[5] else {
+        panic!()
+    };
+    let whens: Vec<_> = f.whens.iter().map(|w| w.policy.map(|(p, _)| p)).collect();
+    assert_eq!(whens, [Some(Policy::Queued), None]);
+    // A policy needs a `fn`, `on` or `when` after it, and the words are reserved.
     let e = errors("component c() { exclusive state x: int = 0; }");
     assert!(
         e.iter()
-            .any(|m| m.contains("`fn` or `on` after `exclusive`")),
+            .any(|m| m.contains("`fn`, `on` or `when` after `exclusive`")),
         "{e:?}"
     );
     let e = errors("component c() { fn f() { let queued = 1; } }");
     assert!(e.iter().any(|m| m.contains("keyword")), "{e:?}");
+}
+
+#[test]
+fn a_loop_variable_takes_a_type_before_in() {
+    let f = parse_ok(
+        "component c() { <area>{% for b: Block in xs %}<a/>{% endfor %}</area>
+            fn f() { for b: [int]? in xs { } for i in xs { } } }",
+    );
+    let Item::Component(c) = &f.items[0] else {
+        panic!()
+    };
+    let Some(Node::Element(area)) = &c.markup else {
+        panic!()
+    };
+    let Node::For(l) = &area.children[0] else {
+        panic!()
+    };
+    assert_eq!(l.ty.as_ref().map(|t| t.show()).as_deref(), Some("Block"));
+    let Member::Fn(g) = &c.members[0] else {
+        panic!()
+    };
+    let tys: Vec<_> = g
+        .body
+        .stmts
+        .iter()
+        .map(|s| match &s.kind {
+            StmtKind::For { ty, .. } => ty.as_ref().map(|t| t.show()),
+            _ => panic!(),
+        })
+        .collect();
+    assert_eq!(tys, [Some("[int]?".to_string()), None]);
+    let e = errors("component c() { <area>{% for b in xs: Block %}<a/>{% endfor %}</area> }");
+    assert!(!e.is_empty());
+    let e = errors("component c() { <area/> fn f() { for b = xs { } } }");
+    assert!(
+        e.iter().any(|m| m.contains("`in` after the loop variable")),
+        "{e:?}"
+    );
 }
 
 #[test]

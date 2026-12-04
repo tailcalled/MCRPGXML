@@ -78,11 +78,11 @@ component underdelve() {
             party.say("Somewhere, water groans through a pipe. ({valves_open} of 3)");
             return;
         }
-        drain();
+        fork drain();
     }
 
     // The hall's water runs out (the third valve; a debug build can call it directly).
-    pub fn drain() {
+    pub exclusive fn drain() {
         if drained { return; }
         // great_hall.shake(3s);  (no `shake` API yet: a member of a component is checked)
         sound(great_hall, "block.water.ambient", volume: 2.0);
@@ -103,7 +103,7 @@ component valve_chamber(valve: int, key: ItemType? = none, children: [Prop | Ent
     <chamber size={9x9} height={6}>
         <door at="wall" locked={key != none} key={key}/>
         <pipe_run at="wall" count={2~3}/>
-        <valve_wheel at="center" on:use={turn}/>
+        <valve_wheel at="center" on:spun={turn}/>
         <plaque at="wall">"SLUICE {valve}"</plaque>
         {children}
     </chamber>
@@ -162,7 +162,8 @@ component foreman() {
         boss.wake();
     }
 
-    fn hurt() {
+    // `concurrent`: every hit counts, also while he shouts.
+    concurrent fn hurt() {
         if !enraged && boss.health < max_hp / 2 {
             enraged = true;
             boss: "THE QUOTA. THE QUOTA MUST BE MET.";

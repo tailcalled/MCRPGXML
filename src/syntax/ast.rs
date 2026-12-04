@@ -329,8 +329,8 @@ pub struct StateDecl {
     pub span: Span,
 }
 
-/// How calls of a function that waits overlap (LANGUAGE.md §10): the default is
-/// concurrent (every call runs); a prefix word picks another.
+/// What overlapping calls of a function, handler or `when` block that waits do (LANGUAGE.md
+/// §10): a word before it, which one that can wait must have (`crate::check::policy`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Policy {
     /// `exclusive fn`: a call while one runs (on that instance) is ignored.
@@ -339,24 +339,42 @@ pub enum Policy {
     Queued,
     /// `restarting fn`: a new call cancels the running one and starts over.
     Restarting,
+    /// `concurrent fn`: every call runs, side by side.
+    Concurrent,
 }
 
 impl Policy {
+    /// Every policy, in the order errors explain them.
+    pub const ALL: [Policy; 4] = [
+        Policy::Exclusive,
+        Policy::Queued,
+        Policy::Restarting,
+        Policy::Concurrent,
+    ];
+
     pub fn word(self) -> &'static str {
         match self {
             Policy::Exclusive => "exclusive",
             Policy::Queued => "queued",
             Policy::Restarting => "restarting",
+            Policy::Concurrent => "concurrent",
+        }
+    }
+
+    /// What a call does while another one runs, in one line.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Policy::Exclusive => "a call while one runs is ignored (right for most conversations)",
+            Policy::Queued => "a call waits for the running one to end, then runs (announcements)",
+            Policy::Restarting => "a call cancels the running one and starts over (a timer)",
+            Policy::Concurrent => {
+                "every call runs at once, side by side (something per player, or a helper whose callers already decide)"
+            }
         }
     }
 
     pub fn from_word(w: &str) -> Option<Policy> {
-        match w {
-            "exclusive" => Some(Policy::Exclusive),
-            "queued" => Some(Policy::Queued),
-            "restarting" => Some(Policy::Restarting),
-            _ => None,
-        }
+        Policy::ALL.into_iter().find(|p| p.word() == w)
     }
 }
 
@@ -367,7 +385,7 @@ pub struct FnDecl {
     pub public: bool,
     /// `static fn`: belongs to the component type (the `static` keyword).
     pub static_kw: Option<Span>,
-    /// `exclusive`, `queued` or `restarting`, and where it is written.
+    /// `exclusive`, `queued`, `restarting` or `concurrent`, and where it is written.
     pub policy: Option<(Policy, Span)>,
     pub name: Ident,
     pub params: Vec<Param>,
@@ -397,6 +415,7 @@ pub struct WhenDecl {
     pub id: NodeId,
     /// `static when`: belongs to the component type, compiled once (the `static` keyword).
     pub static_kw: Option<Span>,
+    pub policy: Option<(Policy, Span)>,
     pub cond: Expr,
     /// `changes` after the value: the block runs on every change, not on turning true.
     pub changes: Option<Span>,
@@ -550,6 +569,8 @@ pub enum AttrValue {
 pub struct ForNode {
     pub id: NodeId,
     pub var: Ident,
+    /// `for b: Block in [...]`
+    pub ty: Option<Type>,
     pub iter: Expr,
     pub body: Vec<Node>,
     pub span: Span,
@@ -623,9 +644,10 @@ pub enum StmtKind {
         branches: Vec<(Expr, Block)>,
         else_body: Option<Block>,
     },
-    /// `for var in iter { }`
+    /// `for var in iter { }`, `for var: Type in iter { }`
     For {
         var: Ident,
+        ty: Option<Type>,
         iter: Expr,
         body: Block,
     },

@@ -61,8 +61,8 @@ element values inside expressions (`spawn_near(boss, <murk_shade/>)`).
   - **Script keywords** can never be used as identifiers in script (variables, params, functions,
     state, refs used from script): `import as component fn pub static state let if else for in while
     return wait until fork parallel cutscene emit on bubble when test style extends enum inherit
-    property choose true false none exclusive queued restarting`. (`native` too, if the prelude
-    uses it.)
+    property choose true false none exclusive queued restarting concurrent`. (`native` too, if the
+    prelude uses it.) One exception: after a `.`, `on` is a name (`valve.on`).
   - **Markup names** (tags and attributes) are not affected by script keywords: `<area style={...}>`,
     `<test_dummy for="x">` are fine. Markup's own reserved words are the template keywords inside
     `{% %}` (`for in if elif else endif endfor pick or endpick`, and `weight` in a pick) and the attribute names the compiler gives a fixed
@@ -238,6 +238,7 @@ A component may also state it when its root is a vanilla name that is both a blo
   layout as if the group weren't there. With another layout (`<group layout="scatter">`) it
   arranges them itself.
 - Templating is Jinja-style: `{% for i in 2..=floors %} ... {% endfor %}`,
+  `{% for b: Block in ["stone", "tuff"] %}` (a type makes a list of strings a list of blocks),
   `{% if c %} ... {% elif d %} ... {% else %} ... {% endif %}`, and
   `{% pick %} <storeroom/> {% or weight 3 %} <bedroom/> <chest/> {% or %} <study/> {% endpick %}`,
   which keeps one branch (any number of children each), chosen at compile time, seeded by tree
@@ -402,9 +403,13 @@ An attribute on an element is one of three things:
   on any element sets it for the whole subtree, *including inside the components used there*
   (dynamic scope), until something closer sets it again. This is the mixin mechanism: the lamp
   doesn't know it's in a ruin, but it reads `wear` and loses its cap.
-- **A placement property** (`side`, `at`, `facing`, `weight`, `length`,
-  `layout`, `ref`, `id`, `slot`, `style`, `on:*`): read by the parent's layout or
-  by the compiler, and allowed on any element, including component uses.
+- **A placement property** (`side`, `at`, `facing`, `weight`): read by the layout around the
+  element, so it may be written on any element, including component uses. One that nothing reads
+  where the element stands is an error when the map is built (`side` in a room, `weight` on something in
+  a square). And the attributes the compiler reads: `layout`, `ref`, `id`, `slot`, `style`, `on:*`.
+
+`length` isn't one of these: it is a param of `<area>`, the length of road it takes. A component
+that wraps an area passes it on (`component moor(..rest) { <area {..rest}>...</area> }`), or it is an error there.
 
 Plus, on a use of a component that forwards (`..rest`, §5), a param of the element it forwards
 to.
@@ -618,7 +623,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   `spawn_near`s is a runtime loop.
 - **Events**: elements fire `talk`, `use`, `enter`, `leave`, `spawn`, `hurt`, `death`, `tick`
   (period set by `tick={1s}`), and a `<pickup>` fires `pickup` when taken (it bubbles like an
-  `emit`); std's quests emit `started` and `done`, its steps `done`. `start` is broadcast to
+  `emit`); std's quests emit `started`, `progress` (a step of theirs was completed) and `done`,
+  its steps `completed`. `start` is broadcast to
   every component with an `on start` (once per world); **`join`** to every component with an
   `on join(first: bool)`, as a player who joins the map: `first` on their first join, false each
   time they come back. Custom events: `emit name(value);`.
@@ -647,6 +653,32 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   The wayshrine's `lit` reaches the Mirefen; `bubble lit;` passes it on to the map.
 - **Slotted children belong to their author**: events from elements passed in as children bubble
   through the component that wrote them, not the one hosting the slot.
+- **Blocks with a state of their own**: a lever has `on`; a door, a trapdoor and a fence gate have `open`.
+  Written as an attribute it is how the block starts (`<lever on/>`, `<oak_door open/>`) or a value it
+  follows (`<iron_trapdoor open={valve.on}/>`). Read on a `ref` or `#id` it is how the block stands
+  now, whoever moved it, wherever state is read (`{% if valve.on %}`, `when gate.open { }`, scripts),
+  and a script may assign it (`valve.on = false;`). No copy of it is kept in a `state`:
+
+  ```
+  component sluice() {
+      <area>
+          <lever ref="valve"/>
+          <iron_trapdoor open={valve.on}/>
+          {% if valve.on %}<block:water/>{% endif %}
+      </area>
+      fn reset() { valve.on = false; }
+  }
+  ```
+  - **The last one to change it wins**: the player's hand, a script, or the value it follows when that
+    value changes. A player can open a wooden door that follows a value; iron ones open to no hand.
+  - **`on:use` on a block that answers a hand** (a lever, a button, a bell, a door that opens by hand)
+    runs after the block did what it does: the lever has flipped, and `valve.on` says so; the button is
+    pressed for a moment; the bell swings and sounds. It is the block itself that is used, so a bell is
+    struck only on a side it swings to, and not from above. The same goes for `on:use` on a component that is
+    nothing but such a block. Anything else is used through a box over it, as before.
+  - A component rooted in such a block has its state (`<sluice_handle ref="h"/>`, `h.on`).
+  - There is no redstone: a lever moves what follows it, by name. (Vanilla still powers the blocks right
+    beside a lever somebody flips: keep iron doors and lamps a block away, or let them follow it too.)
 - **Reactive attributes**: if an attribute expression reads runtime state
   (`gloom={if cleansed { 0.0 } else { 1.0 }}`, `lit={burning}`, `flooded={!drained}`,
   `locked={!#the_road_dark.lantern.completed}`, a step's `done={...}`), or an `{% if %}` condition
@@ -667,8 +699,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   `<gate open={pulled >= 3}/>`; `when party.has(key) { ... }`), watched like a reactive
   attribute: on each assignment to what it reads, or after an inventory changes for inventories. A value
   that holds on the first load counts as turning true then; `/reload` doesn't run a block again.
-  `player` is optional inside (a timer may be what noticed). Policies (`exclusive`...) don't
-  apply to `when` blocks.
+  `player` is optional inside (a timer may be what noticed). A block that waits says what happens
+  when its value turns true again meanwhile, like a function (`queued when lit { ... }`, §10).
 - **`when value changes { ... }`** runs its block each time `value` changes at all (a number,
   true/false or an enum), watched the same way. It doesn't run on load unless the value already
   differs from its initial value then. `on event(...)` stays for events from elements: `when` is
@@ -700,20 +732,45 @@ Imperative and event-driven, C-family syntax, explicit semicolons. One language,
   (`player`, `wait`, entities) works in both, with the same results (`real` is fixed-point in both).
 
 Statements: `let x = e;`, assignment (`=`, `+=`, `-=`), `if / else if / else`, `for x in a..b`
-(`..=` inclusive), `while`, `return`, `wait`, `emit`, `fork f();` (start without waiting),
+(`..=` inclusive) or over a list (`for b: Block in ["stone", "tuff"]`, the type as after `let`), `while`, `return`, `wait`, `emit`, `fork f();` (start without waiting),
 `parallel { a; b; }` (run together, continue when all finish), calls with positional then named
 arguments. `if` is also an expression: `if c { a } else { b }`.
 
-**Calls run concurrently**, like coroutines: a function that waits can be running several
-times at once (two players talking to the same NPC), each call with its own locals and its own
-`player`. Shared `state` is shared, as in any concurrent program. A one-word prefix picks
-another behaviour for overlapping calls, per component instance: `exclusive fn` (a call while
-one runs is ignored), `queued fn` (calls run one after another, in order), `restarting fn` (a
-new call cancels the running one, with whatever it waits for, and starts over). The prefixes
-also go on handlers: `exclusive on talk { }`. A prefix on a function that never waits changes
-nothing and is a warning. Each statement of a `parallel` is a branch with a copy of the
-function's locals, so a branch can read them but not change them. (Runtime details:
-docs/SCRIPT.md, "Frames".)
+**Code that waits says what overlapping calls do.** A function, handler or `when` block that can
+wait (`wait`, `wait until`, a dialogue line, `choose`, or a call of a function that waits) may be
+started again while it runs: two players talk to the same NPC. So it has one of four words before
+it, its *policy*, per component instance:
+
+| | A call while another one runs |
+|---|---|
+| `exclusive fn` | is ignored; a caller waiting for it goes on. Most conversations: two players can't run one twice |
+| `queued fn` | waits for the running one to end, then runs; calls keep their order. Announcements |
+| `restarting fn` | cancels the running one, with whatever it waits for, and starts over. An offer made again, a timer |
+| `concurrent fn` | runs at once, beside it, with its own locals and its own `player`. Something per player, events that must all count, and helpers |
+
+```
+exclusive fn talk() { mira: "Keep that flame close."; }
+exclusive on ending(choice: Ending) { wait 3s; ... }
+```
+
+- A missing policy is an error that names the statement that waits. Code that never waits can't
+  overlap and needs none; one written there is a warning. What was started with `fork` or `emit`
+  isn't waited for: `fork kindle();` as the last line leaves a function without a wait.
+- **`on start`** runs once per world, so it needs none either.
+- **Helpers** have one of their own, also when a single `exclusive` function is all that calls them:
+  whether a word is needed never depends on who else calls it. `concurrent` says "my caller decides".
+- **A function that waits for a call of itself** is `concurrent` (or `restarting`, when nothing
+  comes after the call); `exclusive` would ignore the inner call, `queued` would wait for ever: an error.
+- **`parallel { f(1); f(2); }`** makes two calls of `f` at once, so `f` is `concurrent`. A
+  `parallel` itself belongs to its function and needs no word. Each statement in one is a branch with a
+  copy of the function's locals: it can read them but not change them.
+- **A conversation that ends in a `choose`**: an `exclusive` function that waits for the answer
+  keeps the NPC busy until the player who asked answers, also when they have walked off. Let the
+  lines be `exclusive` and the question a `restarting` function of its own, started with `fork
+  offer();`: asked again, it replaces the open one.
+
+Shared `state` is shared, as in any concurrent program. (Runtime details: docs/SCRIPT.md, "Frames".)
+
 Operators: `+ - * / %`, `== != < <= > >=`, `! && ||`, `~`, `|`, and for optionals `x?.m()`, `f(x?)`, `x ?? d` (§3; precedence in docs/GRAMMAR.md).
 
 **Dialogue is ordinary code:**
@@ -987,6 +1044,7 @@ see §8):
   They also go on handlers (`exclusive on lit { }`). The checker warns when the function never
   waits (the prefix would change nothing). Precedent: redux-saga's takeEvery/takeLeading/
   takeLatest and queued channels. A per-player variant can come later if a real case needs it.
+  (No longer a default: see 2026-12-04.)
 - `emit` doesn't wait for its handlers, and `on:x` bindings don't stop bubbling (as implemented).
   A way to stop further event processing (`stop()`) may come later, mostly useful for events
   with default behaviour, which we rarely have.
@@ -1449,3 +1507,34 @@ phase.
 Implementer's choices: a `<verge>` in a `<road_bed>` is how what stands beside a road gets its room; `road.width` at
 the `<road_bed>` is the paving; a style or a property's default may hold an element value; a `build`
 reads the `pub let`s of the elements placed in it; `road.thing` is one `Prop`.
+
+2026-12-04, **code that waits says what overlapping calls do** (user; **applied**, §10, docs/CHECKER.md): running
+side by side is no longer a silent default but a fourth policy, `concurrent`, beside `exclusive`, `queued` and
+`restarting`. Code that can wait needs one; before, two players could start one conversation twice.
+- Decided here: `when` blocks take them too (they can turn true again while they wait), so there is one rule for all
+  code that waits; `on start` runs once, so it needs none; helpers always need one, whoever calls them; an `exclusive`
+  or `queued` function that waits for a call of itself is an error.
+- In std and the examples conversations are `exclusive`; a question (`choose`) is a `restarting` function of its own, as an
+  `exclusive` one would keep the NPC busy until that player answers.
+
+2026-12-04, **blocks with a state of their own** (user; **applied**, §9, docs/SCRIPT.md "Blocks with a state of their
+own"): a lever's `on`, the `open` of doors, trapdoors and fence gates: written as how it starts or as a value to follow,
+read where state is read, assigned by scripts. `on:use` on a block that answers a hand is the click on the block itself,
+which still does what it does. No redstone.
+- Decided here: the member is an assignment (`valve.on = false;`), not a method, as it is state; last writer wins; a lever in
+  a reactive `{% if %}` comes back as it was left; `on` is a name after `.` though it is a keyword; a bell is struck on the
+  sides it swings to only, as in vanilla; levers and buttons are fixed to the wall behind them, else to the floor; a
+  door written as an element is two blocks high.
+
+2026-12-04, **a type on a loop variable** (user; **applied**, §4, §10): `{% for b: Block in ["stone", "tuff"] %}` and
+`for b: Block in [...]`: the list is checked as a `[Block]`, as after `let` or for a param.
+
+2026-12-04, **what quests tell** (user; **applied**, std/quests.rml): `on:done` on a `<quest>` runs once, when the quest is
+completed. It ran for every step too, as a step emitted `done` itself and is written inside the quest. A step emits `completed`
+now, and the quest `progress` each time one of its steps is.
+
+2026-12-04, **no placement attribute is ignored silently** (user, for `length`; **applied**, §6, docs/LAYOUT.md "Placement
+attributes nothing reads"): `length` is a param of `<area>`, so a component that wraps an area passes it on with `..rest`,
+and it is an error on anything that takes none.
+- Decided here: the same for the others, at build time: a `side`, `at`, `facing` or `weight` that no layout reads where the
+  element stands is an error. `along` is dropped: nothing ever read it (the Lamplighter's one use is `at="wall"`).

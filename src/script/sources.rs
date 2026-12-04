@@ -318,7 +318,9 @@ impl<'a> Compiler<'a> {
                     self.dep_expr(w, cond)?;
                     self.dep_block(w, &body.stmts)?;
                 }
-                StmtKind::For { var, iter, body } => {
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
                     let lx = super::lower::Lx {
                         inst: &w.key.inst,
                         file: w.file,

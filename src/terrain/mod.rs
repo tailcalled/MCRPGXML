@@ -101,7 +101,7 @@ pub fn build(
     initial: &Initial,
     seed: u64,
 ) -> Result<Terrain, Vec<Diagnostic>> {
-    let attrs = Attrs { initial };
+    let attrs = Attrs::new(initial);
     let seed = noise::sub(seed, "terrain");
     let skeleton = features::skeleton(layout, &attrs, seed);
     let base = layout.base_y;

@@ -18,7 +18,7 @@ component emberwick() {
 
         <arrival>
             <spawn_point facing="road"/>
-            <signpost side="right">"Emberwick"</signpost>
+            <signpost>"Emberwick"</signpost>
         </arrival>
 
         // The village stands on a hill: a landform is a container, and what it holds stands on
@@ -146,28 +146,32 @@ component mira() {
 
     state met: bool = false;
 
-    fn talk() {
+    // `exclusive`: while she speaks, a second player (or a second click) starts nothing. What is
+    // only offered once she is done is forked, so talking to her again asks again: a player who
+    // walks off without choosing doesn't keep her from the others.
+    exclusive fn talk() {
         if party.has(oswins_lantern) {
             mira: "Keep that flame close. It's the only one he trusted.";
         } else if met {
             mira: "Changed your mind?";
-            offer();
+            fork offer();
         } else {
             met = true;
             mira: "You're the apprentices? Father said you'd come sniffing round eventually.";
             mira: "He went up the Lantern Road forty days ago. The Murk followed him up the hill like a dog.";
-            offer();
+            fork offer();
         }
     }
 
     // A dialogue is just a function. `speaker: "line";` shows a line and waits until it's read;
     // `choose` offers clickable options to the player who started the conversation.
-    fn offer() {
+    // `restarting`: asked again, the last offer is withdrawn.
+    restarting fn offer() {
         choose {
             "We're going after him." => {
+                #oswins_chest.unlock();
                 mira: "Then take his lantern. It's in the back. Don't drop it in a bog.";
                 mira: "There's bread in that chest too, and a little coin. Nell at the Last Wick sells more.";
-                #oswins_chest.unlock();
                 #the_road_dark.hint("Oswin's lantern is in the chest in Mira's workshop.");
             },
             "What is the Murk, exactly?" => {
@@ -194,7 +198,7 @@ component bram() {
         </trade>
     </villager>
 
-    fn talk() {
+    exclusive fn talk() {
         bram: "Swords won't cut fog. But they'll cut what walks in it.";
     }
 }
@@ -215,7 +219,7 @@ component nell() {
         </trade>
     </villager>
 
-    fn talk() {
+    exclusive fn talk() {
         nell: "Nobody walks the Lantern Road on an empty stomach. Not while I'm cooking.";
     }
 }
@@ -232,7 +236,7 @@ component pip() {
         </quest>
     </villager>
 
-    fn talk() {
+    exclusive fn talk() {
         if !#biscuit.started {
             pip: "Biscuit ran out the gate when the fog came. Grown-ups won't go look.";
             pip: "You're going that way anyway, right? Right?";
@@ -251,7 +255,7 @@ component lost_cat() {
          tick={10s} on:talk={found} on:tick={meow}/>
     {% endif %}
 
-    fn found() {
+    exclusive fn found() {
         if !#biscuit.find.active { return; }
         sound(cat, "entity.cat.purreow");
         particles(cat, "heart", count: 5);

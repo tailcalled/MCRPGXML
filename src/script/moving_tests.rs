@@ -1,0 +1,408 @@
+//! Blocks with a state of their own ([`super::moving`]): small maps in the interpreter, where a
+//! player uses the real block ([`Sim::use_block`]).
+
+use super::retry::RETRY_TICKS;
+use super::sim::Sim;
+use crate::check::check_str;
+use crate::compile::{Compiled, compile};
+use crate::world::BlockPos;
+
+fn build(src: &str) -> Compiled {
+    let checked = check_str(src);
+    assert_eq!(
+        checked.errors(),
+        0,
+        "{}",
+        checked.program.render_diagnostics()
+    );
+    let c = compile(&checked, 0).unwrap_or_else(|d| {
+        panic!(
+            "{}",
+            d.iter()
+                .map(|d| d.render(&checked.program.sources))
+                .collect::<String>()
+        )
+    });
+    let warnings: Vec<&String> = c
+        .diagnostics
+        .iter()
+        .filter(|d| !d.is_error())
+        .map(|d| &d.message)
+        .collect();
+    assert!(warnings.is_empty(), "{warnings:#?}");
+    c
+}
+
+/// A map `m` whose area holds `markup`, with `members`.
+fn map(members: &str, markup: &str) -> String {
+    format!(
+        "component m() {{
+    <map title=\"T\">
+        <area length={{24}}>
+            {markup}
+        </area>
+    </map>
+    {members}
+}}
+"
+    )
+}
+
+/// Every block drawn for an element, by the end of its path.
+fn at(c: &Compiled, name: &str) -> BlockPos {
+    c.report
+        .drawn
+        .iter()
+        .find(|d| d.path.to_string().ends_with(&format!("/{name}")))
+        .unwrap_or_else(|| panic!("no block {name}"))
+        .pos
+}
+
+/// The compiled map in the interpreter, with the blocks of its block elements.
+fn loaded(c: &Compiled) -> Sim {
+    let mut s = Sim::new(&c.pack);
+    for d in &c.report.drawn {
+        if d.kind == crate::realize::DrawnKind::Block {
+            for y in 0..2 {
+                s.add_block(&c.world, d.pos.offset(0, y, 0));
+            }
+        }
+    }
+    s.join("alex");
+    s.call("m:load", None);
+    s
+}
+
+fn st(s: &Sim, name: &str) -> Option<i32> {
+    s.score(&format!("#m.{name}"), "m.state")
+}
+
+fn block(s: &Sim, at: BlockPos) -> String {
+    s.blocks[&(at.x, at.y, at.z)].clone()
+}
+
+fn is(s: &Sim, at: BlockPos, what: &str) -> bool {
+    block(s, at).contains(what)
+}
+
+#[test]
+fn a_lever_flips_by_hand_and_everything_reading_it_follows() {
+    let c = build(&map(
+        "state seen: int = 0;
+    state changes: int = 0;
+    state rises: int = 0;
+    fn pull() { if valve.on { seen += 1; } else { seen += 10; } }
+    when valve.on { rises += 1; }
+    when valve.on changes { changes += 1; }
+    fn tame() { valve.on = false; }",
+        "<lever ref=\"valve\" on:use={pull}/>
+         {% if valve.on %}<cat name=\"On\" ai={false}/>{% else %}<wolf name=\"Off\" ai={false}/>{% endif %}",
+    ));
+    // No box over the lever: the click is on the block.
+    let boxes = c
+        .world
+        .chunks()
+        .flat_map(|(_, ch)| ch.entities())
+        .filter(|e| e.id.ends_with("interaction"))
+        .count();
+    assert_eq!(boxes, 0);
+    let valve = at(&c, "valve");
+    let mut s = loaded(&c);
+    assert!(is(&s, valve, "face=floor") && is(&s, valve, "powered=false"));
+    let shown = |s: &Sim| s.score("#m/map/area/if.want", "m.state");
+    let off = shown(&s);
+    assert!(s.use_block(0, valve, false));
+    s.run_ticks(2);
+    // The handler saw the lever as the player left it.
+    assert_eq!(st(&s, "seen"), Some(1));
+    assert!(is(&s, valve, "powered=true"));
+    assert_eq!((st(&s, "rises"), st(&s, "changes")), (Some(1), Some(1)));
+    assert_ne!(shown(&s), off);
+    // A script sets it back: the block flips, and what follows it too.
+    s.call("m:m/tame", None);
+    assert!(is(&s, valve, "powered=false") && is(&s, valve, "face=floor"));
+    assert_eq!(st(&s, "changes"), Some(2));
+    assert_eq!(shown(&s), off);
+    s.use_block(0, valve, false);
+    s.use_block(0, valve, false);
+    assert_eq!(st(&s, "seen"), Some(12));
+    assert_eq!((st(&s, "rises"), st(&s, "changes")), (Some(2), Some(4)));
+}
+
+#[test]
+fn a_lever_may_start_on() {
+    let c = build(&map(
+        "state n: int = 0;
+    fn look() { if valve.on { n = 1; } else { n = 2; } }",
+        "<lever ref=\"valve\" on/>
+         {% if valve.on %}<cat name=\"On\" ai={false}/>{% endif %}",
+    ));
+    assert!(
+        c.world
+            .chunks()
+            .flat_map(|(_, ch)| ch.entities())
+            .any(|e| e.name_plain().as_deref() == Some("On")),
+        "the initial world shows the case"
+    );
+    let mut s = loaded(&c);
+    assert!(is(&s, at(&c, "valve"), "powered=true"));
+    s.call("m:m/look", None);
+    assert_eq!(st(&s, "n"), Some(1));
+    // Nothing handles its use, but it is read: a player's flip is known.
+    s.use_block(0, at(&c, "valve"), false);
+    s.call("m:m/look", None);
+    assert_eq!(st(&s, "n"), Some(2));
+}
+
+#[test]
+fn an_iron_trapdoor_follows_a_value_and_still_takes_clicks() {
+    let c = build(&map(
+        "state opened: bool = false;
+    state n: int = 0;
+    state tries: int = 0;
+    fn key() { tries += 1; opened = true; }
+    fn shut() { opened = false; }
+    when hatch.open { n += 1; }",
+        "<iron_trapdoor ref=\"hatch\" open={opened} on:use={key}/>",
+    ));
+    let hatch = at(&c, "hatch");
+    let mut s = loaded(&c);
+    // No hand opens iron: a click box, as on any other block.
+    assert!(!s.use_block(0, hatch, false));
+    s.call("m:m/map/area/hatch.click", Some(0));
+    assert_eq!(st(&s, "tries"), Some(1));
+    assert!(is(&s, hatch, "open=true"), "{}", block(&s, hatch));
+    assert_eq!(st(&s, "n"), Some(1));
+    s.call("m:m/shut", None);
+    assert!(is(&s, hatch, "open=false"));
+}
+
+#[test]
+fn a_door_is_two_blocks_and_a_gate_keeps_the_way_a_player_opened_it() {
+    let c = build(&map(
+        "state shut_in: bool = false;
+    fn close() { door.open = false; gate.open = false; }
+    fn swing() { gate.open = true; }",
+        "<oak_door ref=\"door\" open/><spruce_fence_gate ref=\"gate\"/>",
+    ));
+    let (door, gate) = (at(&c, "door"), at(&c, "gate"));
+    let upper = door.offset(0, 1, 0);
+    let mut s = loaded(&c);
+    assert!(is(&s, door, "half=lower") && is(&s, door, "open=true"));
+    assert!(is(&s, upper, "half=upper") && is(&s, upper, "open=true"));
+    let facing = |s: &Sim| {
+        let b = block(s, gate);
+        ["north", "south", "east", "west"]
+            .into_iter()
+            .find(|f| b.contains(&format!("facing={f}")))
+    };
+    let built = facing(&s);
+    s.use_block(0, gate, true);
+    assert!(is(&s, gate, "open=true"));
+    let turned = facing(&s);
+    assert_ne!(turned, built);
+    s.call("m:m/close", None);
+    for p in [door, upper] {
+        assert!(is(&s, p, "open=false"), "{}", block(&s, p));
+    }
+    assert!(is(&s, gate, "open=false"));
+    assert_eq!(facing(&s), turned);
+    s.call("m:m/swing", None);
+    assert!(is(&s, gate, "open=true"));
+    assert_eq!(facing(&s), turned);
+}
+
+#[test]
+fn a_block_in_a_chunk_that_isnt_loaded_changes_when_it_loads() {
+    let c = build(&map(
+        "fn shut() { hatch.open = false; }
+    state n: int = 0;
+    when !hatch.open { n += 1; }",
+        "<oak_trapdoor ref=\"hatch\" open/>",
+    ));
+    let hatch = at(&c, "hatch");
+    let mut s = loaded(&c);
+    let chunk = (hatch.x.div_euclid(16), hatch.z.div_euclid(16));
+    s.unloaded_chunks.insert(chunk);
+    s.call("m:m/shut", None);
+    // The state is what the script said at once, the block once it can be.
+    assert_eq!(st(&s, "n"), Some(1));
+    s.run_ticks(u64::from(RETRY_TICKS) * 2);
+    assert!(is(&s, hatch, "open=true"));
+    s.unloaded_chunks.clear();
+    s.run_ticks(u64::from(RETRY_TICKS) + 1);
+    assert!(is(&s, hatch, "open=false"));
+}
+
+#[test]
+fn a_lever_in_a_case_is_there_with_it_and_comes_back_as_it_was() {
+    let c = build(&map(
+        "state wet: bool = false;
+    state pulls: int = 0;
+    state other: int = 0;
+    fn pull() { pulls += 1; }
+    fn poke() { other += 1; }
+    fn flood() { wet = !wet; }",
+        "{% if wet %}<lever ref=\"low\" on:use={poke}/>{% else %}<lever ref=\"high\" on:use={pull}/>{% endif %}",
+    ));
+    let high = at(&c, "high");
+    let mut s = loaded(&c);
+    s.use_block(0, high, false);
+    assert_eq!((st(&s, "pulls"), st(&s, "other")), (Some(1), Some(0)));
+    assert!(is(&s, high, "powered=true"));
+    s.call("m:m/flood", None);
+    // The other case's lever stands in the same place. (The template isn't modelled: its lever.)
+    let key = (high.x, high.y, high.z);
+    s.blocks
+        .insert(key, "minecraft:lever[face=floor,powered=false]".into());
+    s.use_block(0, high, false);
+    assert_eq!((st(&s, "pulls"), st(&s, "other")), (Some(1), Some(1)));
+    s.use_block(0, high, false);
+    s.blocks
+        .insert(key, "minecraft:lever[face=floor,powered=false]".into());
+    s.call("m:m/flood", None);
+    assert!(is(&s, high, "powered=true"), "as the player left it");
+}
+
+#[test]
+fn a_component_that_is_a_lever_has_its_state_and_its_click() {
+    let c = build(
+        &(map(
+            "state n: int = 0;
+    state heard: int = 0;
+    fn used() { heard += 1; }
+    when wheel.on { n += 1; }
+    fn back() { wheel.on = false; }",
+            "<wheel ref=\"wheel\" on:use={used}/>
+             <wheel ref=\"spare\" on/>{% if spare.on %}<cat name=\"On\" ai={false}/>{% endif %}",
+        ) + "component wheel(..rest) -> Prop { <lever {..rest} on:use={turn}/> state turns: int = 0; fn turn() { turns += 1; } }"),
+    );
+    assert!(
+        c.world
+            .chunks()
+            .flat_map(|(_, ch)| ch.entities())
+            .any(|e| e.name_plain().as_deref() == Some("On")),
+        "the initial world shows the case"
+    );
+    let lever = at(&c, "wheel/lever");
+    let mut s = loaded(&c);
+    s.use_block(0, lever, false);
+    assert_eq!((st(&s, "n"), st(&s, "heard")), (Some(1), Some(1)));
+    assert_eq!(
+        s.score("#m/map/area/wheel.turns", "m.state"),
+        Some(1),
+        "the component's own handler too"
+    );
+    s.call("m:m/back", None);
+    assert!(is(&s, lever, "powered=false"));
+}
+
+#[test]
+fn the_last_one_to_change_it_wins() {
+    let c = build(&map(
+        "state a: bool = false;
+    state b: bool = false;
+    fn flip_a() { a = !a; }
+    fn flip_b() { b = !b; }",
+        "<oak_trapdoor ref=\"hatch\" open={a || b}/>",
+    ));
+    let hatch = at(&c, "hatch");
+    let mut s = loaded(&c);
+    s.call("m:m/flip_a", None);
+    assert!(is(&s, hatch, "open=true"));
+    s.use_block(0, hatch, false);
+    assert!(is(&s, hatch, "open=false"));
+    // Something it reads changed, but not the value: the player's change stands.
+    s.call("m:m/flip_b", None);
+    assert!(is(&s, hatch, "open=false"));
+    s.call("m:m/flip_b", None);
+    s.call("m:m/flip_a", None);
+    s.call("m:m/flip_a", None);
+    assert!(is(&s, hatch, "open=true"));
+}
+
+#[test]
+fn blocks_may_follow_blocks() {
+    let c = build(&map(
+        "",
+        "<lever ref=\"valve\" on/>
+         <iron_trapdoor ref=\"hatch\" open={valve.on}/>
+         <iron_door ref=\"door\" open={!hatch.open}/>
+         <oak_trapdoor ref=\"left\" open={right.open}/><oak_trapdoor ref=\"right\" open={left.open}/>",
+    ));
+    let [valve, hatch, door, left, right] =
+        ["valve", "hatch", "door", "left", "right"].map(|n| at(&c, n));
+    let mut s = loaded(&c);
+    // As built: what follows something starts as it does.
+    assert!(is(&s, hatch, "open=true") && is(&s, door, "open=false"));
+    s.use_block(0, valve, false);
+    assert!(is(&s, hatch, "open=false") && is(&s, door, "open=true"));
+    // Two that follow each other: either way round, and no further.
+    for (a, b) in [(left, right), (right, left)] {
+        let open = is(&s, a, "open=true");
+        s.use_block(0, a, false);
+        assert_eq!(is(&s, a, "open=true"), !open);
+        assert_eq!(is(&s, b, "open=true"), !open);
+    }
+}
+
+#[test]
+fn bells_and_buttons_are_used_themselves() {
+    let c = build(&map(
+        "state n: int = 0;
+    fn ring() { n += 1; }",
+        "<bell ref=\"bell\" on:use={ring}/><stone_button ref=\"button\" on:use={ring}/>",
+    ));
+    let mut s = loaded(&c);
+    for b in ["bell", "button"] {
+        assert!(s.use_block(0, at(&c, b), false));
+    }
+    assert_eq!(st(&s, "n"), Some(2));
+}
+
+#[test]
+fn a_block_without_the_state_says_who_has_it() {
+    for (markup, members, want) in [
+        (
+            "<chest open/>",
+            "",
+            "`<chest>` has no `open`: doors, trapdoors and fence gates have it",
+        ),
+        ("<lever open/>", "", "did you mean `on`?"),
+        ("<stone_button on/>", "", "goes back by itself"),
+        (
+            "<chest ref=\"x\"/>",
+            "fn f() { x.on = true; }",
+            "`<chest>` has no `on`",
+        ),
+        (
+            "<knob ref=\"x\"/>",
+            "state n: int = 0; when x.open { n = 1; }",
+            "`<lever>` has no `open`",
+        ),
+        (
+            "<lever ref=\"x\"/>",
+            "fn f() { x.on = 3; }",
+            "expected `bool`",
+        ),
+    ] {
+        let c = check_str(&(map(members, markup) + "component knob() -> Prop { <lever/> }"));
+        let shown = c.program.render_diagnostics();
+        assert!(c.errors() == 1 && shown.contains(want), "{want}:\n{shown}");
+    }
+}
+
+#[test]
+fn a_function_that_changes_a_block_isnt_pure() {
+    let c = check_str(&map(
+        "state n: int = 0;
+    fn odd() -> bool { x.on = true; return true; }
+    when odd() { n = 1; }",
+        "<lever ref=\"x\"/>",
+    ));
+    let shown = c.program.render_diagnostics();
+    assert!(
+        shown.contains("isn't pure: it changes a block: `x.on = true;`"),
+        "{shown}"
+    );
+}

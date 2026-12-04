@@ -27,6 +27,7 @@ leads back to its source element, and the same sources always give the same name
 | Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
+| Blocks with a state | `<block path>.<field>.hand`, `.write`, `.set`, `.follow`; `#<block path>.<field>`, `.want`, `.pending`, `.now` in `<ns>.state` (`field`: `on`, `open`) | `.../valve.on.hand` |
 | `when` blocks | the block `<instance path>/when` (`when-2`... for later ones), its `.check` and `.rise` (a `when ... changes` has no `.rise`); the last value `#<instance path>.when` in `<ns>.state` (for `changes`, the value itself); in a `for` member, per element `when-2.e1.check`, `.rise`, `#<instance>.when-2.e1` (numbered by position in the list) | `tiny_hollow:tiny_hollow/map/first_light/when-2.e1.check` |
 | Quests (std code) | the quest's and steps' functions like any component's: `<quest path>/start`, `/advance`, `/complete`, `/next_step`...; `<step path>/begin`, `/finish` | `tiny_hollow:tiny_hollow/map/first_light/advance` |
 | Joining (`on join`) | `<ns>:sys/join/first` (from `player/place`), `sys/join/again`; objective `<ns>.left` (`leave_game`) | |
@@ -102,6 +103,8 @@ are left out).
   `player_interacted_with_entity` on any `InteractionResult.Success`], so one right-click opens
   the trades **and** runs `talk`. (A baby villager or one without offers also succeeds, but only
   traders are clicked directly.)
+  **A block that answers a hand gets no box either** (a lever, a button, a bell, a door that opens
+  by hand): see "Blocks with a state of their own".
 - **`start`**: every `on start` of every component instance, once per world, on the first
   tick with a player online (`#started` in `<ns>.state`). It runs as the server, so `player`
   is nobody there.
@@ -123,7 +126,8 @@ are left out).
   own placement. Bindings don't stop the bubbling. Each receiver becomes a direct start of its
   function, with the emitted values computed once beforehand. A handler taking an element
   gets the element the event came from (the emitting component's placement).
-- **Quest `done`**: `on:done={f}` on a step or quest runs when it completes.
+- **Quests**: `on:done={f}` on a quest runs when it completes, `on:progress={f}` when one of its
+  steps does, `on:completed={f}` on a step when that step does (std code: `emit`s).
 - **`pickup`**: right-clicking a `<pickup>` picks it up (see Pickups); the event goes to
   `on:pickup` bindings on it and around it, and on outward like an `emit`.
 - **Entity events** `hurt`, `death`, `tick`, `spawn` and **region events** `enter`, `leave`:
@@ -137,7 +141,7 @@ ref Entity?, amount: real)`, `death(by: ref Entity?)`, `join(first: bool)`, the 
 who caused the event**: who clicked (`use`, `talk`, `pickup`), who entered or left, who
 joined (`join`); for `hurt`
 and `death` the attacker when it is a player (see Entities); nobody for `tick`, `spawn`,
-`start`, quest `done`.
+`start`, a quest's and a step's events.
 
 Events *start* their handlers: the event (or `emit`, or `fork`) doesn't wait for them.
 
@@ -233,8 +237,8 @@ supported: their variables are one score each. A warning, and the call is left o
 
 ## Frames
 
-Calls run truly concurrently, like coroutines (LANGUAGE.md §10): two players talking to the
-same NPC run two conversations, each with its own locals and its own `player`. `src/script/
+Calls run truly concurrently, like coroutines, unless their function's policy says otherwise
+(LANGUAGE.md §10): each has its own locals and its own `player`. `src/script/
 frames.rs` is the runtime; a function that never waits doesn't use it (no frame, no cost).
 
 **A frame is a `marker` entity** at the map's spawn block (centred), in the overworld. The load
@@ -278,8 +282,9 @@ game time and resumes each frame whose `wake` has come, once per tick (one selec
 re-checks `wake` before it runs, since an earlier one may have changed it, so it doesn't matter
 whether `execute` tests the condition for every frame before running any).
 
-**Policies**, per function of a component instance (whatever elements its calls were given;
-frames tagged `<ns>.u.<function path>`):
+**Policies**, per function, handler or `when` block of a component instance (whatever elements its
+calls were given; a `when` in a `for` member is a block per element; frames tagged `<ns>.u.<function path>`):
+- `concurrent fn`: nothing to do: every call gets a frame.
 - `exclusive fn`: a call while one runs is ignored; a caller waiting for it goes on at once.
 - `queued fn`: while one runs, a new frame waits in line (tag `<ns>.q`, no `wake`); when a call
   ends, the oldest in line (lowest id) is due.
@@ -287,7 +292,7 @@ frames tagged `<ns>.u.<function path>`):
   for (callees, `parallel` branches, recursively). A caller waiting for the cancelled call goes
   on as if it had ended. A call cancelled while its own piece runs (it restarted itself) stops
   when that piece yields.
-- The checker warns when the function never waits: the prefix would change nothing.
+- The checker wants a policy on whatever can wait, and warns about one on what can't.
 
 **Cost.** With no frames, the tick function tests one score. With `n` frames: `time query`,
 one `execute as @e[type=marker,tag=<ns>.frame,x=..,y=..,z=..,distance=..0.5]` (with a position
@@ -644,6 +649,7 @@ they land), nor are inherited properties.
 | a villager's `<trade>`s | fixed: **error** |
 | an entity's other settings (`tick`, `bossbar`, `profession`, `dormant`...) | fixed: **error** |
 | a container's `locked` | re-apply: rewritten when it changes and when loaded |
+| a lever's `on`; a door's, trapdoor's or fence gate's `open` | re-apply: rewritten when it changes and when loaded |
 | a block's other settings (`loot`) | fixed: **error** |
 | a native element's settings (layout, `<spawner respawn>`, `<drop chance>`...) | fixed: **error** |
 
@@ -828,6 +834,7 @@ checks the world says how it is seen, `ir::Seen`):
 | component state, quest progress (`#q.started`) | `Score` | every assignment calls the score's watchers |
 | `party.has(x)`, `party.count(x)` (and `player.has/count`) | `Items` | `sys/poll` after an `inventory_changed` ("Watching inventories") |
 | `x.alive` of an element's only entity | `Score` (`#<element>.dead`) | the health poll's death (`<element>.died`) and a reactive `{% if %}` bringing it back (`<element>.back`) call the watchers |
+| `valve.on`, `hatch.open` of a block | `Score` | the click on the block, scripts and the value it follows ("Blocks with a state of their own") |
 | `x.health` of an element's only entity | `Health` | the health poll (`sys/ent/watch`, every 5 ticks) calls `<element>.health` when the health differs from the last poll's (or is seen the first time) |
 | `party.inside(x).size()` (who is in a room, a floor, an area) | `Region` | the region poll (`sys/regions`, every 10 ticks): `<element>.enter`/`.leave` call the watchers, as the player |
 | `player.room == hall`, `by.room == hall` (a player's current room; "Room ids") | `Region` (of `hall`) | the same: `hall`'s `enter`/`leave` |
@@ -947,6 +954,7 @@ Who takes which part:
 | entity | `room` | runtime | not: where it is now | |
 | block | `locked` | attribute, re-apply (lock) | unreadable | |
 | block | `loot` | attribute, fixed | unreadable | |
+| block | `on`, `open` | attribute, re-apply (block state); scripts assign it | `Score` | as written (false) |
 | block | `children` (contents) | children, re-apply (container) | unreadable | |
 | building | `sign` | attribute, re-apply (sign) | unreadable | |
 | place | `inside` (`party.inside(x)`) | runtime | `Region` | 0 inside |
@@ -1272,6 +1280,67 @@ every 20th tick: the 5-, 10- and 20-tick loops together) to 173 (97 in the stead
 rest is mobs' `on:tick` handlers acting), at 75.5 a tick on average (71.2 before: each bucket costs
 two commands). `timer_tests` also checks that no two jobs start on the same tick and that no
 other `schedule` repeats.
+
+## Blocks with a state of their own
+
+(User, 2026-12-03; LANGUAGE.md §9.) `src/script/moving.rs`, `src/version/moving.rs`. A lever, a
+door, a trapdoor and a fence gate have a state players see and change. The table in the version
+layer says, by block id, which state property it is (`powered`, `open`), what the language calls it
+(`on`, `open`), and whether a hand changes it (iron: no); buttons and bells are in it as blocks that
+answer a hand and have nothing to read. A block with another such property is another row.
+
+**The click is on the real block.** For a block that answers a hand there is no click box: the
+player uses the block, the game does what it does (flip, sound, swing, the client's own prediction
+included), and then fires the advancement trigger `default_block_use` [JAR
+`ServerPlayerGameMode.useItemOn`: after `useWithoutItem` succeeded]. One hidden advancement per such
+element names its place and its block (`cmd::advancement_on_block_use`) and runs `<element>.click`
+as the player, which revokes the advancement, reads the block (below) and starts the handlers, like
+a box's. The same click function serves a lever nothing handles but something reads. Nothing is
+polled. An adventure-mode player may do all this: none of these blocks ask whether the player may
+build [JAR]. A player sneaking with something in hand doesn't use blocks, in vanilla and here; the
+server's `spawn-protection` must be 0 (`server.properties` in the world folder says so). An element
+that isn't just the block (a `<group>` with a lever in it, a build that draws one) gets a box as
+before, and the lever under it can't be reached: put the lever in the markup (the Lamplighter's
+`valve_wheel`: its build marks a spot, and the `<lever at="handle"/>` stands there).
+
+**The state is a score**, `#<block>.on` in `<ns>.state`, so everything that follows state follows it
+(the source is `Score`), without a second mechanism. The real block can't be the only copy: a
+command can't read a block in a chunk that isn't loaded, and a value must be told when to look. But
+each change goes through one door:
+- *a hand*: `<block>.on.hand` (from the click) reads the real block, `if block <at>
+  lever[powered=true]`, and if the score differs sets it and calls its watchers. So whatever the
+  score said, after a click it is right;
+- *a script*: an assignment like any other; `<block>.on.write` is one of the score's watchers;
+- *a value* (`open={x}`, a re-apply place): `<block>.open.follow` watches what `x` reads. When the
+  value differs from the last one (`#<block>.open.want`) it sets the score, writes the block and
+  calls the watchers. A change that leaves the value as it was touches nothing, so a player's hand
+  stands until then (last writer wins, field by field, as for entities).
+
+`.write` sets the block where its chunk is loaded, else marks `#<block>.on.pending` and arms the
+retry. What to set is known only once realize drew the block (which way it faces, what it is fixed
+to), so the last step, `.set`, is written after it (`set_functions`): `setblock ... strict` with the
+block as drawn and the property changed, both halves of a door. It sticks, and wakes no neighbour
+[JAR: doors, trapdoors and gates move by themselves only when a neighbour changes while their
+`powered` differs from the signal]. A fence gate opens away from the player, so a hand may turn it
+round; `.set` keeps the way it faces.
+
+**In a reactive `{% if %}`** the click and `.write` first check that the case shows (two cases may
+have a lever in the same place). When the case comes back, its template draws the block as built,
+and the switch's `place` runs `.write` after it: a lever comes back as it was left, as a component's
+`state` does.
+
+**What isn't noticed**: a wind charge or an explosion flipping a lever, a villager with AI walking
+through a wooden door, redstone. The next click on the block puts the score right.
+
+**How they stand.** Levers, buttons and grindstones are fixed to something (`face`): realize puts
+them on the wall behind them if a full block is there, else on the floor (`moving::attached`);
+before, they hung in the air. A door element is two blocks high.
+
+Tests: `moving_tests` (the interpreter has the blocks, and `Sim::use_block` is a player's hand: it
+changes the block and fires the advancements by position and id, as read in the jar). [SERVER: the
+gallery's `levers_and_doors`, `on_and_off` and `keys`: a block set as a hand would leave it and
+`.click` run; the advancements load, and their condition holds at the block.] **Needs a client**: a
+real click.
 
 ## Locked containers
 
@@ -2561,7 +2630,7 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
    `choose`; there is no timeout, and closing the screen moves the options to chat rather than
    ending the conversation. Should a `choose` with no answer end the whole call instead?
 7. **`quest.complete()`** leaves steps that weren't done as they are (no "Done" lines for
-   them, their `on:done` doesn't run). Narrowest reading.
+   them, their `on:completed` doesn't run, nor the quest's `on:progress`). Narrowest reading.
 8. **Entity events: narrowest readings** (see Entities). `hurt` is any loss of health the
    5-tick poll sees (several hits between polls are one, and `amount` is their total); `by` is
    `execute on attacker`, the last mob or player that hurt it (the game keeps that for a while,

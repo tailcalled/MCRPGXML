@@ -1274,6 +1274,11 @@ impl<'a> Compiler<'a> {
                 },
                 _ => Err(Unsup::new(e.span, format!("`{}`", self.src(e.span)))),
             },
+            // A block's own state (`valve.on`, `hatch.open`).
+            Some(NameRef::Native(full)) if crate::check::fields::is_block_state(full) => {
+                let p = self.elem_of(lx, base)?;
+                self.moving_ir(&p, m, e.span).map(RVal::Num)
+            }
             Some(NameRef::Native(full)) if full == "Player.room" => {
                 match self.lower(lx, strip_opt(base))? {
                     RVal::Player => Ok(RVal::RoomOf(format!("as {}", cmd::SELF_PLAYER))),
@@ -2076,15 +2081,17 @@ impl<'a> Compiler<'a> {
                 _ => {}
             }
         }
-        let comp = self
-            .comp_of(p)
-            .ok_or_else(|| Unsup::new(span, format!("`.{field}` of this element")))?;
-        let info = self.ck.env.comp(comp);
-        if info.states.contains_key(field) {
-            return self.state_ir(p, comp, field, span).map(RVal::Num);
+        if let Some(comp) = self.comp_of(p) {
+            let info = self.ck.env.comp(comp);
+            if info.states.contains_key(field) {
+                return self.state_ir(p, comp, field, span).map(RVal::Num);
+            }
+            if info.lets.contains_key(field) {
+                return self.let_rval(p, comp, field, span);
+            }
         }
-        if info.lets.contains_key(field) {
-            return self.let_rval(p, comp, field, span);
+        if crate::check::fields::is_block_state(&format!("Prop.{field}")) {
+            return self.moving_ir(p, field, span).map(RVal::Num);
         }
         Err(Unsup::new(span, format!("`.{field}` of this element")))
     }

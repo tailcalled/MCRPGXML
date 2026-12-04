@@ -127,9 +127,9 @@ component texts() {
 
 // ===================== Functions that wait =====================
 
-// Look for: pull the lever twice, fast. Calls run side by side, each with its own locals,
-// unless the function says what to do with a second call: ignore it (`exclusive`), keep it for
-// later (`queued`), or start over (`restarting`).
+// Look for: pull the lever twice, fast. Every function that waits says what a second call does
+// while the first runs: run beside it with locals of its own (`concurrent`), nothing
+// (`exclusive`), wait its turn (`queued`), or start over (`restarting`).
 // Smoke: run function gallery:gallery/map/waiting/side_by_side
 // Smoke: run function gallery:gallery/map/waiting/side_by_side
 // Smoke: run function gallery:gallery/map/waiting/alone
@@ -156,7 +156,7 @@ component waiting() {
     state sum: int = 0;
     state late: int = 0;
 
-    fn go() {
+    concurrent fn go() {
         side_by_side();
         alone();
         in_line();
@@ -164,7 +164,7 @@ component waiting() {
         together();
     }
 
-    fn side_by_side() {
+    concurrent fn side_by_side() {
         calls += 1;
         let mine = calls;
         wait 10t;
@@ -190,7 +190,7 @@ component waiting() {
     }
 
     // Both at once, then the rest.
-    fn together() {
+    concurrent fn together() {
         parallel {
             add_soon(1);
             add_soon(10);
@@ -199,12 +199,12 @@ component waiting() {
         fork patient();
     }
 
-    fn add_soon(n: int) {
+    concurrent fn add_soon(n: int) {
         wait 5t;
         sum += n;
     }
 
-    fn patient() {
+    exclusive fn patient() {
         wait until sum >= 111;
         late = 1;
     }
@@ -218,9 +218,10 @@ component countdown() {
 
     state launched: int = 0;
 
-    fn go() { count(3); }
+    exclusive fn go() { count(3); }
 
-    fn count(n: int) {
+    // Calls itself, so `concurrent`: a call inside a running one must run.
+    concurrent fn count(n: int) {
         if n == 0 {
             launched += 1;
             return;
@@ -249,10 +250,16 @@ component conversation() {
     state sold: int = 0;
     state ended: int = 0;
 
-    fn talk() {
+    // The lines play once, whoever else clicks; then the options stand until they are taken, or
+    // somebody asks again (`fork`: the conversation doesn't wait for them).
+    exclusive fn talk() {
         ada: "You have asked {asked} times.";
         bo: "And she has counted every one.";
         asked += 1;
+        fork offer();
+    }
+
+    restarting fn offer() {
         choose {
             "Ask again" => ada: "Still the same.",
             <text>"Ask "<gold>"nicely"</gold></text> if asked > 1 => {
@@ -269,7 +276,8 @@ component conversation() {
 
 // ===================== Events =====================
 
-// A gong tells its surroundings how hard it was struck.
+// A gong tells its surroundings how hard it was struck. (It swings and sounds by itself, as a bell
+// does when struck on a side it swings to.)
 component gong(force: int = 1) -> Prop {
     <bell on:use={strike}/>
     state struck: int = 0;
@@ -296,7 +304,7 @@ component remote(box: ref Prop, witness: ref Entity) -> Prop {
     <stone_button on:use={press}/>
     state pressed: int = 0;
     state answered: int = 0;
-    fn press() {
+    exclusive fn press() {
         pressed += 1;
         box.unlock();
         sound(box, "block.iron_trapdoor.open");
@@ -313,7 +321,7 @@ component pulse(of: int?) -> Prop {
     <block:target on:use={read}/>
     state now: int = 0;
     state later: int = 0;
-    fn read() {
+    exclusive fn read() {
         if of != none && of > 1 { now = of * 10; }
         let before = of;
         if before != none {
@@ -538,7 +546,8 @@ component properties_in_scripts() {
 // Smoke: expect if score #gallery/map/effects.done gallery.state matches 1
 component effects() {
     <exhibit title="Particles and sounds">
-        <pillar ref="middle" side="left" height={2} top="lever[face=floor]" on:use={go}/>
+        <lever side="left" on:use={go}/>
+        <pillar ref="middle" side="left" height={2} top="chiseled_stone_bricks"/>
     </exhibit>
 
     state done: int = 0;
@@ -571,11 +580,12 @@ component effects() {
 // Smoke: run function gallery:gallery/map/quests/give_up
 // Smoke: expect if score #gallery/map/quests/exhibit/area/chores.completed gallery.state matches 1
 // Smoke: expect if score #gallery/map/quests.thanks gallery.state matches 1
+// Smoke: expect if score #gallery/map/quests.steps gallery.state matches 1
 // Smoke: expect if score #gallery/map/quests.finished gallery.state matches 1
 component quests() {
     <exhibit title="Quests">
-        <quest id="lamps" title="Nine lamps" main>
-            <step ref="oil" done={oiled} on:done={thank}>
+        <quest id="lamps" title="Nine lamps" main on:progress={step_up}>
+            <step ref="oil" done={oiled} on:completed={thank}>
                 <text>
                     "Oil the lever "<hover text="{thanks} steps done so far"><b>"across the road"</b></hover>
                     " ("<green>"{finished}"</green>" quests done)."
@@ -586,7 +596,7 @@ component quests() {
             <reward share="one"><golden_apple/></reward>
             <reward share="each"><bread count={3}/><torch count={8}/></reward>
         </quest>
-        <quest id="chores" title="Chores" active>
+        <quest id="chores" title="Chores" active on:done={finish}>
             <step>"Sweep."</step>
             <step>"Mop."</step>
         </quest>
@@ -598,6 +608,7 @@ component quests() {
     state oiled: bool = false;
     state finished: int = 0;
     state thanks: int = 0;
+    state steps: int = 0;
 
     fn report() {
         if !#lamps.started {
@@ -612,10 +623,10 @@ component quests() {
     // A quest can be finished whatever its steps say.
     fn give_up() { #chores.complete(); }
 
-    // A step tells when it is done. (So does a quest, but `on:done` on a quest hears its steps'
-    // too, since they are written inside it; `when` on its state is exact.)
+    // A step tells when it is completed; a quest tells of each of its steps, and when it is done.
     fn thank() { thanks += 1; }
-    when #chores.completed { finished += 1; }
+    fn step_up() { steps += 1; }
+    fn finish() { finished += 1; }
 }
 
 // ===================== Once, and on joining =====================

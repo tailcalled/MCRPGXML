@@ -168,9 +168,9 @@ component calling_items() {
 component brass_key() -> Item { <tripwire_hook name="Brass Key"/> }
 
 // A door that takes a kind of item: the param's type is `ItemType`, and the use names an item
-// component (or a vanilla item) like a type.
+// component (or a vanilla item) like a type. No hand opens iron: it follows `opened`.
 component keyhole(key: ItemType, spend: bool = false) -> Prop {
-    <iron_trapdoor on:use={try_key}/>
+    <iron_trapdoor open={opened} on:use={try_key}/>
     state opened: bool = false;
     state refused: int = 0;
 
@@ -181,18 +181,22 @@ component keyhole(key: ItemType, spend: bool = false) -> Prop {
         }
         if spend { player.take(key); }
         opened = true;
+        sound(here, "block.iron_trapdoor.open");
     }
 }
 
-// Look for: two trapdoors, one for the brass key in the chest (it keeps the key), one for any
-// emerald.
+// Look for: two trapdoors that open, one for the brass key in the chest (it keeps the key), one for
+// any emerald.
 // Smoke: run execute as @e[type=minecraft:villager,name="Smith",limit=1] run function gallery:gallery/map/keys/exhibit/area/brass/try_key
 // Smoke: expect if score #gallery/map/keys/exhibit/area/brass.refused gallery.state matches 1
+// Smoke: run item replace entity @e[type=minecraft:villager,name="Smith",limit=1] weapon.mainhand with minecraft:emerald
+// Smoke: run execute as @e[type=minecraft:villager,name="Smith",limit=1] run function gallery:gallery/map/keys/exhibit/area/gem_lock/try_key
+// Smoke: expect if block {pos:gem_lock} minecraft:iron_trapdoor[open=true]
 component keys() {
     <exhibit title="Keys">
         <chest side="left"><brass_key/><emerald/></chest>
         <keyhole ref="brass" side="right" key={brass_key} spend/>
-        <keyhole side="right" key={emerald}/>
+        <keyhole id="gem_lock" side="right" key={emerald}/>
     </exhibit>
 }
 

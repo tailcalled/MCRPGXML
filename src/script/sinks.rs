@@ -1270,6 +1270,7 @@ impl<'a> Compiler<'a> {
                 &cmd::call(&self.t_fn(t, "rupdate").to_string()),
             ));
         }
+        out.extend(self.moving_resets(s));
         out
     }
 

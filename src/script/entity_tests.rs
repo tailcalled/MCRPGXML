@@ -247,7 +247,7 @@ fn hurt_and_death_are_noticed_by_the_health_poll() {
 #[test]
 fn a_dormant_boss_wakes_with_its_bar_and_handlers_run_as_it() {
     let c = build(&map(
-        "pub fn start() { boss.wake(); boss: \"Wake.\"; boss.effect(\"speed\", level: 1, duration: 3s); }
+        "pub concurrent fn start() { boss.wake(); boss: \"Wake.\"; boss.effect(\"speed\", level: 1, duration: 3s); }
     fn hurt() { party.near(boss, 8).effect(\"darkness\", duration: 2s); }",
         "<wither_skeleton ref=\"boss\" name=\"Boss\" max_health={50} dormant bossbar=\"red\"
              scale={1.5} knockback_resistance={0.5} effects={[effect(\"fire_resistance\", hidden: true)]}
@@ -1399,7 +1399,7 @@ fn a_param_speaks_as_the_element_it_was_given() {
         ) + "component pal() { <villager name=\"Bo\" ai={false}/> }
 component bell(witness: ref Entity? = none) {
     <block:bell on:use={ring}/>
-    fn ring() {
+    concurrent fn ring() {
         if witness != none { witness: \"Who did that?\"; } else { \"Nobody\": \"...\"; }
     }
 }"),
@@ -1427,6 +1427,60 @@ component bell(witness: ref Entity? = none) {
         "{}",
         all_functions(&c)
     );
+}
+
+/// What the error about a check that ended says to write: a copy of a param naming an element is
+/// the element, checked once for all the lines.
+#[test]
+fn a_copy_of_a_param_that_may_be_none_speaks_line_after_line() {
+    let c = build(
+        &(map(
+            "",
+            "<villager ref=\"ann\" name=\"Ann\" ai={false}/><pal ref=\"bo\"/>
+         <bell witness={ann}/><bell witness={bo}/><bell/>",
+        ) + "component pal() { <villager name=\"Bo\" ai={false}/> }
+component bell(witness: ref Entity? = none) {
+    <block:bell on:use={ring}/>
+    state after: int = 0;
+    exclusive fn ring() {
+        let w = witness;
+        if w != none {
+            w: \"Who did that?\";
+            w: \"Hm.\";
+            w.effect(\"glowing\", duration: 1s);
+            after += 1;
+        }
+        let x = witness;
+        if x == none { return; }
+        wait 1s;
+        x: \"Never mind.\";
+    }
+}"),
+    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
+    let mut s = loaded(&c);
+    let h: Vec<String> = c
+        .report
+        .handlers
+        .iter()
+        .map(|h| h.function.to_string())
+        .collect();
+    assert_eq!(h.len(), 3);
+    for f in &h {
+        s.call(f, Some(0));
+        s.run_ticks(200);
+    }
+    let said = s.said().join("\n");
+    for line in [
+        "Ann: Who did that?",
+        "Ann: Hm.",
+        "Ann: Never mind.",
+        "Bo: Who did that?",
+        "Bo: Hm.",
+        "Bo: Never mind.",
+    ] {
+        assert_eq!(said.matches(line).count(), 1, "{line}\n{said}");
+    }
 }
 
 fn all_functions(c: &Compiled) -> String {

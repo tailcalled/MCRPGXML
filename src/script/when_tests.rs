@@ -179,7 +179,7 @@ fn a_when_block_may_wait() {
         "state n: int = 0;
     state after: int = 0;
     fn go() { n = 1; }
-    when n == 1 { wait 1s; after = 1; }",
+    concurrent when n == 1 { wait 1s; after = 1; }",
         "",
     ));
     let mut s = loaded(&c);
@@ -187,6 +187,40 @@ fn a_when_block_may_wait() {
     assert_eq!(st(&s, "after"), Some(0));
     s.run_ticks(25);
     assert_eq!(st(&s, "after"), Some(1));
+}
+
+#[test]
+fn a_when_that_waits_does_what_its_policy_says() {
+    let c = build(&map(
+        "state n: int = 0;
+    state solo: int = 0;
+    state line: int = 0;
+    fn go() { n = 1; n = 0; n = 1; n = 0; }
+    exclusive when n == 1 { solo += 1; wait 1s; solo += 10; }
+    queued when n == 1 { line = line * 10 + 1; wait 5t; line = line * 10 + 2; }",
+        "",
+    ));
+    let mut s = loaded(&c);
+    pull(&c, &mut s);
+    s.run_ticks(25);
+    assert_eq!(st(&s, "solo"), Some(11));
+    assert_eq!(st(&s, "line"), Some(1212));
+}
+
+#[test]
+fn each_element_of_a_for_member_has_its_own_when_to_wait_in() {
+    let c = build(
+        &(map(
+            "state sum: int = 0;
+    fn go() { for q in note.all { q.mark(); } }
+    for q in note.all { exclusive when q.read { wait 1s; sum += 1; } }",
+            "<note/><note/>",
+        ) + "component note() { <record/> pub state read: bool = false; pub fn mark() { read = true; } }"),
+    );
+    let mut s = loaded(&c);
+    pull(&c, &mut s);
+    s.run_ticks(25);
+    assert_eq!(st(&s, "sum"), Some(2));
 }
 
 #[test]

@@ -42,6 +42,7 @@ pub mod pack;
 mod room;
 mod route;
 pub mod spots;
+mod unread;
 mod width;
 
 pub use width::{AccessRoad, ROAD_HALF, Reach, RoadWidth, WIDTHS as ROAD_WIDTHS};
@@ -439,11 +440,31 @@ impl Side {
 /// Reads placement attributes (with initial values for runtime ones).
 pub(crate) struct Attrs<'c> {
     pub initial: &'c Initial,
+    /// The placement attributes read so far (where each was written), for [`unread`].
+    read: std::cell::RefCell<std::collections::BTreeSet<(u32, u32)>>,
 }
 
-impl Attrs<'_> {
+impl<'c> Attrs<'c> {
+    pub fn new(initial: &'c Initial) -> Attrs<'c> {
+        Attrs {
+            initial,
+            read: Default::default(),
+        }
+    }
+
     pub fn value(&self, inst: &Instance, name: &str) -> Option<Value> {
-        inst.attr(name).map(|a| self.initial.value(&a.value))
+        let a = inst.attr(name)?;
+        if unread::is_placement(inst, a)
+            && let Some(s) = a.span
+        {
+            self.read.borrow_mut().insert((s.file.0, s.start));
+        }
+        Some(self.initial.value(&a.value))
+    }
+
+    /// Whether the attribute written at `span` was read, for any element it was written on.
+    fn was_read(&self, span: Span) -> bool {
+        self.read.borrow().contains(&(span.file.0, span.start))
     }
 
     pub fn int(&self, inst: &Instance, name: &str) -> Option<i32> {
@@ -575,7 +596,7 @@ pub(super) const NON_SPATIAL: [&str; 5] = ["drop", "trade", "lore", "page", "rec
 impl<'c> Measurer<'c> {
     pub(super) fn new(initial: &'c Initial, builds: &'c Builds, rng: Rng) -> Measurer<'c> {
         Measurer {
-            attrs: Attrs { initial },
+            attrs: Attrs::new(initial),
             builds,
             rng,
             diags: Vec::new(),
@@ -654,7 +675,7 @@ impl<'c> Measurer<'c> {
                 // A test root is laid out by its child.
                 self.children_items(inst)
             }
-            Kind::Vanilla { registry, .. } => match registry {
+            Kind::Vanilla { registry, id, .. } => match registry {
                 Registry::Item => Vec::new(),
                 Registry::Entity => vec![Item::leaf(
                     inst,
@@ -667,7 +688,12 @@ impl<'c> Measurer<'c> {
                     inst,
                     inst.path.clone(),
                     Thing::Block,
-                    Size3 { w: 1, h: 1, d: 1 },
+                    // A door is two blocks high.
+                    Size3 {
+                        w: 1,
+                        h: crate::version::moving::height(id),
+                        d: 1,
+                    },
                     0,
                 )],
             },
@@ -1740,6 +1766,7 @@ fn layout_passes<'t, 'c>(
     m.diags = width::check(map, &m.attrs);
     let item = route::map(&mut m, map);
     m.finish();
+    unread::check(&mut m, map);
     let base_y = ground.stand_y(0, 0);
     let placed = place(item, 0, base_y, 0);
     let start = placed

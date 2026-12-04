@@ -201,13 +201,13 @@ component wayshrine(lit: bool = false) {
             player.actionbar("The wick is cold. It needs a flame the Murk can't drown.");
             return;
         }
-        kindle();
+        fork kindle();
     }
 
     // Lights the shrine (`try_light` checks the player brought the flame first). The lamp's
     // and the braziers' blocks swap to their lit look as `burning` changes; a burst of flame
     // and a wave of light spreading out from the shrine show the gloom lifting.
-    pub fn kindle() {
+    pub exclusive fn kindle() {
         burning = true;
         sound(lamp, "item.firecharge.use", volume: 2.0);
         sound(lamp, "block.fire.ambient", volume: 2.0);
@@ -326,12 +326,20 @@ component ruined_chapel(children: [Prop | Entity] = []) {
     </chapel>
 }
 
-// A valve wheel on a pipe.
+// A valve on a pipe. Its lever opens it for good (`spun`, each time somebody pulls at it): pulled
+// back, it springs open again.
 component valve_wheel() -> Prop {
+    <lever ref="handle" at="handle" on:use={pull}/>
+
     fn build(box: Box) {
         box.set(0, 0, 0, "copper_block");
         box.set(0, 1, 0, "lightning_rod[facing=up]");
-        box.set(0, 0, -1, "lever[face=wall,facing=north]");
+        box.mark("handle", 0, 0, -1);
+    }
+
+    fn pull() {
+        handle.on = true;
+        emit spun;
     }
 }
 

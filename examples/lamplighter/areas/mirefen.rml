@@ -123,7 +123,7 @@ component hesper() {
         </quest>
     </witch>
 
-    fn talk() {
+    exclusive fn talk() {
         if !#lens.started {
             hesper: "Lamplighters. Your master came through here. Polite man. Smelled of wax.";
             hesper: "You'll want to see the Murk for what it is before you go under the mountain.";

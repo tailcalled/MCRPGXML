@@ -16,9 +16,13 @@ component street_lamp(lit: bool = false) -> Prop {
     }
 }
 
-// Look for: pull the lever: the lamps go from blue to yellow, the sheep makes way for a cow,
-// the sign changes, and flowers stand where cobwebs hung.
-// Smoke: run function gallery:gallery/map/on_and_off/flip
+// Look for: flip the lever: the lamps go from blue to yellow, the sheep makes way for a cow,
+// the sign changes, and flowers stand where cobwebs hung. Flip it back, and all is as it was. No
+// script does that: everything follows the lever. (The smoke test flips it as a hand would, then
+// runs what the click runs.)
+// Smoke: run setblock {pos:sun} minecraft:lever[face=floor,powered=true]
+// Smoke: run function gallery:gallery/map/on_and_off/exhibit/area/sun.click
+// Smoke: expect if score #gallery/map/on_and_off/exhibit/area/sun.on gallery.state matches 1
 // Smoke: expect if block {swap:on_and_off/exhibit/area/lamp} {swap:on_and_off/exhibit/area/lamp:1}
 // Smoke: expect if entity @e[type=minecraft:cow,name="Day cow"]
 // Smoke: expect unless entity @e[type=minecraft:sheep,name="Night sheep"]
@@ -26,23 +30,62 @@ component street_lamp(lit: bool = false) -> Prop {
 // Smoke: expect if data block {sign} front_text{messages:["Open"]}
 component on_and_off() {
     <exhibit title="On and off">
-        <lever side="left" on:use={flip}/>
-        <street_lamp ref="lamp" side="left" lit={day}/>
-        {% if day %}<cow name="Day cow" ai={false}/>{% else %}<sheep name="Night sheep" ai={false}/>{% endif %}
-        {% if day %}
+        <lever ref="sun" id="sun" side="left"/>
+        <street_lamp ref="lamp" side="left" lit={sun.on}/>
+        {% if sun.on %}<cow name="Day cow" ai={false}/>{% else %}<sheep name="Night sheep" ai={false}/>{% endif %}
+        {% if sun.on %}
             <poppy/>
             <dandelion/>
         {% else %}
             <cobweb/>
             <cobweb/>
         {% endif %}
-        <building size={7x7} side="right" sign={if day { "Open" } else { "Closed" }}>
+        <building size={7x7} side="right" sign={if sun.on { "Open" } else { "Closed" }}>
             <floor><room door="street"/></floor>
         </building>
     </exhibit>
+}
 
-    state day: bool = false;
-    fn flip() { day = !day; }
+// ===================== Levers and doors =====================
+
+// Look for: the iron trapdoor opens and shuts with the lever. The parrot is there while the fence
+// gate stands open, however it was opened. The button makes all tidy again: lever up, gate shut. The
+// lever on the stone was down from the start, the door behind it open.
+// Smoke: run setblock {pos:valve} minecraft:lever[face=floor,powered=true]
+// Smoke: run function gallery:gallery/map/levers_and_doors/exhibit/area/valve.click
+// Smoke: run execute store success score #hatch gallery.var if block {pos:hatch} minecraft:iron_trapdoor[open=true]
+// Smoke: run setblock {pos:paddock} minecraft:spruce_fence_gate[facing=south,open=true]
+// Smoke: run function gallery:gallery/map/levers_and_doors/exhibit/area/paddock.click
+// Smoke: run function gallery:gallery/map/levers_and_doors/tidy
+// Smoke: run execute store success score #gate gallery.var if block {pos:paddock} minecraft:spruce_fence_gate[facing=south,open=false]
+// Smoke: run setblock {pos:paddock} minecraft:spruce_fence_gate[facing=north,open=true]
+// Smoke: run function gallery:gallery/map/levers_and_doors/exhibit/area/paddock.click
+// Smoke: expect if score #hatch gallery.var matches 1
+// Smoke: expect if score #gate gallery.var matches 1
+// Smoke: expect if entity @e[type=minecraft:parrot,name="Gatekeeper"]
+// Smoke: expect if block {pos:valve} minecraft:lever[face=floor,powered=false]
+// Smoke: expect if block {pos:hatch} minecraft:iron_trapdoor[open=false]
+// Smoke: expect if block {pos:way_out} minecraft:oak_door[half=lower,open=true]
+// Smoke: expect positioned {pos:way_out} if block ~ ~1 ~ minecraft:oak_door[half=upper,open=true]
+// Smoke: expect if score #gallery/map/levers_and_doors.tidied gallery.state matches 1
+component levers_and_doors() {
+    <exhibit title="Levers and doors">
+        <lever ref="valve" id="valve" side="left"/>
+        <iron_trapdoor id="hatch" side="left" open={valve.on}/>
+        <spruce_fence_gate ref="gate" id="paddock" side="right"/>
+        {% if gate.open %}<parrot name="Gatekeeper" ai={false}/>{% endif %}
+        <stone_button side="left" on:use={tidy}/>
+        <oak_door id="way_out" side="right" open/>
+        <lever side="right" on/>
+    </exhibit>
+
+    state tidied: int = 0;
+
+    fn tidy() {
+        valve.on = false;
+        gate.open = false;
+        tidied += 1;
+    }
 }
 
 // A basin that is full or drained. Its steps stand in the water: `waterlogged` fills a block
@@ -77,7 +120,8 @@ component gloom_post() {
 }
 
 // Look for: the lever drains the basin and, with it, lifts the gloom from everything in the
-// area, the post in the group included (it reads a property; nobody tells it).
+// area, the post in the group included (it reads a property; nobody tells it). Pulled again, it
+// fills.
 // Smoke: run function gallery:gallery/map/drained/drain
 // Smoke: expect {swaplook:drained/exhibit/area/basin:0}
 // Smoke: expect if block {swap:gloom_post/group/if} minecraft:lantern
@@ -89,7 +133,7 @@ component drained() {
     </exhibit>
 
     state full: bool = true;
-    fn drain() { full = false; }
+    fn drain() { full = !full; }
 }
 
 // ===================== More than two states =====================
@@ -116,7 +160,7 @@ component season_tree(season: Season = "spring") -> Prop {
     }
 }
 
-// Look for: each pull of the lever turns the season: the tree blossoms, greens, turns orange
+// Look for: each press of the button turns the season: the tree blossoms, greens, turns orange
 // and goes bare; the gardener's name says which season it is.
 // Smoke: run function gallery:gallery/map/seasons/turn
 // Smoke: run function gallery:gallery/map/seasons/turn
@@ -124,7 +168,7 @@ component season_tree(season: Season = "spring") -> Prop {
 // Smoke: expect if block {swap:seasons/exhibit/area/season_tree} {swap:seasons/exhibit/area/season_tree:2}
 component seasons() {
     <exhibit title="Four seasons">
-        <lever side="left" on:use={turn}/>
+        <stone_button side="left" on:use={turn}/>
         <season_tree side="left" season={season}/>
         <villager name="Gardener ({season})" ai={false} invulnerable side="right"/>
         {% if season == Season.winter %}<snow_golem name="Frosty" ai={false}/>{% endif %}
@@ -261,7 +305,7 @@ component taking_turns() {
 // Smoke: expect if score #gallery/map/watching.first_three gallery.state matches 1
 component watching() {
     <exhibit ref="yard" title="What a value may watch">
-        <lever side="left" on:use={spark}/>
+        <stone_button side="left" on:use={spark}/>
         <husk ref="target" name="Watched" ai={false} side="left"/>
         {% if !target.alive %}<sheep name="Mourner" ai={false}/>{% endif %}
         {% if party.inside(yard).size() == 0 %}<bat name="Alone" ai={false}/>{% endif %}
@@ -361,7 +405,7 @@ component smoking_chimney(lit: bool = false) -> Prop {
     }
 }
 
-// Look for: each pull of the lever makes the gold column a block taller; the first one lowers
+// Look for: each press of the button makes the gold column a block taller; the first one lowers
 // the bridge and lights the fire under the chimney.
 // Smoke: run function gallery:gallery/map/written_blocks/pull
 // Smoke: run function gallery:gallery/map/written_blocks/pull
@@ -371,7 +415,7 @@ component smoking_chimney(lit: bool = false) -> Prop {
 // Smoke: expect unless data storage gallery:box q[0]
 component written_blocks() {
     <exhibit title="Blocks written by scripts">
-        <lever side="left" on:use={pull}/>
+        <stone_button side="left" on:use={pull}/>
         <column id="gold_column" side="left" height={pulls + 1}/>
         <drawbridge ref="bridge" side="right"/>
         <building size={8x8} side="right">

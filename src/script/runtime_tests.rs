@@ -111,6 +111,35 @@ fn progress(c: &Compiled, s: &Sim, step: Option<usize>, flag: &str) -> Option<i3
 // --- quests -----------------------------------------------------------------------------------
 
 #[test]
+fn a_quest_tells_of_each_step_and_of_its_end_apart() {
+    let c = build(&map(
+        "state done: int = 0;
+    state progress: int = 0;
+    state one: int = 0;
+    state both: int = 0;
+    fn go() { #q.advance(); }
+    fn quest_done() { done += 1; both = both * 10 + 2; }
+    fn stepped() { progress += 1; both = both * 10 + 1; }
+    fn first() { one += 1; }",
+        "<quest id=\"q\" title=\"Q\" active on:done={quest_done} on:progress={stepped}>
+            <step on:completed={first}>\"A.\"</step>
+            <step>\"B.\"</step>
+            <step>\"C.\"</step>
+        </quest>",
+    ));
+    let mut s = loaded(&c);
+    for (progress, done) in [(1, 0), (2, 0), (3, 1)] {
+        fire(&c, &mut s, "use", 0);
+        assert_eq!(
+            (st(&s, "progress"), st(&s, "done"), st(&s, "one")),
+            (Some(progress), Some(done), Some(1))
+        );
+    }
+    // The last step first, then the quest.
+    assert_eq!(st(&s, "both"), Some(1112));
+}
+
+#[test]
 fn quest_steps_are_done_in_order_and_watched_only_while_active() {
     let c = build(&map(
         "state a: int = 0;
@@ -411,7 +440,7 @@ fn dialogue_lines_wait_half_a_second_plus_25_characters_a_second() {
 const CHOOSER: &str = "state picked: int = 0;
     state after: int = 0;
     state open: bool = false;
-    fn go() {
+    concurrent fn go() {
         mira: \"Well?\";
         choose {
             \"Yes.\" => { picked = 1; },
@@ -569,7 +598,7 @@ fn choose_offers_clickable_chat_lines_by_default() {
 #[test]
 fn a_styled_option_label_is_a_styled_link_and_a_styled_button() {
     let chooser = "state picked: int = 0;
-    fn go() {
+    concurrent fn go() {
         choose {
             <text><gold>\"Gold\"</gold>\" it is.\"</text> => { picked = 1; },
         }
@@ -610,7 +639,7 @@ fn choose_without_a_player_goes_on_at_once() {
     let c = build(&map(
         "state after: int = 0;
     fn go() { }
-    pub fn ask() {
+    pub concurrent fn ask() {
         choose { \"A\" => { after = 5; }, }
         after += 1;
     }",

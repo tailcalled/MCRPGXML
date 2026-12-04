@@ -167,7 +167,7 @@ pub struct Initial {
     pub index: Index,
     /// The elements with fields of their own (docs/SCRIPT.md, "Fields"): what each is, and the
     /// constant values written for its readable fields that start as written (an entity's
-    /// `health`, from its `max_health`).
+    /// `health`, from its `max_health`); a block's `on` or `open` also when it follows a value.
     fielded: BTreeMap<Path, Owner>,
     written: BTreeMap<(Path, &'static str), Value>,
     /// Values taken as given (one combination of [`Decisions`]): a runtime value or `{% if %}`
@@ -179,6 +179,9 @@ pub struct Initial {
     /// counts as decided (the sink check passes it; nothing is re-applied).
     enums: BTreeMap<String, Vec<String>>,
 }
+
+/// How many blocks' states may follow one another in a value's initial reading.
+const MAX_READS: usize = 16;
 
 impl Initial {
     /// The variants of each enum type (`(name, variants)`), for enums shown in re-applied
@@ -217,7 +220,8 @@ impl Initial {
                     };
                     if f.observe != Observe::Unreadable
                         && let Some(a) = n.attrs.iter().find(|a| a.name == attr)
-                        && !a.value.is_runtime()
+                        && (!a.value.is_runtime()
+                            || f.native.is_some_and(crate::check::fields::is_block_state))
                     {
                         self.written
                             .insert((n.path.clone(), f.name), a.value.clone());
@@ -243,6 +247,12 @@ impl Initial {
 
     /// The initial value of one runtime read, if it has one.
     pub fn lookup(&self, r: &Read) -> Option<Value> {
+        self.lookup_in(r, MAX_READS)
+    }
+
+    /// [`Self::lookup`], following at most `depth` blocks whose state follows another's
+    /// (`<iron_trapdoor open={valve.on}/>`; two may follow each other).
+    fn lookup_in(&self, r: &Read, depth: usize) -> Option<Value> {
         match r {
             Read::State { owner, name } => {
                 let v = self.states.get(&(owner.clone(), name.clone()))?;
@@ -263,11 +273,40 @@ impl Initial {
             // Another component's `pub state` (`#biscuit.started`): its initial value.
             Read::Field { of, field } => {
                 let field_name = field.as_str();
-                let p = self.index.target(of)?;
+                let mut p = self.index.target(of)?;
+                // A component that is one block has the block's state (`wheel.open`), unless it has
+                // a state of that name.
+                if crate::check::fields::is_block_state(&format!("Prop.{field_name}"))
+                    && !self.states.contains_key(&(p.to_string(), field.clone()))
+                {
+                    let mut blocks = self
+                        .fielded
+                        .range(p.clone()..)
+                        .take_while(|(q, _)| q.0.starts_with(&p.0))
+                        .filter(|(_, o)| **o == Owner::Block);
+                    if let (Some((q, _)), None) = (blocks.next(), blocks.next()) {
+                        p = q.clone();
+                    }
+                }
                 // A field of a native element: what the field table says it starts as (an
                 // entity is alive, with the health it is written with).
                 if let Some(owner) = self.fielded.get(&p) {
-                    return match crate::check::fields::field(*owner, field_name).map(|f| f.start) {
+                    let f = crate::check::fields::field(*owner, field_name);
+                    // A block's state not written is false; one that follows a value starts as it.
+                    if f.and_then(|f| f.native)
+                        .is_some_and(crate::check::fields::is_block_state)
+                    {
+                        return match self.written.get(&(p, field_name)) {
+                            None => Some(Value::Bool(false)),
+                            Some(Value::Runtime(res)) if depth > 0 => {
+                                res.eval(&|r| self.lookup_in(r, depth - 1))
+                            }
+                            // Blocks that follow each other start shut.
+                            Some(Value::Runtime(_)) => Some(Value::Bool(false)),
+                            Some(v) => Some(v.clone()),
+                        };
+                    }
+                    return match f.map(|f| f.start) {
                         Some(Start::Written | Start::Attr(_)) => {
                             self.written.get(&(p, field_name)).cloned()
                         }

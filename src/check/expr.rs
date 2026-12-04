@@ -749,8 +749,13 @@ impl<'a> Checker<'a> {
                 branches,
                 else_body,
             } => self.check_if(sc, branches, else_body.as_ref()),
-            StmtKind::For { var, iter, body } => {
-                let it = self.check_expr(sc, iter, None);
+            StmtKind::For {
+                var,
+                ty,
+                iter,
+                body,
+            } => {
+                let it = self.loop_list(sc, ty.as_ref(), iter);
                 let in_build = sc.body == Some(super::Body::Fn("build".into()));
                 // (Its own markup a `build` reaches where it was placed. What a record it holds says
                 // is to be placed, `a.things`, is there to be given to `place`.)
@@ -961,6 +966,38 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type of what a loop runs over: with a type on the variable (`for b: Block in ["stone"]`),
+    /// a list of those, checked as a `let` or a param of that type is; else whatever it is.
+    pub(super) fn loop_list(
+        &mut self,
+        sc: &mut Scope,
+        ty: Option<&'a ast::Type>,
+        iter: &'a Expr,
+    ) -> Ty {
+        let Some(t) = ty else {
+            return self.check_expr(sc, iter, None);
+        };
+        let want = self.resolve_type(t, sc.file);
+        let mut e = iter;
+        while let ExprKind::Paren(x) = &e.kind {
+            e = x;
+        }
+        if !matches!(e.kind, ExprKind::Range { .. }) {
+            let list = Ty::List(Box::new(want));
+            self.check_expr(sc, iter, Some(&list));
+            return list;
+        }
+        let it = self.check_expr(sc, iter, None);
+        if want != Ty::Int && !want.is_lenient() {
+            let shown = self.env.show(&want);
+            self.error(Diagnostic::error(
+                t.span,
+                format!("a range gives `int`s, not `{shown}`s"),
+            ));
+        }
+        it
+    }
+
     fn check_assign(&mut self, sc: &mut Scope, target: &'a Expr, op: AssignOp, value: &'a Expr) {
         // The declared type is what may be assigned, and afterwards it isn't known. The value is
         // computed before that, from what is known now (`if x != none { x = x + 1; }`).
@@ -997,6 +1034,12 @@ impl<'a> Checker<'a> {
                 return;
             }
             (_, Some(NameRef::State(..))) => true,
+            // A block's own state: `valve.on = false;`.
+            (ExprKind::Member(..), Some(NameRef::Native(n)))
+                if super::fields::is_block_state(n) =>
+            {
+                true
+            }
             (_, Some(NameRef::Let(_, n))) => {
                 self.error(
                     Diagnostic::error(
@@ -1021,7 +1064,7 @@ impl<'a> Checker<'a> {
         if !ok {
             self.error(
                 Diagnostic::error(target.span, "this can't be assigned")
-                    .note("only `state` and `let` variables can be assigned"),
+                    .note("only `state`, `let` variables and a block's own state (`valve.on`, `hatch.open`) can be assigned"),
             );
             return;
         }
@@ -3086,6 +3129,9 @@ impl<'a> Checker<'a> {
                 {
                     t = Ty::List(Box::new(with_refs(&ct, true)));
                 }
+                if super::fields::is_block_state(&full) {
+                    self.has_block_state(bt, m);
+                }
                 self.record(file, node, NameRef::Native(full));
                 return t;
             }
@@ -3523,7 +3569,7 @@ fn static_ctx(m: &Member, what: &str) -> Option<(String, Span)> {
 /// The element a value is, when it is one: an element type, or a union of them that are all
 /// one component's element (a group-rooted `<hall>`: `Area | Prop | Entity`), whose members
 /// it has.
-fn one_element(t: &Ty) -> Option<ElemTy> {
+pub(super) fn one_element(t: &Ty) -> Option<ElemTy> {
     match t {
         Ty::Elem(e) => Some(e.clone()),
         Ty::Union(ts) => {

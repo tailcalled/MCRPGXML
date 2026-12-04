@@ -1,147 +1,154 @@
-//! Concurrency policies (`exclusive fn`, `queued fn`, `restarting fn`, also on `on` handlers):
-//! they only change how overlapping calls of a function that *waits* behave (LANGUAGE.md §10),
-//! so a policy on a function that can't wait changes nothing and is a warning.
+//! Concurrency policies (`exclusive`, `queued`, `restarting`, `concurrent` before `fn`, `on` or
+//! `when`; LANGUAGE.md §10): what a call does while another one of the same function runs. Only
+//! code that waits can be started again while it runs, so:
 //!
-//! "Can wait" is the same rule the script compiler uses (docs/SCRIPT.md): the body has a
-//! `wait`, `wait until`, dialogue line or `choose`, or a `parallel` or `cutscene` holding
-//! one, or calls (as a statement) a user function that can wait. `fork` and `emit` start
-//! their targets without waiting, so they don't count. Per component, not per instance: a
-//! function waits the same way wherever its component is placed.
+//! - one that can wait, by itself or through what it calls, must have a policy (an error names
+//!   the statement that waits and explains the four words);
+//! - on one that never waits it changes nothing: a warning;
+//! - `on start` runs once per world, so it needs none, and one on it is a warning too;
+//! - an `exclusive` or `queued` function can't wait for a call of itself (an error).
+//!
+//! "Can wait" is [`Checker::block_wait`], the script compiler's rule. Per component, not per
+//! instance: a function waits the same way wherever its component is placed. A function that
+//! only one `exclusive` function calls needs a word of its own like any other (`concurrent`:
+//! its caller decides): whether one is needed never depends on who else calls it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::Checker;
-use super::types::{CompId, FnRef};
-use crate::syntax::ast::{self, ExprKind, Item, Member, Stmt, StmtKind};
+use super::types::CompId;
+use super::{Checker, flow};
+use crate::syntax::ast::{self, Member, Policy};
 use crate::syntax::diag::Diagnostic;
-use crate::syntax::source::FileId;
+use crate::syntax::source::Span;
+
+/// A function, handler or `when` block: its policy, its body, what it is, and where its name is.
+type Code<'a> = (Option<(Policy, Span)>, &'a ast::Block, String, Span);
 
 impl<'a> Checker<'a> {
     pub(super) fn check_policies(&mut self) {
-        let mut memo: BTreeMap<(CompId, String), bool> = BTreeMap::new();
         for c in self.user_comps() {
-            let Some((file, members)) = self.members_of(c) else {
+            let Some((file, members)) = self.comp_members(c) else {
                 continue;
             };
+            let when = |w: &'a ast::WhenDecl| (w.policy, &w.body, "when".to_string(), w.kw);
+            let mut all: Vec<Code<'a>> = Vec::new();
             for m in members {
-                let (policy, body, what) = match m {
-                    Member::Fn(f) => (f.policy, &f.body, format!("`fn {}`", f.name.name)),
-                    Member::On(o) => (o.policy, &o.body, format!("`on {}`", o.event.name)),
-                    _ => continue,
-                };
-                let Some((p, span)) = policy else {
-                    continue;
-                };
-                let mut visiting = BTreeSet::new();
-                if !self.block_waits(file, &body.stmts, &mut memo, &mut visiting) {
-                    self.diags.push(
-                        Diagnostic::warning(
-                            span,
-                            format!("`{}` changes nothing here: {what} never waits", p.word()),
-                        )
-                        .note("a policy only matters for a function that waits (`wait`, `wait until`, a dialogue line, or a call of a function that waits), so its calls can overlap; remove it"),
-                    );
+                match m {
+                    Member::Fn(f) => {
+                        let what = format!("fn {}", f.name.name);
+                        all.push((f.policy, &f.body, what, f.name.span));
+                    }
+                    Member::On(o) => {
+                        let what = format!("on {}", o.event.name);
+                        all.push((o.policy, &o.body, what, o.event.span));
+                    }
+                    Member::When(w) => all.push(when(w)),
+                    Member::For(fw) => all.extend(fw.whens.iter().map(when)),
+                    Member::State(_) | Member::Bubble(_) | Member::Let(_) => {}
+                }
+            }
+            self.check_self_calls(c, members);
+            for (policy, body, what, at) in all {
+                let wait = self.block_wait(Some(c), file, &body.stmts);
+                let once = what == "on start";
+                match (policy, wait) {
+                    (Some((p, span)), wait) if once || wait.is_none() => {
+                        let why = if once {
+                            "`on start` runs once per world".to_string()
+                        } else {
+                            format!("`{what}` never waits")
+                        };
+                        self.error(
+                            Diagnostic::warning(
+                                span,
+                                format!("`{}` changes nothing here: {why}", p.word()),
+                            )
+                            .note("a policy says what a call does while another one runs, which only happens to code that waits (`wait`, `wait until`, a dialogue line, `choose`, or a call of a function that waits); remove it"),
+                        );
+                    }
+                    (None, Some(chain)) if !once => self.needs_policy(&what, at, &chain),
+                    _ => {}
                 }
             }
         }
     }
 
-    fn members_of(&self, c: CompId) -> Option<(FileId, &'a [Member])> {
-        let comp = self.env.comp(c);
-        let file = comp.file;
-        match self
-            .prog
-            .files
-            .get(file.0 as usize)?
-            .items
-            .get(comp.item?)?
-        {
-            Item::Component(ac) => Some((file, &ac.members)),
-            _ => None,
-        }
-    }
-
-    /// Whether the function `name` of component `c` can wait (memoised; a cycle doesn't).
-    fn fn_waits(
-        &self,
-        c: CompId,
-        name: &str,
-        memo: &mut BTreeMap<(CompId, String), bool>,
-        visiting: &mut BTreeSet<(CompId, String)>,
-    ) -> bool {
-        let key = (c, name.to_string());
-        if let Some(w) = memo.get(&key) {
-            return *w;
-        }
-        if !visiting.insert(key.clone()) {
-            return false;
-        }
-        let w = self.members_of(c).is_some_and(|(file, ms)| {
-            ms.iter().any(|m| match m {
-                Member::Fn(f) if f.name.name == name => {
-                    self.block_waits(file, &f.body.stmts, memo, visiting)
-                }
-                _ => false,
+    /// An `exclusive` or `queued` function that waits for a call of itself (by name, in its own
+    /// component, perhaps through others): the inner call comes while the outer one runs, so it
+    /// would always be ignored, or wait for ever.
+    fn check_self_calls(&mut self, c: CompId, members: &'a [Member]) {
+        let fns: BTreeMap<&str, &ast::FnDecl> = members
+            .iter()
+            .filter_map(|m| match m {
+                Member::Fn(f) => Some((f.name.name.as_str(), f)),
+                _ => None,
             })
-        });
-        visiting.remove(&key);
-        if visiting.is_empty() {
-            memo.insert(key, w);
+            .collect();
+        for f in fns.values() {
+            let Some((p @ (Policy::Exclusive | Policy::Queued), _)) = f.policy else {
+                continue;
+            };
+            let name = f.name.name.as_str();
+            // Every call statement reached from `f`, and the function it stands in.
+            let mut seen = BTreeSet::new();
+            let mut todo = vec![name];
+            let mut found = None;
+            while let Some(n) = todo.pop() {
+                let Some(g) = fns.get(n) else { continue };
+                if !seen.insert(n) || found.is_some() {
+                    continue;
+                }
+                flow::call_stmts(&g.body.stmts, &mut |callee, span| {
+                    if callee == name {
+                        found = found.or(Some(span));
+                    }
+                    todo.extend(fns.get_key_value(callee).map(|(n, _)| *n));
+                });
+            }
+            let Some(span) = found else { continue };
+            if self
+                .block_wait(Some(c), self.env.comp(c).file, &f.body.stmts)
+                .is_none()
+            {
+                continue;
+            }
+            let what = match p {
+                Policy::Exclusive => "is always ignored",
+                _ => "waits for ever",
+            };
+            self.error(
+                Diagnostic::error(
+                    span,
+                    format!(
+                        "this call of `{name}` {what}: it comes while `{name}` runs, which is `{}`",
+                        p.word()
+                    ),
+                )
+                .note(format!("a function that calls itself is `concurrent` (the function that starts it says what a second start does), or `restarting` when nothing comes after the call; `fork {name}();` doesn't help, it comes while `{name}` runs too")),
+            );
         }
-        w
     }
 
-    fn block_waits(
-        &self,
-        file: FileId,
-        stmts: &[Stmt],
-        memo: &mut BTreeMap<(CompId, String), bool>,
-        visiting: &mut BTreeSet<(CompId, String)>,
-    ) -> bool {
-        stmts.iter().any(|s| match &s.kind {
-            StmtKind::Wait(_)
-            | StmtKind::WaitUntil(_)
-            | StmtKind::Say { .. }
-            | StmtKind::Choose(_) => true,
-            StmtKind::Parallel(b) | StmtKind::Cutscene(b) => {
-                self.block_waits(file, &b.stmts, memo, visiting)
-            }
-            StmtKind::If {
-                branches,
-                else_body,
-            } => {
-                branches
-                    .iter()
-                    .any(|(_, b)| self.block_waits(file, &b.stmts, memo, visiting))
-                    || else_body
-                        .as_ref()
-                        .is_some_and(|b| self.block_waits(file, &b.stmts, memo, visiting))
-            }
-            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
-                self.block_waits(file, &body.stmts, memo, visiting)
-            }
-            StmtKind::Expr(e) => self.call_waits(file, e, memo, visiting),
-            _ => false,
-        })
-    }
-
-    fn call_waits(
-        &self,
-        file: FileId,
-        e: &ast::Expr,
-        memo: &mut BTreeMap<(CompId, String), bool>,
-        visiting: &mut BTreeSet<(CompId, String)>,
-    ) -> bool {
-        if !matches!(e.kind, ExprKind::Call(..)) {
-            return false;
+    /// The error for code that can wait without a policy; `chain` is [`Checker::block_wait`]'s.
+    fn needs_policy(&mut self, what: &str, at: Span, chain: &[Span]) {
+        let mut d = Diagnostic::error(
+            at,
+            format!(
+                "`{what}` can wait, so it may be started again while it runs: say what happens then"
+            ),
+        );
+        for (i, s) in chain.iter().enumerate() {
+            let text = match (i, i + 1 == chain.len()) {
+                (0, true) => "it waits here",
+                (0, false) => "it waits for this call",
+                (_, true) => "which waits here",
+                (_, false) => "which waits for this call",
+            };
+            d = d.label(*s, text);
         }
-        match self.tables[file.0 as usize]
-            .calls
-            .get(&e.id)
-            .map(|i| &i.target)
-        {
-            Some(FnRef::User(callee, name)) => self.fn_waits(*callee, name, memo, visiting),
-            _ => false,
+        for p in Policy::ALL {
+            d = d.note(format!("`{} {what}`: {}", p.word(), p.explain()));
         }
+        self.error(d);
     }
 }

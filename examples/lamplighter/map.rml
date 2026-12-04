@@ -63,7 +63,7 @@ component last_lamplighter() {
         quest.lamp_lit();
     }
 
-    on ending(choice: Ending) {
+    exclusive on ending(choice: Ending) {
         quest.ending_reached();
         wait 3s;
         party.fade_out(2s);
