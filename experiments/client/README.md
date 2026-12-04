@@ -9,7 +9,7 @@
 | 3 gate | A: fine going up, a slight flicker when the bars are placed on the way down |
 | 4 drawbridge | A (one 90-degree turn) and B (3 degrees a tick): fine. C (each plank by itself): wrong, as expected |
 | 5 walking | **Good, the legs clearly walk.** The step looks a bit off (animate a jump), the sharp corner unnatural (a matter of the route) |
-| 6 cabin lift | As poor as a teleport can be expected to be. Not worth a feature; a map can script it. Wanted: a lift that really moves |
+| 6 cabin lift (gone) | As poor as a teleport can be expected to be. Not worth a feature; a map can script it. Wanted: a lift that really moves |
 
 A server can tell that a block or an entity is where it should be. It can't tell whether a moving
 picture is smooth, or whether you notice being moved. This world is for looking at that in a real
@@ -22,7 +22,7 @@ experiments/client/check.sh     # for us: pushes every button on a scratch serve
 ```
 
 The world is made anew every time and nothing done in it is kept. Each station has a board that says
-what to do and what to watch for. The server runs in `out/experiments/server`, so the play world in
+what to do and what to watch for. The new stations, 6 to 8, come first. The server runs in `out/experiments/server`, so the play world in
 `server/` isn't touched, but it uses the same port: stop a play session first.
 
 | File | What it is |
@@ -131,18 +131,79 @@ entity to use, which speeds to allow, and whether paths must be rounded.
 
 **Result:**
 
-## 6. The cabin lift
+## 6. Lifts that really move
 
-Two cabins, the same block for block, 12 blocks above each other. The button shuts the door; 2 seconds
-later everyone inside is moved by exactly 12 blocks and keeps looking where they look; 2 seconds
-later the door opens.
+Four glass towers. A platform of 3x3 planks goes up 12 blocks and down again; the button at each end
+starts and calls it. While it moves, the planks are a picture. In A to C an invisible, solid mob is
+the floor under it.
 
-- A: with the noise of a lift, B: silent.
+| | up | down |
+|---|---|---|
+| A | levitation lifts the passengers (7 s), the floor (a happy ghast) keeps 2 ticks behind | the floor sinks, gravity keeps the passengers on it (7 s) |
+| B | gravity is reversed, and the passengers hang under an invisible ceiling that rises (7 s) | as A, with a shulker as the floor |
+| C | the lids of five shulkers push the passengers up, one after the other (4 s) | as B |
+| D | pistons push the real planks up, a block every 8 ticks (5 s) | the planks are put lower block by block |
 
-**What we want to know.** Whether one notices the moment.
+**What we want to know.** Is the view smooth, up and down? Can one walk about? (We expect: down, as on
+the ground; up, as on ice, because the game thinks one is in the air, and one can't jump.) Is there a
+jolt or a drop at the ends? In B: what happens when one sneaks, and then stops? In C: how much do the five strokes bother?
 
-**What depends on it.** Whether a lift can be this (real blocks, nothing that moves), instead of a ride
-on something that moves, which would be much more work and looks worse. And whether
-`player.teleport_to` needs a form that moves people by an exact distance.
+**What depends on it.** Whether a script can move a platform with people on it, by which technique, how
+fast, and whether it can start and stop gently (B can, A can't).
 
 **Result:**
+
+| | Result |
+|---|---|
+| A | |
+| B | |
+| C | |
+| D | |
+
+## 7. Ferries
+
+A platform of 3x3 planks goes 16 blocks sideways in 7 seconds, and back.
+
+- A: one stands on an invisible happy ghast and is pushed along a little every tick. After each ride
+  the chat says by how much one's place on the planks has changed (stand still for that).
+- B: one sits on an invisible seat.
+
+**What we want to know.** Does one keep one's place in A, also after walking and jumping? Is it as smooth
+as B? Are the pushes really unseen and unheard? Do two people on A disturb each other?
+
+**What depends on it.** Whether platforms can go sideways with people who walk about on them, or only with seats.
+
+**Result:**
+
+| | Result |
+|---|---|
+| A | |
+| B | |
+
+## 8. Happy ghasts that go sideways
+
+The ghast can be seen here. It goes 12 blocks away and comes back, while one stands on its back.
+
+| | moved by | size | we expect |
+|---|---|---|---|
+| A | teleports, every tick | full (4 blocks) | it slides away under one's feet |
+| B | teleports, every tick | a block | the same, at once |
+| C | a speed (`Motion`), every tick | full | it stops when one steps on it |
+| D | its own will (with a snowball as bait) | full | it stops when one steps on it |
+| E | teleports on a carrier, and one is pushed along | full | it takes one along |
+| F | the same | a block | it takes one along, if one can stand on it at all |
+
+**What we want to know.** Whether one sticks to it when standing still, walking, jumping.
+
+**What depends on it.** Whether ghasts can be used as they are, as rides; otherwise how they must be moved.
+
+**Result:**
+
+| | Result |
+|---|---|
+| A | |
+| B | |
+| C | |
+| D | |
+| E | |
+| F | |

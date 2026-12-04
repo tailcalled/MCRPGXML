@@ -26,7 +26,9 @@ markup is given once as real blocks under `{% if %}` and once in a hidden pictur
 **The static airship:** the ship stands still, islands are pictures that fly in, and the real island appears at the
 dock on arrival.
 
-**Lifts:** a cabin that teleports isn't worth a feature (user, after trying it). A lift that really moves is being looked into.
+**Lifts:** a cabin that teleports isn't worth a feature (user, after trying it). Lifts and ferries
+that really move are possible, and wait for the user's judgement: stations 6 to 8 of the client experiments; how they
+work: `docs/research/rpg-runtime.md`, section 6.
 
 ## Known from building the experiments
 
