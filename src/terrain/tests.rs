@@ -1461,9 +1461,10 @@ fn access_roads_are_walkable(o: &Out) {
         for k in 3..a.len() {
             assert!(
                 (a[k].2 - a[k - 3].2).abs() <= 2,
-                "the access road climbs more than a block in 3 at ({}, {})",
+                "the access road climbs more than a block in 3 at ({}, {}): {:?}",
                 a[k].0,
-                a[k].1
+                a[k].1,
+                &a[k.saturating_sub(8)..(k + 6).min(a.len())]
             );
         }
         // Painted: every cell of it is road at its level, a slab where it is half a step.

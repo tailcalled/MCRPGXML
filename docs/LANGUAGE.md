@@ -482,7 +482,7 @@ Every container has a **`layout`** attribute, with a default that suits the elem
 | Layout | Places children... | Default for | Also allowed on |
 |---|---|---|---|
 | `route` | in order along a winding path, each `side="left\|right\|center\|across"` | `<map>`, `<area>` | `<group>` |
-| `cluster` | packed around the first child, biggest first, with generated streets | | `<area>` (the standard `<village>` is one) |
+| `cluster` | around the first child (the square) and along a street out of it, biggest first, with a lane to every door | | `<area>` (the standard `<village>` is one) |
 | `building` | the building generator: its floors on top of each other (cellars below), stairs, wings, the shell | `<building>`, `<wing>` | |
 | `floor` | the floor's footprint divided into its rooms by `weight`, with inner walls and doors | `<floor>`, `<roof>` | |
 | `room` | at semantic spots: `at="wall\|corner\|center\|edge\|floor\|behind\|door"` | `<room>` | `<group>` (with `size`: a fixed space); a build whose markup is `<group layout="room">` (a paved place: a square, a plaza) |
@@ -504,8 +504,8 @@ a `<group layout="grid">` of trees and a `<group layout="scatter">` of hay bales
   Roads between areas are implied: each area paves its half of the road between it and its
   neighbour with its own `palette.path`, switching at the middle. The inherited `road.width` (1, 3,
   5 or 7 blocks, 3 by default) says how wide the road is: an area's own road, and, where it is set
-  on them or round them, the side paths, access roads and villages' entrance streets in it, which
-  otherwise have widths of their own. Where two areas differ, the road between them widens a block
+  on them or round them, the side paths, access roads and villages' streets in it, which
+  otherwise have widths of their own. A village's lanes to its doors are about half as wide as its street, or `road.lanes`. Where two areas differ, the road between them widens a block
   at a time.
 - **Road styles** (docs/LAYOUT.md, "Road styles"). What a road looks like is set with inherited
   properties (`road.border="stone_bricks"`, `road.mix`, `road.winding`) and so is one thing repeated

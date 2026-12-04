@@ -41,6 +41,8 @@ component gallery() {
         <trail/>
         <avenue/>
         <villages/>
+        <high_street/>
+        <back_lanes/>
 
         // Buildings (buildings.rml)
         <roofs/>

@@ -11,9 +11,10 @@
 //! has ([`Instance::road`]): the bed is its `<road_bed>`'s `width` and the widest `<verge>` in it,
 //! the paving is the inherited property `road.width` ([`WIDTHS`]) as it is at the `<road_bed>`. An
 //! area's road and the map's connecting roads take it or its default; a side path, an access road
-//! and a village's entrance street take it where it is set anywhere round them
+//! and a village's street take it where it is set anywhere round them
 //! ([`Measurer::road_set`]), and else keep the width they have always had, with the same room
-//! beside it ([`RoadWidth::beside`]).
+//! beside it ([`RoadWidth::beside`]). A village's lanes have a width of their own (`road.lanes`, or what
+//! follows from its street: [`lane_of`]).
 
 use super::{Attrs, Measurer};
 use crate::expand::value::Value;

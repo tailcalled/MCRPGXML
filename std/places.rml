@@ -8,10 +8,11 @@ inherit property palette.gate: Block = "spruce_fence_gate";
 
 // ===================== Villages =====================
 
-// A village: its first child (the square) in the middle, the other buildings packed around
-// it, biggest first, each facing the square, with streets from every door and one out of
-// the front, where a gate (`at="road_exit"`) stands. `walls`: `open`, `palisade`, `fence`
-// or `wall` around it all.
+// A village: its first child (the square) in the middle, a street from there out of the front, where
+// a gate (`at="road_exit"`) stands, and the other buildings round the square and along the street,
+// biggest first, each with a lane to its door. `road.width` is the street's, the lanes are about half
+// as wide (`road.lanes`); `road.border` and `road.thing` are along the street only.
+// `walls`: `open`, `palisade`, `fence` or `wall` around it all.
 component village(walls: Enclosure = "open",
                   children: [Area | Building | Prop | Entity] = []) {
     <area layout="cluster" walls={walls}>{children}</area>

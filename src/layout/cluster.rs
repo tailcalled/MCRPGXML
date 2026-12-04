@@ -42,6 +42,8 @@ const CANDIDATES: usize = 4000;
 const MAX_SIDE: i32 = 400;
 /// Margin between the outermost thing and the enclosure.
 const MARGIN: i32 = 2;
+/// Its outline doesn't follow gaps between things that are narrower than about twice this.
+const CLOSE: i32 = 6;
 
 /// The spots a cluster offers: its middle (the square), and its entrance.
 pub const CLUSTER: [Spot; 4] = [
@@ -61,9 +63,12 @@ const FAR: u32 = u32::MAX;
 const STEP: u32 = 10;
 const TURN: u32 = 14;
 const BY_WALL: u32 = 3;
-const IN_BED: u32 = 14;
+const IN_BED: u32 = 30;
 /// What a block along a street or lane adds to joining it there (the way on to the square).
 const ALONG: u32 = 2;
+
+/// A street longer than this is a long way.
+const LONG: i32 = 26;
 
 /// The way round, and the index of the opposite one 2 on.
 const STEPS: [Cell; 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
@@ -77,6 +82,8 @@ struct Plot {
     square: Vec<bool>,
     /// The beds of the street and the lanes, paving included.
     bed: Vec<bool>,
+    /// On a bed: how far from the square that is, along the street and the lanes.
+    way: Vec<i32>,
     /// Where a lane can end (the street's and the lanes' paving, the square's rim), and what that costs.
     net: Vec<u32>,
     /// How many footprint cells (but the square's), and how many of beds and the square, are above and
@@ -95,6 +102,7 @@ impl Plot {
             things: vec![false; n],
             square: vec![false; n],
             bed: vec![false; n],
+            way: vec![i32::MAX; n],
             net: vec![FAR; n],
             walls_to: vec![0; corners],
             things_to: vec![0; corners],
@@ -161,8 +169,8 @@ impl Plot {
         }
     }
 
-    /// Takes the bed of a street, `cost(k)` for a lane to join it at its point `k`.
-    fn take(&mut self, s: &Street, cost: impl Fn(usize) -> u32) {
+    /// Takes the bed of a street, whose point `k` is `way(k)` blocks from the square.
+    fn take(&mut self, s: &Street, way: impl Fn(usize) -> i32) {
         let beds = bed_cells(self.side, s);
         for (c, k, paved) in &beds {
             let i = self.at(*c);
@@ -170,13 +178,60 @@ impl Plot {
                 continue;
             }
             self.bed[i] = true;
+            self.way[i] = self.way[i].min(way(*k));
             if *paved {
-                self.net[i] = self.net[i].min(cost(*k));
+                self.net[i] = self.net[i].min(ALONG * way(*k) as u32);
             } else if s.kind == RoadKind::Street {
                 // (Nothing ends at the square through what stands beside the street.)
                 self.net[i] = FAR;
             }
         }
+    }
+
+    /// Lays a lane along `cells` ([`Plot::lane_to`]), the last `at_door` of them in front of its door, and takes
+    /// its bed.
+    fn lay(&mut self, cells: &[Cell], at_door: usize, lane: RoadWidth) -> Option<Street> {
+        // Its first cell is the street's or the lane's it leaves, or beside the square.
+        let (&from, own) = cells.split_first()?;
+        let (base, own) = match self.way[self.at(from)] {
+            i32::MAX => (0, cells),
+            way => (way, own),
+        };
+        let n = own.len();
+        // Before the door it is a path: a lane's width ends where the house's surroundings begin. One that
+        // is hardly longer than that is a path all along.
+        let path = at_door + (CLEAR + lane.bed) as usize;
+        let wide = n.saturating_sub(path);
+        let wide = if wide as i32 > 4 * lane.paved + 2 {
+            wide
+        } else {
+            0
+        };
+        let width = (0..n).map(|k| if k < wide { lane } else { PATH });
+        let street = Street {
+            kind: RoadKind::Lane,
+            width: width.collect(),
+            points: own.to_vec(),
+            at_door,
+        };
+        self.take(&street, |k| base + k as i32 + 1);
+        (n > 0).then_some(street)
+    }
+
+    /// How good a place in front of a door every cell is: its distance from the square or the nearest
+    /// street or lane, and how far down that it is; in thirds of a block.
+    fn near(&self) -> Vec<i32> {
+        let down = |way: i32| {
+            // (Two blocks down the street count as one across, but a long way counts in full: rather a lane
+            // with houses along it than all of them in two rows.)
+            3 * (way / 2 + (way - LONG).max(0))
+        };
+        let from = (0..self.things.len()).map(|i| match (self.things[i], self.way[i]) {
+            (true, _) if self.square[i] => 0,
+            (_, i32::MAX) => i32::MAX / 4,
+            (_, way) => down(way),
+        });
+        chamfer_from(self.side, from.collect())
     }
 
     /// The cheapest ways from the network to every cell a lane's middle can go, by the direction it
@@ -195,6 +250,10 @@ impl Plot {
         let mut prev = vec![FAR; 4 * n];
         let mut heap = BinaryHeap::new();
         for (i, &c) in self.net.iter().enumerate().filter(|(_, c)| **c != FAR) {
+            // (Beside the square there has to be room for it, between the houses.)
+            if self.way[i] == i32::MAX && !open[i] {
+                continue;
+            }
             for d in 0..4 {
                 dist[4 * i + d] = c;
                 heap.push(Reverse((c, (4 * i + d) as u32)));
@@ -243,13 +302,26 @@ impl Plot {
 
     /// The way from a door to the network: out of the house (`out` cells of its own footprint, then as far as
     /// it takes to be clear of it), then as the cheapest lane runs. From the network to the door, with what it costs.
-    fn lane_to(&self, door: &Door, lanes: &Lanes, lane: RoadWidth) -> Option<(u32, Vec<Cell>)> {
+    /// (`placed`: the house, if its footprint is taken already.)
+    fn lane_to(
+        &self,
+        door: &Door,
+        lanes: &Lanes,
+        lane: RoadWidth,
+        placed: Option<(i32, i32, i32, i32)>,
+    ) -> Option<(u32, Vec<Cell>)> {
         let (sx, sz) = STEPS[door.dir];
         let mut cells = door.cells.clone();
         let last = door.edge;
         for k in 1..=lane.bed + CLEAR + 1 {
             let c = (last.0 + sx * k, last.1 + sz * k);
-            let beside = self.count(&self.walls_to, (c.0, c.1, 1, 1), CLEAR) > 0;
+            let own = placed.map_or(0, |r| {
+                let span = |v: i32, lo: i32, n: i32| {
+                    ((v + CLEAR).min(lo + n - 1) - (v - CLEAR).max(lo) + 1).max(0)
+                };
+                span(c.0, r.0, r.2) * span(c.1, r.1, r.3)
+            });
+            let beside = self.count(&self.walls_to, (c.0, c.1, 1, 1), CLEAR) > own;
             if !self.holds(c) || self.things[self.at(c)] || beside {
                 return None;
             }
@@ -298,7 +370,7 @@ fn bed_cells(side: i32, s: &Street) -> Vec<(Cell, usize, bool)> {
             for dx in -w.bed..=w.bed {
                 let c = (x + dx, z + dz);
                 if in_grid(side, c.0, c.1) {
-                    out.push((c, k, dx.abs().max(dz.abs()) <= w.paved));
+                    out.push((c, k, paving::on_paving((dx, dz), w.paved)));
                 }
             }
         }
@@ -397,8 +469,8 @@ pub(super) fn cluster<'t>(
         };
         if has_shell(&k.item) {
             // (A house in its place: the street goes to its door.)
-            middle_door = door_of(&k).filter(|dr| dr.dir == 3);
-            if let Some(dr) = &middle_door {
+            middle_door = door_of(&k);
+            if let Some(dr) = middle_door.as_ref().filter(|dr| dr.dir == AHEAD) {
                 front.0 = dr.edge.0;
             }
         } else {
@@ -414,10 +486,12 @@ pub(super) fn cluster<'t>(
     let mut out = high_street(front, est, bend);
     let beyond = out.len();
     out.reverse();
-    let at_door = middle_door.map_or(0, |dr| {
-        out.extend(dr.cells.iter().rev());
-        dr.cells.len()
-    });
+    let (ahead, aside) = match middle_door {
+        Some(dr) if dr.dir == AHEAD => (dr.cells, None),
+        door => (Vec::new(), door),
+    };
+    let at_door = ahead.len();
+    out.extend(ahead.iter().rev());
     lines.push(Street {
         kind: RoadKind::Street,
         width: (0..out.len())
@@ -426,32 +500,16 @@ pub(super) fn cluster<'t>(
         points: out,
         at_door,
     });
-    plot.take(&lines[0], |k| {
-        ALONG * (beyond - 1 - k.min(beyond - 1)) as u32
-    });
-    // How near the square or the street every cell is, in thirds of a block: what a door wants.
-    let near = {
-        let mut near = vec![i32::MAX / 4; plot.things.len()];
-        for (i, v) in near.iter_mut().enumerate() {
-            if plot.things[i] {
-                *v = 0;
-            }
+    plot.take(&lines[0], |k| (beyond - 1 - k.min(beyond - 1)) as i32);
+    if let (Some(door), Some(k)) = (aside, kids.first()) {
+        let rect = (k.dx, k.dz, k.item.size.w, k.item.size.d);
+        // (That house faces another way, as its `facing` says: a lane goes round it.)
+        plot.update();
+        let way = plot.lane_to(&door, &plot.lanes(lane_w), lane_w, Some(rect));
+        if let Some((_, cells)) = way {
+            lines.extend(plot.lay(&cells, door.cells.len(), lane_w));
         }
-        for (k, &c) in lines[0].points[..beyond].iter().enumerate() {
-            let b = street_w.bed;
-            for dz in -b..=b {
-                for dx in -b..=b {
-                    let c = (c.0 + dx, c.1 + dz);
-                    if plot.holds(c) {
-                        let i = plot.at(c);
-                        // (Two blocks down the street count as one across.)
-                        near[i] = near[i].min(3 * (beyond - 1 - k) as i32 / 2);
-                    }
-                }
-            }
-        }
-        chamfer_from(side, near)
-    };
+    }
 
     // The others: buildings first, biggest first (source order among equals), then the rest.
     let mut others: Vec<(usize, Item<'t>)> = rest.enumerate().collect();
@@ -462,13 +520,23 @@ pub(super) fn cluster<'t>(
         let mut r = rng.fork_path(item.path.segments());
         // Uneven gaps: some neighbours close, some with a yard between.
         let gap = if building {
-            GAP + r.below(2) as i32
+            // (Every third or so leaves room for a lane past it, to houses behind.)
+            let passage = 2 * (lane_w.bed + CLEAR) + 1;
+            if r.chance(0.35) {
+                passage.max(GAP)
+            } else {
+                GAP + r.below(2) as i32
+            }
         } else {
             SMALL_GAP
         };
         plot.update();
+        // Rather deep than wide: the road a village stands beside has only so much length.
+        let rows = || kids.iter().flat_map(|k| [k.dz, k.dz + k.item.size.d]);
+        let deep = rows().max().unwrap_or(0) - rows().min().unwrap_or(0);
+        let wide = (est * 2 / 3).max(deep * 3 / 10);
         let lanes = building.then(|| plot.lanes(lane_w));
-        let places = places(m, &plot, &near, &item, gap, &mut r);
+        let places = places(m, &plot, &item, gap, (front.0, wide), &mut r);
         // Its door, whichever way it is turned.
         let doors = [Turn::NONE, Turn::CW, Turn::HALF, Turn::CCW].map(|t| {
             let k = Kid {
@@ -492,7 +560,7 @@ pub(super) fn cluster<'t>(
                 best = Some((0, p, Vec::new(), 0));
                 break;
             };
-            let Some((cost, cells)) = plot.lane_to(&door, lanes, lane_w) else {
+            let Some((cost, cells)) = plot.lane_to(&door, lanes, lane_w, None) else {
                 continue;
             };
             let own = cells.len() - door.cells.len();
@@ -523,34 +591,7 @@ pub(super) fn cluster<'t>(
             dz: p.z,
             item,
         });
-        // Its first cell is the street's or the lane's it leaves, or beside the square.
-        let Some((&from, own)) = cells.split_first() else {
-            continue;
-        };
-        let base = plot.net[plot.at(from)];
-        let own = if plot.bed[plot.at(from)] { own } else { &cells };
-        let n = own.len();
-        // Before the door it is a path: a lane's width ends where the house's surroundings begin. One that
-        // is hardly longer than that is a path all along.
-        let path = at_door + (CLEAR + lane_w.bed) as usize;
-        let wide = n.saturating_sub(path);
-        let wide = if wide as i32 > 4 * lane_w.paved + 2 {
-            wide
-        } else {
-            0
-        };
-        let lane = Street {
-            kind: RoadKind::Lane,
-            width: (0..n)
-                .map(|k| if k < wide { lane_w } else { PATH })
-                .collect(),
-            points: own.to_vec(),
-            at_door,
-        };
-        plot.take(&lane, |k| base + ALONG * (k as u32 + 1));
-        if n > 0 {
-            lines.push(lane);
-        }
+        lines.extend(plot.lay(&cells, at_door, lane_w));
     }
     if misfits > 0 {
         m.diags.push(
@@ -645,6 +686,9 @@ pub(super) fn cluster<'t>(
     item
 }
 
+/// The way to the village's front (an index into [`STEPS`]).
+const AHEAD: usize = 3;
+
 /// The last steps to a door: one block wide.
 const PATH: RoadWidth = RoadWidth { bed: 0, paved: 0 };
 
@@ -712,15 +756,16 @@ fn high_street((x0, z0): Cell, run: i32, bend: f64) -> Vec<Cell> {
 }
 
 /// Every free place for `item`, the best first: where its front is nearest the square or the street,
-/// give or take.
+/// give or take, and not further than `wide` to either side of the `middle`.
 fn places(
     m: &Measurer<'_>,
     plot: &Plot,
-    near: &[i32],
     item: &Item<'_>,
     gap: i32,
+    (middle, wide): (i32, i32),
     r: &mut Rng,
 ) -> Vec<Place> {
+    let near = plot.near();
     let fixed = fixed_turn(m, item);
     let mut out: Vec<Place> = Vec::new();
     for z in 0..plot.side {
@@ -752,9 +797,11 @@ fn places(
                 }
             }
             if let Some(p) = best {
-                // (In blocks, and as much at random as makes it look built, not computed.)
+                // In blocks, and as much at random as makes it look built, not computed.
+                let w = p.turn.size(item.size.w, item.size.d).0;
+                let aside = (middle - x).max(x + w - 1 - middle) - wide;
                 out.push(Place {
-                    score: p.score / 3 + r.below(4) as i32,
+                    score: p.score / 3 + 2 * aside.max(0) + r.below(4) as i32,
                     ..p
                 });
             }
@@ -825,8 +872,13 @@ impl Hull {
             let (v0, v1) = (sectors[k], sectors[(k + 1) % 8]);
             (v0 + (v1 - v0) * t / per) as i32
         };
-        let mut inside: Vec<bool> = (0..dist.len())
-            .map(|i| dist[i] <= margin(i as i32 % side, i as i32 / side))
+        // Grown by as much again as it is then shrunk: no deep notches between two houses.
+        let outside: Vec<bool> = (0..dist.len())
+            .map(|i| dist[i] > 3 * CLOSE + margin(i as i32 % side, i as i32 / side))
+            .collect();
+        let mut inside: Vec<bool> = chamfer(side, &outside)
+            .into_iter()
+            .map(|d| d > 3 * CLOSE)
             .collect();
         fill_holes(side, &mut inside);
         // Where the street leaves it, its edge is straight across: a fence meets the gate.
@@ -999,8 +1051,10 @@ fn shell_of<'a>(item: &'a Item<'_>, o: (i32, i32)) -> Option<(&'a Plan, (i32, i3
     if let Thing::Shell(p) = &item.thing {
         return Some((p, o, item.turn));
     }
+    // (One in a hidden case of a reactive `{% if %}` too: it has its lane from the start.)
     item.kids
         .iter()
+        .chain(item.cases.iter().flatten())
         .find_map(|k| shell_of(&k.item, (o.0 + k.dx, o.1 + k.dz)))
 }
 

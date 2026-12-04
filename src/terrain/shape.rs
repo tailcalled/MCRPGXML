@@ -3418,7 +3418,19 @@ fn access_routes(
             fixed[0] = true;
             wish[0] = road_level(&line[0]);
         }
-        let half = super::profile::grade(&wish, &fixed);
+        let mut half = super::profile::grade(&wish, &fixed);
+        // It leaves the road level with it, if there is room for that (a step up onto it would have to be
+        // on the road).
+        if let Some(last) = line.iter().rposition(on_road)
+            && last + 2 < n
+        {
+            fixed[last + 1] = true;
+            wish[last + 1] = wish[last];
+            let level = super::profile::grade(&wish, &fixed);
+            if level.windows(4).all(|w| (w[3] - w[0]).abs() <= 2) {
+                half = level;
+            }
+        }
         let line = line
             .iter()
             .zip(&half)

@@ -297,9 +297,9 @@ component avenue() {
 
 // ===================== Villages =====================
 
-// Look for: a small walled village: cottages round a square, streets from their doors, and
-// among them the odd small thing (a well, a haystack, a fence). The second is packed so tight
-// that its entrance street has to squeeze out between the houses.
+// Look for: a small walled village: a street from its gate to the square, a path from it to every door, and
+// between the houses the odd small thing (a haystack, a tree). The second has no square, only a lantern
+// at the end of its street.
 component villages() {
     <exhibit title="Villages">
         <village side="left" walls="palisade">
@@ -319,5 +319,45 @@ component villages() {
             {% for i in 0..5 %}<cottage size={8x7}/>{% endfor %}
             {% for i in 0..4 %}<barrel/>{% endfor %}
         </village>
+    </exhibit>
+}
+
+// Look for: a village with a proper high street, five blocks wide, from the main road through the gate to the
+// square: a brick kerb that opens where the paths to the doors leave it, a pair of lamps every ten blocks, and a
+// bench between them, on the left and the right in turn. None of them stands in front of a door. Each
+// lamp goes out when you click it. Paths to the doors have neither kerb nor lamps.
+// Smoke: run function gallery:gallery/map/high_street/exhibit/area/village/area/road-/road/late-/street_lamp/toggle
+// Smoke: expect {swaplook:high_street/exhibit/area/village/area/road=/road/late=/street_lamp/group/lamp_head:0}
+component high_street() {
+    <exhibit title="A high street" palette.path="gravel">
+        <village side="left" walls="fence"
+                 road={<road width={5} border="bricks">
+                           <along every={10}><street_lamp/></along>
+                           <along every={10} first={0} side="alternate"><bench/></along>
+                       </road>}>
+            <square size={11x11}><well at="center"/></square>
+            <house/>
+            {% for i in 0..6 %}<cottage/>{% endfor %}
+            <gate at="road_exit"/>
+        </village>
+    </exhibit>
+}
+
+// Look for: a bigger place, on a hill: not all houses fit along the street, so lanes lead to others behind them, with houses
+// of their own. They are three blocks wide (`road.lanes`) and have an edge of mossy stones and a lantern by
+// the way here and there. On the slope street and lanes climb by half steps, like the road outside.
+component back_lanes() {
+    <exhibit title="Streets and lanes" palette.path="dirt_path">
+        <hill rise={5} side="right">
+            <village walls="palisade" road.lanes={3}
+                     road={<road border="cobblestone" lane_border="mossy_cobblestone">
+                               <along every={14}><lamppost/></along>
+                               <along every={7} side="alternate" lanes><lantern/></along>
+                           </road>}>
+                <square size={11x11}><well at="center"/></square>
+                {% for i in 0..14 %}<cottage size={8x7}/>{% endfor %}
+                <gate at="road_exit"/>
+            </village>
+        </hill>
     </exhibit>
 }

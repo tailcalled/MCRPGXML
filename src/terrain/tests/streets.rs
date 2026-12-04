@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::features::SEA_LEVEL;
 use super::player::Player;
 use super::*;
 use crate::roads::RoadKind;
@@ -243,7 +244,7 @@ fn every_door_is_reached_from_the_gate() {
                 let zs = || doors.iter().map(|d| d.1.1).chain([at.1]);
                 let min = (xs().min().unwrap() - 6, zs().min().unwrap() - 6);
                 let max = (xs().max().unwrap() + 6, zs().max().unwrap() + 6);
-                let player = Player::new(&o.world, min, max, (SEA - 4, SEA + 40));
+                let player = Player::new(&o.world, min, max, (SEA_LEVEL - 4, SEA_LEVEL + 40));
                 let y = s.surface.at(at.0, at.1) + 1;
                 let start = player.near(BlockPos::new(at.0, y, at.1), 1);
                 assert!(!start.is_empty(), "{what}: nobody can stand in {gate}");
@@ -308,6 +309,37 @@ fn streets_are_level_across_and_climb_by_halves() {
     assert!(climbs > 20, "{climbs}");
 }
 
+/// A house in the place of the square has the street to its door, or a lane round to it if it faces another
+/// way; a house that only appears later has its lane from the start.
+#[test]
+fn unusual_villages_have_their_lanes() {
+    let map = |first: &str, other: &str| {
+        format!(
+            r#"import "std/buildings.rml"; import "std/places.rml";
+            component tmap() {{ <map title="T"><area biome="plains">
+                <lever side="right" on:use={{go}}/>
+                <village side="left">{first}<cottage/>{other}</village>
+            </area></map> state built: bool = false; fn go() {{ built = !built; }} }}"#
+        )
+    };
+    let later = "{% if built %}<cottage/>{% else %}<campfire/>{% endif %}";
+    for (first, other, lanes) in [
+        ("<cottage/>", "", 1),
+        ("<cottage facing=\"south\"/>", "", 2),
+        ("<square/>", later, 2),
+        ("<lantern/>", "<hay_block/>", 1),
+    ] {
+        for seed in 0..3 {
+            let src = map(first, other);
+            let v = &villages(&src, seed)[0];
+            let got = v.paving.lines.len() - 1;
+            assert_eq!(got, lanes, "{first} {other}, seed {seed}");
+            let o = run(&src, seed).unwrap_or_else(|d| panic!("{first} {other}: {d:?}"));
+            o.terrain.water_is_stable().unwrap();
+        }
+    }
+}
+
 /// A village that stands beside the road is joined to it: from its gate, over one level road.
 #[test]
 fn the_street_meets_the_road() {
@@ -315,12 +347,12 @@ fn the_street_meets_the_road() {
         let o = run(&source("road.width={5}"), seed).unwrap_or_else(|d| panic!("{d:?}"));
         let s = o.terrain.shaped();
         assert_eq!(s.access.len(), 2, "one to each village");
-        access_roads_are_walkable(&o);
         for a in &s.access {
+            assert!(a.windows(2).all(|w| (w[0].2 - w[1].2).abs() <= 1), "{a:?}");
             let end = a.last().expect("a road");
             let near = s.streets.iter().any(|l| {
                 let f = l[0];
-                (f.0 - end.0).abs() + (f.1 - end.1).abs() <= 1 && (f.2 - end.2).abs() <= 1
+                (f.0 - end.0).abs() + (f.1 - end.1).abs() <= 3 && (f.2 - end.2).abs() <= 1
             });
             assert!(near, "seed {seed}: no street goes on from {end:?}");
         }

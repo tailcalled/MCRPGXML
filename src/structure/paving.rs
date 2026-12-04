@@ -111,6 +111,12 @@ impl Paving {
     }
 }
 
+/// Whether a column `(dx, dz)` from a point of a line is on its paving, `n` blocks of it on each side: within half
+/// a block of its edge.
+pub fn on_paving((dx, dz): Cell, n: i32) -> bool {
+    4 * (dx * dx + dz * dz) <= (2 * n + 1) * (2 * n + 1)
+}
+
 /// The paved columns of a village's street and lanes: each its line's, the first that has it, and
 /// the nearest point of it.
 pub fn paved(lines: &[Street]) -> BTreeMap<Cell, (usize, usize)> {
@@ -121,10 +127,9 @@ pub fn paved(lines: &[Street]) -> BTreeMap<Cell, (usize, usize)> {
             let n = w.paved;
             for dz in -n..=n {
                 for dx in -n..=n {
-                    // Within half a block of the paving's edge, in quarter blocks.
                     let d = dx * dx + dz * dz;
                     let c = (x + dx, z + dz);
-                    if 4 * d <= (2 * n + 1) * (2 * n + 1)
+                    if on_paving((dx, dz), n)
                         && !out.contains_key(&c)
                         && mine.get(&c).is_none_or(|m| d < m.0)
                     {

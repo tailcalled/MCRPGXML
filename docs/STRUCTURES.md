@@ -401,20 +401,35 @@ so whoever it holds stands behind it.
 
 ### `cluster`: villages (`layout/cluster.rs`)
 
-`<area layout="cluster">` (the standard `village`): the first child (the square) in the
-middle; the others biggest first, each at one of the first places that fit in order of
-distance from the square (seeded jitter among the nearest ten, so it isn't a grid), turned to
-face the square, with 2 or 3 free blocks around a building. Then the streets: from every
-building's door (in front of its steps) a cheapest path (turns and walls cost more, existing
-streets less) to the square or a street already laid, nearest buildings first, two blocks
-wide; and the entrance street from the network out through the front of the village, three
-wide (or `road.width` where that is set: docs/LAYOUT.md, "The road's width"): through the village to a cell as far from the enclosure as buildings are, then straight
-out through it and on to the front edge clear of the hull, so it never runs along the fence
-(`entrance_street`). The village's outline is everything grown by a margin that wavers round it (a chamfer
-distance field, holes filled); `walls="palisade"` (or `fence`, `wall`) draws the enclosure on
-it with a gap where the entrance street crosses, where `at="road_entry"`/`"road_exit"` things
-(the gate) stand, across the street. The cluster can turn as a whole: beside a road it faces
-the road, so the entrance leads to it.
+`<area layout="cluster">` (the standard `village`): the first child (the square) in the middle, everything
+else round it, with one **street** from the square out of the front and **lanes** from the doors to them.
+
+1. **The street** leaves the middle of the square's front, bends a few blocks aside (less with `road.winding`) and
+   runs straight on to the front. It comes before any building, and its **whole bed** is taken: the paving, the
+   border, and the room what stands along it needs. (If the first child is a building, the street goes to its door.)
+2. **The buildings**, biggest first. A place is good if the door would be near the square, the street or
+   a lane and not far down it, if its lane would be short, and by seeded jitter (0 to 3 blocks), so it isn't a
+   grid. A building faces what its door is nearest to. Two blocks down the street count as one across, and past 26
+   blocks each counts in full, so a hamlet lines its street and a bigger place grows lanes with houses along them
+   (every third house or so leaves room beside it for one). Villages grow rather deep than wide, as the road they stand
+   beside has only so much length.
+3. **Each building's lane** is laid with it: from the door straight out, then the cheapest way to the square, the
+   street or another lane (turns cost, so does running beside a wall or along another street). Its bed is taken
+   too. A place no lane reaches isn't taken, so every door has one, whatever comes later.
+4. **The small things** (props, animals, people) go wherever there is room near the middle.
+
+What keeps how much distance: a block between any bed and what stands beside it (`CLEAR`; a building's footprint
+has an apron of a block or two round its walls besides), 2 or 3 between buildings, 1 round small things. The last
+steps from a lane to the door, inside the apron, are a path one block wide; the house's own steps stand on it.
+
+The village's **outline** is everything grown by a margin that wavers, without notches narrower than about 12 blocks;
+where the street leaves it, it is straight, so that a fence meets the gate. `walls="palisade"` (or `fence`,
+`wall`) draws the enclosure on it with a gap as wide as the street, where `at="road_entry"`/`"road_exit"`
+things (the gate) stand. The cluster can turn as a whole: beside a road it faces the road, and from its gate a way is
+laid to it (docs/LAYOUT.md, "Landforms": an access road, also where there is no hill).
+
+How wide street and lanes are, and what they look like: docs/LAYOUT.md, "The road's width" and "Road styles". How high
+they are: docs/TERRAIN.md, "Streets and lanes".
 
 ### Ground contact (`building::settle`, `structure::shell`)
 
@@ -430,8 +445,9 @@ natural ground more than 3 blocks above the floor slab within 3 blocks (`DEEP_CU
 out after settling, with what an attachment put just outside it (a sill): the windows are
 planned before the ground is known, so this is the one change made to a plan afterwards. Cellars are dug below it, their walls of stone. From each
 outside door, stairs step down one block per cell to meet the ground (or a short path is dug in
-where the ground is higher); on stilts, a landing and a ladder down. The village's streets and
-enclosure follow the ground column by column.
+where the ground is higher); on stilts, a landing and a ladder down. The village's
+enclosure follows the ground column by column; its streets are laid after the buildings (docs/TERRAIN.md,
+"Streets and lanes").
 
 ## The shell (`structure/shell.rs`)
 
@@ -577,9 +593,10 @@ jetties, colours from the textures): `out/structures-v6/` (their READMEs say wha
 - Steps at doors run straight out into the apron; on very steep fronts the last step may stop
   short of the ground (the building then usually stands on stilts).
 - `count` on a vanilla block in a room places one block.
-- The cluster puts everything around one square; buildings face the square, not the nearest
-  street; streets don't loop. The entrance street keeps the buildings' clearance from the
-  enclosure and crosses it square on (a tight village falls back to any way out).
+- The cluster has one square and one street, which ends at it; lanes branch but don't loop, and run along the
+  axes (only the street bends). There is one way in.
+- Round a landform's or a village's plot nothing is known of the ground: a village on a steep slope is laid out like
+  one on a plain.
 - Underground areas are laid on the surface (docs/TERRAIN.md), so the lamplighter's chambers,
   tunnels and hall stand in the open as stone buildings and timbered cuts.
 - Block entities for beds, bells, campfires, lecterns, furnaces and banners are written empty
