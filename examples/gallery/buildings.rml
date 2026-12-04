@@ -12,14 +12,16 @@ import "lib.rml";
 // Look for: one roof of each kind: gable, steep, hip, shed (one slope), flat with a parapet,
 // a cone on a round body, and none at all (a ruin open to the sky).
 component roofs() {
-    <exhibit title="Roofs">
+    <exhibit title="Roofs" file="buildings.rml"
+             shows="One roof of each kind: gable, steep, hip, shed, flat with a parapet, none at all, and a cone on a round house. The signs say which."
+             todo="Walk along and look up. The last two have wide eaves, and none.">
         {% for kind in [Roof.gable, Roof.steep, Roof.hip, Roof.shed, Roof.flat, Roof.open] %}
-            <building size={8x8}>
+            <building size={8x8} sign="{kind}">
                 <floor><room door="street"/></floor>
                 <roof kind={kind}/>
             </building>
         {% endfor %}
-        <building shape="round" radius={4}>
+        <building shape="round" radius={4} sign="cone">
             <floor><room door="street"/></floor>
             <roof kind="cone"/>
         </building>
@@ -38,7 +40,9 @@ component roofs() {
 // Look for (inside): an attic of two rooms with a wall between them under the steep roof, a
 // cellar below, and stairs to both.
 component stories() {
-    <exhibit title="Attic and cellar">
+    <exhibit title="From cellar to attic" file="buildings.rml"
+             shows="A house is written as floors, and floors as rooms. Walls, stairs, doors and windows follow from that."
+             todo="Go in: cellar, ground floor, attic. The last house has a bell upstairs and no way to it.">
         <building size={15x11}>
             <floor below><storeroom/></floor>
             <floor>
@@ -75,7 +79,9 @@ component stories() {
 // Look for (inside): a shopkeeper behind his counter; a bust on a pedestal in the middle; a
 // fire by the wall, with a cat at its mark; a house whose kitchen has the loom put into it.
 component furniture() {
-    <exhibit title="Furniture">
+    <exhibit title="Furniture" file="buildings.rml"
+             shows="Furniture is given a kind of place, by the wall, in a corner, behind the counter, and finds one that leaves the way free."
+             todo="Go in to the shopkeeper. Somebody put a loom into the kitchen of the other house.">
         <building size={12x11}>
             <floor>
                 <room door="street">
@@ -88,8 +94,8 @@ component furniture() {
                 </room>
             </floor>
         </building>
-        <counter side="right"><villager name="Stallkeeper" ai={false}/></counter>
-        <house side="left"><loom slot="kitchen"/><chest/></house>
+        <counter><villager name="Stallkeeper" ai={false}/></counter>
+        <house><loom slot="kitchen"/><chest/></house>
     </exhibit>
 }
 
@@ -98,14 +104,16 @@ component furniture() {
 // Look for: five houses alike but for their walls: plain, timber-framed, stone with quoins,
 // plain on a stone ground floor, and timber oversailing its ground floor all round (a jetty).
 component walls() {
-    <exhibit title="Walls and windows">
+    <exhibit title="Walls and windows" file="buildings.rml"
+             shows="Five houses alike but for one word: plain, timber-framed, stone, plain on a stone ground floor, and timber that juts out over the street."
+             todo="Read the signs. Then compare the windows of the chapel and of the keep behind them.">
         {% for w in [Walls.plain, Walls.timber, Walls.stone, Walls.stone_base] %}
-            <building size={9x8} walls={w}>
+            <building size={9x8} walls={w} sign="{w}">
                 <floor><room door="street"/></floor>
                 <floor><room/></floor>
             </building>
         {% endfor %}
-        <building size={9x8} walls="timber">
+        <building size={9x8} walls="timber" lintel sign="timber, with a jetty">
             <floor><room door="street"/></floor>
             <floor jetty><room/></floor>
         </building>
@@ -131,7 +139,9 @@ component keep(stone: Block) {
 // Look for: the same keep in six kinds of stone. The mix of odd blocks (cracked, mossy, cut)
 // comes from each stone's own family, as does the dressed stone at the corners.
 component stones() {
-    <exhibit title="Families of stone">
+    <exhibit title="Families of stone" file="buildings.rml"
+             shows="The same keep in six kinds of stone. The odd blocks, cracked, mossy or cut, and the dressed corners come from each stone's own family."
+             todo="Look at the corners.">
         // A type on the loop variable makes the names block ids.
         {% for s: Block in ["sandstone", "red_sandstone", "tuff_bricks", "polished_blackstone_bricks",
                             "deepslate_bricks", "stone_bricks"] %}
@@ -147,7 +157,9 @@ component stones() {
 // touches), one at the end of its front, and one at the end of its back. And a small
 // one with a low wing on its left and a round one on its right.
 component wings() {
-    <exhibit title="Wings">
+    <exhibit title="Wings" file="buildings.rml"
+             shows="A building may have others against its walls, with doors through: four corner towers, a wing for the kitchen, a round one."
+             todo="Walk round each of them. Then go in and find the doors.">
         <building size={17x13} walls="stone">
             <floor><room door="street"/></floor>
             <roof kind="hip"/>
@@ -186,7 +198,9 @@ component wings() {
 // a stair winding up its wall; two smaller ones with a spiral round a post; and a square one
 // whose stair turns round its walls.
 component towers() {
-    <exhibit title="Towers">
+    <exhibit title="Towers" file="buildings.rml"
+             shows="The stairs fit the tower: winding up its wall, round a post, or along four walls."
+             todo="Climb one to the top.">
         <building shape="round" radius={8} story={5} stairs="wall" walls="stone">
             <floor><room door="street" weight={2}/><room/></floor>
             <floor>
@@ -197,7 +211,7 @@ component towers() {
             <roof kind="cone"/>
         </building>
         <building shape="round" radius={6} story={5} stairs="spiral">
-            <floor><room door="street"/><room/></floor>
+            <floor><room door="street"/></floor>
             <floor><room/><room/></floor>
             <floor><room/></floor>
             <roof kind="cone"/>
@@ -232,7 +246,9 @@ component porch_lamp(at: text = "door") -> Prop {
 // plain block put `at` one of the shell's marks), a pent roof and a balcony upstairs; a ruin
 // grown over with vines; and a hut on stilts with a gallery round it.
 component outsides() {
-    <exhibit title="On the outside">
+    <exhibit title="On the outside" file="buildings.rml"
+             shows="Lamps, sills, chimneys, dormers, woodsheds and balconies are parts of their own. They ask the house where its doors and windows are."
+             todo="Find the lamp by the door. Look at the old house: age and moss are two numbers. Climb to the hut on stilts.">
         <building size={12x10}>
             <floor><living_room door="street"/></floor>
             <roof kind="steep"/>
@@ -314,25 +330,29 @@ component henge(radius: real = 6.0) -> Prop {
 
 // Look for: a new hut and the same hut worn and overgrown; and eight standing stones in a ring.
 component box_helpers() {
-    <exhibit title="Built by hand">
-        <hut side="left"/>
-        <hut side="left" wear={0.6} moss={0.6}/>
-        <henge side="right"/>
+    <exhibit title="Built by hand" file="buildings.rml"
+             shows="What the library has no word for is drawn block by block, by a loop. Wear and moss work on it all the same: it is twice the same hut."
+             todo="Compare the huts. Count the stones of the ring.">
+        <hut/>
+        <hut wear={0.6} moss={0.6}/>
+        <henge/>
     </exhibit>
 }
 
 // Look for: a tree of every wood the game has, in rows, the last two with stems and
 // wart blocks for logs and leaves; across the road two old ones, the second bare.
 component woods() {
-    <exhibit title="Woods">
-        <group layout="grid" side="left">
+    <exhibit title="Every wood there is" file="buildings.rml"
+             shows="One tree, asked for twelve times with another wood; two more are old, and the last has no leaves left."
+             todo="Walk through the rows.">
+        <group layout="grid">
             {% for w in [Wood.oak, Wood.birch, Wood.spruce, Wood.dark_oak, Wood.jungle, Wood.acacia,
                          Wood.cherry, Wood.mangrove, Wood.pale_oak, Wood.bamboo, Wood.crimson,
                          Wood.warped] %}
                 <tree species={w} shape={TreeShape.round | TreeShape.tall | TreeShape.round}/>
             {% endfor %}
         </group>
-        <tree side="right" shape="gnarled" leaves={0.5}/>
-        <tree side="right" shape="gnarled" leaves={0.0}/>
+        <tree shape="gnarled" leaves={0.5}/>
+        <tree shape="gnarled" leaves={0.0}/>
     </exhibit>
 }

@@ -125,9 +125,10 @@ one per line), or a single `<path>`; `--depth N|all` widens the default view.
 - `docs/DEPENDENCIES.md`: approved and pending dependencies, with risk notes
 - `docs/research/`: research notes (`minecraft-tech.md` came from MCFantasyLife; `rpg-runtime.md` covers cutscenes, dialogue, fog, block swaps, NPC talk)
 - `examples/lamplighter/`: the draft adventure the language is designed against
-- `examples/gallery/`: the coverage gallery, one small area per language or compiler feature (a tour, a
-  test and the idiomatic example of each). **A new feature adds its area in the same commit**, with
-  `// Smoke:` lines if it runs in the game.
+- `examples/gallery/`: the coverage gallery, one exhibit per language or compiler feature (a tour for
+  visitors, a test, and the idiomatic example of each). **A new feature adds its `<exhibit>` in the same commit**, to
+  its topic: title, point, what to do and file on its board, an effect the player sees on the spot, and `// Smoke:`
+  lines if it runs in the game (docs/COVERAGE.md, "A new exhibit").
 - `docs/COVERAGE.md`: what the maps and the tests reach of the compiler, and what neither does
 
 ## Agent roster (`.claude/agents/`)

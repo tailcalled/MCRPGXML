@@ -3,16 +3,156 @@
 
 import "std/places.rml";
 
-// One area of the gallery: a sign where the road comes in, saying what the area shows, then
-// the exhibits. It is as long as they need, or `length` blocks. `..rest` passes on the other
-// attributes of `<area>` (`underground`...).
-component exhibit(title: text, length: int = 0,
+// ===================== Exhibits =====================
+
+// One exhibit: its name over the path that comes in, a board beside it, then what it shows. Everything a visitor is told is a
+// param without a default, so no exhibit can do without it:
+//   title  its name, two to five words
+//   shows  the point, in a sentence or two, for somebody who has never seen the code
+//   todo   what to do here and what to look at
+//   file   the file of the gallery it is written in
+// (A column of the board holds about 150 letters: tests/gallery.rs measures them.)
+// On the map's road it is an area of the road; in a `<topic>` it is a side path of it. It is as long
+// as it needs, or `length` blocks; `..rest` passes on the other attributes of `<area>` (`underground`...).
+component exhibit(title: text, shows: text, todo: text, file: text, length: int = 0,
                   children: [Region | Building | Prop | Entity | Turn] = [], ..rest) {
-    <area length={length} {..rest}>
-        <signpost at="road_entry" side="right">{title}</signpost>
+    <area length={length} on:enter={name_it} {..rest}>
+        <name_gate side="center" title={title}/>
+        <placard side="right" title={title} shows={shows} todo={todo} file={file}/>
         {children}
     </area>
+
+    fn name_it() { player.actionbar(<text><gold>{title}</gold><gray>"  ({file})"</gray></text>); }
 }
+
+// The name of an exhibit over its path, to read from the road it leaves.
+component name_gate(title: text, width: int = road.width + 2) -> Prop {
+    fn build(box: Box) {
+        let far = width + 1;
+        for x in [0, far] {
+            for y in 0..4 { box.set(x, y, 0, palette.post); }
+            box.footing(x, -1, 0, palette.stone);
+        }
+        for x in -1..far + 2 { box.set(x, 4, 0, palette.frame, facing: "x"); }
+        box.sign(far / 2, 4, -1, <text><b>{title}</b></text>, wall: true);
+    }
+}
+
+// The board: a panel of signs under a little roof. A long text runs on over the signs above (`box.sign`).
+component placard(title: text, shows: text, todo: text, file: text) -> Prop {
+    fn build(box: Box) {
+        for x in [0, 4] {
+            for y in 0..4 { box.set(x, y, 1, palette.frame, facing: "y"); }
+        }
+        for x in 1..4 {
+            for y in 1..4 { box.set(x, y, 1, palette.floor); }
+            box.set(x, 0, 1, palette.post);
+        }
+        for x in -1..6 {
+            box.set(x, 4, 1, slab(palette.floor));
+            box.set(x, 4, 0, slab(palette.floor));
+        }
+        // Read from left to right: the front is the -z side, so from high x to low.
+        box.sign(3, 3, 0, <text><b>{title}</b></text>, wall: true);
+        box.sign(3, 1, 0, <text><i>{file}</i></text>, wall: true);
+        box.sign(2, 1, 0, shows, wall: true);
+        box.sign(1, 1, 0, <text><dark_blue>{todo}</dark_blue></text>, wall: true);
+        box.set(4, 3, 0, "lantern[hanging=true]");
+        box.set(0, 3, 0, "lantern[hanging=true]");
+    }
+}
+
+// ===================== Topics =====================
+
+// A part of the gallery: an archway over the road with its name, somebody who tells what is here, and
+// its exhibits on side paths off the road. Put an `id` on it, and the debug book (`--debug`) goes there.
+component topic(title: text, about: text, children: [Region | Building | Prop | Entity] = []) {
+    <area on:enter={welcome}>
+        <archway ref="arch" at="road_entry" title={title}/>
+        <villager ref="guide" name="Guide" ai={false} invulnerable side="left" on:talk={tell}/>
+        {children}
+    </area>
+
+    // Whoever falls from here on comes back here.
+    fn welcome() {
+        party.near(arch, 12).title(<text><gold>{title}</gold></text>, subtitle: "Ask the guide, or look down the side paths");
+        party.checkpoint(arch);
+    }
+
+    exclusive fn tell() { guide: about; }
+}
+
+// An arch over the road, as wide as the road is, with a name on its beam.
+component archway(title: text, width: int = road.width) -> Prop {
+    fn build(box: Box) {
+        let far = width + 3;
+        for x in [0, far] {
+            for z in 0..2 {
+                for y in 0..5 { box.set(x, y, z, palette.stone); }
+                box.footing(x, -1, z, palette.stone);
+                box.set(x, 5, z, slab(palette.stone));
+            }
+            box.set(x, 2, -1, wall_of(palette.stone));
+            box.set(x, 3, -1, "lantern");
+        }
+        for x in 1..far {
+            for z in 0..2 {
+                box.set(x, 5, z, palette.floor);
+                box.set(x, 6, z, slab(palette.floor));
+            }
+        }
+        for z in 0..2 {
+            box.set(1, 4, z, stairs(palette.floor, top: true), facing: "west");
+            box.set(far - 1, 4, z, stairs(palette.floor, top: true), facing: "east");
+        }
+        box.sign(far / 2, 5, -1, <text><b>{title}</b></text>, wall: true);
+    }
+}
+
+// ===================== Controls and things that tell =====================
+
+// A lever, a button or a lamp on a stone, with a label on the stone's face: `<labelled text="Drain the
+// pond"><lever on:use={drain}/></labelled>`. What is on it stays the writer's, `ref` and handlers too.
+component labelled(text: text, children: [Prop] = []) {
+    <group at="top">{children}</group>
+
+    fn build(box: Box) {
+        box.set(0, 0, 1, palette.stone);
+        box.sign(0, 0, 0, text, wall: true);
+        box.footing(0, -1, 1, palette.stone);
+        box.mark("top", 0, 1, 1);
+    }
+}
+
+// A lamp that is lit while something is so: `<labelled text="Somebody is in"><bulb lit={...}/></labelled>`.
+component bulb(lit: bool) -> Prop {
+    fn build(box: Box) { box.set(0, 0, 0, if lit { "copper_bulb[lit=true]" } else { "copper_bulb" }); }
+}
+
+// A column that shows a number, on a foot of its own: as many blocks as `height`, at most `most`. Its
+// build draws the first height, and its `when` block writes the box after that (a build can't be drawn
+// for every number).
+component column(height: int = 1, most: int = 10, of: Block = "gold_block") -> Prop {
+    state shown: int = height;
+
+    fn build(box: Box) {
+        box.set(0, 0, 0, wall_of(palette.stone));
+        for y in 0..height { box.set(0, y + 1, 0, of); }
+    }
+
+    when height changes {
+        while shown < height && shown < most {
+            shown += 1;
+            box.set(0, shown, 0, of);
+        }
+        while shown > height {
+            box.clear(0, shown, 0);
+            shown -= 1;
+        }
+    }
+}
+
+// ===================== Props =====================
 
 // A stone pillar with something on top, the gallery's plainest prop.
 component pillar(height: int = 2, top: Block = "lantern") -> Prop {

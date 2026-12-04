@@ -6,27 +6,21 @@ import "std/buildings.rml";
 import "std/roads.rml";
 import "lib.rml";
 
-// Look for: you start here, beside the first pillar, facing the road.
-component entrance() {
-    <exhibit title="The gallery. Follow the road.">
-        <pillar side="left"/>
-        <spawn side="left"/>
-    </exhibit>
-}
-
 // ===================== Groups with a layout =====================
 
 // Look for: nine hay bales in straight rows; nine pumpkins two blocks apart, each a little off
 // its row; and nine melons thrown about.
 component grid_and_scatter() {
-    <exhibit title="Grid and scatter">
-        <group layout="grid" side="left">
+    <exhibit title="Rows, not quite, and none" file="layout.rml"
+             shows="No thing here has coordinates. The source says how a group is laid out: in a grid, in a grid with some play, or scattered."
+             todo="Compare the hay, the pumpkins and the melons.">
+        <group layout="grid">
             {% for i in 0..9 %}<hay_block/>{% endfor %}
         </group>
-        <group layout="grid" spacing={3} jitter={1} side="right">
+        <group layout="grid" spacing={3} jitter={1}>
             {% for i in 0..9 %}<pumpkin/>{% endfor %}
         </group>
-        <group layout="scatter" side="left">
+        <group layout="scatter">
             {% for i in 0..9 %}<melon/>{% endfor %}
         </group>
     </exhibit>
@@ -41,20 +35,22 @@ component den(children: [Prop | Entity] = []) {
 // Look for: a lantern on a barrel on a gold block; a den where barrels stand along the edge, a
 // cauldron in a corner and a campfire in the middle; and a cart whose load stays on its bed.
 component stacks_and_rooms() {
-    <exhibit title="Stacks and rooms">
-        <group layout="stack" side="left">
+    <exhibit title="Everything in its place" file="layout.rml"
+             shows="Things go on top of each other, along a wall, in a corner or in the middle of whatever they are in. The den grew until all of it fitted."
+             todo="Look at the stack, the den with its barrels along the edge, and the cart that keeps its load on its bed.">
+        <group layout="stack">
             <gold_block/>
             <barrel/>
             <lantern/>
         </group>
-        <den side="right">
+        <den>
             <campfire at="center"/>
             {% for i in 0..5 %}<barrel at="wall"/>{% endfor %}
             <cauldron at="corner"/>
             <hay_block at="floor"/>
             <pig ai={false}/>
         </den>
-        <cart side="left">
+        <cart>
             <barrel at="corner"/>
             <melon/>
         </cart>
@@ -82,8 +78,10 @@ component cart(children: [Prop] = []) {
 // Look for: a fenced plot where saplings stand in a grid and hay bales lie between them (two
 // groups sharing one space), and a clearing in a thicket.
 component overlays() {
-    <exhibit title="Overlay">
-        <fenced layout="overlay" size={18x16} side="left">
+    <exhibit title="Sharing a plot" file="layout.rml"
+             shows="Two groups share one fenced plot, trees in rows and bales anywhere, and mind each other."
+             todo="Walk round the plot. Then look into the thicket: there is a chest in its clearing.">
+        <fenced layout="overlay" size={18x16}>
             <group layout="grid" jitter={1}>
                 {% for i in 0..4 %}<tree species="cherry"/>{% endfor %}
             </group>
@@ -92,15 +90,17 @@ component overlays() {
             </group>
             <composter/>
         </fenced>
-        <thicket side="right"><chest at="center"/></thicket>
-        <patch side="right" size={5} ground="mud"><brown_mushroom/></patch>
+        <thicket><chest at="center"/></thicket>
+        <patch size={5} ground="mud"><brown_mushroom/></patch>
     </exhibit>
 }
 
 // Look for: three barrels with as much road before, between and after them; then, in the next
 // area, a meadow of hay that takes two thirds of the road and a pond that takes one (`weight`).
 component spare_length() {
-    <exhibit title="Spare length" length={40}>
+    <exhibit title="Room to spare" file="layout.rml" length={40}
+             shows="This stretch of road was told to be longer than its things need. What is left over is shared out evenly between them."
+             todo="Pace it out: the same way from barrel to barrel.">
         <barrel side="left"/>
         <barrel side="left"/>
         <barrel side="left"/>
@@ -108,7 +108,9 @@ component spare_length() {
 }
 
 component weights() {
-    <exhibit title="Weights" length={50}>
+    <exhibit title="Two shares to one" file="layout.rml" length={50}
+             shows="Here the spare road is shared out by weight: the hay takes two thirds of it, the pond one."
+             todo="Walk past both and count your steps.">
         <group layout="scatter" side="left" weight={2}>
             {% for i in 0..6 %}<hay_block/>{% endfor %}
         </group>
@@ -132,7 +134,9 @@ component stall() -> Prop {
 // one facing west however the road runs; and a ring of stalls all facing the well between
 // them (a stall is wider than deep, so the ones at the sides are turned a quarter).
 component facings() {
-    <exhibit title="Facing">
+    <exhibit title="Which way it faces" file="layout.rml"
+             shows="Things turn to the road by themselves. They may also turn their back on it, look north whatever the road does, or look at a spot."
+             todo="Find the stall that snubs you, and the four that all face the well.">
         <stall side="left"/>
         <stall side="left" facing="away"/>
         <furnace side="right" facing="north"/>
@@ -171,7 +175,9 @@ component lookout(guard: Entity) {
 // direction, and once more where there is nothing left to do. (The stretches share the spare
 // part of the road's 90 blocks.)
 component diagonal_road() {
-    <exhibit title="A road off the grid" length={90}>
+    <exhibit title="A road at an angle" file="layout.rml" length={90}
+             shows="Roads may turn by any angle. What stands along them keeps to the blocks of the world, and the road finds its way back to them."
+             todo="Follow it. Look back from the middle.">
         <turn dir="left" angle={30}/>
         <lookout side="left" guard={<pillager ai={false}/>}/>
         <area side="right" length={12}>
@@ -192,7 +198,9 @@ component diagonal_road() {
 // Look for: two side paths off the road, one winding left to a well and one right past a
 // barrel on the path itself; a gate across the road where it leaves.
 component side_paths() {
-    <exhibit title="Side paths">
+    <exhibit title="Paths off the road" file="layout.rml"
+             shows="An area written inside another becomes a side path. That is how every topic of this gallery has its exhibits off the road."
+             todo="Take the path to the well and the one to the chest. Right-click the gates to go on.">
         <area side="left" length={18}>
             <lantern/>
             <oak_log/>
@@ -212,11 +220,15 @@ component side_paths() {
 // the usual three. (tests/maps/road_probe.rml takes such roads past hills, rivers, tunnels...)
 component road_widths() {
     <group>
-        <exhibit title="A wide road" road.width={7}>
+        <exhibit title="A wide road" file="layout.rml" road.width={7}
+                 shows="The width of a road is one word, and all that meets it follows: the gate at its end is as wide."
+                 todo="Walk on: the next one is one block wide.">
             <tree side="left"/>
             <gate at="road_exit"/>
         </exhibit>
-        <exhibit title="A narrow road" road.width={1}>
+        <exhibit title="A narrow road" file="layout.rml" road.width={1}
+                 shows="The road narrows on its way here, a block at a time. A side path may be wider than the road it leaves."
+                 todo="Look at the path to the well.">
             <area side="left" road.width={5}><barrel/><well/></area>
             <gate at="road_exit"/>
         </exhibit>
@@ -224,15 +236,17 @@ component road_widths() {
 }
 
 // Two areas of plain road for the next ones to dress: off the block grid and back, then over a hill.
-component stroll(title: text) {
+component stroll(title: text, shows: text, todo: text) {
     <group>
-        <exhibit title={title} length={60}>
+        <exhibit title={title} file="layout.rml" shows={shows} todo={todo} length={70}>
             <turn dir="left" angle={40}/>
             <area side="right" length={10}><chest/></area>
             <turn align="nearest"/>
         </exhibit>
         <hill rise={5}>
-            <exhibit title="{title}, over a hill" length={40}><barrel side="left"/></exhibit>
+            <exhibit title="{title}, uphill" file="layout.rml" length={40}
+                     shows="The same road goes over a hill: where it climbs, it has half steps of its own material."
+                     todo="Walk over it. Nothing to jump."><barrel side="left"/></exhibit>
         </hill>
     </group>
 }
@@ -241,7 +255,9 @@ component stroll(title: text) {
 // of its own) joins it; a slab of each where it climbs; stones among the gravel.
 component bordered_road() {
     <group road.border="bricks" palette.path="gravel" road.mix={["cobblestone", "andesite"]}>
-        <stroll title="A road with a border"/>
+        <stroll title="A road with an edge"
+                shows="An edge of bricks, and other stones strewn into the gravel: two words on the road, and every bend, slope and side path keeps to them."
+                todo="See how the edge opens where the path to the chest leaves."/>
     </group>
 }
 
@@ -272,7 +288,9 @@ component lit_road() {
                      <along every={16}><street_lamp/></along>
                      <along every={16} first={0} side="alternate"><bench/></along>
                  </road>} palette.path="stone_bricks">
-        <stroll title="A road with lamps and benches"/>
+        <stroll title="A road with lamps"
+                shows="`Every 16 blocks a pair of lamps, and a bench between them`, says the road. It puts them where there is room, round the bend and over the hill."
+                todo="Right-click a lamp: it goes out. Each has a state of its own."/>
     </group>
 }
 
@@ -280,7 +298,9 @@ component lit_road() {
 component trail() {
     <group road.width={1} road.winding={0.4} road.thing={<red_mushroom/>} road.every={7}
            road.side="alternate" palette.path="coarse_dirt">
-        <stroll title="A trail"/>
+        <stroll title="A trail"
+                shows="A footpath: one block wide, hardly winding, with a toadstool beside it now and then."
+                todo="Walk it."/>
     </group>
 }
 
@@ -291,17 +311,21 @@ component avenue() {
            road={<road width={7} winding={0.0} border="polished_deepslate">
                      <along every={12} offset={2} room={5}><tree species="cherry"/></along>
                  </road>}>
-        <stroll title="An avenue"/>
+        <stroll title="An avenue"
+                shows="Seven blocks wide, dead straight, with a row of cherries on both sides. The land is levelled for them too."
+                todo="Walk down the middle. Who will stop you?"/>
     </group>
 }
 
 // ===================== Villages =====================
 
 // Look for: a small walled village: cottages round a square, streets from their doors, and
-// among them the odd small thing (a well, a haystack, a fence). The second is packed so tight
-// that its entrance street has to squeeze out between the houses.
+// among them the odd small thing (a well, a haystack, a fence). The second has no square and is
+// packed tight.
 component villages() {
-    <exhibit title="Villages">
+    <exhibit title="Two villages" file="layout.rml"
+             shows="The source lists the houses, and a square. The compiler packs them round it, turns their doors to it, and lays the streets and the wall."
+             todo="Walk in by the gate. The second one has seven houses and no square: it is packed tight.">
         <village side="left" walls="palisade">
             <square size={9x9}><well at="center"/></square>
             <cottage/>
@@ -316,7 +340,7 @@ component villages() {
         </village>
         <village side="right" walls="wall">
             <lantern/>
-            {% for i in 0..5 %}<cottage size={8x7}/>{% endfor %}
+            {% for i in 0..7 %}<cottage size={8x7}/>{% endfor %}
             {% for i in 0..4 %}<barrel/>{% endfor %}
         </village>
     </exhibit>

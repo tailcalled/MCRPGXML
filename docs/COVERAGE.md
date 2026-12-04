@@ -35,6 +35,30 @@ A line counts as reached when any part of it ran, so the untaken half of a one-l
 Neither is a value that passes through shared code: most of the vanilla blocks and items, or a param
 that is only copied along. That is what the planned `rmlc coverage` is for.
 
+## A new exhibit
+
+The gallery is a tour as well as a test, so a feature gets an exhibit a visitor understands, in the same commit:
+
+```
+component events() {
+    <exhibit title="Who hears a bell" file="scripts.rml"
+             shows="A bell calls out that it was struck. The yard hears both bells, because the belfry passes the call on."
+             todo="Strike each bell from its side and see which lamps flash.">
+        <labelled text="A bell by itself"><gong on:rung={near_rung}/></labelled>
+        <labelled text="The yard heard one"><bulb lit={heard}/></labelled>
+    </exhibit>
+    ...
+}
+```
+
+- It goes into the file of its topic, and into that `<topic>` in `map.rml` (a side path), or after it if it needs a road of its own. The order
+  is by what impresses: technical things last.
+- `title`, `shows`, `todo` and `file` have no defaults; `tests/gallery.rs` checks that the texts fit the board, that the file is the right one and
+  that every lever and button stands on a `<labelled>`.
+- **Its effect shows where the player stands**: `<bulb lit={...}/>`, `<column height={n}/>`, blocks in an `{% if %}`, particles, sounds, a line saying what ran.
+  What a lever starts can be undone or done again.
+- Its `// Smoke:` lines check the effect as well as the state behind it.
+
 ## Totals
 
 | | Lines | Functions |
@@ -47,6 +71,10 @@ that is only copied along. That is what the planned `rmlc coverage` is for.
 | *maps before the gallery (14, `5fa99c0`)* | *38,405 (73.5 %)* | *3,799 (77.1 %)* |
 | reached by tests but not by maps | 6,599 (was 8,175) | |
 | reached by nothing | 5,236 (was 5,702) | |
+
+**The gallery rebuilt as a tour** (2026-12-04, same command, compiler of that day: 57,170 lines): before 43,798 lines (76.6 %) and
+4,431 functions (79.4 %), after 43,879 (76.8 %) and 4,451 (79.8 %). Lost with it, by chance of where things now stand: a village so tight
+that its entrance street has no clearance (`layout/cluster.rs`), and a barrier sealing a way off the road (`terrain/walk.rs`).
 
 (The gallery's rows include `tests/maps/gallery_south.rml`: areas that need a road that doesn't head
 east.)

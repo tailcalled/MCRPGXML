@@ -15,13 +15,15 @@ import "lib.rml" as museum;
 // break and braces; one is raw (its braces and backslash are just characters); one was worked
 // out from durations. And a pillar two blocks high.
 component literals() {
-    <exhibit title="Literals">
-        <signpost side="left">
+    <exhibit title="How values are written" file="syntax.rml"
+             shows="Texts with quotes, line breaks and sums in them; texts taken exactly as they stand; lengths of time, which can be added up."
+             todo="Read the three signs. The sum on the last was done when the map was made.">
+        <signpost>
             "She said: \"Mind the " /* joined with nothing in between */ "step\"\nand \{braces\}"
         </signpost>
-        <signpost side="left">{r"raw: {not a value} \n"}</signpost>
-        <signpost side="left">"Half a minute and 10 ticks: {0.5s * 60 + 2s10t - 2s}"</signpost>
-        <pillar side="right" height={tiers(1m30s + 2s10t - 10t)}/>
+        <signpost>{r"raw: {not a value} \n"}</signpost>
+        <signpost>"Half a minute and 10 ticks: {0.5s * 60 + 2s10t - 2s}"</signpost>
+        <pillar height={tiers(1m30s + 2s10t - 10t)}/>
     </exhibit>
 
     // A `let` may name its type, where the value alone wouldn't give the one you want.
@@ -37,14 +39,16 @@ component literals() {
 // Look for: four pillars, each taller than the last, the odd ones crowned with gold; one of
 // three pieces of furniture (or sets), drawn from the seed; and a sign counting to five.
 component templating() {
-    <exhibit title="Templating">
+    <exhibit title="Loops, choices, chance" file="syntax.rml"
+             shows="A loop made the four pillars and crowned the odd ones with gold. The three lights, and what stands between, were drawn by lot when the map was made."
+             todo="Build the map with another seed, and other things stand here.">
         {% for i in 1..=4 %}
             {% if i % 2 == 1 %}
-                <pillar side="left" height={i} top="gold_block"/>
+                <pillar height={i} top="gold_block"/>
             {% elif i == 2 %}
-                <pillar side="left" height={i} top="iron_block"/>
+                <pillar height={i} top="iron_block"/>
             {% else %}
-                <pillar side="left" height={i}/>
+                <pillar height={i}/>
             {% endif %}
         {% endfor %}
         {% pick %}
@@ -57,9 +61,9 @@ component templating() {
         {% endpick %}
         // A random height for each pillar, from one shuffle bag: no two alike until it is empty.
         {% for i in 0..3 %}
-            <pillar side="right" height={1~3} top={"lantern" | "soul_lantern" | "sea_lantern"}/>
+            <pillar height={1~3} top={"lantern" | "soul_lantern" | "sea_lantern"}/>
         {% endfor %}
-        <signpost side="right">
+        <signpost>
             <text>{% for i in 1..=5 %}"{i} "{% endfor %}{% pick %}<gold>"Go!"</gold>{% or %}<red>"Stop!"</red>{% endpick %}</text>
         </signpost>
     </exhibit>
@@ -82,10 +86,12 @@ component grave(name: text? = none, years: int? = none, on_top: Prop? = none) {
 
 // Look for: three graves. One has everything, one a name only, and nobody lies in the third.
 component optional_params() {
-    <exhibit title="Optional params">
-        <grave side="left" name="Ann" years={80} on_top={<gold_block/>}/>
-        <grave side="right" name="Ben"/>
-        <grave side="left"/>
+    <exhibit title="What may be left out" file="syntax.rml"
+             shows="One grave, asked for three times: with a name, years and gold; with a name only; with nothing at all."
+             todo="Read the stones.">
+        <grave name="Ann" years={80} on_top={<gold_block/>}/>
+        <grave name="Ben"/>
+        <grave/>
     </exhibit>
 }
 
@@ -128,8 +134,10 @@ component sorted_shelf(children: [Prop] = []) {
 // Look for: six things on plinths, gold under the pillar, stone under the blocks and hay under
 // the pig; on the other side a shelf of four boards, two of them crimson.
 component markup_values() {
-    <exhibit title="Markup as values">
-        <plinths side="left">
+    <exhibit title="Looking at what it was given" file="syntax.rml"
+             shows="The plinths were handed six things and looked at each: gold goes under a pillar, hay under an animal, stone under the rest."
+             todo="Check the plinths. Then the shelf: crimson boards for pillars, oak for the others.">
+        <plinths>
             <pillar height={1}/>
             {% for i in 0..2 %}
                 {% if i == 0 %}<barrel/>{% else %}<bookshelf/>{% endif %}
@@ -138,7 +146,7 @@ component markup_values() {
             <bell/>
             <pig ai={false}/>
         </plinths>
-        <sorted_shelf side="right">
+        <sorted_shelf>
             <pillar/>
             <barrel/>
             <pillar/>
@@ -166,9 +174,11 @@ component pennant(height: int) {
 
 // Look for: a short and a tall flagpole. `rmlc build` warns about the tall one.
 component library_checks() {
-    <exhibit title="A library's own checks">
-        <flagpole side="left"/>
-        <flagpole side="right" height={9}/>
+    <exhibit title="A library that complains" file="syntax.rml"
+             shows="The flagpole warns whoever asks for one of more than eight blocks: in the compiler's output, pointing at the line that asked."
+             todo="Nothing to see but a tall pole. Run `rmlc build` on this map to read the warning.">
+        <flagpole/>
+        <flagpole height={9}/>
     </exhibit>
 }
 
@@ -202,10 +212,12 @@ component colonnade(count: int = 3, ..rest) {
 // Look for: a chest that is locked (the attribute was written on `<vault>`), a guard called
 // Gus with a crossbow, and four equal pillars with gold tops.
 component forwarding() {
-    <exhibit title="Forwarding attributes">
-        <vault side="left" locked><barrel/></vault>
-        <guard side="left" name="Gus" mainhand={<crossbow/>}/>
-        <colonnade side="right" count={4} height={3} top="gold_block"/>
+    <exhibit title="Handing it on" file="syntax.rml"
+             shows="What a component doesn't know it can hand on to what is in it: this chest was locked by a word on the vault it is in."
+             todo="Try the chest. Look at Gus: his crossbow was written on `guard`. Count four equal pillars.">
+        <vault locked><barrel/></vault>
+        <guard name="Gus" mainhand={<crossbow/>}/>
+        <colonnade count={4} height={3} top="gold_block"/>
     </exhibit>
 }
 
@@ -215,11 +227,13 @@ component forwarding() {
 // the name `museum`; sand for a road, from a style imported the same way; and a lantern and a
 // chicken, written with their registries because the game has an item of each name too.
 component names() {
-    <exhibit title="Names" style={museum.sandstone_halls}>
-        <museum.display_case side="left" lining="velvet"><item:armor_stand/></museum.display_case>
-        <museum.display_case side="right" lining={museum.Lining.gilt}/>
-        <block:lantern side="left"/>
-        <entity:chicken side="right" ai={false}/>
+    <exhibit title="Where names come from" file="syntax.rml" style={museum.sandstone_halls}
+             shows="The cases and the sandy road come from a library that was given a name of its own here, `museum`."
+             todo="Look at the two cases, on red wool and on gold.">
+        <museum.display_case lining="velvet"><item:armor_stand/></museum.display_case>
+        <museum.display_case lining={museum.Lining.gilt}/>
+        <block:lantern/>
+        <entity:chicken ai={false}/>
     </exhibit>
 }
 
@@ -246,13 +260,15 @@ component shrine() {
 // haunted group have skulls, one on crying obsidian and one on the emerald its own attribute
 // asks for; the last wears two styles, but is hardly grim: crying obsidian and a flower pot.
 component styles() {
-    <exhibit title="Styles and properties">
-        <shrine side="left"/>
+    <exhibit title="One shrine, four moods" file="syntax.rml"
+             shows="A shrine reads how grim its surroundings are. It is the same shrine four times; only what was said round it differs."
+             todo="Find the plain one with its gold and flower pot, the two with skulls, and the odd one.">
+        <shrine/>
         <group style={haunted}>
-            <shrine side="left"/>
-            <shrine side="right" palette.idol="emerald_block"/>
+            <shrine/>
+            <shrine palette.idol="emerald_block"/>
         </group>
-        <shrine side="right" style={[haunted, sandstone_halls]} grimness={0.1}/>
+        <shrine style={[haunted, sandstone_halls]} grimness={0.1}/>
     </exhibit>
 }
 
