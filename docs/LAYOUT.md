@@ -505,6 +505,16 @@ they're warnings; `behind` (Mira behind her counter) is relative to a sibling, w
 `room` layout defines. The examples don't yet have a component that is both
 markup and `build`, the main case marks are for.
 
+### Placement attributes nothing reads
+
+(User, 2026-12-03; `src/layout/unread.rs`.) `side`, `at`, `facing` and `weight` may be written on any element, as the
+layout around it decides what they mean; a layout that has no use for one would ignore it silently.
+So layout notes each one it reads, and what was written and never read is a build error naming what reads
+that attribute ("nothing reads `side` on this `<signpost>`"). It goes by the place in the source: a component
+used in an area and in a room may set a `side` for the area. An `<area>`'s `length` counts too (a cluster has no road).
+`length` is not a placement but a param of `<area>`, so on anything that takes none it is a checker error.
+`along` is gone: nothing ever read it.
+
 ### Reactive footprints
 
 Layout measures every variant and reserves the largest (user decision):
@@ -675,13 +685,12 @@ Each with the narrowest reading implemented now.
 6. **`side` on a `contents` group.** `<group side="left">...</group>` adds nothing to the world,
    so its children join the parent's layout; does its `side` (or `at`) apply to each of them?
    **Decided (user, 2026-11-29; docs/proposals/structures.md):** yes, they are defaults for its
-   children (`at`, `side`, `facing`, `along`; a child's own attribute wins). **Implemented**
+   children (`at`, `side`, `facing`; a child's own attribute wins). **Implemented**
    (`Item::defaults`, read by `Measurer::placement`): `counter` writes
    `<group at="behind">{children}</group>`.
-7. **`length` on things that aren't areas** (`<tunnel length=...>`, `<causeway length=...>`,
-   `<wisp_trail length=...>`): implemented as the placeholder's extent along x, which matches
-   "the length of road it takes". Confirm that `length` is always "extent along the parent's
-   route".
+7. **`length` on things that aren't areas**: each component decides (`<tunnel length=...>`, `<causeway length=...>`,
+   `<wisp_trail length=...>` declare one); `length` itself is a param of `<area>`, an error on what takes none (user,
+   2026-12-03). On a placeholder it is the extent along x.
 8. **`box.clear`** removes a block the build placed. Once terrain exists, a build may want to
    carve (a tunnel mouth, a cellar): should `clear` place air over the terrain instead, or should
    carving be its own call?

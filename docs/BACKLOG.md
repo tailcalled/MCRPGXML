@@ -107,8 +107,6 @@ it came from. Remove items when they're done (the commit message says so).
   non-default value, `{% if %}` branches never taken; builds on provenance and the unread-params lint.
 
 ## Checker + script compiler
-- **`length` on a component that doesn't take it is silently ignored** (decided, user 2026-12-03): an error; a component
-  that wraps an area passes it on with `..rest`. Check the other placement attributes for the same.
 - **A binding on a component also hears a same-named event of what is written inside it** (a design question, found with
   `on:done` on `<quest>`, 2026-12-04): `<outer on:ping={f}><inner/></outer>` runs `f` for `inner`'s `ping` too if both emit one, though the
   checker checks `f` only against `outer`'s values (and refuses the binding if `outer` emits none). std's quests and steps have

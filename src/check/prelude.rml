@@ -90,10 +90,8 @@ enum Blocked { drop, override, error }
 // `slot`, `style`, `layout` and `on:*` are fixed attributes handled by the checker itself.
 native placement side: Side;
 native placement at: text;
-native placement along: text;
 native placement facing: text;
 native placement weight: int;
-native placement length: int;
 
 // ===================== Standard inherited properties =====================
 // Named in LANGUAGE.md §6 with an obvious type; declared here so their values are checked.
@@ -135,7 +133,9 @@ native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Region | Turn] = []) -> Map;
 // `underground`: the road runs through a tunnel inside a mountain, and what stands along it
 // gets carved space (docs/TERRAIN.md, "Underground").
-native component area(walls: Enclosure = Enclosure.open, underground: bool = false,
+// `length`: how many blocks of road it takes (without it, as many as what is in it needs).
+native component area(length: int? = none,
+                      walls: Enclosure = Enclosure.open, underground: bool = false,
                       children: [Region | Building | Prop | Entity | Turn] = []) -> Area;
 // The route turns here: everything after it heads the new way (docs/LAYOUT.md, "Turns").
 // `dir` and `angle` (degrees, any angle: the road runs diagonally, buildings beside it stay on

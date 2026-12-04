@@ -252,6 +252,9 @@ where this file and the design disagree, the design wins and this file lists the
   script must name can't be a script keyword. `style=` is accepted on every element (native,
   vanilla, component, `<group>`, placeholder); `style` is also a script keyword, so a param
   named `style` gets the parser's keyword error and the checker's fixed-attribute error.
+- **`length`** is a param of `<area>` (and of components that declare it or forward `..rest` to an area); anywhere else it is an error
+  saying how a component passes it on (user, 2026-12-03). The placements (`side`, `at`, `facing`, `weight`) fit any element here; one that no
+  layout reads is an error of the build (LAYOUT.md, "Placement attributes nothing reads").
 - **`layout=`** takes a prelude `Layout` (`route`, `cluster`, `building`, `floor`, `room`,
   `stack`, `contents`, `grid`, `scatter`, `overlay`; an unknown name is the ordinary enum error).
   A native element takes only the layouts its layout code implements (`native_layouts` in

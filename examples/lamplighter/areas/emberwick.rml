@@ -17,7 +17,7 @@ component emberwick() {
 
         <arrival>
             <spawn_point facing="road"/>
-            <signpost side="right">"Emberwick"</signpost>
+            <signpost>"Emberwick"</signpost>
         </arrival>
 
         // The village stands on a hill: a landform is a container, and what it holds stands on

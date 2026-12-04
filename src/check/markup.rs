@@ -1921,6 +1921,23 @@ impl<'a> Checker<'a> {
             self.check_attr_value(sc, a, &Ty::Unknown);
             return;
         }
+        // Only an area has a length of road; the layout would never see it here.
+        if name == "length" {
+            let tag = el.name.text();
+            let mut d = Diagnostic::error(
+                a.name.span,
+                format!(
+                    "`<{tag}>` takes no `length`: only an `<area>` does (how many blocks of road it takes)"
+                ),
+            );
+            d = if matches!(info.target, TagTarget::Component(_)) {
+                d.note(format!("a component that wraps an area passes it on: `component {tag}(..rest) {{ <area {{..rest}}>...</area> }}`, or takes a `length` of its own"))
+            } else {
+                d.note("write it on the `<area>` around it")
+            };
+            self.error(d);
+            return;
+        }
         // `share` was once written per item (user, 2026-11-30: it moved to the container).
         if name == "share" {
             self.error(

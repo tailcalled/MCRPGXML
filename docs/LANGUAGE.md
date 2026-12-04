@@ -401,9 +401,13 @@ An attribute on an element is one of three things:
   on any element sets it for the whole subtree, *including inside the components used there*
   (dynamic scope), until something closer sets it again. This is the mixin mechanism: the lamp
   doesn't know it's in a ruin, but it reads `wear` and loses its cap.
-- **A placement property** (`side`, `at`, `along`, `facing`, `weight`, `length`,
-  `layout`, `ref`, `id`, `slot`, `style`, `on:*`): read by the parent's layout or
-  by the compiler, and allowed on any element, including component uses.
+- **A placement property** (`side`, `at`, `facing`, `weight`): read by the layout around the
+  element, so it may be written on any element, including component uses. One that nothing reads
+  where the element stands is an error when the map is built (`side` in a room, `weight` on something in
+  a square). And the attributes the compiler reads: `layout`, `ref`, `id`, `slot`, `style`, `on:*`.
+
+`length` isn't one of these: it is a param of `<area>`, the length of road it takes. A component
+that wraps an area passes it on (`component moor(..rest) { <area {..rest}>...</area> }`), or it is an error there.
 
 Plus, on a use of a component that forwards (`..rest`, §5), a param of the element it forwards
 to.
@@ -1510,3 +1514,9 @@ which still does what it does. No redstone.
 2026-12-04, **what quests tell** (user; **applied**, std/quests.rml): `on:done` on a `<quest>` runs once, when the quest is
 completed. It ran for every step too, as a step emitted `done` itself and is written inside the quest. A step emits `completed`
 now, and the quest `progress` each time one of its steps is.
+
+2026-12-04, **no placement attribute is ignored silently** (user, for `length`; **applied**, §6, docs/LAYOUT.md "Placement
+attributes nothing reads"): `length` is a param of `<area>`, so a component that wraps an area passes it on with `..rest`,
+and it is an error on anything that takes none.
+- Decided here: the same for the others, at build time: a `side`, `at`, `facing` or `weight` that no layout reads where the
+  element stands is an error. `along` is dropped: nothing ever read it (the Lamplighter's one use is `at="wall"`).
