@@ -65,7 +65,10 @@ if [[ -z "$WORLD" ]]; then
     echo "== build $MAP (seed $SEED)"
     rm -rf "$BUILD_OUT"
     mkdir -p "$(dirname "$BUILD_OUT")"
-    (cd "$ROOT" && cargo run -q --offline -- build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
+    # A build folder of its own: cargo lets only one build at a time use a folder, and a play session
+    # mustn't wait for anyone else's (user, 2026-12-04).
+    (cd "$ROOT" && CARGO_TARGET_DIR="$ROOT/target/play" \
+        cargo run -q --offline -- build "$MAP" --out "$BUILD_OUT" --seed "$SEED" $DEBUG >/dev/null)
     WORLD="$BUILD_OUT"
 fi
 

@@ -125,8 +125,15 @@ junction, and drawing the junction itself, need to see all of it.
 2. `road_bed`, the core road and `simple_road`: surface and border, on every kind of road. **Done.**
 3. `along` with `place`, on the main road, side paths and access roads. **Done.**
 4. Decks; the Mirefen (before the road trees since 2026-12-04: independent of them, and long awaited).
-5. Road trees: branches as full areas, with the land following them.
-6. Lines for village streets.
+5. Village streets as proper roads (moved up 2026-12-04, after the user saw them in the game):
+   - the village layout must reserve the whole bed of a street, not only its paving (`cluster.rs` reads `design.paved`
+     alone, so a border runs right along house walls);
+   - the lanes to the doors follow a width too (always 2 today, though `road.width` allows only odd ones; "Step 1 as
+     built" says what they need);
+   - streets get lines, so that things can stand along them;
+   - and with that the main road and the others are drawn by one piece of code. Today they share only the design: the
+     map's road is drawn with the ground and the others on their own, which is how one could vanish without the other.
+6. Road trees: branches as full areas, with the land following them.
 
 Step 1 doesn't depend on `place` and can start first.
 
