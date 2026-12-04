@@ -140,6 +140,9 @@ Hundreds of displays are [BELIEVED] fine on an average machine, thousands not. B
 
 Horizontal carrying (ferry) has only B.
 
+**Corrected since** (`docs/research/rpg-runtime.md`, section 6): a shulker that *opens* pushes people up smoothly, people can
+be made to follow a rising or a sideways moving floor, and a sinking floor carries them by itself.
+
 **Drawbridge:**
 - *Closing on a player:* displays pass through them, then real blocks appear inside them. Options: wait for the space to be clear (one player can block it for ever), lift whoever is in the landing cells on top (simple, good if there is headroom), or hurt them (game design, not ours). Suggest lifting.
 - *Leaving under a player:* they fall the moment the blocks go. Options: refuse while someone stands on it, let them fall, or keep the floor solid until the last moment. The user must choose; "refuse" is griefable in multiplayer, but safest.

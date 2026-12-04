@@ -35,6 +35,7 @@ Summary of verdicts:
 | 3 | Per-area fog | Colour, particles and music are **doable with tricks** (vanilla biomes + `/fillbiome`). Fog *distance* is **not feasible** without registry content |
 | 4 | Bulk block swaps | **Doable**: per-chunk "diff" structure templates and `/place template`, applied lazily |
 | 5 | Talking to NPCs | **Easy**: an `interaction` entity + the `player_interacted_with_entity` advancement |
+| 6 | Platforms that carry players | Down: **easy**. Up and sideways: **doable with tricks**. How it feels: to be judged in a client |
 
 ---
 
@@ -381,6 +382,88 @@ Verdict: **doable** with diff templates. The compiler should report changed-bloc
   entities [CODE-MEMORY]).
 
 Verdict: **easy.**
+
+---
+
+## 6. Carrying players
+
+Researched 2026-12-04, for lifts and ferries that really move. In this section **[READ]** means read in the bytecode of the
+26.3 client jar (client and server share these classes), **[MEASURED]** means seen on a 26.3 server with a mannequin, which
+moves as a player does but is moved by the server, and **[BELIEVED]** is neither. A real player is moved by their own client,
+so nothing here is *seen* yet: that is what stations 6 to 8 of `experiments/client/` are for.
+
+**What can be stood on** [READ]. Only three kinds of entities are solid (`canBeCollidedWith`): shulkers, boats, and happy ghasts.
+
+| | Shulker | Happy ghast |
+|---|---|---|
+| Solid | while alive, always | an adult, for a player whose feet are over it; for everybody else only while it "keeps still" (`still_timeout` above 0; a big number lasts) |
+| Size at scale 1 | 1 block; its lid adds up to 1 more | 4 blocks |
+| `scale` | 0.0625 to **3** (more is cut off) | 0.0625 to **1**: 0.25 is a block, 0.75 is 3x3x3 |
+| Grid | jumps to the middle of a block, unless it **rides** something | none |
+| Mounting | never | only with a harness |
+
+- Both can be invisible (the effect), `Silent`, `Invulnerable` and `NoAI`. Both stay in peaceful difficulty. A boat can't be
+  invisible or scaled.
+- Riding on a display both go exactly where the display goes [MEASURED], and the client moves them as smoothly as the display
+  (`teleport_duration`) [BELIEVED]. A happy ghast sits 0.5 times its scale over its vehicle, a shulker 0.
+- Put them in a team with `collisionRule never`, or they shove players aside as mobs do when they overlap [READ].
+- **Trap** [READ, MEASURED]: the game looks for solid entities by the sections (16 blocks) of their own feet, and only up to 4 blocks
+  under the box it asks about, 2 to the sides. A floor more than 4 blocks over its mob's position is missed where a section begins in
+  between. This hits shulkers at scale 3 that are open.
+
+**A solid thing that moves does nothing to whoever stands on it** [READ: `Entity.move`, `VoxelShape.collideX`, `LivingEntity.travelInAir`].
+Collision only stops someone who moves *into* a face. So it makes no difference whether the floor is teleported, flies, or rides.
+- *Rising:* it passes through the player. As soon as the feet are inside, even by 0.0003 blocks [MEASURED], it isn't a floor any more.
+- *Sinking:* the player falls after it. A fall starts with 0.98 times the `gravity`, 0.078 blocks per tick. A floor that sinks slower
+  keeps its passengers on the ground all the time: they walk, jump and sneak as usual. 12 blocks take at least 7.7 s; with
+  the `gravity` attribute raised to 0.12, 5.1 s.
+- *Sideways:* it slides away under the player, who keeps their place in the world. There is no exception for happy ghasts.
+
+**How a happy ghast can be moved** [READ]:
+- *Teleporting it every tick* works, with a player on it too.
+- *`Motion`* is ignored with `NoAI`. Without `NoAI`, its move control sets the speed to 0 in every tick of "keeping still", which a player
+  on (or up to 1 block beside) its back starts and which lasts 10 ticks more.
+- *By itself* it doesn't move either while someone is on it, for the same reason. Even a rider can't steer it then.
+So in vanilla nobody ever stands on a moving happy ghast.
+
+**What does move players, worked out by their own client** (so without corrections, and drawn smoothly [BELIEVED]):
+
+| | What happens [READ] | Use |
+|---|---|---|
+| A shulker **opens** | `Shulker.onPeekAmountChange` moves everyone its lid meets by as much as the lid moves, on the client too. The lid goes by a sine curve in 20 ticks, 3 blocks at scale 3. `Peek` set by command makes no noise | one stroke is an ideal lift of up to 3 blocks. 12 blocks take five shulkers, with a short stop between strokes [MEASURED] |
+| **Levitation** n | speed becomes `(0.8 v + 0.01 n) * 0.98`: even after about 10 ticks, 0.0454 n blocks per tick. 12 blocks: 7 s at level 2, 4.8 s at level 3 | the floor can follow the same curve exactly [MEASURED]. No other speeds, no gentle stop |
+| Negative **`gravity`** | the player falls upwards. Under a solid ceiling that rises slower than that, they rise with the ceiling, as one sinks with a floor | any speed, and gentle starts and stops [MEASURED]. Who sneaks rises a bit and can't stand up again before the end [READ] |
+| An **explosion** near them | its push is *added* to the player's speed by the client (`ClientboundExplodePacket`, `handleExplosion`). `Motion` can't be set on players, and the enchantment effect `apply_impulse` replaces their speed by what the server thinks it is | a push per tick keeps someone going evenly, and their own steps come on top. Below |
+| **Pistons** | the client moves everyone by 0.5 blocks in each of 2 ticks, up or sideways (sideways on top only with honey) | jerky: a block at a time |
+| A **seat** | the client puts a rider where the vehicle is, between ticks as well | the smoothest, but they sit, and sneaking gets them off |
+
+- On the way up one is never "on the ground", whatever lifts one: so there is no jumping, and the own steps work as in the air,
+  with the same top speed but a fifth of the grip [READ]. `friction_modifier` and `air_drag_modifier` (new attributes) don't change the grip
+  in the air. This is inherent: the game only says "on the ground" when a fall is stopped.
+- Teleporting players by a little each tick keeps them on the ground, but the client moves the previous position along, so each step is a jump of the view, 20 a second.
+- Bubble columns need water. Geysers (`potent_sulfur`, new) need water too, show a plume and shoot people up at 6 blocks per second or more.
+  Wind charges have their own particles. Slow falling only limits falls, and a sinking floor doesn't need it.
+- **The server's checks** [READ]: "moved wrongly" compares a step with what the server's own collisions allow, and passes when the floor is a
+  little elsewhere on the server. The check against flying throws out whoever doesn't fall for 80 ticks with nothing but air round them, unless
+  the server allows flight, they have levitation or a `gravity` of 0 or less. `light[level=0]` in the shaft isn't air, and prevents it. In creative mode neither check is made.
+
+**Pushing players along.** An enchantment with the effect component `minecraft:tick` and the effect `explode`: no damage, `block_interaction: none`, the
+particle `block` of air (the client draws none), the sound `intentionally_empty`, `offset` a little beside the eyes. The push is
+`(1 - distance / (2 radius)) * knockback_multiplier`, away from the middle, where the distance is measured from the feet but the direction to the eyes.
+- To go v per tick, the push must be `v * (1 - 0.546)` on the ground and `v * (1 - 0.91)` in the air (two effects, told apart by `is_on_ground`).
+  On 16 blocks, the mannequin ended 0.004 blocks off its place [MEASURED].
+- The server learns a tick or two late that someone jumps, so a jump should carry them about half a block too far ahead [BELIEVED].
+- A small radius that just reaches the own feet leaves others alone, unless they stand right behind.
+- The item can be in the slot `armor.body`, the one for animal armour: players have it, but it isn't shown. It must be `equippable` there [MEASURED on a mannequin; READ for players].
+- **Cost:** an enchantment is registry content, so singleplayer shows the "Experimental Settings" warning (`minecraft-tech.md` section 2). Servers don't.
+
+**Pistons from functions.** A step: the planks are at y; `fill` pistons at y-1 and redstone blocks at y-2; 2 ticks later the planks are at y+1.
+Then the same one higher, over the old pistons, and clean up [MEASURED]; nothing stays in the world. Functions can't make the moving state
+themselves: a `moving_piston` placed by command gets no block entity on the client, so the client neither draws nor feels it [READ: `MovingPistonBlock.newBlockEntity`
+gives null, `handleBlockEntityData` skips missing ones].
+
+**Handing over to real blocks.** Because feet must never be inside anything solid, a mob that takes over from blocks must start level or a little lower, and
+blocks that take over from a mob must come level or a little lower than its top.
 
 ---
 
