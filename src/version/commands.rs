@@ -1533,6 +1533,15 @@ pub fn advancement_on_consume(data: &str, function: &str) -> String {
     )
 }
 
+/// A line spoken by the player running it, as a dialogue line shows its speaker: their name
+/// (gold), `: `, then `text` [a `selector` component resolves to the entity's name when the
+/// line is sent; JAR `SelectorContents`].
+pub fn said_by_self(text: &str) -> String {
+    format!(
+        "[\"\",{{\"selector\":\"@s\",\"color\":\"gold\"}},{}]",
+        snbt_quote(&format!(": {text}"))
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

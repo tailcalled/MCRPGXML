@@ -25,7 +25,8 @@
 //! loaded keeps its marker's old variant, and the unit stays pending for the retry.
 
 use super::Compiler;
-use super::ir::{Emitter, Num};
+use super::flow::Num;
+use super::flow::value::ValFn;
 use super::names::{self, Names};
 use super::retry::{self, Part};
 use crate::datapack::{Function, ResourceId};
@@ -223,13 +224,13 @@ impl<'a> Compiler<'a> {
         reads: &[Read],
         values: &[Vec<Value>],
         span: crate::syntax::source::Span,
-    ) -> Result<Vec<(super::ir::Ir, i32)>, super::Unsup> {
+    ) -> Result<Vec<(ValFn, i32)>, super::Unsup> {
         let mut out = Vec::new();
         let mut weight = 1usize;
         for (r, vs) in reads.iter().zip(values) {
             let read = read_value(r).ok_or_else(|| super::Unsup::new(span, r.to_string()))?;
             if matches!(vs.first(), Some(Value::Bool(_))) {
-                out.push((self.value_ir(&read, Num::Bool, span)?, weight as i32));
+                out.push((self.value_fn(&read, Num::Bool, span)?, weight as i32));
             } else {
                 for (k, v) in vs.iter().enumerate().skip(1) {
                     let cond = Value::Runtime(std::rc::Rc::new(Residual::Binary(
@@ -237,7 +238,7 @@ impl<'a> Compiler<'a> {
                         Box::new(read.residual()),
                         Box::new(Residual::Const(v.clone())),
                     )));
-                    out.push((self.value_ir(&cond, Num::Bool, span)?, (k * weight) as i32));
+                    out.push((self.value_fn(&cond, Num::Bool, span)?, (k * weight) as i32));
                 }
             }
             weight *= vs.len().max(1);
@@ -260,7 +261,7 @@ impl<'a> Compiler<'a> {
             let mut failed = None;
             for case in &sw.cases {
                 match &case.kind {
-                    Kind::Case { cond: Some(v) } => match self.value_ir(v, Num::Bool, case.span) {
+                    Kind::Case { cond: Some(v) } => match self.value_fn(v, Num::Bool, case.span) {
                         Ok(ir) => conds.push(Some(ir)),
                         Err(u) => {
                             failed = Some(u);
@@ -276,7 +277,7 @@ impl<'a> Compiler<'a> {
                 continue;
             }
             let update = self.switch_update(i);
-            let irs: Vec<&super::ir::Ir> = conds.iter().flatten().collect();
+            let irs: Vec<&ValFn> = conds.iter().flatten().collect();
             if !self.watch(&update, &irs, span) {
                 self.switch_conds.push(None);
                 continue;
@@ -296,7 +297,7 @@ impl<'a> Compiler<'a> {
                 }
             };
             let update = self.build_update(j);
-            let irs: Vec<&super::ir::Ir> = conds.iter().map(|(c, _)| c).collect();
+            let irs: Vec<&ValFn> = conds.iter().map(|(c, _)| c).collect();
             if !self.watch(&update, &irs, span) {
                 self.build_conds.push(None);
                 continue;
@@ -320,7 +321,7 @@ impl<'a> Compiler<'a> {
                 }
             };
             let update = self.nested_build_update(b);
-            let irs: Vec<&super::ir::Ir> = conds.iter().map(|(c, _)| c).collect();
+            let irs: Vec<&ValFn> = conds.iter().map(|(c, _)| c).collect();
             if !self.watch(&update, &irs, span) {
                 self.nested_build_conds.push(None);
                 continue;
@@ -392,16 +393,16 @@ impl<'a> Compiler<'a> {
                 "Reactive `{{% if %}}` ({loc}): which case shows; its blocks change chunk by chunk, its entities once their chunks are loaded."
             ));
             f.cmd(cmd::score_set(&want.name, &want.obj, none));
-            let mut em = Emitter::new(&names).calling(&sp, conds.iter().flatten());
+            let mut base = 0;
             for (k, c) in conds.iter().enumerate().rev() {
                 let set = cmd::score_set(&want.name, &want.obj, k as i32);
-                match c.as_ref().map(|c| (c.as_const(), c)) {
+                match c.as_ref().map(|c| (c.konst(), c)) {
                     None | Some((Some(1..), _)) => {
                         f.cmd(set);
                     }
                     Some((Some(_), _)) => {}
                     Some((None, c)) => {
-                        let cond = em.cond(&mut f, c);
+                        let cond = self.value_cond(&sp, &mut f, c, &mut base);
                         f.cmd(cmd::when(&cond, &set));
                     }
                 }
@@ -538,16 +539,16 @@ impl<'a> Compiler<'a> {
                 "Reactive build ({loc}): which variant shows (the sum of what each read adds); its blocks change chunk by chunk."
             ));
             f.cmd(cmd::score_set(&s.want.name, &s.want.obj, 0));
-            let mut em = Emitter::new(&names).calling(&bp, conds.iter().map(|(c, _)| c));
+            let mut base = 0;
             for (c, n) in &conds {
                 let add = cmd::score_add(&s.want.name, &s.want.obj, *n);
-                match c.as_const() {
+                match c.konst() {
                     Some(1..) => {
                         f.cmd(add);
                     }
                     Some(_) => {}
                     None => {
-                        let cond = em.cond(&mut f, c);
+                        let cond = self.value_cond(&bp, &mut f, c, &mut base);
                         f.cmd(cmd::when(&cond, &add));
                     }
                 }
@@ -592,16 +593,16 @@ impl<'a> Compiler<'a> {
                 "Reactive build in a reactive `{{% if %}}` ({loc}): which variant (the sum of what each read adds); the outer `{{% if %}}`'s blocks show it."
             ));
             f.cmd(cmd::score_set(&want.name, &want.obj, 0));
-            let mut em = Emitter::new(&names).calling(&bp, conds.iter().map(|(c, _)| c));
+            let mut base = 0;
             for (c, n) in &conds {
                 let add = cmd::score_add(&want.name, &want.obj, *n);
-                match c.as_const() {
+                match c.konst() {
                     Some(1..) => {
                         f.cmd(add);
                     }
                     Some(_) => {}
                     None => {
-                        let cond = em.cond(&mut f, c);
+                        let cond = self.value_cond(&bp, &mut f, c, &mut base);
                         f.cmd(cmd::when(&cond, &add));
                     }
                 }

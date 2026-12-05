@@ -112,8 +112,8 @@ component conversation() {
     state sold: int = 0;
     state ended: int = 0;
 
-    // The lines play once, whoever else clicks; then the options stand until they are taken, or
-    // somebody asks again (`fork`: the conversation doesn't wait for them).
+    // `exclusive`: one conversation at a time. Whoever talks to them while it waits for an answer is
+    // shown the open question too, and may answer it; the answer is said aloud, for all to hear.
     exclusive fn talk() {
         if asked == 0 {
             ada: "Every lamp in the fen went out on one night. I have it on my map.";
@@ -123,10 +123,6 @@ component conversation() {
             bo: "And she has counted every one.";
         }
         asked += 1;
-        fork offer();
-    }
-
-    restarting fn offer() {
         choose {
             "What did you see from the boat?" => bo: "Less and less.",
             <text>"Ask "<gold>"nicely"</gold></text> if asked > 1 => {
@@ -242,32 +238,24 @@ component quests() {
             }
         } else if #errand.running {
             nan: "How is it going?";
-            fork ask();
+            choose {
+                "I am at it." => nan: "Good.",
+                "I have no oil left." if #errand.light.active => player?.give(lamp_oil, 2),
+                "I give up." => {
+                    give_up();
+                    nan: "Never mind. Ask me again if you change it.";
+                },
+            }
         } else {
             nan: "My two lamps are out, and I can't reach them any more. I have the oil. Would you?";
-            fork offer();
-        }
-    }
-
-    restarting fn offer() {
-        choose {
-            "I'll light them." => {
-                agree();
-                player?.give(lamp_oil, 2);
-                nan: "One bottle each. And there are glowcaps about, once there is light to see them by.";
-            },
-            "Not now." => nan: "The dark will still be here.",
-        }
-    }
-
-    restarting fn ask() {
-        choose {
-            "I am at it." => nan: "Good.",
-            "I have no oil left." if #errand.light.active => player?.give(lamp_oil, 2),
-            "I give up." => {
-                give_up();
-                nan: "Never mind. Ask me again if you change it.";
-            },
+            choose {
+                "I'll light them." => {
+                    agree();
+                    player?.give(lamp_oil, 2);
+                    nan: "One bottle each. And there are glowcaps about, once there is light to see them by.";
+                },
+                "Not now." => nan: "The dark will still be here.",
+            }
         }
     }
 

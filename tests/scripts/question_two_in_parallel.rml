@@ -25,7 +25,6 @@
 // says: bo: alex: Left
 // says: alex: left or right
 // says: alex: both
-// todo: the current compiler shows a question to one player only, and a second one takes the first one's place
 component question_two_in_parallel() {
     <record/>
     pub state a: int = 0;

@@ -18,15 +18,15 @@
 //! - `<fn>.resume`: copies the saved variables in, runs the piece at `pc` as the player who
 //!   started the call (`<fn>.go`; as the frame itself if they left), then `<fn>.after` saves
 //!   them back and sets `wake`, or starts the callee or the `parallel` branches, or ends the
-//!   frame. Then it runs any frames that became due meanwhile (`sys/frame/drain`).
+//!   frame.
 //! - **Starting a call** (`<fn>.new`, after its arguments are put in `#<fn>.<param>.arg`):
-//!   applies the policy, then summons the frame, due at once (tag `<ns>.new`, `wake` 0).
-//!   A start from inside a call doesn't run it there and then: the new call would reuse the
-//!   function's scores while the running call still needs its own (a `fork` of itself, an
-//!   event it handles too). It runs once the current piece has yielded: every `.resume` ends
-//!   by running the frames that are due (`sys/frame/drain`), in the same tick. A start from
-//!   outside any call (a click, `on start`, `/function`) runs it at once (the public
-//!   `<fn>` function drains right away).
+//!   applies the policy, then summons the frame and runs its first piece there and then (docs/
+//!   proposals/script-ir.md, "Rulings": starts run in place). The code that started it saved
+//!   what it still needs ([`super::flow::print`]): the piece runs with the function's scores.
+//! - **Ready frames** (callers whose callee ended, the next in a `queued` line, `parallel`
+//!   branches; tag `<ns>.new`) run after the outermost piece, oldest first
+//!   (`sys/frame/drain`): the dispatcher drains after each frame, so do the functions run from
+//!   outside any call (a click, `on start`, the public `<fn>`).
 //! - **The dispatcher** (`sys/frames`, every tick while `#sys.frames` > 0) resumes every frame
 //!   whose `wake` has come, once: one selector over the frames.
 //! - **Ending**: the frame is removed, and its caller (if any) counts one frame less to wait
@@ -36,7 +36,10 @@
 //!   `queued` parks the new frame (tag `<ns>.q`, no `wake`) and the oldest parked one is
 //!   made due when the running call ends; `restarting` cancels the running call, and every
 //!   frame it waits for, before the new one starts (a caller waiting for the cancelled call
-//!   goes on as if it had ended).
+//!   goes on as if it had ended). A cancelled call whose piece is running stops there and then:
+//!   its chain (`<ns>.chain` on the frame) is cut ([`super::flow::policy`]). A frame of an
+//!   `exclusive` or `queued` function, and every frame it waits for, is tagged `<ns>.lock`: a
+//!   question asked there is shown again to whoever calls the locking function meanwhile.
 
 use std::collections::BTreeMap;
 
@@ -77,7 +80,7 @@ pub struct UnitFrame {
     /// Whether it sleeps (`wait`, dialogue, `wait until`) and polls (`wait until`).
     pub sleeps: bool,
     pub polls: bool,
-    /// Whether it has a `choose` (its pieces need the frame's id, `#sys.fid`).
+    /// Whether it has a `choose` (its pieces need the frame's id, `#<fn>.#fid`).
     pub chooses: bool,
 }
 
@@ -177,12 +180,29 @@ impl Rt<'_> {
         }
     }
 
-    /// Runs the frames that became due during this function, if any.
+    /// As a new frame: tagged `<ns>.lock` if the frame waiting for it (`#sys.caller`) is.
+    fn inherit_lock(&self) -> Vec<String> {
+        let lk = self.sys("lk");
+        vec![
+            cmd::score_set(&lk, self.var(), 0),
+            self.as_frames(
+                &[&self.tag("lock")],
+                &format!(
+                    "{} run {}",
+                    cmd::compare("@s", &self.obj("fid"), "=", &self.sys("caller"), self.var()),
+                    cmd::score_set(&lk, self.var(), 1)
+                ),
+            ),
+            cmd::when(
+                &cmd::matches(&lk, self.var(), "1"),
+                &cmd::tag_add("@s", &self.tag("lock")),
+            ),
+        ]
+    }
+
+    /// Runs the frames that became ready (oldest first).
     fn drain(&self) -> String {
-        cmd::when(
-            &cmd::matches(&self.sys("new"), self.var(), "1.."),
-            &self.call("sys/frame/drain"),
-        )
+        self.call("sys/frame/drain")
     }
 }
 
@@ -231,7 +251,7 @@ impl<'a> Compiler<'a> {
         for (scope, n) in &queued {
             self.frame_dequeue(&rt, scope, *n);
         }
-        // Functions run from outside any frame run the calls they started before they end.
+        // Functions run from outside any frame run the calls that became ready before they end.
         for id in std::mem::take(&mut self.top_level) {
             if let Some(f) = self.out.get_mut(&id) {
                 let mut lines = f.lines().to_vec();
@@ -252,18 +272,21 @@ impl<'a> Compiler<'a> {
 
     /// Objectives, the frames' chunk, and the dispatcher in the tick function.
     fn frame_setup(&mut self, rt: &Rt<'_>, nregs: usize) {
-        self.load.comment(
+        // Before anything else on load: a `when` that holds from the start runs its block then.
+        let load = &mut self.load_first;
+        load.comment(
             "Frames (docs/SCRIPT.md, \"Frames\"): calls of functions that wait, one marker each.",
         );
-        for field in ["fid", "pid", "caller", "pc", "wake", "unit", "join"] {
-            self.load.cmd(cmd::objective_add(&rt.obj(field)));
+        for field in [
+            "fid", "pid", "caller", "pc", "wake", "unit", "join", "chain",
+        ] {
+            load.cmd(cmd::objective_add(&rt.obj(field)));
         }
         for i in 1..=nregs {
-            self.load.cmd(cmd::objective_add(&rt.names.reg_obj(i)));
+            load.cmd(cmd::objective_add(&rt.names.reg_obj(i)));
         }
-        self.load
-            .comment("The frames live at the spawn block: keep its chunk loaded.");
-        self.load.cmd(cmd::forceload(
+        load.comment("The frames live at the spawn block: keep its chunk loaded.");
+        load.cmd(cmd::forceload(
             rt.at[0].floor() as i32,
             rt.at[2].floor() as i32,
         ));
@@ -324,18 +347,38 @@ impl<'a> Compiler<'a> {
                     rt.sys("now"),
                     rt.var()
                 ),
-                cmd::return_run(&rt.call("sys/frame/run")),
+                rt.call("sys/frame/run"),
+                cmd::return_run(&rt.call("sys/frame/drain")),
             ],
-            "As a frame the dispatcher picked: still due? (an earlier one may have changed it)",
+            "As a frame the dispatcher picked: still due? (an earlier one may have changed it) Then the frames that became ready.",
         );
         add(
             "sys/frame/drain",
             &[
-                cmd::score_set(&rt.sys("new"), rt.var(), 0),
-                rt.as_frames(&[&new], &format!("run {}", rt.call("sys/frame/fresh"))),
-                ret1.clone(),
+                format!(
+                    "execute {} unless entity {} run {ret0}",
+                    cmd::IN_OVERWORLD,
+                    rt.frames(&[&new])
+                ),
+                cmd::score_set(&rt.sys("min"), rt.var(), i32::MAX),
+                rt.as_frames(
+                    &[&new],
+                    &format!(
+                        "run {}",
+                        cmd::score_op(&rt.sys("min"), rt.var(), "<", "@s", &rt.obj("fid"))
+                    ),
+                ),
+                rt.as_frames(
+                    &[&new],
+                    &format!(
+                        "{} run {}",
+                        cmd::compare("@s", &rt.obj("fid"), "=", &rt.sys("min"), rt.var()),
+                        rt.call("sys/frame/fresh")
+                    ),
+                ),
+                cmd::return_run(&rt.call("sys/frame/drain")),
             ],
-            "Runs every frame that became due at once (new calls, callers whose callees ended).",
+            "Runs the frames that became ready (callers whose callees ended, the next in a line, branches), oldest first.",
         );
         add(
             "sys/frame/fresh",
@@ -364,6 +407,23 @@ impl<'a> Compiler<'a> {
             "As a frame: resume its call (by the function it belongs to).",
         );
         self.emit_fn(rt.names.id("sys/frame/run"), run);
+        if self.chooses > 0 {
+            let cases: Vec<(i32, String)> = units
+                .iter()
+                .filter(|(_, u)| u.frame.chooses)
+                .map(|(k, u)| (index[k], rt.call(&format!("{}.again", u.path))))
+                .collect();
+            let again = self.dispatch(
+                "sys/frame/again",
+                "@s",
+                &rt.obj("unit"),
+                &cases,
+                &[],
+                std::slice::from_ref(&ret0),
+                "As a frame waiting for an answer: its question again (by the function it belongs to).",
+            );
+            self.emit_fn(rt.names.id("sys/frame/again"), again);
+        }
         add(
             HERE,
             &[
@@ -425,16 +485,33 @@ impl<'a> Compiler<'a> {
             ],
             "As a frame whose `wait until` doesn't hold yet: check again next tick.",
         );
-        add(
-            "sys/frame/free",
-            &[
-                cmd::reset_all("@s"),
-                cmd::kill_self(),
-                cmd::score_add(&rt.sys("frames"), rt.var(), -1),
-                ret1.clone(),
-            ],
-            "As a frame: remove it.",
-        );
+        let mut free = Vec::new();
+        if self.chooses > 0 {
+            // Its open question, if any: nobody may answer it any more.
+            free.push(cmd::score_op(
+                &rt.sys("qf"),
+                rt.var(),
+                "=",
+                "@s",
+                &rt.obj("fid"),
+            ));
+            free.push(format!(
+                "execute {} as {} if score @s {} = {} {} run {}",
+                cmd::IN_OVERWORLD,
+                rt.frames(&[&rt.tag("asked")]),
+                rt.obj("fid"),
+                rt.sys("qf"),
+                rt.var(),
+                rt.call("sys/q/drop")
+            ));
+        }
+        free.extend([
+            cmd::reset_all("@s"),
+            cmd::kill_self(),
+            cmd::score_add(&rt.sys("frames"), rt.var(), -1),
+            ret1.clone(),
+        ]);
+        add("sys/frame/free", &free, "As a frame: remove it.");
         add(
             "sys/frame/done",
             &[
@@ -502,6 +579,16 @@ impl<'a> Compiler<'a> {
                 "As the running call of a `restarting` function a new call replaces: cancel it; its caller goes on.",
             );
             let mut lines = vec![cmd::when(&rt.dead(), &ret0), rt.take("cancel", "fid")];
+            if self.link.cuts {
+                // Its piece is running: it stops there and then (its chain is cut).
+                lines.push(format!(
+                    "execute if score @s {} matches 1.. unless score {} {} matches ..-1 run {}",
+                    rt.obj("chain"),
+                    rt.sys("cut"),
+                    rt.var(),
+                    rt.call("sys/frame/cut")
+                ));
+            }
             for (scope, n) in queued {
                 lines.push(format!(
                     "execute if entity @s[tag={},tag=!{}] run {}",
@@ -530,6 +617,15 @@ impl<'a> Compiler<'a> {
                 "sys/frame/cancel",
                 &lines,
                 "As a frame being cancelled: remove it and every frame it waits for.",
+            );
+            add(
+                "sys/frame/cut",
+                &[
+                    cmd::score_set(&rt.sys("cut"), rt.var(), -1),
+                    cmd::score_op(&rt.sys("cutchain"), rt.var(), "=", "@s", &rt.obj("chain")),
+                    ret1.clone(),
+                ],
+                "As a cancelled frame whose piece is running: every function of its chain returns at once.",
             );
         }
         if has(Policy::Queued) {
@@ -570,7 +666,7 @@ impl<'a> Compiler<'a> {
         // The public function: start a call from here, and run it at once.
         let mut f = Function::new();
         f.comment(&format!(
-            "{} of <{}>: starts a call (on a frame of its own) and runs it at once.",
+            "{} of <{}>: starts a call (on a frame of its own), runs it up to its first wait, then the calls that became ready.",
             u.what, key.inst
         ));
         f.comment("For starts from outside any call: an event, `on start`, or /function by hand.");
@@ -586,6 +682,18 @@ impl<'a> Compiler<'a> {
             "{}: a new call (its arguments are in the `.arg` scores; #sys.spid, #sys.caller set).",
             u.what
         ));
+        let locks = matches!(u.policy, Some(Policy::Exclusive | Policy::Queued));
+        if locks && self.chooses > 0 {
+            f.comment("A question the running call waits for is shown to the caller too.");
+            f.cmd(format!(
+                "execute if score {} {} matches 1.. {} as {} run {}",
+                rt.sys("spid"),
+                rt.var(),
+                cmd::IN_OVERWORLD,
+                rt.frames(&[&scope_tag]),
+                rt.call("sys/q/again")
+            ));
+        }
         match u.policy {
             Some(Policy::Exclusive) => {
                 f.comment("`exclusive`: ignored while a call runs.");
@@ -622,23 +730,41 @@ impl<'a> Compiler<'a> {
         if u.policy.is_some() {
             f.cmd(cmd::tag_add("@s", &scope_tag));
         }
+        let lock = rt.tag("lock");
+        if self.chooses > 0 {
+            if locks {
+                f.cmd(cmd::tag_add("@s", &lock));
+            } else {
+                // A call a locking one waits for is inside the lock too.
+                for l in rt.inherit_lock() {
+                    f.cmd(l);
+                }
+            }
+        }
         f.cmd(cmd::score_set("@s", &rt.obj("unit"), index[key]));
         f.cmd(cmd::score_set("@s", &rt.obj("pc"), 1));
-        let mut i = 0;
+        // The params, as far as the body reads them: into their places on the frame.
         for (name, slot) in &u.params {
             let args = match slot {
-                super::Slot::Var(..) | super::Slot::Ent(_) | super::Slot::AnyEnt(_) => {
-                    vec![name.clone()]
+                super::Slot::Var(h, _) | super::Slot::Ent(h) | super::Slot::AnyEnt(h) => {
+                    vec![(name.clone(), h.clone())]
                 }
-                super::Slot::OptVar(..) => vec![name.clone(), format!("{name}.set")],
+                super::Slot::OptVar(h, set, _) => {
+                    vec![
+                        (name.clone(), h.clone()),
+                        (format!("{name}.set"), set.clone()),
+                    ]
+                }
                 super::Slot::Elem | super::Slot::Player | super::Slot::Other(_) => vec![],
             };
-            for arg in args {
-                i += 1;
+            for (arg, h) in args {
+                let Some(i) = fr.regs.iter().position(|r| *r == h) else {
+                    continue;
+                };
                 let a = rt.names.arg(p, &arg);
                 f.cmd(cmd::score_op(
                     "@s",
-                    &rt.names.reg_obj(i),
+                    &rt.names.reg_obj(i + 1),
                     "=",
                     &a.name,
                     &a.obj,
@@ -651,7 +777,8 @@ impl<'a> Compiler<'a> {
                 &cmd::return_run(&rt.call("sys/frame/hold")),
             ));
         }
-        f.cmd(cmd::return_run(&rt.call("sys/frame/ready")));
+        f.comment("Runs at once, up to its first wait.");
+        f.cmd(cmd::return_run(&rt.call(&format!("{p}.resume"))));
         self.emit_fn(rt.names.id(&format!("{p}.frame")), f);
 
         // `.resume`: as the frame.
@@ -660,17 +787,107 @@ impl<'a> Compiler<'a> {
             "{}: resumes a call, as its frame: its variables in, the piece, then what it waits for.",
             u.what
         ));
+        let cuts = self.link.cuts;
+        let st = format!("{}:rt", rt.names.ns);
+        if cuts {
+            // A chain of its own: a cut of the code that started it doesn't stop this piece.
+            f.cmd(cmd::storage_append(&st, "stack", "{}"));
+            f.cmd(cmd::store_in_storage(
+                &st,
+                "stack[-1].chain",
+                &cmd::score_get(&rt.sys("chain"), rt.var()),
+            ));
+            f.cmd(cmd::score_add(&rt.sys("chains"), rt.var(), 1));
+            f.cmd(cmd::score_op(
+                &rt.sys("chain"),
+                rt.var(),
+                "=",
+                &rt.sys("chains"),
+                rt.var(),
+            ));
+            f.cmd(rt.put("chain", "chain"));
+        }
         rt.load(&mut f, &fr.regs);
         f.cmd(rt.take("pid", "pid"));
         f.cmd(rt.take("pc", "pc"));
         if fr.chooses {
-            f.cmd(rt.take("fid", "fid"));
+            let h = rt.names.var(p, "#fid");
+            f.cmd(cmd::score_op(&h.name, &h.obj, "=", "@s", &rt.obj("fid")));
         }
         f.cmd(rt.call(&format!("{p}.go")));
+        if cuts {
+            f.cmd(format!(
+                "execute if score {} {v} matches ..-1 if score {} {v} = {} {v} run {}",
+                rt.sys("cut"),
+                rt.sys("cutchain"),
+                rt.sys("chain"),
+                cmd::score_set(&rt.sys("cut"), rt.var(), 0),
+                v = rt.var()
+            ));
+            f.cmd(cmd::score_reset("@s", &rt.obj("chain")));
+        }
         f.cmd(rt.call(&format!("{p}.after")));
-        f.cmd(rt.drain());
+        if cuts {
+            f.cmd(cmd::store_result(
+                &rt.sys("chain"),
+                rt.var(),
+                &format!("data get storage {st} stack[-1].chain"),
+            ));
+            f.cmd(cmd::storage_remove(&st, "stack[-1]"));
+        }
         f.cmd(ret1.clone());
         self.emit_fn(rt.names.id(&format!("{p}.resume")), f);
+
+        // `.again`: its question shown again to the caller of a locking function.
+        let shows: Vec<(crate::script::flow::Blk, crate::script::flow::Blk)> = self
+            .question_shows
+            .iter()
+            .filter(|(path, ..)| path == p)
+            .map(|(_, poll, show)| (*poll, *show))
+            .collect();
+        if !shows.is_empty() {
+            let mut f = Function::new();
+            f.comment(&format!(
+                "{}: as a frame waiting for an answer, its question again for the caller #sys.spid.",
+                u.what
+            ));
+            rt.load(&mut f, &fr.regs);
+            let h = rt.names.var(p, "#fid");
+            f.cmd(cmd::score_op(&h.name, &h.obj, "=", "@s", &rt.obj("fid")));
+            f.cmd(rt.take("qf", "fid"));
+            f.cmd(rt.take("qpc", "pc"));
+            f.cmd(format!(
+                "execute as {} {} run {}",
+                cmd::ALL_PLAYERS,
+                cmd::compare("@s", &rt.obj("pid"), "=", &rt.sys("spid"), rt.var()),
+                rt.call(&format!("{p}.again2"))
+            ));
+            f.cmd(ret1.clone());
+            self.emit_fn(rt.names.id(&format!("{p}.again")), f);
+            let mut f = Function::new();
+            f.comment(&format!(
+                "{}: as the caller: the question, unless they were shown it in the last second.",
+                u.what
+            ));
+            f.cmd(rt.call("sys/q/fresh"));
+            for (poll, show) in shows {
+                let pc = fr
+                    .pcs
+                    .iter()
+                    .find(|(_, id)| id.path == format!("{p}.b{poll}"))
+                    .map(|(pc, _)| *pc);
+                let Some(pc) = pc else { continue };
+                f.cmd(format!(
+                    "execute if score {} {v} matches 1 if score {} {v} matches {pc} run {}",
+                    rt.sys("qok"),
+                    rt.sys("qpc"),
+                    rt.call(&format!("{p}.b{show}")),
+                    v = rt.var()
+                ));
+            }
+            f.cmd(ret1.clone());
+            self.emit_fn(rt.names.id(&format!("{p}.again2")), f);
+        }
 
         // `.go`: the piece, as the player who started the call (as the frame if they left).
         let mut f = Function::new();
@@ -846,6 +1063,12 @@ impl<'a> Compiler<'a> {
                 u.what
             ));
             f.cmd(rt.call("sys/frame/init"));
+            if self.chooses > 0 {
+                // A branch of a call inside a lock is inside it too.
+                for l in rt.inherit_lock() {
+                    f.cmd(l);
+                }
+            }
             f.cmd(cmd::score_set("@s", &rt.obj("unit"), index[key]));
             f.cmd(rt.put("pc", "bpc"));
             rt.save(&mut f, &fr.regs);

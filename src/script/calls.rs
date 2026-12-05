@@ -1,20 +1,16 @@
-//! The call graph between units, before any of them is compiled: which functions can wait,
-//! and which calls would recurse.
+//! Which functions can wait, before any of them is built (how a function is built depends on
+//! it; the rest of the call graph is read off the IR afterwards: [`super::flow::link`]).
 //!
-//! A unit *can wait* if its body has a `wait`, `wait until`, dialogue line or a `parallel`
-//! holding one, or calls (as a statement) a unit that can wait. Then it is compiled in pieces,
-//! and its callers wait for it, so they can wait too. Calls inside expressions can't wait (using a waiting function's
+//! A unit *can wait* if its body has a `wait`, `wait until`, dialogue line or `choose`, or calls
+//! (as a statement) a unit that can wait. Then it is compiled in pieces, and its callers wait for
+//! it, so they can wait too. Calls inside expressions can't wait (using a waiting function's
 //! result is rejected where it is compiled). `fork` and `emit` start their targets without
 //! waiting, so they don't count.
-//!
-//! Recursion of units that never wait isn't supported at runtime (their variables are one score
-//! each), so such a call that can lead back to its caller is rejected where it is compiled. A
-//! unit that waits runs each call on a frame of its own, so it may recurse.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use super::lower::{Local, Lx};
+use super::flow::{Local, Lx};
 use super::{Compiler, UnitKey};
 use crate::check::types::FnRef;
 use crate::expand::Path;
@@ -100,25 +96,6 @@ impl<'a> Compiler<'a> {
         self.asyncness.get(key).copied().unwrap_or(false)
     }
 
-    /// Whether `caller` calling `callee` recurses: `callee` is `caller` or calls it, directly
-    /// or through others.
-    pub fn recursive(&mut self, caller: &UnitKey, callee: &UnitKey) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut stack = vec![callee.clone()];
-        while let Some(k) = stack.pop() {
-            if &k == caller {
-                return true;
-            }
-            if !seen.insert(k.clone()) {
-                continue;
-            }
-            for (c, _) in &self.body(&k).calls {
-                stack.push(c.clone());
-            }
-        }
-        false
-    }
-
     fn walk_block(
         &mut self,
         inst: &Path,
@@ -132,12 +109,7 @@ impl<'a> Compiler<'a> {
             match &s.kind {
                 StmtKind::Let { name, value, .. } => {
                     self.walk_expr(inst, file, scope, value, out);
-                    let lx = Lx {
-                        inst,
-                        file,
-                        scope,
-                        unit: None,
-                    };
+                    let lx = Lx { inst, file, scope };
                     if let Ok(p) = self.elem_of(&lx, value) {
                         scope.push((name.name.clone(), Local::Elem(p)));
                     }
@@ -222,12 +194,7 @@ impl<'a> Compiler<'a> {
         if !matches!(info.target, FnRef::User(..)) {
             return None;
         }
-        let lx = Lx {
-            inst,
-            file,
-            scope,
-            unit: None,
-        };
+        let lx = Lx { inst, file, scope };
         self.user_call_key(&lx, callee, args, info)
             .ok()
             .map(|(k, _)| k)

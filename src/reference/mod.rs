@@ -20,8 +20,8 @@
 //! (decided from its source, like the checker's policies) runs in *pieces*, each up to the next
 //! wait:
 //!
-//! 1. A call started in a piece (`fork`, an event, a `when`, a call statement) begins once that
-//!    piece has ended, in the same tick.
+//! 1. A started call (`fork`, an event, a `when`, a call statement) runs at once, up to its first
+//!    wait, whether or not it waits; then the starter goes on.
 //! 2. Of the calls that can go on at once, the one that was started first goes first.
 //! 3. Calls whose time has come are resumed one after another, oldest first; whatever such a
 //!    piece starts or lets go on runs before the next of them.

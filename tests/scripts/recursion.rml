@@ -2,7 +2,6 @@
 // run: 0 server go
 // ticks: 0
 // expect: f=120 t=321123
-// todo: a recursive call of a function that never waits is left out
 component recursion() {
     <record/>
     pub state f: int = 0;

@@ -14,7 +14,7 @@
 //! `show_text` hover's component]); a click action with a runtime `bool` or enum is a
 //! [`Piece::Click`], one command per case, since a click's command is a plain string.
 
-use super::ir::{Emitter, Ir, Num, Opnd};
+use super::{Arg, Num};
 use crate::datapack::Function;
 use crate::expand::value::Fixed;
 use crate::syntax::rich::{Rich, Style};
@@ -52,19 +52,20 @@ fn styled(part: TextPart, cx: &Ctx) -> TextPart {
 /// Most command variants one text may need (product of its cases).
 pub const MAX_CASES: usize = 16;
 
-/// A piece of runtime text.
+/// A piece of runtime text. Its values are computed before the text is shown, in the order
+/// they are written ([`super::expr`]); a piece names where each is.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Piece {
     Lit(String),
     /// An int score.
-    Int(Ir),
+    Int(Arg),
     /// A real (hundredths).
-    Real(Ir),
+    Real(Arg),
     /// A value shown as one of these words (bool: `false`/`true`; enum: its variants).
-    Word(Ir, Vec<String>),
-    /// One of these texts, by the value of `Ir` (0 is the first): a runtime `|` choice
-    /// (`"Hello." | "Again?"`, drawn by `random value` each time the text is shown).
-    Pick(Ir, Vec<Vec<Piece>>),
+    Word(Arg, Vec<String>),
+    /// One of these texts, by the value of the operand (0 is the first): a runtime `|` choice
+    /// (`"Hello." | "Again?"`, drawn each time the text is shown), or a runtime `if`.
+    Pick(Arg, Vec<Vec<Piece>>),
     /// These pieces in a style (a style element of `<text>`).
     Styled(Style, Vec<Piece>),
     /// These pieces (the second) with a hover text that shows runtime values (the first).
@@ -74,17 +75,36 @@ pub enum Piece {
     Click(String, Vec<Piece>, Vec<Piece>),
 }
 
+/// Every operand the pieces read.
+pub fn args(pieces: &[Piece], a: &mut dyn FnMut(&Arg)) {
+    for p in pieces {
+        match p {
+            Piece::Lit(_) => {}
+            Piece::Int(x) | Piece::Real(x) | Piece::Word(x, _) => a(x),
+            Piece::Pick(x, alts) => {
+                a(x);
+                alts.iter().for_each(|alt| args(alt, a));
+            }
+            Piece::Styled(_, ps) => args(ps, a),
+            Piece::Hover(h, ps) | Piece::Click(_, h, ps) => {
+                args(h, a);
+                args(ps, a);
+            }
+        }
+    }
+}
+
 impl Piece {
-    pub fn of_num(ir: Ir) -> Piece {
-        match (ir.num(), ir.as_const()) {
-            (Num::Int, Some(v)) => Piece::Lit(v.to_string()),
-            (Num::Real, Some(v)) => Piece::Lit(Fixed(v).to_string()),
-            (Num::Bool, Some(v)) => Piece::Lit((v != 0).to_string()),
-            (Num::Int, None) => Piece::Int(ir),
-            (Num::Real, None) => Piece::Real(ir),
-            (Num::Bool, None) => Piece::Word(ir, vec!["false".into(), "true".into()]),
-            // Enum names are filled in by the caller ([`Piece::enum_words`]).
-            (Num::Enum(_), _) => Piece::Word(ir, Vec::new()),
+    pub fn of_num(a: Arg, n: Num) -> Piece {
+        match (n, a) {
+            (Num::Int, Arg::Const(v)) => Piece::Lit(v.to_string()),
+            (Num::Real, Arg::Const(v)) => Piece::Lit(Fixed(v).to_string()),
+            (Num::Bool, Arg::Const(v)) => Piece::Lit((v != 0).to_string()),
+            (Num::Int, a) => Piece::Int(a),
+            (Num::Real, a) => Piece::Real(a),
+            (Num::Bool, a) => Piece::Word(a, vec!["false".into(), "true".into()]),
+            // Enum names are filled in by the caller.
+            (Num::Enum(_), a) => Piece::Word(a, Vec::new()),
         }
     }
 
@@ -124,19 +144,6 @@ impl Piece {
         out
     }
 
-    /// Whether computing the text calls a user function.
-    pub fn has_call(pieces: &[Piece]) -> bool {
-        pieces.iter().any(|p| match p {
-            Piece::Lit(_) => false,
-            Piece::Int(ir) | Piece::Real(ir) | Piece::Word(ir, _) => ir.has_call(),
-            Piece::Pick(ir, alts) => ir.has_call() || alts.iter().any(|a| Piece::has_call(a)),
-            Piece::Styled(_, ps) => Piece::has_call(ps),
-            Piece::Hover(h, ps) | Piece::Click(_, h, ps) => {
-                Piece::has_call(h) || Piece::has_call(ps)
-            }
-        })
-    }
-
     /// How many command variants the text needs (one per combination of its cases).
     fn cases(pieces: &[Piece]) -> usize {
         pieces.iter().fold(1usize, |n, p| {
@@ -174,10 +181,23 @@ struct Variant {
     parts: Vec<TextPart>,
 }
 
+/// Where the printer keeps operands: the score holding one, and scratch temporaries.
+pub trait Scores {
+    /// The holder and objective of the score holding `a`.
+    fn score(&mut self, f: &mut Function, a: Arg) -> (String, String);
+    /// A scratch temporary (`#t<n>`), free until the command that uses it.
+    fn scratch(&mut self) -> crate::script::names::Holder;
+}
+
+/// Whether text needs no more than [`MAX_CASES`] variants.
+pub fn fits(pieces: &[Piece]) -> bool {
+    Piece::cases(pieces) <= MAX_CASES
+}
+
 /// Emits `make(component)` for `pieces`, prefixed by `prefix` parts (a speaker's name...).
 /// Returns `false` if the text needs more than [`MAX_CASES`] variants (nothing is emitted).
 pub fn emit(
-    e: &mut Emitter<'_>,
+    e: &mut dyn Scores,
     f: &mut Function,
     prefix: &[TextPart],
     pieces: &[Piece],
@@ -205,13 +225,12 @@ pub fn emit(
 
 /// Every way `pieces` can come out after each of `variants`.
 fn expand(
-    e: &mut Emitter<'_>,
+    e: &mut dyn Scores,
     f: &mut Function,
     mut variants: Vec<Variant>,
     pieces: &[Piece],
     cx: &Ctx,
 ) -> Vec<Variant> {
-    let obj = e.names.var_obj.clone();
     let st = cx.clone();
     for p in pieces {
         match p {
@@ -277,8 +296,8 @@ fn expand(
                 }
                 variants = next;
             }
-            Piece::Int(ir) => {
-                let h = score(e, f, ir);
+            Piece::Int(a) => {
+                let h = e.score(f, *a);
                 for v in &mut variants {
                     v.parts.push(styled(
                         TextPart::Score {
@@ -289,20 +308,20 @@ fn expand(
                     ));
                 }
             }
-            Piece::Real(ir) => {
+            Piece::Real(x) => {
                 // |x| split into whole part and two digits.
-                let (xn, xo) = score(e, f, ir);
-                let a = e.temp();
+                let (xn, xo) = e.score(f, *x);
+                let a = e.scratch();
                 f.cmd(cmd::score_op(&a.name, &a.obj, "=", &xn, &xo));
-                let m1 = e.temp();
+                let m1 = e.scratch();
                 f.cmd(cmd::score_set(&m1.name, &m1.obj, -1));
                 f.cmd(cmd::when(
                     &cmd::matches(&xn, &xo, "..-1"),
                     &cmd::score_op(&a.name, &a.obj, "*=", &m1.name, &m1.obj),
                 ));
-                let c = e.temp();
+                let c = e.scratch();
                 f.cmd(cmd::score_set(&c.name, &c.obj, 100));
-                let whole = e.temp();
+                let whole = e.scratch();
                 f.cmd(cmd::score_op(&whole.name, &whole.obj, "=", &a.name, &a.obj));
                 f.cmd(cmd::score_op(
                     &whole.name,
@@ -313,15 +332,15 @@ fn expand(
                 ));
                 f.cmd(cmd::score_op(&a.name, &a.obj, "%=", &c.name, &c.obj));
                 f.cmd(cmd::score_set(&c.name, &c.obj, 10));
-                let tens = e.temp();
+                let tens = e.scratch();
                 f.cmd(cmd::score_op(&tens.name, &tens.obj, "=", &a.name, &a.obj));
                 f.cmd(cmd::score_op(&tens.name, &tens.obj, "/=", &c.name, &c.obj));
                 f.cmd(cmd::score_op(&a.name, &a.obj, "%=", &c.name, &c.obj));
-                let sc = |h: &crate::script::Holder| {
+                let sc = |h: &crate::script::names::Holder| {
                     styled(
                         TextPart::Score {
                             holder: h.name.clone(),
-                            objective: obj.clone(),
+                            objective: h.obj.clone(),
                         },
                         &st,
                     )
@@ -348,8 +367,8 @@ fn expand(
                 }
                 variants = next;
             }
-            Piece::Word(ir, words) => {
-                let (hn, ho) = score(e, f, ir);
+            Piece::Word(x, words) => {
+                let (hn, ho) = e.score(f, *x);
                 let mut next = Vec::new();
                 for v in variants {
                     for (i, w) in words.iter().enumerate() {
@@ -362,9 +381,9 @@ fn expand(
                 }
                 variants = next;
             }
-            Piece::Pick(ir, alts) => {
+            Piece::Pick(x, alts) => {
                 // The draw is stored once; each alternative continues every variant so far.
-                let (hn, ho) = score(e, f, ir);
+                let (hn, ho) = e.score(f, *x);
                 let mut next = Vec::new();
                 for (i, alt) in alts.iter().enumerate() {
                     let under: Vec<Variant> = variants
@@ -396,24 +415,6 @@ fn with_conds(variants: &[Variant], conds: &[String]) -> Vec<Variant> {
             parts: v.parts.clone(),
         })
         .collect()
-}
-
-/// The holder and objective of a score holding `ir`.
-fn score(e: &mut Emitter<'_>, f: &mut Function, ir: &Ir) -> (String, String) {
-    // The text is shown after every piece is computed: a second call of the same function would
-    // replace this one's result.
-    if let Ir::Call(..) = ir {
-        let t = e.fresh(f, ir);
-        return (t.name, t.obj);
-    }
-    match e.eval(f, ir) {
-        Opnd::Score(h) => (h.name, h.obj),
-        Opnd::Const(c) => {
-            let t = e.temp();
-            f.cmd(cmd::score_set(&t.name, &t.obj, c));
-            (t.name, t.obj)
-        }
-    }
 }
 
 /// Joins adjacent plain parts.

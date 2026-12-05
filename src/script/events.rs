@@ -22,8 +22,8 @@
 
 use std::collections::BTreeSet;
 
+use super::flow::{Num, Opnd};
 use super::frames;
-use super::ir::{self, Emitter, Ir};
 use super::names::{self, Names};
 use super::{Compiler, HandlerInfo, Interaction, MemberRef, Slot, UnitKey, Unsup};
 use crate::datapack::Function;
@@ -64,28 +64,42 @@ pub enum Receiver {
 }
 
 impl<'a> Compiler<'a> {
-    /// Starts a unit without waiting for it (an event, `fork`, `start`):
-    /// params set, then run. A function that can wait gets a new frame (subject to its
-    /// policy); `top` says the start isn't made from inside a call (a click, `on start`), so
-    /// the new call may run at once. Otherwise it runs once the current piece has yielded,
-    /// which keeps the running call's variables safe (see [`super::frames`]).
+    /// Starts a unit without waiting for it (an event, `on start`, a `when`): params set, then
+    /// run at once, up to its first wait. A function that can wait gets a new frame (subject to
+    /// its policy). `top`: the start isn't made from inside a call (a click, `on start`), so it
+    /// runs the calls that became ready too (the public function of one that waits does).
     pub fn start_unit(
         &mut self,
         names: &Names,
         f: &mut Function,
         key: &UnitKey,
-        args: &[(super::Holder, Ir)],
+        args: &[(super::Holder, Opnd)],
         top: bool,
     ) {
         let Some(unit) = self.unit(key) else {
             return;
         };
-        let mut em = Emitter::new(names);
-        if args.iter().any(|(_, a)| a.has_call()) {
-            em.scope = Some(format!("{}.start", unit.path));
+        for (h, v) in args {
+            let h = self.arg_holder(&unit, h);
+            match v {
+                Opnd::Const(c) => f.cmd(cmd::score_set(&h.name, &h.obj, *c)),
+                Opnd::Score(s) => f.cmd(cmd::score_op(&h.name, &h.obj, "=", &s.name, &s.obj)),
+            };
         }
-        let args = self.pass_args(&unit, args);
-        em.set_args(f, &args, None);
+        // What it starts is a chain of its own: a `restarting` call it stops doesn't stop this.
+        let chain = !top && self.link.cuts;
+        let st = format!("{}:rt", names.ns);
+        let var = names.var_obj.clone();
+        if chain {
+            f.cmd(cmd::storage_append(&st, "stack", "{}"));
+            f.cmd(cmd::store_in_storage(
+                &st,
+                "stack[-1].chain",
+                &cmd::score_get("#sys.chain", &var),
+            ));
+            f.cmd(cmd::score_add("#sys.chains", &var, 1));
+            f.cmd(cmd::score_op("#sys.chain", &var, "=", "#sys.chains", &var));
+        }
         if unit.is_async && !top {
             f.cmd(cmd::call(&names.id(frames::HERE).to_string()));
             f.cmd(cmd::call(
@@ -93,6 +107,14 @@ impl<'a> Compiler<'a> {
             ));
         } else {
             f.cmd(cmd::call(&unit.id.to_string()));
+        }
+        if chain {
+            f.cmd(cmd::store_result(
+                "#sys.chain",
+                &var,
+                &format!("data get storage {st} stack[-1].chain"),
+            ));
+            f.cmd(cmd::storage_remove(&st, "stack[-1]"));
         }
     }
 
@@ -148,22 +170,18 @@ impl<'a> Compiler<'a> {
     pub fn receiver_call(
         &mut self,
         r: &Receiver,
-        values: &[Ir],
+        values: &[(Opnd, Num)],
         span: Span,
-    ) -> Result<(UnitKey, Vec<(super::Holder, Ir)>), Unsup> {
+    ) -> Result<(UnitKey, Vec<(super::Holder, Opnd)>), Unsup> {
         self.receiver_call_as(r, values, span, None)
     }
 
-    /// [`Self::receiver_call`]; `own_eid`: the event happened to an entity (its own `hurt`,
-    /// `death`, `tick`, `spawn`), whose id this is, so an entity param of a spawner's mob gets
-    /// it.
-    pub fn receiver_call_as(
+    /// The unit a receiver runs, and its params.
+    pub fn receiver_slots(
         &mut self,
         r: &Receiver,
-        values: &[Ir],
         span: Span,
-        own_eid: Option<Ir>,
-    ) -> Result<(UnitKey, Vec<(super::Holder, Ir)>), Unsup> {
+    ) -> Result<(UnitKey, Vec<(String, Slot)>), Unsup> {
         let (inst, member, firing, at) = match r {
             Receiver::Bound {
                 owner,
@@ -199,9 +217,27 @@ impl<'a> Compiler<'a> {
         let unit = self
             .unit(&key)
             .ok_or_else(|| Unsup::new(at, "this handler"))?;
+        Ok((key, unit.params))
+    }
+
+    /// [`Self::receiver_call`]; `own_eid`: the event happened to an entity (its own `hurt`,
+    /// `death`, `tick`, `spawn`), whose id this is, so an entity param of a spawner's mob gets
+    /// it.
+    pub fn receiver_call_as(
+        &mut self,
+        r: &Receiver,
+        values: &[(Opnd, Num)],
+        span: Span,
+        own_eid: Option<Opnd>,
+    ) -> Result<(UnitKey, Vec<(super::Holder, Opnd)>), Unsup> {
+        let at = match r {
+            Receiver::Bound { span, .. } => *span,
+            Receiver::On { .. } => span,
+        };
+        let (key, params) = self.receiver_slots(r, span)?;
         let mut vals = values.iter();
         let mut args = Vec::new();
-        for (name, slot) in &unit.params {
+        for (name, slot) in &params {
             match slot {
                 Slot::Elem => {}
                 Slot::Ent(h) => match &own_eid {
@@ -216,7 +252,7 @@ impl<'a> Compiler<'a> {
                     }
                 },
                 Slot::AnyEnt(h) => match vals.next() {
-                    Some(v) => args.push((h.clone(), v.clone())),
+                    Some((v, _)) => args.push((h.clone(), v.clone())),
                     None => {
                         return Err(Unsup::new(
                             at,
@@ -225,7 +261,7 @@ impl<'a> Compiler<'a> {
                     }
                 },
                 Slot::Var(h, num) => match vals.next() {
-                    Some(v) => args.push((h.clone(), ir::coerce(v.clone(), *num))),
+                    Some((v, n)) => args.push((h.clone(), v.coerce(*n, *num))),
                     None => {
                         return Err(Unsup::new(
                             at,

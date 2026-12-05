@@ -1342,7 +1342,8 @@ impl Sim {
                     return Flow::Next(None);
                 }
                 if w[0] == "tellraw" {
-                    let text = self.render(line.splitn(3, ' ').nth(2).unwrap());
+                    let me = self.name(who);
+                    let text = self.render_as(line.splitn(3, ' ').nth(2).unwrap(), Some(&me));
                     for h in &hits {
                         if let Who::Player(p) = h {
                             self.chat.push((*p, text.clone()));
@@ -1832,31 +1833,39 @@ impl Sim {
                     ["title", _, rest] => rest.split_once(' ')?.1,
                     _ => return None,
                 };
-                Some(format!("{who}: {}", self.render(comp)))
+                Some(format!("{who}: {}", self.render_as(comp, Some(who))))
             })
             .collect()
     }
 
     /// A text component (the subset the compiler writes) as plain text.
     pub fn render(&self, comp: &str) -> String {
+        self.render_as(comp, None)
+    }
+
+    /// The same, sent by `me` (whose name a `{"selector":"@s"}` part shows).
+    pub fn render_as(&self, comp: &str, me: Option<&str>) -> String {
         let mut p = Json {
             s: comp.as_bytes(),
             i: 0,
         };
         let v = p.value();
         let mut out = String::new();
-        self.render_value(&v, &mut out);
+        self.render_value(&v, &mut out, me);
         out
     }
 
-    fn render_value(&self, v: &JsonV, out: &mut String) {
+    fn render_value(&self, v: &JsonV, out: &mut String, me: Option<&str>) {
         match v {
             JsonV::Str(s) => out.push_str(s),
-            JsonV::List(xs) => xs.iter().for_each(|x| self.render_value(x, out)),
+            JsonV::List(xs) => xs.iter().for_each(|x| self.render_value(x, out, me)),
             JsonV::Obj(kv) => {
                 let get = |k: &str| kv.iter().find(|(a, _)| a == k).map(|(_, v)| v);
                 if let Some(JsonV::Str(t)) = get("text") {
                     out.push_str(t);
+                } else if let Some(JsonV::Str(sel)) = get("selector") {
+                    assert_eq!(sel, "@s", "sim renders only the executor's name");
+                    out.push_str(me.unwrap_or("?"));
                 } else if let Some(JsonV::Obj(s)) = get("score") {
                     let f = |k: &str| match s.iter().find(|(a, _)| a == k) {
                         Some((_, JsonV::Str(x))) => x.clone(),

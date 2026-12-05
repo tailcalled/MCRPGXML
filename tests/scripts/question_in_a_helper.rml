@@ -14,7 +14,6 @@
 // says: bo: bo: Leave
 // says: bo: asked
 // says: alex: talked
-// todo: the current compiler shows a question to one player only
 component question_in_a_helper() {
     <record/>
     pub state t: int = 0;

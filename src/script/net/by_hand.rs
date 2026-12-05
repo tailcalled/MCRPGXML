@@ -76,10 +76,12 @@ fn a_dialog_is_titled_by_the_line_before_it() {
     });
 }
 
-/// Bug 8: a `spawn` handler that waits, set off in the middle of a piece, begins when that piece
-/// has ended, like everything a piece starts.
+/// Bug 8, under the ruling "starts run in place" (docs/proposals/script-ir.md, "Rulings"): a
+/// `spawn` handler that waits, set off in the middle of a piece, runs at once up to its first wait,
+/// like everything a piece starts; then the piece goes on with what it had (`mine`), and the
+/// handler later goes on by itself.
 #[test]
-fn a_spawn_handler_begins_after_the_piece_that_spawned() {
+fn a_spawn_handler_runs_at_once_up_to_its_first_wait() {
     once_rewritten("a spawn handler that waits", || {
         let mut s = loaded(
             "<lever ref=\"here_\"/>",
@@ -99,7 +101,7 @@ fn a_spawn_handler_begins_after_the_piece_that_spawned() {
         );
         s.call("m:m/go", Some(0));
         s.run_ticks(10);
-        assert_eq!(st(&s, "t"), Some(1245));
+        assert_eq!(st(&s, "t"), Some(2145));
     });
 }
 

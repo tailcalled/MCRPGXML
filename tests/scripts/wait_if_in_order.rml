@@ -3,7 +3,6 @@
 // run: 5 server go
 // ticks: 12
 // expect: t=1912
-// todo: every condition of a `wait if` is computed, the last one first
 component wait_if_in_order() {
     <record/>
     pub state t: int = 0;

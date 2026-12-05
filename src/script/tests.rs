@@ -655,7 +655,7 @@ fn dialogue_lines_go_to_players_near_the_speaker_and_wait_to_be_read() {
         s.said()
     );
     assert_eq!(st(&s, "n"), Some(0));
-    s.run_ticks(BEGIN + u64::from(super::stmt::read_ticks("Hello there.".len())));
+    s.run_ticks(BEGIN + u64::from(super::flow::stmt::read_ticks("Hello there.".len())));
     assert_eq!(st(&s, "n"), Some(1));
 }
 
@@ -825,7 +825,7 @@ fn every_generated_function_ends_in_a_return_when_run_by_return_run() {
 }
 
 #[test]
-fn recursive_calls_warn_and_are_left_out() {
+fn functions_that_call_each_other_run_each_call_to_its_end() {
     let c = build(&map(
         "state n: int = 0;
     fn a() { n += 1; if n < 3 { b(); } }
@@ -833,15 +833,10 @@ fn recursive_calls_warn_and_are_left_out() {
     fn go() { a(); }",
         "",
     ));
-    let w = warnings(&c);
-    assert!(
-        w.iter()
-            .any(|m| m.contains("a recursive call isn't supported")),
-        "{w:?}"
-    );
+    assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let mut s = loaded(&c);
     use_lever(&c, &mut s);
-    assert!(st(&s, "n").unwrap() >= 1);
+    assert_eq!(st(&s, "n"), Some(3));
 }
 
 #[test]
@@ -1259,11 +1254,11 @@ fn runtime_choices_draw_each_time_they_run() {
     assert!(warnings(&c).is_empty(), "{:?}", warnings(&c));
     let mut s = loaded(&c);
     let mut seen = Vec::new();
-    // Each roll sequence: the text's one draw, then one per level of the number chains.
+    // Each roll sequence: one draw for the text, one for each number.
     for (rolls, n, r) in [
-        (vec![0, 0, 0, 0], 10, 100),
-        (vec![1, 1, 0, 1], 20, 250),
-        (vec![2, 2, 1, 0], 30, 100),
+        (vec![0, 0, 0], 10, 100),
+        (vec![1, 1, 1], 20, 250),
+        (vec![2, 2, 0], 30, 100),
     ] {
         s.log.clear();
         s.rolls = rolls.into();
@@ -1289,7 +1284,7 @@ fn runtime_choices_draw_each_time_they_run() {
         .map(|(_, f)| f.lines().to_vec())
         .unwrap();
     let draws: Vec<&String> = go.iter().filter(|l| l.contains("random value")).collect();
-    assert_eq!(draws.len(), 4, "{go:#?}");
+    assert_eq!(draws.len(), 3, "{go:#?}");
     assert!(draws[0].contains("random value 0..2"), "{}", draws[0]);
 }
 

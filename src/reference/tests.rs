@@ -135,14 +135,14 @@ fn every_when_that_reads_a_state_is_checked_in_source_order() {
 
 #[test]
 fn calls_that_wait_run_beside_each_other() {
-    // Each call has its own local; a started call begins when the piece ends.
+    // Each call has its own local; a started call runs at once, up to its first wait.
     let t = t_after(
         "state t: int = 0;
          concurrent fn slow(k: int) { let mine = k; t = t * 10 + mine; wait 2t; t = t * 10 + mine; }
          pub concurrent fn go() { fork slow(1); t = t * 10 + 7; slow(2); t = t * 10 + 8; }",
         5,
     );
-    assert_eq!(t, 712128);
+    assert_eq!(t, 172128);
     let t = t_after(
         "state t: int = 0; state open: bool = false;
          concurrent fn slow(k: int) { wait until open; t = t * 10 + k; }
@@ -182,7 +182,8 @@ fn overlapping_calls_follow_their_policy() {
     assert_eq!(overlap("concurrent"), 121526);
     assert_eq!(overlap("exclusive"), 1615);
     assert_eq!(overlap("queued"), 115226);
-    assert_eq!(overlap("restarting"), 15226);
+    // The new call runs at once, in place of the old one; the old one's caller goes on after.
+    assert_eq!(overlap("restarting"), 12526);
 }
 
 #[test]
