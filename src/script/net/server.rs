@@ -13,7 +13,7 @@ use std::path::Path;
 
 use super::facts::{self, FACTS, OBJECTIVE};
 use super::generate;
-use super::judge::{Case, Verdict, done, judge, loaded, with_map};
+use super::judge::{Case, FIRST_LOAD_TICKS, Load, Verdict, done, judge, loaded, with_map};
 use super::program::{Act, Expr, Program, TICKS};
 use crate::datapack::ResourceId;
 use crate::reference::Rolls;
@@ -61,7 +61,7 @@ fn runnable(seed: u64, count: usize) -> Vec<Program> {
             .map(|(p, _)| p)
             .collect();
         let (ends, _) = with_map(&ps, 42, |ck, ex, c, _| {
-            let mut base = loaded(ck, ex, c, Rolls::Low);
+            let mut base = loaded(ck, ex, c, Rolls::Low, Load::Reload);
             base.poison = None;
             let mut rest = base.clone();
             rest.run_ticks(TICKS);
@@ -141,7 +141,9 @@ pub fn write(out: &Path, seed: u64, count: usize) {
         let mut sim = Sim::new(&pack);
         sim.cuts_off = true;
         sim.lenient = true;
-        sim.first_load("m:load");
+        // A true first load, as on the server; the facts are run once the chunks are there.
+        sim.first_load("m:load", FIRST_LOAD_TICKS);
+        sim.run_ticks(FIRST_LOAD_TICKS);
         let mut console = String::new();
         let mut expected = String::new();
         let mut read = |sim: &Sim, scores: &[(String, String)], label: &str| {

@@ -348,6 +348,35 @@ it on a busy map).
 Determinism: frame ids, pids and resume points are numbered in a fixed order (units sorted by
 key, resume points in source order); nothing depends on wall-clock time.
 
+## The first load
+
+"On load" means **once the world is there** (user, 2026-12-05). Frames live in the spawn chunk, which the load
+function force-loads, but on a world's very first load, and whenever the server starts, the load function runs
+before any chunk is there: `execute if loaded` fails and `@e` doesn't find the saved frames, nor reliably the ones it
+summons (minecraft-tech.md, "A world's very first load"). A `when` that holds on load and starts a call that waits would
+then miss its policy (an `exclusive` one runs twice, a `restarting` one doesn't cancel), a callee ending on load wouldn't
+wake its caller.
+
+So what the load *starts* runs once the frames' chunk is loaded: the `when` blocks' remembered values and checks (so the
+blocks that hold on load and the calls they start), the inventory poll's first run and the timers (whose jobs may start
+calls) go into `<ns>:sys/boot` (`Compiler::boot`; `Compiler::first_load` in `frames.rs`). The load function sets `#sys.boot` and
+calls `sys/boot/try`, which runs `sys/boot` at once if the spawn chunk is loaded (a `/reload`: no delay, the same as
+before), else schedules itself for the next tick (a scheduled function runs between ticks, as `/reload` does, so the
+calls it starts count their waits as if the world had been loaded just then). Until `sys/boot` has run, the runtime's
+part of the tick function returns at once (no dispatcher, no `on start`, no joins). What the load *sets up* doesn't
+wait: objectives, the initial state (scores need no chunk), the frames' chunk.
+
+Measured on the 26.3 server: a new world runs `sys/boot` at game time 14 (14 ticks after the load), a saved world started
+again at its second tick. It is `if loaded` that counts: on a server start a marker summoned on load is found at once, but
+the saved frames only from the tick `if loaded` holds. A map without frames needs no chunk: `sys/boot`'s lines go at the
+end of the load function. (Entities and blocks elsewhere wait for their own chunks: reactive entities, spawners and
+`box` writes have their own sweeps.)
+
+Tests: the safety net plays every program after a `/reload` and after a first load (`judge::Load`; in the simulator the
+chunks come three ticks later, `Sim::first_load`); `tests/scripts/exclusive_on_first_load.rml` and
+`restarting_on_first_load.rml` are the backlog's shrunk examples; `scripts/smoke-test.sh --map tests/maps/first_load.rml`
+(below) checks both on the server.
+
 ## Reactive entities
 
 An `{% if %}` whose condition reads runtime state (LANGUAGE.md §9) becomes a `Switch` with every
@@ -1297,7 +1326,7 @@ the same ticks (user: one general timer causes lag spikes), so:
   periods' least common multiple, at most 2400) least busy (`timers::place`).
 - **Arming.** `sys/timer/delay` turns `#sys.tphase`/`#sys.tperiod` into the delay to the next
   tick of that phase (`time query gametime`, so phases don't depend on when the pack loaded)
-  and `<timer>.at` (a macro: `$schedule function <timer> $(d)t replace`) schedules it. Load
+  and `<timer>.at` (a macro: `$schedule function <timer> $(d)t replace`) schedules it. Load (once the world is there: "The first load")
   arms every timer (four commands each); the retry runs only on demand, armed by
   `sys/reactive/retry.arm` (what a waiting change calls, instead of a plain `schedule`). A
   running timer renews itself `period` ticks later, keeping its phase.
@@ -1866,9 +1895,9 @@ inventory change while it isn't active. The check
 computes the value; if it holds it runs
 `.rise`, else it sets `#<instance>.when` to 0. `.rise` returns if `#<instance>.when` is already
 1, else sets it and starts the block (`<instance>/when`, a unit like a handler with no params;
-one that waits gets a frame). On load the remembered values are set only if unset, then every
-check runs once, so a value that holds at the start runs its block once, and `/reload` doesn't
-run it again. A check called from an assignment runs inline, as whoever assigned; `player` is
+one that waits gets a frame). On load (once the world is there: "The first load") the remembered
+values are set only if unset, then every check runs once, so a value that holds at the start runs
+its block once, and `/reload` doesn't run it again. A check called from an assignment runs inline, as whoever assigned; `player` is
 optional in the block regardless. Cost: nothing per tick; per assignment to what it reads, the
 check (one condition) and a call; per inventory change, the checks reading inventories.
 
@@ -2174,9 +2203,9 @@ To change the contract, change `poison.rs` and this list together.
 
 **How the judge plays the compiled side** (`judge.rs`). A call from a program's `// run:` line is a call from outside (a
 click): the frames it made ready run when it is done (`sys/frame/drain`), as the reference's `call` does; the function
-itself doesn't drain, since other calls call it too. The map is loaded with its chunks there, as `/reload` does: on a world's very first
-load the game's selectors find no frame, which the reference doesn't model (docs/BACKLOG.md, "Calls started on a world's
-very first load"). Skipped: calls due in the same tick (no order promised), and programs too long for the reference.
+itself doesn't drain, since other calls call it too. Each map is loaded twice: with its chunks there, as `/reload` does, and as on a world's very
+first load, where the chunks come a few ticks later and the case is played from the tick what the load starts has run
+("The first load"). Skipped: calls due in the same tick (no order promised), and programs too long for the reference.
 
 **Generated programs** (`generate.rs`). A program is one component rooted in a `<record>`, with states, two to seven
 functions, up to two `when`s, perhaps a second component inside it that has events, and a short script of who
@@ -2711,6 +2740,14 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
       --expect 'unless entity @e[type=minecraft:husk,name="Shade"]' \
       --expect 'at @e[type=minecraft:villager,name="Keeper",limit=1] positioned ~ ~-0.25 ~ if block ~ ~ ~ minecraft:oak_slab' \
       --expect 'unless entity @e[type=minecraft:marker,tag=entity_probe.frame]'
+  # The first load ("The first load"): an `exclusive when` started twice on load runs once, a
+  # `restarting` one started twice cancels the first call; a `/reload` runs neither again.
+  scripts/smoke-test.sh --map tests/maps/first_load.rml \
+      --expect 'if score #first_load.q first_load.state matches 1' \
+      --expect 'if score #first_load.n first_load.state matches 12' \
+      --run reload \
+      --expect 'if score #first_load.q first_load.state matches 1 if score #first_load.n first_load.state matches 12' \
+      --expect 'if score #sys.frames first_load.var matches 0'
   ```
 
   `begin` also `spawn_near`s a shade under `{% if dark %}`, and `dawn` makes it go (the

@@ -253,6 +253,12 @@ pub fn if_loaded(at: crate::world::BlockPos) -> String {
     format!("{IN_OVERWORLD} if loaded {} {} {}", at.x, at.y, at.z)
 }
 
+/// The `execute` condition "the block at `at` is not in a loaded chunk", in the overworld
+/// (on a world's first load, at first: minecraft-tech.md, "A world's very first load").
+pub fn unless_loaded(at: crate::world::BlockPos) -> String {
+    format!("{IN_OVERWORLD} unless loaded {} {} {}", at.x, at.y, at.z)
+}
+
 /// The `execute` condition "the block at `x y z` is in a loaded chunk", in the overworld,
 /// the coordinates as written (numbers, or macro arguments `$(x)`): [`if_loaded`] for
 /// coordinates known only at runtime.

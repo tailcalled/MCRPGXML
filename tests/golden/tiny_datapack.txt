@@ -75,10 +75,10 @@ function tiny_hollow:tiny_hollow/map/garden/area/lamp_post.update
 # Bound items (docs/SCRIPT.md, "Bound items"): deaths, and players' ids.
 scoreboard objectives add tiny_hollow.bound deathCount
 scoreboard objectives add tiny_hollow.pid dummy
-# What watches inventories: checked once now, then after each change.
-schedule function tiny_hollow:sys/poll 1t replace
 # Players coming back (`on join`): how often each has left.
 scoreboard objectives add tiny_hollow.left minecraft.custom:minecraft.leave_game
+# What watches inventories: checked once now, then after each change.
+schedule function tiny_hollow:sys/poll 1t replace
 # `when` blocks (docs/SCRIPT.md): the last value of each (first load only), then each check once.
 execute unless score #tiny_hollow/map/first_light.when tiny_hollow.state = #tiny_hollow/map/first_light.when tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.when tiny_hollow.state 0
 execute unless score #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state = #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state run scoreboard players set #tiny_hollow/map/first_light.when-2.e1 tiny_hollow.state 0

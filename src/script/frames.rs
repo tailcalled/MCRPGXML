@@ -286,10 +286,9 @@ impl<'a> Compiler<'a> {
             load.cmd(cmd::objective_add(&rt.names.reg_obj(i)));
         }
         load.comment("The frames live at the spawn block: keep its chunk loaded.");
-        load.cmd(cmd::forceload(
-            rt.at[0].floor() as i32,
-            rt.at[2].floor() as i32,
-        ));
+        let at = rt.at.map(|v| v.floor() as i32);
+        load.cmd(cmd::forceload(at[0], at[2]));
+        self.boot_at = Some(at);
         self.tick.comment(
             "Resume the calls that are due (one selector over the frames, only while there are any).",
         );
@@ -297,6 +296,59 @@ impl<'a> Compiler<'a> {
             &cmd::matches(&rt.sys("frames"), rt.var(), "1.."),
             &rt.call("sys/frames"),
         ));
+    }
+
+    /// What the load starts ([`Compiler::boot`]: the `when` checks, the inventory poll, the
+    /// timers), run on load once the world is there (docs/SCRIPT.md, "The first load"). With
+    /// frames, that is once the frames' chunk is loaded: on a world's first load (and when the
+    /// server starts) the load function runs before any chunk is, and `@e` wouldn't find a
+    /// frame summoned then, so a policy would miss the call it started (minecraft-tech.md,
+    /// "A world's very first load"). `sys/boot/try` runs it at once if the chunk is there (a
+    /// `/reload`), else it tries again each tick, as a scheduled function (between ticks, as a
+    /// `/reload` runs); until then the runtime's part of the tick function does nothing.
+    /// Without frames nothing needs the chunk: it runs at the end of the load.
+    pub fn first_load(&mut self) {
+        let boot = std::mem::take(&mut self.boot);
+        let Some([x, y, z]) = self.boot_at else {
+            self.load.extend(&boot);
+            return;
+        };
+        let names = self.names.clone();
+        let flag = names.sys("boot");
+        let (h, o) = (flag.name.as_str(), flag.obj.as_str());
+        let run = names.id("sys/boot");
+        let try_id = names.id("sys/boot/try");
+
+        let mut f = Function::new();
+        f.comment("On load, once the world is there (docs/SCRIPT.md, \"The first load\").");
+        f.extend(&boot);
+        f.cmd(cmd::return_value(1));
+        self.emit_fn(run.clone(), f);
+
+        let mut t = Function::new();
+        t.comment("Runs sys/boot once the frames' chunk is loaded (at once on a /reload; on a new world 14 ticks later, on a server start 2).");
+        t.cmd(cmd::when(
+            &cmd::not_matches(h, o, "1"),
+            &cmd::return_value(0),
+        ));
+        t.cmd(cmd::when(
+            &cmd::unless_loaded(crate::world::BlockPos { x, y, z }),
+            &cmd::return_run(&cmd::schedule_replace(&try_id.to_string(), 1)),
+        ));
+        t.cmd(cmd::score_set(h, o, 0));
+        t.cmd(cmd::call(&run.to_string()));
+        t.cmd(cmd::return_value(1));
+        self.emit_fn(try_id.clone(), t);
+
+        self.load.comment("What the load starts waits until the frames' chunk is loaded (docs/SCRIPT.md, \"The first load\").");
+        self.load.cmd(cmd::score_set(h, o, 1));
+        self.load.cmd(cmd::call(&try_id.to_string()));
+
+        let mut tick = Function::new();
+        tick.comment("Until the load's start has run (sys/boot/try), nothing of the runtime runs.");
+        tick.cmd(cmd::when(&cmd::matches(h, o, "1"), &cmd::return_value(0)));
+        tick.extend(&self.tick);
+        self.tick = tick;
     }
 
     /// The functions every frame shares.

@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use super::judge::{Case, ROLLS, Verdict, compare, left_out, loaded, meant};
+use super::judge::{Case, Verdict, bases, compare, left_out, meant};
 use super::program::{Act, PLAYERS, Run};
 use crate::check::{Checked, check};
 use crate::reference::Rolls;
@@ -162,7 +162,7 @@ fn judge_together(kept: &[&Kept]) -> Result<Vec<Verdict>, String> {
         let d: Vec<String> = ds.iter().map(|d| d.render(&ck.program.sources)).collect();
         d.join("")
     })?;
-    let bases = ROLLS.map(|r| loaded(&ck, &ex, &c, r));
+    let bases = bases(&ck, &ex, &c);
     for (k, case) in kept.iter().zip(&cases) {
         let missing = c.diagnostics.iter().filter(|d| left_out(d)).find(|d| {
             let file = d.span.map(|s| ck.program.sources.get(s.file).path.clone());

@@ -364,7 +364,9 @@ impl Compiler<'_> {
                 }
             }
         }
-        self.load.extend(&load);
+        // Armed once the world is there, with the rest the load starts (docs/SCRIPT.md, "The
+        // first load"): a timer's job may start a call.
+        self.boot.extend(&load);
     }
 }
 
