@@ -582,10 +582,8 @@ impl<'a> Compiler<'a> {
             if self.link.cuts {
                 // Its piece is running: it stops there and then (its chain is cut).
                 lines.push(format!(
-                    "execute if score @s {} matches 1.. unless score {} {} matches ..-1 run {}",
+                    "execute if score @s {} matches 1.. run {}",
                     rt.obj("chain"),
-                    rt.sys("cut"),
-                    rt.var(),
                     rt.call("sys/frame/cut")
                 ));
             }
@@ -621,9 +619,9 @@ impl<'a> Compiler<'a> {
             add(
                 "sys/frame/cut",
                 &[
-                    cmd::score_set(&rt.sys("cut"), rt.var(), -1),
-                    cmd::score_op(&rt.sys("cutchain"), rt.var(), "=", "@s", &rt.obj("chain")),
-                    ret1.clone(),
+                    cmd::score_set(&rt.sys("ncut"), rt.var(), -1),
+                    cmd::score_op(&rt.sys("ncutchain"), rt.var(), "=", "@s", &rt.obj("chain")),
+                    cmd::return_run(&rt.call("sys/cut/set")),
                 ],
                 "As a cancelled frame whose piece is running: every function of its chain returns at once.",
             );
@@ -817,11 +815,11 @@ impl<'a> Compiler<'a> {
         f.cmd(rt.call(&format!("{p}.go")));
         if cuts {
             f.cmd(format!(
-                "execute if score {} {v} matches ..-1 if score {} {v} = {} {v} run {}",
+                "execute unless score {} {v} matches 0 if score {} {v} = {} {v} run {}",
                 rt.sys("cut"),
                 rt.sys("cutchain"),
                 rt.sys("chain"),
-                cmd::score_set(&rt.sys("cut"), rt.var(), 0),
+                rt.call("sys/cut/end"),
                 v = rt.var()
             ));
             f.cmd(cmd::score_reset("@s", &rt.obj("chain")));

@@ -1,6 +1,7 @@
 # An intermediate representation for the runtime script compiler: design and verdict (2026-12-04)
 
-Status: **accepted** (user, 2026-12-04) with the changes under "Decisions" below, which override the rest. The design is
+Status: **accepted** (user, 2026-12-04) with the changes under "Decisions" below, which override the rest, and **implemented**
+(2026-12-05: `src/script/flow/`, docs/SCRIPT.md "Statements and continuations"; the old path is deleted). The design is
 by an agent that only read the code.
 
 ## Decisions (user, 2026-12-04)

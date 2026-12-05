@@ -26,7 +26,7 @@ use judge::{Verdict, judge};
 /// compiler. Until it is there, programs the compiler gets wrong don't fail the suite; the tests
 /// say how many there are (`cargo test net:: -- --nocapture`). The rewrite sets this to `true`:
 /// then everything in this folder has to pass, the files with a `// todo:` line too.
-pub const REWRITTEN: bool = false;
+pub const REWRITTEN: bool = true;
 
 /// Runs `test` with room for deep recursion.
 fn roomy<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {

@@ -18,6 +18,16 @@ it came from. Remove items when they're done (the commit message says so).
   easy ones may come earlier.
 
 ## Runtime (script compiler)
+- **Calls started on a world's very first load** (found by the safety net, 2026-12-05; blocked on a server
+  experiment and a ruling): the load function runs before any chunk is there, so `@e` finds no frame it
+  summoned (minecraft-tech.md, "A world's very first load"). A `when` that holds on load and starts a call
+  that waits therefore misses its policy (`exclusive` runs twice, `restarting` doesn't cancel), a callee
+  ending on load doesn't wake its caller, and ready frames wait for the dispatcher. The reference doesn't
+  model it, so the net loads its maps as `/reload` does (chunks there). Shrunk examples: an `exclusive when p
+  changes { wait 2t; q += 1; }` whose `when true` sets `p` twice on load; a `restarting when q changes`
+  started twice on load. Fix candidates: run the `when` checks of the first load in the first tick the
+  frames' chunk is loaded (`execute if loaded`; needs the server to say when that is, and a ruling that
+  "on load" may mean "once the world is there"), or keep the policies in scores instead of selectors.
 - **Resetting a place** (decided in outline, user 2026-12-03; design before implementing): `#arena.reset()`
   puts an element back as it was. State declared inside goes back to its initial value through ordinary
   assignments, so what depends on it follows; doors, levers, runtime `box` writes and mobs are put back;

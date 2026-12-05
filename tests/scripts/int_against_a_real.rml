@@ -1,0 +1,24 @@
+// `==` and `!=` compare an int with a real exactly; `<`, `>`, `<=`, `>=` widen the int first (×100,
+// wrapping), as the checker and the evaluator do: -2147483648 widens to 0.0.
+// run: 0 server go
+// ticks: 0
+// expect: a=8
+component int_against_a_real() {
+    <record/>
+    pub state m: int = -2147483647 - 1;
+    pub state a: int = 0;
+    pub fn go() {
+        if m < 0.0 {
+            a += 1;
+        }
+        if m == 0.0 {
+            a += 2;
+        }
+        if 0.0 > m {
+            a += 4;
+        }
+        if 0.0 != m {
+            a += 8;
+        }
+    }
+}

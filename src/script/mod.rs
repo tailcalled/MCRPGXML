@@ -644,10 +644,50 @@ impl<'a> Compiler<'a> {
             self.load_first.comment(
                 "Chains (calls that a `restarting` function's new call may stop): numbered.",
             );
-            for h in ["#sys.chain", "#sys.chains", "#sys.cut"] {
+            for h in ["#sys.chain", "#sys.chains", "#sys.cut", "#sys.cutchain"] {
                 self.load_first
                     .cmd(crate::version::commands::score_init(h, &v, 0));
             }
+            // Cuts nest (a call cut while the one below it is being cut): a stack of them.
+            let st = format!("{}:rt", self.names.ns);
+            let c = crate::version::commands::store_in_storage;
+            let get = crate::version::commands::score_get;
+            let mut set = Function::new();
+            set.comment("A running call stops there and then: every function of its chain (#sys.ncutchain) returns at once; the cut it was inside of waits.");
+            set.cmd(crate::version::commands::storage_append(&st, "cuts", "{}"));
+            set.cmd(c(&st, "cuts[-1].c", &get("#sys.cut", &v)));
+            set.cmd(c(&st, "cuts[-1].ch", &get("#sys.cutchain", &v)));
+            set.cmd(crate::version::commands::score_op(
+                "#sys.cut",
+                &v,
+                "=",
+                "#sys.ncut",
+                &v,
+            ));
+            set.cmd(crate::version::commands::score_op(
+                "#sys.cutchain",
+                &v,
+                "=",
+                "#sys.ncutchain",
+                &v,
+            ));
+            set.cmd(crate::version::commands::return_value(1));
+            self.emit_fn(self.names.id("sys/cut/set"), set);
+            let mut end = Function::new();
+            end.comment("The cut call has stopped: the cut it was inside of goes on.");
+            end.cmd(crate::version::commands::store_result(
+                "#sys.cut",
+                &v,
+                &format!("data get storage {st} cuts[-1].c"),
+            ));
+            end.cmd(crate::version::commands::store_result(
+                "#sys.cutchain",
+                &v,
+                &format!("data get storage {st} cuts[-1].ch"),
+            ));
+            end.cmd(crate::version::commands::storage_remove(&st, "cuts[-1]"));
+            end.cmd(crate::version::commands::return_value(1));
+            self.emit_fn(self.names.id("sys/cut/end"), end);
         }
         self.frames();
         self.lock_runtime();

@@ -23,8 +23,12 @@ leads back to its source element, and the same sources always give the same name
 | A function of an instance | `<ns>:<instance path>/<fn>` | `tiny_hollow:tiny_hollow/light` |
 | An `on event` member | `<ns>:<instance path>/on.<event>` | `last_lamplighter:last_lamplighter/on.lit` |
 | `static` members (of a component type) | functions `<ns>:static/<component>/<fn>`, `.../on.<event>`; state `#static/<component>.<state>` in `<ns>.state` (`static/<component>#2` for a second component of that name) | `tiny_hollow:static/quest/on.join` |
-| Pieces of a function | `<fn>.k<n>` (continuation), `.if<n>`, `.loop<n>`, `.body<n>`, `.next<n>`, `.until<n>`, `.branch<n>` (of a `parallel`); for one that waits `.begin` (its body), `.end` | `.../wayshrine/try_light.k2` |
-| Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`; `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
+| Pieces of a function | `<fn>.b<n>`: block `n` of its IR (docs/SCRIPT.md, "Statements and continuations"; numbered in the order they were built), for one that waits the body is `.b0` (resume point 1); `<fn>.wave<n>`, `<fn>.spawn<n>.near<k>` (built-ins' own) | `.../wayshrine/try_light.b4` |
+| A function that comes back to itself, with a policy | `<fn>` is a wrapper, the body `<fn>.b0`; `<fn>.enq`, `.deq` (`queued`: storage `<ns>:rt q.u<n>`), `.stop`, `.cut` (`restarting`); `#sys.run.<fn>`, `#sys.runc.<fn>` (the running call, its chain), `#<fn>.#me` (a `restarting` call's number) | |
+| What outlives a call | storage `<ns>:rt stack` (what a call that can come back, or runs a waiting call in place, would overwrite: saved around it), `cuts` (stopped calls' chains); `#sys.chain`, `#sys.chains`, `#sys.cut`, `#sys.cutchain`; `sys/cut/set`, `sys/cut/end` | |
+| Real arithmetic | `sys/math/rmul`, `sys/math/rdiv` (with `digit`, `step`, `carry`) on `#sys.ma`, `#sys.mb` into `#sys.mr` | |
+| Values of the runtime machinery | `<host>.v<n>` (a value of several blocks, its result `#<host>.v<n>`), what outlives a call in it `#sys.<host>.#t<n>`; a state's initial value computed on load `sys/init/<n>`; a `when ... changes`'s first value `<check>.init` | |
+| Frame functions of a function that waits | `<fn>` (start a call here), `.new`, `.frame`, `.resume`, `.go`, `.pcs`, `.after`, `.sleep`, `.call`, `.par`, `.par<n>`, `.newbranch`, `.done`, `.again`, `.again2` (its question shown again); `<fn>.dequeue` (`queued`); dispatch splits `.d<lo>-<hi>` | `tiny_hollow:.../go.resume` |
 | The frame runtime | `<ns>:sys/frames` (the dispatcher), `<ns>:sys/frame/<name>` | `sys/frame/drain` |
 | Click dispatch | `<ns>:<element path>.click`, advancement `<ns>:<element path>` | `.../lamp_post.click` |
 | Blocks with a state | `<block path>.<field>.hand`, `.write`, `.set`, `.follow`; `#<block path>.<field>`, `.want`, `.pending`, `.now` in `<ns>.state` (`field`: `on`, `open`) | `.../valve.on.hand` |
@@ -36,12 +40,12 @@ leads back to its source element, and the same sources always give the same name
 | Watching inventories | `<ns>:sys/poll`; advancement and function `<ns>:sys/inventory` | |
 | Chosen players (`party.random()` in a `let` used twice) | tag `<ns>.r.<function path with dots>.<name>` | |
 | Attackers (`hurt`/`death`) | `<ns>:sys/ent/attacker`, `sys/ent/attacker_id`; `#sys.by`, `#sys.by_player`, `#sys.ent_eid`, `#sys.hp_lost`; tag `<ns>.known` on attackers; `<element>.hurt` | |
-| `choose` | trigger `<ns>.choice`, `<ns>.chooser` (on players); pieces `<fn>.option<n>`, `.choice<n>` (the wait), `.choices<n>` (chat lines) | |
+| `choose` | trigger `<ns>.choice`; records of who was shown which question: markers tagged `<ns>.asked` (`<ns>.free` outside a lock) at the frames' spot; frames tagged `<ns>.ask` (waiting for an answer), `<ns>.lock` (inside a lock), `<ns>.qnext`; `sys/q/ask`, `/record`, `/drop`, `/online`, `/here`, `/again`, `/again1`, `/fresh`, `sys/frame/again`; `#<fn>.#fid` (the waiting frame's id), `#sys.q*` | |
 | Pickups | `#<pickup path>.taken` in `<ns>.state`; `<pickup path>.click` | |
 | Function variables | `#<function path>.<name>` in `<ns>.var` (`let`s, params, `ret`); `#<function path>.<param>.arg` (an argument on its way to a new frame) | |
 | Frame runtime variables | `#sys.<name>` in `<ns>.var` (`frames`, `now`, `status`, `pc`, `ticks`, `new`, `fids`, `pids`...) | `#sys.frames` |
 | Frame fields | objectives `<ns>.fid`, `.pid` (also on players), `.caller`, `.pc`, `.wake`, `.unit`, `.join`, `.r1`, `.r2`... (saved variables) | `tiny_hollow.wake` |
-| Temporaries | `#t<n>` in `<ns>.var` (`#<function path>.#t<n>` inside an expression that calls a function; the `#` keeps it apart from a local called `t0`) | |
+| Temporaries | `#t<n>` in `<ns>.var` (register `n` of the function, while nothing runs in between that could overwrite it); `#<function path>.#t<n>` when it must outlive a call (the `#` keeps it apart from a local called `t0`) | |
 | Tags | `<ns>.use.<element path with dots>` (click boxes); on frames `<ns>.frame`, `<ns>.new` (due at once), `<ns>.q` (in a `queued` line), `<ns>.u.<function path with dots>` (calls of a function with a policy) | |
 | Entities | tag `<ns>.e.<element path with dots>` on every entity of an element; `<ns>.dead`, `<ns>.mob` (made by the runtime), `<ns>.sp.<spawner>`, `<ns>.init` (to set up), `<ns>.fresh`; players inside an element `<ns>.in.<element>`; objectives `<ns>.eid`, `<ns>.hp`; `#<element>.dead`, `#<spawner>.done/.n/.next/.k` in `<ns>.state` | `tiny_hollow.e.tiny_hollow.map.cat` |
 | Entity functions | `<element>.on.<event>` (dispatch), `.watch`, `.died`, `.summon`, `.born`, `.init`, `.drop<n>`, `.enter`, `.leave`; `<spawner>.check`, `.fill`, `.one`, `.leash`; `<switch in a spawned element>.spawned`, `.gone<k>`; `sys/stand`; boss bars `<ns>:<element path>` | |
@@ -64,7 +68,7 @@ one unit (`Compiler::canon`); a broadcast (`start`, `join`) runs a static handle
 static state is one score, initialised once; expansion gives every instance the same initial
 value (computed at the first), and reads of it, inside or through an instance (`#c.total`),
 go to that score. Through the type name (`note.tally()`, `note.count`; LANGUAGE.md §5) the
-name lowers to the static path (`lower::elem_of`, `NameRef::Type`), so the call or read is the
+name lowers to the static path (`flow::expr`'s `elem_of`, `NameRef::Type`), so the call or read is the
 same unit or score; a component the map never places has no stand-in instance and no compiled
 static members, so such a use is a warning and the statement is left out. A **`static when`**
 is one check for the type (`static/<component>/when.check`, its last value
@@ -156,7 +160,7 @@ frame resumes as them while they are online; `p.give(...)` then gives nothing on
 
 ## Optional values
 
-`src/script/lower.rs`, `src/script/stmt.rs`. The checker marks every member access or call that
+`src/script/flow/expr.rs`, `src/script/flow/stmt.rs`. The checker marks every member access or call that
 may not run (`FileTables::guarded`); for one, the compiler collects what it tests (the `x` of
 each `x?` before `.` or among the arguments, and the optional a read reads through) and
 lowers each to a presence test:
@@ -168,10 +172,10 @@ lowers each to a presence test:
   always (a constant test is folded: never there skips the statement with a comment).
 
 A **call statement** (`by?.effect(...)`, `mark(by?)`) compiles like an `if` around it: the
-call goes into a block function run with `execute if <tests> run return run function ...`,
-so a call that waits still resumes the rest. A **value** (`by.health`, `player?.holds(x)`) is
-an optional number: its presence and its value. It works with `x ?? d` (an `if` of the
-two; no calls inside), `x == none` / `x != none`, `x == 3` (equal only when there), as a
+call goes into a block of its own, run when the tests hold, so a call that waits still resumes the
+rest. A **value** (`by.health`, `player?.holds(x)`) is
+an optional number: its presence and its value. It works with `x ?? d` (`d` computed only when `x`
+is none), `x == none` / `x != none`, `x == 3` (equal only when there), as a
 condition (`if by.alive`: present and true), and in a `let` (`let h = by.health;` keeps the
 value and a `<name>.set` score, saved on the frame like any local). The **type** decides that
 a `let` is held this way, not the value it starts with: `let x: int? = 5;` has both scores, so
@@ -185,19 +189,43 @@ values).
 
 ## Statements and continuations
 
-A function compiles to a tree of small functions in continuation-passing style. Every
-generated function ends in an explicit `return`, so `return run function X` always returns X's
-result and ends the caller right there; control flow is built on that (verified on the 26.3
-server by the smoke test below).
+`src/script/flow/` (docs/proposals/script-ir.md). Every function, and every value the runtime
+machinery computes from state, is built as an **IR**: *registers* (compiler-internal variables,
+named only when printed) and *blocks* (ops that always run start to end, with a jump, a branch, a
+return or a wait only at the end). The ops: `Set`, `Math` (add ... rem, `real * real`, `real /
+real`), `Cmp`, `Not`, `And`, `Or`, `Select` (of operands without effects), `Load` (a state or a score
+the runtime sets), `Store` (a state: the link pass adds what watches it), `Draw`, `Chance`, `Test`
+and `Query` (checks of the world), `Take`, `Call` (a function that never waits), `Start` (`fork`,
+`emit`, a handler), `Run` (a built-in's commands, with operands in them), `Text`, `Each` (a
+sub-routine run as each entity a selector finds). Block ends: `Jump`, `Branch`, `Return`, `Wait`
+(ticks, retry, a call that waits, `parallel`), `Leave`, `JumpAs` (going on as another player).
+`rmlc` has no IR printer of its own yet; the comments in the output name each statement.
 
-- `if c { A } else if d { B } else { C }; REST`: `REST` becomes a function `J` (when not
-  empty); each branch is a function ending in `return run function J`, started by
-  `execute if <c> run return run function <branch>`; the `else` follows inline. Later
-  conditions are only computed when the earlier ones failed, as in the source.
-- `while c { BODY }; REST`: a loop function tests `c` and either runs `BODY` (which jumps
-  back to the loop) or `REST`. `for i in a..b` (and `..=`) is a `while` over a counter; the
-  bounds are computed once. A loop without a `wait` runs within one tick (the game stops a
-  runaway function after 65 536 commands).
+- **Building** (`flow::stmt`, `flow::expr`): strictly left to right, each name read where it is
+  reached (a `Load` there), each call made there: `x += f()` is exactly `x = x + f()`, a text
+  shows each value as it is when reached, arguments are computed in the order they are written
+  (defaults after). `&&`, `||`, `??`, `if` and `|` compute only the side they need: a side whose
+  ops have no effect is computed as it stands (both sides, one op combining them), a side with
+  effects (a call, a take, a draw) gets blocks of its own. Constants fold with the evaluator's
+  own operators. A statement the runtime can't do is a warning, and what was built for it is
+  taken back.
+- **The call graph** (`flow::link`) is read off the IR once every unit is built: calls, starts,
+  and the `when` blocks a store wakes. It says which calls can come back to the function making
+  them, and which run a call that waits in place (after which only what is saved survives).
+- **Liveness** (`flow::live`) decides what a frame saves over a wait (what is live where the call
+  goes on), which registers must outlive a call (a score of the function's own), and what goes on
+  the stack (`<ns>:rt stack`) around a call that can come back or runs a waiting call in place.
+- **Printing** (`flow::print`): a block is a function ending in `return`, so `return run function
+  X` (a jump) ends the caller with X's result (verified on the 26.3 server); a block reached by one
+  plain jump is written into the one before; the `then` side of an `if` without `else` runs with
+  `execute if ... run function` and falls through (one command: `execute if ... run <it>`). A
+  bool made right where it is used is fused into the `execute` using it (`execute if score #x
+  matches 4.. run ...`; `!holds` turns its test round). A state read once, with nothing that could
+  change it before it is used, is read from its own score. Registers get scores: a local
+  `#<fn>.<name>`, a temporary `#t<n>`, or `#<fn>.#t<n>` when it must outlive a call.
+- `if`, `while` and `for i in a..b` (bounds computed once) are blocks and branches; a `for` over
+  elements known when compiled is unrolled. A loop without a `wait` runs within one tick (the
+  game stops a runaway function after 65 536 commands).
 - `return e;` stores `e` in `#<fn>.ret` and finishes the function.
 - A function **can wait** if it has a `wait`, a `wait until`, a dialogue line or a `parallel`
   holding one, or calls (as a statement) one that can wait. Each call of it runs on a *frame*
@@ -211,7 +239,8 @@ server by the smoke test below).
   and yields; the callee runs on a frame of its own whose caller is this one, and the caller
   resumes at `REST` when it ends. So callers of waiting functions can wait too. A function
   that waits may call itself (each call has its own frame); one that doesn't can't.
-- `fork f();` and events start `f` without waiting for it.
+- `fork f();`, `emit` and events start `f` without waiting for it: it runs at once, up to its
+  first wait (docs/proposals/script-ir.md, "Rulings"), then the starter goes on.
 - `parallel { a; b; }`: each statement is a branch on a frame of its own, with a copy of the
   function's variables (a branch can read them; changing one is a warning, the change would be
   lost; so is `return` in a branch); the function resumes when every branch has ended. When the
@@ -226,14 +255,21 @@ server by the smoke test below).
   100-character line waits 4.5 s (`stmt::read_ticks`; before the first play-test it was one
   second plus a tick per character, at most ten).
 - `choose { ... }`: see Choices.
-- `let x = e;` gives `x` a score (`#<fn>.x`); a `let` of an element or of constant text is
+- `let x = e;` gives `x` a register (`#<fn>.x`); a `let` of an element or of constant text is
   known at compile time instead. Every further local or loop variable called `x` in the function
   has one of its own (`#<fn>.x-2`, also after a param `x`), so an inner block's `x` never changes
   the outer one.
 - Assignments: `=`, `+=`, `-=` to state or `let`s.
 
-Recursion of functions that never wait (a call that leads back to its caller) isn't
-supported: their variables are one score each. A warning, and the call is left out.
+**Functions that come back to themselves** (recursion, or through a `when` or an `emit`) follow
+their policy (docs/proposals/script-ir.md, "Decisions"; `flow::policy`). `concurrent`: every call
+has its own variables: whoever makes a call that can come back saves what it still needs on the
+stack. A function that never waits and comes back to itself with another policy gets a wrapper:
+`exclusive` ignores the inner call; `queued` puts its arguments in line and runs it when the running
+call ends, before that one's caller goes on; `restarting` stops the running call there and then,
+with the calls it waits for, once the new call has run: every function of the stopped call's
+*chain* returns at once (a chain: a call and what it calls; a start begins a new one, so what was
+only started goes on). One with a result can only be `concurrent` (an error).
 
 ## Frames
 
@@ -268,14 +304,13 @@ caller), *parallel* (save, start one frame per branch with a copy of the variabl
 *finished* (remove the frame; its caller counts one frame less, and at none it is due).
 
 **Starting a call** (`<fn>.new`, after the arguments are in `#<fn>.<param>.arg`) applies the
-policy and summons the frame, due at once (`wake` 0, tag `<ns>.new`). Every `.resume` ends by
-running the frames due at once (`sys/frame/drain`), so a new call starts in the same tick, once
-the piece that started it has yielded. It doesn't start *inside* that piece: the new call would
-reuse the function's scores while the running call still needs its own (a `fork` of itself, or
-an event it handles too). A start from outside any call (a click, `on start`, `/function
-<ns>:<instance>/<fn>` by hand) runs at once: the click and `on start` functions, and the public
-`<fn>` function, drain when they end. A start from a function that never waits, run by hand
-from the console, begins at the next tick's dispatcher run.
+policy, summons the frame and runs its first piece there and then (`.frame` ends in `.resume`):
+a start runs in place, up to its first wait (docs/proposals/script-ir.md, "Rulings"). The code
+that started it saved what it still needs on the stack: the piece runs with the function's scores.
+**Ready frames** (a caller whose callee ended, the next in a `queued` line, `parallel` branches;
+tag `<ns>.new`, `wake` 0) run once the outermost piece is done, oldest first (lowest id; `sys/
+frame/drain`, one at a time): the dispatcher drains after each frame, and so do the functions run
+from outside any call (a click, `on start`, the public `<fn>`).
 
 **The dispatcher** (`<ns>:sys/frames`, from the tick function while `#sys.frames` > 0) reads the
 game time and resumes each frame whose `wake` has come, once per tick (one selector; a frame
@@ -291,7 +326,12 @@ calls were given; a `when` in a `for` member is a block per element; frames tagg
 - `restarting fn`: a new call first cancels the running one: its frame and every frame it waits
   for (callees, `parallel` branches, recursively). A caller waiting for the cancelled call goes
   on as if it had ended. A call cancelled while its own piece runs (it restarted itself) stops
-  when that piece yields.
+  there and then: `.resume` gives each piece a chain of its own (`<ns>.chain` on the frame while
+  it runs), and cancelling a running frame cuts that chain (`sys/frame/cut`; cuts nest, a stack
+  of them in `<ns>:rt cuts`).
+- `exclusive` and `queued` lock: a frame of one, and every frame it waits for, is tagged
+  `<ns>.lock`, and a question asked there is shown again to whoever calls the locking function
+  meanwhile (see Choices).
 - The checker wants a policy on whatever can wait, and warns about one on what can't.
 
 **Cost.** With no frames, the tick function tests one score. With `n` frames: `time query`,
@@ -562,7 +602,7 @@ component bridge(length: int = 1) -> Prop {
   the building doesn't have, writes nothing. Write the mark inline: `let b = box.at(...)` in
   runtime code isn't followed. A `box.at(...)` write counts as writing the box for `when ...
   changes` (a kept read).
-- **The writes** (`script::boxes`, `script::stmt::box_stmt`). Each write is a compound
+- **The writes** (`script::boxes`, `script::flow::boxes`). Each write is a compound
   `{x, y, z, b}` (a fill also `x2, y2, z2`) in world coordinates, appended to the queue `q` in
   storage `<ns>:box` (known values directly with `append value`; computed ones through `w`,
   `execute store result storage ... w.x int 1`, then `append from`), and then
@@ -817,7 +857,7 @@ warning, the statement left out).
 **`{% pick %}`** is always drawn when the map is compiled: its weights are literal numbers (the
 grammar allows nothing else), markup picks draw from the expression's shuffle bag in expansion
 (`markup::pick_node`, `eval::eval_text`), and a pick in `<text>` in runtime code draws once per
-compiled function (`lower::text_nodes`), never at runtime (a runtime draw would flicker, as a
+compiled function (`flow::expr`'s `text_nodes`), never at runtime (a runtime draw would flicker, as a
 structure would).
 
 ## Reactive sources
@@ -827,7 +867,7 @@ A value that follows the state (a reactive `{% if %}`, a reactive build, a re-ap
 `when` value) is computed again when something it reads changes. Every readable thing declares
 a **source kind** saying how its changes are observed, and the value watches the union of its
 sources (`script::sources`: found in its lowered IR, `Compiler::observe`; each IR leaf that
-checks the world says how it is seen, `ir::Seen`):
+checks the world says how it is seen, `flow::Seen`):
 
 | Reads | Source | Noticed by |
 |---|---|---|
@@ -861,9 +901,9 @@ checks the world says how it is seen, `ir::Seen`):
   cutscene, `fork` or `emit`, no built-in run as a statement (a command: `party.say`, `sound`...;
   a library's `error`/`warning` are compile-time and allowed), no `party.take`, no draw at random
   (`chance`, `a~b`, `a | b`), through every function it calls. A pure one is watched through its
-  dependency set (`Compiler::fn_sources`: its body lowered as the unit is, its IR's sources) and
-  **called as is** in the update (not inlined; the update's temporaries are its own,
-  `Emitter::calling`). An impure one is an error naming the statement: "this value calls
+  dependency set (`Compiler::fn_sources`: the reads of its IR, through what it calls) and
+  **called as is** in the update (not inlined; what in the update must outlive the call is kept in
+  `#sys.<update>.#t<n>`). An impure one is an error naming the statement: "this value calls
   `count()`, which isn't pure: it assigns the state `lit`: `lit += 1;`" (with a label there). A
   function run when the map is compiled (no state read, arguments known; docs/EXPANSION.md, Q7)
   isn't a runtime read at all.
@@ -937,7 +977,7 @@ Who takes which part:
 | Part | Used by |
 |---|---|
 | write | `places::Ctx::attr` (an entity's, a block's, a building's attributes; anything not declared is written once), `Ctx::presence` (equipment, drops), `Ctx::content` (a container); so the checker and expansion (`expand::places`) both; the script compiler's re-applied entity fields, in table order (`sinks::entity_targets`), and the "follow the state" list in the fixed-entity error |
-| observe | the checker (`check::sources`: a native read or member the table says can't be observed) and the script compiler (`ir::Seen::Not(Unseen)` in lowered checks of the world; `Unsup::unseen` for a built-in it can't lower), both worded by `check::unobservable_read` |
+| observe | the checker (`check::sources`: a native read or member the table says can't be observed) and the script compiler (`flow::Seen::Not(Unseen)` in the IR's checks of the world; `Unsup::unseen` for a built-in it can't lower), both worded by `check::unobservable_read` |
 | start | `reactive::Initial::lookup` (`x.alive`, `x.health`, `party.inside(x).size()`) |
 
 | Owner | Field | Write | Observe | Start |
@@ -1421,28 +1461,28 @@ leaving the left operand, `int` widened to `real` (×100), `real * real` by the 
 `real / real` by quotient and remainder. Every operation computes into a temporary holding
 its left operand first. `real * int` and `real / int` multiply or divide the hundredths
 directly. `%` on reals is undefined (as in the evaluator). `a~b` with constant bounds is
-`random value`; `chance(p)` draws 0..99. `&&` and `||` evaluate both sides, so on their right side
-only **pure** functions may be called (the checker's `FnReads`; `CallIr::pure`): calling one whose
-result isn't needed changes nothing but costs its commands. A call that isn't pure there is left
-out with a warning (it would run when it shouldn't). The left side is decided before a call on the right, which
-may write the same function's result (`twice(n) > 3 && twice(m) > 3`).
+`random value` (`3~3` is 3: the game has no draw among one value); `chance(p)` draws 0..99. `&&`
+and `||` compute their right side only when it is needed. An `int` next to a `real` is widened
+first (×100, wrapping, as the evaluator does); a known `int` that widens without wrapping
+multiplies or divides the hundredths directly. `real * real` and `real / real` run shared
+helpers (`sys/math/rmul`, `sys/math/rdiv`); the division takes two long-division digits, so it is
+exact for any divisor.
 
-`src/script/ir/tests.rs` runs the generated commands in a test interpreter with the server's
-scoreboard semantics and compares them with the evaluator on edge values and thousands of
-random ones, for every operator and int/real mix.
+`src/script/flow/tests.rs` compiles `r = x op y` for every operator and int/real mix and runs the
+commands in the test interpreter with the server's scoreboard semantics against the evaluator, on
+edge values and many random ones.
 
 ## Random choices
 
 `a~b`, `chance(p)` and `a | b` in code that runs in the game draw **every time that code runs**
 (compile-time draws are everywhere the compiler evaluates: markup, defaults, `build`, element
 values; LANGUAGE.md §3, "Which one applies where"). `a~b` with constant bounds is one
-`random value`. A `|` of numbers (ints, reals, bools, enums; ints widen next to a real) is a
-chain of `if`s, level `k` an independent `random value 0..(n-k-1)` that takes alternative `k` on
-0, so each of `n` alternatives comes out with probability `1/n`. A `|` of text
+`random value`. A `|` of numbers (ints, reals, bools, enums; ints widen next to a real) is one
+`random value 0..(n-1)`, and only the alternative drawn is computed. A `|` of text
 (`boss: "Rise." | "You have {hits} lives.";`) is one `random value 0..(n-1)` and one command per alternative
 under `execute if score ... matches k` (`text::Piece::Pick`, nesting with the other text cases;
 the 16-variant budget counts the alternatives' cases added up). A choice of anything else
-(elements, durations, items) is a warning, as is a function call inside one.
+(elements, durations, items) is a warning.
 
 ## Text
 
@@ -1476,7 +1516,7 @@ score components (`-1.05`, `0.40`, as the compiler prints reals). At most 16 cas
 (more is a warning).
 
 **`{% %}` inside `<text>`** are decided when compiled, before the text is built: in markup
-(expansion, `eval_text`) and in runtime code (`lower::text_nodes`) alike, a `{% for %}` is
+(expansion, `eval_text`) and in runtime code (`flow::expr`'s `text_nodes`) alike, a `{% for %}` is
 unrolled (its range or list must be known), a `{% pick %}` takes the branch its shuffle bag
 draws (in runtime code once per compiled function, i.e. per instance; the build's bags are
 passed on to the script compiler), and an `{% if %}` with a known condition keeps its branch.
@@ -1564,8 +1604,8 @@ turn (`execute as @a`), each giving what they can of what is still owed. A helpe
 (`<ns>:rml.take/<c|v>.<item>.<p>`, one per item and size) does one player's part; `clear` takes
 a literal count, so it removes the amount in powers of two (`p`, `p/2`, ... 1). `n` defaults to 1
 and must be known at compile time. Takes can be statements (`party.take(glowcap, 5);`) or
-conditions (`if party.take(glowcap, 5) { ... }`); like a call that isn't pure, a take can't sit on the right of
-`&&`/`||` or inside an `if` expression, since it changes something.
+conditions (`if party.take(glowcap, 5) { ... }`), also on the right of `&&`/`||` or in an `if`
+expression: only the side that is needed runs, so nothing is taken that isn't needed.
 
 **Watching inventories.** What reads inventories (`done={party.has(oswins_lantern)}`,
 `party.count(glowcap) >= 5`, in a `when` value or a reactive `{% if %}`) can't be watched
@@ -1941,9 +1981,10 @@ the language follow-ups of the same day.)
 ## Choices
 
 `choose { "Option" => stmt, "Other" if cond => { ... }, }` (LANGUAGE.md §10, §11; `src/script/
-choose.rs`) offers its options to the player who started the call (the *chooser*) only, and
-the call waits (on its frame, so the function can wait) until they pick one; then that
-option's body runs and the function goes on after the `choose`.
+flow/choose.rs`; the decision "A question inside a function that locks", docs/proposals/
+script-ir.md) shows its options to the player the call runs as, and the call waits (on its frame,
+so the function can wait) until somebody who was shown them picks one; then that option's body
+runs, **as whoever answered**, and the function goes on after the `choose` (as them).
 
 - **Clickable chat** (the default since the second play-test; the user doesn't like the
   dialog): a gray "Choose:" and one `[Option]` line per option, each with a `click_event`
@@ -1954,36 +1995,49 @@ option's body runs and the function goes on after the `choose`.
   last dialogue line before the `choose` in that function, the body that line (when it is
   plain text). `pause:false`, so singleplayer doesn't pause. A footer button "Later" (also what
   Escape does: a multi-action dialog's cancel action is its exit action [JAR
-  `ButtonListDialog.onCancel`]) closes the screen and puts the options in the chooser's chat
+  `ButtonListDialog.onCancel`]) closes the screen and puts the options in that player's chat
   instead, where they stay clickable: a closed screen never strands the conversation.
-- **Conditions**: an option whose `if` doesn't hold isn't shown. A dialog is emitted per
-  combination of the conditional options (each condition computed once into a temporary;
-  at most 4 conditional options, else the options go to chat). An answer counts only if its
-  option's condition still holds when it arrives (otherwise the chooser is asked again). With
-  no option shown, nothing is chosen.
+- **Conditions**: an option whose `if` doesn't hold *for that player* isn't shown to them (the
+  conditions are computed as each player it is shown to). A dialog is emitted per combination of
+  the conditional options (at most 4, else the options go to chat). An answer counts only if its
+  option's condition still holds for who answered when it arrives (otherwise they are asked
+  again). With no option shown, nothing is chosen.
+- **Who was shown it** is a record: a marker at the frames' spot (tag `<ns>.asked`) with the
+  question's frame id and the player's id (`sys/q/ask`). Showing a question to a player drops their
+  records of other questions *outside a lock* (`<ns>.free`): a newer question takes the open
+  one's place (`concurrent`, `restarting`); inside a lock it doesn't.
+- **In a function that locks** (`exclusive`, `queued`, or a call such a one waits for: frames
+  tagged `<ns>.lock`), the open question is what the lock waits for: calling the locking
+  function meanwhile shows it again, to the caller (`<fn>.again`, from the frame runtime's
+  `sys/q/again`, which follows the frames the locking call waits for), the same player at most
+  once a second (`crate::reference::AGAIN` ticks, by the record's time).
 - **Answers** come back through `/trigger <ns>.choice set <n*100+i>`: `n` numbers the `choose`
   statements of the map, `i` the option (1-based; 0 is "Later"), so a click on an old line of
   another `choose` is ignored. Any player may run `/trigger` once it is enabled for them
   (`scoreboard players enable`), with no operator rights and no confirmation screen (research
-  §2). Showing the options enables it for the chooser and sets their `<ns>.chooser` score to the
-  waiting frame's id (`#sys.fid`, copied from the frame in `.resume` for units with a
-  `choose`). The call then checks every tick (like a `wait until`): the chooser's score, each
-  option's condition, and re-enables the trigger (using it disables it).
-- **When there is nothing to wait for** (decided here): if the call has no player (it was
-  started by the server, `on start`, or its player had left), if the chooser leaves the game
-  while it waits, or if a newer `choose` takes the chooser over (their `<ns>.chooser` names
-  another frame: they started another conversation), `choose` picks nothing and the call goes
-  on after it, as a call goes on without its player after a `wait`. There is **no timeout**: a
-  chooser who is online can always still answer (from the screen, or from chat after "Later").
+  §2). Every tick the waiting call looks at each player with an answer who was shown the
+  question (in player order: two answers between the same two ticks can't be told apart by a
+  datapack); the first whose option holds for them counts. The frame then runs as them (its
+  `pid`), and the answer is said to everyone like a spoken line of theirs (`tellraw @a` with a
+  `selector` part: "Bo: Yes"), without a reading pause.
+- **When there is nothing to wait for**: if the call has no player (it was started by the
+  server, `on start`, or its player had left), or nobody who was shown the question is in the
+  game any more, `choose` picks nothing and the call goes on after it. There is **no timeout**:
+  somebody who is online can always still answer (from the screen, or from chat after "Later").
   An author who wants a fallback writes an option for it ("Not yet.").
 - Option texts must be plain text (no `{...}`; a warning, and the `choose` is left out).
 
-Cost: while it waits, about 10 commands per tick per waiting `choose`, plus its conditions.
-**Needs a client**: that the screen shows and its buttons run `/trigger` without a
-confirmation screen, that Escape runs "Later", that chat links work, how it all looks. The
-smoke test only shows that every `dialog show` and chat line parses when the functions load
+A conversation with a question is one `exclusive fn` (Mira in `examples/lamplighter`, the
+gallery's "A conversation" and Nan): whoever talks to the NPC while it waits for an answer is
+shown the question too, so a player who walked off doesn't keep it from the others.
+
+Cost: while it waits, a few selectors over the records per tick, plus its conditions per player
+with an answer. **Needs a client**: that the screen shows and its buttons run `/trigger` without a
+confirmation screen, that Escape runs "Later", that chat links work, how the spoken answer looks.
+The smoke test only shows that every `dialog show` and chat line parses when the functions load
 (an inline dialog is decoded then [JAR `ResourceOrIdArgument`]) and that a `choose` run from the
-console goes on without a choice.
+console goes on without a choice. The kept programs `tests/scripts/question_*.rml` play the rest
+in the simulator.
 
 ## Debug build
 
@@ -2063,10 +2117,9 @@ commands do *as we understand them* (the simulator), and what they *do* (the rea
 | Kept programs, with what has to come out | `tests/scripts/*.rml` | the same |
 | The simulator against the server: 300 programs and the command facts | `scripts/net-server.sh` | by hand, a few minutes |
 
-**The switch.** The language's decided semantics need the new compiler, so for now much fails. One constant,
-`script::net::REWRITTEN`, says whether that counts: while it is `false`, failures are printed and don't fail the
-suite (a kept program with a `// todo:` line has to fail, so the line goes when it passes); `true` makes every one of
-them count, the `// todo:` lines included. (LANGUAGE.md and the sections above describe the compiler as it is until then.)
+**The switch.** `script::net::REWRITTEN` is `true` since the compiler was rebuilt on its IR (2026-12-05): every
+program here has to pass, generated, kept and by hand. (While it was `false`, failures were printed and didn't fail
+the suite, and a kept program with a `// todo:` line had to fail; none has one any more.)
 
 **The reference interpreter** (`crate::reference::Machine`) runs the functions of an expanded map from the syntax tree, with the
 checker's tables and the evaluator's own operators, and nothing of the script compiler. `load`, `join`, `call`, `tick`,
@@ -2079,23 +2132,26 @@ meant to become the interpreter of `rmlc test`. Its module comments are the exac
   of `&&`, `||`, `??`, `if`, `wait if`.
 - An assignment checks every `when` that reads the state (on whichever side of an `if`), in tree order, then in
   the order they are written, each with its block before the next. The new value is remembered before the block runs.
-- A call started in a piece (`fork`, `emit`, a `when`, a call statement) of a function that can wait begins when the
-  piece ends, in the same tick; one of a function that never waits runs there and then.
+- A started call (`fork`, `emit`, a `when`, a call statement, a handler) runs at once, up to its first wait, whether or
+  not it can wait; then the starter goes on (the ruling "starts run in place").
 - Of the calls that can go on at once, the one started first goes first. Calls due in one tick are resumed one after
   another, and what one of them starts runs before the next. *Which* of two calls due in the same tick comes first isn't promised.
 - Policies also hold for functions that never wait but come back to themselves (`src/reference/calls.rs` has the
   table; `choose.rs` has questions).
 
-**Readings taken where the language doesn't say** (narrowest, natural; questions for the user):
-- A function that never waits and is `restarting` stops *there and then* when it starts over, with the calls it waits for; one that waits stops
-  at the end of its running piece (as the frames do). `queued`: the waiting call runs as soon as the running one ends, before that one's caller goes on.
-- A started call (`fork`, an event, a `when`) of a function that never waits runs at once; of one that waits, when the piece ends.
+**Readings, and the rulings on them** (main session, 2026-12-05; docs/proposals/script-ir.md, "Rulings"):
+- `restarting` stops the running call *there and then*, with the calls it waits for, whether it waits or not (a function that
+  never waits: once the new call has run). `queued`: the waiting call runs as soon as the running one ends, before that one's caller goes on.
+- Starts run in place, waiting functions included (above).
 - Several `when`s that read a state: in tree order, then as written; a `when` reads every state its value names, on both sides of an `if`.
 - After a `choose`, `player` is who answered *in the call the `choose` is in*; the function that waited for it keeps its own `player`.
 - The answer to a question is shown like a spoken line but doesn't wait to be read. A newer question outside a lock takes the place of an
   open one for that player; inside a lock it doesn't.
+- Calls due in the same tick run in no promised order; calls ready at once run oldest first.
 - A call made from the console between two ticks counts its waits from the next tick (as the game does: section 29 of
-  minecraft-tech.md). What a function that never waits starts, called that way, begins in the next tick in the compiled map, not at once.
+  minecraft-tech.md).
+- Two answers given between the same two ticks can't be told apart by a datapack (the trigger scores say no order): the compiled
+  question takes the first player in player order whose answer holds. The kept programs answer one per tick.
 
 **The contract with compiled code.** The net finds its way by names the compiler promises ("Naming"): functions
 `<instance>/<fn>`, `<instance>/on.<event>`, `<instance>/when-2`, `<instance>/when-2.check`; a state in
@@ -2115,6 +2171,12 @@ lines `[Option]` with a `/trigger` command. And by who may rely on which score:
 
 A garbage score isn't overwritten; reading it gives a wrong value. So copying one about (saving a local nobody will need) is fine.
 To change the contract, change `poison.rs` and this list together.
+
+**How the judge plays the compiled side** (`judge.rs`). A call from a program's `// run:` line is a call from outside (a
+click): the frames it made ready run when it is done (`sys/frame/drain`), as the reference's `call` does; the function
+itself doesn't drain, since other calls call it too. The map is loaded with its chunks there, as `/reload` does: on a world's very first
+load the game's selectors find no frame, which the reference doesn't model (docs/BACKLOG.md, "Calls started on a world's
+very first load"). Skipped: calls due in the same tick (no order promised), and programs too long for the reference.
 
 **Generated programs** (`generate.rs`). A program is one component rooted in a `<record>`, with states, two to seven
 functions, up to two `when`s, perhaps a second component inside it that has events, and a short script of who
@@ -2142,7 +2204,7 @@ changing `sim.rs`, the generator or the Minecraft version, and when the compiler
 
 ### The rest
 
-- `src/script/ir/tests.rs`: expression exactness against the evaluator (see Numbers).
+- `src/script/flow/tests.rs`: arithmetic exactness against the evaluator, through whole compiled maps (see Numbers).
 - `src/script/tests.rs`: small maps through the whole pipeline, run in the interpreter
   (`src/script/sim.rs`): state, `if` chains and `return`, loops, `wait` resuming as the player,
   runtime `|` choices (text and numbers, every alternative reachable, one draw each), build
@@ -2701,8 +2763,8 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
 
 1. **Frames: narrowest readings taken** (see Frames). A caller waiting for a call that
    `restarting` cancels goes on as if the call had ended (rather than being cancelled too); a
-   caller of an ignored `exclusive` call goes on at once. A started call (`fork`, `emit`) begins
-   once the starting piece yields, in the same tick, not inside it. A player who left: the rest
+   caller of an ignored `exclusive` call goes on at once. A started call (`fork`, `emit`) runs
+   at once, up to its first wait (ruled 2026-12-05). A player who left: the rest
    runs with `player` meaning nobody (as the frame, like the server before). A `parallel` branch
    gets a copy of the function's locals and can't change them; `return` in a branch is a
    warning. Should a cancelled call's caller be cancelled too?
@@ -2718,9 +2780,9 @@ through `box.at(shell.mark("ridge"))`. The smoke server keeps every chunk loaded
    (click to continue) instead?
 5. **`start` timing**: on the first tick with a player online, as the server. A cutscene in
    `on start` will want it per joining player, or after a short delay.
-6. **`choose` without an answer** (see Choices): the chooser leaving, being taken over by a
-   newer `choose`, or no player at all means nothing is chosen and the call goes on after the
-   `choose`; there is no timeout, and closing the screen moves the options to chat rather than
+6. **`choose` without an answer** (see Choices): everyone who was shown it leaving or taken over by
+   a newer question outside a lock, or no
+   player at all, means nothing is chosen and the call goes on after the `choose`; there is no timeout, and closing the screen moves the options to chat rather than
    ending the conversation. Should a `choose` with no answer end the whole call instead?
 7. **`quest.complete()`** leaves steps that weren't done as they are (no "Done" lines for
    them, their `on:completed` doesn't run, nor the quest's `on:progress`). Narrowest reading.

@@ -445,7 +445,9 @@ impl<'a> Machine<'a> {
             return Ok(());
         };
         if c.doomed {
+            // A call it waited for may have let it go on meanwhile: it doesn't any more.
             self.calls.remove(&id);
+            self.ready.remove(&id);
         } else if ended {
             let (unit, waiter, queued) =
                 (c.unit.clone(), c.waiter, c.policy == Some(Policy::Queued));

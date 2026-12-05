@@ -489,7 +489,7 @@ impl<'a> Compiler<'a> {
             ));
         }
         out.push(format!(
-            "execute if score #sys.cut {var} matches 1.. if score #sys.chain {var} = #sys.cutchain {var} run return 0"
+            "execute unless score #sys.cut {var} matches 0 if score #sys.chain {var} = #sys.cutchain {var} run return 0"
         ));
         out
     }
@@ -1239,7 +1239,15 @@ impl P<'_> {
                 Some(t) => {
                     g.cmd(cmd::score_op(&h.name, &h.obj, "=", &t.name, &t.obj));
                 }
-                None => self.put(g, h, *a),
+                // Written even when it is already there (a call of itself with its own
+                // param): what goes in is written at the call.
+                None => match a {
+                    Arg::Reg(r) => {
+                        let s = self.holders[*r].clone();
+                        g.cmd(cmd::score_op(&h.name, &h.obj, "=", &s.name, &s.obj));
+                    }
+                    a => self.put(g, h, *a),
+                },
             }
         }
     }

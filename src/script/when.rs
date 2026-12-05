@@ -33,6 +33,8 @@
 //! value with no initial value (a function call, a `for` member's) starts from what it is at
 //! the first load, so it doesn't run then.
 
+use std::collections::BTreeSet;
+
 use super::flow::Num;
 use super::flow::value::ValFn;
 use super::names::{self, Holder};
@@ -112,6 +114,8 @@ impl<'a> Compiler<'a> {
                         continue;
                     };
                     plain += 1;
+                    let mut named = BTreeSet::new();
+                    self.named_reads(&inst, file, &[], &w.cond, &mut named, 0);
                     if w.changes.is_some() {
                         let span = w.cond.span;
                         let cond = self.value_fn_any(&v, span);
@@ -121,10 +125,10 @@ impl<'a> Compiler<'a> {
                             let iv = v.residual().eval(&|r| self.initial.lookup(r))?;
                             self.value_fn(&iv, num, span).ok()?.konst()
                         });
-                        self.add_when(&at, i, &seg, Vec::new(), cond, w, Some(init));
+                        self.add_when(&at, i, &seg, Vec::new(), cond, w, Some(init), named);
                     } else {
                         let cond = self.value_fn(&v, Num::Bool, w.cond.span);
-                        self.add_when(&at, i, &seg, Vec::new(), cond, w, None);
+                        self.add_when(&at, i, &seg, Vec::new(), cond, w, None, named);
                     }
                     continue;
                 };
@@ -148,9 +152,11 @@ impl<'a> Compiler<'a> {
                         Some(_) => (None, Some(None)),
                         None => (Some(Num::Bool), None),
                     };
+                    let mut named = BTreeSet::new();
+                    self.named_reads(&inst, file, &scope, &w.cond, &mut named, 0);
                     let cond = self.expr_fn(&inst, file, scope, &w.cond, num);
                     let seg = format!("{seg}.e{}", k + 1);
-                    self.add_when(&inst, i, &seg, vec![e], cond, w, changes);
+                    self.add_when(&inst, i, &seg, vec![e], cond, w, changes, named);
                 }
             }
         }
@@ -166,6 +172,7 @@ impl<'a> Compiler<'a> {
         cond: Result<ValFn, super::Unsup>,
         w: &ast::WhenDecl,
         changes: Option<Option<i32>>,
+        named: BTreeSet<Holder>,
     ) {
         let cond = match cond {
             // Never true (`s is ref step && ...` for an element that isn't a step): no block.
@@ -184,20 +191,32 @@ impl<'a> Compiler<'a> {
         if !self.watch(&check, &[&cond], w.cond.span) {
             return;
         }
+        // It reads every state its value names, on both sides of an `if` too (docs/proposals/
+        // script-ir.md, "Rulings"): what expansion decided away still wakes it.
+        let mut sources: BTreeSet<Holder> = named;
+        if let Ok(s) = self.value_sources(&cond, w.cond.span) {
+            for x in s {
+                if let super::sources::Source::Score(h) = x {
+                    sources.insert(h);
+                }
+            }
+        }
+        for h in &sources {
+            let ws = self.watchers.entry(h.clone()).or_default();
+            if !ws.contains(&check) {
+                ws.push(check.clone());
+            }
+        }
         let key = UnitKey {
             inst: inst.clone(),
             member: MemberRef::When(i),
             elems,
         };
         // A store to what it reads wakes its block in place ([`super::flow::link`]).
-        if let Ok(sources) = self.value_sources(&cond, w.cond.span) {
-            for s in sources {
-                if let super::sources::Source::Score(h) = s {
-                    let ws = self.when_watch.entry(h).or_default();
-                    if !ws.contains(&key) {
-                        ws.push(key.clone());
-                    }
-                }
+        for h in sources {
+            let ws = self.when_watch.entry(h).or_default();
+            if !ws.contains(&key) {
+                ws.push(key.clone());
             }
         }
         self.unit(&key);
@@ -210,6 +229,114 @@ impl<'a> Compiler<'a> {
             changes,
             span: w.kw,
         });
+    }
+
+    /// The states a `when` value names in its source (its own, other components' `pub state`, what
+    /// its params, `let`s and pure functions read), whichever side of an `if` they are on.
+    #[allow(clippy::too_many_arguments)]
+    fn named_reads(
+        &mut self,
+        inst: &Path,
+        file: crate::syntax::source::FileId,
+        scope: &[(String, super::flow::Local)],
+        e: &ast::Expr,
+        out: &mut BTreeSet<Holder>,
+        depth: u32,
+    ) {
+        use crate::check::NameRef;
+        use crate::syntax::ast::{ExprKind, StrPart};
+        if depth > 16 {
+            return;
+        }
+        let name = self.ck.table(file).names.get(&e.id).cloned();
+        let lx = super::flow::Lx { inst, file, scope };
+        match &e.kind {
+            ExprKind::Name(_) => match name {
+                Some(NameRef::State(c, s)) => {
+                    if let Ok((h, _)) = self.state_holder(inst, c, &s, e.span) {
+                        out.insert(h);
+                    }
+                }
+                Some(NameRef::Param(_, p)) => {
+                    let v = self
+                        .tree
+                        .node(inst)
+                        .and_then(|n| n.attr(&p))
+                        .map(|a| a.value.clone());
+                    if let Some(v @ crate::expand::Value::Runtime(_)) = v
+                        && let Ok(f) = self.value_fn_any(&v, e.span)
+                        && let Ok(s) = self.value_sources(&f, e.span)
+                    {
+                        for x in s {
+                            if let super::sources::Source::Score(h) = x {
+                                out.insert(h);
+                            }
+                        }
+                    }
+                }
+                Some(NameRef::Let(c, n)) => {
+                    if let Some(l) = crate::check::let_decl(self.ck, c, &n) {
+                        let f = self.ck.env.comp(c).file;
+                        self.named_reads(inst, f, &[], &l.value, out, depth + 1);
+                    }
+                }
+                _ => {}
+            },
+            ExprKind::Member(base, _) => match (name, self.elem_of(&lx, base)) {
+                (Some(NameRef::State(c, s)), Ok(p)) => {
+                    if let Ok((h, _)) = self.state_holder(&p, c, &s, e.span) {
+                        out.insert(h);
+                    }
+                }
+                (Some(NameRef::Let(c, n)), Ok(p)) => {
+                    if let Some(l) = crate::check::let_decl(self.ck, c, &n) {
+                        let f = self.ck.env.comp(c).file;
+                        self.named_reads(&p, f, &[], &l.value, out, depth + 1);
+                    }
+                }
+                _ => self.named_reads(inst, file, scope, base, out, depth + 1),
+            },
+            ExprKind::Call(callee, args) => {
+                for a in args {
+                    self.named_reads(inst, file, scope, &a.value, out, depth + 1);
+                }
+                if let Some(info) = self.ck.table(file).calls.get(&e.id).cloned()
+                    && let Ok((key, _)) = self.user_call_key(&lx, callee, args, &info)
+                    && let Ok(deps) = self.fn_sources(&key, e.span)
+                {
+                    for x in deps.iter() {
+                        if let super::sources::Source::Score(h) = x {
+                            out.insert(h.clone());
+                        }
+                    }
+                }
+            }
+            ExprKind::Str(s) => {
+                for p in &s.parts {
+                    if let StrPart::Expr(x) = p {
+                        self.named_reads(inst, file, scope, x, out, depth + 1);
+                    }
+                }
+            }
+            ExprKind::Paren(x) | ExprKind::Opt(x) | ExprKind::Unary(_, x) | ExprKind::Is(x, _) => {
+                self.named_reads(inst, file, scope, x, out, depth + 1);
+            }
+            ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } => {
+                self.named_reads(inst, file, scope, a, out, depth + 1);
+                self.named_reads(inst, file, scope, b, out, depth + 1);
+            }
+            ExprKind::If(c, a, b) => {
+                for x in [c, a, b] {
+                    self.named_reads(inst, file, scope, x, out, depth + 1);
+                }
+            }
+            ExprKind::List(xs) | ExprKind::Choice(xs) => {
+                for x in xs {
+                    self.named_reads(inst, file, scope, x, out, depth + 1);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The check and rise functions of every `when` block, and the load lines (the

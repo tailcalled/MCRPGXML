@@ -157,8 +157,10 @@ impl<'a> Compiler<'a> {
                 f.cmd(cmd::call(&body));
                 f.cmd(cmd::score_set(&run, &var, 0));
                 f.cmd(format!(
-                    "execute if score #sys.cut {var} = {} {} run scoreboard players set #sys.cut {var} 0",
-                    me.name, me.obj
+                    "execute if score #sys.cut {var} = {} {} run function {}",
+                    me.name,
+                    me.obj,
+                    self.names.id("sys/cut/end")
                 ));
                 f.cmd(format!(
                     "execute if data storage {st} stack[-1].s run function {}",
@@ -168,20 +170,22 @@ impl<'a> Compiler<'a> {
                 let mut g = Function::new();
                 g.comment("The call this one replaced stops: every function of its chain returns at once.");
                 g.cmd(cmd::store_result(
-                    "#sys.cut",
+                    "#sys.ncut",
                     &var,
                     &format!("data get storage {st} stack[-1].s"),
                 ));
                 g.cmd(cmd::store_result(
-                    "#sys.cutchain",
+                    "#sys.ncutchain",
                     &var,
                     &format!("data get storage {st} stack[-1].c"),
                 ));
-                g.cmd(cmd::return_value(1));
+                g.cmd(cmd::return_run(&cmd::call(
+                    &self.names.id("sys/cut/set").to_string(),
+                )));
                 self.emit_fn(self.names.id(&format!("{p}.stop")), g);
                 let mut g = Function::new();
                 g.comment("This call was stopped: the cut ends here.");
-                g.cmd(cmd::score_set("#sys.cut", &var, 0));
+                g.cmd(cmd::call(&self.names.id("sys/cut/end").to_string()));
                 g.cmd(cmd::return_value(0));
                 self.emit_fn(self.names.id(&format!("{p}.cut")), g);
             }

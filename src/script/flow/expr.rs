@@ -200,6 +200,53 @@ impl Fb {
         self.emit(Num::Bool, |r| Op::Cmp(r, c, a, b))
     }
 
+    /// `x c y` for an int `x` and a real `y` (hundredths), exactly as the evaluator compares them
+    /// (`x * 100` without wrapping): with `y = 100q + r`, `0 <= r < 100`, `100x < y` is
+    /// `x < q + (r > 0)` and `100x <= y` is `x <= q` (`q + 1` can't overflow).
+    pub fn cmp_int_real(&mut self, c: Cmp, x: Arg, y: Arg) -> Arg {
+        if let Arg::Const(k) = x {
+            // A known int: `100k` either fits (compare the hundredths) or is beyond every real.
+            return match k.checked_mul(100) {
+                Some(h) => self.cmp(c, Arg::Const(h), y),
+                None => Arg::Const(i32::from(c.holds(k.signum(), 0))),
+            };
+        }
+        let (q, r) = match y {
+            Arg::Const(v) => {
+                let v = i64::from(v);
+                (
+                    Arg::Const(v.div_euclid(100) as i32),
+                    Arg::Const(v.rem_euclid(100) as i32),
+                )
+            }
+            y => {
+                let q = self.emit(Num::Int, |t| Op::Math(t, Arith::Div, y, Arg::Const(100)));
+                let h = self.emit(Num::Int, |t| Op::Math(t, Arith::Mul, q, Arg::Const(100)));
+                let r = self.emit(Num::Int, |t| Op::Math(t, Arith::Sub, y, h));
+                (q, r)
+            }
+        };
+        match c {
+            Cmp::Le | Cmp::Gt => self.cmp(c, x, q),
+            Cmp::Lt | Cmp::Ge => {
+                let up = match (q, r) {
+                    (Arg::Const(q), Arg::Const(r)) => Arg::Const(q + i32::from(r > 0)),
+                    (q, r) => {
+                        let pos = self.cmp(Cmp::Gt, r, Arg::Const(0));
+                        self.emit(Num::Int, |t| Op::Math(t, Arith::Add, q, pos))
+                    }
+                };
+                self.cmp(c, x, up)
+            }
+            Cmp::Eq | Cmp::Ne => {
+                let whole = self.cmp(Cmp::Eq, r, Arg::Const(0));
+                let same = self.cmp(Cmp::Eq, x, q);
+                let eq = self.and(whole, same);
+                if c == Cmp::Eq { eq } else { self.not(eq) }
+            }
+        }
+    }
+
     pub fn and(&mut self, a: Arg, b: Arg) -> Arg {
         match (a, b) {
             (Arg::Const(0), _) | (_, Arg::Const(0)) => Arg::Const(0),
@@ -266,12 +313,23 @@ impl Fb {
                     Gt => Cmp::Gt,
                     _ => Cmp::Ge,
                 };
-                let (x, y) = if na == Num::Real || nb == Num::Real {
-                    (self.widen(x, na), self.widen(y, nb))
-                } else {
-                    (x, y)
-                };
-                Ok((self.cmp(c, x, y), Num::Bool))
+                // As the checker types them: `<`, `>`, `<=`, `>=` widen the int side (×100,
+                // wrapping); `==` and `!=` compare an int with a real exactly (the evaluator's
+                // own comparison).
+                let ordering = !matches!(c, Cmp::Eq | Cmp::Ne);
+                match (na, nb) {
+                    (Num::Int, Num::Real) if !ordering => {
+                        Ok((self.cmp_int_real(c, x, y), Num::Bool))
+                    }
+                    (Num::Real, Num::Int) if !ordering => {
+                        Ok((self.cmp_int_real(c.flip(), y, x), Num::Bool))
+                    }
+                    (Num::Int, Num::Real) | (Num::Real, Num::Int) => {
+                        let (x, y) = (self.widen(x, na), self.widen(y, nb));
+                        Ok((self.cmp(c, x, y), Num::Bool))
+                    }
+                    _ => Ok((self.cmp(c, x, y), Num::Bool)),
+                }
             }
             Add | Sub | Mul | Div | Rem => {
                 let num_ok = |n: Num| matches!(n, Num::Int | Num::Real);
