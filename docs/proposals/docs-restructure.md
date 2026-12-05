@@ -11,6 +11,8 @@ other or are out of date.
   and implemented only, each rule once. **Written for an LLM first** (user); people get a tutorial later.
 - `rmlc api`: the std library and the prelude as headers, generated from the sources (signatures and doc comments, no bodies),
   so they can't go stale. In two parts: making maps, and writing one's own components (`road_bed`, `build` functions...).
+  Std's members that are `pub` only for other std files are listed like the rest: no visibility level and no marker (user,
+  2026-12-05: they are few, and not worth the complexity).
 - `docs/conventions.md`: how a map project is laid out (files, imports, where its tests go: a folder of their own), naming,
   and the idioms: the one obvious way to do common things. **The gallery is not the idiom reference** (user): it covers
   everything, not what is practical.
