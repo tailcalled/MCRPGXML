@@ -409,15 +409,17 @@ else gathered round it in rings, with one short **street** from the gate to the 
    square. It comes before any building, and its **whole bed** is taken: the paving, the border, and the room what
    stands along it needs. (If the first child is a building, the street goes to its door.)
 2. **The rings.** A village with more houses than about twice what fit round the square grows in rings: the first
-   round the square's rim, each next one outside a **ring lane**. How far out the ring lanes run is reckoned from
-   the houses (three quarters of them are no deeper than a ring) and how many fit round each ring (`ring_radii`);
-   each wavers a block or so in and out round the village. Then **ways out** run straight from the middle of the
-   square's other three sides (the street is the fourth), and each ring lane is laid as **arcs**, from one way out
-   round to the next. Lanes wider than a path (`road.lanes` 3 or more) get the ways out in a small village too:
-   houses gather a block or two apart, too close for such a lane to pass between them later. All of it is laid
-   before any building; once the buildings stand, every arc and way out is cut back to where the last lane joins
-   it, and one no lane joins goes. So the network stays a tree (an arc that is used all the way round ends beside
-   the next way out without joining it).
+   round the square's rim, each next one outside a ring lane. How far out the rings run is reckoned from the houses
+   (three quarters of them are no deeper than a ring) and how many fit round each ring (`ring_radii`); each wavers a
+   block or so in and out round the village. The rings and **ways out** (straight from the middle of the square's
+   other three sides; the street is the fourth) are only **guides**, not roads: a place within a lane's bed and
+   `CLEAR` of one costs 6 blocks (`OFF_GUIDE`), and a lane's step along one costs less than half of an ordinary step,
+   without the cost of its turns (`GUIDED`). So the lanes the houses bring with them follow the rings and the ways out
+   where houses stand, and there are no roads where none do. With lanes no wider than a path, the first ring's
+   houses may stand on the ways out (so they hug the square; paths to the outer rings pass between them or go by
+   the street); a wider lane needs its way out kept all along. Lanes wider than a path (`road.lanes` 3 or more) get
+   the ways out in a small village too: houses gather a block or two apart, too close for such a lane to pass
+   between them otherwise. The network stays a tree.
 3. **The buildings**, biggest first. A place is good if the door would be near the square (as the crow flies: not
    along the street, which would line houses up along it), if its lane would be short, and by seeded jitter (0 to 3
    blocks), so it isn't a grid; so the rings fill from the inside out. A building faces the square. Every third

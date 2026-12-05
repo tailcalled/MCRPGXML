@@ -284,9 +284,10 @@ special cases, and it made the villages look like villages: houses line a street
 **Revised (2026-12-05): villages grow round the square in rings.** Scored by how far down the street their door
 was, a village lined its street: Emberwick read as a road town, and a village of thirty houses (`tests/maps/big_village.rml`)
 was a long street with houses on both sides (user: a cluster should be roundish, in layers round the square). Now a
-place is scored by how near its door is to the square as the crow flies, and a big village gets ring lanes round the
-square (arcs between straight ways out of it), laid before the houses and cut back afterwards to where lanes join
-them (docs/STRUCTURES.md, "`cluster`"). The street is still laid first, but the outline cuts it, so it runs only
+place is scored by how near its door is to the square as the crow flies, and a big village grows in rings round the
+square: rings and ways out of the square are guides that houses keep off and lanes run along cheaply, so lanes exist
+only where houses stand on them. (First built as arcs laid before the houses and cut back afterwards: a 15-house
+village with 3-wide lanes became a cross of empty arcs, so they are guides now; docs/STRUCTURES.md, "`cluster`".) The street is still laid first, but the outline cuts it, so it runs only
 from the gate to the square. A round village is wider along the road than a street town; its shape is not bent to
 fit an area's `length` (user: `length` belongs to `layout="route"`): a village that doesn't fit is the area's
 error, as before. Considered: a separate `layout="street"` for the street town. Not added: it didn't fall out as a

@@ -67,6 +67,10 @@ const STEP: u32 = 10;
 const TURN: u32 = 14;
 const BY_WALL: u32 = 3;
 const IN_BED: u32 = 30;
+/// A step of a lane along a guide ([`Plot::guide`]).
+const GUIDED: u32 = 4;
+/// What standing on a guide costs a place, in blocks nearer the square.
+const OFF_GUIDE: i32 = 6;
 /// What a block along a street or lane adds to joining it there (the way on to the square).
 const ALONG: u32 = 2;
 
@@ -95,6 +99,13 @@ struct Plot {
     walls_to: Vec<i32>,
     things_to: Vec<i32>,
     bed_to: Vec<i32>,
+    /// Where the lanes should go: ways out of the square and rings round it, if it has them.
+    guide: Vec<bool>,
+    /// The guides that places keep off: all but, with lanes no wider than a path, the ways out inside the first
+    /// ring, which its houses may stand on to hug the square (paths to the rings outside go between them, or by the
+    /// street). A wider lane needs its way kept.
+    avoid: Vec<bool>,
+    avoid_to: Vec<i32>,
 }
 
 impl Plot {
@@ -113,6 +124,9 @@ impl Plot {
             walls_to: vec![0; corners],
             things_to: vec![0; corners],
             bed_to: vec![0; corners],
+            guide: vec![false; n],
+            avoid: vec![false; n],
+            avoid_to: vec![0; corners],
         }
     }
 
@@ -141,6 +155,7 @@ impl Plot {
                     (&mut self.walls_to, wall),
                     (&mut self.things_to, self.things[i]),
                     (&mut self.bed_to, self.bed[i]),
+                    (&mut self.avoid_to, self.avoid[i]),
                 ] {
                     to[a] = to[b] + to[c] - to[d] + i32::from(on);
                 }
@@ -283,8 +298,10 @@ impl Plot {
                 if !open[j] || self.net[j] != FAR {
                     continue;
                 }
-                let mut cost = c + STEP;
-                if nd != d && self.net[i] == FAR {
+                // (Along a guide it is cheap, and its turns are its own.)
+                let along = self.guide[j];
+                let mut cost = c + if along { GUIDED } else { STEP };
+                if nd != d && self.net[i] == FAR && !(along && self.guide[i]) {
                     cost += TURN;
                 }
                 if self.count(&self.walls_to, here(q), clear + 1) > 0 {
@@ -526,14 +543,16 @@ pub(super) fn cluster<'t>(
         }
     }
     // The village grows in rings round the square: the first round its rim, each further one round a ring
-    // lane, which ways straight out of the square's other sides (and the street) join. All of it comes
-    // before the houses, and what no lane joins is taken back once they stand ([`trim_all`]). A small
-    // village has no ring lanes; one with lanes wider than a path still gets the ways out, as such a lane
-    // doesn't fit between houses that gather a block or two apart.
-    let (mut spokes, mut arcs) = (Vec::new(), Vec::new());
+    // lane, which ways straight out of the square's other sides lead to. They are only guides, not roads: a
+    // house keeps off them if it can ([`OFF_GUIDE`]), and a lane runs along them cheaply ([`GUIDED`]), so the
+    // lanes the houses bring with them follow them where houses stand, and nowhere else. A small village has
+    // no rings; one with lanes wider than a path still gets the ways out, as such a lane doesn't fit between
+    // houses that gather a block or two apart.
     if let Some(k) = kids.first().filter(|k| !has_shell(&k.item)) {
         let rect = (k.dx, k.dz, k.item.size.w, k.item.size.d);
-        let radii = ring_radii(&sizes, (rect.2, rect.3), lane_w);
+        let (radii, first) = ring_radii(&sizes, (rect.2, rect.3), lane_w);
+        // (With whether places keep off it.)
+        let mut guide: Vec<(Cell, bool)> = Vec::new();
         if !radii.is_empty() || lane_w.bed > 0 {
             let mut r = rng.fork("spokes");
             let (x, z, w, d) = rect;
@@ -547,38 +566,23 @@ pub(super) fn cluster<'t>(
                     1 => (x + off, z + d),
                     _ => (x - 1, z + off),
                 };
-                let points: Vec<Cell> = (0..reach)
-                    .map(|t| (start.0 + sx * t, start.1 + sz * t))
-                    .take_while(|&c| plot.holds(c))
-                    .collect();
-                let spoke = Street {
-                    kind: RoadKind::Lane,
-                    width: vec![lane_w; points.len()],
-                    points,
-                    at_door: 0,
-                };
-                plot.take(&spoke, |k| k as i32 + 1);
-                spokes.push(lines.len());
-                lines.push(spoke);
+                let inner = if lane_w.bed > 0 { 0 } else { first as i32 };
+                guide
+                    .extend((0..reach).map(|t| ((start.0 + sx * t, start.1 + sz * t), t >= inner)));
             }
         }
-        // (The street is a way out too.)
-        let mut radial = vec![0];
-        radial.extend(&spokes);
         for (n, &radius) in radii.iter().enumerate() {
             let mut r = rng.fork(&format!("ring{n}"));
             let wobble: Vec<f64> = (0..8).map(|_| r.range_f64(-1.5, 1.5)).collect();
-            let Some(ring) = ring(plot.side, rect, |vx, vz| radius + eased(&wobble, vx, vz)) else {
-                continue;
-            };
-            for (from, arc) in arcs_of(plot.side, &ring, &lines, &radial, lane_w) {
-                let base = match plot.way[plot.at(from)] {
-                    i32::MAX => 0,
-                    way => way,
-                };
-                plot.take(&arc, |k| base + k as i32 + 1);
-                arcs.push(lines.len());
-                lines.push(arc);
+            if let Some(ring) = ring(plot.side, rect, |vx, vz| radius + eased(&wobble, vx, vz)) {
+                guide.extend(ring.into_iter().map(|c| (c, true)));
+            }
+        }
+        for (c, avoid) in guide {
+            if plot.holds(c) && !plot.things[plot.at(c)] && !plot.bed[plot.at(c)] {
+                let i = plot.at(c);
+                plot.guide[i] = true;
+                plot.avoid[i] |= avoid;
             }
         }
     }
@@ -589,9 +593,6 @@ pub(super) fn cluster<'t>(
     let mut misfits = 0;
     for (_, item) in others {
         let building = has_shell(&item);
-        if !building && (!spokes.is_empty() || !arcs.is_empty()) {
-            trim_all(&mut plot, &mut lines, &mut spokes, &mut arcs);
-        }
         let mut r = rng.fork_path(item.path.segments());
         // Uneven gaps: some neighbours close, some with a yard between.
         let gap = if building {
@@ -607,7 +608,7 @@ pub(super) fn cluster<'t>(
         };
         plot.update();
         let lanes = building.then(|| plot.lanes(lane_w));
-        let places = places(m, &plot, &item, gap, &mut r);
+        let places = places(m, &plot, &item, (gap, lane_w.bed + CLEAR), &mut r);
         // Its door, whichever way it is turned.
         let doors = [Turn::NONE, Turn::CW, Turn::HALF, Turn::CCW].map(|t| {
             let k = Kid {
@@ -664,7 +665,6 @@ pub(super) fn cluster<'t>(
         });
         lines.extend(plot.lay(&cells, at_door, lane_w));
     }
-    trim_all(&mut plot, &mut lines, &mut spokes, &mut arcs);
     lines.retain(|l| !l.points.is_empty());
     if misfits > 0 {
         m.diags.push(
@@ -759,56 +759,6 @@ pub(super) fn cluster<'t>(
     item
 }
 
-/// Cuts the `spokes` (indices into `lines`) back to where the last lane joins them, and gives back the room
-/// they leave.
-fn trim(plot: &mut Plot, lines: &mut [Street], spokes: &[usize], skip: &[usize]) {
-    for &s in spokes {
-        let used = lines
-            .iter()
-            .enumerate()
-            .filter(|(j, l)| *j != 0 && !skip.contains(j) && !l.points.is_empty())
-            .filter_map(|(_, l)| {
-                let q = l.points[0];
-                let sp = &lines[s];
-                (0..sp.points.len()).rev().find(|&k| {
-                    let p = sp.points[k];
-                    (p.0 - q.0).abs().max((p.1 - q.1).abs()) <= sp.width[k].bed + 1
-                })
-            })
-            .max();
-        let keep = used.map_or(0, |k| k + 1);
-        let tail = Street {
-            points: lines[s].points.split_off(keep),
-            width: lines[s].width.split_off(keep),
-            ..lines[s].clone()
-        };
-        let kept: std::collections::BTreeSet<Cell> = lines
-            .iter()
-            .flat_map(|l| bed_cells(plot.side, l))
-            .map(|b| b.0)
-            .collect();
-        for (c, _, _) in bed_cells(plot.side, &tail) {
-            let i = plot.at(c);
-            if !kept.contains(&c) && plot.bed[i] {
-                plot.bed[i] = false;
-                plot.way[i] = i32::MAX;
-                plot.net[i] = if plot.rim[i] { 0 } else { FAR };
-            }
-        }
-    }
-    plot.update();
-}
-
-/// Cuts the arcs round the rings, then the ways out of the square (which the arcs that are left join), back
-/// to where the last lane joins them.
-fn trim_all(plot: &mut Plot, lines: &mut [Street], spokes: &mut Vec<usize>, arcs: &mut Vec<usize>) {
-    let all: Vec<usize> = spokes.iter().chain(arcs.iter()).copied().collect();
-    trim(plot, lines, arcs, &all);
-    trim(plot, lines, spokes, spokes);
-    spokes.clear();
-    arcs.clear();
-}
-
 /// Ring lanes at most.
 const RINGS: usize = 6;
 
@@ -817,9 +767,10 @@ const RINGS: usize = 6;
 /// ring holds as many as its length round makes room for. There is a ring lane before each ring but the first,
 /// and one more outside the last, for those that didn't fit where they were reckoned; none if there are no
 /// more than twice as many as the first ring holds.
-fn ring_radii(sizes: &[(i32, i32)], (w, d): (i32, i32), lane: RoadWidth) -> Vec<f64> {
+/// Also how far out the first ring ends, rings or not.
+fn ring_radii(sizes: &[(i32, i32)], (w, d): (i32, i32), lane: RoadWidth) -> (Vec<f64>, f64) {
     if sizes.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0.0);
     }
     let n = sizes.len() as f64;
     let mut depths: Vec<i32> = sizes.iter().map(|s| s.1).collect();
@@ -830,13 +781,14 @@ fn ring_radii(sizes: &[(i32, i32)], (w, d): (i32, i32), lane: RoadWidth) -> Vec<
     let mut out = Vec::new();
     // (Where the doors of a ring are: a path out from the square's rim or the lane inside it.)
     let mut front = 2.0;
+    let first = front + deep + half;
     let holds = |front: f64| {
         let around = 2.0 * f64::from(w + d) + std::f64::consts::TAU * (front + deep / 2.0);
         (around / wide).floor().max(1.0)
     };
     // (Up to twice what the first ring holds, the lanes between the houses do: they find their own way out.)
     if n <= 2.0 * holds(front) {
-        return out;
+        return (out, first);
     }
     let mut left = n;
     for _ in 0..RINGS {
@@ -851,7 +803,7 @@ fn ring_radii(sizes: &[(i32, i32)], (w, d): (i32, i32), lane: RoadWidth) -> Vec<
         out.push(lane);
         front = lane + half + 1.0;
     }
-    out
+    (out, first)
 }
 
 /// A value from eight seeded ones round a circle, eased between by the angle of `(vx, vz)`. No trigonometry.
@@ -930,68 +882,6 @@ fn follow(path: &mut Vec<Cell>, c: Cell) {
     }
 }
 
-/// The arcs of a ring between the ways out that cross it (`radial`, indices into `lines`): each from beside
-/// one of them round to beside the next, with the cell of that one's paving it sets out from.
-fn arcs_of(
-    side: i32,
-    ring: &[Cell],
-    lines: &[Street],
-    radial: &[usize],
-    lane: RoadWidth,
-) -> Vec<(Cell, Street)> {
-    use std::collections::BTreeSet;
-    let n = ring.len();
-    let paved = |l: usize| -> BTreeSet<Cell> {
-        bed_cells(side, &lines[l])
-            .into_iter()
-            .filter(|b| b.2)
-            .map(|b| b.0)
-            .collect()
-    };
-    let mut cross: Vec<(usize, usize)> = radial
-        .iter()
-        .filter_map(|&l| {
-            let on: BTreeSet<Cell> = lines[l].points.iter().copied().collect();
-            ring.iter().position(|c| on.contains(c)).map(|j| (j, l))
-        })
-        .collect();
-    cross.sort_unstable();
-    let mut out = Vec::new();
-    if cross.len() < 2 {
-        return out;
-    }
-    for (k, &(a, la)) in cross.iter().enumerate() {
-        let (b, lb) = cross[(k + 1) % cross.len()];
-        let span = if b > a { b - a } else { b + n - a };
-        let (pa, pb) = (paved(la), paved(lb));
-        let mut cells: Vec<Cell> = (1..span).map(|t| ring[(a + t) % n]).collect();
-        let lead = cells.iter().take_while(|c| pa.contains(c)).count();
-        cells.drain(..lead);
-        let tail = cells.iter().position(|c| pb.contains(c) || pa.contains(c));
-        cells.truncate(tail.unwrap_or(cells.len()));
-        let Some(&first) = cells.first() else {
-            continue;
-        };
-        let from = STEPS
-            .iter()
-            .map(|s| (first.0 - s.0, first.1 - s.1))
-            .find(|c| pa.contains(c));
-        let Some(from) = from.filter(|_| cells.len() >= 2) else {
-            continue;
-        };
-        out.push((
-            from,
-            Street {
-                kind: RoadKind::Lane,
-                width: vec![lane; cells.len()],
-                points: cells,
-                at_door: 0,
-            },
-        ));
-    }
-    out
-}
-
 /// The way to the village's front (an index into [`STEPS`]).
 const AHEAD: usize = 3;
 
@@ -1062,8 +952,15 @@ fn high_street((x0, z0): Cell, run: i32, bend: f64) -> Vec<Cell> {
     out
 }
 
-/// Every free place for `item`, the best first: where its front is nearest the square, give or take.
-fn places(m: &Measurer<'_>, plot: &Plot, item: &Item<'_>, gap: i32, r: &mut Rng) -> Vec<Place> {
+/// Every free place for `item`, the best first: where its front is nearest the square, give or take, and
+/// not within `keep` of a guide unless that is much nearer.
+fn places(
+    m: &Measurer<'_>,
+    plot: &Plot,
+    item: &Item<'_>,
+    (gap, keep): (i32, i32),
+    r: &mut Rng,
+) -> Vec<Place> {
     let near = plot.near();
     let fixed = fixed_turn(m, item);
     let mut out: Vec<Place> = Vec::new();
@@ -1085,7 +982,8 @@ fn places(m: &Measurer<'_>, plot: &Plot, item: &Item<'_>, gap: i32, r: &mut Rng)
                 if !plot.holds(c) || !plot.fits((x, z, w, d), gap) {
                     continue;
                 }
-                let score = near[plot.at(c)];
+                let on = plot.count(&plot.avoid_to, (x, z, w, d), keep) > 0;
+                let score = near[plot.at(c)] + if on { 3 * OFF_GUIDE } else { 0 };
                 if best.as_ref().is_none_or(|b| score < b.score) {
                     best = Some(Place {
                         x,

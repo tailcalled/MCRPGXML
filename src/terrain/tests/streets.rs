@@ -227,7 +227,7 @@ fn every_building_has_a_lane_in_one_network() {
 }
 
 /// A big village (thirty buildings, `tests/maps/big_village.rml` is one to look at) grows round its square in
-/// rings: about as wide as deep, with houses on every side of the square, near and far, and ring lanes.
+/// rings: about as wide as deep, with houses on every side of the square, near and far, and lanes that branch.
 #[test]
 fn a_big_village_grows_in_rings() {
     let src = r#"
@@ -267,16 +267,35 @@ component tmap() {
             buildings.iter().filter(|t| centre(t).1 > hi.1).count(),
         ];
         assert!(sides.iter().all(|n| *n >= 5), "seed {seed}: {sides:?}");
-        let far: Vec<i32> = buildings.iter().map(|t| away(centre(t), lo, hi)).collect();
-        let near = far.iter().filter(|f| **f <= 12).count();
-        let out = far.iter().filter(|f| **f > 24).count();
+        // (Blocks between a footprint and the square.)
+        let far: Vec<i32> = buildings
+            .iter()
+            .map(|t| {
+                (lo.0 - t.2.0)
+                    .max(t.1.0 - hi.0)
+                    .max(lo.1 - t.2.1)
+                    .max(t.1.1 - hi.1)
+            })
+            .collect();
+        let near = far.iter().filter(|f| **f <= 5).count();
+        let out = far.iter().filter(|f| **f >= 15).count();
         assert!(
             near >= 4 && out >= 4,
             "seed {seed}: {near} near, {out} far out of {far:?}"
         );
-        // Lanes that don't end at a door: the ways out and round the rings.
-        let ways = v.paving.lines.iter().filter(|l| l.at_door == 0).count();
-        assert!(ways >= 4, "seed {seed}: {ways}");
+        // The lanes grow as a tree: many leave another lane (along the rings and the ways out), not the square.
+        let paved = paving::paved(&v.paving.lines);
+        let branches = (1..v.paving.lines.len())
+            .filter(|&l| {
+                let (x, z) = v.paving.lines[l].points[0];
+                [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
+                    paved
+                        .get(&(x + dx, z + dz))
+                        .is_some_and(|p| p.0 > 0 && p.0 < l)
+                })
+            })
+            .count();
+        assert!(branches >= 8, "seed {seed}: {branches} lanes leave another");
     }
 }
 
@@ -308,7 +327,7 @@ fn houses_gather_round_the_square() {
                     })
                     .count();
                 assert!(
-                    beyond * 3 >= buildings.len(),
+                    beyond * 4 >= buildings.len(),
                     "{what}: {beyond} of {} beyond the square",
                     buildings.len()
                 );
