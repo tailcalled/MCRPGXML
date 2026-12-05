@@ -1542,8 +1542,21 @@ to agree with:
   resumed by the second tick function from there, not the next.
 - **`schedule function f 2t append` twice** for the same tick runs `f` once.
 - **The command limit** (65 536 per chain) counts `execute ... run return run function f` as two. The rest of the chain is dropped without a word.
-- **A world's very first load**: the load function runs before any chunk is there. `if loaded` fails, also after `forceload add` in the same
-  function. `summon` and `execute summon` work, but `@e` doesn't find what they made until the chunk has loaded (a second later it does).
+- **A world's very first load** (and a server start; measured 2026-12-05 on the tiny map, the spawn chunk force-loaded by the load function, tick
+  numbers counted by the tick function from 1): the load function runs before any chunk is there, at game time 0 on a new world.
+  - `if loaded` at the spawn block fails in the load function, also right after `forceload add` there (`forceload` doesn't load the chunk
+    in that tick), and on a server start also when the chunk was force-loaded before (it is in the saved world's list).
+  - New world: `@e` first finds a marker summoned by the load function in tick 13, together with one summoned in tick 1 (never in the tick
+    it was summoned); `if loaded` first holds in the tick function of tick 14 (game time 13); a scheduled function (scheduled again each tick
+    from load, `1t`) sees it first at game time 14, and then finds the marker. So `@e` can find entities one tick before `if loaded` holds.
+  - Server start of a saved world: a marker summoned by the load function *is* found in the load function itself, and one summoned in tick 1
+    in tick 1, but the markers saved in that chunk are found only from tick 2, the tick `if loaded` first holds (the scheduled function
+    sees it at its second run). So "a marker summoned on load is findable" is no sign that the saved ones are; `if loaded` is (as the jar
+    says, section 25: the chunk must be entity-ticking and its entities loaded).
+  - `/reload` (chunk there): `if loaded` holds in the load function, and `@e` finds what it summons at once.
+  - Timing depends on chunk loading, which is asynchronous: wait for `if loaded`, never for a fixed number of ticks. How the script runtime
+    does it: docs/SCRIPT.md, "The first load".
+  - `reload` from the console returns before the load function has run (it runs a little later); a test waits for a line the load says.
 - **Storage as a stack**: `data modify ... list append value {}`, `execute store result storage ... list[-1].a int 1 run ...`,
   `data get ... list[-1].a`, `data remove ... list[-1]` work as they read; `data get` of a list gives its length; a path into an empty list fails.
 - **A macro function** called `with storage` a path that isn't there fails and doesn't run.

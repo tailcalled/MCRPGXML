@@ -88,9 +88,9 @@ pub struct Sim {
     pub unloaded_chunks: BTreeSet<(i32, i32)>,
     /// Entities standing in a chunk that isn't loaded: selectors don't find them.
     pub unloaded: BTreeSet<usize>,
-    /// In [`Sim::first_load`], and what that made.
-    loading: bool,
-    hidden: BTreeSet<usize>,
+    /// Ticks until the world's chunks are there after [`Sim::first_load`] (0: they are). Until
+    /// then `@e` finds nothing and `execute if loaded` fails everywhere.
+    loading: u64,
     /// Command storage.
     pub storage: Storage,
     /// Containers by position: their stacks (tests add them with [`Sim::add_container`]).
@@ -642,14 +642,13 @@ impl Sim {
         r
     }
 
-    /// The world's very first load: the chunks aren't there yet. What it summons is made, but nothing
-    /// finds it before the first tick, and no place is loaded.
-    pub fn first_load(&mut self, id: &str) {
-        let before = self.entities.len();
-        self.loading = true;
+    /// The world's very first load (or a server start): the load function `id` runs before any
+    /// chunk is there, and they come `ticks` ticks later (at the start of that tick). Until then
+    /// what is summoned is made, but `@e` finds nothing, and no place is loaded (on the 26.3
+    /// server, about 13 ticks: minecraft-tech.md, "A world's very first load").
+    pub fn first_load(&mut self, id: &str, ticks: u64) {
+        self.loading = ticks.max(1);
         self.call(id, None);
-        self.loading = false;
-        self.hidden.extend(before..self.entities.len());
     }
 
     /// Advances `n` ticks, each as the game has it: the tick functions, still at the old game time;
@@ -657,7 +656,7 @@ impl Sim {
     /// ticks (a click, a console command) that waits a tick goes on in the second tick from there.
     pub fn run_ticks(&mut self, n: u64) {
         for _ in 0..n {
-            self.hidden.clear();
+            self.loading = self.loading.saturating_sub(1);
             let mut cost = 0;
             for f in self.tick_fns.clone() {
                 self.call(&f, None);
@@ -830,7 +829,7 @@ impl Sim {
                 );
                 (0..self.entities.len())
                     .filter(|&e| self.entities[e].1 && !self.unloaded.contains(&e))
-                    .filter(|e| !self.loading && !self.hidden.contains(e))
+                    .filter(|_| self.loading == 0)
                     .map(Who::Entity)
                     .collect()
             }
@@ -1711,7 +1710,7 @@ impl Sim {
             // Every chunk is loaded in tests unless one says otherwise.
             "loaded" => {
                 let c = |s: &str| s.parse::<i32>().unwrap().div_euclid(16);
-                !self.loading && !self.unloaded_chunks.contains(&(c(args[0]), c(args[2])))
+                self.loading == 0 && !self.unloaded_chunks.contains(&(c(args[0]), c(args[2])))
             }
             // `if data storage <s> <path>`: a list's first element, or a compound's field.
             "data" if args[0] == "storage" => self.storage.get(args[1], args[2]).is_some(),

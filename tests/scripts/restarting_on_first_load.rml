@@ -1,0 +1,18 @@
+// A `restarting when` started twice on load: the second start cancels the first, also on a world's
+// very first load (docs/SCRIPT.md, "The first load"; shrunk by the safety net).
+// ticks: 6
+// expect: q=2 n=12
+component restarting_on_first_load() {
+    <record/>
+    pub state q: int = 0;
+    pub state n: int = 0;
+    when true {
+        q = 1;
+        q = 2;
+    }
+    restarting when q changes {
+        n += 1;
+        wait 2t;
+        n += 10;
+    }
+}

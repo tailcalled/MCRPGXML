@@ -170,8 +170,27 @@ pub fn meant(
     Ok(out)
 }
 
+/// How the compiled map is loaded. The reference has one load; the compiled map has to agree
+/// with it both ways.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Load {
+    /// With its chunks there, as `/reload` does.
+    Reload,
+    /// A world's very first load (or a server start): the chunks come [`FIRST_LOAD_TICKS`] later,
+    /// and what the load starts waits for them (docs/SCRIPT.md, "The first load"). The case is
+    /// played from the tick that has run: "on load" means once the world is there.
+    First,
+}
+
+/// The two ways every map is loaded.
+pub const LOADS: [Load; 2] = [Load::Reload, Load::First];
+
+/// How many ticks the chunks take to come on a first load, in the simulator (the 26.3 server took
+/// 13 or 14: minecraft-tech.md, "A world's very first load").
+pub const FIRST_LOAD_TICKS: u64 = 3;
+
 /// The compiled map, loaded with these rolls, with everybody in the game.
-pub fn loaded(ck: &Checked, ex: &Expansion<'_>, c: &Compiled, rolls: Rolls) -> Sim {
+pub fn loaded(ck: &Checked, ex: &Expansion<'_>, c: &Compiled, rolls: Rolls, how: Load) -> Sim {
     let mut s = Sim::new(&c.pack);
     s.poison = Some(Poison::new(ck, ex.root.as_ref().unwrap(), rolls as usize));
     s.cuts_off = true;
@@ -179,11 +198,32 @@ pub fn loaded(ck: &Checked, ex: &Expansion<'_>, c: &Compiled, rolls: Rolls) -> S
     for p in PLAYERS {
         s.join(p);
     }
-    // Loaded with its chunks there (as `/reload` does): on a world's very first load the game's
-    // selectors find no frame (minecraft-tech.md), which the reference doesn't model (docs/
-    // BACKLOG.md, "Calls started on a world's very first load").
-    s.call("m:load", None);
+    match how {
+        Load::Reload => {
+            s.call("m:load", None);
+        }
+        Load::First => {
+            s.first_load("m:load", FIRST_LOAD_TICKS);
+            // Until what the load starts has run (a map without frames runs it on load).
+            let waits = |s: &Sim| s.score("#sys.boot", "m.var") == Some(1);
+            for _ in 0..FIRST_LOAD_TICKS + 2 {
+                if !waits(&s) {
+                    break;
+                }
+                s.run_ticks(1);
+            }
+            assert!(!waits(&s), "the first load never ran what it starts");
+        }
+    }
     s
+}
+
+/// The map loaded each way, for each of [`ROLLS`]: what [`compare`] takes.
+pub fn bases(ck: &Checked, ex: &Expansion<'_>, c: &Compiled) -> Vec<Sim> {
+    ROLLS
+        .into_iter()
+        .flat_map(|r| LOADS.map(|l| loaded(ck, ex, c, r, l)))
+        .collect()
 }
 
 /// Plays a case on a copy of the loaded map; the story, and how it left the map.
@@ -235,9 +275,9 @@ pub fn done(base: &Sim, case: &Case) -> (Story, Sim) {
 /// The two ways every program is played.
 pub const ROLLS: [Rolls; 2] = [Rolls::Low, Rolls::High];
 
-/// Judges one case of a compiled map; `bases` is the map loaded with each of [`ROLLS`].
+/// Judges one case of a compiled map; `bases` is the map loaded each way ([`bases`]).
 pub fn compare(ck: &Checked, ex: &Expansion<'_>, bases: &[Sim], case: &Case) -> Verdict {
-    for (rolls, base) in ROLLS.into_iter().zip(bases) {
+    for (rolls, bases) in ROLLS.into_iter().zip(bases.chunks(LOADS.len())) {
         let m = match meant(ck, ex, case, rolls, false) {
             Ok(m) => m,
             Err(Halt::Unsupported(_, w)) => return Verdict::Invalid(format!("the reference: {w}")),
@@ -246,14 +286,23 @@ pub fn compare(ck: &Checked, ex: &Expansion<'_>, bases: &[Sim], case: &Case) -> 
         if meant(ck, ex, case, rolls, true).as_ref() != Ok(&m) {
             return Verdict::Skipped("calls due in the same tick");
         }
-        match catch_unwind(AssertUnwindSafe(|| done(base, case))) {
-            Ok((_, s)) if s.cut_off => return Verdict::Crashed("too many commands".into()),
-            Ok((d, _)) => {
-                if let Some(x) = m.differs(&d, case) {
-                    return Verdict::Different(x);
+        for (how, base) in LOADS.into_iter().zip(bases) {
+            let first = if how == Load::First {
+                "after a first load, "
+            } else {
+                ""
+            };
+            match catch_unwind(AssertUnwindSafe(|| done(base, case))) {
+                Ok((_, s)) if s.cut_off => {
+                    return Verdict::Crashed(format!("{first}too many commands"));
                 }
+                Ok((d, _)) => {
+                    if let Some(x) = m.differs(&d, case) {
+                        return Verdict::Different(format!("{first}{x}"));
+                    }
+                }
+                Err(e) => return Verdict::Crashed(format!("{first}{}", panic_text(e))),
             }
-            Err(e) => return Verdict::Crashed(panic_text(e)),
         }
     }
     Verdict::Same
@@ -365,7 +414,7 @@ pub fn judge(programs: &[Program]) -> Vec<Verdict> {
                 return;
             }
         }
-        let load = || ROLLS.map(|r| loaded(ck, ex, c, r));
+        let load = || bases(ck, ex, c);
         let bases = match catch_unwind(AssertUnwindSafe(load)) {
             Ok(b) if b.iter().all(|b| !b.cut_off) => b,
             Ok(_) if programs.len() == 1 => {

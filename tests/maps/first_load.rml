@@ -1,0 +1,39 @@
+// The first load on the real server (docs/SCRIPT.md, "The first load"): what the load starts waits
+// until the frames' chunk is loaded, then runs as if on load. An `exclusive when` started twice on
+// load runs once; a `restarting` one started twice on load cancels the first call. After a `/reload`
+// nothing has run again (the `when`s remember their values):
+//     scripts/smoke-test.sh --map tests/maps/first_load.rml \
+//         --expect 'if score #first_load.q first_load.state matches 1' \
+//         --expect 'if score #first_load.n first_load.state matches 12' \
+//         --run reload \
+//         --expect 'if score #first_load.q first_load.state matches 1 if score #first_load.n first_load.state matches 12' \
+//         --expect 'if score #sys.frames first_load.var matches 0'
+// (The same programs are kept in tests/scripts/: exclusive_on_first_load.rml, restarting_on_first_load.rml.)
+component first_load() {
+    <map title="First Load">
+        <area length={12}/>
+    </map>
+
+    state p: int = 0;
+    state q: int = 0;
+    state r: int = 0;
+    state n: int = 0;
+
+    when true {
+        p = 1;
+        p = 2;
+        r = 1;
+        r = 2;
+    }
+
+    exclusive when p changes {
+        wait 2t;
+        q += 1;
+    }
+
+    restarting when r changes {
+        n += 1;
+        wait 2t;
+        n += 10;
+    }
+}

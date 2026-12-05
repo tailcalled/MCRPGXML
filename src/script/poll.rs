@@ -56,9 +56,9 @@ impl Compiler<'_> {
             adv.clone(),
             cmd::advancement_on_inventory_changed(&adv.to_string()),
         );
-        self.load
+        self.boot
             .comment("What watches inventories: checked once now, then after each change.");
-        self.load.cmd(cmd::schedule_replace(&id.to_string(), 1));
+        self.boot.cmd(cmd::schedule_replace(&id.to_string(), 1));
         Some(id)
     }
 

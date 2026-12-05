@@ -7,7 +7,8 @@ use crate::check::check_str;
 use crate::compile::{Choices, Options, compile_opts};
 use crate::script::sim::Sim;
 
-/// The map `m` with `markup` in its area and `members`, loaded with poison, Alex online.
+/// The map `m` with `markup` in its area and `members`, loaded with poison (a first load, a tick
+/// later), Alex online.
 fn loaded(markup: &str, members: &str, choices: Choices) -> Sim {
     let ck = check_str(&format!(
         "component m() {{ <map title=\"T\"><area length={{20}}>{markup}</area></map> {members} }}"
@@ -22,7 +23,9 @@ fn loaded(markup: &str, members: &str, choices: Choices) -> Sim {
     let mut s = Sim::new(&c.pack);
     s.poison = Some(Poison::new(&ck, ex.root.as_ref().unwrap(), 0));
     s.join("alex");
-    s.first_load("m:load");
+    // A first load, then a tick: the world is there and what the load starts has run.
+    s.first_load("m:load", 1);
+    s.run_ticks(1);
     s
 }
 

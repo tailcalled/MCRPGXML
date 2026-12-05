@@ -1,0 +1,18 @@
+// An `exclusive when` started twice on load: the second start is ignored while the first waits, also
+// on a world's very first load, where the frames' chunk isn't loaded yet when the load function runs
+// (docs/SCRIPT.md, "The first load"; shrunk by the safety net).
+// ticks: 6
+// expect: p=2 q=1
+component exclusive_on_first_load() {
+    <record/>
+    pub state p: int = 0;
+    pub state q: int = 0;
+    when true {
+        p = 1;
+        p = 2;
+    }
+    exclusive when p changes {
+        wait 2t;
+        q += 1;
+    }
+}

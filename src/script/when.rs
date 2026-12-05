@@ -340,7 +340,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// The check and rise functions of every `when` block, and the load lines (the
-    /// remembered values, then every check once). After the state initialisation.
+    /// remembered values, then every check once), run on load once the world is there
+    /// ([`Compiler::boot`]). After the state initialisation.
     pub fn when_functions(&mut self) {
         let whens = std::mem::take(&mut self.when_list);
         if whens.is_empty() {
@@ -423,7 +424,9 @@ impl<'a> Compiler<'a> {
 
             load.cmd(cmd::call(&w.check.to_string()));
         }
-        self.load.extend(&load);
+        // Run once the world is there: a block may start a call that waits (docs/SCRIPT.md,
+        // "The first load").
+        self.boot.extend(&load);
     }
 
     /// The check of a `when value changes`: computes the value, and if it differs from the

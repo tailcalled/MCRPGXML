@@ -394,6 +394,11 @@ pub struct Compiler<'a> {
     /// Checkpoint positions (index + 1 is the `#checkpoint` value).
     pub checkpoints: Vec<[i32; 3]>,
     pub load: Function,
+    /// What the load starts (the `when` checks, the inventory poll, the timers): run on load
+    /// once the world is there ([`Self::first_load`]; docs/SCRIPT.md, "The first load").
+    pub boot: Function,
+    /// The frames' block, once the frame runtime exists: [`Self::boot`] waits for its chunk.
+    pub boot_at: Option<[i32; 3]>,
     pub tick: Function,
     /// Run as a newly joined player once they are placed (before the checkpoint).
     pub place: Function,
@@ -540,6 +545,8 @@ impl<'a> Compiler<'a> {
             checkpoints: Vec::new(),
             initial,
             load: Function::new(),
+            boot: Function::new(),
+            boot_at: None,
             tick: Function::new(),
             place: Function::new(),
             interactions: Vec::new(),
@@ -696,6 +703,7 @@ impl<'a> Compiler<'a> {
         self.door_runtime();
         self.retry_job();
         self.timers();
+        self.first_load();
     }
 
     fn finish(mut self) -> Script {
