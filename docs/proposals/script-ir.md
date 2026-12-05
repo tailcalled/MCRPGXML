@@ -49,6 +49,8 @@ compile; the reference interpreter follows these, and the new compiler is judged
 - **The echoed answer** is shown like a spoken line, without a reading pause.
 - **A newer question to the same player** replaces the open one outside a lock; inside a lock it doesn't (the lock re-shows its own).
 - **Calls due in the same tick** run in no promised order; calls ready at once run oldest first.
+- **Comparing an int with a real is exact** for all six comparisons (user, 2026-12-05). Today `==`/`!=` are exact but
+  `<`, `>`, `<=`, `>=` widen the int (x100), which wraps for large ints.
 
 
 Everything is under `/home/carl/GitHub/MCRPGXML`; paths below are relative to `src/script/` unless they start with another folder. Line numbers are master at `41c66a1`. **[read]** = seen in the code or in the gallery datapack already built in `out/play/`. **[inferred]** = my reasoning. I ran no builds, so the bugs listed are found by reading; each needs a failing test first.
