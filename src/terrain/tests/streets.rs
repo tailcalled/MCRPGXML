@@ -172,7 +172,8 @@ fn beds_are_kept_clear() {
 }
 
 /// The street is one line from the edge to the square and every building has a lane to its door, which
-/// leaves the street, the square or another lane: one network.
+/// leaves the street, the square or another lane: one network. (Lanes wider than a path also have ways
+/// straight out of the square, which end where the last lane leaves them.)
 #[test]
 fn every_building_has_a_lane_in_one_network() {
     for (i, set) in SETS.iter().enumerate() {
@@ -180,8 +181,8 @@ fn every_building_has_a_lane_in_one_network() {
             for v in villages(&source(set), seed + 10 * i as u64) {
                 let what = format!("{set:?}, seed {seed}");
                 let buildings = v.things.iter().filter(|t| t.3).count();
-                let lanes: Vec<_> = v.paving.lines.iter().skip(1).collect();
-                assert_eq!(lanes.len(), buildings, "{what}");
+                let lanes = v.paving.lines.iter().skip(1).filter(|l| l.at_door > 0);
+                assert_eq!(lanes.count(), buildings, "{what}");
                 let paved = paving::paved(&v.paving.lines);
                 let (lo, hi) = v
                     .things
@@ -206,8 +207,60 @@ fn every_building_has_a_lane_in_one_network() {
                         joins || away(at, lo, hi) == 1,
                         "{what}: lane {l} sets out from nowhere at {at:?}"
                     );
-                    assert!(s.at_door > 0, "{what}: lane {l} stops short of its door");
+                    if s.at_door == 0 {
+                        // A way out of the square: straight, and a lane leaves its end.
+                        assert_eq!(away(at, lo, hi), 1, "{what}: way {l} isn't from the square");
+                        let end = *s.points.last().unwrap();
+                        let w = s.width.last().unwrap().bed + 1;
+                        let used = v.paving.lines.iter().any(|o| {
+                            o.at_door > 0
+                                && (o.points[0].0 - end.0)
+                                    .abs()
+                                    .max((o.points[0].1 - end.1).abs())
+                                    <= w
+                        });
+                        assert!(used, "{what}: way {l} leads nowhere");
+                        let (a, b) = (s.points[0], end);
+                        assert!(a.0 == b.0 || a.1 == b.1, "{what}: way {l} isn't straight");
+                    }
                 }
+            }
+        }
+    }
+}
+
+/// A village gathers round its square: the street from the gate is short, and a good share of the houses stand
+/// beyond the square, seen from the gate (a village that lined its street would have none there).
+#[test]
+fn houses_gather_round_the_square() {
+    for (i, set) in SETS.iter().enumerate() {
+        for seed in 30..33 {
+            for v in villages(&source(set), seed + 10 * i as u64) {
+                let what = format!("{set:?}, seed {seed}");
+                let street = &v.paving.lines[0];
+                let (a, b) = (street.points[0], *street.points.last().unwrap());
+                // (Gate to square: about half the village, less what it bends aside.)
+                let (deep, run) = (v.paving.size.1, (b.1 - a.1).abs());
+                assert!(
+                    run * 5 <= deep * 3,
+                    "{what}: a street {run} long in {:?}",
+                    v.paving.size
+                );
+                let (a, b) = (v.frame.column(a.0, a.1), v.frame.column(b.0, b.1));
+                let ahead = (b.0 - a.0, b.1 - a.1);
+                let buildings: Vec<_> = v.things.iter().filter(|t| t.3).collect();
+                let beyond = buildings
+                    .iter()
+                    .filter(|t| {
+                        let c = ((t.1.0 + t.2.0) / 2 - b.0, (t.1.1 + t.2.1) / 2 - b.1);
+                        c.0 * ahead.0 + c.1 * ahead.1 > 0
+                    })
+                    .count();
+                assert!(
+                    beyond * 3 >= buildings.len(),
+                    "{what}: {beyond} of {} beyond the square",
+                    buildings.len()
+                );
             }
         }
     }
@@ -351,7 +404,10 @@ fn the_street_meets_the_road() {
         let s = o.terrain.shaped();
         assert_eq!(s.access.len(), 2, "one to each village");
         for a in &s.access {
-            assert!(a.windows(2).all(|w| (w[0].2 - w[1].2).abs() <= 1), "{a:?}");
+            assert!(
+                a.windows(2).all(|w| (w[0].2 - w[1].2).abs() <= 1),
+                "seed {seed}: {a:?}"
+            );
             let end = a.last().expect("a road");
             let near = s.streets.iter().any(|l| {
                 let f = l[0];

@@ -402,17 +402,23 @@ so whoever it holds stands behind it.
 ### `cluster`: villages (`layout/cluster.rs`)
 
 `<area layout="cluster">` (the standard `village`): the first child (the square) in the middle, everything
-else round it, with one **street** from the square out of the front and **lanes** from the doors to them.
+else gathered round it, with one short **street** from the gate to the square and **lanes** from the doors.
 
 1. **The street** leaves the middle of the square's front, bends a few blocks aside (less with `road.winding`) and
-   runs straight on to the front. It comes before any building, and its **whole bed** is taken: the paving, the
-   border, and the room what stands along it needs. (If the first child is a building, the street goes to its door.)
-2. **The buildings**, biggest first. A place is good if the door would be near the square, the street or
-   a lane and not far down it, if its lane would be short, and by seeded jitter (0 to 3 blocks), so it isn't a
-   grid. A building faces what its door is nearest to. Two blocks down the street count as one across, and past 26
-   blocks each counts in full, so a hamlet lines its street and a bigger place grows lanes with houses along them
-   (every third house or so leaves room beside it for one). Villages grow rather deep than wide, as the road they stand
-   beside has only so much length.
+   runs straight on to the front; the outline cuts it where the village ends, so it only runs from the gate to the
+   square (through the first houses round it). It comes before any building, and its **whole bed** is taken: the
+   paving, the border, and the room what stands along it needs. (If the first child is a building, the street goes
+   to its door.) Lanes wider than a path (`road.lanes` 3 or more) also get **ways out of the square's other three
+   sides**, straight, before any building: houses gather a block or two apart, too close for such a lane to pass
+   between them later. Once the buildings stand, each is cut back to the last lane that joins it, and one no lane
+   joins goes.
+2. **The buildings**, biggest first. A place is good if the door would be near the square (as the crow flies: not
+   along the street, which would line houses up along it), if its lane would be short, and by seeded jitter (0 to 3
+   blocks), so it isn't a grid. A block to the side of the square counts as 1.5 (`ACROSS`): the road a village
+   stands beside has only so much length, so it gathers a little deeper than wide; past a width (3/8 of the side of
+   the square its things would fill, or 3/10 of how deep it is so far) each block aside costs 2 more, so a big village grows to the back
+   and front rather than along the road. A building faces the square. Every third house or so leaves room beside it for a
+   lane to the houses behind.
 3. **Each building's lane** is laid with it: from the door straight out, then the cheapest way to the square, the
    street or another lane (turns cost, so does running beside a wall or along another street). Its bed is taken
    too. A place no lane reaches isn't taken, so every door has one, whatever comes later.
