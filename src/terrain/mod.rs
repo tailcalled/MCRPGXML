@@ -26,6 +26,7 @@ pub mod paint;
 pub mod profile;
 pub mod shape;
 pub mod solve;
+pub mod streets;
 pub mod walk;
 pub mod water;
 
@@ -354,6 +355,8 @@ impl Terrain {
         // to their floors (`dig`).
         crate::layout::settle_buildings(&mut layout.root, self, true);
         dig::dig_in(&mut self.shaped, &layout.root);
+        // Then villages' streets and lanes, which lead to the doors as they are now.
+        streets::lay(&mut self.shaped, &layout.root);
         fit_containers(&mut layout.root);
         // Roads at their graded level.
         fn roads(p: &mut Placed<'_>, t: &Terrain) {
@@ -574,6 +577,10 @@ impl Ground for Terrain {
 
     fn deck(&self, x: i32, z: i32) -> bool {
         self.shaped.deck.get(x, z).is_some_and(|d| d != NO_WATER)
+    }
+
+    fn half_step(&self, x: i32, z: i32) -> bool {
+        self.shaped.half_steps.contains(&(x, z))
     }
 
     fn site(&self, path: &Path) -> Option<SiteGround> {

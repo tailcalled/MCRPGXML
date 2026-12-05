@@ -18,7 +18,10 @@
 
 use crate::expand::value::Value;
 use crate::expand::{Instance, Kind, Path};
+use std::collections::BTreeSet;
+
 use crate::layout::{AccessRoad, Attrs, Layout, Placed, Reach};
+use crate::structure::paving;
 use crate::syntax::source::Span;
 
 /// The water surface of the sea (the y of the top water block).
@@ -288,6 +291,8 @@ pub struct Skeleton {
     pub extent: ((i32, i32), (i32, i32)),
     /// Paved cells (a village's streets, side paths): nothing grows on them or near them.
     pub paths: Vec<(i32, i32)>,
+    /// What belongs to them beside their paving: nothing grows there either.
+    pub verges: Vec<(i32, i32)>,
     /// Those of the side paths that are decks where they meet water.
     pub decked: Vec<(i32, i32)>,
     /// Access roads (a hill's, from the road up to its village's gate): their cells, in no
@@ -355,6 +360,7 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
         .collect();
     let (lo, hi) = (layout.root.min, layout.root.max());
     let mut paths = Vec::new();
+    let mut verges = Vec::new();
     let mut decked = Vec::new();
     let mut access = Vec::new();
     for p in layout.root.walk() {
@@ -365,6 +371,13 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
                 .iter()
                 .map(|&(x, z)| frame.column(x, z))
                 .collect();
+            let beside = |_| pv.beside;
+            verges.extend(pv.bed.iter().map(|&(x, z)| frame.column(x, z)));
+            if pv.access.is_none() && pv.beside > 0 {
+                let mut seen: BTreeSet<(i32, i32)> = cells.iter().copied().collect();
+                let strip = paving::rings(cells.iter().copied(), beside, |_, q| seen.insert(q));
+                verges.extend(strip.into_iter().map(|(c, _, _)| c));
+            }
             paths.extend(&cells);
             if pv.deck {
                 decked.extend(&cells);
@@ -387,6 +400,7 @@ pub(crate) fn skeleton(layout: &Layout<'_>, attrs: &Attrs<'_>, seed: u64) -> Ske
         reach,
         extent: ((lo.x, lo.z), (hi.x, hi.z)),
         paths,
+        verges,
         decked,
         access,
     }

@@ -348,7 +348,6 @@ impl<'t> Canvas<'t> {
         let mut item = k.item.clone();
         item.thing = Thing::Paving(Rc::new(Paving {
             enclosure: pv.enclosure,
-            line: pv.line,
             ..Paving::path(size, streets, pv.access, pv.beside)
         }));
         item.size.w = size.0;

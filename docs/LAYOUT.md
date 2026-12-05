@@ -182,18 +182,25 @@ are, unless the road has a border or things along it), or that the bed is at mos
 | the connecting road between two areas | each area's; where they differ it changes in the middle, a block on each side at a time with 4 cells of road between the steps (`width::between`) |
 | an access road up a hill | `road.width` where it is set on the hill or anything round it, else 3 |
 | a side path | `road.width` where it is set on the side `<area>` or anything round it, else one to two blocks, unevenly |
-| a village's entrance street, its gap in the enclosure, and the standard `gate` | `road.width` where it is set on the village or anything round it, else 3 |
-| a village's other streets | always 2 (docs/proposals/road-styles.md says what they need) |
+| a village's street (from its gate to its square), the way from there to the road, the gap in the enclosure, and the standard `gate` | `road.width` where it is set on the village or anything round it, else 3 |
+| a village's lanes (from the street or the square to the doors) | `road.lanes`, 1, 3, 5 or 7; unset, about half the street: 3 wide for 5 and 7, else 1. The last steps to a door are 1 wide, and so is a lane that is hardly longer than it is wide |
 | the bridge to a sea stack, a side passage underground | always 3 (a passage along a wider side path: the path and a block on each side) |
 
 So setting it on `<map>` or an area reaches the side paths and villages in it too; set it again on
-one of them to give that one its own (`<village road.width={3}>`). A component that builds
+one of them to give that one its own (`<village road.width={3}>`). On a village it means the main street,
+and the lanes follow:
+```
+<village road.width={5}>                    // a street of 5, lanes of 3
+<village road.width={5} road.lanes={1}>     // the same street, footpaths to the doors
+```
+A component that builds
 something as wide as the road reads `road.width` (std's `gate` and `causeway_bed`). A design that gives
 its road another width than `road.width` says there (`<road width={5}/>`) counts as setting it, but
 only for the road: set `road.width` and everything goes along.
 
 What a design asks for beside the paving (`RoadWidth::beside`) goes on each side of side paths, access
-roads and streets too, whatever their own width. `tests/maps/road_probe.rml` takes roads 7, 1 and 5 wide past all of these; tests:
+roads and streets too, whatever their own width; lanes have only what it asks for them (`lane_width`,
+`<verge lanes>`). `tests/maps/road_probe.rml` takes roads 7, 1 and 5 wide past all of these; tests:
 `terrain/tests/widths.rs`.
 
 ### Road styles
@@ -205,7 +212,7 @@ its reasons: docs/proposals/road-styles.md). Three ways to say it, from the usua
    ```
    <area road.width={5} road.border="stone_bricks" road.thing={<lamppost/>} road.every={14}>
    ```
-   `road.width`, `road.border` (a block along both edges), `road.mix` and `road.mix_share` (other
+   `road.width` (and `road.lanes`, "The road's width"), `road.border` (a block along both edges), `road.mix` and `road.mix_share` (other
    blocks in the paving; unset, side paths and streets get a little of what suits `palette.path`),
    `road.winding` (1 as usual, 0 straight), `road.thing` with `road.every` and `road.side`. They are
    built in: no import.
@@ -219,6 +226,9 @@ its reasons: docs/proposals/road-styles.md). Three ways to say it, from the usua
              </road>,
    }
    ```
+   On a village all that is its street's. **Lanes are plain paths**: `road.border` and `road.thing` aren't repeated on
+   them, as a kerb on both sides of a footpath is wider than the path, and a lamp every few blocks before every
+   door makes the street unreadable. `<road lane_border="..." lanes={3}>` and `<along lanes>` ask for them.
 3. **A component of one's own** round a `<road_bed>`, whose `build` takes the area's roads. `<road>`
    itself is one.
    ```
@@ -247,23 +257,26 @@ side (the widest counts; `<along>` is a record with one), and the paving is `roa
 **The network** (`src/roads.rs`) is what a build sees. Each area draws **its own** roads, in one call:
 
 - an area along the map's road: its stretch, its half of the roads to its neighbours, and the access
-  roads off it; or a side path; or a village's streets (cells only: they have no line yet);
+  roads off it; or a side path; or a village's street and its lanes;
 - `roads.cells`: every column of the strip, along the road and from the middle out, each a `Spot`:
   `out` (0 on the paving, 1 the first column beside it...), `side` (left, right, center) and `edge` (paving with none
   beside it), `half` (the road is half a block up: it climbs, or is a deck), `bridge` (a river under it: draw its deck; there is one column of it beside the paving whatever
   the bed, for a rail), `deck` ("Decks", below), `distance` (how far along its stretch), `under` (inside a mountain), `water` (the block
-  under it is water), `kind` (`road`, `access`, `path`, `street`) and
+  under it is water), `kind` (`road`, `access`, `path`, `street`, `lane`) and
   `clear`, the blocks along the road to the nearest thing that interrupts it: another road, something
-  standing on it, a bridge, a tunnel's mouth;
+  standing on it, a bridge, a tunnel's mouth, the ends of a village's street. A lane interrupts a street on
+  its own side only, so there can be a lamp across from a door;
 - `roads.stretches`: its lines, with `kind`, `start` and `end` in blocks along them. The map's road
-  counts on from area to area, so `d % every` is evenly spaced across them. `s.at(d, side: "left",
+  counts on from area to area, so `d % every` is evenly spaced across them. Every other line starts at 0: a side path and an
+  access road where they leave the road, a village's street at its gate, a lane where it leaves the street. `s.at(d, side: "left",
   out: 2)` is the spot abreast of a distance, `none` where there is none;
 - `box.at(spot)` is a box standing there with its front the way the road goes, to set blocks in (`y` -1
   is the ground's top block), and `place(thing, at: spot, facing: "west")` places something there
   (`north` is ahead, so `west` looks left).
 
-A column is one road's: the map's road goes before side paths and streets, paving before the strip beside
-another's paving. So a border is open where a path joins, without its design knowing about junctions.
+A column is one road's: the map's road goes before side paths and streets, a street before its lanes, paving
+before the strip beside another's paving. So a border is open where a path joins, without its design knowing
+about junctions.
 
 **What the terrain still decides**, because the land is shaped round it: how high the road is at every
 column and where the half steps are, where it crosses a river (and that it keeps the deck's level), and
@@ -273,15 +286,26 @@ paving, slabs on half steps, borders, a river bridge's deck and rails. Under a r
 where a design draws nothing the land's own surface stays. The bridge to a sea stack isn't a road, and
 the terrain draws it.
 
-The blocks are drawn on the finished ground before plants and the barrier fallback (`Ground::paint`;
-fences and walls among them join their neighbours), a path's and a village's with the rest of them
-(`Realizer::paving`: they may be in a case of a reactive `{% if %}`). A road is drawn once: its blocks
+The blocks of **all** roads are drawn together, on the finished ground before plants and the barrier fallback
+(`Ground::paint`; fences and walls among them join their neighbours). Only a side path or a village in a case of
+a reactive `{% if %}` is drawn with that (`Realizer::roads`), from the same list of blocks. A road is drawn once: its blocks
 can't follow the state (an error), but what stands along it can.
+
+**From layout to blocks** every road goes the same way: layout says where it runs (its line and widths, or a side
+path's cells), the ground how high, `roads::networks` whose column is whose, the design's build which blocks. What
+still differs between the kinds:
+
+| | Lines and widths | Heights |
+|---|---|---|
+| the map's road | `route`, a width at every point | the terrain's profile; the land is shaped round it |
+| access roads (up a hill, and from a village to the road beside it) | `landform`, `route` | graded between the road and the village's gate (`shape::access_routes`) |
+| a village's street and lanes | `cluster`, `Paving::lines` | graded between their ends when the buildings stand (`terrain::streets`) |
+| side paths | cells, one or two wide, or `road.width`; the line is traced through them | the ground as it is, no half steps (or a deck), until branches are full areas (docs/proposals/road-styles.md) |
 
 **Things along a road** are ordinary late elements ("Late placement", below) under
 `<area>/road=/.../late=/`: state, handlers, reactive blocks and all. `<along>` leaves out what has no
-room (`blocked`), keeps `clear` blocks (4) away from what interrupts the road, and places nothing inside
-a mountain. Off a road's edge by many blocks, things on the inside of a bend stand closer together: the
+room (`blocked`), keeps `clear` blocks (4) away from what interrupts the road (half as many along a village's street, where doors are
+close together), and places nothing inside a mountain. Off a road's edge by many blocks, things on the inside of a bend stand closer together: the
 distance is the road's.
 
 Tests: `src/roads/tests.rs`, `tests/maps/road_styles_probe.rml`.
@@ -353,8 +377,8 @@ the skirt instead of on the top: halfway down, on a side picked at random (the f
 the road, a little more often), turned to face downhill, clear of each other and of the
 access road. A childless hill or mountain is its `size` plus its skirt.
 
-If its top holds a cluster (a `<village>`), it gets an **access road**: from the middle of the
-cluster's entrance street (the front row of its streets) a few blocks straight out, then
+If its top holds a cluster (a `<village>`), it gets an **access road**: from where the
+cluster's street ends (at its front edge) a few blocks straight out, then
 **winding** down the front skirt to the landform's front edge (`landform::access_road`): across
 the slope one way and back the other, a bend every ten rows or so, the sides and reaches keyed
 by the landform's path. The bends swing 4 to 6 blocks or more, as wide as it takes to make the road
@@ -364,7 +388,8 @@ they would double back too sharply, the whole road slants across the slope as we
 curve that turns along it (`route::join_access_roads`, in front of its landform, where nothing
 else stands) and the terrain lays it as a road
 (docs/TERRAIN.md, v7), which is drawn with the area's other roads ("Road styles"; flat test ground has
-none).
+none). A village right beside the road, without a hill, is joined to it the same way, as wide as its street;
+nothing loose is scattered between it and the road.
 
 ### Side paths
 
@@ -606,7 +631,7 @@ warning, and the element is placed as if it had no `at` (docs/STRUCTURES.md, "At
 |---|---|---|
 | `<area>` (`route`) | `center`, `edge`, `corner`, `road_entry`, `road_exit` | `center` (the area's middle), `road_entry`, `road_exit` (the ends of its road) |
 | `room` layout (`<room>`, paved places) | `center`, `edge`, `corner`, `wall`, `floor`, `door`, `behind` | `center`, `door` |
-| `cluster` (`<area layout="cluster">`) | `edge`, `road_entry`, `road_exit` (both: where the entrance street leaves) | `center` (the square), `road_entry`, `road_exit` |
+| `cluster` (`<area layout="cluster">`) | `edge`, `road_entry`, `road_exit` (both: where the street leaves) | `center` (the square), `road_entry`, `road_exit` |
 | a build with markup (`counter`) | `behind` (just behind its back), and its marks | `center` |
 | `<hill>`, `<mountain>` (with things on it) | `slope` (on its flank, in the skirt round its top, facing downhill) | `center` (the middle of what is on its top) |
 | any other container (`pack`, `grid`, `stack`, `scatter`, a component's children) | none | `center` (the middle of its children) |

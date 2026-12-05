@@ -13,6 +13,7 @@ use crate::world::BlockId;
 
 mod decks;
 mod player;
+mod streets;
 mod widths;
 
 /// A map with a hill holding things (its top `plateau` above the sea), a lake, a marsh area, a
@@ -1434,13 +1435,14 @@ fn access_roads_are_walkable(o: &Out) {
     assert!(!s.access.is_empty(), "no access road");
     for a in &s.access {
         let first = a[0];
-        let k = s
+        let (k, width) = s
             .route
             .iter()
-            .min_by_key(|r| (r.0 - first.0).abs() + (r.1 - first.1).abs())
+            .zip(&o.widths)
+            .min_by_key(|(r, _)| (r.0 - first.0).abs() + (r.1 - first.1).abs())
             .expect("a road");
         assert!(
-            (k.0 - first.0).abs() + (k.1 - first.1).abs() <= 2,
+            (k.0 - first.0).abs() + (k.1 - first.1).abs() <= 1 + width.paved,
             "the access road starts at ({}, {}), off the road",
             first.0,
             first.1
@@ -1459,9 +1461,10 @@ fn access_roads_are_walkable(o: &Out) {
         for k in 3..a.len() {
             assert!(
                 (a[k].2 - a[k - 3].2).abs() <= 2,
-                "the access road climbs more than a block in 3 at ({}, {})",
+                "the access road climbs more than a block in 3 at ({}, {}): {:?}",
                 a[k].0,
-                a[k].1
+                a[k].1,
+                &a[k.saturating_sub(8)..(k + 6).min(a.len())]
             );
         }
         // Painted: every cell of it is road at its level, a slab where it is half a step.

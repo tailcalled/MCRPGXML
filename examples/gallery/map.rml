@@ -145,7 +145,7 @@ component gallery() {
 
         // ----- Roads and villages -----
         <topic id="roads" style={showground} title="Roads and villages"
-               about="Six roads in a row, each with a look of its own, and two villages at the end. What a road looks like is said once for a whole stretch of land."/>
+               about="Six roads in a row, each with a look of its own, and four villages at the end. What a road looks like is said once for a whole stretch of land."/>
         <avenue biome="meadow"/>
         <bordered_road biome="flower_forest"/>
         <trail biome="dark_forest"/>
@@ -153,6 +153,8 @@ component gallery() {
         <diagonal_road biome="forest"/>
         <side_paths biome="taiga"/>
         <villages/>
+        <high_street/>
+        <back_lanes/>
 
         // ----- Where things go -----
         <topic id="placing" biome="sunflower_plains" title="Where things go"

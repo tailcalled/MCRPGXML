@@ -270,3 +270,36 @@ done to them: whole rows are replaced, and missing ones are missing from an edge
 on the piles would spread while people play.
 
 **The wisps** are flames without a lantern: particles at a marker, and an invisible `light` block. Nothing new in the language.
+
+## Step 5 as built (2026-12-04)
+
+How villages are laid out: docs/STRUCTURES.md, "`cluster`"; what an author sets: docs/LAYOUT.md, "The road's width" and
+"Road styles"; heights: docs/TERRAIN.md, "Streets and lanes".
+
+**The street first, then the houses.** The old layout packed houses round the square and then looked for ways between
+them, so a street could only take what they had left. Now a main street runs from the square to the gate before any house is placed, with
+its whole bed, and a house is placed together with its lane or not at all. That gives room and reachability without
+special cases, and it made the villages look like villages: houses line a street with a gate at its end.
+
+**Lanes follow the street.** `road.width` on a village is its main street. Lanes are about half of that
+(3 for 5 and 7, else 1), `road.lanes` says otherwise. Considered: a second element property `lane` with a road design of
+its own. It would be more general, but one design has to see the whole network anyway (borders stop at
+junctions), and the lanes' differences come down to a width, a border and whether things stand along them. So lanes
+are a `kind` in the same network, and `<road>` has `lanes`, `lane_border` and `<along lanes>`.
+
+**No border and no lamps on lanes by default.** A kerb on both sides of a footpath is twice as much kerb as path, and lamps at
+every door hide which way the street goes.
+
+**A lane interrupts only its own side of a street** (`Spot.clear`), and `<along>` keeps half its usual distance in a
+street: with a door every ten blocks on both sides there would be no lamps otherwise.
+
+**One list of columns, one drawing.** Layout gives lines with widths (a side path still its cells), the ground heights;
+`roads::networks` makes the network of every area from them, the design's build draws it, and all blocks go onto the ground
+together. Only a path or a village in a case of a reactive `{% if %}` is drawn with that case. What is left of differences is
+in docs/LAYOUT.md ("From layout to blocks").
+
+**For road trees and graphs.** A network is lines (points with a direction, a distance, a width) that start at a
+junction with an earlier one; a village's are already a tree of streets of different widths, each with its own kind.
+`paving::rings` gives strips their columns whatever the lines are. Side paths still have cells and no
+half steps: as full areas they get lines of their own, and `Paving::streets`, `trace` and the widths of one to two
+blocks can go.

@@ -104,12 +104,16 @@ fn sites(layout: &Layout<'_>) -> Vec<Site> {
                 let parent = (p.path.0.len() > 1)
                     .then(|| crate::expand::Path(p.path.0[..p.path.0.len() - 1].to_vec()));
                 if let Some(c) = parent.as_ref().and_then(|pp| layout.root.find(pp)) {
-                    out.push(Site {
+                    let site = Site {
                         name: site_name(layout, &c.path),
                         min: c.min,
                         max: c.max(),
                         floor_y: None,
-                    });
+                    };
+                    // (A village's way to the road is in its name too.)
+                    if !out.iter().any(|s| s.name == site.name && s.min == site.min) {
+                        out.push(site);
+                    }
                 }
             }
             _ => {}

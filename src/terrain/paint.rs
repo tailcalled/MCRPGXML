@@ -787,8 +787,9 @@ fn marsh_water(
         && u < 0.4
         && world.get_block(at(0, wy + 1, 0)) == BlockId::AIR
         && world.get_block(at(0, wy, 0)) == b.water
-        // (A side path's deck and its steps are drawn later.)
-        && (s.road.v[i] == 1 || !near_path_deck(s, x, z))
+        // (Roads are drawn later, the boards of decks and their steps too: none in a deck's gaps.)
+        && s.road.v[i] != 1
+        && !near_path_deck(s, x, z)
     {
         world.set_block(at(0, wy + 1, 0), b.lily)?;
     }

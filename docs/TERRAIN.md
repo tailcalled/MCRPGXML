@@ -101,7 +101,7 @@ v7 (the user's review of v6, the "Terrain v7" items):
   woods before the mountain max 14 → 0 (7189 → 0) and the mountain's own area max 13 → 7,
   p90 12 → 4 (8530 → 1085).
 - **Access roads.** A village (a cluster) on a hill is reached by an access road from the road
-  to its gate: layout runs it from the cluster's entrance down the hill's front skirt
+  to its gate (one beside the road too, without a hill): layout runs it from the cluster's entrance down the hill's front skirt
   (`layout::landform::access_road`, winding across the slope and back, its bends as wide as a
   block of climb per 3 of road needs, with a third to spare; a straight slant until the user's
   critique of 2026-12-02; test `access_roads_wind_up_their_hills`) and the area
@@ -549,6 +549,14 @@ Each rigid piece (`terrain::units`) meets the ground by its `Contact`:
   not a flat pad.
 - Trees and plants keep off the footprint only, so they reach the walls.
 - A **cluster** (`<village>`) is split into its pieces, so each building finds its own level.
+- **Streets and lanes** (`terrain/streets.rs`) are laid last, when the buildings stand and are dug in: a lane has to
+  end at the door as it is. Each is graded along the ground under it by the rules of every road
+  (`profile::grade`: a block at a time with a slab before it, three blocks apart where there is room): from the level of
+  what it leaves (the access road, the street, the lane), through a gate at the gate's level, to the ground at the
+  square or the door. Its whole strip is level across, and the land beside it is banked, at most a block per
+  block, except where something stands. Over water it is a dam. A village in a hidden case of a reactive `{% if %}`
+  has its streets laid from the start too, but not under what stands in its place.
+  Tests: `terrain/tests/streets.rs`, which walks from every gate to every door on the blocks.
 - What a structure needs is on the `Ground` trait (`layout/ground.rs`): `stand_y`,
   `surface_y`, `natural_y` (before levelling), `water_y`, and `site(path) -> SiteGround` with
   the chosen `floor_y`, the footprint, the natural ground's `natural_min`/`natural_max` under it

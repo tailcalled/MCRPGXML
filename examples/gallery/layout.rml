@@ -319,12 +319,9 @@ component avenue() {
 
 // ===================== Villages =====================
 
-// Look for: a small walled village: cottages round a square, streets from their doors, and
-// among them the odd small thing (a well, a haystack, a fence). The second has no square and is
-// packed tight.
 component villages() {
     <exhibit title="Two villages" file="layout.rml"
-             shows="The source lists the houses, and a square. The compiler packs them round it, turns their doors to it, and lays the streets and the wall."
+             shows="The source lists the houses and a square. The compiler lays a street from the gate, puts each house by a path to its door, and walls them in."
              todo="Walk in by the gate. The second one has seven houses and no square: it is packed tight.">
         <village side="left" walls="palisade">
             <square size={9x9}><well at="center"/></square>
@@ -343,5 +340,42 @@ component villages() {
             {% for i in 0..7 %}<cottage size={8x7}/>{% endfor %}
             {% for i in 0..4 %}<barrel/>{% endfor %}
         </village>
+    </exhibit>
+}
+
+// Smoke: run function gallery:gallery/map/high_street/exhibit/area/village/area/road-/road/late-/street_lamp/toggle
+// Smoke: expect {swaplook:high_street/exhibit/area/village/area/road=/road/late=/street_lamp/group/lamp_head:0}
+component high_street() {
+    <exhibit title="A high street" file="layout.rml" palette.path="gravel"
+             shows="A village street is a road like any other: five wide, a brick kerb, lamps and benches. Nothing stands in front of a door."
+             todo="Walk from the gate to the well. Click a lamp to put it out, and again to light it.">
+        <village side="left" walls="fence"
+                 road={<road width={5} border="bricks">
+                           <along every={10}><street_lamp/></along>
+                           <along every={10} first={0} side="alternate"><bench/></along>
+                       </road>}>
+            <square size={11x11}><well at="center"/></square>
+            <house/>
+            {% for i in 0..6 %}<cottage/>{% endfor %}
+            <gate at="road_exit"/>
+        </village>
+    </exhibit>
+}
+
+component back_lanes() {
+    <exhibit title="Streets and lanes" file="layout.rml" palette.path="dirt_path"
+             shows="Fifteen houses don't fit along one street, so lanes lead to houses behind. They are three wide (road.lanes), with mossy edges and lanterns."
+             todo="Find the house furthest from the gate. Every door has a way to it.">
+        <hill rise={5} side="right">
+            <village walls="palisade" road.lanes={3}
+                     road={<road border="cobblestone" lane_border="mossy_cobblestone">
+                               <along every={14}><lamppost/></along>
+                               <along every={7} side="alternate" lanes><lantern/></along>
+                           </road>}>
+                <square size={11x11}><well at="center"/></square>
+                {% for i in 0..14 %}<cottage size={8x7}/>{% endfor %}
+                <gate at="road_exit"/>
+            </village>
+        </hill>
     </exhibit>
 }

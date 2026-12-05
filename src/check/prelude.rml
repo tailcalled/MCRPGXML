@@ -91,7 +91,8 @@ enum Corner { front_left, front_right, back_left, back_right }
 enum TurnDir { left, right }
 enum Snap { left, nearest, right }
 // What a road is: an area's own, one up a hill to a village's gate, a side path, a village street.
-enum RoadKind { road, access, path, street }
+// (In a village: its `street`, from the gate to the square, and the `lane`s to the doors.)
+enum RoadKind { road, access, path, street, lane }
 // Which side of a road things stand on (looking along it); `alternate`: one left, one right...
 enum RoadSide { left, right, both, alternate }
 // What `place` does when the spot is taken: leave it out, put it there anyway, or an error.
@@ -119,6 +120,9 @@ inherit property edge: Edge = Edge.forest;
 // How many blocks wide the road is paved: 1, 3, 5 or 7 (docs/LAYOUT.md, "The road's width").
 // Where it isn't set, side paths, access roads and village streets have their own widths.
 inherit property road.width: int = 3;
+// A village's lanes, the ways from its street and its square to the doors: 1, 3, 5 or 7 blocks
+// wide; unset, about half as wide as `road.width` (1 for 1 and 3, 3 for 5 and 7).
+inherit property road.lanes: int? = none;
 // The looks of every road here (docs/LAYOUT.md, "Road styles"): a border of `road.border` along
 // both edges; other blocks mixed into the paving (`road.mix`, `road.mix_share` of it; unset, side
 // paths and streets get a little of what suits `palette.path`); how much the road winds; and one
@@ -174,11 +178,13 @@ native component turn(dir: TurnDir? = none, angle: int = 90, align: Snap? = none
 // `road.width` as it is here), wider by the widest `<verge>` in it on both sides; and how much it
 // winds (0 straight, 1 as usual). With `deck` it is a deck where it meets water (a marsh, a lake,
 // shallows): the water runs on under it and the road keeps half a block above it. It has no blocks: a
-// component's build draws them.
-native component road_bed(width: int, winding: real = 1.0, deck: bool = false,
+// component's build draws them. `lane_width` is the strip of a village's lanes (`road.lanes` is their
+// paving, as it is here).
+native component road_bed(width: int, winding: real = 1.0, deck: bool = false, lane_width: int = 1,
                           children: [Record] = []) -> Road;
-// In a `<road_bed>`: `width` more blocks on each side of it, for things beside the road.
-native component verge(width: int) -> Record;
+// In a `<road_bed>`: `width` more blocks on each side of it, for things beside the road; with `lanes`,
+// on each side of a village's lanes instead.
+native component verge(width: int, lanes: bool = false) -> Record;
 // Where the players start (and face): a spot on the ground, turned like anything else. At most
 // one per map; without one, players start at the beginning of the road.
 native component spawn() -> Prop;
@@ -481,9 +487,10 @@ native let Spot.deck: bool;
 native let Spot.water: bool;    // the block under it (height -1) is water
 native let Spot.under: bool;    // inside a mountain
 // How far along the road the nearest thing that interrupts it is: another road, something standing
-// on the road (a gate), a bridge, a tunnel's mouth. 0 at one.
+// on the road (a gate), a bridge, a tunnel's mouth, the ends of a village's street. 0 at one. A lane
+// to a door interrupts only its own side of a street.
 native let Spot.clear: int;
-// How far along its stretch it is, in blocks (`roads.cells` is in this order; 0 in a village's streets).
+// How far along its stretch it is, in blocks (`roads.cells` is in this order).
 native let Spot.distance: int;
 // A mark: `size.w` along it (a wall's length; 1 for a window or a door), `size.d` across it
 // (a floor edge: the building's depth; a roof's `slope`: the cells in to the ridge, which is

@@ -180,11 +180,6 @@ it came from. Remove items when they're done (the commit message says so).
 - **Map layouts beyond `route`/`hub`** (user, 2026-11-30: attractive, low priority): `grid`,
   `scatter`, or dividing the map by `weight` on `<map>` need a road rule joining their areas (grid: neighbours; scatter:
   nearest). They break the 1-in-1-out assumption, as the hub does, so they come after it.
-- **Village streets use the main road system** (user, 2026-11-30): the same profile, slope rules,
-  half-step slabs and paving, narrower by default; a village's streets are a small road graph
-  inside a node. Do it with the road graph.
-  Today every road is drawn by the same design (docs/LAYOUT.md, "Road styles"), but side paths and streets
-  lie on the ground as it is: no profile, no half steps.
 - **Block choices still in Rust** (user, 2026-11-30: a style should control them): the road's mixes and
   slabs are style data now (`road.mix`, std/roads.rml). Left: the terrain's stone, soil and plant mixes
   (`terrain/paint.rs`), a sea stack's bridge.
@@ -342,7 +337,11 @@ it came from. Remove items when they're done (the commit message says so).
   would do it for the rest, and changes every map with one, so it waits for a change that does that anyway.
 - **An unlucky seed makes the Underdelve too long** (lamplighter, seed 101: 123 blocks needed, `length` drew 121 of `{120~150}`): its lower end
   is too low for the largest chambers it can draw.
-- **Road styles**: docs/proposals/road-styles.md has the order. Left: road trees, lines for village streets.
+- **Road styles**: docs/proposals/road-styles.md has the order. Left: road trees.
+- **Side paths lie on the ground as it is**: no grading and no half steps, unlike every other road. Branches as full areas
+  (road trees) settle it.
+- **Villages**: one square and one street, no loops, lanes along the axes only; and the plot's slope isn't looked at
+  (docs/STRUCTURES.md, "Limits").
 - **A causeway is a block wider than the road's paving** (`causeway_bed`), not as wide as its bed: a road
   with a border or things along it crosses on narrower stones than the strip it comes on, and nothing
   stands along it there. A deck across shallows has neither problem; an embankment could become the core road's
