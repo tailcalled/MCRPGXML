@@ -31,6 +31,24 @@ by an agent that only read the code.
 - **Raw `command(...)`** stays until the completeness pass and is an opaque step until then.
 - After the language batch (block states, `concurrent`) is merged.
 
+## Rulings on the safety net's edge cases (main session, 2026-12-05)
+
+The safety net's agent listed what the language left open (docs/SCRIPT.md, "The safety net"). Decided for what is uniform and simple to
+compile; the reference interpreter follows these, and the new compiler is judged by them.
+
+- **Starts run in place.** A `fork`, an event's handler, a `when`: the started call runs at once, up to its first wait, whether or not it
+  ever waits; then the starter goes on. A call from the console between ticks likewise. (The old runtime deferred starts of waiting
+  functions to the end of the piece; that difference goes.)
+- **`restarting` stops the old call at once**, waiting or not: nothing more of it runs once the new call has started, including what it
+  was waiting for.
+- **`queued`**: the queued call runs as soon as the running one ends, before that one's caller goes on.
+- **Several `when`s on one state** run in tree order, then source order. A `when` reads every state its condition names, both sides of
+  an `if` included.
+- **`player` after a `choose`** is whoever answered, in the call the `choose` is in; a caller keeps its own `player`.
+- **The echoed answer** is shown like a spoken line, without a reading pause.
+- **A newer question to the same player** replaces the open one outside a lock; inside a lock it doesn't (the lock re-shows its own).
+- **Calls due in the same tick** run in no promised order; calls ready at once run oldest first.
+
 
 Everything is under `/home/carl/GitHub/MCRPGXML`; paths below are relative to `src/script/` unless they start with another folder. Line numbers are master at `41c66a1`. **[read]** = seen in the code or in the gallery datapack already built in `out/play/`. **[inferred]** = my reasoning. I ran no builds, so the bugs listed are found by reading; each needs a failing test first.
 
