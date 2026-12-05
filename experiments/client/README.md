@@ -13,7 +13,7 @@
 | 6 lifts that move (gone) | All rejected: floaty (levitation), claustrophobic (gravity and a ceiling), falls through (shulkers), loud and choppy (pistons) |
 | 7 and 8 ferries, ghasts (gone) | Being pushed along on a ghast: **acceptable**, though the view bobs. Seats: very smooth. Ghasts by themselves: no |
 | 9 ferries, 10 going up | Riding and walking (9E) works; the others have flaws. See "Results of the second round" |
-| 11 a fence that shoves | *new, not tried yet* |
+| 11 a fence that shoves | Fails: one walks right off, on all three (2026-12-05) |
 
 A server can tell that a block or an entity is where it should be. It can't tell whether a moving
 picture is smooth, or whether you notice being moved. This world is for looking at that in a real
@@ -168,9 +168,12 @@ going up) or E's (any way it likes, but the walking is made up).
 
 | | Result |
 |---|---|
-| A | |
-| B | |
-| C | |
+| A | walked right off |
+| B | walked right off |
+| C | walked right off |
+
+(user, 2026-12-05) No railing of mobs holds a player who walks, whatever the mob: rides with players standing freely are out,
+and 9E (riding a seat) is the way.
 | D | |
 | E | |
 
