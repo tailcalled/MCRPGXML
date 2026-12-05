@@ -48,12 +48,15 @@ const SETS: [&str; 5] = [
      <along every={12}><lamppost/></along><along every={9} side=\"left\" lanes><bench/></along></road>}",
 ];
 
+/// What stands in a village: its path, its corners, whether it is a building.
+type Standing = (String, (i32, i32), (i32, i32), bool);
+
 /// A village of a laid-out map.
 struct Village {
     paving: std::rc::Rc<Paving>,
     frame: Frame,
     /// The footprints of what stands in it: path, corners, whether it is a building.
-    things: Vec<(String, (i32, i32), (i32, i32), bool)>,
+    things: Vec<Standing>,
 }
 
 /// The villages of a map, as laid out.

@@ -500,9 +500,8 @@ fn a_lane_interrupts_its_own_side() {
                     let (Some(a), Some(b)) = (clear(-1), clear(1)) else {
                         continue;
                     };
-                    match line.kind {
-                        RoadKind::Street => one_sided += usize::from(a != b),
-                        _ => {}
+                    if line.kind == RoadKind::Street {
+                        one_sided += usize::from(a != b);
                     }
                 }
             }

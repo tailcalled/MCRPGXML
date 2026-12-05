@@ -95,8 +95,8 @@ fn village(
         };
         // In front of a door it is the ground as it is.
         let own = n - line.at_door.min(n);
-        for k in own..n {
-            fix(k, ground[k] as i32);
+        for (k, &g) in ground.iter().enumerate().skip(own) {
+            fix(k, g as i32);
         }
         fix(n - 1, ground[n - 1] as i32);
         // Where it starts: level with the road it leaves.
