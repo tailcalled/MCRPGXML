@@ -565,7 +565,7 @@ fn builtin_type(name: &str) -> Option<Ty> {
     })
 }
 
-const BUILTIN_TYPE_NAMES: [&str; 15] = [
+pub const BUILTIN_TYPE_NAMES: [&str; 15] = [
     "int",
     "real",
     "bool",

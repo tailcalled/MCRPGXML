@@ -1,4 +1,4 @@
-// std/buildings.rml: buildings and their exterior details (docs/STRUCTURES.md). Import
+// std/buildings.rml: buildings and their exterior details. Import
 // "std/rooms.rml" too for the room kinds (`bedroom`, `storeroom`...) to write your own floors.
 //
 // Each is a `<building>`: its floors on top of each other, each divided into its rooms by `weight`, a

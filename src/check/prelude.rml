@@ -3,6 +3,10 @@
 //
 // Typed as precisely as is natural today. Anything the examples use that isn't here is a
 // placeholder (a warning, accepting anything) until the standard library defines it.
+//
+// `rmlc api` prints this file as headers: the doc comments are for map authors. Its sections
+// are the `// ===== ... =====` lines; everything after the `// ##### ... #####` line is the
+// part for writing components.
 
 // The road styles: `road`'s default is in it (std; it is part of every program).
 import "std/roads.rml";
@@ -43,31 +47,28 @@ native kind Road;
 // ===================== Opaque built-in types =====================
 native type Party;      // everyone (party.*), or a group of players (party.near(...))
 native type Player;     // the player who caused the current event
-native type Camera;     // cutscene camera
-native type Box;        // a component's own build box (fn build(box: Box))
-native type Shell;      // a building's shell, to an attachment (fn build(box: Box, shell: Shell))
-native type Ground;     // the real ground, to a positioned build (fn build(box: Box, ground: Ground))
-native type Mark;       // one of a shell's marks (a window, a wall, the ridge...)
-native type Roads;      // an area's roads, to a road's build (fn build(box: Box, roads: Roads))
-native type Stretch;    // one line of road among them
-native type Spot;       // one column of their strip: the paving, or the ground beside it
 native type Effect;     // a mob effect instance: effect("speed", level: 1)
 native type Vec;        // an offset in blocks, known when the map is compiled: vec(0.0, 2.0, -1.5)
-native type Sim;        // the test simulator (tests only)
-native type SimPlayer;  // a simulated player (tests only)
 
 // ===================== Enums =====================
-// `on` is a keyword, so "on the route" is `center`; `front` and `back` place a building's wing.
+// Where a thing stands, seen along its parent's road (`side=`): beside it, on it (`center`; `on`
+// is a keyword), or across it; `front` and `back` place a building's wing.
 enum Side { left, right, center, across, front, back }
+// How a container arranges its children (`layout=`; see "Layout words").
 enum Layout { route, cluster, building, floor, room, stack, contents, grid, scatter, overlay }
+// Who gets items: `each` player one of their own, or `one` item for one player.
 enum Share { each, one }
+// The world's difficulty (`<map difficulty=...>`).
 enum Difficulty { peaceful, easy, normal, hard }
+// An item's rarity: the colour of its name.
 enum Rarity { common, uncommon, rare, epic }
+// When a spawner makes its mobs: `always` while its chunk is loaded, or only while a player is
+// `near` (within its `radius`).
 enum SpawnTrigger { always, near }
 enum Edge { forest, cliffs, sea }   // what keeps players near the route: dense forest, mountains, or open sea
 // The walls of space carved underground: hewn rock, or dressed stone (`palette.wall`).
 enum Cave { natural, worked }
-// Buildings (docs/STRUCTURES.md).
+// Buildings: a roof's shape, a building's outline.
 enum Roof { gable, steep, hip, shed, flat, cone, open }
 enum Outline { rect, round }
 // How a building's floors are climbed; `none`: no way up (a tower with nothing up there).
@@ -90,9 +91,6 @@ enum Corner { front_left, front_right, back_left, back_right }
 // block grid (`nearest`: the closest of north, east, south and west).
 enum TurnDir { left, right }
 enum Snap { left, nearest, right }
-// What a road is: an area's own, one up a hill to a village's gate, a side path, a village street.
-// (In a village: its `street`, from the gate to the square, and the `lane`s to the doors.)
-enum RoadKind { road, access, path, street, lane }
 // Which side of a road things stand on (looking along it); `alternate`: one left, one right...
 enum RoadSide { left, right, both, alternate }
 // What `place` does when the spot is taken: leave it out, put it there anyway, or an error.
@@ -107,23 +105,25 @@ native placement facing: text;
 native placement weight: int;
 
 // ===================== Standard inherited properties =====================
-// Named in LANGUAGE.md §6 with an obvious type; declared here so their values are checked.
-// (The others it mentions, `light` and `time`, have no designed value set yet.)
+// Set on any element (or in a `style`), they hold for everything inside it unless set again.
+// How worn and mossy things look (0 new .. 1 ruined), how cluttered rooms are (0 bare .. 1 full),
+// and the biome of the land.
 inherit property wear: real = 0.0;
 inherit property moss: real = 0.0;
 inherit property clutter: real = 0.0;
 inherit property biome: Biome = "plains";
-// Terrain ambience (docs/TERRAIN.md): how rough the land is (0 smooth .. 1 rugged), and what
-// keeps players near the route beyond the playable strip.
+// Terrain: how rough the land is (0 smooth .. 1 rugged), and what keeps players near the route
+// beyond the playable strip.
 inherit property roughness: real = 0.3;
 inherit property edge: Edge = Edge.forest;
-// How many blocks wide the road is paved: 1, 3, 5 or 7 (docs/LAYOUT.md, "The road's width").
-// Where it isn't set, side paths, access roads and village streets have their own widths.
+// How many blocks wide the road is paved: 1, 3, 5 or 7. Where it isn't set, side paths, access
+// roads and village streets have their own widths; where two areas differ, the road between them
+// widens a block at a time.
 inherit property road.width: int = 3;
 // A village's lanes, the ways from its street and its square to the doors: 1, 3, 5 or 7 blocks
 // wide; unset, about half as wide as `road.width` (1 for 1 and 3, 3 for 5 and 7).
 inherit property road.lanes: int? = none;
-// The looks of every road here (docs/LAYOUT.md, "Road styles"): a border of `road.border` along
+// The looks of every road here: a border of `road.border` along
 // both edges; other blocks mixed into the paving (`road.mix`, `road.mix_share` of it; unset, side
 // paths and streets get a little of what suits `palette.path`); how much the road winds; and one
 // thing repeated along it, every `road.every` blocks (`road.thing={<lamppost/>}`).
@@ -141,12 +141,14 @@ inherit property road: Road = <simple_road/>;
 // ones (`palette.wall`, `palette.stone` overhead).
 inherit property cave: Cave = Cave.natural;
 // Buildings: a lintel over each outside door (a beam of `palette.frame`, or the dressed stone
-// of a stone wall), for styles that want one (docs/STRUCTURES.md).
+// of a stone wall), for styles that want one.
 inherit property lintel: bool = false;
 // Masonry: the share of a stone wall's blocks that are an odd one of its family (cracked,
 // mossy, carved; `stone_bricks` gets cracked, mossy and chiselled stone bricks), even on a new
-// building; 0 for walls of one block (docs/STRUCTURES.md).
+// building; 0 for walls of one block.
 inherit property stone_mix: real = 0.12;
+// A style's blocks, by role: walls, roof (stairs), posts and rails, beams, stonework, floors,
+// trim, windows, and the ground of roads and paths. std's buildings and props draw with them.
 inherit property palette.wall: Block = "oak_planks";
 inherit property palette.roof: Block = "oak_stairs";
 inherit property palette.post: Block = "oak_fence";
@@ -161,34 +163,23 @@ inherit property palette.path: Block = "dirt_path";
 // `difficulty`: the world's (level.dat) and the server's (server.properties).
 native component map(title: text, difficulty: Difficulty = Difficulty.normal,
                      children: [Region | Turn] = []) -> Map;
-// `underground`: the road runs through a tunnel inside a mountain, and what stands along it
-// gets carved space (docs/TERRAIN.md, "Underground").
+// A stretch of the route, with what stands along its road (`layout="cluster"`: round a square,
+// as std's `<village>`). `underground`: the road runs through a tunnel inside a mountain, and
+// what stands along it gets carved space; `walls`: an enclosure round it.
 // `length`: how many blocks of road it takes (without it, as many as what is in it needs).
 native component area(length: int? = none,
                       walls: Enclosure = Enclosure.open, underground: bool = false,
                       children: [Region | Building | Prop | Entity | Turn] = []) -> Area;
-// The route turns here: everything after it heads the new way (docs/LAYOUT.md, "Turns").
+// The route turns here: everything after it heads the new way.
 // `dir` and `angle` (degrees, any angle: the road runs diagonally, buildings beside it stay on
 // the block grid); or `align`, which turns until the road lines up with the block grid (to
 // the nearest of north, east, south and west, or the next one left or right; already lined
 // up, it does nothing). The road curves round naturally.
 native component turn(dir: TurnDir? = none, angle: int = 90, align: Snap? = none) -> Turn;
-// What the terrain needs to know of a road, the root of every road design (std/roads.rml):
-// `width` blocks of levelled, clear ground across (odd; at least the paving's, which is
-// `road.width` as it is here), wider by the widest `<verge>` in it on both sides; and how much it
-// winds (0 straight, 1 as usual). With `deck` it is a deck where it meets water (a marsh, a lake,
-// shallows): the water runs on under it and the road keeps half a block above it. It has no blocks: a
-// component's build draws them. `lane_width` is the strip of a village's lanes (`road.lanes` is their
-// paving, as it is here).
-native component road_bed(width: int, winding: real = 1.0, deck: bool = false, lane_width: int = 1,
-                          children: [Record] = []) -> Road;
-// In a `<road_bed>`: `width` more blocks on each side of it, for things beside the road; with `lanes`,
-// on each side of a village's lanes instead.
-native component verge(width: int, lanes: bool = false) -> Record;
 // Where the players start (and face): a spot on the ground, turned like anything else. At most
 // one per map; without one, players start at the beginning of the road.
 native component spawn() -> Prop;
-// A building (docs/STRUCTURES.md): its floors stacked (`<floor below>` for cellars), each
+// A building: its floors stacked (`<floor below>` for cellars), each
 // split into its rooms, a `<roof>` on top (gable without one), `<wing>`s against it; the
 // shell (foundation, walls, windows, doors, stairs, roof) is generated from the palette roles
 // and `wear`/`moss`, in the `walls` and `windows` looks. `size` is the outside of the walls
@@ -234,6 +225,9 @@ native component group(size: Size? = none, spacing: int = 1, jitter: int = 0,
 // `stairs="none"`: no stairs up to it from the floor below.
 native component floor(below: bool = false, open_sides: bool = false, jetty: bool = false,
                        stairs: Stairs = Stairs.auto, children: [Room | Prop] = []) -> Floor;
+// A room of a floor, its share of the floor its `weight`. `door` asks for an outside door on
+// that side ("street": towards the road, "yard": away from it). Its furniture stands at named
+// spots (`at="wall"`, `"corner"`...).
 native component room(door: text? = none, children: [Prop | Entity] = []) -> Room;
 // Each entity in a spawner is one mob (a slot), made again in its slot when it dies (with
 // `respawn`). Several: write several, or a `{% for %}`; there is no `count`.
@@ -243,17 +237,21 @@ native component spawner(respawn: duration? = none, leash: int? = none,
 // `share`: who gets the items: `each` (one per player near, only theirs) or `one` (a single
 // item, for whoever picks it up). No default: every drop says.
 native component drop(share: Share, chance: real = 1.0, children: [Item]) -> Drop;
+// One of a villager's offers: `cost` (and `cost2`) for `result`; items as attributes
+// (`cost={<emerald count={3}/>}`) or as children with `slot="cost"`.
 native component trade(cost: Item, cost2: Item? = none, result: Item) -> Trade;
 // `share`: `each` (every online player gets the items) or `one` (only the player who picked it up).
 native component pickup(share: Share = Share.each, look: Block? = none, children: [Item]) -> Prop;
+// A line of an item's lore, under its name; several for several lines.
 native component lore(children: text) -> Lore;
-// A record (docs/LANGUAGE.md §5, "Records"): accepted anywhere, takes no space. A component
+// A record: data the map keeps, accepted anywhere, taking no space. A component
 // whose root is a `<record>` defines a record type named after it: `quest.all` lists every
 // such record in the map, in source order (at runtime: `for q in quest.all { ... }`).
 native component record(children: [Element] = []) -> Record;
+// A page of a written book (`<written_book title=".." author="..">`).
 native component page(children: text) -> Page;
 
-// ===================== Terrain features (docs/TERRAIN.md) =====================
+// ===================== Terrain features =====================
 // Landforms: named shapes of land. Heights are in blocks above the sea (ordinary land is 3
 // above it), except a hill's `rise`. With children, a landform is a container: its children
 // stand on its top, and its shape blends out into the land beyond its footprint. Around an
@@ -293,16 +291,22 @@ native component river(width: int = 5, depth: int = 2) -> Landform;
 native component shallows(depth: int = 1, size: Size? = none,
                           children: [Region | Building | Prop | Entity] = []) -> Landform;
 
+// ===================== Vanilla blocks, items and entities =====================
 // The signature every vanilla id of one registry shares: <chest/>, <bread/>, <witch/>.
 // An item's `count` is its stack size. One that is there only sometimes is `{% if
 // chance(0.2) %}<trident/>{% endif %}`. Several of a block: write several, or a `{% for %}`.
 // `on` (a lever) and `open` (doors, trapdoors, fence gates) are the block's own state: how it
-// starts, or a value it follows. `version::moving` says which block has which.
+// starts, or a value it follows.
+// `locked`: a container nobody can open until a script unlocks it. (`loot` isn't implemented.)
 native vanilla block(locked: bool = false, loot: text? = none,
                      on: bool = false, open: bool = false,
                      children: [Item] = []) -> Prop;
-native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.common,
-                    glint: bool = false, stack: int? = none,
+// An item: `count` of it in one stack, under its own `name` (and `<lore>` lines) if given.
+native vanilla item(count: int = 1, name: text? = none,
+                    // The colour of its name; `glint`: it shimmers like an enchanted item;
+                    // `stack`: how many fit in one slot (1..99).
+                    rarity: Rarity = Rarity.common, glint: bool = false, stack: int? = none,
+                    // A written book's title and author (its pages are `<page>` children).
                     title: text? = none, author: text? = none,
                     // `false` switches the base item's behaviour off: eating or drinking it
                     // (`<honey_bottle name="Lamp Oil" consumable={false}/>`), wearing it.
@@ -310,25 +314,37 @@ native vanilla item(count: int = 1, name: text? = none, rarity: Rarity = Rarity.
                     // `bound`: it can't be dropped (Q puts it back) and is kept on death.
                     bound: bool = false,
                     children: [Lore | Page] = []) -> Item;
+// Only what is written: `ai={false}` keeps it still, `invulnerable` unhurtable; an entity with a
+// `talk` or `use` handler is written with both (else a warning).
 native vanilla entity(name: text? = none, max_health: int? = none,
+                      // `speed`: times its own speed.
                       speed: real? = none, scale: real? = none, silent: bool = false,
                       ai: bool = true, invulnerable: bool = false,
+                      // `dormant`: still and unhurtable, its boss bar hidden, until `wake()`.
                       baby: bool = false, dormant: bool = false,
+                      // `burns_in_daylight={false}` needs something on its head.
                       burns_in_daylight: bool = true, knockback_resistance: real? = none,
+                      // `tick`: how often its `tick` handlers run.
                       effects: [Effect] = [], tick: duration? = none,
+                      // A villager's job; a cat's (or another mob's) variant; sitting (a pet).
                       profession: text? = none, variant: text? = none, sitting: bool = false,
+                      // A boss bar of this colour (pink, blue, red, green, yellow, purple, white).
                       bossbar: text? = none,
                       head: Item? = none, chest: Item? = none, legs: Item? = none,
                       feet: Item? = none, mainhand: Item? = none, offhand: Item? = none,
                       children: [Drop | Trade] = []) -> Entity;
 
 // ===================== Script built-ins =====================
+// Everyone online, or a group of them (`party.near(lamp, 8)`).
 native let party: Party;
+// The player who caused the event (who clicked, entered, joined, attacked); `Player?` where it
+// may be nobody (`player?.give(x)`).
 native let player: Player;
+// This component's own element in the world (its position, or its main mark).
 native let here: ref Element;
-native let camera: Camera;
-native let sim: Sim;
 
+// True with probability `p` (0 to 1): drawn when the map is compiled in markup, defaults and
+// builds; at runtime in scripts.
 native fn chance(p: real) -> bool;
 // Other blocks of a block's material: `stairs(palette.roof)`, `slab(palette.floor, top: true)`
 // (the upper half), `wall_of(palette.stone)`. A material without that form gives the oak (or
@@ -351,76 +367,150 @@ native fn cos(degrees: real) -> real;
 // An offset in blocks (x east, y up, z south), known when the map is compiled:
 // `particles(lamp, "glow", offset: vec(0.0, 2.0, 0.0))`.
 native fn vec(x: real, y: real, z: real) -> Vec;
+// A sound played where `at` is (an entity: where it is now); volume and pitch known when compiled.
 native fn sound(at: ref Element, id: Sound, volume: real = 1.0, pitch: real = 1.0);
 // `count` particles round `at`, `spread` blocks each way; or a horizontal `ring` or filled
-// `disc` of that radius; `wave` grows the ring or disc from nothing to full size over its time
-// (it plays on: the call doesn't wait); `offset` moves the spot. docs/SCRIPT.md, "Particles".
+// `disc` of that radius (up to 48); `wave` grows the ring or disc from nothing to full size over
+// its time (it plays on: the call doesn't wait); `offset` moves the spot.
 native fn particles(at: ref Element, id: Particle, count: int = 1, spread: real = 0.0, ring: real? = none, disc: real? = none, wave: duration? = none, offset: Vec? = none);
+// A mob effect, for an entity's `effects` (`effects={[effect("slowness", level: 1)]}`): `level` 0
+// is level I; without a `duration` it lasts for ever; `hidden` hides its particles and icon.
 native fn effect(id: EffectType, level: int = 0, duration: duration? = none,
                  hidden: bool = false) -> Effect;
+// Makes an entity (markup: `spawn_near(here, <zombie/>)`) at `at` while the map runs; it fires
+// its `spawn` handlers.
 native fn spawn_near(at: ref Element, what: Entity);
-// Late placement (docs/LANGUAGE.md §8, "Placing from a build"): in a `build`, asks for `what`
-// (markup: an element, or a param holding one) to be placed once the ground is there. `at` is
-// a spot in the build's own box (whole blocks); height 0 stands on the ground (or a deck) as it
-// is there, any other height is that height of the box. `facing` is the way it faces in the box
-// ("north": the same way as the placer). `size`: the room it gets (a building: its size).
-// `blocked`: what happens when something is there already. Gives the placed element, to pass to
-// later ones; a dropped one is `none` there.
-// (A component may hold records besides; a record alone takes no space and can't be placed.)
-// In a road's build `at` is a `Spot`, and `facing` is seen along the road ("north": ahead).
-native fn place(what: Prop | Entity | Building | Record, at: Vec | Spot, facing: text = "north",
-                size: Size? = none, blocked: Blocked = Blocked.drop) -> ref Element;
+// A raw Minecraft command, run as is (its text known when compiled): for what the language
+// has no word for yet.
 native fn command(line: text);
-native fn assert(cond: bool);
-// A library's own compile-time checks (docs/EXPANSION.md, "Errors from library code"): an
-// error or warning where the user wrote `at` (a param of the component calling it, followed
-// back through params passed on by name; anything else: where the component was used), with
-// `notes` under it. Only at compile time: in markup, defaults, `{% %}` and compile-time
-// functions.
-native fn error(message: text, at: Any = none, notes: [text] = []);
-native fn warning(message: text, at: Any = none, notes: [text] = []);
 
+// A chat line to every player (or to those of `party.near(...)`, `party.inside(...)`).
 native fn Party.say(line: text);
+// A title across the screen, with a smaller subtitle under it.
 native fn Party.title(title: text, subtitle: text = "");
+// Fade the screen to black and back. Not supported yet: left out, with a warning.
 native fn Party.fade_out(over: duration);
 native fn Party.fade_in(over: duration);
+// Every player's spawn point becomes the road beside `at`; players who join later start there.
 native fn Party.checkpoint(at: ref Element);
+// Whether any player has the item, and how many all players have together.
 native fn Party.has(item: ItemType) -> bool;
 native fn Party.count(item: ItemType) -> int;
 native fn Party.take(item: ItemType, count: int = 1) -> bool;   // all or nothing: whether it took them
 // An item type (`lamp_oil`) or an item element built at compile time (`<journal_page n={3}/>`);
 // `count` copies of it. To everyone online.
 native fn Party.give(item: ItemType | Item | ref Item, count: int = 1);
+// Whether a player is within `within` blocks of `near` (holding `holding` in either hand, if given).
 native fn Party.any(near: ref Element, within: int, holding: ItemType? = none) -> bool;
+// The players within `within` blocks of `at` (an entity: where it is now).
 native fn Party.near(at: ref Element, within: int) -> Party;
 // The players inside an element's box (a room, a floor, an area): `party.inside(hall).size() > 0`
 // is "a player is in the hall". A reactive value reading it follows players entering and leaving.
 native fn Party.inside(place: ref Element) -> Party;
+// An effect on every player (of the party): `party.effect("night_vision", duration: 30s)`.
 native fn Party.effect(id: EffectType, level: int = 0, duration: duration? = none);
 native fn Party.size() -> int;   // how many players: everyone online, or those `near`
 // One online player, chosen when it is used (a `let` of it chooses once).
 native fn Party.random() -> Player;
 
+// A line over this player's hotbar, for them only.
 native fn Player.actionbar(line: text);
 native fn Player.tell(line: text);   // a chat line for this player only
+// Whether this player has the item, and how many.
 native fn Player.has(item: ItemType) -> bool;
 native fn Player.holds(item: ItemType) -> bool;   // in either hand
 native fn Player.count(item: ItemType) -> int;
 native fn Player.take(item: ItemType, count: int = 1) -> bool;  // all or nothing
 native fn Player.give(item: ItemType | Item | ref Item, count: int = 1);
 
-native fn Camera.fly(from: ref Element, to: ref Element, over: duration);
-native fn Camera.look_at(at: ref Element);
+// The elements placed in an element in the world, in order (plain tree navigation): what
+// `<group ref="items">{children}</group>` holds is `items.children`. A component's own
+// child in the world is its root, so a component reaches what it places through a ref on
+// its root (`<record ref="steps">{children}</record>`, then `steps.children`). Text and what
+// sits under a reactive `{% if %}` aren't among them.
+native let Element.children: [ref Element];
 
+// Moves the entity to `to`: an entity's place; a room, floor or building: a free spot on its
+// floor; anything else: the road beside it. `walk_to` teleports too for now (with a warning).
+native fn Entity.walk_to(to: ref Element);
+native fn Entity.teleport_to(to: ref Element);
+// Turns it to face `at`.
+native fn Entity.look_at(at: ref Element);
+// Swings its arm. Not supported yet: left out, with a warning.
+native fn Entity.swing();
+// A `dormant` mob comes to life: it moves (unless `ai={false}`), can be hurt (unless
+// `invulnerable`), and shows its boss bar.
+native fn Entity.wake();
+// Its name, shown above it (text known when compiled).
+native fn Entity.show_name(name: text);
+native fn Entity.effect(id: EffectType, level: int = 0, duration: duration? = none);
+native fn Entity.set_max_health(health: int);   // and heals it to full (1..1024)
+// Its health now, rounded down (0 if it isn't loaded); whether it hasn't died.
+native let Entity.health: int;
+native let Entity.alive: bool;
+// The room (or floor) the entity was placed in; an attacker known only at runtime (`by`), if a
+// player: the room they are in now.
+native let Entity.room: ref Room;
+// The room a player is in now (none outside every room): kept by the region poll, so
+// `player.room == hall` and `by.room == hall` (an attacking player) are score checks.
+native let Player.room: ref Room?;
+
+// A block's own state as it is now, whoever changed it (a player, a script, the markup); a script
+// may assign it. A lever's `on`; a door's, a trapdoor's or a fence gate's `open`.
+native let Prop.on: bool;
+native let Prop.open: bool;
+// A container (`<chest locked>`) nobody can open, or open again.
+native fn Prop.lock();
+native fn Prop.unlock();
+
+// Its doors lock (iron doors in their place) and unlock (the doors as built): a room's doors, a
+// floor's doors out of the floor, a building's outside doors.
+native fn Room.lock_doors();
+native fn Room.unlock_doors();
+native fn Floor.lock_doors();
+native fn Floor.unlock_doors();
+native fn Building.lock_doors();
+native fn Building.unlock_doors();
+// One of up to eight spots a block in from the room's walls, chosen each time (to teleport to).
+native fn Room.random_edge() -> ref Element;
+
+// The number of elements of a list.
+native fn List.len() -> int;
+
+// ##################### Writing components #####################
+
+// ===================== The types of builds =====================
+native type Box;        // a component's own build box (fn build(box: Box))
+native type Shell;      // a building's shell, to an attachment (fn build(box: Box, shell: Shell))
+native type Ground;     // the real ground, to a positioned build (fn build(box: Box, ground: Ground))
+native type Mark;       // one of a shell's marks (a window, a wall, the ridge...)
+native type Roads;      // an area's roads, to a road's build (fn build(box: Box, roads: Roads))
+native type Stretch;    // one line of road among them
+native type Spot;       // one column of their strip: the paving, or the ground beside it
+// What a road is: an area's own, one up a hill to a village's gate, a side path, a village street.
+// (In a village: its `street`, from the gate to the square, and the `lane`s to the doors.)
+enum RoadKind { road, access, path, street, lane }
+// A footprint's width (x) and depth (z).
+native let Size.w: int;
+native let Size.d: int;
+
+// ===================== A build's box =====================
+// A component with `fn build(box: Box)` draws itself: blocks in its own box, written facing
+// forward (its front at -z), and measured from what it draws. Layout then turns and places it
+// like any other element. Its markup's children (a `<group layout="room">`) stand in the space
+// it draws.
+//
 // `facing` turns the block ("north"... "up", "down", or "x"/"y"/"z" for logs):
 // `box.set(0, 0, 0, stairs(palette.floor), facing: "west")`. `waterlogged` fills a block that
 // can hold water (stairs, slabs, fences, bars...) with it: under a build's own water, so a
 // flooded basin's steps are under water too (`waterlogged: flooded`); ignored by other blocks.
 native fn Box.set(x: int, y: int, z: int, block: Block, facing: text? = none, waterlogged: bool = false);
 native fn Box.clear(x: int, y: int, z: int);
+// A named spot (`at="name"` for children, `facing="name"`, where clicks and `here` point): not one
+// of the layout words.
 native fn Box.mark(name: text, x: int, y: int, z: int);
 native let Box.size: Size;
-// Building helpers (docs/STRUCTURES.md): they weather by the build's `wear` and `moss`.
+// Building helpers: they weather by the build's `wear` and `moss`.
 native fn Box.fill(x0: int, y0: int, z0: int, x1: int, y1: int, z1: int, block: Block);
 native fn Box.wall(x0: int, z0: int, x1: int, z1: int, y: int, height: int, block: Block);
 native fn Box.roof(shape: Roof, x0: int, z0: int, x1: int, z1: int, y: int);
@@ -440,7 +530,28 @@ native let Box.round: bool;
 native let Box.floor: int;
 native let Box.side: text;
 native let Box.toward_front: int;
-// An attachment (docs/STRUCTURES.md, "Attachments") is a component whose build takes the
+
+// Late placement: in a `build`, asks for `what` (markup: an element, or a param holding one) to
+// be placed once the ground is there, on the finished ground as it is; nothing is moved or
+// levelled for it, and nothing laid out sees it. `at` is
+// a spot in the build's own box (whole blocks); height 0 stands on the ground (or a deck) as it
+// is there, any other height is that height of the box. `facing` is the way it faces in the box
+// ("north": the same way as the placer). `size`: the room it gets (a building: its size).
+// `blocked`: what happens when something is there already. Gives the placed element, to pass to
+// later ones; a dropped one is `none` there.
+// (A component may hold records besides; a record alone takes no space and can't be placed.)
+// In a road's build `at` is a `Spot`, and `facing` is seen along the road ("north": ahead).
+native fn place(what: Prop | Entity | Building | Record, at: Vec | Spot, facing: text = "north",
+                size: Size? = none, blocked: Blocked = Blocked.drop) -> ref Element;
+// A library's own compile-time checks: an error or warning where the user wrote `at` (a param of
+// the component calling it, followed back through params passed on by name; anything else:
+// where the component was used), with `notes` under it. Only at compile time: in markup,
+// defaults, `{% %}` and compile-time functions.
+native fn error(message: text, at: Any = none, notes: [text] = []);
+native fn warning(message: text, at: Any = none, notes: [text] = []);
+
+// ===================== Attachments: the shell =====================
+// An attachment is a component whose build takes the
 // building's shell, `fn build(box: Box, shell: Shell)`, and asks it for marks: every one of a
 // name (`shell.marks("window")`) or one picked per building (`shell.mark("gable")`, `none`
 // if the building has none). `box.at(mark)` is a box facing out of the mark ((0, 0, 0) the
@@ -451,14 +562,46 @@ native fn Shell.marks(name: text) -> [Mark];
 native fn Shell.mark(name: text) -> Mark?;
 native fn Shell.claim(mark: Mark?, from: int, to: int, height: int = 99);
 native fn Box.at(mark: Mark? | Spot) -> Box;
+// A mark: `size.w` along it (a wall's length; 1 for a window or a door), `size.d` across it
+// (a floor edge: the building's depth; a roof's `slope`: the cells in to the ridge, which is
+// `height` higher), `height` up to the eaves above it, `round` for a
+// round building's floor edge; its `floor` (0 the ground floor), the `side` of the building
+// it is on (front, back, left, right; top for the ridge), `toward_front` (1 or -1: which way
+// along it, in x, the building's front is; 0 on the front or back wall), and whether a mark
+// called `name` is `beside` it on the same wall, within `within` cells.
+native let Mark.size: Size;
+native let Mark.height: int;
+native let Mark.round: bool;
+native let Mark.floor: int;
+native let Mark.side: text;
+native let Mark.toward_front: int;
+native fn Mark.beside(name: text, within: int = 1) -> bool;
+
+// ===================== The ground =====================
 // A positioned build (`fn build(box: Box, ground: Ground)`) runs once the ground is there.
 // Its markup is laid out as if it had no build, and `box` is the room that takes: `box.size`,
 // (0, 0, 0) its middle at the level things stand at there. `ground.height(x, z)`: the level
 // things stand at in that column of the box (on the ground, a deck, or the water), seen from
 // (0, 0, 0).
 native fn Ground.height(x: int, z: int) -> int;
-// A road's build (`fn build(box: Box, roads: Roads)`, std/roads.rml; docs/LAYOUT.md, "Road
-// styles") draws all the roads of one area, once the ground is there: the area's own (with its
+
+// ===================== Road designs =====================
+// A road design is a component rooted in a `<road_bed>`, set as the inherited `road`
+// (`<area road={<my_road/>}>`); std/roads.rml's `<road>` is the example.
+// What the terrain needs to know of a road, the root of every road design:
+// `width` blocks of levelled, clear ground across (odd; at least the paving's, which is
+// `road.width` as it is here), wider by the widest `<verge>` in it on both sides; and how much it
+// winds (0 straight, 1 as usual). With `deck` it is a deck where it meets water (a marsh, a lake,
+// shallows): the water runs on under it and the road keeps half a block above it. It has no blocks: a
+// component's build draws them. `lane_width` is the strip of a village's lanes (`road.lanes` is their
+// paving, as it is here).
+native component road_bed(width: int, winding: real = 1.0, deck: bool = false, lane_width: int = 1,
+                          children: [Record] = []) -> Road;
+// In a `<road_bed>`: `width` more blocks on each side of it, for things beside the road; with `lanes`,
+// on each side of a village's lanes instead.
+native component verge(width: int, lanes: bool = false) -> Record;
+// A road's build (`fn build(box: Box, roads: Roads)`) draws all the roads of one area, once the
+// ground is there: the area's own (with its
 // half of the roads to its neighbours) and the access roads off it; or a side path; or a village's
 // streets. `roads.cells` is every column of their strip, `roads.stretches` their lines (streets
 // have none). `box.at(spot)` is a box standing there, its front (-z) the way the road goes:
@@ -492,61 +635,19 @@ native let Spot.under: bool;    // inside a mountain
 native let Spot.clear: int;
 // How far along its stretch it is, in blocks (`roads.cells` is in this order).
 native let Spot.distance: int;
-// A mark: `size.w` along it (a wall's length; 1 for a window or a door), `size.d` across it
-// (a floor edge: the building's depth; a roof's `slope`: the cells in to the ridge, which is
-// `height` higher), `height` up to the eaves above it, `round` for a
-// round building's floor edge; its `floor` (0 the ground floor), the `side` of the building
-// it is on (front, back, left, right; top for the ridge), `toward_front` (1 or -1: which way
-// along it, in x, the building's front is; 0 on the front or back wall), and whether a mark
-// called `name` is `beside` it on the same wall, within `within` cells.
-native let Mark.size: Size;
-native let Mark.height: int;
-native let Mark.round: bool;
-native let Mark.floor: int;
-native let Mark.side: text;
-native let Mark.toward_front: int;
-native fn Mark.beside(name: text, within: int = 1) -> bool;
-native let Size.w: int;
-native let Size.d: int;
 
-// The elements placed in an element in the world, in order (plain tree navigation): what
-// `<group ref="items">{children}</group>` holds is `items.children`. A component's own
-// child in the world is its root, so a component reaches what it places through a ref on
-// its root (`<record ref="steps">{children}</record>`, then `steps.children`). Text and what
-// sits under a reactive `{% if %}` aren't among them.
-native let Element.children: [ref Element];
+// ===================== Not usable yet: cameras and tests =====================
+// Declared so code using them checks, but nothing compiles a cutscene camera yet, and nothing
+// runs `test` declarations or their simulator (`sim`).
+native type Camera;     // cutscene camera
+native type Sim;        // the test simulator (tests only)
+native type SimPlayer;  // a simulated player (tests only)
+native let camera: Camera;
+native let sim: Sim;
+native fn assert(cond: bool);
 
-native fn Entity.walk_to(to: ref Element);
-native fn Entity.teleport_to(to: ref Element);
-native fn Entity.look_at(at: ref Element);
-native fn Entity.swing();
-native fn Entity.wake();
-native fn Entity.show_name(name: text);
-native fn Entity.effect(id: EffectType, level: int = 0, duration: duration? = none);
-native fn Entity.set_max_health(health: int);   // and heals it to full (1..1024)
-native let Entity.health: int;
-native let Entity.alive: bool;
-native let Entity.room: ref Room;
-// The room a player is in now (none outside every room): kept by the region poll, so
-// `player.room == hall` and `by.room == hall` (an attacking player) are score checks.
-native let Player.room: ref Room?;
-
-// A block's own state as it is now, whoever changed it (a player, a script, the markup); a script
-// may assign it. A lever's `on`; a door's, a trapdoor's or a fence gate's `open`.
-native let Prop.on: bool;
-native let Prop.open: bool;
-native fn Prop.lock();
-native fn Prop.unlock();
-
-native fn Room.lock_doors();
-native fn Room.unlock_doors();
-native fn Room.random_edge() -> ref Element;
-native fn Floor.lock_doors();
-native fn Floor.unlock_doors();
-native fn Building.lock_doors();
-native fn Building.unlock_doors();
-
-native fn List.len() -> int;
+native fn Camera.fly(from: ref Element, to: ref Element, over: duration);
+native fn Camera.look_at(at: ref Element);
 
 native fn Sim.join() -> SimPlayer;
 native fn Sim.run(time: duration);

@@ -1,4 +1,4 @@
-// std/landforms.rml: landforms made of other landforms and things (docs/TERRAIN.md). The
+// std/landforms.rml: landforms made of other landforms and things. The
 // landforms themselves are built in (`hill`, `mountain`, `sea_stack`, `lake`, `marsh`,
 // `shore`, `ridge`, `river`: see the prelude); this file only composes them.
 // Import with `import "std/landforms.rml";`.
@@ -26,7 +26,7 @@ component beach(size: Size = 20x10 | 24x12, children: [Building | Prop | Entity]
 // A causeway: the road carried `length` blocks across shallow water on a raised stone
 // embankment (`surface` on top, `palette.stone` down its sides), a little wider than the road,
 // its edges broken away here and there (`broken`), and the flats round it under a block of
-// water. It goes on the road; what's inside is anchored along it.
+// water. It goes on the road; what's inside stands along it, at named spots.
 component causeway(length: int = 30, surface: Block = "cobblestone", broken: real = 0.2,
                    children: [Prop | Entity] = []) {
     <shallows side="center">

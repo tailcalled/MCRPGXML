@@ -1,4 +1,4 @@
-// std/roads.rml: what roads look like, and what stands along them (docs/LAYOUT.md, "Road styles").
+// std/roads.rml: what roads look like, and what stands along them.
 //
 // Most maps only set the inherited `road.*` properties, which need no import:
 //     <area road.width={5} road.border="stone_bricks" road.thing={<lamppost/>} road.every={14}>
@@ -6,7 +6,9 @@
 // a road unlike any of these is a component of its own around a `<road_bed>`, whose
 // `fn build(box: Box, roads: Roads)` draws it; `<road>` below is the example.
 //
-// This file is part of every map. Import it (`import "std/roads.rml";`) to write its components.
+// The compiler always loads this file (the default `road` is `<simple_road/>`), but imports
+// aren't passed on: a file that writes `<road>`, `<along>` or `<boardwalk>` imports it
+// (`import "std/roads.rml";`), like any other.
 
 // Something every `every` blocks along a `<road>`, beside it and facing it: on both sides, on one, or
 // left and right in turn (`side`). Several children take turns (`<lamppost/><bench/>`). `offset`
@@ -259,7 +261,8 @@ component road(width: int = road.width, winding: real = 1.0,
     }
 }
 
-// A boardwalk: a deck wherever there is water, else a road like any other (docs/LAYOUT.md, "Decks").
+// A boardwalk: a deck wherever there is water (a marsh, a lake: the water runs on under it), else a
+// road like any other.
 // It takes the same `road.*` properties as the default road, so what stands along the map's roads stands
 // along it too: `<area road={<boardwalk/>}>`.
 component boardwalk(planks: Block = palette.floor, pile: Block = palette.frame, rail: Block = palette.post,
