@@ -570,10 +570,33 @@ fn alias_that_clashes_with_a_property_namespace() {
     let errs = errors(&c);
     assert_eq!(errs.len(), 1, "{}", errs.join("\n"));
     assert!(
-        errs[0].contains("`palette` is ambiguous: it is an import alias and a property namespace"),
+        errs[0].contains(
+            "main.rml:1:21: error: import alias `palette` clashes with the property namespace `palette` (`palette.floor`"
+        ),
         "{}",
         errs[0]
     );
+}
+
+/// In markup too: the alias is the error (at the import), and the property keeps its meaning.
+#[test]
+fn alias_that_clashes_with_a_property_namespace_in_markup() {
+    let c = check_files(&[
+        (
+            "main.rml",
+            r#"import "lib.rml" as road;
+component c() { <area road.width={5}><barrel palette.wall="stone"/></area> }"#,
+        ),
+        ("lib.rml", LIB),
+    ]);
+    let errs = errors(&c);
+    assert_eq!(errs.len(), 1, "{}", errs.join("\n"));
+    assert!(
+        errs[0].contains("import alias `road` clashes with the property namespace `road`"),
+        "{}",
+        errs[0]
+    );
+    assert!(errs[0].contains("import it without `as`"), "{}", errs[0]);
 }
 
 #[test]
